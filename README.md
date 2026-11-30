@@ -9,7 +9,7 @@ of truth; [docs/STATUS.md](docs/STATUS.md) says which parts are implemented.
 
 ## Development
 
-Requires Node 24 or newer and pnpm 10.
+Requires Node 26 or newer and pnpm 10.
 
 ```bash
 pnpm install

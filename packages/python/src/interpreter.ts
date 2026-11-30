@@ -1,0 +1,524 @@
+// Runs one Python program in a fresh Pyodide interpreter (design 7.2, D11), on
+// the calling thread, with the three limits of design 7.1:
+//
+// - Time: Pyodide's interpreter polls an "interrupt buffer" between bytecodes.
+//   It only reads element 0, so the buffer here is a proxy whose element 0 is
+//   computed from the clock when read. Past the deadline it reads as SIGINT and
+//   Python raises KeyboardInterrupt. No SharedArrayBuffer and no second thread.
+// - Memory: the interpreter's request to grow its WebAssembly memory is refused
+//   beyond the ceiling, so `malloc` fails and Python raises MemoryError.
+// - Output: stdout and stderr are collected here and capped.
+//
+// Each limit is detected by its own mechanism; once one is hit the run is
+// stopped through the interrupt check and reported as `LimitExceeded`.
+//
+// This file has no host-specific import. Pyodide's own loader does: see
+// `startInterpreter` for what that means on Node.
+
+import { loadPyodide, version as loaderVersion } from 'pyodide';
+import type { PyodideConfig } from 'pyodide';
+import createPyodideModule from 'pyodide/pyodide.asm.mjs';
+import { concatBytes, utf8Encode } from '@fwa/core';
+import type { Option, ProcessLimits, SyncFs, WorkspacePath } from '@fwa/core';
+import type { PythonAssets } from './assets.ts';
+import { PYODIDE_PINS } from './pins.ts';
+import { mountSyncFs, parseEmscriptenFs, sealInMemoryTree } from './syncfs-backend.ts';
+import type { HeapAccess } from './syncfs-backend.ts';
+import { wasm } from './wasm-api.ts';
+import type { WasmMemory } from './wasm-api.ts';
+
+// --- public types ------------------------------------------------------------
+
+export type PythonLimits = Pick<ProcessLimits, 'wallMs' | 'memoryBytes' | 'outputBytes'>;
+
+export type PythonLimitName = 'Time' | 'Memory' | 'Output';
+
+export interface PythonRunOptions {
+  /** The pinned interpreter, from `loadPythonAssets`. */
+  readonly assets: PythonAssets;
+  /** The tree shown at `/workspace`. */
+  readonly workspace: SyncFs;
+  /** The tree shown at the interpreter's `site-packages`. */
+  readonly sitePackages: SyncFs;
+  readonly code: string;
+  /** The working directory, as a path inside `workspace`. */
+  readonly cwd: WorkspacePath;
+  /**
+   * `wallMs` runs from the call, so it includes starting the interpreter.
+   * `memoryBytes` is the ceiling on the interpreter's WebAssembly memory.
+   * `outputBytes` caps stdout and stderr together.
+   */
+  readonly limits: PythonLimits;
+  /** The clock the deadline is measured on, in milliseconds. */
+  readonly nowMs: () => number;
+}
+
+export type PythonEnd =
+  /** The program ran to its end: 0, or the status it exited with, or 1 after an uncaught exception. */
+  | { readonly kind: 'Exited'; readonly code: number }
+  | { readonly kind: 'LimitExceeded'; readonly limit: PythonLimitName }
+  /** The interpreter itself failed: it could not start, or it aborted. Not something the program can cause by raising. */
+  | { readonly kind: 'Crashed'; readonly detail: string };
+
+export interface PythonUsage {
+  /** The size the interpreter's WebAssembly memory reached. It never shrinks. */
+  readonly memoryBytes: number;
+  /** From the call until the interpreter was ready to run the program. */
+  readonly startMs: number;
+  /** From the call until the run ended. */
+  readonly totalMs: number;
+}
+
+export interface PythonRun {
+  readonly end: PythonEnd;
+  readonly stdout: Uint8Array;
+  readonly stderr: Uint8Array;
+  readonly usage: PythonUsage;
+}
+
+/** Where the workspace appears inside the interpreter. */
+export const WORKSPACE_MOUNT = '/workspace';
+
+/** Emscripten's `/proc`, which is not made of ordinary files. */
+const SPECIAL_FILES = '/proc';
+
+// --- output ------------------------------------------------------------------
+
+interface Output {
+  readonly stdout: (bytes: Uint8Array) => number;
+  readonly stderr: (bytes: Uint8Array) => number;
+  readonly collected: () => { readonly stdout: Uint8Array; readonly stderr: Uint8Array };
+}
+
+/** Collects both streams up to `capBytes` in total. What does not fit is dropped and reported once. */
+function createOutput(capBytes: number, overflowed: () => void): Output {
+  const stdout: Uint8Array[] = [];
+  const stderr: Uint8Array[] = [];
+  let used = 0;
+  const into =
+    (pieces: Uint8Array[]) =>
+    (bytes: Uint8Array): number => {
+      const room = capBytes - used;
+      // The bytes are a view of the interpreter's memory, so they are copied.
+      const kept = new Uint8Array(bytes.subarray(0, Math.min(room, bytes.length)));
+      if (kept.length > 0) pieces.push(kept);
+      used += kept.length;
+      if (bytes.length > room) overflowed();
+      // Everything is reported as written, so that Python does not retry.
+      return bytes.length;
+    };
+  return {
+    stdout: into(stdout),
+    stderr: into(stderr),
+    collected: () => ({ stdout: concatBytes(stdout), stderr: concatBytes(stderr) }),
+  };
+}
+
+// --- the Python side ---------------------------------------------------------
+
+const PROGRAM_NAME = '<python>';
+
+/**
+ * Evaluates to a function that runs the program the way `python file.py` would
+ * and returns its exit status. `leave` is called as soon as the program has
+ * ended, before anything is reported, so that reporting is not interrupted.
+ */
+const DRIVER = `
+def __fwa_run(source, directory, leave):
+    import linecache, os, sys, traceback
+    status = 0
+    try:
+        try:
+            os.chdir(directory)
+            linecache.cache[${JSON.stringify(PROGRAM_NAME)}] = (len(source), None, source.splitlines(True), ${JSON.stringify(PROGRAM_NAME)})
+            exec(compile(source, ${JSON.stringify(PROGRAM_NAME)}, "exec"), {"__name__": "__main__"})
+        finally:
+            leave()
+    except SystemExit as exit:
+        if exit.code is None:
+            status = 0
+        elif isinstance(exit.code, int):
+            status = exit.code & 0xFF
+        else:
+            print(exit.code, file=sys.stderr)
+            status = 1
+    except BaseException as error:
+        traceback.print_exception(error.with_traceback(error.__traceback__.tb_next))
+        status = 1
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:
+            if status == 0:
+                status = 120
+    return status
+__fwa_run
+`;
+
+type Driver = (source: string, directory: string, leave: () => void) => unknown;
+
+function isDriver(value: unknown): value is Driver {
+  return typeof value === 'function';
+}
+
+// --- starting the interpreter --------------------------------------------------
+
+const WASM_PAGE_BYTES = 65536;
+const SIGINT = 2;
+
+type CreateModule = NonNullable<PyodideConfig['createPyodideModule']>;
+type EmscriptenSettings = Parameters<CreateModule>[0];
+type PreRun = EmscriptenSettings['preRun'][number];
+type InstantiateWasm = NonNullable<EmscriptenSettings['instantiateWasm']>;
+type Interpreter = Awaited<ReturnType<typeof loadPyodide>>;
+
+type HeapResize = (requestedBytes: number) => unknown;
+
+function isHeapResize(value: unknown): value is HeapResize {
+  return typeof value === 'function';
+}
+
+type Allocator = (size: number) => number;
+
+function isAllocator(value: unknown): value is Allocator {
+  return typeof value === 'function';
+}
+
+interface ImportEnvironment {
+  [name: string]: unknown;
+}
+
+function isImportEnvironment(value: unknown): value is ImportEnvironment {
+  return typeof value === 'object' && value !== null;
+}
+
+function describe(cause: unknown): string {
+  const text = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
+  return text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
+}
+
+/** What the limits have observed so far. The first limit hit is the one reported. */
+interface Watch {
+  readonly stop: () => Option<PythonLimitName>;
+  readonly hit: (limit: PythonLimitName) => void;
+}
+
+function createWatch(): Watch {
+  let stopped: Option<PythonLimitName> = { kind: 'None' };
+  return {
+    stop: () => stopped,
+    hit: (limit) => {
+      if (stopped.kind === 'None') stopped = { kind: 'Some', value: limit };
+    },
+  };
+}
+
+/** A value that one of the loader's callbacks provides later. */
+interface Slot<T> {
+  readonly get: () => Option<T>;
+  readonly set: (value: T) => void;
+}
+
+function createSlot<T>(): Slot<T> {
+  let held: Option<T> = { kind: 'None' };
+  return {
+    get: () => held,
+    set: (value) => {
+      held = { kind: 'Some', value };
+    },
+  };
+}
+
+interface Started {
+  readonly interpreter: Interpreter;
+  readonly memory: WasmMemory;
+}
+
+type StartFailure =
+  | { readonly kind: 'MemoryCeiling' }
+  | { readonly kind: 'Failed'; readonly detail: string; readonly memory: Option<WasmMemory> };
+
+type StartResult = { readonly ok: true; readonly value: Started } | { readonly ok: false; readonly error: StartFailure };
+
+/**
+ * Starts a fresh interpreter from `options.assets`.
+ *
+ * Pyodide's loader has no way to be handed the interpreter and the standard
+ * library as bytes: it reads `pyodide.asm.wasm` and `python_stdlib.zip` itself
+ * from the directory it was loaded from (with `node:fs` on Node). The checked
+ * bytes are put in through the two Emscripten hooks the loader exposes
+ * (`createPyodideModule`): `instantiateWasm`, and the first `preRun` step,
+ * which writes the standard library. The loader's own copies are still read
+ * and then dropped unused. On a host where the loader's directory does not
+ * hold those two files, its reads fail; that needs a change in Pyodide.
+ */
+async function startInterpreter(options: PythonRunOptions, output: Output, watch: Watch): Promise<StartResult> {
+  const { assets, limits } = options;
+  const ceilingPages = Math.floor(limits.memoryBytes / WASM_PAGE_BYTES);
+  const ceilingBytes = ceilingPages * WASM_PAGE_BYTES;
+
+  const memory = createSlot<WasmMemory>();
+  const mountFailure = createSlot<string>();
+  const heap = createSlot<HeapAccess>();
+  let rejectInstantiation: (cause: unknown) => void = () => undefined;
+  const instantiationFailed = new Promise<never>((_resolve, reject) => {
+    rejectInstantiation = reject;
+  });
+  // A failed instantiation is reported through the race below; this keeps the
+  // host from also treating it as an unhandled rejection.
+  instantiationFailed.catch(() => undefined);
+
+  const instantiateWasm: InstantiateWasm = (imports, receive) => {
+    const environment: unknown = imports['env'];
+    if (!isImportEnvironment(environment)) throw new Error('the interpreter has no import environment');
+
+    // The loader normally supplies these two imports from a helper module. This
+    // is its own substitute for engines without that module's features: a
+    // value no Python object can be, used to signal an error across the bridge.
+    const errorMarker = Symbol('error marker');
+    environment['Jsv_GetError_import'] = () => errorMarker;
+    environment['JsvError_Check'] = (value: unknown) => value === errorMarker;
+
+    // The memory ceiling, part one: a request beyond it is refused.
+    const resize = environment['emscripten_resize_heap'];
+    if (!isHeapResize(resize)) throw new Error('the interpreter does not import emscripten_resize_heap');
+    environment['emscripten_resize_heap'] = (requested: number): unknown => {
+      if (requested >>> 0 > ceilingBytes) {
+        watch.hit('Memory');
+        return 0;
+      }
+      return resize(requested);
+    };
+
+    wasm.instantiate(assets.module, imports).then((instance) => {
+      const exported = instance.exports['memory'];
+      if (!(exported instanceof wasm.Memory)) {
+        rejectInstantiation(new Error('the interpreter does not export its memory'));
+        return;
+      }
+      memory.set(exported);
+      if (exported.buffer.byteLength > ceilingBytes) {
+        watch.hit('Memory');
+        rejectInstantiation(new Error('the interpreter needs more memory to start than the ceiling allows'));
+        return;
+      }
+      // Part two: Emscripten grows by more than was asked for. A request within
+      // the ceiling is granted, but the memory never grows past the ceiling.
+      const grow = exported.grow.bind(exported);
+      exported.grow = (pages: number): number =>
+        grow(Math.min(pages, ceilingPages - exported.buffer.byteLength / WASM_PAGE_BYTES));
+      receive(instance, assets.module);
+    }, rejectInstantiation);
+    return {};
+  };
+
+  // Replaces the loader's step that fetches the standard library and writes it
+  // to the interpreter's in-memory filesystem (S2). The rest of that step is
+  // repeated here because other parts of Pyodide read what it sets.
+  const installStandardLibrary: PreRun = (module) => {
+    const packed = module.HEAPU32[module._Py_Version >>> 2] ?? 0;
+    const major = (packed >>> 24) & 0xff;
+    const minor = (packed >>> 16) & 0xff;
+    const micro = (packed >>> 8) & 0xff;
+    if (`${major}.${minor}.${micro}` !== PYODIDE_PINS.python) {
+      throw new Error(`the interpreter is Python ${major}.${minor}.${micro}, not the pinned ${PYODIDE_PINS.python}`);
+    }
+    module.API.pyVersionTuple = [major, minor, micro];
+    module.API.sitePackages = PYODIDE_PINS.sitePackages;
+    module.FS.mkdirTree(PYODIDE_PINS.sitePackages);
+    module.FS.mkdirTree(`/lib/python${major}.${minor}/lib-dynload`);
+    module.FS.writeFile(`/lib/python${major}${minor}.zip`, assets.stdlib);
+
+    const allocate: unknown = Reflect.get(module, 'mmapAlloc');
+    if (!isAllocator(allocate)) throw new Error('the interpreter does not expose mmapAlloc');
+    heap.set({ allocate, bytes: () => module.HEAPU8 });
+  };
+
+  const createModule: CreateModule = (settings) => {
+    const [, ...afterStandardLibrary] = settings.preRun;
+    if (afterStandardLibrary.length + 1 !== settings.preRun.length) {
+      throw new Error('the loader has no step for the standard library to replace');
+    }
+    return Promise.race([
+      createPyodideModule({ ...settings, instantiateWasm, preRun: [installStandardLibrary, ...afterStandardLibrary] }),
+      instantiationFailed,
+    ]);
+  };
+
+  const line = (sink: (bytes: Uint8Array) => number) => (text: string) => {
+    sink(utf8Encode(`${text}\n`));
+  };
+
+  if (loaderVersion !== PYODIDE_PINS.version) {
+    return {
+      ok: false,
+      error: {
+        kind: 'Failed',
+        detail: `the installed Pyodide is ${loaderVersion}, not the pinned ${PYODIDE_PINS.version}`,
+        memory: memory.get(),
+      },
+    };
+  }
+
+  let interpreter: Interpreter;
+  try {
+    interpreter = await loadPyodide({
+      createPyodideModule: createModule,
+      lockFileContents: assets.lockText,
+      // Hygiene, not containment (design 7.2): `import js` sees an empty object.
+      jsglobals: {},
+      env: { HOME: WORKSPACE_MOUNT },
+      args: [],
+      packages: [],
+      stdin: () => null,
+      stdout: line(output.stdout),
+      stderr: line(output.stderr),
+      // Stack switching is JSPI, which this design does not use (D4).
+      enableRunUntilComplete: false,
+      checkAPIVersion: true,
+      // Emscripten does not wait for this hook's result, so it must not reject.
+      fsInit: async (fs, info) => {
+        try {
+          const emscripten = parseEmscriptenFs(fs);
+          if (emscripten.kind === 'None') throw new Error('the interpreter filesystem is not the expected Emscripten FS');
+          const access = heap.get();
+          if (access.kind === 'None') throw new Error('the interpreter heap is not available yet');
+          if (info.sitePackages !== PYODIDE_PINS.sitePackages) {
+            throw new Error(`site-packages is ${info.sitePackages}, not the pinned ${PYODIDE_PINS.sitePackages}`);
+          }
+          mountSyncFs(emscripten.value, WORKSPACE_MOUNT, options.workspace, access.value);
+          mountSyncFs(emscripten.value, PYODIDE_PINS.sitePackages, options.sitePackages, access.value);
+        } catch (cause) {
+          mountFailure.set(describe(cause));
+        }
+      },
+    });
+  } catch (cause) {
+    if (watch.stop().kind === 'Some') return { ok: false, error: { kind: 'MemoryCeiling' } };
+    return { ok: false, error: { kind: 'Failed', detail: describe(cause), memory: memory.get() } };
+  }
+
+  const mounted = mountFailure.get();
+  const exported = memory.get();
+  if (mounted.kind === 'Some') return { ok: false, error: { kind: 'Failed', detail: mounted.value, memory: exported } };
+  if (exported.kind === 'None') {
+    return { ok: false, error: { kind: 'Failed', detail: 'the interpreter started without a memory', memory: exported } };
+  }
+  return { ok: true, value: { interpreter, memory: exported.value } };
+}
+
+// --- running -------------------------------------------------------------------
+
+function pythonDirectory(cwd: WorkspacePath): string {
+  return cwd === '/' ? WORKSPACE_MOUNT : `${WORKSPACE_MOUNT}${cwd}`;
+}
+
+/**
+ * The status of a program that ended the interpreter itself, with `os._exit`.
+ * Pyodide reports that by throwing an error named `Exit` that carries it.
+ */
+function exitStatusOf(thrown: unknown): Option<number> {
+  if (thrown instanceof Error && thrown.name === 'Exit' && 'status' in thrown && typeof thrown.status === 'number') {
+    return { kind: 'Some', value: thrown.status };
+  }
+  return { kind: 'None' };
+}
+
+/**
+ * On Node, Emscripten writes the status of a program that calls `os._exit`
+ * into `process.exitCode`, which is the host's, not the program's. This reads
+ * the host's value before a run and returns the function that puts it back.
+ * On hosts without `process` there is nothing to keep.
+ */
+function keepHostExitCode(): () => void {
+  const host: unknown = Reflect.get(globalThis, 'process');
+  if (typeof host !== 'object' || host === null || !('exitCode' in host)) return () => undefined;
+  const before: unknown = host.exitCode;
+  return () => {
+    Reflect.set(host, 'exitCode', before);
+  };
+}
+
+/** Runs the program in a started interpreter and says how it ended, limits aside. */
+function runProgram(options: PythonRunOptions, interpreter: Interpreter, output: Output, watch: Watch, deadline: number): PythonEnd {
+  // The time limit, and the way every limit stops the program: while the
+  // program runs, element 0 of this "buffer" reads as SIGINT once a limit has
+  // been hit. The interpreter reads it once every 50 passes through its loop
+  // and call checkpoints, and also writes 0 to it, which is ignored.
+  let running = false;
+  const poll = (): number => {
+    if (!running) return 0;
+    if (watch.stop().kind === 'None' && options.nowMs() >= deadline) watch.hit('Time');
+    return watch.stop().kind === 'Some' ? SIGINT : 0;
+  };
+  const signals = new Proxy(new Uint8Array(1), {
+    get: (target, key) => (key === '0' ? poll() : Reflect.get(target, key)),
+    set: () => true,
+  });
+
+  try {
+    interpreter.setStdout({ write: output.stdout });
+    interpreter.setStderr({ write: output.stderr });
+    // After the streams are set, because setting them creates device files.
+    const emscripten = parseEmscriptenFs(interpreter.FS);
+    if (emscripten.kind === 'None') throw new Error('the interpreter filesystem is not the expected Emscripten FS');
+    sealInMemoryTree(emscripten.value, [WORKSPACE_MOUNT, PYODIDE_PINS.sitePackages, SPECIAL_FILES]);
+    interpreter.setInterruptBuffer(signals);
+    const driver: unknown = interpreter.runPython(DRIVER);
+    if (!isDriver(driver)) throw new Error('the driver did not evaluate to a function');
+    running = true;
+    const status: unknown = driver(options.code, pythonDirectory(options.cwd), () => {
+      running = false;
+    });
+    if (typeof status !== 'number') throw new Error('the driver did not return an exit status');
+    return { kind: 'Exited', code: status };
+  } catch (thrown) {
+    const status = exitStatusOf(thrown);
+    return status.kind === 'Some' ? { kind: 'Exited', code: status.value } : { kind: 'Crashed', detail: describe(thrown) };
+  } finally {
+    running = false;
+  }
+}
+
+/**
+ * Runs `options.code` in a fresh interpreter and reports how it ended. Both
+ * trees are committed when the run ends, however it ends.
+ */
+export async function runPython(options: PythonRunOptions): Promise<PythonRun> {
+  const { limits, nowMs } = options;
+  const startedAt = nowMs();
+  const watch = createWatch();
+  const output = createOutput(limits.outputBytes, () => watch.hit('Output'));
+  const restoreHostExitCode = keepHostExitCode();
+
+  const started = await startInterpreter(options, output, watch);
+  const startMs = nowMs() - startedAt;
+
+  let end: PythonEnd;
+  let memoryBytes: number;
+  if (started.ok) {
+    end = runProgram(options, started.value.interpreter, output, watch, startedAt + limits.wallMs);
+    memoryBytes = started.value.memory.buffer.byteLength;
+  } else {
+    const failure = started.error;
+    end = failure.kind === 'MemoryCeiling' ? { kind: 'LimitExceeded', limit: 'Memory' } : { kind: 'Crashed', detail: failure.detail };
+    memoryBytes = failure.kind === 'Failed' && failure.memory.kind === 'Some' ? failure.memory.value.buffer.byteLength : 0;
+  }
+
+  // A limit that was hit is the outcome, whatever the program made of it.
+  const stop = watch.stop();
+  if (stop.kind === 'Some') end = { kind: 'LimitExceeded', limit: stop.value };
+
+  restoreHostExitCode();
+  // Process exit is a commit point (design 6.2).
+  options.workspace.commit();
+  options.sitePackages.commit();
+
+  const collected = output.collected();
+  return {
+    end,
+    stdout: collected.stdout,
+    stderr: collected.stderr,
+    usage: { memoryBytes, startMs, totalMs: nowMs() - startedAt },
+  };
+}

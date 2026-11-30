@@ -76,7 +76,7 @@ means the command-shell tool.
 |---|---|
 | P1 | The agent is TypeScript in strict mode. The core uses no host API at all; the imperative shell uses web-standard APIs plus each host's own. |
 | P2 | Runs in current Chrome, Firefox and Safari without cross-origin isolation. |
-| P3 | Runs on Node 24+ and on Deno. |
+| P3 | Runs on Node 26+ and on Deno. Node releases before 25 cannot deny network access to a process, so they cannot provide the containment section 11 requires. |
 | P4 | Runs on Cloudflare Workers with Durable Objects, inside the budgets in 3.8. |
 | P5 | Stretch, outside the gated plan: runs as a WASI component in wasmtime with a host-provided workspace. Its feasibility is not one of the assumptions in section 15. |
 | P6 | All host specifics live behind ports implemented by the imperative shell. The core imports no host API. |

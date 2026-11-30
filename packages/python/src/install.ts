@@ -1,0 +1,24 @@
+// The host-side half of this package: everything the `install` tool needs to
+// resolve, check and unpack wheels (requirement S10). Importing this entry
+// does not load Pyodide, so it can be used on the agent side, where the
+// interpreter never runs.
+
+export { PYODIDE_PINS } from './pins.ts';
+export type { PyodidePins } from './pins.ts';
+
+export { normalizePackageName, parsePyodideLock, resolveWheels } from './lock.ts';
+export type {
+  LockInfo,
+  LockPackage,
+  LockPackageKind,
+  PyodideLock,
+  WheelPin,
+  WheelResolveError,
+  WheelTarget,
+} from './lock.ts';
+
+export { installWheel } from './wheel.ts';
+export type { WheelInstallation, WheelInstallError, WheelInstallOptions } from './wheel.ts';
+
+export { extractZipEntry, readZipDirectory } from './zip.ts';
+export type { ZipCompression, ZipEntry, ZipError } from './zip.ts';

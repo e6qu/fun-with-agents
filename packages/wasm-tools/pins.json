@@ -1,0 +1,44 @@
+{
+  "quickjs": {
+    "source": {
+      "name": "QuickJS (Fabrice Bellard, Charlie Gordon)",
+      "version": "2026-06-04",
+      "url": "https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz",
+      "sha256": "b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a",
+      "license": "MIT"
+    },
+    "toolchain": {
+      "name": "wasi-sdk",
+      "version": "25.0",
+      "host": "x86_64-linux",
+      "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/wasi-sdk-25.0-x86_64-linux.tar.gz",
+      "sha256": "52640dde13599bf127a95499e61d6d640256119456d1af8897ab6725bcf3d89c",
+      "directory": "wasi-sdk-25.0-x86_64-linux",
+      "treeSha256": "c0b13aaebf1c13bfe5948bb79163c1f319140411e04e8c328fcf5c12376cbb0e",
+      "clang": "19.1.5",
+      "wasiLibc": "574b88da4815",
+      "license": "Apache-2.0 WITH LLVM-exception"
+    },
+    "patch": {
+      "file": "build/quickjs/quickjs-wasi.patch",
+      "sha256": "c734adc030fd611b951014b48718b2be1a45d9fc04fd81294faaabc264c71c39"
+    },
+    "shim": {
+      "file": "build/quickjs/shim.c",
+      "sha256": "40d70626e6ee9efc4cda4c74213924961d8dff65951c1f22bc6477034fc89f67"
+    },
+    "build": {
+      "target": "wasm32-wasip1",
+      "execModel": "reactor",
+      "sources": "quickjs.c libregexp.c libunicode.c cutils.c dtoa.c shim.c",
+      "cflags": "--target=wasm32-wasip1 -Oz -flto -g0 -mcpu=mvp -mmutable-globals -msign-ext -mnontrapping-fptoint -mbulk-memory -fvisibility=hidden -funsigned-char -fno-ident -D_GNU_SOURCE -DCONFIG_VERSION=\"2026-06-04\" -Wall -Wno-unused-parameter -Wno-sign-compare",
+      "ldflags": "--target=wasm32-wasip1 -Oz -mexec-model=reactor -lc-printscan-long-double -Wl,--lto-O2 -Wl,--gc-sections -Wl,--strip-all -Wl,--stack-first -Wl,-z,stack-size=1048576 -Wl,--max-memory=1073741824"
+    },
+    "output": {
+      "file": "dist/quickjs.wasm",
+      "sha256": "5fb6f2969aba6fd1d2e3ca7abd93932b471cf02271e681d7f395be15b773d69a",
+      "bytes": 591337,
+      "gzipBytes": 248814
+    }
+  }
+}
