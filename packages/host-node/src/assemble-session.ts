@@ -13,8 +13,7 @@ import { admitTools, createHookRunner, describeCatalogueError, loadCatalogue, mc
 import type { McpToolEntry } from '@fwa/ext';
 import { PositiveInt, ProjectMemory } from '@fwa/facts';
 import type { SqlStore } from '@fwa/facts';
-import { PYODIDE_PINS } from '@fwa/python';
-import { parsePyodideLock } from '@fwa/python/install';
+import { PYODIDE_PINS, parsePyodideLock } from '@fwa/python/install';
 import { DIRECTORY, Session, configCodec, createWheelInstaller, describeConfigError, parseConfig, recordedUsage, systemGraphs } from '@fwa/runtime';
 import type { Config, ModelProvider, OpenedRealm, RealmClient, SessionNotice, SessionToolHost, Store, Telemetry, Timers } from '@fwa/runtime';
 import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';

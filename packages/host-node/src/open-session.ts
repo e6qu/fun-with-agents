@@ -4,24 +4,19 @@
 // as it does on every host. Opening is also how a stopped or crashed session
 // comes back (K2).
 
-import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import type { Identity } from '@fwa/core';
+import { dirname, join } from 'node:path';
 import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { openNodeSqlStore } from '@fwa/facts/node';
 import type { Config, ModelProvider, Session, SessionNotice, SessionToolHost, Telemetry } from '@fwa/runtime';
-import type { SourceFile } from '@fwa/self';
 import type { ToolRegistry } from '@fwa/tools';
 import { SITE_PACKAGES, assembleSession, hostToolRegistry, parseSessionConfig } from './assemble-session.ts';
 import { NodeWorkspace } from './node-workspace.ts';
 import { nodeTimers } from './ports.ts';
 import type { RuntimeHost } from './runtime-host.ts';
+import { readSelfSources, repoRoot } from './self-sources.ts';
 import { openSqliteStore } from './sqlite-store.ts';
-
-const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(here, '../../..');
 
 /** The Node host's manifest (P7): every tool this build can run by itself. */
 export function nodeToolRegistry(): ToolRegistry<SessionToolHost> {
@@ -53,50 +48,6 @@ export interface NodeSession {
   readonly manifestJson: string;
 }
 
-function walk(directory: string, accept: (path: string) => boolean): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(directory).sort()) {
-    if (entry === 'node_modules' || entry.startsWith('.')) continue;
-    const full = join(directory, entry);
-    if (statSync(full).isDirectory()) out.push(...walk(full, accept));
-    else if (accept(full)) out.push(full);
-  }
-  return out;
-}
-
-function readSources(): SourceFile[] {
-  const files: SourceFile[] = [];
-  for (const packageName of readdirSync(join(repoRoot, 'packages')).sort()) {
-    const source = join(repoRoot, 'packages', packageName, 'src');
-    try {
-      statSync(source);
-    } catch {
-      continue;
-    }
-    for (const file of walk(source, (path) => path.endsWith('.ts'))) {
-      files.push({ path: relative(join(repoRoot, 'packages'), file), text: readFileSync(file, 'utf8') });
-    }
-  }
-  return files;
-}
-
-function readIdentity(host: RuntimeHost): Identity {
-  const root: unknown = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
-  const version = typeof root === 'object' && root !== null && 'version' in root && typeof root.version === 'string' ? root.version : '0.0.0';
-  const commit = host.commit(repoRoot);
-  return { name: 'fun-with-agents', version, commit: commit.kind === 'Some' ? commit.value : 'unversioned', host: host.name };
-}
-
-function packages(): { name: string; version: string }[] {
-  return readdirSync(join(repoRoot, 'packages'))
-    .sort()
-    .map((name) => {
-      const manifest: unknown = JSON.parse(readFileSync(join(repoRoot, 'packages', name, 'package.json'), 'utf8'));
-      const read = (key: string): string => (typeof manifest === 'object' && manifest !== null && key in manifest ? String(Reflect.get(manifest, key)) : '');
-      return { name: read('name'), version: read('version') };
-    });
-}
-
 export async function openNodeSession(options: NodeSessionOptions): Promise<NodeSession> {
   const config = parseSessionConfig(options.configText);
   // A browser's configuration names two origins and where its keys are; neither means anything here.
@@ -117,7 +68,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
   return assembleSession({
     session: options.session,
     config,
-    self: { identity: readIdentity(options.host), packages: packages(), sources: readSources(), design: readFileSync(join(repoRoot, 'docs/DESIGN.md'), 'utf8') },
+    self: readSelfSources(options.host.name, options.host.commit),
     store,
     facts: factStore.value,
     egress: (initialUsage) =>

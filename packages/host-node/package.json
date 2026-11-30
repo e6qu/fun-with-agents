@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./assemble": "./src/assemble-session.ts",
+    "./relay": "./src/cli-relay.ts",
     "./testing": "./src/testing.ts"
   },
   "bin": {
