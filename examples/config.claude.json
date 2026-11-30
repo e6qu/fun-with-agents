@@ -34,7 +34,17 @@
         "self_state",
         "self_events",
         "self_metrics",
-        "self_traces"
+        "self_traces",
+        "facts_assert",
+        "facts_retract",
+        "facts_verify",
+        "facts_register",
+        "facts_query",
+        "facts_neighbours",
+        "facts_path",
+        "facts_map",
+        "facts_search",
+        "facts_vocabulary"
       ],
       "paths": [
         {
@@ -81,6 +91,12 @@
         "glob",
         "grep",
         "stat",
+        "facts_query",
+        "facts_neighbours",
+        "facts_path",
+        "facts_map",
+        "facts_search",
+        "facts_vocabulary",
         "write_file",
         "edit_file",
         "make_dir",
@@ -134,7 +150,13 @@
         "list_dir",
         "glob",
         "grep",
-        "stat"
+        "stat",
+        "facts_query",
+        "facts_neighbours",
+        "facts_path",
+        "facts_map",
+        "facts_search",
+        "facts_vocabulary"
       ],
       "paths": [
         {
@@ -180,7 +202,13 @@
         "list_dir",
         "glob",
         "grep",
-        "stat"
+        "stat",
+        "facts_query",
+        "facts_neighbours",
+        "facts_path",
+        "facts_map",
+        "facts_search",
+        "facts_vocabulary"
       ],
       "paths": [
         {
@@ -226,7 +254,13 @@
         "list_dir",
         "glob",
         "grep",
-        "stat"
+        "stat",
+        "facts_query",
+        "facts_neighbours",
+        "facts_path",
+        "facts_map",
+        "facts_search",
+        "facts_vocabulary"
       ],
       "paths": [
         {
@@ -273,6 +307,12 @@
         "glob",
         "grep",
         "stat",
+        "facts_query",
+        "facts_neighbours",
+        "facts_path",
+        "facts_map",
+        "facts_search",
+        "facts_vocabulary",
         "run_code",
         "run_python"
       ],
@@ -500,6 +540,11 @@
   },
   "workingDirectory": "/workspace",
   "projectInstructions": [],
+  "facts": {
+    "maxPatterns": 8,
+    "maxDepth": 6,
+    "maxResults": 200
+  },
   "reviewer": {
     "provider": "anthropic",
     "model": "claude-opus-5-5",

@@ -41,6 +41,16 @@ export const ALL_TOOLS = [
   'self_events',
   'self_metrics',
   'self_traces',
+  'facts_assert',
+  'facts_retract',
+  'facts_verify',
+  'facts_register',
+  'facts_query',
+  'facts_neighbours',
+  'facts_path',
+  'facts_map',
+  'facts_search',
+  'facts_vocabulary',
 ];
 
 export const DEFAULT_EXAMPLE: ExampleOptions = {
@@ -52,7 +62,7 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   modelTurnsPerUserTurn: 60,
 };
 
-const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat'];
+const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat', 'facts_query', 'facts_neighbours', 'facts_path', 'facts_map', 'facts_search', 'facts_vocabulary'];
 
 /** The shipped role catalogue (D39, 20.7). */
 function catalogue(options: ExampleOptions): object[] {
@@ -136,6 +146,7 @@ export function exampleConfig(options: ExampleOptions): string {
       filesystem: { pageCacheBytes: 8_388_608, maxFileBytes: 67_108_864, maxLayerDepth: 16 },
       workingDirectory: '/workspace',
       projectInstructions: [],
+      facts: { maxPatterns: 8, maxDepth: 6, maxResults: 200 },
       reviewer: {
         provider: options.provider,
         model: options.model,

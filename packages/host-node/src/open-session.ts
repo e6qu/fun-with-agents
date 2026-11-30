@@ -17,8 +17,9 @@ import { Session, configCodec, describeConfigError, parseConfig } from '@fwa/run
 import type { Config, ModelProvider, SessionNotice, Telemetry } from '@fwa/runtime';
 import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { SourceFile } from '@fwa/self';
-import { agentTools, createRegistry, delegationTools, execTools, fileTools } from '@fwa/tools';
-import type { ToolHost, ToolRegistry } from '@fwa/tools';
+import { PositiveInt, ProjectMemory, openNodeSqlStore } from '@fwa/facts';
+import { agentTools, createRegistry, delegationTools, execTools, factsTools, fileTools } from '@fwa/tools';
+import type { FactsHost, ToolHost, ToolRegistry } from '@fwa/tools';
 import { compileQuickJs, quickJsVersion, quickJsWasmSha256 } from '@fwa/wasm-tools';
 import { NodeWorkspace } from './node-workspace.ts';
 import { nodeTimers } from './ports.ts';
@@ -28,8 +29,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../..');
 
 /** The Node host's manifest (P7): every tool this build can run. The shell is not among them. */
-export function nodeToolRegistry(): ToolRegistry<ToolHost> {
-  return createRegistry<ToolHost>([...fileTools, ...execTools.filter((tool) => tool.descriptor.name !== 'shell'), ...delegationTools, ...agentTools]);
+export function nodeToolRegistry(): ToolRegistry<ToolHost & FactsHost> {
+  return createRegistry<ToolHost & FactsHost>([...fileTools, ...execTools.filter((tool) => tool.descriptor.name !== 'shell'), ...delegationTools, ...agentTools, ...factsTools]);
 }
 
 /** Tools a program cannot call: those that start programs, and those that start or steer other agents. */
@@ -209,6 +210,24 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
     now: () => Date.now(),
   });
 
+  // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
+  const positive = (value: number, what: string): PositiveInt => {
+    if (PositiveInt.is(value)) return value;
+    throw new Error(`${what} must be a whole number of at least 1`);
+  };
+  const factStore = openNodeSqlStore(join(options.directory, 'facts.sqlite'));
+  if (!factStore.ok) throw new Error(`the project memory could not be opened: ${factStore.error.kind}`);
+  const facts = ProjectMemory.open(factStore.value, {
+    limits: {
+      maxPatterns: positive(config.facts.maxPatterns, 'facts.maxPatterns'),
+      maxDepth: positive(config.facts.maxDepth, 'facts.maxDepth'),
+      maxResults: positive(config.facts.maxResults, 'facts.maxResults'),
+    },
+    scanChunk: positive(256, 'scan chunk'),
+    systemGraphs: [],
+  });
+  if (!facts.ok) throw new Error(`the project memory could not be opened: ${facts.error.kind}`);
+
   const running = new Session({
     config,
     identity,
@@ -221,6 +240,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
     egress,
     providers: options.providers,
     tools,
+    facts: facts.value,
     manifest: summariseManifest(manifest),
     initialLayer: opened.root,
     notify: options.notify,

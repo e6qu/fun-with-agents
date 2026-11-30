@@ -106,6 +106,9 @@ importers:
       '@fwa/ext':
         specifier: workspace:*
         version: link:../ext
+      '@fwa/facts':
+        specifier: workspace:*
+        version: link:../facts
       '@fwa/provider-anthropic':
         specifier: workspace:*
         version: link:../provider-anthropic
@@ -184,6 +187,9 @@ importers:
       '@fwa/egress':
         specifier: workspace:*
         version: link:../egress
+      '@fwa/facts':
+        specifier: workspace:*
+        version: link:../facts
       '@fwa/self':
         specifier: workspace:*
         version: link:../self
@@ -211,6 +217,9 @@ importers:
       '@fwa/egress':
         specifier: workspace:*
         version: link:../egress
+      '@fwa/facts':
+        specifier: workspace:*
+        version: link:../facts
 
   packages/wasm-tools:
     dependencies:

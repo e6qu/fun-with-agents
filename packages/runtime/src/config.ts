@@ -85,6 +85,8 @@ export interface Config {
   readonly filesystem: { readonly pageCacheBytes: Count; readonly maxFileBytes: Count; readonly maxLayerDepth: Count };
   readonly workingDirectory: WorkspacePath;
   readonly projectInstructions: readonly WorkspacePath[];
+  /** Limits on fact-graph queries (22.4). A query over one is an error; results page. */
+  readonly facts: { readonly maxPatterns: Count; readonly maxDepth: Count; readonly maxResults: Count };
   readonly reviewer: ModelRef;
   readonly selfImprovement: { readonly mode: SelfImprovementMode };
 }
@@ -208,6 +210,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   filesystem: fields({ pageCacheBytes: wire.count, maxFileBytes: wire.count, maxLayerDepth: wire.count }),
   workingDirectory: wire.workspacePath,
   projectInstructions: list(wire.workspacePath),
+  facts: fields({ maxPatterns: wire.count, maxDepth: wire.count, maxResults: wire.count }),
   reviewer: wire.modelRef,
   selfImprovement: fields({ mode: oneOf(['off', 'report', 'propose']) }),
 });
@@ -267,6 +270,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
     if (limits.warn < 1 || limits.stop <= limits.warn) problems.push(`loops.${name}: stop must be greater than warn, and warn at least 1`);
   }
   if (config.compaction.mode === 'Handoff') problems.push('compaction.mode "Handoff" is not supported in this build');
+  if (config.facts.maxPatterns < 1 || config.facts.maxDepth < 1 || config.facts.maxResults < 1) problems.push('facts: every limit must be at least 1');
   if (config.offloadPreviewBytes > config.offloadBytes) problems.push('offloadPreviewBytes may not exceed offloadBytes');
   return problems;
 }

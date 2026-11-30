@@ -4,7 +4,7 @@
 // into the tool's input type and nowhere else (19.2).
 
 import { ToolName, ToolSource, unknownShape } from '@fwa/core';
-import type { ActorId, CallRef, LayerId, Millis, Payload, Result, RoleName, ToolDescriptor, ToolInvocation, ToolRunOutcome, WorkspacePath } from '@fwa/core';
+import type { ActorId, CallRef, EventSeq, LayerId, Millis, Payload, Result, RoleName, ToolDescriptor, ToolInvocation, ToolRunOutcome, WorkspacePath } from '@fwa/core';
 import { parseJsonBytes } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
 
@@ -20,6 +20,8 @@ export interface CallContext {
   readonly caller: CallRef;
   readonly layer: LayerId;
   readonly at: Millis;
+  /** The sequence number of the event that recorded this call. */
+  readonly seq: EventSeq;
 }
 
 /** A tool the core interprets: its parsed input becomes a typed invocation. */

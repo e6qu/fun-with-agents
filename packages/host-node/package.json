@@ -22,6 +22,7 @@
     "@fwa/provider-anthropic": "workspace:*",
     "@fwa/provider-openai": "workspace:*",
     "@fwa/self": "workspace:*",
-    "@fwa/ext": "workspace:*"
+    "@fwa/ext": "workspace:*",
+    "@fwa/facts": "workspace:*"
   }
 }

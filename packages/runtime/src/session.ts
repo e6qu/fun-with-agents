@@ -28,7 +28,7 @@ import { parseJson, wire } from '@fwa/codec';
 import type { EgressProxy } from '@fwa/egress';
 import { bugRecordCodec, coreFaultRecord } from '@fwa/self';
 import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
-import type { CallContext, ToolHost, ToolRegistry } from '@fwa/tools';
+import type { CallContext, FactsHost, FactsPort, ToolHost, ToolRegistry } from '@fwa/tools';
 import { actorSpec } from './actor-spec.ts';
 import { agentParameters, publicConfigJson } from './config.ts';
 import type { Config } from './config.ts';
@@ -54,7 +54,9 @@ export interface SessionDeps {
   readonly hooks: Hooks;
   readonly egress: EgressProxy;
   readonly providers: readonly ModelProvider[];
-  readonly tools: ToolRegistry<ToolHost>;
+  readonly tools: ToolRegistry<ToolHost & FactsHost>;
+  /** The project memory (D31): on the agent side, never in the sandbox. */
+  readonly facts: FactsPort;
   /** The self-manifest in brief, as JSON text; the whole of it is in `/self/manifest.json` (X1, X4). */
   readonly manifest: string;
   /** The writable layer a new session's main agent starts in. */
@@ -112,7 +114,7 @@ export class Session {
   private readonly directory: ActorRunner<DirectoryState, DirectoryMessage, DirectoryEvent>;
   private readonly spans: Span[] = [];
   private readonly aborts = new Map<string, AbortController>();
-  private readonly toolHost: ToolHost;
+  private readonly toolHost: ToolHost & FactsHost;
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
@@ -324,7 +326,7 @@ export class Session {
 
       case 'RunTool': {
         const tool = tools.find(body.tool);
-        const call: CallContext = { agent: actor, role: parameters.role.name, caller: body.caller, layer: body.layer, at: timers.now() };
+        const call: CallContext = { agent: actor, role: parameters.role.name, caller: body.caller, layer: body.layer, at: timers.now(), seq: seqOfEffect(effect.id) };
         const outcome =
           tool === undefined || tool.kind !== 'Agent'
             ? ({ kind: 'Failed', message: `"${body.tool}" is not a tool this host can run` } as const)
@@ -483,9 +485,10 @@ export class Session {
 
   // --- what agent-side tools may ask of the session -----------------------------------------
 
-  private makeToolHost(): ToolHost {
+  private makeToolHost(): ToolHost & FactsHost {
     const { store, config } = this.deps;
     return {
+      facts: this.deps.facts,
       searchHistory: (agent, query, limit) =>
         store
           .search(query, limit * 4)
@@ -526,9 +529,17 @@ function zeroMillis(now: Millis): Millis {
   return now;
 }
 
-import { MicroUsd } from '@fwa/core';
+import { EventSeq, MicroUsd } from '@fwa/core';
 
 function microUsd(value: number): MicroUsd {
   if (MicroUsd.is(value)) return value;
   throw new Error(`not an amount: ${value}`);
+}
+
+/** The sequence number of the event that recorded an effect: effect ids are derived from it. */
+function seqOfEffect(id: EffectId): EventSeq {
+  const match = /#(\d+):/.exec(id);
+  const value = match === null ? Number.NaN : Number(match[1]);
+  if (EventSeq.is(value)) return value;
+  throw new Error(`effect id "${id}" carries no sequence number`);
 }
