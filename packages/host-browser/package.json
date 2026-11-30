@@ -3,5 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "dependencies": { "@sqlite.org/sqlite-wasm": "3.54.1-build1" }
+  "dependencies": {
+    "@sqlite.org/sqlite-wasm": "3.54.1-build1",
+    "amaro": "1.1.11"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
 }

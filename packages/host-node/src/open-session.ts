@@ -99,6 +99,8 @@ function packages(): { name: string; version: string }[] {
 
 export async function openNodeSession(options: NodeSessionOptions): Promise<NodeSession> {
   const config = parseSessionConfig(options.configText);
+  // A browser's configuration names two origins and where its keys are; neither means anything here.
+  if (config.browser.kind !== 'NoBrowser') throw new Error('this configuration is for the browser host (browser.kind is "Browser"); on this host it must be "NoBrowser"');
 
   mkdirSync(join(options.directory, 'workspace'), { recursive: true });
   const store = openSqliteStore(join(options.directory, 'session.sqlite'));

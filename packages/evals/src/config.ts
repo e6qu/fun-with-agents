@@ -17,7 +17,13 @@ export interface ExampleOptions {
   readonly modelTurnsPerUserTurn: number;
   /** Files read at the start of every epoch, so they survive compaction (C6). */
   readonly projectInstructions: readonly string[];
+  /** Whether the configuration is for the browser host, and then its origins and how it reaches the network (7.3, 24.4). */
+  readonly browser: ExampleBrowser;
 }
+
+export type ExampleBrowser =
+  | { readonly kind: 'NoBrowser' }
+  | { readonly kind: 'Browser'; readonly appOrigin: string; readonly sandboxOrigin: string; readonly modelAccess: { readonly kind: 'relay'; readonly origin: string } | { readonly kind: 'local-key' } };
 
 export const ALL_TOOLS = [
   'read_file',
@@ -85,6 +91,7 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   injectedFacts: [],
   modelTurnsPerUserTurn: 60,
   projectInstructions: [],
+  browser: { kind: 'NoBrowser' },
 };
 
 const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat', 'facts_query', 'facts_neighbours', 'facts_path', 'facts_map', 'facts_search', 'facts_vocabulary'];
@@ -146,7 +153,12 @@ export function exampleConfig(options: ExampleOptions): string {
         maxRedirects: 3,
         maxResponseBytes: 10_000_000,
       },
-      secrets: { store: 'Environment', names: [{ id: 'model-key', variable: options.provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY' }] },
+      secrets: {
+        // In a browser that holds its own keys they are in the app origin's storage; everywhere else, in the environment of the process that runs the egress proxy.
+        store: options.browser.kind === 'Browser' && options.browser.modelAccess.kind === 'local-key' ? 'AppOriginStorage' : 'Environment',
+        names: [{ id: 'model-key', variable: options.provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY' }],
+      },
+      browser: options.browser,
       bounds: {
         modelTurnsPerUserTurn: options.modelTurnsPerUserTurn,
         modelTurnsPerSession: 500,

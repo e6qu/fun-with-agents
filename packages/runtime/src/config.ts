@@ -60,9 +60,40 @@ export interface HookConfig {
 
 export interface SecretSource {
   readonly id: SecretId;
-  /** The environment variable of the parent process that holds the value (24.4). */
+  /**
+   * The name the value is held under in the secret store (24.4): an
+   * environment variable of the process that runs the egress proxy, or an
+   * entry of the app origin's storage in a browser with `local-key`.
+   */
   readonly variable: string;
 }
+
+/** Where secret values are kept (24.4). `AppOriginStorage` exists only in a browser with `local-key` model access. */
+export type SecretStoreKind = 'Environment' | 'AppOriginStorage';
+
+/**
+ * How a browser's agent reaches the network (24.4). There is no default.
+ * `relay`: every outbound request goes to the relay at `origin`, which is the
+ * egress proxy and the only holder of secrets. `local-key`: the egress proxy
+ * runs in the app origin and the keys are in that origin's storage.
+ */
+export type ModelAccess = { readonly kind: 'relay'; readonly origin: string } | { readonly kind: 'local-key' };
+
+/**
+ * Whether this configuration is for the browser host (7.3), and if so on
+ * which two origins it runs. The origins are stated here so that the page,
+ * the dev server and the relay all hold the same ones.
+ */
+export type BrowserSetting =
+  | { readonly kind: 'NoBrowser' }
+  | {
+      readonly kind: 'Browser';
+      /** The origin of the page and the agent. Keys, when the browser holds any, live here. */
+      readonly appOrigin: string;
+      /** The origin of the workspace realm (section 11). It must be another origin than `appOrigin`. */
+      readonly sandboxOrigin: string;
+      readonly modelAccess: ModelAccess;
+    };
 
 export type SelfImprovementMode = 'off' | 'report' | 'propose';
 
@@ -119,7 +150,8 @@ export interface Config {
   readonly pythonWheels: { readonly baseUrl: string };
   readonly hooks: readonly HookConfig[];
   readonly egress: EgressParameters;
-  readonly secrets: { readonly store: 'Environment'; readonly names: readonly SecretSource[] };
+  readonly secrets: { readonly store: SecretStoreKind; readonly names: readonly SecretSource[] };
+  readonly browser: BrowserSetting;
   readonly bounds: RunBounds;
   readonly loops: LoopChecks;
   readonly deadlines: EffectDeadlines;
@@ -296,7 +328,11 @@ export const configCodec: Codec<Config> = fields<Config>({
   pythonWheels: fields({ baseUrl: string }),
   hooks: list(hookConfig),
   egress: egressParameters,
-  secrets: fields({ store: oneOf(['Environment']), names: list(fields<SecretSource>({ id: wire.secretId, variable: string })) }),
+  secrets: fields({ store: oneOf(['Environment', 'AppOriginStorage']), names: list(fields<SecretSource>({ id: wire.secretId, variable: string })) }),
+  browser: tagged<BrowserSetting, 'kind'>('kind', {
+    NoBrowser: {},
+    Browser: { appOrigin: string, sandboxOrigin: string, modelAccess: tagged<ModelAccess, 'kind'>('kind', { relay: { origin: string }, 'local-key': {} }) },
+  }),
   bounds: runBounds,
   loops: loopChecks,
   deadlines,
@@ -319,6 +355,40 @@ export const configCodec: Codec<Config> = fields<Config>({
   selfImprovement: fields({ mode: oneOf(['off', 'report', 'propose']) }),
   extensions,
 });
+
+/**
+ * An origin as a browser writes it: scheme, host and port, nothing after.
+ * Plain http is an origin only on the machine itself, where a browser still
+ * gives a page durable storage and workers.
+ */
+export function isWebOrigin(text: string): boolean {
+  return /^https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[1-9][0-9]{0,4})?$/.test(text) || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:[1-9][0-9]{0,4})?$/.test(text);
+}
+
+function checkBrowser(config: Config): readonly string[] {
+  const problems: string[] = [];
+  const browser = config.browser;
+  if (browser.kind === 'NoBrowser') {
+    if (config.secrets.store !== 'Environment') problems.push(`secrets.store "${config.secrets.store}" exists only in a browser; without one the store is "Environment"`);
+    return problems;
+  }
+  for (const [name, origin] of [
+    ['browser.appOrigin', browser.appOrigin],
+    ['browser.sandboxOrigin', browser.sandboxOrigin],
+  ] as const) {
+    if (!isWebOrigin(origin)) problems.push(`${name} must be an origin: https://host[:port], or http:// on localhost, with nothing after it`);
+  }
+  // Section 11: the sandbox is another origin, or it is no sandbox. This holds in development too.
+  if (browser.appOrigin === browser.sandboxOrigin) problems.push('browser.sandboxOrigin is the same origin as browser.appOrigin: the workspace realm must run on an origin of its own');
+  if (browser.modelAccess.kind === 'relay') {
+    if (!isWebOrigin(browser.modelAccess.origin)) problems.push('browser.modelAccess.origin must be an origin: https://host[:port], or http:// on localhost, with nothing after it');
+    if (browser.modelAccess.origin === browser.sandboxOrigin) problems.push('browser.modelAccess.origin is the sandbox origin: the relay holds the secrets and the sandbox must not');
+    if (config.secrets.store !== 'Environment') problems.push('with model access "relay" the secrets are the relay\'s: secrets.store must be "Environment"');
+  } else if (config.secrets.store !== 'AppOriginStorage') {
+    problems.push('with model access "local-key" the keys are in the app origin: secrets.store must be "AppOriginStorage"');
+  }
+  return problems;
+}
 
 export type ConfigError =
   | { readonly kind: 'Parse'; readonly error: ParseError }
@@ -400,6 +470,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   else if (judge.tier !== 'lead') problems.push(`acceptanceJudge.role "${judge.name}" is in the ${judge.tier} tier; a judge must be in the lead tier`);
   if (!/^https:\/\/[^/?#]+\/([^?#]*\/)?$/.test(config.pythonWheels.baseUrl)) problems.push('pythonWheels.baseUrl must be an https:// address that ends with "/" and has no query');
   problems.push(...checkExtensions(config, manifest));
+  problems.push(...checkBrowser(config));
   for (const problem of checkEgressParameters(config.egress)) problems.push(`egress: ${describeParameterProblem(problem)}`);
   for (const binding of config.egress.bindings) {
     if (!config.secrets.names.some((entry) => entry.id === binding.secret)) {

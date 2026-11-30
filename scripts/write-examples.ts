@@ -10,3 +10,12 @@ import { DEFAULT_EXAMPLE, EXTENSION_TOOLS, exampleConfig } from '../packages/eva
 const shipped = { ...DEFAULT_EXAMPLE, tools: [...DEFAULT_EXAMPLE.tools, ...EXTENSION_TOOLS], projectInstructions: ['/workspace/AGENTS.md', '/memory/MEMORY.md'] };
 writeFileSync(new URL('../examples/config.claude.json', import.meta.url), `${exampleConfig(shipped)}\n`);
 writeFileSync(new URL('../examples/config.openai.json', import.meta.url), `${exampleConfig({ ...shipped, provider: 'openai', model: 'gpt-5.2' })}\n`);
+
+// The browser host (7.3): the same agent on the development server's two origins, with the two ways
+// it can reach the network (24.4). A deployment states its own origins.
+const origins = { appOrigin: 'http://127.0.0.1:8787', sandboxOrigin: 'http://127.0.0.1:8788' };
+writeFileSync(
+  new URL('../examples/config.browser-relay.json', import.meta.url),
+  `${exampleConfig({ ...shipped, browser: { kind: 'Browser', ...origins, modelAccess: { kind: 'relay', origin: 'http://127.0.0.1:8789' } } })}\n`,
+);
+writeFileSync(new URL('../examples/config.browser-local-key.json', import.meta.url), `${exampleConfig({ ...shipped, browser: { kind: 'Browser', ...origins, modelAccess: { kind: 'local-key' } } })}\n`);
