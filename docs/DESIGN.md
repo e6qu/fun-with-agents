@@ -384,13 +384,14 @@ from the milestone that delivers the component it measures.
 | `host-node` | Node and Deno: confined child process, built-in SQLite, CLI, HTTP/WebSocket server, the relay for browser deployments |
 | `host-cloudflare` | Agent Durable Object, workspace facet, egress Worker, the relay for browser deployments, hibernating WebSockets, alarms |
 | `host-wasi` | Stretch: component build with a WIT-imported workspace |
+| `runtime` | Imperative shell shared by every host: the ports, the actor runner (durable mailbox, transactional outbox, deadlines, recovery), the session that performs effects, the configuration parser, and the protocol of the workspace channel |
 | `tools` | Built-in tools: file ops, shell, `run_code`, todo, memory, `recall`, `self`, `facts`, `install`, git over HTTPS, web fetch, and the agent tools `spawn`, `spawn_workflow`, `send`, `wait`, `cancel`, `list` |
 | `ext` | MCP client, skills loader, hook runner, wasm tool plugins |
 | `ui-web` | Chat, tool cards, diff view, file tree, terminal, agent tree |
 | `evals` | Scripted-model fixtures, task suite, resumption, containment and budget tests |
 
-The `host-*`, `provider-*`, `python` and `workspace-host` packages are the imperative
-shell. The core packages import nothing but each other; CI rejects any other import,
+The `host-*`, `provider-*`, `runtime`, `python` and `workspace-host` packages are the
+imperative shell. The core packages import nothing but each other; CI rejects any other import,
 any `async` function, and any use of the clock, random numbers or globals in them.
 
 ### 5.2 Ports
@@ -510,11 +511,16 @@ Cloudflare manifest in v1, because there the hard limit alone would be the only 
 
 ### 8.1 Events
 
-`user_message`, `assistant_message`, `tool_call`, `tool_result`, `tool_outcome_unknown`,
-`policy_denied`, `egress_request`, `limit_reached`, `loop_detected`,
-`hook_verdict`, `compaction`, `epoch_start`, `spawn`,
-`mail_in`, `mail_out`, `checkpoint`, `process_killed`, `stopped`, `error`,
-`bug_recorded`, `review_finding`. A workflow actor has its own events:
+`user_message`, `model_call`, `assistant_message`, `hook_call`, `hook_verdict`,
+`tool_call`, `host_call`, `tool_result`, `tool_outcome_unknown`, `policy_denied`,
+`egress_request`, `limit_reached`, `loop_detected`, `compaction`, `epoch_start`,
+`layer_changed`, `spawn`, `mail_in`, `mail_out`, `checkpoint`, `process_killed`,
+`stopped`, `error`, `bug_recorded`, `review_finding`.
+
+Every decision the core makes is an event, so that `apply` decides nothing: a
+requested model call is `model_call`, a requested hook is `hook_call`, a tool call a
+running program asks for is `host_call`, and a snapshot or rewind that moves the agent
+to another layer is `layer_changed`. A workflow actor has its own events:
 `workflow_started`, `node_started`, `node_succeeded`, `node_failed`, `node_skipped`,
 `node_cancelled`, `workflow_finished`. The project-memory actor has
 `fact_asserted`, `fact_verified`, `fact_superseded`, `fact_retracted` and
@@ -534,7 +540,10 @@ Stream deltas are sent to clients but only final messages are persisted.
   Each carries its own timestamp and ids.
 - **Effects** (outputs): `CallModel`, `RunTool`, `RunHook`, `Egress`, `WorkspaceOp`,
   `SendMail`, `SpawnAgent`, `RecordLink`, `SetTimer`. Each carries an idempotency key
-  and a deadline (K4).
+  and a deadline (K4), and says whether an answer is awaited. An awaited effect is
+  answered by a message, and one left unanswered is reported in `Resumed`. A detached
+  effect is complete once delivered; after a crash the imperative shell delivers it
+  again under the same key, and only a failure comes back.
 - Both sets are closed. Every effect names the messages that may answer it, failure
   included. A message the current state does not expect is an error.
 
@@ -938,8 +947,8 @@ Each place data enters has exactly one parser, producing one domain type:
 - **JSON Schema is an output, not a type.** Vendor tool definitions and the
   self-manifest schemas are generated from codecs.
 - **Third-party tool schemas** arrive as JSON Schema text and are parsed into
-  `TypeShape`, a small closed union (string, number, boolean, list, fields, union,
-  unknown). Code-mode stubs are generated from `TypeShape`.
+  `TypeShape`, a small closed union (string, number, boolean, literal, list, fields,
+  union, unknown). Code-mode stubs are generated from `TypeShape`.
 - Codecs are pure functions. They live at the boundary, in `codec` and in each host
   and provider package, never in the domain.
 

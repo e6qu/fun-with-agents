@@ -582,14 +582,14 @@ test('a bound secret that cannot be read stops every request before the transpor
   const missing: Secrets = { read: (id) => (id === 'model-key' ? Promise.resolve(err({ kind: 'SecretMissing', id })) : secrets.read(id)) };
   const proxy = createEgressProxy({ parameters: parameters(), secrets: missing, transport: fake.transport, initialUsage: NO_USAGE });
   const outcome = await proxy.request(request('GET', 'https://docs.example.com/guide'), never);
-  assert.deepEqual(outcome.kind === 'TransportFailed' ? outcome.detail : outcome.kind, 'secret model-key is not available; nothing was sent');
+  assert.deepEqual(outcome.kind === 'Denied' ? outcome.denial : outcome.kind, { kind: 'SecretUnavailable', secret: 'model-key' });
   assert.deepEqual(outcome.records[0].rule, { kind: 'Matched', id: 'docs' });
   assert.equal(fake.sent.length, 0);
 
   const empty: Secrets = { read: () => Promise.resolve({ ok: true, value: '' }) };
   const withEmpty = createEgressProxy({ parameters: parameters(), secrets: empty, transport: fake.transport, initialUsage: NO_USAGE });
   const second = await withEmpty.request(request('GET', 'https://docs.example.com/guide'), never);
-  assert.deepEqual(second.kind === 'TransportFailed' ? second.detail : second.kind, 'secret github-token is empty; nothing was sent');
+  assert.deepEqual(second.kind === 'Denied' ? second.denial : second.kind, { kind: 'SecretUnavailable', secret: 'github-token' });
   assert.equal(fake.sent.length, 0);
 });
 

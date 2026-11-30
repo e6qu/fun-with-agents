@@ -1,0 +1,29 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      # Install scripts are disabled in .npmrc; the lockfile is the only source of versions (O7).
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run lint
+      - name: Fetch the wheels the Python tests install
+        run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
+      - name: Check that the committed QuickJS binary matches its pin
+        run: sha256sum --check quickjs.wasm.sha256
+        working-directory: packages/wasm-tools/dist
+      - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test

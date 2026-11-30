@@ -136,6 +136,7 @@ export function redactDenial(patterns: SecretPatterns, denial: EgressDenial): Eg
     case 'MalformedUrl':
       return { kind: 'MalformedUrl', url: redactUrlTextWith(patterns, denial.url).text, detail: denial.detail };
     case 'SecretInRequest':
+    case 'SecretUnavailable':
     case 'BudgetExceeded':
     case 'TooManyRedirects':
     case 'ResponseTooLarge':
@@ -223,6 +224,8 @@ export function describeDenial(denial: EgressDenial): string {
       return `egress denied: ${denial.detail}: ${denial.url}`;
     case 'SecretInRequest':
       return `egress denied: the request to ${denial.host} contains the value of secret ${denial.secret}, which is not bound to that host`;
+    case 'SecretUnavailable':
+      return `egress denied: secret ${denial.secret} is bound in configuration but could not be read from the secret store`;
     case 'BudgetExceeded':
       return `egress denied: the ${budgetWord(denial.budget)} budget of the ${denial.scope === 'Session' ? 'session' : 'role'} is exhausted`;
     case 'TooManyRedirects':

@@ -329,6 +329,7 @@ export const egressDenial: Codec<EgressDenial> = tagged<EgressDenial, 'kind'>('k
   NotHttps: { url: string },
   MalformedUrl: { url: string, detail: string },
   SecretInRequest: { secret: secretId, host: string },
+  SecretUnavailable: { secret: secretId },
   BudgetExceeded: { scope: oneOf(['Session', 'Role']), budget: oneOf(['Requests', 'Bytes', 'Spend']) },
   TooManyRedirects: { limit: integer },
   ResponseTooLarge: { limit: integer },

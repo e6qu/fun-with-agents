@@ -1,0 +1,221 @@
+{
+  "roles": [
+    {
+      "name": "lead",
+      "tier": "lead",
+      "instructions": "You are a careful software engineer. Work in small verified steps.",
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "list_dir",
+        "glob",
+        "grep",
+        "stat",
+        "make_dir",
+        "remove",
+        "move",
+        "snapshot",
+        "rewind",
+        "todo",
+        "run_code",
+        "run_python",
+        "web_fetch",
+        "recall",
+        "self_describe",
+        "self_config",
+        "self_state",
+        "self_events",
+        "self_metrics",
+        "self_traces"
+      ],
+      "paths": [
+        {
+          "prefix": "/workspace",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/memory",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/self",
+          "access": "Read"
+        },
+        {
+          "prefix": "/tools",
+          "access": "Read"
+        },
+        {
+          "prefix": "/.agent/offload",
+          "access": "Read"
+        }
+      ],
+      "model": {
+        "provider": "anthropic",
+        "model": "claude-opus-5-5",
+        "maxOutputTokens": 16000,
+        "effort": "high",
+        "pricing": {
+          "inputPerMillion": 4000000,
+          "outputPerMillion": 20000000,
+          "cacheReadPerMillion": 200000,
+          "cacheWritePerMillion": 5000000
+        }
+      }
+    }
+  ],
+  "rootRole": "lead",
+  "sources": [
+    {
+      "source": "builtin",
+      "style": "Direct"
+    }
+  ],
+  "hooks": [],
+  "egress": {
+    "rules": [
+      {
+        "id": "model",
+        "roles": [
+          "lead"
+        ],
+        "host": "api.anthropic.com",
+        "methods": [
+          "POST"
+        ],
+        "pathPrefix": "/v1/messages"
+      }
+    ],
+    "bindings": [
+      {
+        "secret": "model-key",
+        "hosts": [
+          "api.anthropic.com"
+        ],
+        "attach": {
+          "kind": "Header",
+          "header": "authorization",
+          "prefix": "Bearer "
+        },
+        "roles": [
+          "lead"
+        ]
+      }
+    ],
+    "budgets": {
+      "perSession": {
+        "requests": 2000,
+        "bytes": 500000000,
+        "spend": 50000000
+      },
+      "perRole": [
+        {
+          "role": "lead",
+          "budget": {
+            "requests": 2000,
+            "bytes": 500000000,
+            "spend": 50000000
+          }
+        }
+      ]
+    },
+    "maxRedirects": 3,
+    "maxResponseBytes": 10000000
+  },
+  "secrets": {
+    "store": "Environment",
+    "names": [
+      {
+        "id": "model-key",
+        "variable": "ANTHROPIC_API_KEY"
+      }
+    ]
+  },
+  "bounds": {
+    "modelTurnsPerUserTurn": 60,
+    "modelTurnsPerSession": 500,
+    "toolCallsPerModelTurn": 20,
+    "wallMsPerUserTurn": 1800000,
+    "wallMsPerSession": 14400000,
+    "tokensPerSession": 20000000,
+    "spendPerSession": 50000000,
+    "spawnsPerAgent": 8,
+    "spawnDepth": 2,
+    "stopDenialsPerUserTurn": 3
+  },
+  "loops": {
+    "window": 30,
+    "identicalCall": {
+      "warn": 3,
+      "stop": 6
+    },
+    "cycle": {
+      "warn": 3,
+      "stop": 6
+    },
+    "noProgress": {
+      "warn": 6,
+      "stop": 10
+    },
+    "repeatedFailure": {
+      "warn": 3,
+      "stop": 6
+    },
+    "editReverting": {
+      "warn": 2,
+      "stop": 4
+    },
+    "repeatedSpawn": {
+      "warn": 2,
+      "stop": 3
+    }
+  },
+  "deadlines": {
+    "callModel": 600000,
+    "runTool": 60000,
+    "runHook": 2000,
+    "egress": 60000,
+    "workspaceOp": 30000,
+    "exec": 180000,
+    "delivery": 10000
+  },
+  "crashLoopLimit": 3,
+  "modelRetries": 2,
+  "compaction": {
+    "mode": "SummariseWithRecall",
+    "thresholdTokens": 150000,
+    "keepRecentRounds": 2
+  },
+  "checkpointInterval": 200,
+  "offloadBytes": 30000,
+  "offloadPreviewBytes": 2000,
+  "processLimits": {
+    "wallMs": 120000,
+    "memoryBytes": 268435456,
+    "outputBytes": 200000,
+    "hostCalls": 200
+  },
+  "filesystem": {
+    "pageCacheBytes": 8388608,
+    "maxFileBytes": 67108864,
+    "maxLayerDepth": 16
+  },
+  "workingDirectory": "/workspace",
+  "projectInstructions": [],
+  "reviewer": {
+    "provider": "anthropic",
+    "model": "claude-opus-5-5",
+    "maxOutputTokens": 16000,
+    "effort": "high",
+    "pricing": {
+      "inputPerMillion": 4000000,
+      "outputPerMillion": 20000000,
+      "cacheReadPerMillion": 200000,
+      "cacheWritePerMillion": 5000000
+    }
+  },
+  "selfImprovement": {
+    "mode": "off"
+  }
+}

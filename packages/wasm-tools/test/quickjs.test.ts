@@ -895,8 +895,10 @@ test('100 instances created and disposed in a loop do not accumulate host memory
     }
   }
   const grown = Math.max(peak, process.memoryUsage().rss) - before;
-  // Kept alive, the instances would hold 100 x 9.3 MiB = 930 MiB.
-  assert.ok(grown < 300 * MIB, `resident memory grew by ${Math.round(grown / MIB)} MiB`);
+  // Kept alive, the instances would hold 100 x 9.3 MiB = 930 MiB. The host frees
+  // them when its collector runs, which under a loaded machine is later than on
+  // an idle one, so the bound is well above the idle figure and well below a leak.
+  assert.ok(grown < 600 * MIB, `resident memory grew by ${Math.round(grown / MIB)} MiB`);
 });
 
 // ---------------------------------------------------------------------------

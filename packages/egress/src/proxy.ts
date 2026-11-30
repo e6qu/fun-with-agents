@@ -107,7 +107,7 @@ interface Loaded {
   readonly values: readonly SecretValue[];
   readonly patterns: SecretPatterns;
   /** Why the proxy cannot work: a secret named by a binding could not be read. */
-  readonly unavailable: Option<string>;
+  readonly unavailable: Option<SecretId>;
 }
 
 type BodyEvent =
@@ -204,12 +204,12 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
   const loadSecrets = async (): Promise<Loaded> => {
     const reads = await Promise.all(secretIds.map(async (id) => ({ id, read: await secrets.read(id) })));
     const values: SecretValue[] = [];
-    let unavailable: Option<string> = none;
+    let unavailable: Option<SecretId> = none;
     for (const { id, read } of reads) {
       if (read.ok && read.value !== '') {
         values.push({ id, value: read.value });
       } else if (unavailable.kind === 'None') {
-        unavailable = some(read.ok ? `secret ${id} is empty` : `secret ${id} is not available`);
+        unavailable = some(id);
       }
     }
     return { values, patterns: compileSecretPatterns(values), unavailable };
@@ -240,7 +240,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
         kind: 'NotSent',
         request,
         rule: matchRule(parameters.rules, request.role, request.method, request.url),
-        refusal: { kind: 'TransportFailed', detail: `${loaded.unavailable.value}; nothing was sent` },
+        refusal: { kind: 'Denied', denial: { kind: 'SecretUnavailable', secret: loaded.unavailable.value } },
       });
     }
 

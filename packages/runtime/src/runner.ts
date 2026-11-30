@@ -92,6 +92,7 @@ export class ActorRunner<S, M, E> {
         detail: `recovery failed ${attempts - 1} times at event ${at}`,
       });
       this.append(events);
+      this.host.committed(this.id, events);
       return;
     }
 
@@ -193,7 +194,6 @@ export class ActorRunner<S, M, E> {
       }),
     );
     this.current = fold(this.binding.actor.apply, this.current, events);
-    this.host.committed(this.id, events);
   }
 
   private pump(): void {
@@ -222,6 +222,7 @@ export class ActorRunner<S, M, E> {
             this.append(events);
             store.dequeue(next.value.id);
           });
+          this.host.committed(this.id, events);
           this.host.faulted(this.id, detail, 0, next.value.body);
           break;
         }
@@ -240,6 +241,8 @@ export class ActorRunner<S, M, E> {
           }
           store.dequeue(next.value.id);
         });
+        // Clients hear of events only once they are durable.
+        this.host.committed(this.id, events);
         for (const effect of effects) this.dispatch(effect);
       }
     } finally {

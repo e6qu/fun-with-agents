@@ -89,6 +89,8 @@ export type EgressDenial =
   | { readonly kind: 'NotHttps'; readonly url: string }
   | { readonly kind: 'MalformedUrl'; readonly url: string; readonly detail: string }
   | { readonly kind: 'SecretInRequest'; readonly secret: SecretId; readonly host: string }
+  /** A secret bound in configuration could not be read from the store. Nothing is sent without it. */
+  | { readonly kind: 'SecretUnavailable'; readonly secret: SecretId }
   | { readonly kind: 'BudgetExceeded'; readonly scope: 'Session' | 'Role'; readonly budget: 'Requests' | 'Bytes' | 'Spend' }
   | { readonly kind: 'TooManyRedirects'; readonly limit: number }
   | { readonly kind: 'ResponseTooLarge'; readonly limit: number };

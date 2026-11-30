@@ -1,0 +1,109 @@
+# Implementation status
+
+[DESIGN.md](DESIGN.md) is the source of truth for what the agent is. This file says
+how much of it exists, what was measured, and what is still open. It is updated with
+the code.
+
+## What runs today
+
+On Node 26, from source:
+
+- A single agent with the full turn loop: model calls, tool calls with policy, hooks,
+  run bounds, loop checks, compaction, checkpoints and recovery.
+- The workspace in a confined child process: the SQLite filesystem with layers,
+  QuickJS for code mode, Pyodide for Python, time, memory and output limits, and the
+  hard kill.
+- The egress proxy in front of all traffic, model calls included, attaching secrets
+  by destination and redacting them from responses.
+- Claude and OpenAI through their official SDKs.
+- `/self`, the `self` tools, the self-manifest, and bug records for core faults.
+- A command line: `node packages/host-node/src/cli.ts run|chat|log`.
+
+```bash
+pnpm install
+```
+
+```bash
+bash scripts/fetch-test-wheels.sh
+```
+
+```bash
+pnpm run check
+```
+
+```bash
+ANTHROPIC_API_KEY=... node packages/host-node/src/cli.ts run --config examples/config.claude.json --dir ./session "Write hello.py and run it."
+```
+
+The examples in `examples/` are written by `scripts/write-examples.ts` from the same
+builder the tests use. The model named in `config.openai.json` is a placeholder to
+edit.
+
+No run against a live model has been made from this repository yet: every test uses
+a scripted model or a fake network transport, so nothing here needed a key.
+
+## Assumptions (design section 15)
+
+| # | Status | Evidence |
+|---|---|---|
+| V1 | Not tested | Needs the Cloudflare host. |
+| V2 | Partly | QuickJS is 591 KB raw, 249 KB gzipped, with no WASI imports. CPU and memory on Cloudflare are not measured. |
+| V3 | Not tested | Needs the browser host. |
+| V4 | Not tested | Deno is not installed where this was built. |
+| V5 | Confirmed on Node | 10,000 files, 50 MiB: grep over everything in about 0.4 s cold, page cache at its 8 MiB limit. Process RSS on Node is not bounded by the cache budget (SQLite and V8 allocate per read); to be re-checked on Cloudflare. `packages/workspace-host/bench/v5.ts`. |
+| V6 | Not tested | Bundle and startup-heap size of the two SDKs are not measured. |
+| V7 | Confirmed on Node | numpy imports from site-packages on the SQLite-backed filesystem in a fresh interpreter. |
+| V8 | Confirmed, cooperative only | Deadline through the interpreter's interrupt check and a ceiling on wasm memory growth, both from the same thread. Long C-level calls (`time.sleep`, large numpy operations) are not interrupted; the hard kill covers them, as 7.1 expects. Memory outside the wasm heap is not covered by the ceiling. |
+| V9 | **False on Node 24, true on Node 25 and later.** Deno not tested | Node 24's permission model does not deny network access. The owner chose Node 26 as the minimum; P3 was changed. |
+| V10 | Not tested | Needs the Cloudflare host. Pyodide with numpy is about 8.9 MiB compressed against the 10 MB budget. |
+| V11 | Half | Type-checking the core inside QuickJS works: 6 to 8 s and about 107 MiB of wasm memory for 27 files. Running the core tests inside the sandbox is not done. That memory is tight for Cloudflare. |
+| V12 | Measured | Parsing 1,000 TypeScript files in QuickJS takes 30 to 40 s in 60 MiB. Whether that is "inside the executor limits" depends on the configured time limit. The Python indexer is not measured. |
+| V13 | Confirmed | Both SDKs take an injected `fetch` and a placeholder key. Neither sends an idempotency key by itself; the adapters add the header. Whether Anthropic's API deduplicates on it is not verified. |
+
+M0's exit criterion is "every assumption confirmed". It is not met: V1, V3, V4, V6
+and V10 need hosts that do not exist yet.
+
+## Milestones
+
+| # | State |
+|---|---|
+| M0 | Repo and CI in place. Spikes done for V2, V5, V7, V8, V9, V11 (half), V12, V13. |
+| M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Not done: the browser host, the relay, the evaluation harness beyond the tests, a run against live models. |
+| M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. Not done: the shell and its command language, WASI tools, the host-side package `install` tool (its pure parts exist in `python`), numpy through the agent end to end. |
+| M3 | Compaction, offload and the fact graph package exist. Not wired: the `facts` tools, the memory tools, the code indexers, handoff mode. |
+| M4 | Types only (briefs, roles, the directory actor). Spawning, mail between agents, workflows and acceptance checks are not implemented; the agent tools answer "not supported". |
+| M5 to M8 | Not started. |
+
+## Where the implementation departs from the design, or decided something it left open
+
+- **More events than 8.1 listed** (`model_call`, `hook_call`, `host_call`,
+  `layer_changed`), a `Failed` stop reason, a `Literal` shape, and a `runtime`
+  package. DESIGN.md has been updated for each.
+- **A missing bound secret is a typed denial** (`SecretUnavailable`), not a transport
+  failure, so it is not retried.
+- **`self_describe` returns the manifest in brief.** The whole manifest is too large
+  for context; it is `/self/manifest.json`.
+- **`/self` is written when a workspace is created.** It is not refreshed when the
+  agent is upgraded under an existing session, and its hash is not re-checked on open
+  (X2).
+- **Egress budgets restart at zero when a session is reopened.** They should be
+  rebuilt from the `egress_request` events.
+- **The model switch (9.3) is accepted only between turns.**
+- **Session-start hooks cannot deny.** They may add context; a failure stops the agent.
+- **Messages sent with priority `Later`** wait in the mailbox until no turn is open.
+- **Merge conflicts** are paths both sides changed to different content; identical
+  changes on both sides merge.
+- **Python:** `os.utime` is not supported (so `shutil.copy2` fails), `asyncio.run`
+  raises, and Pyodide's loader is entered through an experimental option. See the
+  comments in `packages/python`.
+- **On Node, Pyodide asks for an internal (`process.binding`) that the permission
+  model blocks.** The realm answers it with the public `fs.constants` and nothing else.
+- **The purity checker** (`scripts/check-core.ts`) allows type assertions in exactly
+  one file, the generic codec combinators.
+
+## Not started
+
+Browser, Deno, Cloudflare and wasmtime hosts; the web UI; MCP, skills and wasm tool
+plugins; subagents and workflows; the fact-graph tools and indexers; self-improvement
+in `report` and `propose` modes; the evaluation suite with graders and held-out tasks;
+bundle-size and heap budgets in CI.

@@ -56,6 +56,8 @@ export function describeEgressDenial(denial: EgressDenial): string {
       return `malformed URL (${denial.detail})`;
     case 'SecretInRequest':
       return `the request carries secret "${denial.secret}", which is not bound to ${denial.host}`;
+    case 'SecretUnavailable':
+      return `secret "${denial.secret}" is bound in configuration but could not be read from the secret store`;
     case 'BudgetExceeded':
       return `the ${denial.scope === 'Session' ? 'session' : 'role'} egress budget for ${denial.budget.toLowerCase()} is exhausted`;
     case 'TooManyRedirects':
