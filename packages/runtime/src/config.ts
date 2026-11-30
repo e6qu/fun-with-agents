@@ -1,0 +1,336 @@
+// Configuration (section 12): parsed once at startup into `Config`, an
+// immutable value. Every setting is required and has no default; a missing one
+// is an error naming the key (principle 3). The sandbox parameters (3.14) are
+// part of it and are out of the agent's reach: nothing in the core's closed
+// sets of messages, effects or tools carries a change to them (L3).
+
+import { HOOK_POINTS, err, ok } from '@fwa/core';
+import type {
+  AgentParameters,
+  CompactionSettings,
+  Count,
+  EffectDeadlines,
+  EgressBudget,
+  EgressParameters,
+  EgressRule,
+  HookDefinition,
+  HookFilter,
+  HookName,
+  HookPoint,
+  Identity,
+  LayerId,
+  LoopChecks,
+  LoopThreshold,
+  ModelRef,
+  NonEmptyArray,
+  PathRule,
+  ProcessLimits,
+  Result,
+  RoleDefinition,
+  RoleName,
+  RunBounds,
+  Scope,
+  SecretAttachment,
+  SecretBinding,
+  SecretId,
+  SessionId,
+  Task,
+  ToolDescriptor,
+  ToolSourceStyle,
+  WorkspacePath,
+  ActorId,
+} from '@fwa/core';
+import { fields, list, nonEmptyList, oneOf, parseJson, string, tagged, wire } from '@fwa/codec';
+import type { Codec, ParseError } from '@fwa/codec';
+import { checkEgressParameters, describeParameterProblem } from '@fwa/egress';
+
+export interface HookConfig {
+  readonly name: HookName;
+  readonly points: NonEmptyArray<HookPoint>;
+  readonly filter: HookFilter;
+  /** JavaScript: the body of a function of `event` that returns a verdict (26.3). */
+  readonly source: string;
+}
+
+export interface SecretSource {
+  readonly id: SecretId;
+  /** The environment variable of the parent process that holds the value (24.4). */
+  readonly variable: string;
+}
+
+export type SelfImprovementMode = 'off' | 'report' | 'propose';
+
+export interface Config {
+  /** The role catalogue, with tiers (20.2, 20.7). */
+  readonly roles: NonEmptyArray<RoleDefinition>;
+  /** The role of the session's main agent. */
+  readonly rootRole: RoleName;
+  /** Calling style per tool source (T2). */
+  readonly sources: readonly ToolSourceStyle[];
+  readonly hooks: readonly HookConfig[];
+  readonly egress: EgressParameters;
+  readonly secrets: { readonly store: 'Environment'; readonly names: readonly SecretSource[] };
+  readonly bounds: RunBounds;
+  readonly loops: LoopChecks;
+  readonly deadlines: EffectDeadlines;
+  /** K7: how many times recovery may fail at one log position. */
+  readonly crashLoopLimit: Count;
+  /** How many times an identical model request may be repeated after a transient failure (principle 2). */
+  readonly modelRetries: Count;
+  readonly compaction: CompactionSettings;
+  readonly checkpointInterval: Count;
+  readonly offloadBytes: Count;
+  readonly offloadPreviewBytes: Count;
+  readonly processLimits: ProcessLimits;
+  readonly filesystem: { readonly pageCacheBytes: Count; readonly maxFileBytes: Count; readonly maxLayerDepth: Count };
+  readonly workingDirectory: WorkspacePath;
+  readonly projectInstructions: readonly WorkspacePath[];
+  readonly reviewer: ModelRef;
+  readonly selfImprovement: { readonly mode: SelfImprovementMode };
+}
+
+function scope<T>(item: Codec<T>): Codec<Scope<T>> {
+  return tagged<Scope<T>, 'kind'>('kind', { Any: {}, Only: { values: nonEmptyList(item) } });
+}
+
+const hookFilter: Codec<HookFilter> = fields<HookFilter>({
+  tools: scope(wire.toolName),
+  roles: scope(wire.roleName),
+  hosts: scope(wire.hostName),
+});
+
+const hookConfig: Codec<HookConfig> = fields<HookConfig>({
+  name: wire.hookName,
+  points: nonEmptyList(oneOf(HOOK_POINTS)),
+  filter: hookFilter,
+  source: string,
+});
+
+const pathRule: Codec<PathRule> = fields<PathRule>({ prefix: wire.workspacePath, access: oneOf(['Read', 'ReadWrite']) });
+
+const roleDefinition: Codec<RoleDefinition> = fields<RoleDefinition>({
+  name: wire.roleName,
+  tier: oneOf(['lead', 'economy']),
+  instructions: string,
+  tools: list(wire.toolName),
+  paths: list(pathRule),
+  model: wire.modelRef,
+});
+
+const egressRule: Codec<EgressRule> = fields<EgressRule>({
+  id: string,
+  roles: nonEmptyList(wire.roleName),
+  host: wire.hostName,
+  methods: nonEmptyList(wire.httpMethod),
+  pathPrefix: string,
+});
+
+const secretAttachment: Codec<SecretAttachment> = tagged<SecretAttachment, 'kind'>('kind', {
+  Header: { header: string, prefix: string },
+  Basic: { username: string },
+});
+
+const secretBinding: Codec<SecretBinding> = fields<SecretBinding>({
+  secret: wire.secretId,
+  hosts: nonEmptyList(wire.hostName),
+  attach: secretAttachment,
+  roles: nonEmptyList(wire.roleName),
+});
+
+const egressBudget: Codec<EgressBudget> = fields<EgressBudget>({ requests: wire.count, bytes: wire.count, spend: wire.microUsd });
+
+const egressParameters: Codec<EgressParameters> = fields<EgressParameters>({
+  rules: list(egressRule),
+  bindings: list(secretBinding),
+  budgets: fields({ perSession: egressBudget, perRole: list(fields({ role: wire.roleName, budget: egressBudget })) }),
+  maxRedirects: wire.count,
+  maxResponseBytes: wire.count,
+});
+
+const runBounds: Codec<RunBounds> = fields<RunBounds>({
+  modelTurnsPerUserTurn: wire.count,
+  modelTurnsPerSession: wire.count,
+  toolCallsPerModelTurn: wire.count,
+  wallMsPerUserTurn: wire.count,
+  wallMsPerSession: wire.count,
+  tokensPerSession: wire.tokenCount,
+  spendPerSession: wire.microUsd,
+  spawnsPerAgent: wire.count,
+  spawnDepth: wire.count,
+  stopDenialsPerUserTurn: wire.count,
+});
+
+const threshold: Codec<LoopThreshold> = fields<LoopThreshold>({ warn: wire.count, stop: wire.count });
+
+const loopChecks: Codec<LoopChecks> = fields<LoopChecks>({
+  window: wire.count,
+  identicalCall: threshold,
+  cycle: threshold,
+  noProgress: threshold,
+  repeatedFailure: threshold,
+  editReverting: threshold,
+  repeatedSpawn: threshold,
+});
+
+const deadlines: Codec<EffectDeadlines> = fields<EffectDeadlines>({
+  callModel: wire.count,
+  runTool: wire.count,
+  runHook: wire.count,
+  egress: wire.count,
+  workspaceOp: wire.count,
+  exec: wire.count,
+  delivery: wire.count,
+});
+
+const compaction: Codec<CompactionSettings> = fields<CompactionSettings>({
+  mode: oneOf(['SummariseWithRecall', 'Handoff']),
+  thresholdTokens: wire.tokenCount,
+  keepRecentRounds: wire.count,
+});
+
+export const configCodec: Codec<Config> = fields<Config>({
+  roles: nonEmptyList(roleDefinition),
+  rootRole: wire.roleName,
+  sources: list(fields<ToolSourceStyle>({ source: wire.toolSource, style: oneOf(['Direct', 'CodeMode']) })),
+  hooks: list(hookConfig),
+  egress: egressParameters,
+  secrets: fields({ store: oneOf(['Environment']), names: list(fields<SecretSource>({ id: wire.secretId, variable: string })) }),
+  bounds: runBounds,
+  loops: loopChecks,
+  deadlines,
+  crashLoopLimit: wire.count,
+  modelRetries: wire.count,
+  compaction,
+  checkpointInterval: wire.count,
+  offloadBytes: wire.count,
+  offloadPreviewBytes: wire.count,
+  processLimits: wire.processLimits,
+  filesystem: fields({ pageCacheBytes: wire.count, maxFileBytes: wire.count, maxLayerDepth: wire.count }),
+  workingDirectory: wire.workspacePath,
+  projectInstructions: list(wire.workspacePath),
+  reviewer: wire.modelRef,
+  selfImprovement: fields({ mode: oneOf(['off', 'report', 'propose']) }),
+});
+
+export type ConfigError =
+  | { readonly kind: 'Parse'; readonly error: ParseError }
+  | { readonly kind: 'Invalid'; readonly problems: NonEmptyArray<string> };
+
+export function describeConfigError(error: ConfigError): string {
+  if (error.kind === 'Parse') {
+    return `configuration: ${error.error.path}: expected ${error.error.expected}, found ${error.error.found}`;
+  }
+  return `configuration is not valid:\n${error.problems.map((problem) => `  - ${problem}`).join('\n')}`;
+}
+
+/** Checks that cannot be expressed by the shape alone. `manifest` is the host's tool list (P7). */
+function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readonly string[] {
+  const problems: string[] = [];
+  const roleNames = config.roles.map((role) => role.name);
+  if (!roleNames.includes(config.rootRole)) problems.push(`rootRole "${config.rootRole}" is not in the role catalogue`);
+  const seen = new Set<string>();
+  for (const role of config.roles) {
+    if (seen.has(role.name)) problems.push(`role "${role.name}" is defined twice`);
+    seen.add(role.name);
+    for (const tool of role.tools) {
+      // P7: asking for anything not in the manifest is an error.
+      if (!manifest.some((descriptor) => descriptor.name === tool)) {
+        problems.push(`role "${role.name}" names tool "${tool}", which is not in this host's manifest`);
+      }
+    }
+  }
+  for (const descriptor of manifest) {
+    if (!config.sources.some((entry) => entry.source === descriptor.source)) {
+      problems.push(`tool source "${descriptor.source}" has no declared calling style`);
+      break;
+    }
+  }
+  for (const problem of checkEgressParameters(config.egress)) problems.push(`egress: ${describeParameterProblem(problem)}`);
+  for (const binding of config.egress.bindings) {
+    if (!config.secrets.names.some((entry) => entry.id === binding.secret)) {
+      problems.push(`egress binding names secret "${binding.secret}", which the secret store does not list`);
+    }
+  }
+  const hookNames = new Set<string>();
+  for (const hook of config.hooks) {
+    if (hookNames.has(hook.name)) problems.push(`hook "${hook.name}" is defined twice`);
+    hookNames.add(hook.name);
+  }
+  for (const [name, limits] of [
+    ['identicalCall', config.loops.identicalCall],
+    ['cycle', config.loops.cycle],
+    ['noProgress', config.loops.noProgress],
+    ['repeatedFailure', config.loops.repeatedFailure],
+    ['editReverting', config.loops.editReverting],
+    ['repeatedSpawn', config.loops.repeatedSpawn],
+  ] as const) {
+    if (limits.warn < 1 || limits.stop <= limits.warn) problems.push(`loops.${name}: stop must be greater than warn, and warn at least 1`);
+  }
+  if (config.compaction.mode === 'Handoff') problems.push('compaction.mode "Handoff" is not supported in this build');
+  if (config.offloadPreviewBytes > config.offloadBytes) problems.push('offloadPreviewBytes may not exceed offloadBytes');
+  return problems;
+}
+
+/** The one parser for configuration (19.2). */
+export function parseConfig(text: string, manifest: readonly ToolDescriptor[]): Result<Config, ConfigError> {
+  const parsed = parseJson(configCodec, text);
+  if (!parsed.ok) return err({ kind: 'Parse', error: parsed.error });
+  const [first, ...rest] = crossCheck(parsed.value, manifest);
+  if (first !== undefined) return err({ kind: 'Invalid', problems: [first, ...rest] });
+  return ok(parsed.value);
+}
+
+/**
+ * The configuration as an agent may see it (L5): secret bindings by id, hooks
+ * by name. Hook sources and the names of the variables that hold secrets are
+ * left out.
+ */
+export function publicConfigJson(config: Config): string {
+  const shown: Config = {
+    ...config,
+    hooks: config.hooks.map((hook) => ({ ...hook, source: '[not shown]' })),
+    secrets: { store: config.secrets.store, names: config.secrets.names.map((entry) => ({ id: entry.id, variable: '[not shown]' })) },
+  };
+  return configCodec.encode(shown);
+}
+
+export function hookDefinitions(config: Config): readonly HookDefinition[] {
+  return config.hooks.map((hook) => ({ name: hook.name, points: hook.points, filter: hook.filter }));
+}
+
+export interface AgentPlacement {
+  readonly identity: Identity;
+  readonly session: SessionId;
+  readonly self: ActorId;
+  readonly directory: ActorId;
+  readonly task: Task;
+  readonly role: RoleDefinition;
+  readonly layer: LayerId;
+}
+
+/** The part of the configuration one agent's core is given, as data (25.2). */
+export function agentParameters(config: Config, manifest: readonly ToolDescriptor[], placement: AgentPlacement): AgentParameters {
+  return {
+    identity: placement.identity,
+    session: placement.session,
+    self: placement.self,
+    directory: placement.directory,
+    task: placement.task,
+    role: placement.role,
+    catalogue: config.roles,
+    tools: manifest,
+    sources: config.sources,
+    hooks: hookDefinitions(config),
+    bounds: config.bounds,
+    loops: config.loops,
+    deadlines: config.deadlines,
+    compaction: config.compaction,
+    checkpointInterval: config.checkpointInterval,
+    offloadBytes: config.offloadBytes,
+    offloadPreviewBytes: config.offloadPreviewBytes,
+    processLimits: config.processLimits,
+    layer: placement.layer,
+    workingDirectory: config.workingDirectory,
+    projectInstructions: config.projectInstructions,
+  };
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@fwa/host-node",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "bin": { "fwa": "./src/cli.ts" },
+  "dependencies": {
+    "@fwa/core": "workspace:*",
+    "@fwa/codec": "workspace:*",
+    "@fwa/egress": "workspace:*",
+    "@fwa/tools": "workspace:*",
+    "@fwa/runtime": "workspace:*",
+    "@fwa/workspace-host": "workspace:*",
+    "@fwa/wasm-tools": "workspace:*"
+  }
+}

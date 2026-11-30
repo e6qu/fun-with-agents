@@ -96,6 +96,7 @@ export function leadRole(overrides: Partial<RoleDefinition> = {}): RoleDefinitio
       provider: 'anthropic',
       model: must(ModelName.parse('test-model')),
       maxOutputTokens: count(1000),
+      effort: 'high',
       pricing: {
         inputPerMillion: usd(1_000_000),
         outputPerMillion: usd(2_000_000),
@@ -251,7 +252,7 @@ export class Driver {
 export const text = (value: string): AssistantPart => ({ kind: 'Text', text: value });
 
 export function use(id: string, invocation: ToolInvocation): AssistantPart {
-  return { kind: 'ToolUse', call: callId(id), invocation };
+  return { kind: 'ToolUse', call: callId(id), name: invocation.tool, args: textPayload('{}'), invocation };
 }
 
 export function read(file: string): ToolInvocation {

@@ -43,7 +43,11 @@ import type {
   Continuation,
   Counters,
   Denial,
+  DirectoryEvent,
+  DirectoryMessage,
   DirectoryRecord,
+  ConversationEntry,
+  LinkEntry,
   Effect,
   EffectBody,
   EffectFailure,
@@ -459,6 +463,7 @@ export const modelRef: Codec<ModelRef> = fields<ModelRef>({
   provider: providerName,
   model: modelName,
   maxOutputTokens: count,
+  effort: oneOf(['low', 'medium', 'high', 'xhigh', 'max']),
   pricing: modelPricing,
 });
 
@@ -471,7 +476,7 @@ const modelUsage: Codec<ModelUsage> = fields<ModelUsage>({
 
 const assistantPart: Codec<AssistantPart> = tagged<AssistantPart, 'kind'>('kind', {
   Text: { text: string },
-  ToolUse: { call: callId, invocation: toolInvocation },
+  ToolUse: { call: callId, name: string, args: payload, invocation: toolInvocation },
   Reasoning: { provider: providerName, content: payload },
 });
 
@@ -910,3 +915,33 @@ export const EVENT_SCHEMA_VERSION = 1;
  * one version.
  */
 export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [];
+
+// --- the session directory actor ---------------------------------------------------------------------
+
+const conversationEntry: Codec<ConversationEntry> = fields<ConversationEntry>({
+  id: actorId,
+  conversation: oneOf(['Agent', 'Workflow', 'Directory', 'ProjectMemory']),
+  role: string,
+  state: string,
+  createdAt: millis,
+  updatedAt: millis,
+});
+
+const linkEntry: Codec<LinkEntry> = fields<LinkEntry>({
+  link: linkKind,
+  source: actorId,
+  target: actorId,
+  event: fields({ actor: actorId, seq: eventSeq }),
+  detail: string,
+});
+
+export const directoryEvent: Codec<DirectoryEvent> = tagged<DirectoryEvent, 'kind'>('kind', {
+  conversation_recorded: { ...base, entry: conversationEntry },
+  link_recorded: { ...base, entry: linkEntry },
+});
+
+export const directoryMessage: Codec<DirectoryMessage> = tagged<DirectoryMessage, 'kind'>('kind', {
+  Record: { at: millis, record: directoryRecord },
+  Resumed: { at: millis, unanswered: list(effectId) },
+  EffectFailed: { at: millis, effect: effectId, failure: effectFailure },
+});

@@ -1,0 +1,223 @@
+// The OpenAI adapter (D13, A6, A7): performs model-call effects with the
+// official SDK's Responses API and nothing else. It translates between the
+// core's one message format and the vendor's, and is the boundary where the
+// vendor's response is parsed into an `AssistantMessage` (19.2).
+//
+// The SDK is given the egress proxy's `fetch` and a placeholder key (E10).
+// Requests are stateless (`store: false`): the event log is the only history,
+// and reasoning items are carried as opaque encrypted content (9.3).
+
+import OpenAI from 'openai';
+import type { ResponseInputItem, FunctionTool, Response as ApiResponse } from 'openai/resources/responses/responses';
+import { CallId, TokenCount, err, jsonPayload, ok, utf8Decode } from '@fwa/core';
+import type { AssistantMessage, AssistantPart, ContextItem, ModelFailure, ModelRequest, Payload, Result, StopCause } from '@fwa/core';
+import { toJsonSchema } from '@fwa/codec';
+import type { ModelCallContext, ModelProvider } from '@fwa/runtime';
+
+/** What the SDK is told its key is. The egress proxy replaces it on the way out. */
+export const PLACEHOLDER_KEY = 'placeholder-replaced-by-the-egress-proxy';
+
+/** The one host this adapter talks to. The egress rules and the secret binding name the same host. */
+export const API_HOST = 'api.openai.com';
+const API_BASE = `https://${API_HOST}/v1`;
+
+function textOf(payload: Payload): string {
+  const decoded = utf8Decode(payload.bytes);
+  return decoded.kind === 'Text' ? decoded.text : `[${payload.bytes.length} bytes of binary data, ${payload.mediaType}]`;
+}
+
+function isRecord(value: unknown): value is { readonly [key: string]: unknown } {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Reads back a reasoning item this adapter stored. */
+function reasoningItem(content: Payload): ResponseInputItem | undefined {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(textOf(content));
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(raw) || raw['type'] !== 'reasoning' || typeof raw['id'] !== 'string') return undefined;
+  const encrypted = raw['encrypted_content'];
+  if (typeof encrypted !== 'string') return undefined;
+  return { type: 'reasoning', id: raw['id'], summary: [], encrypted_content: encrypted };
+}
+
+function inputOf(items: readonly ContextItem[]): ResponseInputItem[] {
+  const input: ResponseInputItem[] = [];
+  for (const item of items) {
+    switch (item.kind) {
+      case 'User':
+        input.push({ role: 'user', content: item.text });
+        break;
+      case 'Note':
+        input.push({ role: 'developer', content: item.text });
+        break;
+      case 'Data':
+        input.push({ role: 'user', content: `<data label=${JSON.stringify(item.label)}>\n${textOf(item.content)}\n</data>` });
+        break;
+      case 'Assistant':
+        for (const part of item.message.parts) {
+          switch (part.kind) {
+            case 'Text':
+              if (part.text !== '') input.push({ role: 'assistant', content: part.text });
+              break;
+            case 'ToolUse':
+              input.push({ type: 'function_call', call_id: part.call, name: part.name, arguments: textOf(part.args) });
+              break;
+            case 'Reasoning': {
+              // Reasoning is replayed only to the vendor that produced it (9.3).
+              if (part.provider !== 'openai') break;
+              const reasoning = reasoningItem(part.content);
+              if (reasoning !== undefined) input.push(reasoning);
+              break;
+            }
+          }
+        }
+        break;
+      case 'ToolResults':
+        for (const result of item.results) {
+          const text = textOf(result.content);
+          input.push({ type: 'function_call_output', call_id: result.call, output: result.status === 'Error' ? `Error: ${text}` : text });
+        }
+        break;
+    }
+  }
+  return input;
+}
+
+function toolsOf(request: ModelRequest): FunctionTool[] {
+  return request.tools.map((tool): FunctionTool => {
+    const schema: unknown = JSON.parse(toJsonSchema(tool.input));
+    if (!isRecord(schema) || schema['type'] !== 'object') {
+      throw new Error(`tool "${tool.name}": its input shape is not a structure, so it cannot be offered to the model`);
+    }
+    // Not strict: optional fields are left out by the model, and every input is
+    // validated by the tool's own codec before use.
+    return { type: 'function', name: tool.name, description: tool.description, parameters: { ...schema }, strict: false };
+  });
+}
+
+function tokens(value: number): TokenCount {
+  const count = value < 0 ? 0 : value;
+  if (TokenCount.is(count)) return count;
+  throw new Error(`the API reported a malformed token count: ${value}`);
+}
+
+const CUT_OFF = 'the response ended before this call was complete, so it was not run';
+
+function parseResponse(response: ApiResponse, context: ModelCallContext): Result<AssistantMessage, ModelFailure> {
+  if (response.status === 'failed') {
+    const error = response.error;
+    return err({ kind: 'ProviderError', status: 500, detail: error === null ? 'the response failed' : `${error.code}: ${error.message}`, retried: 0 });
+  }
+  if (response.status !== 'completed' && response.status !== 'incomplete') {
+    return err({ kind: 'ResponseUnparseable', path: '$.status', expected: 'completed or incomplete', found: String(response.status) });
+  }
+  const complete = response.status === 'completed';
+  const parts: AssistantPart[] = [];
+  let refusal = '';
+  let calls = 0;
+  for (const item of response.output) {
+    switch (item.type) {
+      case 'message':
+        for (const content of item.content) {
+          if (content.type === 'output_text') parts.push({ kind: 'Text', text: content.text });
+          else refusal = content.refusal;
+        }
+        break;
+      case 'function_call': {
+        const call = CallId.parse(item.call_id);
+        if (!call.ok) return err({ kind: 'ResponseUnparseable', path: '$.output[].call_id', expected: call.error.expected, found: item.call_id });
+        const args = jsonPayload(item.arguments);
+        // A call inside a response that was cut off may be incomplete. It is never run.
+        const invocation = complete ? context.parseToolCall(item.name, args) : ({ kind: 'Invalid', tool: item.name, args, problem: CUT_OFF } as const);
+        parts.push({ kind: 'ToolUse', call: call.value, name: item.name, args, invocation });
+        calls++;
+        break;
+      }
+      case 'reasoning':
+        // Stored opaquely and replayed unchanged (D24, 9.3).
+        parts.push({ kind: 'Reasoning', provider: 'openai', content: jsonPayload(JSON.stringify({ type: 'reasoning', id: item.id, encrypted_content: item.encrypted_content ?? null })) });
+        break;
+      default:
+        return err({ kind: 'ResponseUnparseable', path: '$.output[].type', expected: 'message, function_call or reasoning', found: item.type });
+    }
+  }
+
+  let stop: StopCause;
+  if (refusal !== '') stop = { kind: 'Refusal', detail: refusal };
+  else if (!complete) {
+    const reason = response.incomplete_details?.reason;
+    if (reason === 'content_filter') stop = { kind: 'Refusal', detail: 'content filter' };
+    else if (reason === 'max_output_tokens') stop = { kind: 'MaxOutputTokens' };
+    else return err({ kind: 'ResponseUnparseable', path: '$.incomplete_details.reason', expected: 'max_output_tokens or content_filter', found: String(reason) });
+  } else stop = calls > 0 ? { kind: 'ToolUse' } : { kind: 'EndTurn' };
+
+  const usage = response.usage;
+  if (usage === undefined) return err({ kind: 'ResponseUnparseable', path: '$.usage', expected: 'token usage', found: 'nothing' });
+  const cached = usage.input_tokens_details.cached_tokens;
+  return ok({
+    parts,
+    stop,
+    usage: { input: tokens(usage.input_tokens - cached), output: tokens(usage.output_tokens), cacheRead: tokens(cached), cacheWrite: tokens(0) },
+  });
+}
+
+function denialIn(cause: unknown): string | undefined {
+  let current: unknown = cause;
+  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
+    if (current.name === 'EgressDeniedError') return current.message;
+    current = current.cause;
+  }
+  return undefined;
+}
+
+function failureOf(cause: unknown): ModelFailure {
+  const denied = denialIn(cause);
+  if (denied !== undefined) return { kind: 'ProviderError', status: 403, detail: denied, retried: 0 };
+  if (cause instanceof OpenAI.APIConnectionError) return { kind: 'ProviderError', status: 0, detail: cause.message, retried: 0 };
+  if (cause instanceof OpenAI.APIError) {
+    return { kind: 'ProviderError', status: typeof cause.status === 'number' ? cause.status : 0, detail: cause.message, retried: 0 };
+  }
+  return { kind: 'ProviderError', status: 0, detail: cause instanceof Error ? cause.message : 'the request failed', retried: 0 };
+}
+
+export function openaiProvider(): ModelProvider {
+  return {
+    name: 'openai',
+    call: async (request, context) => {
+      // No retries here: repeating a request is the session's decision, bounded and logged (principle 2).
+      // The address is stated here so that nothing in the environment can redirect the request.
+      const client = new OpenAI({ apiKey: PLACEHOLDER_KEY, baseURL: API_BASE, fetch: context.fetch, maxRetries: 0 });
+      let tools: FunctionTool[];
+      try {
+        tools = toolsOf(request);
+      } catch (cause) {
+        return err({ kind: 'UnsupportedCapability', capability: cause instanceof Error ? cause.message : 'tool definitions' });
+      }
+      try {
+        const stream = client.responses.stream(
+          {
+            model: request.model.model,
+            instructions: request.system,
+            input: inputOf(request.items),
+            tools,
+            max_output_tokens: request.model.maxOutputTokens,
+            reasoning: { effort: request.model.effort },
+            store: false,
+            include: ['reasoning.encrypted_content'],
+          },
+          // The effect's id travels as the idempotency key, so a call re-issued after a
+          // crash carries the same one (8.5). The SDK does not send it by itself.
+          { signal: context.signal, headers: { 'Idempotency-Key': context.idempotencyKey } },
+        );
+        stream.on('response.output_text.delta', (event) => context.onDelta(event.delta));
+        return parseResponse(await stream.finalResponse(), context);
+      } catch (cause) {
+        return err(failureOf(cause));
+      }
+    },
+  };
+}

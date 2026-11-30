@@ -21,8 +21,12 @@ export interface ModelRef {
   readonly provider: ProviderName;
   readonly model: ModelName;
   readonly maxOutputTokens: Count;
+  /** How hard the model should work, stated explicitly; each adapter maps it to its vendor's setting. */
+  readonly effort: Effort;
   readonly pricing: ModelPricing;
 }
+
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export interface ModelUsage {
   readonly input: TokenCount;
@@ -33,7 +37,12 @@ export interface ModelUsage {
 
 export type AssistantPart =
   | { readonly kind: 'Text'; readonly text: string }
-  | { readonly kind: 'ToolUse'; readonly call: CallId; readonly invocation: ToolInvocation }
+  /**
+   * A tool call. `name` and `args` are what the model sent, kept opaquely so
+   * the message can be replayed to its vendor; `invocation` is the same call
+   * parsed at the boundary.
+   */
+  | { readonly kind: 'ToolUse'; readonly call: CallId; readonly name: string; readonly args: Payload; readonly invocation: ToolInvocation }
   /** Vendor reasoning content: stored opaquely, replayed only to the vendor that produced it (9.3). */
   | { readonly kind: 'Reasoning'; readonly provider: ProviderName; readonly content: Payload };
 

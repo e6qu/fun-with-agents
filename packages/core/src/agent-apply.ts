@@ -143,6 +143,10 @@ function atRest(phase: Phase): boolean {
 // --- apply ------------------------------------------------------------------------
 
 export function applyEvent(parameters: AgentParameters, state: AgentState, event: AgentEvent): AgentState {
+  if (event.kind === 'checkpoint') {
+    // A checkpoint holds the folded state (K8), so folding may start from it.
+    return { ...event.state, seq: seqOf(event.seq + 1), counters: { ...event.state.counters, eventsSinceCheckpoint: 0 } };
+  }
   if (event.seq !== state.seq) {
     throw new Error(`event ${event.seq} applied to a state expecting ${state.seq}: the log is out of order`);
   }
@@ -374,13 +378,6 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     case 'layer_changed':
       return { ...next, layer: event.layer };
 
-    case 'checkpoint':
-      return {
-        ...event.state,
-        seq: next.seq,
-        counters: { ...event.state.counters, eventsSinceCheckpoint: 0 },
-      };
-
     case 'stopped':
       return { ...next, phase: { kind: 'Stopped', reason: event.reason }, hold: { kind: 'NoHold' }, steering: 'None' };
 
@@ -391,4 +388,17 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     case 'error':
       return next;
   }
+}
+
+/**
+ * The events the imperative shell appends when the core itself cannot: a fault
+ * inside `step` (K6) or recovery failing repeatedly at one log position (K7).
+ * Nothing is decided here; the two reasons are the only inputs.
+ */
+export function haltEvents(
+  state: AgentState,
+  at: Millis,
+  reason: { readonly kind: 'CoreFault'; readonly detail: string } | { readonly kind: 'RecoveryFailed'; readonly detail: string },
+): readonly AgentEvent[] {
+  return [{ kind: 'stopped', seq: state.seq, at, reason }];
 }
