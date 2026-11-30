@@ -51,6 +51,19 @@ export type SessionNotice =
   | { readonly kind: 'Delta'; readonly actor: ActorId; readonly text: string }
   | { readonly kind: 'Fault'; readonly actor: ActorId; readonly detail: string };
 
+/**
+ * What a tool run by a session is given: the built-in tools' hosts, and the
+ * ports an extension tool works through (A5). A tool has nothing else: its
+ * outbound requests go through this egress proxy and its programs run in this
+ * workspace realm.
+ */
+export type SessionToolHost = ToolHost &
+  FactsHost & {
+    readonly workspace: Workspace;
+    readonly egress: EgressProxy;
+    readonly config: Config;
+  };
+
 export interface SessionDeps {
   readonly config: Config;
   readonly identity: Identity;
@@ -62,7 +75,7 @@ export interface SessionDeps {
   readonly hooks: Hooks;
   readonly egress: EgressProxy;
   readonly providers: readonly ModelProvider[];
-  readonly tools: ToolRegistry<ToolHost & FactsHost>;
+  readonly tools: ToolRegistry<SessionToolHost>;
   /** The project memory (D31): on the agent side, never in the sandbox. */
   readonly facts: FactsPort;
   /** The self-manifest in brief, as JSON text; the whole of it is in `/self/manifest.json` (X1, X4). */
@@ -123,7 +136,7 @@ export class Session {
   private readonly directory: ActorRunner<DirectoryState, DirectoryMessage, DirectoryEvent>;
   private readonly spans: Span[] = [];
   private readonly aborts = new Map<string, AbortController>();
-  private readonly toolHost: ToolHost & FactsHost;
+  private readonly toolHost: SessionToolHost;
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
@@ -695,9 +708,12 @@ export class Session {
 
   // --- what agent-side tools may ask of the session -----------------------------------------
 
-  private makeToolHost(): ToolHost & FactsHost {
+  private makeToolHost(): SessionToolHost {
     const { store, config } = this.deps;
     return {
+      workspace: this.deps.workspace,
+      egress: this.deps.egress,
+      config,
       facts: this.deps.facts,
       searchHistory: (agent, query, limit) =>
         store

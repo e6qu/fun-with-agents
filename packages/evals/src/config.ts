@@ -57,6 +57,9 @@ export const ALL_TOOLS = [
   'facts_vocabulary',
 ];
 
+/** The extension tools (A5): deferred tool loading, skills and wasm tool plugins. */
+export const EXTENSION_TOOLS = ['tool_search', 'skill_index', 'skill_load', 'plugin_load', 'plugin_call'];
+
 export const DEFAULT_EXAMPLE: ExampleOptions = {
   provider: 'anthropic',
   model: 'claude-opus-5-5',
@@ -162,6 +165,11 @@ export function exampleConfig(options: ExampleOptions): string {
         pricing: { inputPerMillion: 4_000_000, outputPerMillion: 20_000_000, cacheReadPerMillion: 200_000, cacheWritePerMillion: 5_000_000 },
       },
       selfImprovement: { mode: 'off' },
+      extensions: {
+        mcp: { servers: [], maxDescriptionBytes: 4_000 },
+        skills: { roots: ['/workspace/skills', '/memory/skills'] },
+        plugins: { wallMs: 10_000, memoryBytes: 67_108_864, outputBytes: 200_000 },
+      },
     },
     null,
     2,
