@@ -62,6 +62,25 @@ On Node 26, from source:
   the graph with its links, and any conversation live: messages, streamed text, tool
   cards with edits as diffs and program runs as terminal blocks, the todo list, and
   a workflow's nodes. A client detaches and reattaches by sequence number.
+- Records about the agent itself (18.1): bugs and improvement candidates, each field
+  with its origin, stored in the session. The agent makes them with tools, a user
+  with `POST /v1/records` or `cli.ts record`, and the session makes them from
+  `error` and `process_killed` events and from evaluation failures handed to it.
+  `GET /v1/records` and `cli.ts records` list them.
+- Self-improvement modes (18.2): `off`, `report` and `propose` as one setting. In
+  `report` a record is filed to the configured destination through the egress proxy,
+  redacted. `examples/config.self-improvement.json` is the `propose` example.
+- The proposal flow (18.3) with the scripted model and a stand-in for the repository
+  host under the real egress proxy: checkout from `/self/src`, the regression case
+  first, the change, the push through the git data endpoints, a request for
+  evaluation through a port, review by four separate agents, the claims audit, the
+  trajectory audit, and the pull request. A kill at any of fourteen points in it
+  resumes without a second branch or pull request.
+- Self-review (17.4): findings with a severity, the claims audit and the trajectory
+  audit as pure functions, and a retrospective at the configured cadence.
+- Protected paths (18.4): the list, the matcher, and a CI workflow
+  (`.github/workflows/protected-paths.yml`) that labels a pull request touching one
+  and fails it unless the owner opened it.
 
 ```bash
 pnpm install
@@ -165,7 +184,8 @@ alone.
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: the cost comparison against a single-agent baseline (MA16), and a judge on a real model. |
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). Not done: the Cloudflare host, so "the same task passes on every host" is shown for Node and Deno only; `serve` on Deno; a WebSocket transport; the file tree and an interactive terminal in the web client. |
 | M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
-| M7 to M8 | Not started. |
+| M7 | Not started. |
+| M8 | Records, the three modes, the proposal flow, self-review and the protected-path check work on Node, and the flow's tests also pass on Deno, with the scripted model and a stand-in for the repository host under the real egress proxy. The exit criterion is a test with those stand-ins: given a seeded fault, the session records it with the sequence from its log and opens a pull request that four separate reviewers reviewed; a seeded change to the evaluator ends the proposal. Not done: a run with a live model, so no model has found a fault, written a fix or reviewed one; a call to a real repository host; the evaluation port is given by the embedding and the command line gives none, so a `propose` configuration does not open from the command line; running the repository's test suites in the sandbox. |
 
 ## Where the implementation departs from the design, or decided something it left open
 
@@ -260,6 +280,63 @@ alone.
   itself and `git`, so its own permissions guard against mistakes, not against a
   hostile agent process. The realm is the boundary, as on Node.
 - **`serve` is a Node command.** The Deno launcher grants no permission to listen.
+- **Egress rules can name one exact path** (`pathExact` in place of `pathPrefix`).
+  Section 24.2 and E2 describe prefixes only. A prefix rule that lets a pull request
+  be opened also lets it be merged and approved, since those paths lie beneath it, so
+  X7 cannot be met with prefixes. Section 18.3 now says this; 24.2 does not yet. A
+  rule has exactly one of the two.
+- **The egress proxy gives out its redactor**: a function from text to the text with
+  bound secret values replaced by markers. It returns no secret. Records and the pull
+  request body are redacted with it before they are sent (X6).
+- **Records are filed to a collector, not as issues.** The destination is one URL
+  that takes a `POST` of JSON. Filing to the repository host's issues would need a
+  write rule on that host, and the rules there are held to the proposal flow's.
+- **A role the session sends as holds no tools.** The destination role and the
+  repository role are in the catalogue so that egress rules and secret bindings can
+  name them. The configuration is refused if either holds a tool.
+- **X7 is checked when the configuration is parsed.** In `propose`, a rule on the
+  repository host that allows anything but reading must be for the repository role
+  alone, name one exact path, and be one of the requests the flow makes. The
+  credential may be bound to that role alone.
+- **A proposal changes `packages/*/src` and adds one regression case.** The checkout
+  is what `/self/src` holds, so documentation, scripts, CI and package manifests are
+  not in it and cannot be proposed. The commit is built on the running commit's tree,
+  so those files are in the branch unchanged.
+- **The code cannot change after its commit is planned.** A blocking finding is
+  therefore withdrawn by a reviewer of that aspect or the proposal is abandoned and
+  another begun. The design does not say how a finding is resolved.
+- **Step 5's sandbox tests are not run.** The manifest lists no executor for the
+  repository's test suites. The step records that, or records program results the
+  agent cites.
+- **The retrospective is mechanical.** It finds errors, stops at a bound, loop
+  warnings and repeated identical calls in the logs, and records the last three as
+  improvement candidates. The design says "the agent reviews"; a tool gives the
+  agent the same findings so it can record what needs judgement.
+- **Flood control for automatic records**: a repeat is counted, and at most
+  `selfImprovement.records.maxAutomatic` distinct automatic records are stored.
+  Records of core faults are outside the limit and are made in every mode.
+- **An automatic record can be lost to a kill.** It is written after the event is
+  committed, in a separate write. The event is still in the log.
+- **An interrupted proposal step is not re-run by the session.** As with every tool
+  call, the model is told the outcome is unknown and calls the step again; each step
+  continues from its journal.
+- **The protected-path check fails; it does not wait for an approval.** The owner
+  merges over the failed check. It tells the agent from the owner by the account
+  that opened the pull request, so the agent's credential must belong to another
+  account. In a repository owned by an organisation no account is the owner and
+  every pull request touching a protected path fails the check.
+- **New required settings**: `selfImprovement` is now a union by `mode`, with
+  `records.maxAutomatic`, `destination`, `retrospective.everyTurns` and, in
+  `propose`, `repository` and `reviewers`. Embedding code passes `evaluation` when it
+  opens a session: a port, or none. A `propose` session does not start without one.
+- **Not verified for self-improvement.** No real repository host was called: the
+  stand-in answers as the GitHub REST documentation describes, and what the real
+  host does with `base_tree`, a repeated reference (422) or the listing of pull
+  requests by head was not observed. No real model reviewed anything, found a fault
+  or wrote a change: the seeded fault and the reviews are scripts. The CI workflow
+  for protected paths was run only as its script against a local stand-in, never on
+  the host. The kill test places kills between steps and inside the push and the
+  submission, not inside the reply that starts the four reviewers.
 - **Three tests outside the Deno job fail on Deno** for reasons in the tests, not the
   code: two wheel tests expect a decompression stream to hand data over in pieces,
   and one QuickJS test bounds memory that Deno collects later than Node.
@@ -330,6 +407,5 @@ came out of the Cloudflare spikes. No Cloudflare host is built until they are de
 
 ## Not started
 
-Browser, Cloudflare and wasmtime hosts; self-improvement
-in `report` and `propose` modes; the evaluation suite with graders and held-out tasks;
-bundle-size and heap budgets in CI.
+Browser, Cloudflare and wasmtime hosts; the evaluation suite with graders and held-out
+tasks; bundle-size and heap budgets in CI.
