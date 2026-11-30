@@ -120,6 +120,8 @@ V12 are only partly measured.
   comments in `packages/python`.
 - **On Node, Pyodide asks for an internal (`process.binding`) that the permission
   model blocks.** The realm answers it with the public `fs.constants` and nothing else.
+- **Tool names use underscores** (`facts_assert`, `self_state`) where DESIGN.md writes
+  dots: both vendors restrict tool names to letters, digits, underscores and hyphens.
 - **The purity checker** (`scripts/check-core.ts`) allows type assertions in exactly
   one file, the generic codec combinators.
 
