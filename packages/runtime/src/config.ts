@@ -98,6 +98,12 @@ export interface Config {
   /** Limits on fact-graph queries (22.4). A query over one is an error; results page. */
   readonly facts: { readonly maxPatterns: Count; readonly maxDepth: Count; readonly maxResults: Count };
   readonly reviewer: ModelRef;
+  /**
+   * Who judges model-judged acceptance checks (MA12): a lead-tier role, whose
+   * model is asked and whose egress rules the call is made under; and how many
+   * bytes of the files a task changed the judge is shown, in all.
+   */
+  readonly acceptanceJudge: { readonly role: RoleName; readonly evidenceBytes: Count };
   readonly selfImprovement: { readonly mode: SelfImprovementMode };
 }
 
@@ -225,6 +231,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   projectInstructions: list(wire.workspacePath),
   facts: fields({ maxPatterns: wire.count, maxDepth: wire.count, maxResults: wire.count }),
   reviewer: wire.modelRef,
+  acceptanceJudge: fields({ role: wire.roleName, evidenceBytes: wire.count }),
   selfImprovement: fields({ mode: oneOf(['off', 'report', 'propose']) }),
 });
 
@@ -262,6 +269,9 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
       break;
     }
   }
+  const judge = config.roles.find((role) => role.name === config.acceptanceJudge.role);
+  if (judge === undefined) problems.push(`acceptanceJudge.role "${config.acceptanceJudge.role}" is not in the role catalogue`);
+  else if (judge.tier !== 'lead') problems.push(`acceptanceJudge.role "${judge.name}" is in the ${judge.tier} tier; a judge must be in the lead tier`);
   if (!/^https:\/\/[^/?#]+\/([^?#]*\/)?$/.test(config.pythonWheels.baseUrl)) problems.push('pythonWheels.baseUrl must be an https:// address that ends with "/" and has no query');
   for (const problem of checkEgressParameters(config.egress)) problems.push(`egress: ${describeParameterProblem(problem)}`);
   for (const binding of config.egress.bindings) {
@@ -337,6 +347,13 @@ export interface AgentPlacement {
 }
 
 /** The part of the configuration one agent's core is given, as data (25.2). */
+function judgeRole(config: Config): RoleDefinition {
+  const found = config.roles.find((role) => role.name === config.acceptanceJudge.role);
+  // `parseConfig` refuses a configuration whose judge is not in the catalogue.
+  if (found === undefined) throw new Error(`acceptanceJudge.role "${config.acceptanceJudge.role}" is not in the role catalogue`);
+  return found;
+}
+
 export function agentParameters(config: Config, manifest: readonly ToolDescriptor[], placement: AgentPlacement): AgentParameters {
   return {
     identity: placement.identity,
@@ -346,6 +363,7 @@ export function agentParameters(config: Config, manifest: readonly ToolDescripto
     task: placement.task,
     role: placement.role,
     catalogue: config.roles,
+    judge: judgeRole(config),
     tools: manifest,
     sources: config.sources,
     hooks: hookDefinitions(config),

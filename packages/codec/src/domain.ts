@@ -491,6 +491,7 @@ export const toolInvocation: Codec<ToolInvocation> = tagged<ToolInvocation, 'kin
   Wait: { tool: toolName, target: waitTarget },
   Cancel: { tool: toolName, child: actorId },
   ListAgents: { tool: toolName },
+  Judge: { tool: toolName, name: string, criterion: string },
   Opaque: { tool: toolName, args: payload },
   Invalid: { tool: string, args: payload, problem: string },
 });
@@ -729,6 +730,7 @@ export const agentMessage: Codec<AgentMessage> = tagged<AgentMessage, 'kind'>('k
   ModelChanged: { at: millis, model: modelRef },
   DeletionRequested: { at: millis },
   ModelResult: { at: millis, effect: effectId, result: modelResult, egress: list(egressRecord) },
+  JudgeResult: { at: millis, effect: effectId, result: modelResult, egress: list(egressRecord) },
   ToolResult: { at: millis, effect: effectId, outcome: toolRunOutcome, egress: list(egressRecord) },
   HookVerdict: { at: millis, effect: effectId, answer: hookAnswer },
   EgressResult: { at: millis, effect: effectId, outcome: egressOutcome, content: payload },
@@ -753,10 +755,11 @@ export const workspaceOpBody: Codec<WorkspaceOpBody> = tagged<WorkspaceOpBody, '
   Kill: { execution: effectId },
 });
 
-const callPurpose = oneOf(['Turn', 'Summary']);
+const callPurpose = oneOf(['Turn', 'Summary', 'Judge']);
 
 const effectBody: Codec<EffectBody> = tagged<EffectBody, 'kind'>('kind', {
   CallModel: { purpose: callPurpose, model: modelRef, fromSeq: eventSeq, throughSeq: eventSeq },
+  Judge: { model: modelRef, role: roleName, name: string, criterion: string, answer: string, layer: layerId, throughSeq: eventSeq },
   RunTool: { tool: toolName, args: payload, caller: callRef, layer: layerId },
   RunHook: { hook: hookName, event: hookEvent },
   Egress: { request: egressRequest },
@@ -832,6 +835,7 @@ const messageKind = oneOf([
   'ModelChanged',
   'DeletionRequested',
   'ModelResult',
+  'JudgeResult',
   'ToolResult',
   'HookVerdict',
   'EgressResult',
@@ -966,6 +970,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
   user_message: { ...base, text: string, priority },
   model_call: { ...base, effect: effectId, purpose: callPurpose, model: modelRef, fromSeq: eventSeq, switchTo: modelSwitch },
   assistant_message: { ...base, effect: effectId, message: assistantMessage },
+  judge_message: { ...base, effect: effectId, message: assistantMessage },
   hook_call: { ...base, effect: effectId, hook: hookRef, rest: list(hookRef), site: gateSite, event: hookEvent },
   hook_verdict: { ...base, effect: effectId, hook: hookRef, answer: hookAnswer },
   tool_call: { ...base, effect: effectId, ref: callRef, invocation: toolInvocation },

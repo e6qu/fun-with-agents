@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, absurd, assembleRequest, childParameters, directoryActor, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, none, some, textPayload, usageCost } from '@fwa/core';
+import { ActorId, absurd, assembleJudgeRequest, assembleRequest, changedFiles, describeFsError, evidenceText, childParameters, directoryActor, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, none, some, textPayload, usageCost } from '@fwa/core';
 import type {
   MailBody,
   TaskResult,
@@ -22,14 +22,18 @@ import type {
   EffectId,
   EgressRecord,
   Identity,
+  JudgeFile,
   LayerId,
   Millis,
   ModelFailure,
+  ModelRequest,
   Option,
   Priority,
   Result,
+  RoleName,
   SessionId,
   StopReason,
+  WorkspacePath,
 } from '@fwa/core';
 import { conformsTo, parseJson, wire } from '@fwa/codec';
 import type { EgressProxy } from '@fwa/egress';
@@ -103,6 +107,7 @@ function priorityOfAgentMessage(message: AgentMessage): Priority {
     case 'ModelChanged':
       return 'Later';
     case 'ModelResult':
+    case 'JudgeResult':
     case 'ToolResult':
     case 'HookVerdict':
     case 'EgressResult':
@@ -278,6 +283,7 @@ export class Session {
         this.record(actor, effect.id, body.record);
         return;
       case 'CallModel':
+      case 'Judge':
       case 'RunTool':
       case 'RunHook':
       case 'Egress':
@@ -534,6 +540,13 @@ export class Session {
         return;
       }
 
+      case 'Judge': {
+        const records: EgressRecord[] = [];
+        const result = await this.judge(actor, effect.id, body, parameters, records);
+        runner.answer(effect.id, { kind: 'JudgeResult', at: timers.now(), effect: effect.id, result: result.ok ? { kind: 'Completed', message: result.value } : { kind: 'Failed', failure: result.error }, egress: records }, true);
+        return;
+      }
+
       case 'RunTool': {
         const tool = tools.find(body.tool);
         // What the tool does on the network goes through the proxy and is recorded with its result (E1, E8).
@@ -640,13 +653,65 @@ export class Session {
     state: AgentState,
     records: EgressRecord[],
   ): Promise<Result<AssistantMessage, ModelFailure>> {
-    const { timers, egress, tools, config } = this.deps;
     const events = this.read(actor, body.fromSeq, body.throughSeq);
     const request = assembleRequest(parameters, { purpose: body.purpose, model: body.model, loadedTools: state.loadedTools, events });
+    return this.ask(request, parameters.role.name, effect, parameters.workingDirectory, records, (text) => this.deps.notify({ kind: 'Delta', actor, text }));
+  }
+
+  /**
+   * Puts one model-judged acceptance check to the judge (MA12). The judge is
+   * shown the files the task changed, as they are in its layer now, up to the
+   * configured number of bytes in all; it is not shown the task's conversation.
+   */
+  private async judge(
+    actor: ActorId,
+    effect: EffectId,
+    body: Extract<Effect['body'], { kind: 'Judge' }>,
+    parameters: AgentParameters,
+    records: EgressRecord[],
+  ): Promise<Result<AssistantMessage, ModelFailure>> {
+    if (parameters.task.kind !== 'Delegated') throw new Error(`${actor} asked for a judge, and it is not a delegated task`);
+    const files: JudgeFile[] = [];
+    let left: number = this.deps.config.acceptanceJudge.evidenceBytes;
+    for (const path of changedFiles(this.read(actor, 0, body.throughSeq))) {
+      if (left <= 0) {
+        files.push({ kind: 'NotShown', path, why: 'the limit on what a judge is shown was reached' });
+        continue;
+      }
+      const reply = await this.deps.workspace.fs({ kind: 'Read', layer: body.layer, path, range: { kind: 'Bytes', offset: 0, length: left } });
+      if (reply.kind === 'FsFailed') {
+        files.push(reply.error.kind === 'NotFound' ? { kind: 'Gone', path } : { kind: 'NotShown', path, why: describeFsError(reply.error) });
+        continue;
+      }
+      if (reply.kind !== 'ReadDone') throw new Error(`the workspace answered a read of ${path} with ${reply.kind}`);
+      const text = evidenceText(reply.content.bytes, reply.coverage.kind === 'Whole');
+      if (text.kind === 'None') {
+        files.push({ kind: 'NotShown', path, why: `${reply.info.size} bytes that are not text` });
+        continue;
+      }
+      files.push({ kind: 'Shown', path, content: text.value, totalBytes: reply.info.size });
+      left -= text.value.bytes.length;
+    }
+    const request = assembleJudgeRequest({ model: body.model, objective: parameters.task.brief.objective, name: body.name, criterion: body.criterion, answer: body.answer, files });
+    // The judge's words are not the agent's: nothing of them is streamed into its conversation.
+    return this.ask(request, body.role, effect, parameters.workingDirectory, records, () => undefined);
+  }
+
+  /** Sends one request to its provider, under `role`'s egress rules, repeating it only as principle 2 allows. */
+  private async ask(
+    request: ModelRequest,
+    role: RoleName,
+    effect: EffectId,
+    workingDirectory: WorkspacePath,
+    records: EgressRecord[],
+    onDelta: (text: string) => void,
+  ): Promise<Result<AssistantMessage, ModelFailure>> {
+    const { timers, egress, tools, config } = this.deps;
+    const body = { model: request.model };
     const provider = this.deps.providers.find((candidate) => candidate.name === body.model.provider);
     if (provider === undefined) return { ok: false, error: { kind: 'UnsupportedCapability', capability: `provider ${body.model.provider}` } };
-    const proxied = egress.fetchFor(parameters.role.name, { kind: 'Model', effect }, (record) => records.push(record));
-    const parseContext = { workingDirectory: parameters.workingDirectory };
+    const proxied = egress.fetchFor(role, { kind: 'Model', effect }, (record) => records.push(record));
+    const parseContext = { workingDirectory };
     // One signal for the call and its repeats: once nobody waits for the answer, nothing more is sent.
     const signal = this.signalFor(effect);
     let retried = 0;
@@ -657,7 +722,7 @@ export class Session {
         signal,
         fetch: proxied,
         parseToolCall: (name, args) => tools.parse(name, args, parseContext),
-        onDelta: (text) => this.deps.notify({ kind: 'Delta', actor, text }),
+        onDelta,
       });
       const attributes: (readonly [string, TelemetryValue])[] = [
         ['gen_ai.operation.name', 'chat'],
@@ -668,7 +733,7 @@ export class Session {
       if (result.ok) {
         attributes.push(['gen_ai.usage.input_tokens', result.value.usage.input], ['gen_ai.usage.output_tokens', result.value.usage.output]);
         this.span('chat', started, attributes);
-        egress.recordSpend(parameters.role.name, microUsd(usageCost(result.value.usage, body.model.pricing)));
+        egress.recordSpend(role, microUsd(usageCost(result.value.usage, body.model.pricing)));
         this.aborts.delete(effect);
         return result;
       }

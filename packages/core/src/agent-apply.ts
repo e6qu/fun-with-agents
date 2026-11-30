@@ -503,6 +503,19 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       };
     }
 
+    case 'judge_message': {
+      // A judged check is paid for by the task it judges, at the judging model's rates (R1).
+      const usage = event.message.usage;
+      return {
+        ...next,
+        counters: {
+          ...next.counters,
+          tokens: next.counters.tokens + usageTotal(usage),
+          spend: next.counters.spend + usageCost(usage, parameters.judge.model.pricing),
+        },
+      };
+    }
+
     case 'egress_request':
     case 'limit_reached':
     case 'process_killed':

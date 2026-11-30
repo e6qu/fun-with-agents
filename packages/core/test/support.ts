@@ -112,6 +112,7 @@ export function parameters(overrides: Partial<AgentParameters> = {}): AgentParam
   const role = overrides.role ?? leadRole();
   return {
     identity: { name: 'fun-with-agents', version: '0.1.0', commit: 'abc1234', host: 'test' },
+    judge: leadRole({ name: must(RoleName.parse('reviewer')), tools: [] }),
     session: must(SessionId.parse('s1')),
     self: actorId('main'),
     directory: actorId('directory'),
@@ -228,6 +229,24 @@ export class Driver {
         message: {
           parts,
           stop: hasTools ? { kind: 'ToolUse' } : { kind: 'EndTurn' },
+          usage: { input: tokens(inputTokens), output: tokens(10), cacheRead: tokens(0), cacheWrite: tokens(0) },
+        },
+      },
+      egress: [],
+    });
+  }
+
+  /** Answers the judge that was asked last with this reply. */
+  judge(reply: string, inputTokens = 40): Decision<AgentEvent, Effect> {
+    return this.send({
+      kind: 'JudgeResult',
+      at: this.at(),
+      effect: this.last('Judge').id,
+      result: {
+        kind: 'Completed',
+        message: {
+          parts: [{ kind: 'Text', text: reply }],
+          stop: { kind: 'EndTurn' },
           usage: { input: tokens(inputTokens), output: tokens(10), cacheRead: tokens(0), cacheWrite: tokens(0) },
         },
       },

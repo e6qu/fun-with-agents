@@ -125,6 +125,8 @@ export interface AgentParameters {
   readonly role: RoleDefinition;
   /** The role catalogue, for spawning (20.2). */
   readonly catalogue: readonly RoleDefinition[];
+  /** The role whose model judges model-judged acceptance checks (MA12). It is in the lead tier. */
+  readonly judge: RoleDefinition;
   /** Every tool in the host manifest (P7). A role's `tools` selects from these. */
   readonly tools: readonly ToolDescriptor[];
   readonly sources: readonly ToolSourceStyle[];

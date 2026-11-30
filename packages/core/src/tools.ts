@@ -99,6 +99,8 @@ export type ToolInvocation =
   | { readonly kind: 'Wait'; readonly tool: ToolName; readonly target: WaitTarget }
   | { readonly kind: 'Cancel'; readonly tool: ToolName; readonly child: ActorId }
   | { readonly kind: 'ListAgents'; readonly tool: ToolName }
+  /** A model-judged acceptance check (MA12). Only the core issues it, when a delegated task ends. */
+  | { readonly kind: 'Judge'; readonly tool: ToolName; readonly name: string; readonly criterion: string }
   /** An agent-side tool whose arguments the core carries without interpreting (D24). */
   | { readonly kind: 'Opaque'; readonly tool: ToolName; readonly args: Payload }
   /** A call that named no known tool, or whose arguments did not parse. */

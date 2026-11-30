@@ -169,6 +169,7 @@ export function exampleConfig(options: ExampleOptions): string {
         effort: 'high',
         pricing: { inputPerMillion: 4_000_000, outputPerMillion: 20_000_000, cacheReadPerMillion: 200_000, cacheWritePerMillion: 5_000_000 },
       },
+      acceptanceJudge: { role: 'reviewer', evidenceBytes: 200_000 },
       selfImprovement: { mode: 'off' },
     },
     null,

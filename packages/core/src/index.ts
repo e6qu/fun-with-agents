@@ -20,6 +20,7 @@ export * from './render.ts';
 export * from './bounds.ts';
 export * from './loops.ts';
 export * from './context.ts';
+export * from './judge.ts';
 export * from './actor.ts';
 export * from './agent-apply.ts';
 export * from './agent.ts';

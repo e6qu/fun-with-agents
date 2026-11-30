@@ -40,7 +40,12 @@ const COMPACTED = 'Earlier history was compacted.';
  * `afterCompaction` is the script used once the context has been compacted: the
  * count of assistant messages starts again there, so the replies do too.
  */
-export function scriptedProvider(name: ProviderName, script: readonly ScriptedReply[], afterCompaction: readonly ScriptedReply[] = []): Scripted {
+export function scriptedProvider(
+  name: ProviderName,
+  script: readonly ScriptedReply[],
+  afterCompaction: readonly ScriptedReply[] = [],
+  judge: (request: ModelRequest) => string = () => 'VERDICT: PASS\nThe scripted judge passes whatever it is shown.',
+): Scripted {
   const requests: ModelRequest[] = [];
   return {
     requests,
@@ -48,6 +53,13 @@ export function scriptedProvider(name: ProviderName, script: readonly ScriptedRe
       name,
       call: async (request, context) => {
         requests.push(request);
+        if (request.purpose === 'Judge') {
+          return ok({
+            parts: [{ kind: 'Text', text: judge(request) }],
+            stop: { kind: 'EndTurn' },
+            usage: { input: tokens(40), output: tokens(10), cacheRead: tokens(0), cacheWrite: tokens(0) },
+          });
+        }
         if (request.purpose === 'Summary') {
           return ok({
             parts: [{ kind: 'Text', text: 'Goal: scripted. Decisions: none. Files touched: none. Open work: none. State: none.' }],
@@ -86,9 +98,15 @@ export function scriptedProvider(name: ProviderName, script: readonly ScriptedRe
 }
 
 /** One script per agent, chosen by the agent id in the request's system prompt. For multi-agent sessions. */
-export function scriptedProviderByAgent(name: ProviderName, scripts: { readonly [agent: string]: readonly ScriptedReply[] }): Scripted & { readonly requestsOf: (agent: string) => ModelRequest[] } {
+export function scriptedProviderByAgent(
+  name: ProviderName,
+  scripts: { readonly [agent: string]: readonly ScriptedReply[] },
+  judge?: (request: ModelRequest) => string,
+): Scripted & { readonly requestsOf: (agent: string) => ModelRequest[] } {
   const providers = new Map<string, Scripted>();
   for (const agent of Object.keys(scripts)) providers.set(agent, scriptedProvider(name, scripts[agent] ?? []));
+  // A judge's request names no agent: it is a conversation of its own.
+  const judging = scriptedProvider(name, [], [], judge);
   const requests: ModelRequest[] = [];
   return {
     requests,
@@ -97,6 +115,7 @@ export function scriptedProviderByAgent(name: ProviderName, scripts: { readonly 
       name,
       call: async (request, context) => {
         requests.push(request);
+        if (request.purpose === 'Judge') return judging.provider.call(request, context);
         const match = /running on the \S+ host as agent "([^"]+)"/.exec(request.system);
         const agent = match === null ? undefined : match[1];
         const scripted = agent === undefined ? undefined : providers.get(agent);

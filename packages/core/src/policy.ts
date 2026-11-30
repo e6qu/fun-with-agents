@@ -77,6 +77,7 @@ export function invocationAccess(parameters: AgentParameters, invocation: ToolIn
       return invocation.method === 'GET' || invocation.method === 'HEAD' ? 'ReadOnly' : 'Mutating';
     case 'Wait':
     case 'ListAgents':
+    case 'Judge':
     case 'Invalid':
       return 'ReadOnly';
     case 'Exec':
@@ -145,6 +146,7 @@ export function authorize(parameters: AgentParameters, invocation: ToolInvocatio
       case 'Wait':
       case 'Cancel':
       case 'ListAgents':
+      case 'Judge':
         return err({ kind: 'NotFromCode', tool });
       case 'File':
         if (invocation.op.kind === 'MergeChild' || invocation.op.kind === 'DiffChild') return err({ kind: 'NotFromCode', tool });
@@ -177,6 +179,7 @@ export function authorize(parameters: AgentParameters, invocation: ToolInvocatio
     case 'ListAgents':
     case 'Spawn':
     case 'SpawnWorkflow':
+    case 'Judge':
       return ok(true);
   }
 }

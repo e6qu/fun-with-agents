@@ -79,7 +79,8 @@ export interface ToolDefinition {
   readonly input: TypeShape;
 }
 
-export type CallPurpose = 'Turn' | 'Summary';
+/** `Judge` is a model-judged acceptance check: a conversation of its own, with no tools (MA12). */
+export type CallPurpose = 'Turn' | 'Summary' | 'Judge';
 
 /** A complete request to a model: prefix first (tools, then system), then messages (C5). */
 export interface ModelRequest {

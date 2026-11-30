@@ -223,7 +223,8 @@ test('a delegated agent that ends with a child still running cancels it, reports
   const driver = new Driver(child.value);
   driver.send({ kind: 'Resumed', at: driver.at(), unanswered: [] });
   spawnChild(driver, 'g1', brief({ stepCap: count(1), budget: { tokens: tokens(40_000), spend: usd(1), wallMs: count(1) } }), 'C1', 'C2', 'G1');
-  const ended = driver.reply([text('delegated; done')]);
+  driver.reply([text('delegated; done')]);
+  const ended = driver.judge('VERDICT: PASS\nDone.');
   assert.equal(mailOf(ended.effects, 'Cancel').length, 1, 'nothing it started outlives it');
   const result = mailOf(ended.effects, 'TaskResult')[0];
   assert.ok(result?.body.kind === 'SendMail' && result.body.body.kind === 'TaskResult');

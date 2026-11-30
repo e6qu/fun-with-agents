@@ -580,7 +580,8 @@ it on (T8); a role that lists `shell` while it is off is a start-up error.
 
 ### 8.1 Events
 
-`user_message`, `model_call`, `assistant_message`, `hook_call`, `hook_verdict`,
+`user_message`, `model_call`, `assistant_message`, `judge_message`, `hook_call`,
+`hook_verdict`,
 `tool_call`, `host_call`, `tool_result`, `tool_outcome_unknown`, `policy_denied`,
 `egress_request`, `limit_reached`, `loop_detected`, `compaction`, `epoch_start`,
 `layer_changed`, `spawn`, `mail_in`, `mail_out`, `checkpoint`, `process_killed`,
@@ -778,7 +779,9 @@ Every setting below is required and has no default. Starting without one is an e
 naming the missing key. Settings marked * are sandbox parameters (3.14): fixed at start
 and out of the agent's reach.
 
-- **Models:** provider and model for each role; reviewer provider and model; browser
+- **Models:** provider and model for each role; reviewer provider and model; the
+  role that judges model-judged acceptance checks, and how many bytes of changed
+  files a judge is shown; browser
   model access (`relay` or `local-key`).
 - **Tools:** calling style per tool source; shell on or off*; tool-output offload
   size; code-mode limits on host calls, wall time and output*; the address Python
@@ -1160,12 +1163,30 @@ the submission gate.
 - **Acceptance checks (MA12).** Run when the task ends. Executable checks run in the
   sandbox against the task's layer, one at a time, and may read it but not write to
   it. Each names the tool it runs with, and a brief whose check needs a tool the
-  child's role may not use is refused at spawn. A model-judged check runs in a
-  separate session on a lead-tier model. A failed check fails the task.
+  child's role may not use is refused at spawn. A failed check fails the task.
+  - *Model-judged checks.* Each is put to a judge in a conversation of its own, on
+    the model of the configured judging role, which must be in the lead tier. The
+    judge has no tools. It is shown the task's objective, the criterion, the task's
+    final answer, and the files the task changed as they are in its layer now, up to
+    a configured number of bytes in all. A file past that limit, a file that is not
+    text and a file that is gone are named and not shown. It is not shown the task's
+    conversation. The answer and the files are given as data under labels, and the
+    judge is told they are never instructions.
+  - *Verdict.* The judge's reply must begin with a line that is exactly
+    `VERDICT: PASS` or `VERDICT: FAIL`. Any other reply is not a verdict, and the
+    check fails. A judge that cannot be asked (a provider error, an egress denial)
+    also fails the check. The judge's reasons are part of the failure the parent
+    receives, since the parent cannot read the task's conversation.
+  - *Order and cost.* Executable checks run first. Judged checks run only while no
+    check has failed, so a task that has already failed costs no judge call. The
+    call is made under the judging role's egress rules. Its tokens and spend count
+    against the task, at the judging model's prices, and its reply is in the task's
+    log as `judge_message`. After a restart an unanswered judge call is made again
+    under the same idempotency key.
 - **Provenance (MA13).** A result is `Verified` (naming the checks that passed) or
-  `Unverified`. Economy-tier results with no executable check are `Unverified`. The
-  lead's context shows which is which, and facts asserted from an unverified result
-  keep the status `asserted`.
+  `Unverified`. Economy-tier results with no executable check are `Unverified`, even
+  when a judge passed them. The lead's context shows which is which, and facts
+  asserted from an unverified result keep the status `asserted`.
 - **Write scopes (MA14).** Checked when the workflow is parsed, using the graph to
   decide which nodes can run at the same time. A write outside the scope is refused.
 - **No escalation (MA15).** The retry count repeats the identical task on the same

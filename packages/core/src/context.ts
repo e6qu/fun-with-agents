@@ -222,6 +222,7 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
         }
         break;
       case 'model_call':
+      case 'judge_message':
       case 'hook_call':
       case 'tool_call':
       case 'host_call':

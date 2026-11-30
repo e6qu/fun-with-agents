@@ -2,7 +2,7 @@
 // Every effect carries an idempotency key (its id) and a deadline (K4), and
 // says whether an answer is awaited.
 
-import type { ActorId, CallId, Count, EffectId, EventSeq, ExecutionId, HookName, LayerId, Millis, Sha256, ToolName } from './brand.ts';
+import type { ActorId, CallId, Count, EffectId, EventSeq, ExecutionId, HookName, LayerId, Millis, RoleName, Sha256, ToolName } from './brand.ts';
 import type { Brief } from './brief.ts';
 import type { EgressOutcome, EgressRecord, EgressRequest } from './egress.ts';
 import type { HookAnswer, HookEvent } from './hooks.ts';
@@ -141,6 +141,16 @@ export type AgentMessage =
         | { readonly kind: 'Failed'; readonly failure: ModelFailure };
       readonly egress: readonly EgressRecord[];
     }
+  /** A judge's reply to a `Judge` effect. The core reads the verdict from it. */
+  | {
+      readonly kind: 'JudgeResult';
+      readonly at: Millis;
+      readonly effect: EffectId;
+      readonly result:
+        | { readonly kind: 'Completed'; readonly message: AssistantMessage }
+        | { readonly kind: 'Failed'; readonly failure: ModelFailure };
+      readonly egress: readonly EgressRecord[];
+    }
   | {
       readonly kind: 'ToolResult';
       readonly at: Millis;
@@ -191,6 +201,22 @@ export type EffectBody =
       readonly fromSeq: EventSeq;
       readonly throughSeq: EventSeq;
     }
+  /**
+   * Puts one model-judged acceptance check to the judging role's model (MA12).
+   * The shell reads the files the task changed, from the events up to
+   * `throughSeq` and from `layer`, and makes the call under the judging role's
+   * egress rules.
+   */
+  | {
+      readonly kind: 'Judge';
+      readonly model: ModelRef;
+      readonly role: RoleName;
+      readonly name: string;
+      readonly criterion: string;
+      readonly answer: string;
+      readonly layer: LayerId;
+      readonly throughSeq: EventSeq;
+    }
   | { readonly kind: 'RunTool'; readonly tool: ToolName; readonly args: Payload; readonly caller: CallRef; readonly layer: LayerId }
   | { readonly kind: 'RunHook'; readonly hook: HookName; readonly event: HookEvent }
   | { readonly kind: 'Egress'; readonly request: EgressRequest }
@@ -223,6 +249,8 @@ export function answersTo(kind: EffectKind): readonly MessageKind[] {
   switch (kind) {
     case 'CallModel':
       return ['ModelResult', 'EffectFailed'];
+    case 'Judge':
+      return ['JudgeResult', 'EffectFailed'];
     case 'RunTool':
       return ['ToolResult', 'EffectFailed'];
     case 'RunHook':

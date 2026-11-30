@@ -193,6 +193,8 @@ export function invocationHash(invocation: ToolInvocation): Sha256 {
       return hashText(`Cancel|${invocation.child}`);
     case 'ListAgents':
       return hashText('ListAgents');
+    case 'Judge':
+      return hashText(`Judge|${invocation.name}|${hashText(invocation.criterion)}`);
     case 'Opaque':
       return hashText(`Opaque|${invocation.tool}|${payloadDigest(invocation.args)}`);
     case 'Invalid':

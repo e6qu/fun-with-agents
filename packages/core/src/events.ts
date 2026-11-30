@@ -83,6 +83,8 @@ export type AgentEventBody =
       readonly switchTo: ModelSwitch;
     }
   | { readonly kind: 'assistant_message'; readonly effect: EffectId; readonly message: AssistantMessage }
+  /** A judge's reply to a model-judged acceptance check (MA12). It is not part of the agent's own conversation. */
+  | { readonly kind: 'judge_message'; readonly effect: EffectId; readonly message: AssistantMessage }
   | {
       readonly kind: 'hook_call';
       readonly effect: EffectId;

@@ -28,6 +28,8 @@ On Node 26, from source:
   the background in a forked layer of the workspace, with narrowed tools and paths
   and a share of the budget, and reports by mail. Wait, send, cancel, list, diff and
   merge. Executable acceptance checks run in the sandbox and make a result verified.
+  Model-judged checks are put to a judge on the configured lead-tier role, with the
+  files the task changed, and need an exact verdict line to pass.
 - Workflows: a validated graph of role-based subagents run by a pure workflow actor,
   with data on declared edges, a concurrency limit, retries, declared failure
   handling, and one result back to the spawning agent.
@@ -133,7 +135,7 @@ V12 are only partly measured.
 | M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Not done: the browser host, the relay, the evaluation harness beyond the tests, a run against live models. |
 | M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. Not done: WASI tools, wheels that are shared libraries (so scipy cannot be installed). |
 | M3 | Compaction, offload, and the fact graph with its tools, vocabulary and map view work on Node. Not done: the two code indexers and `facts_index`, configured injection of fact queries into context (F7), the system graph (F8), memory tools, handoff mode, prompt-cache measurements, and the with/without-facts cost comparison. |
-| M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Not done: model-judged checks (such results come back unverified), a kill test at every node boundary of a workflow, and the cost comparison against a single-agent baseline (MA16). |
+| M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: the cost comparison against a single-agent baseline (MA16), and a judge on a real model. |
 | M5 to M8 | Not started. |
 
 ## Where the implementation departs from the design, or decided something it left open
@@ -191,6 +193,11 @@ V12 are only partly measured.
   both at 2). A store written by another version is refused by name; there is no
   migration yet. The event wire shape is still version 1 and is not frozen before a
   first release.
+- **A new required setting, `acceptanceJudge`**: the lead-tier role whose model
+  judges model-judged checks, and the limit on what a judge is shown. The design
+  said "a separate session on a lead-tier model" and named no setting. The judge is
+  one model call with no tools, not an agent: it cannot read files beyond the ones
+  the task changed.
 - **A new required setting, `pythonWheels.baseUrl`**: where wheels are downloaded
   from. The design named no setting for it. An egress rule must allow the same
   address, or `install` is denied.

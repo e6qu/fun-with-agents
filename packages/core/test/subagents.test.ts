@@ -144,8 +144,10 @@ test('a delegated agent starts from its brief, works within its write scope, and
   driver.fs(driver.last('WorkspaceOp').id, { kind: 'Written', change: { kind: 'DirectoryAdded', path: path('/workspace/docs/out') } });
   assert.deepEqual(driver.log.flatMap((e) => (e.kind === 'policy_denied' ? [e.denial.kind] : [])), ['OutsideWriteScope']);
 
-  const end = driver.reply([text('Summary written.')]);
-  assert.deepEqual(end.events.map((e) => e.kind), ['assistant_message', 'stopped']);
+  const judging = driver.reply([text('Summary written.')]);
+  assert.deepEqual(judging.events.map((e) => e.kind), ['assistant_message', 'tool_call'], 'its judged check is put to a judge before it may end');
+  const end = driver.judge('VERDICT: PASS\nEvery section is covered.');
+  assert.deepEqual(end.events.map((e) => e.kind), ['judge_message', 'tool_result', 'stopped']);
   const sealed = end.effects.find((e) => e.body.kind === 'WorkspaceOp' && e.body.op.kind === 'Fs' && e.body.op.request.kind === 'Seal');
   assert.ok(sealed !== undefined, 'its layer is sealed so the parent can merge it');
   const mail = end.effects.find((e) => e.body.kind === 'SendMail');

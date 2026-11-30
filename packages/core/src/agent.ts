@@ -8,7 +8,9 @@ import type { Actor, Decision } from './actor.ts';
 import { allSlots, applyEvent, execSlot, initialState, mailOpensTurn, seqOf, topSlots } from './agent-apply.ts';
 import { boundBeforeModelCall, boundOnPolls, boundOnStopDenials, boundOnToolCalls, remaining } from './bounds.ts';
 import type { BoundHit } from './bounds.ts';
+import { utf8Decode } from './bytes.ts';
 import { assistantText } from './context.ts';
+import { parseVerdict } from './judge.ts';
 import type { AgentError, AgentEvent, AgentEventBody, Continuation, GateSite, ModelSwitch, StopReason, ToolOutcome } from './events.ts';
 import { hooksAt, pointCanDeny } from './hooks.ts';
 import type { HookAnswer, HookEvent, HookRef, HookSubject } from './hooks.ts';
@@ -68,6 +70,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     const d = parameters.deadlines;
     switch (body.kind) {
       case 'CallModel':
+        return d.callModel;
+      case 'Judge':
         return d.callModel;
       case 'RunTool':
         return d.runTool;
@@ -864,13 +868,16 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   }
 
   /**
-   * Starts the next executable check that has not run. They run one at a time,
-   * and a check observes: it may read what the task may read and may write
-   * nothing, whether directly or through the tools it calls.
+   * Starts the next check that has not run. They run one at a time. The
+   * executable ones go first, and observe: a check may read what the task may
+   * read and may write nothing, whether directly or through the tools it calls.
+   * The model-judged ones follow, and only while no check has failed: a task
+   * that has already failed is not judged at a cost.
    */
   function runNextCheck(tx: Tx): boolean {
     if (parameters.task.kind !== 'Delegated') return false;
-    const ran = new Set(topSlots(tx.state).flatMap((slot) => (slot.ref.kind === 'System' && slot.ref.purpose === 'AcceptanceCheck' ? [slot.ref.index] : [])));
+    const checks = topSlots(tx.state).filter((slot) => slot.ref.kind === 'System' && slot.ref.purpose === 'AcceptanceCheck');
+    const ran = new Set(checks.flatMap((slot) => (slot.ref.kind === 'System' ? [slot.ref.index] : [])));
     const acceptance = parameters.task.brief.acceptance;
     for (let index = 0; index < acceptance.length; index++) {
       const check = acceptance[index];
@@ -881,7 +888,32 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Exec', request: execRequest(tx.state, id, check.program, tx.at, checkAccess()) } });
       return true;
     }
+    if (checks.some((slot) => slot.stage.kind === 'Done' && slot.stage.outcome.kind !== 'Succeeded')) return false;
+    for (let index = 0; index < acceptance.length; index++) {
+      const check = acceptance[index];
+      if (check === undefined || check.kind !== 'ModelJudged' || ran.has(index)) continue;
+      const id = effectId(tx.state.seq, 'check');
+      const ref: CallRef = { kind: 'System', purpose: 'AcceptanceCheck', index };
+      const invocation: JudgeInvocation = { kind: 'Judge', tool: SYSTEM_JUDGE, name: check.name, criterion: check.criterion };
+      emit(tx, { kind: 'tool_call', effect: id, ref, invocation });
+      push(tx, id, 'Awaited', judgeEffect(tx.state, invocation, id));
+      return true;
+    }
     return false;
+  }
+
+  /** The same effect whenever it is asked for: after a restart it is issued again under its id (8.5). */
+  function judgeEffect(state: AgentState, invocation: JudgeInvocation, id: EffectId): EffectBody {
+    return {
+      kind: 'Judge',
+      model: parameters.judge.model,
+      role: parameters.judge.name,
+      name: invocation.name,
+      criterion: invocation.criterion,
+      answer: state.lastReply,
+      layer: state.layer,
+      throughSeq: seqOfModelCall(id),
+    };
   }
 
   function checkAccess(): ProgramAccess {
@@ -894,11 +926,18 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     const brief = parameters.task.brief;
     const passed: string[] = [];
     const failed: string[] = [];
+    let executed = false;
     for (const slot of topSlots(tx.state)) {
       if (slot.ref.kind !== 'System' || slot.ref.purpose !== 'AcceptanceCheck' || slot.stage.kind !== 'Done') continue;
       const check = brief.acceptance[slot.ref.index];
       const name = check === undefined ? `check ${slot.ref.index}` : check.name;
-      (slot.stage.outcome.kind === 'Succeeded' ? passed : failed).push(name);
+      if (slot.stage.outcome.kind === 'Succeeded') {
+        passed.push(name);
+        if (slot.invocation.kind === 'Exec') executed = true;
+      }
+      // A judge's reasons go to whoever handed out the task: it cannot read this conversation (G7).
+      else if (slot.invocation.kind === 'Judge' && slot.stage.outcome.kind === 'Failed') failed.push(`${name} (${payloadText(slot.stage.outcome.content)})`);
+      else failed.push(name);
     }
     if (failed.length > 0) {
       halt(tx, { kind: 'Failed', detail: `acceptance check failed: ${failed.join(', ')}` });
@@ -909,7 +948,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       nextRound(tx, { compaction: 'Check' });
       return;
     }
-    halt(tx, { kind: 'Completed' }, { kind: 'Verified', checks: passed });
+    // MA13: an economy-tier result that no executable check passed stays unverified, whatever a judge said of it.
+    halt(tx, { kind: 'Completed' }, executed || role.tier === 'lead' ? { kind: 'Verified', checks: passed } : { kind: 'Unverified' });
   }
 
   /** Starts a call: policy first, then its hooks, then the effect (8.4 step 2). */
@@ -1051,6 +1091,19 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
             return;
           }
         }
+        return;
+      }
+      case 'JudgeResult': {
+        for (const record of message.egress) emit(tx, { kind: 'egress_request', record });
+        if (message.result.kind === 'Failed') {
+          // A8: a provider error is reported as it is. A check that could not be judged has not passed.
+          fail(tx, { kind: 'ModelFailed', failure: message.result.failure });
+          completeSlot(tx, slot, textPayload(`the judge could not be asked: ${message.result.failure.kind}`), false, [], 0);
+          return;
+        }
+        emit(tx, { kind: 'judge_message', effect: message.effect, message: message.result.message });
+        const verdict = parseVerdict(assistantText(message.result.message));
+        completeSlot(tx, slot, textPayload(verdict.reason), verdict.passed, [], 0);
         return;
       }
       case 'ToolResult': {
@@ -1434,6 +1487,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Exec', request: execRequest(state, id, slot.invocation.program, startedAt, access) } });
         continue;
       }
+      if (slot.invocation.kind === 'Judge') {
+        // Asked again under its original idempotency key, like a model call (8.5).
+        push(tx, id, 'Awaited', judgeEffect(state, slot.invocation, id));
+        continue;
+      }
       // The operations that move the agent between layers are idempotent under their key (O4): the same
       // request is sent again, and the workspace answers as it did, or does it now if it never did.
       const repeated = layerRequest(state, slot, id);
@@ -1529,6 +1587,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         break;
       }
       case 'ModelResult':
+      case 'JudgeResult':
       case 'ToolResult':
       case 'HookVerdict':
       case 'EgressResult':
@@ -1606,6 +1665,14 @@ function seedOf(id: EffectId): number {
 
 const SYSTEM_READ = toolName('read_file');
 const SYSTEM_CHECK = toolName('acceptance_check');
+const SYSTEM_JUDGE = toolName('acceptance_judge');
+
+type JudgeInvocation = Extract<ToolInvocation, { kind: 'Judge' }>;
+
+function payloadText(payload: Payload): string {
+  const decoded = utf8Decode(payload.bytes);
+  return decoded.kind === 'Text' ? decoded.text : `${payload.bytes.length} bytes that are not text`;
+}
 
 function roleNamed(name: string): RoleName {
   if (RoleName.is(name)) return name;
