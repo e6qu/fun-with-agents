@@ -111,6 +111,18 @@ async function turnThroughRelay(vendor: Vendor): Promise<Ran> {
     // Everything the browser sends and receives, and every message between its pages, frames and Workers.
     const requests: BrowserRequest[] = [];
     host.context.on('request', (request) => requests.push(request));
+    // A response's body is read as soon as the response has finished: the browser keeps bodies in a buffer of
+    // limited size and may have let one go by the time the test looks.
+    const bodies = new Map<BrowserRequest, Promise<string>>();
+    host.context.on('requestfinished', (request) => {
+      const read = request.response().then(async (response) => {
+        if (response === null) throw new Error(`${request.url()} was not answered`);
+        return (await response.body()).toString('latin1');
+      });
+      // Looked at below, where a failure to read names the request.
+      read.catch(() => undefined);
+      bodies.set(request, read);
+    });
     await host.context.addInitScript(NOTE_MESSAGES);
     const page: Page = await host.open();
     await agentWorker(page).evaluate(NOTE_MESSAGES);
@@ -158,7 +170,11 @@ async function turnThroughRelay(vendor: Vendor): Promise<Ran> {
       const sent = `${request.method()} ${request.url()}\n${JSON.stringify(await request.allHeaders())}\n${request.postData() ?? ''}`;
       const response = await request.response();
       assert.ok(response !== null, `${request.url()} was answered`);
-      const body = (await response.body()).toString('latin1');
+      const read = bodies.get(request);
+      assert.ok(read !== undefined, `${request.url()} finished`);
+      const body = await read.catch((cause: unknown) => {
+        throw new Error(`the body of the answer to ${request.method()} ${request.url()} (${response.status()}) could not be read: ${cause instanceof Error ? cause.message : String(cause)}`);
+      });
       const received = `${JSON.stringify(await response.allHeaders())}\n${body}`;
       assert.ok(!sent.includes(KEY) && !received.includes(KEY), `${request.url()} does not carry the key`);
       if (request.url() === `${host.relay}${RELAY_PATH}` && request.method() === 'POST') {
