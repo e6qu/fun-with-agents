@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./assemble": "./src/assemble-session.ts",
     "./testing": "./src/testing.ts"
   },
   "bin": {

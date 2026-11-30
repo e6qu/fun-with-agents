@@ -11,20 +11,19 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import process from 'node:process';
-import { LayerId, Millis, none, octetPayload, some } from '@fwa/core';
+import { LayerId, Millis, none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import { onLines } from './lines.ts';
 import { realmOptions } from './realm-options.ts';
 import { loadPythonAssets } from '@fwa/python';
 import type { PythonAssets } from '@fwa/python';
-import { realmMessage, realmRequest } from '@fwa/runtime';
-import type { RealmMessageBody, RealmRequest } from '@fwa/runtime';
+import { realmMessage } from '@fwa/runtime';
+import type { RealmMessageBody } from '@fwa/runtime';
 import { compileQuickJs } from '@fwa/wasm-tools';
 import { WorkspaceFs } from '@fwa/workspace-host';
 import { openNodeBlockStore } from '@fwa/workspace-host/node';
-import { ProcessRunner } from '@fwa/workspace-host/process';
-import { unpackWheel } from '@fwa/workspace-host/wheels';
+import { programStripper, serveRealm } from '@fwa/workspace-host/realm';
 
 function send(id: number, body: RealmMessageBody): void {
   process.stdout.write(`${realmMessage.encode({ id, body })}\n`);
@@ -120,104 +119,23 @@ async function main(runtime: RealmRuntime): Promise<void> {
           return source;
         });
 
-  /** The request each running program belongs to, so its host calls carry that request's id. */
-  const requestOf = new Map<string, number>();
-  const runner = new ProcessRunner({
+  const receive = serveRealm({
     fs,
     quickjs,
     python,
     sitePackages: sitePackages.value,
     workspaceMount: workspaceMount.value,
     typescriptCompiler,
-    stripTypes: (code) => {
-      // A program is the body of an async function, so `return` and `await` are legal at its top level.
-      // It is wrapped to be parsed as one, and stripping keeps every character's position, so the wrapper is cut off again.
-      const head = 'async function program() {\n';
-      const tail = '\n}';
-      try {
-        const stripped = stripTypeScriptTypes(`${head}${code}${tail}`);
-        return { ok: true, code: stripped.slice(head.length, stripped.length - tail.length) };
-      } catch (cause) {
-        return { ok: false, message: cause instanceof Error ? cause.message : 'the code could not be parsed' };
-      }
-    },
-    now: () => Date.now(),
-    after: (delayMs, fire) => {
-      const handle = setTimeout(fire, delayMs);
-      return () => clearTimeout(handle);
-    },
-    started: (execution) => {
-      const id = requestOf.get(execution);
-      if (id !== undefined) send(id, { kind: 'Started' });
-    },
-    hostCall: (execution, index, tool, args) => {
-      const id = requestOf.get(execution);
-      if (id !== undefined) send(id, { kind: 'HostCall', index, tool, args });
-    },
+    stripTypes: programStripper(stripTypeScriptTypes),
     stackBytes: options.stackBytes,
+    send,
   });
-
-  const handle = (request: RealmRequest): void => {
-    const body = request.body;
-    switch (body.kind) {
-      case 'Fs':
-        send(request.id, { kind: 'FsDone', reply: fs.handle(body.request) });
-        return;
-      case 'Exec': {
-        const execution = body.request.execution;
-        requestOf.set(execution, request.id);
-        runner.run(body.request, body.prelude).then(
-          (done) => {
-            requestOf.delete(execution);
-            send(request.id, {
-              kind: 'ProcessDone',
-              end: done.end,
-              stdout: octetPayload(done.stdout),
-              stderr: octetPayload(done.stderr),
-              value: done.value.kind === 'Some' ? { kind: 'Returned', json: done.value.value } : { kind: 'NoValue' },
-              changes: done.changes,
-            });
-          },
-          (cause: unknown) => {
-            requestOf.delete(execution);
-            send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the process runner failed' });
-          },
-        );
-        return;
-      }
-      case 'HostReturn':
-        runner.hostReturn(body.execution, body.index, body.order, body.result);
-        send(request.id, { kind: 'Done' });
-        return;
-      case 'Kill':
-        runner.kill(body.execution);
-        send(request.id, { kind: 'Done' });
-        return;
-      case 'InstallWheel':
-        unpackWheel(fs, sitePackages.value, { layer: body.layer, fileName: body.fileName, sha256: body.sha256, wheel: body.wheel.bytes }).then(
-          (reply) => send(request.id, { kind: 'WheelDone', reply }),
-          (cause: unknown) => send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the wheel could not be unpacked' }),
-        );
-        return;
-    }
-  };
 
   send(0, { kind: 'Ready', root, database });
 
   onLines(
     process.stdin,
-    (line) => {
-      const request = parseJson(realmRequest, line);
-      if (!request.ok) {
-        send(0, { kind: 'Fault', detail: `request: ${request.error.path}: expected ${request.error.expected}` });
-        return;
-      }
-      try {
-        handle(request.value);
-      } catch (cause) {
-        send(request.value.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the realm failed' });
-      }
-    },
+    receive,
     // Crash-only (K1): when the agent goes away the realm is simply gone too. Committed data is in the database.
     () => process.exit(0),
   );

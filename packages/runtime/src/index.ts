@@ -9,3 +9,5 @@ export * from './install.ts';
 export * from './client.ts';
 export * from './client-http.ts';
 export * from './system-graphs.ts';
+export * from './sql-store.ts';
+export * from './realm-client.ts';

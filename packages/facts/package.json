@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./node": "./src/node-sql.ts",
     "./pure": "./src/pure/index.ts",
     "./indexers": "./src/indexers/index.ts"
   },
