@@ -10,3 +10,6 @@ export * from './install-tools.ts';
 export * from './memory-tools.ts';
 export * from './facts-index.ts';
 export * from './search-tools.ts';
+export * from './git-tools.ts';
+export { parseRemote, formatRemote } from './git/client.ts';
+export type { GitRemote } from './git/client.ts';
