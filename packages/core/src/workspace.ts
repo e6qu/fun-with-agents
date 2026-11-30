@@ -150,7 +150,13 @@ export type FsReply =
 export type Program =
   | { readonly kind: 'JavaScript'; readonly code: string }
   | { readonly kind: 'Python'; readonly code: string }
-  | { readonly kind: 'Shell'; readonly command: string };
+  | { readonly kind: 'Shell'; readonly command: string }
+  /**
+   * One call of a wasm tool plugin (A5, D21): `module` is the plugin's binary
+   * in the workspace, `input` the call's arguments as JSON text. Only the
+   * plugin tools start one, after the plugin's declared needs have been checked.
+   */
+  | { readonly kind: 'Plugin'; readonly module: WorkspacePath; readonly tool: string; readonly input: string };
 
 export interface ProcessLimits {
   readonly wallMs: Count;

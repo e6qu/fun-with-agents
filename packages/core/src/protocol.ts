@@ -20,7 +20,7 @@ export type Priority = 'Interrupt' | 'Next' | 'Later';
 export type CallRef =
   | { readonly kind: 'Model'; readonly call: CallId }
   | { readonly kind: 'Code'; readonly execution: ExecutionId; readonly index: number; readonly argHash: Sha256 }
-  | { readonly kind: 'System'; readonly purpose: 'ProjectInstructions' | 'AcceptanceCheck'; readonly index: number };
+  | { readonly kind: 'System'; readonly purpose: 'ProjectInstructions' | 'SkillIndex' | 'AcceptanceCheck'; readonly index: number };
 
 export function callKey(ref: CallRef): string {
   switch (ref.kind) {
@@ -108,7 +108,9 @@ export type DirectoryRecord =
 
 export type ToolRunOutcome =
   | { readonly kind: 'Succeeded'; readonly content: Payload }
-  | { readonly kind: 'Failed'; readonly message: string };
+  | { readonly kind: 'Failed'; readonly message: string }
+  /** The tool found, while running, that policy does not allow what was asked (D21, E11). */
+  | { readonly kind: 'Denied'; readonly denial: Denial };
 
 export type EffectFailure =
   | { readonly kind: 'DeadlineExceeded' }

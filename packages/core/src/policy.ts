@@ -77,6 +77,7 @@ export function invocationAccess(parameters: AgentParameters, invocation: ToolIn
       return invocation.method === 'GET' || invocation.method === 'HEAD' ? 'ReadOnly' : 'Mutating';
     case 'Wait':
     case 'ListAgents':
+    case 'LoadTools':
     case 'Invalid':
       return 'ReadOnly';
     case 'Exec':
@@ -151,6 +152,7 @@ export function authorize(parameters: AgentParameters, invocation: ToolInvocatio
         break;
       case 'Fetch':
       case 'Todo':
+      case 'LoadTools':
       case 'Opaque':
         break;
     }
@@ -170,6 +172,7 @@ export function authorize(parameters: AgentParameters, invocation: ToolInvocatio
       return ok(true);
     case 'Fetch':
     case 'Todo':
+    case 'LoadTools':
     case 'Opaque':
     case 'Send':
     case 'Wait':

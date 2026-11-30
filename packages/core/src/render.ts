@@ -3,8 +3,8 @@
 import type { Brief } from './brief.ts';
 import type { Payload } from './payload.ts';
 import { hashText } from './payload.ts';
-import type { Sha256 } from './brand.ts';
-import type { ToolInvocation, FileOp } from './tools.ts';
+import type { Sha256, ToolName } from './brand.ts';
+import type { ToolDescriptor, ToolInvocation, FileOp } from './tools.ts';
 import type { FsError, Program } from './workspace.ts';
 import type { TypeShape } from './shape.ts';
 import { toHex } from './bytes.ts';
@@ -85,7 +85,20 @@ function describeProgram(program: Program): string {
       return `Python:\n${program.code}`;
     case 'Shell':
       return `shell: ${program.command}`;
+    case 'Plugin':
+      return `plugin ${program.module}, tool ${program.tool}:\n${program.input}`;
   }
+}
+
+/** What tool search answers: the tools it loaded, each with its description (T4). */
+export function renderLoadedTools(manifest: readonly ToolDescriptor[], loaded: readonly ToolName[]): string {
+  if (loaded.length === 0) return 'no deferred tool matches';
+  const lines = ['Loaded. These tools can be called from your next turn:'];
+  for (const name of loaded) {
+    const descriptor = manifest.find((tool) => tool.name === name);
+    if (descriptor !== undefined) lines.push(`- ${descriptor.name} (${descriptor.source}): ${descriptor.description}`);
+  }
+  return lines.join('\n');
 }
 
 /** The brief as the delegated agent first reads it (20.7). */
@@ -193,6 +206,8 @@ export function invocationHash(invocation: ToolInvocation): Sha256 {
       return hashText(`Cancel|${invocation.child}`);
     case 'ListAgents':
       return hashText('ListAgents');
+    case 'LoadTools':
+      return hashText(`LoadTools|${hashText(invocation.query)}|${invocation.tools.join(',')}`);
     case 'Opaque':
       return hashText(`Opaque|${invocation.tool}|${payloadDigest(invocation.args)}`);
     case 'Invalid':

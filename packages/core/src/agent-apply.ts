@@ -369,6 +369,8 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
 
     case 'tool_call': {
       const todo = event.invocation.kind === 'Todo' ? event.invocation.items : state.todo;
+      // T4: a loaded tool stays loaded; its definition is in every later request.
+      const loadedTools = event.invocation.kind === 'LoadTools' ? [...state.loadedTools, ...event.invocation.tools.filter((name) => !state.loadedTools.includes(name))] : state.loadedTools;
       const running: SlotStage = { kind: 'Running', effect: event.effect, startedAt: event.at, nested: [], returns: [] };
       if (event.ref.kind === 'System') {
         const added: Slot = { ref: event.ref, invocation: event.invocation, stage: running };
@@ -381,6 +383,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       return {
         ...next,
         todo,
+        loadedTools,
         phase: withSlot(state.phase, event.ref, (slot) => ({
           ...slot,
           stage: slot.stage.kind === 'Running' ? { ...slot.stage, effect: event.effect } : running,

@@ -60,6 +60,7 @@ import type {
   Continuation,
   Counters,
   Denial,
+  ExtensionNeed,
   DirectoryEvent,
   DirectoryMessage,
   DirectoryRecord,
@@ -295,6 +296,7 @@ export const program: Codec<Program> = tagged<Program, 'kind'>('kind', {
   JavaScript: { code: string },
   Python: { code: string },
   Shell: { command: string },
+  Plugin: { module: workspacePath, tool: string, input: string },
 });
 
 export const processLimits: Codec<ProcessLimits> = fields<ProcessLimits>({
@@ -491,6 +493,7 @@ export const toolInvocation: Codec<ToolInvocation> = tagged<ToolInvocation, 'kin
   Wait: { tool: toolName, target: waitTarget },
   Cancel: { tool: toolName, child: actorId },
   ListAgents: { tool: toolName },
+  LoadTools: { tool: toolName, query: string, tools: list(toolName) },
   Opaque: { tool: toolName, args: payload },
   Invalid: { tool: string, args: payload, problem: string },
 });
@@ -612,6 +615,12 @@ const hookAnswer: Codec<HookAnswer> = tagged<HookAnswer, 'kind'>('kind', {
 
 // --- policy -----------------------------------------------------------------------------------
 
+export const extensionNeed: Codec<ExtensionNeed> = tagged<ExtensionNeed, 'kind'>('kind', {
+  Tool: { tool: string },
+  Path: { prefix: workspacePath, access: oneOf(['Read', 'ReadWrite']) },
+  Egress: { host: hostName, method: httpMethod, pathPrefix: string },
+});
+
 export const denial: Codec<Denial> = tagged<Denial, 'kind'>('kind', {
   ToolNotInManifest: { tool: string },
   ToolNotAllowed: { tool: string, role: roleName },
@@ -625,6 +634,7 @@ export const denial: Codec<Denial> = tagged<Denial, 'kind'>('kind', {
   NotFromCode: { tool: string },
   UnknownChild: { child: actorId },
   NotSupported: { feature: string },
+  ExtensionNeedsExceedPolicy: { extension: string, role: roleName, need: extensionNeed },
 });
 
 // --- protocol ---------------------------------------------------------------------------------
@@ -634,7 +644,7 @@ export const priority = oneOf(['Interrupt', 'Next', 'Later']);
 export const callRef: Codec<CallRef> = tagged<CallRef, 'kind'>('kind', {
   Model: { call: callId },
   Code: { execution: effectId, index: integer, argHash: sha256 },
-  System: { purpose: oneOf(['ProjectInstructions', 'AcceptanceCheck']), index: integer },
+  System: { purpose: oneOf(['ProjectInstructions', 'SkillIndex', 'AcceptanceCheck']), index: integer },
 });
 
 const provenance: Codec<Provenance> = tagged<Provenance, 'kind'>('kind', { Verified: { checks: list(string) }, Unverified: {} });
@@ -704,6 +714,7 @@ export const directoryRecord: Codec<DirectoryRecord> = tagged<DirectoryRecord, '
 const toolRunOutcome: Codec<ToolRunOutcome> = tagged<ToolRunOutcome, 'kind'>('kind', {
   Succeeded: { content: payload },
   Failed: { message: string },
+  Denied: { denial },
 });
 
 const effectFailure: Codec<EffectFailure> = tagged<EffectFailure, 'kind'>('kind', {

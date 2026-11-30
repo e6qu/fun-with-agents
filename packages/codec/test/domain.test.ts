@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hashText, textPayload } from '@fwa/core';
-import type { FsReply } from '@fwa/core';
+import { HostName, hashText, textPayload } from '@fwa/core';
+import type { AgentEvent, AgentMessage, Denial, FsReply, Program } from '@fwa/core';
+import type { Codec } from '../src/index.ts';
 import { parseJson, wire } from '../src/index.ts';
-import { Driver, count, hookAt, lookup, parameters, path, read, statted, text, use, write } from '../../core/test/support.ts';
+import { Driver, count, effect, hookAt, lookup, must, parameters, path, read, roleName, statted, text, tool, use, write } from '../../core/test/support.ts';
 
 const written = (file: string): FsReply => ({ kind: 'Written', change: { kind: 'Added', path: path(file), hash: hashText(file) } });
 
@@ -52,6 +53,37 @@ test('every effect and the folded state survive encoding and parsing unchanged',
   const state = parseJson(wire.agentState, wire.agentState.encode(driver.state));
   assert.ok(state.ok);
   assert.deepEqual(state.value, driver.state);
+});
+
+test('the extension variants survive encoding and parsing unchanged (D21, T4)', () => {
+  const round = <T>(codec: Codec<T>, value: T): void => {
+    assert.deepEqual(parseJson(codec, codec.encode(value)), { ok: true, value });
+  };
+  const at = new Driver(parameters()).at();
+  const denials: Denial[] = [
+    { kind: 'ExtensionNeedsExceedPolicy', extension: '/workspace/skills/deploy', role: roleName('lead'), need: { kind: 'Tool', tool: 'run_code' } },
+    { kind: 'ExtensionNeedsExceedPolicy', extension: 'deploy', role: roleName('lead'), need: { kind: 'Path', prefix: path('/memory'), access: 'ReadWrite' } },
+    { kind: 'ExtensionNeedsExceedPolicy', extension: 'deploy', role: roleName('lead'), need: { kind: 'Egress', host: must(HostName.parse('api.example.com')), method: 'POST', pathPrefix: '/v1' } },
+  ];
+  for (const denial of denials) {
+    round(wire.denial, denial);
+    const message: AgentMessage = { kind: 'ToolResult', at, effect: effect('e1'), outcome: { kind: 'Denied', denial }, egress: [] };
+    round(wire.agentMessage, message);
+  }
+  const driver = new Driver(parameters());
+  driver.user('go');
+  driver.reply([use('c1', { kind: 'LoadTools', tool: tool('lookup'), query: 'issues', tools: [tool('issue_get')] })]);
+  const loaded = driver.log.find((event) => event.kind === 'tool_call');
+  assert.ok(loaded?.kind === 'tool_call' && loaded.invocation.kind === 'LoadTools');
+  round(wire.agentEvent, loaded);
+  const index: AgentEvent = { ...loaded, ref: { kind: 'System', purpose: 'SkillIndex', index: 0 }, invocation: lookup('{}') };
+  round(wire.agentEvent, index);
+  const program: Program = { kind: 'Plugin', module: path('/workspace/plugins/words/plugin.wasm'), tool: 'count_words', input: '{"text":"a b"}' };
+  round(wire.program, program);
+  // A need of a kind that does not exist is a parse error, not a pass.
+  const unknown = wire.denial.encode(denials[0]!).replace('"kind":"Tool"', '"kind":"Everything"');
+  const parsed = parseJson(wire.denial, unknown);
+  assert.ok(!parsed.ok && parsed.error.path === '$.need.kind', JSON.stringify(parsed));
 });
 
 test('a malformed event names the path of the fault', () => {
