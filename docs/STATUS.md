@@ -58,7 +58,7 @@ a scripted model or a fake network transport, so nothing here needed a key.
 |---|---|---|
 | V1 | Not tested | Needs the Cloudflare host. |
 | V2 | Partly | QuickJS is 591 KB raw, 249 KB gzipped, with no WASI imports. CPU and memory on Cloudflare are not measured. |
-| V3 | Not tested | Needs the browser host. |
+| V3 | Confirmed on Chromium only | SQLite 3.54 on OPFS (the pool-of-access-handles VFS) runs in a Worker inside a frame on a second origin, with no cross-origin isolation and no SharedArrayBuffer, and its data persists across page loads. With the sandbox origin's content security policy, `fetch` and WebSocket from the Worker are blocked, so the SQLite binary is fetched by the app and passed in. Firefox and Safari are not installed here and are untested. `packages/host-browser/spike/v3-opfs.ts`. |
 | V4 | Confirmed | Deno 2.9.6's built-in SQLite passes the same 41 workspace tests as Node's, run with `deno test -A --no-check packages/workspace-host/test/node.test.ts`. This is not yet part of CI. |
 | V5 | Confirmed on Node | 10,000 files, 50 MiB: grep over everything in about 0.4 s cold, page cache at its 8 MiB limit. Process RSS on Node is not bounded by the cache budget (SQLite and V8 allocate per read); to be re-checked on Cloudflare. `packages/workspace-host/bench/v5.ts`. |
 | V6 | Size confirmed, heap not measured | The whole agent side (runtime, tools, egress, both adapters with their SDKs) is 239 KiB gzipped, 24% of the 1 MB Worker budget; the core alone is 26 KiB, 18% of its 150 KB budget. `scripts/measure-bundles.ts`. Startup heap is not measured. |
@@ -70,14 +70,15 @@ a scripted model or a fake network transport, so nothing here needed a key.
 | V12 | Measured | Parsing 1,000 TypeScript files in QuickJS takes 30 to 40 s in 60 MiB. Whether that is "inside the executor limits" depends on the configured time limit. The Python indexer is not measured. |
 | V13 | Confirmed | Both SDKs take an injected `fetch` and a placeholder key. Neither sends an idempotency key by itself; the adapters add the header. Whether Anthropic's API deduplicates on it is not verified. |
 
-M0's exit criterion is "every assumption confirmed". It is not met: V1, V3 and V10
-need hosts that do not exist yet, and V6, V11 and V12 are only partly measured.
+M0's exit criterion is "every assumption confirmed". It is not met: V1 and V10
+need the Cloudflare host, V3 is confirmed on one browser of three, and V6, V11 and
+V12 are only partly measured.
 
 ## Milestones
 
 | # | State |
 |---|---|
-| M0 | Repo and CI workflow in place. Spikes done for V2, V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow has not run yet: GitHub has kept every run queued. |
+| M0 | Repo and CI workflow in place. Spikes done for V2, V3 (Chromium), V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow has not run yet: GitHub has kept every run queued. |
 | M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Not done: the browser host, the relay, the evaluation harness beyond the tests, a run against live models. |
 | M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. Not done: the shell and its command language, WASI tools, the host-side package `install` tool (its pure parts exist in `python`), numpy through the agent end to end. |
 | M3 | Compaction, offload, and the fact graph with its tools, vocabulary and map view work on Node. Not done: the two code indexers and `facts_index`, configured injection of fact queries into context (F7), the system graph (F8), memory tools, handoff mode, prompt-cache measurements, and the with/without-facts cost comparison. |
