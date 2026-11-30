@@ -1,6 +1,6 @@
-# wasm-lite-agent: requirements and design
+# fun-with-agents: requirements and design
 
-Repository: `github.com/e6qu/wasm-lite-agent`. Licence: MIT, copyright Adrian Mârza.
+Repository: `github.com/e6qu/fun-with-agents`. Licence: MIT, copyright Adrian Mârza.
 
 This document is the source of truth for what the agent is and how it is built.
 

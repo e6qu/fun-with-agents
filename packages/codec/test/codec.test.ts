@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ActorId, textPayload } from '@fwa/core';
+import type { Option, Payload } from '@fwa/core';
+import {
+  boolean,
+  brandedText,
+  fields,
+  integer,
+  list,
+  optional,
+  parseJson,
+  parseJsonSchema,
+  payload,
+  string,
+  tagged,
+  toJsonSchema,
+} from '../src/index.ts';
+import type { Codec } from '../src/index.ts';
+
+type Shape =
+  | { readonly kind: 'Circle'; readonly radius: number; readonly label: Option<string> }
+  | { readonly kind: 'Group'; readonly owner: ActorId; readonly members: readonly Shape[]; readonly data: Payload };
+
+const shape: Codec<Shape> = tagged<Shape, 'kind'>('kind', {
+  Circle: { radius: integer, label: optional(string) },
+  Group: { owner: brandedText(ActorId), members: list({ shape: { kind: 'Unknown' }, read: (i, p) => shape.read(i, p), encode: (v) => shape.encode(v) }), data: payload },
+});
+
+test('encoding then parsing returns the original value', () => {
+  const owner = ActorId.parse('main.1');
+  assert.ok(owner.ok);
+  const value: Shape = {
+    kind: 'Group',
+    owner: owner.value,
+    members: [
+      { kind: 'Circle', radius: 2, label: { kind: 'None' } },
+      { kind: 'Circle', radius: 3, label: { kind: 'Some', value: 'x "quoted"' } },
+    ],
+    data: textPayload('héllo'),
+  };
+  const parsed = parseJson(shape, shape.encode(value));
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.value, value);
+});
+
+test('binary payloads survive as base64', () => {
+  const value: Payload = { ...textPayload(''), bytes: Uint8Array.from([0xff, 0xfe, 0x00, 0x80]) };
+  const text = payload.encode(value);
+  assert.match(text, /"base64"/);
+  const parsed = parseJson(payload, text);
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.value, value);
+});
+
+test('malformed input yields a typed error naming the path', () => {
+  const cases: readonly (readonly [string, string])[] = [
+    ['{"kind":"Circle","radius":"2"}', '$.radius'],
+    ['{"kind":"Circle"}', '$.radius'],
+    ['{"kind":"Square"}', '$.kind'],
+    ['{"kind":"Circle","radius":1,"extra":true}', '$.extra'],
+    ['{"kind":"Group","owner":"bad id!","members":[],"data":{"mediaType":"text/plain","text":""}}', '$.owner'],
+    ['{"kind":"Group","owner":"a","members":[{"kind":"Circle","radius":1.5}],"data":{"mediaType":"text/plain","text":""}}', '$.members[0].radius'],
+    ['not json', '$'],
+  ];
+  for (const [text, path] of cases) {
+    const parsed = parseJson(shape, text);
+    assert.equal(parsed.ok, false, text);
+    if (!parsed.ok) assert.equal(parsed.error.path, path, text);
+  }
+});
+
+test('schema text is generated from the codec and parses back to the same shape', () => {
+  const codec = fields<{ readonly name: string; readonly tags: readonly string[]; readonly on: Option<boolean> }>(
+    { name: string, tags: list(string), on: optional(boolean) },
+    { name: 'the name' },
+  );
+  const schema = toJsonSchema(codec.shape);
+  assert.equal(
+    schema,
+    '{"type":"object","properties":{"name":{"description":"the name","type":"string"},"tags":{"type":"array","items":{"type":"string"}},"on":{"type":"boolean"}},"required":["name","tags"],"additionalProperties":false}',
+  );
+  const parsed = parseJsonSchema(schema);
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.value, codec.shape);
+});
+
+test('third-party schema constructs outside the closed union become Unknown', () => {
+  const parsed = parseJsonSchema('{"type":"object","properties":{"x":{"$ref":"#/defs/x"},"y":{"type":["string","null"]}}}');
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.value, {
+    kind: 'Fields',
+    fields: [
+      { name: 'x', shape: { kind: 'Unknown' }, presence: 'Optional', description: '' },
+      { name: 'y', shape: { kind: 'String' }, presence: 'Optional', description: '' },
+    ],
+  });
+});
