@@ -20,6 +20,7 @@ import {
   readToolsPage,
   resultText,
   storedCatalogueCodec,
+  storedRecords,
   withCatalogueUsage,
 } from '../src/index.ts';
 import type { CatalogueDeps, McpToolEntry, McpVia, RemoteTool, StoredCatalogue } from '../src/index.ts';
@@ -282,6 +283,17 @@ test('E9: the requests that fetched a tool list are added to the usage a reopene
     ],
   });
   assert.deepEqual(withCatalogueUsage(NO_USAGE, []), NO_USAGE);
+
+  // What the opening of a session reads back: nothing before the list was fetched, then exactly its requests.
+  const fresh = deps(tracker());
+  assert.deepEqual(must(storedRecords(TRACKER_SERVER, fresh.store)), []);
+  const fetched = must(await loadCatalogue(TRACKER_SERVER, fresh));
+  assert.equal(fetched.records.length, 3);
+  assert.deepEqual(must(storedRecords(TRACKER_SERVER, fresh.store)), fetched.records);
+  const unreadable = memoryValues();
+  unreadable.setValue('mcp-catalogue:tracker', '{"url":4}');
+  const broken = storedRecords(TRACKER_SERVER, unreadable);
+  assert.ok(!broken.ok && broken.error.kind === 'StoredUnreadable');
 });
 
 // --- the tools ---------------------------------------------------------------------------
