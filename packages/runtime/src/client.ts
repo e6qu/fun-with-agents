@@ -220,4 +220,15 @@ export class ClientService {
   stop(): void {
     this.session.stop();
   }
+
+  /** 18.1: a user's record about the agent. Kept locally, as data. */
+  record(request: client.RecordRequest): Result<client.RecordReceipt, client.ClientError> {
+    const texts = request.kind === 'Bug' ? [request.summary, request.expected, request.actual, request.component] : [request.summary, request.rationale, request.component];
+    if (texts.some((text) => text.trim() === '')) return err({ kind: 'BadRequest', detail: 'a record says what it is about: its summary, its component and what was expected and seen (or why) must not be empty' });
+    return ok(this.session.recordFromUser(request));
+  }
+
+  records(): client.RecordList {
+    return { records: this.session.records() };
+  }
 }

@@ -10,3 +10,5 @@ import { DEFAULT_EXAMPLE, EXTENSION_TOOLS, exampleConfig } from '../packages/eva
 const shipped = { ...DEFAULT_EXAMPLE, tools: [...DEFAULT_EXAMPLE.tools, ...EXTENSION_TOOLS], projectInstructions: ['/workspace/AGENTS.md', '/memory/MEMORY.md'] };
 writeFileSync(new URL('../examples/config.claude.json', import.meta.url), `${exampleConfig(shipped)}\n`);
 writeFileSync(new URL('../examples/config.openai.json', import.meta.url), `${exampleConfig({ ...shipped, provider: 'openai', model: 'gpt-5.2' })}\n`);
+// Self-improvement in the `propose` mode (18.2): the record destination, the repository, the reviewer roles and the egress rules of X7.
+writeFileSync(new URL('../examples/config.self-improvement.json', import.meta.url), `${exampleConfig({ ...shipped, selfImprovement: 'propose' })}\n`);

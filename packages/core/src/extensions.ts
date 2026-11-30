@@ -52,7 +52,7 @@ function firstUncovered(parameters: AgentParameters, rules: readonly EgressRule[
   for (const need of needs.egress) {
     for (const method of need.methods) {
       const allowed = rules.some(
-        (rule) => rule.roles.includes(role.name) && rule.host === need.host && rule.methods.includes(method) && beneath(need.pathPrefix, rule.pathPrefix),
+        (rule) => rule.roles.includes(role.name) && rule.host === need.host && rule.methods.includes(method) && rule.path.kind === 'Prefix' && beneath(need.pathPrefix, rule.path.prefix),
       );
       if (!allowed) return { kind: 'Egress', host: need.host, method, pathPrefix: need.pathPrefix };
     }

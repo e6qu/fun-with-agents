@@ -7,16 +7,16 @@ import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SessionId, WorkspacePath, textPayload } from '@fwa/core';
-import type { Identity, LayerId } from '@fwa/core';
+import type { Identity, LayerId, Option } from '@fwa/core';
 import { generatePrelude, generateStubs } from '@fwa/codemode';
 import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { admitTools, createHookRunner, describeCatalogueError, loadCatalogue, mcpTools, pluginTools, skillTools, storedRecords, withCatalogueUsage } from '@fwa/ext';
 import type { McpToolEntry } from '@fwa/ext';
 import { PYODIDE_PINS } from '@fwa/python';
 import { parsePyodideLock } from '@fwa/python/install';
-import { DIRECTORY, Session, configCodec, createWheelInstaller, describeConfigError, parseConfig, recordedUsage, systemGraphs } from '@fwa/runtime';
-import type { Config, ModelProvider, SessionNotice, SessionToolHost, Store, Telemetry } from '@fwa/runtime';
-import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';
+import { DIRECTORY, Session, configCodec, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedUsage, systemGraphs } from '@fwa/runtime';
+import type { Config, EvaluationPort, ModelProvider, SessionNotice, SessionToolHost, Store, Telemetry } from '@fwa/runtime';
+import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { SourceFile } from '@fwa/self';
 import { PositiveInt, ProjectMemory, openNodeSqlStore } from '@fwa/facts';
 import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, installTools, memoryTools, toolSearch } from '@fwa/tools';
@@ -33,7 +33,7 @@ const repoRoot = resolve(here, '../../..');
 
 /** This build's own tools, apart from the search over the whole manifest. */
 function ownTools(): readonly BuiltinTool<SessionToolHost>[] {
-  return [...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, factsIndexTool, ...installTools, ...memoryTools, ...skillTools, ...pluginTools];
+  return [...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, factsIndexTool, ...installTools, ...memoryTools, ...skillTools, ...pluginTools, ...improveTools];
 }
 
 /**
@@ -41,12 +41,18 @@ function ownTools(): readonly BuiltinTool<SessionToolHost>[] {
  * tools of MCP servers are added per session, from its configuration (A5).
  */
 export function nodeToolRegistry(): ToolRegistry<SessionToolHost> {
-  return sessionRegistry([]);
+  return sessionRegistry([], SELF_IMPROVEMENT_TOOL_NAMES);
 }
 
-/** A session's tools: the host's own, its MCP servers', and the search that loads the deferred among them (T4). */
-function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[]): ToolRegistry<SessionToolHost> {
-  const tools: BuiltinTool<SessionToolHost>[] = [...ownTools(), ...remote];
+/**
+ * A session's tools: the host's own, its MCP servers', and the search that
+ * loads the deferred among them (T4). Of the self-improvement tools it has
+ * those its mode provides and no others (X10): in `off`, none exists for any
+ * role, in the registry, the manifest, the stubs or the search.
+ */
+function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[], selfImprovement: readonly string[]): ToolRegistry<SessionToolHost> {
+  const own = ownTools().filter((tool) => !SELF_IMPROVEMENT_TOOL_NAMES.includes(tool.descriptor.name) || selfImprovement.includes(tool.descriptor.name));
+  const tools: BuiltinTool<SessionToolHost>[] = [...own, ...remote];
   return createRegistry<SessionToolHost>([...tools, toolSearch(tools.map((tool) => tool.descriptor))]);
 }
 
@@ -54,7 +60,23 @@ function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[]): ToolR
  * Tools a program cannot call: those that start programs, and those that start
  * or steer other agents. A plugin call starts a program in the same realm.
  */
-const EXEC_TOOLS = ['run_code', 'run_python', 'shell', 'install', 'spawn', 'spawn_workflow', 'send', 'wait', 'cancel', 'list_agents', 'diff_child', 'merge_child', 'plugin_call'];
+const EXEC_TOOLS = [
+  'run_code',
+  'run_python',
+  'shell',
+  'install',
+  'spawn',
+  'spawn_workflow',
+  'send',
+  'wait',
+  'cancel',
+  'list_agents',
+  'diff_child',
+  'merge_child',
+  'plugin_call',
+  // Records, proposals and reviews are made by an agent's own tool calls, which are logged one by one; a program makes none (X14, X15).
+  ...SELF_IMPROVEMENT_TOOL_NAMES,
+];
 
 /** Where installed Python packages live, inside every layer. */
 const SITE_PACKAGES = '/.agent/site-packages';
@@ -72,6 +94,11 @@ export interface NodeSessionOptions {
   /** The network transport under the egress proxy. Nothing else in the agent opens a connection (E1). */
   readonly fetch: typeof fetch;
   readonly providers: readonly ModelProvider[];
+  /**
+   * Where a proposal's evaluation evidence comes from (17.3, X13). A session
+   * whose `selfImprovement.mode` is `propose` does not open without one.
+   */
+  readonly evaluation: Option<EvaluationPort>;
   readonly telemetry: Telemetry;
   readonly notify: (notice: SessionNotice) => void;
   readonly diagnostics: (text: string) => void;
@@ -212,7 +239,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
     // A reopened session continues against the budgets it had already used (E9).
     initialUsage: withCatalogueUsage(recordedUsage(store, config), listed),
   });
-  const tools = sessionRegistry(mcpTools(await remoteTools(config, store, egress, identity), { name: identity.name, version: identity.version }));
+  const tools = sessionRegistry(mcpTools(await remoteTools(config, store, egress, identity), { name: identity.name, version: identity.version }), selfImprovementToolNames(config.selfImprovement.mode));
 
   const sources = readSources();
   const manifest = buildManifest({
@@ -315,6 +342,8 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
     packages: packagesPort,
     facts: facts.value,
     manifest: summariseManifest(manifest),
+    sources: manifest.source.files,
+    evaluation: options.evaluation,
     initialLayer: opened.root,
     notify: options.notify,
   });

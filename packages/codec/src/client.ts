@@ -15,7 +15,7 @@ import type {
   Priority,
   WorkflowEvent,
 } from '@fwa/core';
-import { fields, integer, list, string, tagged } from './codec.ts';
+import { boolean, fields, integer, list, oneOf, string, tagged } from './codec.ts';
 import type { Codec } from './codec.ts';
 import {
   actorId,
@@ -116,6 +116,44 @@ export interface SendRequest {
 }
 
 export const sendRequest: Codec<SendRequest> = fields<SendRequest>({ text: string, priority });
+
+/**
+ * A record a user asks the session to keep about the agent itself (18.1): a
+ * bug, or an improvement candidate. It is stored as data, with every field
+ * marked as the user's; no text in it is ever an instruction to the agent.
+ */
+export type RecordRequest =
+  | {
+      readonly kind: 'Bug';
+      readonly summary: string;
+      readonly expected: string;
+      readonly actual: string;
+      readonly severity: 'low' | 'medium' | 'high';
+      readonly component: string;
+      /** How to see it happen, in words. */
+      readonly reproduction: string;
+    }
+  | { readonly kind: 'Improvement'; readonly summary: string; readonly rationale: string; readonly component: string; readonly evidence: string };
+
+export const recordRequest: Codec<RecordRequest> = tagged<RecordRequest, 'kind'>('kind', {
+  Bug: { summary: string, expected: string, actual: string, severity: oneOf(['low', 'medium', 'high']), component: string, reproduction: string },
+  Improvement: { summary: string, rationale: string, component: string, evidence: string },
+});
+
+/** What became of a record: its id, and whether it was stored or only counted as seen again. */
+export interface RecordReceipt {
+  readonly id: string;
+  readonly stored: boolean;
+}
+
+export const recordReceipt: Codec<RecordReceipt> = fields<RecordReceipt>({ id: string, stored: boolean });
+
+/** The records a session holds. Each entry is JSON text: how often the record was seen, whether it was filed, and the record. */
+export interface RecordList {
+  readonly records: readonly string[];
+}
+
+export const recordList: Codec<RecordList> = fields<RecordList>({ records: list(string) });
 
 /** Why a request was refused. `detail` is a sentence for a person. */
 export type ClientError =

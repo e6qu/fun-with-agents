@@ -7,10 +7,24 @@ import { wire } from '@fwa/codec';
 import { nodeKey } from '@fwa/facts';
 import type { Fact, SystemGraph } from '@fwa/facts';
 import { systemGraphs } from '@fwa/runtime';
-import { bugRecordCodec, coreFaultRecord } from '@fwa/self';
-import type { SelfManifest } from '@fwa/self';
+import { selfRecordCodec, coreFaultRecord } from '@fwa/self';
+import type { BugRecord, RecordOrigin, SelfManifest, Sourced } from '@fwa/self';
 import { openSqliteStore } from '../src/index.ts';
 import { tempDirectory } from './support.ts';
+
+/** The same record with every field marked as taken from untrusted content. */
+function untrusted(record: BugRecord): BugRecord {
+  const mark = <T>(field: Sourced<T>, origin: RecordOrigin = 'from_untrusted_content'): Sourced<T> => ({ value: field.value, origin });
+  return {
+    ...record,
+    summary: mark(record.summary),
+    expected: mark(record.expected),
+    actual: mark(record.actual),
+    severity: mark(record.severity),
+    component: mark(record.component),
+    reproduction: mark(record.reproduction),
+  };
+}
 import {
   actor,
   bug,
@@ -68,7 +82,7 @@ test('F8: conversation links, the self-manifest and bug records are read as fact
       entry: { id: actor('main'), conversation: 'Agent', role: 'lead', state: 'Started', createdAt: millis(100), updatedAt: millis(100) },
     });
     record({ kind: 'link_recorded', seq: seq(1), at: millis(200), entry: { link: 'spawned', source: actor('main'), target: actor('main.1'), event: { actor: actor('main'), seq: seq(7) }, detail: '' } });
-    const firstBug = bugRecordCodec.encode(coreFaultRecord(identity, actor('main.1'), millis(900), 4, '{"kind":"Tick"}', 'step threw: boom'));
+    const firstBug = selfRecordCodec.encode(coreFaultRecord(identity, actor('main.1'), millis(900), 4, '{"kind":"Tick"}', 'step threw: boom'));
     store.setValue('bugs', firstBug);
 
     const tenSeconds = must(Count.parse(10_000));
@@ -126,7 +140,7 @@ test('F8: conversation links, the self-manifest and bug records are read as fact
 
     // What is recorded later is there at the next read: nothing was copied.
     record({ kind: 'link_recorded', seq: seq(2), at: millis(300), entry: { link: 'mail', source: actor('main.1'), target: actor('main'), event: { actor: actor('main.1'), seq: seq(3) }, detail: '' } });
-    const secondBug = bugRecordCodec.encode({ ...coreFaultRecord(identity, actor('main'), millis(950), 9, '{}', 'x'.repeat(5000)), origin: 'from_untrusted_content' });
+    const secondBug = selfRecordCodec.encode(untrusted(coreFaultRecord(identity, actor('main'), millis(950), 9, '{}', 'x'.repeat(5000))));
     store.setValue('bugs', `${firstBug}\n${secondBug}`);
     assert.deepEqual(all(graph('conversations')), ['directory#1.0 Conversation:main spawned Conversation:main.1', 'directory#2.0 Conversation:main.1 mail Conversation:main']);
     const mailed = must(memory.query({ patterns: [pattern(v('from'), 'mail', n(conversation('main')))], include: 'Current', cursor: noCursor }));
@@ -135,6 +149,12 @@ test('F8: conversation links, the self-manifest and bug records are read as fact
     assert.deepEqual(second.map((fact) => fact.id), ['bugs#1.0', 'bugs#1.1', 'bugs#1.2', 'bugs#1.3', 'bugs#1.4', 'bugs#1.5']);
     // A record keeps its origin (F10), and text longer than a literal holds is cut, not refused.
     assert.deepEqual(second.map((fact) => fact.origin.kind), Array(6).fill('from_untrusted_content'));
+    // Each field has its own origin (18.1): a record a user reported, with one field quoted from a web page.
+    const mixed = coreFaultRecord(identity, actor('main'), millis(960), 11, '{}', 'y');
+    const thirdBug = selfRecordCodec.encode({ ...mixed, summary: { value: 'it broke', origin: 'user_reported' }, actual: { value: 'quoted', origin: 'from_untrusted_content' } });
+    store.setValue('bugs', `${firstBug}\n${secondBug}\n${thirdBug}`);
+    const third = [...graph('bugs').index.bySubject(bug('core-main-11'), { kind: 'AnyPredicate' }, 'Current')];
+    assert.deepEqual(third.map((fact) => fact.origin.kind), ['user_stated', 'agent_observed', 'from_untrusted_content', 'agent_observed', 'agent_observed', 'agent_observed']);
     const actual = second[2]!.triple.object;
     assert.ok(actual.kind === 'Literal' && actual.value.kind === 'Text');
     assert.equal(actual.value.text, `${'x'.repeat(4095)}…`);

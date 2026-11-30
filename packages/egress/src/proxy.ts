@@ -79,6 +79,13 @@ export interface EgressProxy {
   readonly usage: () => EgressUsageSnapshot;
   /** Adds a cost learned after the fact, such as a model call's (E9). */
   readonly recordSpend: (role: RoleName, amount: MicroUsd) => void;
+  /**
+   * A function that replaces every bound secret value in a text with its
+   * marker (X6). For text that is about to leave the machine in a request
+   * body; the request is still decided by the proxy afterwards, which refuses
+   * one that holds a secret. The values are read once, when this is called.
+   */
+  readonly redactor: () => Promise<(text: string) => { readonly text: string; readonly redactions: number }>;
 }
 
 /** What `fetchFor`'s fetch rejects with, and what its body fails with, when the proxy says no. */
@@ -529,6 +536,15 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     usage: () => ({ session, perRole: [...perRole].map(([role, usage]) => ({ role, usage })) }),
     recordSpend: (role, amount) => {
       charge(role, { requests: 0, bytes: 0, spend: amount });
+    },
+    redactor: async () => {
+      const loaded = await loadSecrets();
+      // Without every secret's value nothing can be shown to be free of them.
+      if (loaded.unavailable.kind === 'Some') throw new Error(`egress: secret ${loaded.unavailable.value} could not be read, so nothing can be redacted`);
+      return (text) => {
+        const redacted = redactTextWith(loaded.patterns, text);
+        return { text: redacted.text, redactions: redacted.redactions };
+      };
     },
   };
 }

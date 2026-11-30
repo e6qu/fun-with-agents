@@ -11,7 +11,7 @@ import { normalisePath } from './url.ts';
 
 export type EgressParameterProblem =
   | { readonly kind: 'DuplicateRuleId'; readonly id: string }
-  /** The prefix is not in the normal form of `normalisePath`, so it could never match as written. */
+  /** The prefix, or the exact path, is not in the normal form of `normalisePath`, so it could never match as written. */
   | { readonly kind: 'PathPrefixNotNormalised'; readonly rule: string; readonly pathPrefix: string }
   /** A rule names a role that has no budget, so the role could never send. */
   | { readonly kind: 'RoleWithoutBudget'; readonly rule: string; readonly role: RoleName }
@@ -33,9 +33,10 @@ export function checkEgressParameters(parameters: EgressParameters): readonly Eg
   for (const rule of parameters.rules) {
     if (ruleIds.includes(rule.id)) problems.push({ kind: 'DuplicateRuleId', id: rule.id });
     ruleIds.push(rule.id);
-    const normal = normalisePath(rule.pathPrefix);
-    if (!normal.ok || normal.value !== rule.pathPrefix) {
-      problems.push({ kind: 'PathPrefixNotNormalised', rule: rule.id, pathPrefix: rule.pathPrefix });
+    const written = rule.path.kind === 'Prefix' ? rule.path.prefix : rule.path.path;
+    const normal = normalisePath(written);
+    if (!normal.ok || normal.value !== written) {
+      problems.push({ kind: 'PathPrefixNotNormalised', rule: rule.id, pathPrefix: written });
     }
     for (const role of rule.roles) {
       if (roleBudget(parameters.budgets, role).kind === 'None') problems.push({ kind: 'RoleWithoutBudget', rule: rule.id, role });

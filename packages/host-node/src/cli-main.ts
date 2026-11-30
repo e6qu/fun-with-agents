@@ -79,6 +79,8 @@ export async function openForCommandLine(host: RuntimeHost, configFile: string, 
     environment: process.env,
     fetch: globalThis.fetch,
     providers: [anthropicProvider(), openaiProvider()],
+    // The command line has no source of evaluation evidence yet, so a configuration in the `propose` mode does not open here.
+    evaluation: none,
     telemetry: trace ? lineTelemetry((line) => process.stderr.write(`${line}\n`)) : silentTelemetry,
     notify,
     diagnostics: (line) => process.stderr.write(line),

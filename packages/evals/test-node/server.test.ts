@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { none } from '@fwa/core';
 import type { ActorId, DirectoryState } from '@fwa/core';
 import { client, parseJson, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
@@ -38,6 +39,7 @@ async function serve(name: string, provider: ModelProvider, followQueueLimit = 1
     fetch: offline,
     providers: [provider],
     telemetry: silentTelemetry,
+    evaluation: none,
     notify: fanout.publish,
     diagnostics: (text) => process.stderr.write(text),
   });

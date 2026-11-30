@@ -40,7 +40,8 @@ import type {
 import { conformsTo, parseJson, wire } from '@fwa/codec';
 import type { Codec, client } from '@fwa/codec';
 import type { EgressProxy } from '@fwa/egress';
-import { bugRecordCodec, coreFaultRecord } from '@fwa/self';
+import { coreFaultRecord, evaluationFailureRecord, reportedBug, reportedImprovement, selfRecordCodec } from '@fwa/self';
+import type { AutomaticLimit, EvaluationFailureSummary, Reproduction, SelfRecord, SourceEntry } from '@fwa/self';
 import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
 import type { CallContext, FactsPort, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry } from '@fwa/tools';
 import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
@@ -49,6 +50,11 @@ import { agentParameters, publicConfigJson } from './config.ts';
 import type { Config } from './config.ts';
 import type { ActorRecord, Hooks, ModelProvider, PackageInstaller, Store, StoredEvent, Telemetry, TelemetryValue, Timers, Workspace } from './ports.ts';
 import { ActorRunner } from './runner.ts';
+import type { EvaluationPort } from './improve/evaluation.ts';
+import { keepRecord, readCounts, readRecords, filedIds } from './improve/record-book.ts';
+import { createImprovement } from './improve/service.ts';
+import type { Improvement } from './improve/service.ts';
+import type { ImproveHost } from './improve/tools.ts';
 import type { ActorBinding } from './runner.ts';
 
 export type SessionNotice =
@@ -67,7 +73,8 @@ export type SessionNotice =
  */
 export type SessionToolHost = ToolHost &
   IndexHost &
-  InstallHost & {
+  InstallHost &
+  ImproveHost & {
     readonly workspace: Workspace;
     readonly egress: EgressProxy;
     readonly config: Config;
@@ -91,9 +98,23 @@ export interface SessionDeps {
   readonly facts: FactsPort;
   /** The self-manifest in brief, as JSON text; the whole of it is in `/self/manifest.json` (X1, X4). */
   readonly manifest: string;
+  /** The agent's own source as the manifest lists it (X2): what a proposal is checked out from and compared against. */
+  readonly sources: readonly SourceEntry[];
+  /** Where a proposal's evaluation evidence comes from (17.3). Required when `selfImprovement.mode` is `propose`. */
+  readonly evaluation: Option<EvaluationPort>;
   /** The writable layer a new session's main agent starts in. */
   readonly initialLayer: LayerId;
   readonly notify: (notice: SessionNotice) => void;
+}
+
+/** A record a user asks the session to keep (18.1), as the client protocol carries it. */
+export type UserRecord = client.RecordRequest;
+
+/** What became of a record handed to the session. */
+export interface RecordReceipt {
+  readonly id: string;
+  /** False when the same record was already held: it was counted, not stored again. */
+  readonly stored: boolean;
 }
 
 interface Span {
@@ -149,9 +170,12 @@ export class Session {
   private readonly spans: Span[] = [];
   private readonly aborts = new Map<string, AbortController>();
   private readonly toolHost: SessionToolHost;
+  /** `None` in the `off` mode: then no tool, no automatic record and no retrospective exists (X10). */
+  private readonly improve: Option<Improvement>;
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
+    this.improve = this.makeImprovement();
     for (const role of deps.config.roles) {
       if (!deps.providers.some((provider) => provider.name === role.model.provider)) {
         throw new Error(`role "${role.name}" is served by provider "${role.model.provider}", which this host has no adapter for`);
@@ -222,6 +246,12 @@ export class Session {
       committed: (actor, events) => {
         for (const event of events) {
           this.deps.notify({ kind: 'Event', actor, event });
+          if (this.improve.kind === 'Some') {
+            // 18.1: errors and killed processes become records. This runs after the event is committed.
+            this.improve.value.observed(actor, event);
+            // 17.4: the retrospective, when the root agent has finished a turn, at the configured cadence.
+            if (event.kind === 'stopped' && event.reason.kind === 'Completed' && actor === MAIN_AGENT) this.improve.value.turnCompleted(this.agent(actor).runner.state.counters.userTurns);
+          }
           if (event.kind === 'stopped') this.afterStop(actor, event.reason);
         }
       },
@@ -439,15 +469,86 @@ export class Session {
     const { store, timers } = this.deps;
     const position = store.lastSeq(actor);
     const record = coreFaultRecord(this.deps.identity, actor, timers.now(), position.kind === 'Some' ? position.value : -1, message, detail);
-    const known = store.getValue('bugs');
-    store.setValue('bugs', `${known.kind === 'Some' ? `${known.value}\n` : ''}${bugRecordCodec.encode(record)}`);
+    // A core fault is recorded in every mode, and never dropped for being one too many.
+    keepRecord(store, record, { kind: 'Unlimited' });
     this.deps.notify({ kind: 'Fault', actor, detail });
   }
 
-  /** The bug records this session holds (18.1). */
+  /** The self-improvement service of this session, or none in the `off` mode. */
+  private makeImprovement(): Option<Improvement> {
+    const { config, store } = this.deps;
+    const settings = config.selfImprovement;
+    if (settings.mode === 'off') return none;
+    if (settings.mode === 'propose' && this.deps.evaluation.kind === 'None') {
+      throw new Error('selfImprovement.mode is "propose" and this host was given no source of evaluation evidence; a proposal cannot be submitted without it (X13)');
+    }
+    return some(
+      createImprovement({
+        settings,
+        identity: this.deps.identity,
+        store,
+        workspace: this.deps.workspace,
+        egress: this.deps.egress,
+        evaluation: this.deps.evaluation,
+        sources: this.deps.sources,
+        now: () => this.deps.timers.now(),
+        agents: () => this.agentIds(),
+        events: (agent) => this.read(agent, 0, Number.MAX_SAFE_INTEGER),
+        createdAt: (agent) => {
+          const record = store.getActor(agent);
+          return record.kind === 'Some' ? some(record.value.createdAt) : none;
+        },
+      }),
+    );
+  }
+
+  /** How many automatic records are stored: the configured bound, or none where no automatic record is made. */
+  private recordLimit(): AutomaticLimit {
+    const settings = this.deps.config.selfImprovement;
+    return settings.mode === 'off' ? { kind: 'Unlimited' } : { kind: 'AtMost', records: settings.records.maxAutomatic };
+  }
+
+  private keep(record: SelfRecord): RecordReceipt {
+    const filing = keepRecord(this.deps.store, record, this.recordLimit());
+    return filing.kind === 'Store' ? { id: record.id, stored: true } : { id: filing.counted, stored: false };
+  }
+
+  /** The bug records this session holds (18.1), one JSON text each. Improvement candidates are not among them. */
   bugs(): readonly string[] {
-    const index = this.deps.store.getValue('bugs');
-    return index.kind === 'Some' ? index.value.split('\n').filter((line) => line !== '') : [];
+    return readRecords(this.deps.store)
+      .filter((record) => record.kind === 'Bug')
+      .map((record) => selfRecordCodec.encode(record));
+  }
+
+  /** Every record this session holds (18.1): how often each was seen, whether it was filed, and the record. One JSON text each. */
+  records(): readonly string[] {
+    const { store } = this.deps;
+    const counts = readCounts(store);
+    const filed = filedIds(store);
+    return readRecords(store).map((record) => {
+      const seen = counts.find((entry) => entry.id === record.id);
+      return `{"seen":${String(seen === undefined ? 1 : seen.count)},"filed":${filed.includes(record.id) ? 'true' : 'false'},"record":${selfRecordCodec.encode(record)}}`;
+    });
+  }
+
+  /**
+   * 18.1: a record made by a user, through the client protocol or the CLI.
+   * Every field is marked as the user's. It is kept in every mode: keeping a
+   * record locally sends nothing anywhere.
+   */
+  recordFromUser(input: UserRecord): RecordReceipt {
+    const { identity, timers } = this.deps;
+    if (input.kind === 'Bug') {
+      const reproduction: Reproduction = { kind: 'Description', text: input.reproduction };
+      const report = { summary: input.summary, expected: input.expected, actual: input.actual, severity: input.severity, component: input.component, reproduction };
+      return this.keep(reportedBug(identity, timers.now(), report, 'user', 'user_reported', 'user_reported'));
+    }
+    return this.keep(reportedImprovement(identity, timers.now(), { summary: input.summary, rationale: input.rationale, component: input.component, evidence: input.evidence }, 'user', 'user_reported'));
+  }
+
+  /** 18.1: a record made from a failed evaluation task, as the evaluation suite summarises it. */
+  recordEvaluationFailure(failure: EvaluationFailureSummary): RecordReceipt {
+    return this.keep(evaluationFailureRecord(this.deps.identity, this.deps.timers.now(), failure));
   }
 
   // --- the client side (A2, G4) ---------------------------------------------------
@@ -871,6 +972,7 @@ export class Session {
       workspace: this.deps.workspace,
       egress: this.deps.egress,
       config,
+      improve: this.improve,
       facts: this.deps.facts,
       installPackages: (names, call) => this.deps.packages.install(names, call.layer, call.fetch),
       sandbox: {

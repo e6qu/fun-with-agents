@@ -9,3 +9,8 @@ export * from './install.ts';
 export * from './client.ts';
 export * from './client-http.ts';
 export * from './system-graphs.ts';
+export * from './improve/evaluation.ts';
+export * from './improve/repository-host.ts';
+export * from './improve/record-book.ts';
+export * from './improve/service.ts';
+export * from './improve/tools.ts';

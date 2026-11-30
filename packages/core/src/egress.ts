@@ -15,9 +15,18 @@ export interface EgressRule {
   readonly roles: NonEmptyArray<RoleName>;
   readonly host: HostName;
   readonly methods: NonEmptyArray<HttpMethod>;
-  /** Starts with `/`. Matches the path itself or anything beneath it. */
-  readonly pathPrefix: string;
+  readonly path: RulePath;
 }
+
+/**
+ * Which paths a rule allows. Both forms start with `/` and are in the normal
+ * form of the proxy's path normalisation.
+ */
+export type RulePath =
+  /** The path itself or anything beneath it. */
+  | { readonly kind: 'Prefix'; readonly prefix: string }
+  /** This path and no other: nothing beneath it. For an endpoint whose children do something else (X7). */
+  | { readonly kind: 'Exact'; readonly path: string };
 
 export type SecretAttachment =
   /** Sets `header` to `prefix + secret`, replacing whatever the caller put there. */
