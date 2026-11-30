@@ -7,7 +7,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import process from 'node:process';
-import { WorkspacePath, textPayload } from '@fwa/core';
+import { WorkspacePath, none, textPayload } from '@fwa/core';
 import type { ProviderName } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { denoHost, nodeHost, openNodeSession, silentTelemetry } from '@fwa/host-node';
@@ -66,6 +66,8 @@ const opened = await openNodeSession({
   providers: providers(request.provider),
   telemetry: silentTelemetry,
   diagnostics: (text) => process.stderr.write(text),
+  // A session under evaluation proposes no change to the agent.
+  evaluation: none,
   notify: (notice) => {
     if (notice.kind !== 'Event' || notice.actor !== MAIN_AGENT) return;
     if (notice.event.kind === 'user_message') userMessages += 1;

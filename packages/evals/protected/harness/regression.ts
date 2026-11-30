@@ -38,7 +38,7 @@ export type ReplayProcess = (requestFile: string) => Promise<{ readonly code: nu
  * be replayed has failed: it is never skipped.
  */
 export async function replayRegression(configText: string, kase: RegressionCase, requestFile: string, run: ReplayProcess): Promise<Outcome> {
-  const reproduction = kase.bug.reproduction;
+  const reproduction = kase.bug.reproduction.value;
   if (reproduction.kind !== 'CoreMessage') return failed('the bug record holds a description, not a message to replay');
   const changed = applyConfigChanges(configText, kase.config);
   if (!changed.ok) return failed(changed.error);
@@ -76,7 +76,7 @@ export interface CaseSource {
 
 /** Makes a case from a recorded session: the actor's stored spec and its log up to the bug's position. */
 export function recordRegressionCase(source: CaseSource): RegressionCase {
-  const reproduction = source.bug.reproduction;
+  const reproduction = source.bug.reproduction.value;
   if (reproduction.kind !== 'CoreMessage') throw new Error('a regression case needs a bug record with a message to replay');
   const actor = ActorId.parse(reproduction.actor);
   if (!actor.ok) throw new Error('bad actor id');

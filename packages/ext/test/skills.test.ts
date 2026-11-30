@@ -10,7 +10,7 @@ import { callAs, fakeWorkspace, must, path, text } from './support.ts';
 import type { FakeWorkspace } from './support.ts';
 
 const LEAD = roleName('lead');
-const RULES: readonly EgressRule[] = [{ id: 'docs', roles: [LEAD], host: must(HostName.parse('docs.example.com')), methods: ['GET'], pathPrefix: '/api' }];
+const RULES: readonly EgressRule[] = [{ id: 'docs', roles: [LEAD], host: must(HostName.parse('docs.example.com')), methods: ['GET'], path: { kind: 'Prefix', prefix: '/api' } }];
 const ROOTS = [path('/workspace/skills'), path('/memory/skills')];
 
 function manifest(overrides: { readonly [key: string]: unknown } = {}): string {

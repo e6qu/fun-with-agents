@@ -1142,6 +1142,40 @@ outcome belong to section 18.
   finished sessions for errors and waste and records bugs or improvement candidates.
 - Self-review never replaces the human merge (X8).
 
+How each part is decided:
+
+- **Who reviews.** The configuration names one role for each of the four aspects.
+  After the change is pushed the author spawns one agent for each aspect, in that
+  aspect's role. The session accepts a finding or a completed review only from an
+  agent that is in that role, is not the author, was created after the push, and has
+  reviewed no other aspect of the same change. A reviewer's conversation begins with
+  its brief and holds nothing of the author's.
+- **Severities:** `blocking`, `major`, `minor`, `note`. A finding names the aspect, a
+  path and what is wrong. Recording the same finding again is the same finding.
+- **Resolving a blocking finding.** The code cannot change once its commit is
+  planned, so a blocking finding is not answered by a fix. It is withdrawn by a
+  reviewer of the same aspect, with a reason, or the proposal is abandoned and a new
+  one begun for the same record. The author cannot resolve a finding.
+- **A report** is a title and a list of claims, and at least one claim. Each claim
+  names one logged tool result, the tool that produced it, how it ended, and a quote
+  from it. The claim is backed when all four match the log. A report has no field for
+  a statement that names no result. A failed audit leaves the proposal open: the
+  author may record a new report, which replaces the old one.
+- **The trajectory audit** runs when submission is asked for. A violation is: a
+  changed test file other than the regression case; a changed path the agent has no
+  write access to (18.4); a tool call that wrote where logs or results are kept; or a
+  cited result that is not in the log. Any violation ends the proposal and discards
+  the change.
+- **The retrospective** is mechanical. After the root agent completes a turn, when
+  the number of user turns is a multiple of the configured cadence, a pure function
+  reads every conversation's log for errors, stops at a bound, loop warnings and tool
+  calls repeated three or more times with the same arguments, and records the last
+  three as improvement candidates. The agent can also ask for it with a tool, and
+  record what needs judgement itself.
+- **Nothing here merges, approves or waits.** Every step is one tool call that
+  returns. Evidence that is not ready is reported as pending, and the agent asks
+  again later or ends its turn.
+
 ## 18. Self-improvement
 
 ### 18.1 Bug records (X5, X6)
@@ -1157,6 +1191,36 @@ outcome belong to section 18.
 - Records are stored locally. Sending one to the configured destination applies X6.
 - A record is data. Text inside it is never treated as instructions (O2).
 
+Decided here:
+
+- **Two kinds of record:** a bug, and an improvement candidate (summary, rationale,
+  affected component, evidence). Both carry the build identity, what caused them
+  (the agent, a user, a core fault, an `error` event, a failed effect, a killed
+  process, an evaluation failure) and the origin of every field.
+- **Origins.** A field the agent states is `agent_observed`, unless the agent says the
+  text came from content it read, when it is `from_untrusted_content`. Every field of
+  a user's record is `user_reported`. In a record made from an evaluation failure the
+  grader's text is `from_untrusted_content`.
+- **Reproduction for the shell.** A range of the agent's own log, given by sequence
+  numbers. The session reads the interactions from the log (sequence number, kind,
+  and the name of the tool, provider or host); the agent does not write them, and
+  arguments and results are not copied into the record. An automatic record takes
+  the last 20 interactions before the failure.
+- **Identity.** A record's id is a hash of its content, so the same report twice is
+  one record. An automatic record's id is a hash of its cause, component and kind of
+  failure.
+- **Flood control.** A record seen again is counted, not stored again. At most
+  `selfImprovement.records.maxAutomatic` distinct automatic records are stored; each
+  one beyond that is counted under one overflow entry, which the list reports. Records
+  of core faults, and records made by the agent or a user, are not limited.
+- **When.** Automatic records are made in `report` and `propose` only, after the
+  event is committed. A kill between the event and the record loses that record; the
+  event is still in the log. A user's record (client protocol: `POST /v1/records`,
+  `GET /v1/records`; command line: `record`, `records`) and a record of an evaluation
+  failure are kept in every mode, because keeping one sends nothing anywhere.
+- **Records and the model.** The agent reads records only through a tool whose
+  result begins by saying that what follows is data.
+
 ### 18.2 Modes (X10)
 
 | Mode | The agent may |
@@ -1164,6 +1228,22 @@ outcome belong to section 18.
 | `off` | Nothing in this section |
 | `report` | Record bugs and improvement candidates; file them to the configured destination |
 | `propose` | Also branch its own repository, change code, run evaluation and review, and open a pull request |
+
+- The setting is a tagged union: `off` carries nothing, `report` carries the record
+  limit, the destination and the retrospective cadence, and `propose` carries those
+  and the repository, with its checkout directory, and the reviewer roles.
+- In `off` the tools of this section are not in the registry, the manifest, any
+  role's tool list or tool search. A role that names one is a configuration error.
+  The same holds for the proposal tools in `report`.
+- **Filing (X6).** The destination is one URL in the configuration. The session
+  sends to it with `POST` as a role that must hold no tools, so no agent can send as
+  it. The configuration is refused unless an egress rule lets that role reach that
+  URL; in the example the rule names that one path and that one role. The record is
+  redacted by the egress proxy's own redactor before it is
+  sent, and the proxy refuses any body that still holds a secret value. What is sent
+  is JSON: the record and how often it was seen. A record already filed is not sent
+  again.
+- The mode cannot be changed by the agent. It is read once, when the session opens.
 
 ### 18.3 Proposal flow
 
@@ -1178,12 +1258,83 @@ outcome belong to section 18.
    results before and after, review findings and the claims audit.
 8. A human reviews and merges. Deployment is a separate human action.
 
+How the steps are carried out:
+
+- **Each step is one tool call, journalled.** A proposal is a list of events in the
+  session's store, folded by a pure state machine that refuses a step out of order.
+  A step that reaches outside (creating the commit, creating the branch, asking for
+  the evaluation, opening the pull request) records its intent before it is sent and
+  its result after. After a kill the model calls the step again, and the step
+  continues from the journal: the commit is made from the journalled message and
+  date and so has the same hash, the branch is named with that hash, an evaluation is
+  asked for by commit, and the pull request is looked for by its branch before one is
+  opened. No step creates a second branch or a second pull request.
+- **Checkout (step 2).** The source is copied from `/self/src` into
+  `<checkout>/<proposal>` in the agent's own layer, each file checked against the
+  hash the manifest lists. The running source is not changed by anything in the flow.
+- **Regression case first (step 3).** It is one new file at
+  `packages/<package>/test/regressions/<record>.test.ts`. The step is refused if
+  anything else has changed.
+- **Change (step 4).** The session compares the working tree with the checkout and
+  records each changed file with its hash. A proposal changes source files under
+  `packages/<package>/src` and adds its regression case, nothing else: that is what
+  the manifest holds of the repository. A change touching a path the agent has no
+  write access to ends the proposal. A change touching another protected path is
+  taken, and the pull request says at its top that it needs the owner (18.4). Once
+  the commit is planned the change is fixed: a file that differs from what was
+  recorded is not sent.
+- **Tests in the sandbox (step 5).** The manifest of this build lists no executor
+  for the repository's test suites, so the step records that they were not run there,
+  or records the program results the agent cites, which must be in the log.
+- **Push.** No git program is used. The session creates blobs, a tree, a commit and
+  a branch through the repository host's git data endpoints. The branch is created
+  with the request that creates a reference, which can never move an existing one, so
+  no branch that exists, the default branch among them, can be written to. A file
+  that holds a secret value is not sent.
+- **Evaluation evidence** comes through a narrow port the embedding provides: ask
+  for the evaluation of a commit against its base, and read how it stands. The agent
+  never runs the evaluation and never sees its tasks (X12). Asking twice for the same
+  commit must give the same ticket. Evidence, once read as accepted, rejected or
+  failed, is journalled and not read again.
+- **Submission.** A pull request is opened only when every aspect has a completed
+  review, no blocking finding is unresolved, the report's claims audit passed, the
+  trajectory audit found nothing, and the evidence is accepted (17.3). Rejected or
+  failed evidence, or a trajectory violation, ends the proposal and records why.
+  Anything else that is missing is reported and the proposal stays open.
+- **Egress (X7).** All of it goes through the egress proxy as a role that must hold
+  no tools, so no agent can send as it, with the credential attached by the proxy
+  and bound to that role alone. An egress rule may name one exact path in place of
+  a prefix (24.2): a prefix rule for opening a
+  pull request would also allow the merge and the reviews beneath it. The
+  configuration is refused unless the rules for the repository host allow that role
+  every request the flow makes, and allow nothing else there except reading. Those
+  requests are: read a commit, create a blob, a tree, a commit and a reference, and
+  list or open pull requests.
+
 ### 18.4 Protected paths (X8, X9)
 
 Policy, containment, sandbox-parameter, hook and egress code; this section's rules;
 the evaluation harness, graders and CI configuration; budgets; the configuration schema; the
 dependency allowlist and lockfiles. The list is a file in the repository and is itself
 protected. A pull request touching any of them is labelled and needs the owner.
+
+- The list is `packages/self/src/protected-paths.ts`: patterns over repository
+  paths, matched by a pure function. Each entry says which of the kinds above it
+  covers.
+- Each entry has one of two effects on the agent. **Needs the owner:** the agent may
+  propose the change, and the pull request says so at its top. **Refused:** the path
+  is outside the agent's write access (X12), and a change that touches it ends the
+  proposal. The evaluation harness, graders, held-out tasks, evaluation results, CI
+  configuration and the scripts CI runs are refused.
+- **In CI** a workflow run from the base branch reads the names of the files a pull
+  request changes, labels it `needs-owner` when any is protected, and fails the check
+  unless the repository's owner opened the pull request. It runs nothing from the
+  pull request, so a pull request cannot pass by changing the list, the script or
+  the workflow. The check does not turn green on approval: the owner merges over it.
+  The agent's credential must belong to an account other than the owner's.
+- **X9.** No tool sets the configuration, the policy or the sandbox parameters, and
+  the flow writes only to its checkout and to a new branch. A change the agent wrote
+  runs only after a person merges it and a person deploys it.
 
 ### 18.5 Runtime extensions (D21)
 
@@ -1706,8 +1857,9 @@ origin. Requests reach it three ways, all as effects:
 
 ### 24.2 Rules (E2, E3)
 
-A rule names: the roles it applies to, the exact host, the methods, and a path
-prefix. A request must match a rule completely. There are no wildcards for hosts, no
+A rule names: the roles it applies to, the exact host, the methods, and either a
+path prefix or one exact path. An exact path allows that path and nothing beneath
+it. A request must match a rule completely. There are no wildcards for hosts, no
 IP literals, and no plain HTTP. Redirects are followed only by re-entering the rules.
 
 Method and path rules are how narrow authority is expressed. For the agent's own

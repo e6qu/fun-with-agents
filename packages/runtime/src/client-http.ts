@@ -9,6 +9,8 @@
 //   GET  /v1/conversations/<id>/follow?from=<seq>      text/event-stream
 //   POST /v1/messages                                  { text, priority }
 //   POST /v1/stop
+//   GET  /v1/records
+//   POST /v1/records                                   a bug or an improvement candidate (18.1)
 //
 // Every request carries `Authorization: Bearer <token>`. There are no cookies
 // and no cross-origin headers: a page on another origin can neither read a
@@ -175,6 +177,16 @@ export async function clientHttpHandler(service: ClientService, token: string): 
       case 'POST stop':
         service.stop();
         return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
+      case 'GET records':
+        return reply(client.recordList, service.records());
+      case 'POST records': {
+        const text = await bodyText(request);
+        if (text === undefined) return refuse({ kind: 'BadRequest', detail: `the body must be UTF-8 text of at most ${MAX_BODY_BYTES} bytes` });
+        const parsed = parseJson(client.recordRequest, text);
+        if (!parsed.ok) return refuse({ kind: 'BadRequest', detail: `the body does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` });
+        const kept = service.record(parsed.value);
+        return kept.ok ? reply(client.recordReceipt, kept.value) : refuse(kept.error);
+      }
       default:
         return refuse({ kind: 'NotFound', detail: `there is nothing at ${request.method} ${url.pathname}` });
     }

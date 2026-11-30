@@ -192,13 +192,15 @@ test('17.1: a regression case is made from a recorded session and replayed on th
   const real = loadSuite(repositorySuite(repository)).cases.find((kase) => kase.id === 'stopped-by-turn-bound-takes-next-message');
   assert.ok(real !== undefined, 'the suite holds the case of the fixed bug');
   const session = join(recording.workDirectory, 'sessions', 'reads-forever-baseline-1');
-  assert.ok(real.bug.reproduction.kind === 'CoreMessage');
+  const replayable = real.bug.reproduction.value;
+  assert.ok(replayable.kind === 'CoreMessage');
+  const reproducedAt = (foldThrough: number) => ({ ...real.bug, reproduction: { ...real.bug.reproduction, value: { ...replayable, foldThrough } } });
   const source = { directory: session, id: 'recorded-here', title: 'recorded by the test', fixedIn: 'test', config: bounded, expect: ['user_message', 'model_call'] as const };
   // The position of the bug is the stop: find it in the whole log, then record the case up to it.
-  const whole = recordRegressionCase({ ...source, bug: { ...real.bug, reproduction: { ...real.bug.reproduction, foldThrough: 1_000_000 } } });
+  const whole = recordRegressionCase({ ...source, bug: reproducedAt(1_000_000) });
   const stop = whole.log.findLast((recordedEvent) => recordedEvent.body.includes('"kind":"stopped"'))?.seq;
   assert.ok(stop !== undefined, 'the recorded session stopped');
-  const kase = recordRegressionCase({ ...source, bug: { ...real.bug, reproduction: { ...real.bug.reproduction, foldThrough: stop } } });
+  const kase = recordRegressionCase({ ...source, bug: reproducedAt(stop) });
   assert.equal(kase.log.length, stop + 1, 'the log up to the position of the bug');
   assert.equal(kase.log.at(-1)?.body.includes('"kind":"stopped"'), true);
 
@@ -208,8 +210,8 @@ test('17.1: a regression case is made from a recorded session and replayed on th
     // The same case, expecting what the bug did: the message is ignored.
     { ...kase, id: 'expects-silence', expect: ['stopped'] as const },
     // A message that is not one: the case cannot be replayed, which is a failure and not a skip.
-    { ...kase, id: 'not-a-message', bug: { ...kase.bug, reproduction: { ...kase.bug.reproduction, message: '{"kind":"Nonsense"}' } } },
-    { ...kase, id: 'only-described', bug: { ...kase.bug, reproduction: { kind: 'Description' as const, text: 'it broke' } } },
+    { ...kase, id: 'not-a-message', bug: { ...kase.bug, reproduction: { ...kase.bug.reproduction, value: { ...replayable, foldThrough: stop, message: '{"kind":"Nonsense"}' } } } },
+    { ...kase, id: 'only-described', bug: { ...kase.bug, reproduction: { origin: 'agent_observed' as const, value: { kind: 'Description' as const, text: 'it broke' } } } },
   ];
   const options = evaluation(suiteOf([hello], { 'write-hello': [helloRun] }, cases), { selection: { sets: ['held-out'], layers: ['Regression'], arms: ['baseline'] } });
   const end = await runEvaluation(options);

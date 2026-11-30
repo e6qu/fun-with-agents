@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { openNodeSession, silentTelemetry } from '@fwa/host-node';
 import { hostUnderTest } from '@fwa/host-node/testing';
+import { none } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
 import { scriptedProvider, scriptedProviderByAgent } from './scripted.ts';
 import type { ScriptedReply } from './scripted.ts';
@@ -47,6 +48,7 @@ const opened = await openNodeSession({
     throw new Error('offline');
   },
   providers: [provider],
+  evaluation: none,
   telemetry: silentTelemetry,
   diagnostics: (text) => process.stderr.write(text),
   notify: (notice) => {

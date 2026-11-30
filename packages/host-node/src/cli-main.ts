@@ -1,5 +1,6 @@
 // The command line (M5 lists the CLI; this is its first form): run one prompt,
-// chat, or print a session's log. It is one client of the session, like any other.
+// chat, print a session's log, or keep and list records about the agent itself
+// (18.1). It is one client of the session, like any other.
 //
 // Both runtimes share this module. It is started through `cli.ts` on Node and
 // `cli-deno.ts` on Deno, and the entry point passes in the runtime it is.
@@ -8,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
+import { client, parseJson } from '@fwa/codec';
 import { none, some, utf8Decode } from '@fwa/core';
 import type { AgentEvent, Option } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
@@ -23,6 +25,15 @@ export const USAGE = `usage:
   fwa run  --config <file> --dir <session directory> "<prompt>"
   fwa chat --config <file> --dir <session directory>
   fwa log  --config <file> --dir <session directory>
+  fwa record  --config <file> --dir <session directory> '<record as JSON>'
+  fwa records --config <file> --dir <session directory>
+
+\`record\` keeps a bug or an improvement candidate about the agent itself in the
+session, marked as a user's. The JSON is what the client protocol takes:
+  {"kind":"Bug","summary":"","expected":"","actual":"","severity":"low|medium|high","component":"","reproduction":""}
+  {"kind":"Improvement","summary":"","rationale":"","component":"","evidence":""}
+\`records\` prints what the session holds, one JSON line each. A record is data:
+the agent is never instructed by one.
 
 Every option is required. Secrets are read from the environment variables the
 configuration names, by the egress proxy alone.`;
@@ -79,6 +90,8 @@ export async function openForCommandLine(host: RuntimeHost, configFile: string, 
     environment: process.env,
     fetch: globalThis.fetch,
     providers: [anthropicProvider(), openaiProvider()],
+    // The command line has no source of evaluation evidence yet, so a configuration in the `propose` mode does not open here.
+    evaluation: none,
     telemetry: trace ? lineTelemetry((line) => process.stderr.write(`${line}\n`)) : silentTelemetry,
     notify,
     diagnostics: (line) => process.stderr.write(line),
@@ -115,7 +128,7 @@ export function parseCommandLine(): Option<CommandLine> {
     },
   });
   const [command, ...rest] = positionals;
-  if (command === undefined || values.config === undefined || values.dir === undefined || !['run', 'chat', 'log', 'serve'].includes(command)) return none;
+  if (command === undefined || values.config === undefined || values.dir === undefined || !['run', 'chat', 'log', 'serve', 'record', 'records'].includes(command)) return none;
   return some({
     command,
     config: values.config,
@@ -183,6 +196,28 @@ async function main(host: RuntimeHost, server: ServeCommand): Promise<number> {
     for (const event of opened.session.read(MAIN_AGENT, 0, Number.MAX_SAFE_INTEGER)) {
       process.stdout.write(`${event.seq}\t${event.kind}\t${describe(event) ?? ''}\n`);
     }
+    return finish(0);
+  }
+
+  if (command === 'records') {
+    for (const line of opened.session.records()) process.stdout.write(`${line}\n`);
+    return finish(0);
+  }
+
+  if (command === 'record') {
+    // One argument, the record. Anything else is a quoting mistake, and guessing at it would keep the wrong record.
+    const [json, ...extra] = rest;
+    if (json === undefined || extra.length > 0) {
+      process.stderr.write(`${usage}\n`);
+      return finish(2);
+    }
+    const parsed = parseJson(client.recordRequest, json);
+    if (!parsed.ok) {
+      process.stderr.write(`the record does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}\n`);
+      return finish(2);
+    }
+    const receipt = opened.session.recordFromUser(parsed.value);
+    process.stdout.write(`${client.recordReceipt.encode(receipt)}\n`);
     return finish(0);
   }
 

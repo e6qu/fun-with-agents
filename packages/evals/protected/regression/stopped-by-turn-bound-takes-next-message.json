@@ -3,13 +3,30 @@
   "title": "A session stopped by a per-turn bound takes the next user message",
   "fixedIn": "090d54e",
   "bug": {
+    "kind": "Bug",
     "id": "stopped-by-turn-bound-takes-next-message",
     "at": 1796068812498,
-    "summary": "A session stopped by a per-turn bound ignored the next user message.",
-    "expected": "the user message is recorded and a new turn starts with a model call",
-    "actual": "the message produced no event and the session stayed stopped",
-    "severity": "high",
-    "component": "core",
+    "cause": "core_fault",
+    "summary": {
+      "value": "A session stopped by a per-turn bound ignored the next user message.",
+      "origin": "agent_observed"
+    },
+    "expected": {
+      "value": "the user message is recorded and a new turn starts with a model call",
+      "origin": "agent_observed"
+    },
+    "actual": {
+      "value": "the message produced no event and the session stayed stopped",
+      "origin": "agent_observed"
+    },
+    "severity": {
+      "value": "high",
+      "origin": "agent_observed"
+    },
+    "component": {
+      "value": "core",
+      "origin": "agent_observed"
+    },
     "build": {
       "name": "fun-with-agents",
       "version": "0.0.0",
@@ -17,12 +34,14 @@
       "host": "node"
     },
     "reproduction": {
-      "kind": "CoreMessage",
-      "actor": "main",
-      "foldThrough": 18,
-      "message": "{\"kind\":\"UserMessage\",\"at\":1796068812498,\"text\":\"Carry on: read it once more.\",\"priority\":\"Next\"}"
-    },
-    "origin": "agent_observed"
+      "value": {
+        "kind": "CoreMessage",
+        "actor": "main",
+        "foldThrough": 18,
+        "message": "{\"kind\":\"UserMessage\",\"at\":1796068812498,\"text\":\"Carry on: read it once more.\",\"priority\":\"Next\"}"
+      },
+      "origin": "agent_observed"
+    }
   },
   "spec": "{\"kind\":\"Root\",\"layer\":\"Lmx3ozvg8-0\"}",
   "config": [

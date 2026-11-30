@@ -1,10 +1,10 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LayerId, WorkspacePath, utf8Decode } from '@fwa/core';
-import type { AgentEvent, AgentState, ContextItem } from '@fwa/core';
+import { LayerId, WorkspacePath, none, utf8Decode } from '@fwa/core';
+import type { AgentEvent, AgentState, ContextItem, Option } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
-import type { ModelProvider, SessionNotice } from '@fwa/runtime';
+import type { EvaluationPort, ModelProvider, SessionNotice } from '@fwa/runtime';
 import { openNodeSession, silentTelemetry } from '@fwa/host-node';
 import { hostUnderTest } from '@fwa/host-node/testing';
 import type { NodeSession } from '@fwa/host-node';
@@ -26,6 +26,18 @@ export interface Opened extends NodeSession {
 }
 
 export async function open(directory: string, configText: string, provider: ModelProvider, fetchFn: typeof fetch = offline, environment: { [name: string]: string } = {}): Promise<Opened> {
+  return openEvaluated(directory, configText, provider, fetchFn, environment, none);
+}
+
+/** As `open`, for a session that proposes changes to itself: with the source of its evaluation evidence (17.3). */
+export async function openEvaluated(
+  directory: string,
+  configText: string,
+  provider: ModelProvider,
+  fetchFn: typeof fetch,
+  environment: { [name: string]: string },
+  evaluation: Option<EvaluationPort>,
+): Promise<Opened> {
   const notices: SessionNotice[] = [];
   const opened = await openNodeSession({
     host,
@@ -35,6 +47,7 @@ export async function open(directory: string, configText: string, provider: Mode
     environment,
     fetch: fetchFn,
     providers: [provider],
+    evaluation,
     telemetry: silentTelemetry,
     notify: (notice) => notices.push(notice),
     diagnostics: (text) => process.stderr.write(text),

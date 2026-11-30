@@ -6,3 +6,6 @@ export * from './driver-request.ts';
 // rule. The code is in the protected location, which is not part of `/self`;
 // the harness that runs it is `@fwa/evals/harness`.
 export * from '../protected/pure/index.ts';
+export * from './repository-host.ts';
+export * from './scripted-evaluation.ts';
+export * from './test-secrets.ts';

@@ -20,8 +20,8 @@ import {
   makePredicate,
 } from '@fwa/facts';
 import type { Cardinality, Fact, FactIndex, GraphNode, NodeKind, Origin, Predicate, Provenance, Status, SystemGraph } from '@fwa/facts';
-import { bugRecordCodec } from '@fwa/self';
-import type { BugRecord, SelfManifest } from '@fwa/self';
+import { selfRecordCodec } from '@fwa/self';
+import type { RecordOrigin, SelfManifest, SelfRecord, Sourced } from '@fwa/self';
 import { actorSpec } from './actor-spec.ts';
 import type { Store } from './ports.ts';
 
@@ -267,8 +267,8 @@ const BUG_SEVERITY = predicate('bug_severity', 'The object is the severity of th
 const BUG_COMPONENT = predicate('bug_component', 'The object is the component the subject bug record is about.', ['BugRecord'], ['Literal'], 'OneToOne');
 const BUG_FOUND_IN = predicate('bug_found_in', 'The subject bug record reproduces in the object conversation.', ['BugRecord'], ['Conversation'], 'OneToOne');
 
-function bugOrigin(record: BugRecord): Origin {
-  switch (record.origin) {
+function bugOrigin(origin: RecordOrigin): Origin {
+  switch (origin) {
     case 'agent_observed':
       return { kind: 'agent_observed' };
     case 'user_reported':
@@ -277,29 +277,35 @@ function bugOrigin(record: BugRecord): Origin {
       // O2, F10: text of such a record is data wherever it is shown.
       return { kind: 'from_untrusted_content' };
     default:
-      return absurd(record.origin);
+      return absurd(origin);
   }
 }
 
-/** The fields of each bug record, in the order the records were written. A record keeps its origin (F10). */
-export function bugFacts(records: readonly BugRecord[]): readonly Fact[] {
+/**
+ * The fields of each bug record, in the order the records were written. Each
+ * field keeps its own origin (18.1, F10). An improvement candidate is not a
+ * bug: it has no facts here, and its place in the order is left empty.
+ */
+export function bugFacts(records: readonly SelfRecord[]): readonly Fact[] {
   const facts: Fact[] = [];
   records.forEach((record, index) => {
+    if (record.kind !== 'Bug') return;
     if (!RecordId.is(record.id)) throw new Error(`bug record ${index} has an id that is not a record id`);
     const subject: GraphNode = { kind: 'BugRecord', id: record.id };
     const provenance: Provenance = { agent: BUGS, conversation: BUGS, event: seq(index, 'a bug record'), at: record.at };
-    const origin = bugOrigin(record);
     let ordinal = 0;
-    const add = (by: Predicate, object: GraphNode): void => {
-      facts.push(systemFact(provenance, ordinal, subject, by, object, origin, ASSERTED));
+    const add = (by: Predicate, object: GraphNode, origin: RecordOrigin): void => {
+      facts.push(systemFact(provenance, ordinal, subject, by, object, bugOrigin(origin), ASSERTED));
       ordinal += 1;
     };
-    add(BUG_SUMMARY, text(record.summary));
-    add(BUG_EXPECTED, text(record.expected));
-    add(BUG_ACTUAL, text(record.actual));
-    add(BUG_SEVERITY, text(record.severity));
-    add(BUG_COMPONENT, text(record.component));
-    if (record.reproduction.kind === 'CoreMessage') add(BUG_FOUND_IN, conversation(record.reproduction.actor));
+    const addText = (by: Predicate, field: Sourced<string>): void => add(by, text(field.value), field.origin);
+    addText(BUG_SUMMARY, record.summary);
+    addText(BUG_EXPECTED, record.expected);
+    addText(BUG_ACTUAL, record.actual);
+    addText(BUG_SEVERITY, record.severity);
+    addText(BUG_COMPONENT, record.component);
+    const reproduction = record.reproduction.value;
+    if (reproduction.kind === 'CoreMessage' || reproduction.kind === 'PortInteractions') add(BUG_FOUND_IN, conversation(reproduction.actor), record.reproduction.origin);
   });
   return facts;
 }
@@ -433,7 +439,7 @@ export function systemGraphs(sources: SystemGraphSources): readonly SystemGraph[
             .split('\n')
             .filter((line) => line !== '')
             .map((line, index) => {
-              const parsed = parseJson(bugRecordCodec, line);
+              const parsed = parseJson(selfRecordCodec, line);
               if (!parsed.ok) throw new Error(`bug record ${index} does not parse at ${parsed.error.path}`);
               return parsed.value;
             }),

@@ -15,6 +15,7 @@ import { hostUnderTest } from '@fwa/host-node/testing';
 import { scriptedProvider } from '../src/index.ts';
 import type { ScriptedReply } from '../src/index.ts';
 import { remote } from '../../tools/test/support/git-remote.ts';
+import { none } from '@fwa/core';
 
 interface Options {
   readonly directory: string;
@@ -55,6 +56,7 @@ const opened = await openNodeSession({
   providers: [scriptedProvider('anthropic', options.script).provider],
   telemetry: silentTelemetry,
   diagnostics: (text) => process.stderr.write(text),
+  evaluation: none,
   notify: () => undefined,
 });
 opened.session.send('Do the work.', 'Next');

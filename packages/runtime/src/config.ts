@@ -17,6 +17,7 @@ import type {
   HookFilter,
   HookName,
   HookPoint,
+  HostName,
   HttpsUrl,
   Identity,
   LayerId,
@@ -49,6 +50,8 @@ import type { QueryInput } from '@fwa/facts/pure';
 import { MEMORY_TOOL_NAMES } from '@fwa/tools';
 import { identityCodec, identityProblem } from '@fwa/tools/git';
 import type { Identity as CommitIdentity } from '@fwa/tools/git';
+import { SELF_IMPROVEMENT_TOOL_NAMES, checkRepositoryRules, selfImprovementToolNames } from '@fwa/self';
+import type { ReviewAspect } from '@fwa/self';
 import { fields, list, nonEmptyList, oneOf, parseJson, refine, string, tagged, wire } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
 import { checkEgressParameters, describeDenial, describeParameterProblem, parseHttpsUrl } from '@fwa/egress';
@@ -94,6 +97,57 @@ export interface EvaluationSettings {
     readonly maxRegression: MetricThresholds;
   };
 }
+
+/** How records about the agent itself are kept (18.1). */
+export interface RecordSettings {
+  /** How many distinct records the session makes without being asked. Further ones are counted, not stored. */
+  readonly maxAutomatic: Count;
+}
+
+/** Where records are filed (X6). `role` is the egress identity the session files as; no agent runs as it. */
+export interface ReportDestination {
+  readonly url: HttpsUrl;
+  readonly role: RoleName;
+}
+
+/** The agent's own repository, on a host that speaks the GitHub REST API (X7). */
+export interface RepositorySettings {
+  /** The API host, such as `api.github.com`. */
+  readonly host: HostName;
+  readonly owner: string;
+  readonly name: string;
+  /** The branch pull requests are opened against. The agent never writes to it. */
+  readonly baseBranch: string;
+  /** What every branch the agent creates begins with. */
+  readonly branchPrefix: string;
+  /** The workspace directory proposals are checked out beneath, one directory each (18.3 step 2). */
+  readonly checkout: WorkspacePath;
+  /** The egress identity the session's requests to the host are made as. No agent runs as it. */
+  readonly role: RoleName;
+  /** Who the commits name as their author. */
+  readonly author: { readonly name: string; readonly email: string };
+}
+
+/** Which role reviews which aspect of a self-authored change (17.4). */
+export type ReviewerRoles = { readonly [A in ReviewAspect]: RoleName };
+
+/** How often the session looks back over its finished work (17.4): after this many completed turns of the root agent. */
+export interface RetrospectiveSettings {
+  readonly everyTurns: Count;
+}
+
+/** X10: the mode, and with it exactly what that mode needs (18.2). */
+export type SelfImprovement =
+  | { readonly mode: 'off' }
+  | { readonly mode: 'report'; readonly records: RecordSettings; readonly destination: ReportDestination; readonly retrospective: RetrospectiveSettings }
+  | {
+      readonly mode: 'propose';
+      readonly records: RecordSettings;
+      readonly destination: ReportDestination;
+      readonly retrospective: RetrospectiveSettings;
+      readonly repository: RepositorySettings;
+      readonly reviewers: ReviewerRoles;
+    };
 
 /** One tool of an MCP server that the agent may use. A tool the server offers and this list does not name does not exist for the agent. */
 export interface McpToolConfig {
@@ -198,7 +252,7 @@ export interface Config {
    * bytes of the files a task changed the judge is shown, in all.
    */
   readonly acceptanceJudge: { readonly role: RoleName; readonly evidenceBytes: Count };
-  readonly selfImprovement: { readonly mode: SelfImprovementMode };
+  readonly selfImprovement: SelfImprovement;
   readonly evaluation: EvaluationSettings;
   readonly extensions: ExtensionsConfig;
 }
@@ -231,13 +285,49 @@ const roleDefinition: Codec<RoleDefinition> = fields<RoleDefinition>({
   model: wire.modelRef,
 });
 
-const egressRule: Codec<EgressRule> = fields<EgressRule>({
-  id: string,
-  roles: nonEmptyList(wire.roleName),
-  host: wire.hostName,
-  methods: nonEmptyList(wire.httpMethod),
-  pathPrefix: string,
-});
+interface PrefixRuleWire {
+  readonly id: string;
+  readonly roles: EgressRule['roles'];
+  readonly host: EgressRule['host'];
+  readonly methods: EgressRule['methods'];
+  readonly pathPrefix: string;
+}
+
+interface ExactRuleWire {
+  readonly id: string;
+  readonly roles: EgressRule['roles'];
+  readonly host: EgressRule['host'];
+  readonly methods: EgressRule['methods'];
+  readonly pathExact: string;
+}
+
+const ruleBase = { id: string, roles: nonEmptyList(wire.roleName), host: wire.hostName, methods: nonEmptyList(wire.httpMethod) };
+const prefixRule: Codec<PrefixRuleWire> = fields<PrefixRuleWire>({ ...ruleBase, pathPrefix: string });
+const exactRule: Codec<ExactRuleWire> = fields<ExactRuleWire>({ ...ruleBase, pathExact: string });
+
+/**
+ * A rule names its paths by exactly one of two keys: `pathPrefix`, the path
+ * and anything beneath it, or `pathExact`, that path alone (24.2).
+ */
+const egressRule: Codec<EgressRule> = {
+  shape: { kind: 'Union', options: [prefixRule.shape, exactRule.shape] },
+  read: (input, path) => {
+    if (typeof input === 'object' && input !== null && 'pathExact' in input) {
+      const parsed = exactRule.read(input, path);
+      if (!parsed.ok) return parsed;
+      const { id, roles, host, methods, pathExact } = parsed.value;
+      return ok({ id, roles, host, methods, path: { kind: 'Exact', path: pathExact } });
+    }
+    const parsed = prefixRule.read(input, path);
+    if (!parsed.ok) return parsed;
+    const { id, roles, host, methods, pathPrefix } = parsed.value;
+    return ok({ id, roles, host, methods, path: { kind: 'Prefix', prefix: pathPrefix } });
+  },
+  encode: (rule) => {
+    const { id, roles, host, methods } = rule;
+    return rule.path.kind === 'Exact' ? exactRule.encode({ id, roles, host, methods, pathExact: rule.path.path }) : prefixRule.encode({ id, roles, host, methods, pathPrefix: rule.path.prefix });
+  },
+};
 
 const secretAttachment: Codec<SecretAttachment> = tagged<SecretAttachment, 'kind'>('kind', {
   Header: { header: string, prefix: string },
@@ -323,6 +413,31 @@ const httpsUrlText: Codec<HttpsUrl> = refine(
   urlText,
 );
 
+const recordSettings = fields<RecordSettings>({ maxAutomatic: wire.count });
+const reportDestination = fields<ReportDestination>({ url: httpsUrlText, role: wire.roleName });
+const retrospectiveSettings = fields<RetrospectiveSettings>({ everyTurns: wire.count });
+
+const selfImprovement: Codec<SelfImprovement> = tagged<SelfImprovement, 'mode'>('mode', {
+  off: {},
+  report: { records: recordSettings, destination: reportDestination, retrospective: retrospectiveSettings },
+  propose: {
+    records: recordSettings,
+    destination: reportDestination,
+    retrospective: retrospectiveSettings,
+    repository: fields<RepositorySettings>({
+      host: wire.hostName,
+      owner: string,
+      name: string,
+      baseBranch: string,
+      branchPrefix: string,
+      checkout: wire.workspacePath,
+      role: wire.roleName,
+      author: fields({ name: string, email: string }),
+    }),
+    reviewers: fields<ReviewerRoles>({ correctness: wire.roleName, principles: wire.roleName, security: wire.roleName, tests: wire.roleName }),
+  },
+});
+
 const mcpServer: Codec<McpServerConfig> = fields<McpServerConfig>({
   name: string,
   url: httpsUrlText,
@@ -374,7 +489,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   facts: fields({ maxPatterns: wire.count, maxDepth: wire.count, maxResults: wire.count }),
   reviewer: wire.modelRef,
   acceptanceJudge: fields({ role: wire.roleName, evidenceBytes: wire.count }),
-  selfImprovement: fields({ mode: oneOf(['off', 'report', 'propose']) }),
+  selfImprovement,
   evaluation: evaluationSettings,
   extensions,
 });
@@ -446,6 +561,10 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
         problems.push(`role "${role.name}" names tool "${tool}", which is neither in this host's manifest nor a configured MCP tool`);
       }
       if (tool === 'shell' && config.shell === 'off') problems.push(`role "${role.name}" names tool "shell", but shell is "off"`);
+      // X10: a self-improvement tool exists only in the mode that provides it.
+      if (SELF_IMPROVEMENT_TOOL_NAMES.includes(tool) && !selfImprovementToolNames(config.selfImprovement.mode).includes(tool)) {
+        problems.push(`role "${role.name}" names tool "${tool}", which does not exist when selfImprovement.mode is "${config.selfImprovement.mode}"`);
+      }
     }
   }
   for (const descriptor of manifest) {
@@ -472,6 +591,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
       problems.push(`egress binding names secret "${binding.secret}", which the secret store does not list`);
     }
   }
+  problems.push(...checkSelfImprovement(config));
   const hookNames = new Set<string>();
   for (const hook of config.hooks) {
     if (hookNames.has(hook.name)) problems.push(`hook "${hook.name}" is defined twice`);
@@ -520,6 +640,53 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   if (config.deadlines.workspaceOp <= longestProgram) {
     problems.push(`deadlines.workspaceOp (${config.deadlines.workspaceOp} ms) must be greater than processLimits.wallMs + processKillGraceMs (${longestProgram} ms): a file operation can wait behind a running program`);
   }
+  return problems;
+}
+
+/**
+ * 18.2, X7: what a mode's settings must agree with elsewhere in the
+ * configuration. The roles the session itself sends as hold no tools, so no
+ * agent can send as them; and on the repository host the egress rules allow
+ * creating a branch and opening a pull request, and nothing that merges,
+ * approves or moves an existing branch.
+ */
+function checkSelfImprovement(config: Config): readonly string[] {
+  const settings = config.selfImprovement;
+  if (settings.mode === 'off') return [];
+  const problems: string[] = [];
+  const sendingRole = (key: string, name: RoleName): void => {
+    const role = config.roles.find((candidate) => candidate.name === name);
+    if (role === undefined) problems.push(`${key} "${name}" is not in the role catalogue`);
+    else if (role.tools.length > 0) problems.push(`${key} "${name}" holds tools; a role the session itself sends as must hold none, so that no agent can send as it`);
+    if (name === config.rootRole) problems.push(`${key} "${name}" is the root role`);
+  };
+  sendingRole('selfImprovement.destination.role', settings.destination.role);
+  // X6: a record leaves only to the destination named here, so a rule must let exactly that through. Without one every filing would be denied; say so now.
+  const { url } = settings.destination;
+  const reaches = config.egress.rules.some(
+    (rule) => rule.host === url.host && rule.roles.includes(settings.destination.role) && rule.methods.includes('POST') && (rule.path.kind === 'Exact' ? rule.path.path === url.path : url.path.startsWith(rule.path.prefix)),
+  );
+  if (!reaches) problems.push(`no egress rule lets role "${settings.destination.role}" POST to selfImprovement.destination.url (${url.host}${url.path})`);
+  if (settings.records.maxAutomatic < 1) problems.push('selfImprovement.records.maxAutomatic must be at least 1');
+  if (settings.retrospective.everyTurns < 1) problems.push('selfImprovement.retrospective.everyTurns must be at least 1');
+  if (settings.mode === 'report') return problems;
+  const { repository, reviewers } = settings;
+  sendingRole('selfImprovement.repository.role', repository.role);
+  for (const [key, value] of [['owner', repository.owner], ['name', repository.name]] as const) {
+    if (!/^[A-Za-z0-9._-]+$/.test(value) || value === '.' || value === '..') problems.push(`selfImprovement.repository.${key} "${value}" is not a repository ${key}`);
+  }
+  if (!/^[A-Za-z0-9._/-]+$/.test(repository.baseBranch)) problems.push(`selfImprovement.repository.baseBranch "${repository.baseBranch}" is not a branch name`);
+  if (!/^[A-Za-z0-9._-]+[/-]$/.test(repository.branchPrefix)) problems.push('selfImprovement.repository.branchPrefix must be made of letters, numbers, ".", "_" and "-", and end with "/" or "-"');
+  if (repository.author.name.trim() === '' || !repository.author.email.includes('@')) problems.push('selfImprovement.repository.author needs a name and an email address');
+  for (const [aspect, name] of [['correctness', reviewers.correctness], ['principles', reviewers.principles], ['security', reviewers.security], ['tests', reviewers.tests]] as const) {
+    const role = config.roles.find((candidate) => candidate.name === name);
+    if (role === undefined) problems.push(`selfImprovement.reviewers.${aspect} "${name}" is not in the role catalogue`);
+    else if (name === config.rootRole) problems.push(`selfImprovement.reviewers.${aspect} "${name}" is the root role; a reviewer is a separate agent in a role of its own`);
+    else if (!role.tools.some((tool) => tool === 'review_finding') || !role.tools.some((tool) => tool === 'review_done')) {
+      problems.push(`selfImprovement.reviewers.${aspect} "${name}" must hold the tools review_finding and review_done`);
+    }
+  }
+  for (const problem of checkRepositoryRules(repository, config.egress.rules, config.egress.bindings)) problems.push(`selfImprovement.repository: ${problem}`);
   return problems;
 }
 

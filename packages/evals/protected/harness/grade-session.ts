@@ -4,7 +4,7 @@
 // program grader in a fork of that snapshot, so no grader sees another's changes.
 
 import { join } from 'node:path';
-import { EffectId, Millis, assembleJudgeRequest, err, textPayload, utf8Decode } from '@fwa/core';
+import { EffectId, Millis, assembleJudgeRequest, err, none, textPayload, utf8Decode } from '@fwa/core';
 import type { AgentEvent, JudgeFile, LayerId, ModelRequest, ModelUsage, Result, WorkspacePath } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import { openNodeSession, openSqliteStore, silentTelemetry } from '@fwa/host-node';
@@ -119,6 +119,8 @@ export async function gradeSession(input: GradeInput): Promise<Graded> {
     providers: [refusing('anthropic'), refusing('openai')],
     telemetry: silentTelemetry,
     notify: () => undefined,
+    // A grading session proposes no change to the agent, so it has no evaluation to ask for.
+    evaluation: none,
     diagnostics: input.diagnostics,
   });
   try {
