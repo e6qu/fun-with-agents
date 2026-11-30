@@ -101,6 +101,8 @@ export type ToolInvocation =
   | { readonly kind: 'ListAgents'; readonly tool: ToolName }
   /** A model-judged acceptance check (MA12). Only the core issues it, when a delegated task ends. */
   | { readonly kind: 'Judge'; readonly tool: ToolName; readonly name: string; readonly criterion: string }
+  /** Tool search (T4): the deferred tools a query matched, whose definitions load into the next request. */
+  | { readonly kind: 'LoadTools'; readonly tool: ToolName; readonly query: string; readonly tools: readonly ToolName[] }
   /** An agent-side tool whose arguments the core carries without interpreting (D24). */
   | { readonly kind: 'Opaque'; readonly tool: ToolName; readonly args: Payload }
   /** A call that named no known tool, or whose arguments did not parse. */

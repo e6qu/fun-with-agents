@@ -16,6 +16,7 @@ export * from './protocol.ts';
 export * from './events.ts';
 export * from './state.ts';
 export * from './policy.ts';
+export * from './extensions.ts';
 export * from './render.ts';
 export * from './bounds.ts';
 export * from './loops.ts';

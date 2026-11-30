@@ -160,7 +160,13 @@ export type Program =
    * the running program that asked for it, if one did: that program waits for
    * the answer, so the indexer takes its turn inside that program's turn.
    */
-  | { readonly kind: 'Index'; readonly language: IndexedLanguage; readonly files: readonly WorkspacePath[]; readonly within: Option<ExecutionId> };
+  | { readonly kind: 'Index'; readonly language: IndexedLanguage; readonly files: readonly WorkspacePath[]; readonly within: Option<ExecutionId> }
+  /**
+   * One call of a wasm tool plugin (A5, D21): `module` is the plugin's binary
+   * in the workspace, `input` the call's arguments as JSON text. Only the
+   * plugin tools start one, after the plugin's declared needs have been checked.
+   */
+  | { readonly kind: 'Plugin'; readonly module: WorkspacePath; readonly tool: string; readonly input: string };
 
 export interface ProcessLimits {
   readonly wallMs: Count;

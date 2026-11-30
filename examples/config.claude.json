@@ -52,7 +52,12 @@
         "facts_map",
         "facts_search",
         "facts_vocabulary",
-        "facts_index"
+        "facts_index",
+        "tool_search",
+        "skill_index",
+        "skill_load",
+        "plugin_load",
+        "plugin_call"
       ],
       "paths": [
         {
@@ -623,5 +628,23 @@
   },
   "selfImprovement": {
     "mode": "off"
+  },
+  "extensions": {
+    "mcp": {
+      "servers": [],
+      "maxDescriptionBytes": 4000,
+      "maxListPages": 20
+    },
+    "skills": {
+      "roots": [
+        "/workspace/skills",
+        "/memory/skills"
+      ]
+    },
+    "plugins": {
+      "wallMs": 10000,
+      "memoryBytes": 67108864,
+      "outputBytes": 200000
+    }
   }
 }

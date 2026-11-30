@@ -11,6 +11,7 @@ import type { FileReading, IndexerItem } from '@fwa/facts/pure';
 import type { ProjectMemory } from '@fwa/facts';
 import { factsIndexTool } from '../src/index.ts';
 import type { CallContext, FactsPort, IndexHost, IndexerRun } from '../src/index.ts';
+import { parameters } from '../../core/test/support.ts';
 import { actor, contentHash, limits, millis, must, openMemory, pattern, n, v, file, seq, tempDatabase } from '../../facts/test/support.ts';
 import type { TempDatabase } from '../../facts/test/support.ts';
 
@@ -35,6 +36,9 @@ const call: CallContext = {
   fetch: () => {
     throw new Error('the indexing tool does not use the network');
   },
+  parameters: parameters(),
+  signal: new AbortController().signal,
+  recordEgress: () => undefined,
 };
 
 interface World {

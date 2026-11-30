@@ -823,6 +823,10 @@ and out of the agent's reach.
 - **Context:** compaction mode and threshold, with the rounds kept (summary with
   recall) or the plan directory (handoff); the memory directory, or that there is
   none; checkpoint interval; fact-graph queries added to context; fact query limits.
+- **Extensions*:** MCP servers, each with its name, address, tool source, listing
+  role and allowed tools; the largest tool description accepted from a server and
+  the most pages a tool list may have; the roots skills are found under; the time,
+  memory and output limits of a plugin call.
 - **Self-improvement:** mode; bug-report destination; evaluation run count,
   acceptance thresholds and spending budget; retrospective cadence.
 
@@ -1007,6 +1011,41 @@ Skills and wasm tool plugins the agent writes during a session are workspace fil
 with a manifest of what they need, never more than the agent's own policy. One whose
 needs are within that policy loads; otherwise loading is denied. They are how the
 agent improves within a session; pull requests are how the agent itself improves.
+
+- **What an extension declares.** The tools it uses, the paths it reads and writes,
+  and the egress destinations it reaches. The check compares these with the loading
+  agent's role and the egress rules and denies with the first need not covered. The
+  check is made when an extension is loaded and again each time a plugin is called.
+- **A skill** is a directory under a configured root with a manifest, `skill.json`:
+  a name, a one-line description, its needs and its instruction files. An agent whose
+  role holds `skill_index` is shown the index (directory, name, description) at the
+  start of every epoch, as data, in path order so the text does not change between
+  requests. `skill_load` reads the instruction files. A manifest that cannot be used
+  is listed with the reason and is never left out.
+- **A wasm tool plugin** is a directory with a manifest, `plugin.json`: its module,
+  the paths it reads, and its tools, each with an input and an output shape. The
+  interface is `fwa-plugin-1`: the module imports its memory and at most two
+  file-reading functions and exports an allocator and one call function, JSON text in
+  and JSON text out. A module that imports anything else is refused before it is
+  instantiated. A call runs in the workspace realm on a fresh instance, reads only
+  the declared paths, writes nothing, and is under the configured plugin limits. Its
+  input is checked against the declared shape before the call and its output after.
+  A plugin is not callable from code: the realm runs one program at a time.
+- **MCP servers** are declared in configuration: name, `https://` address, tool
+  source, the role its tools are listed as, and for each tool allowed its name here,
+  its name on the server and whether it changes anything. Nothing a server offers
+  is usable unless it is listed. The client is written against the egress proxy:
+  every request leaves as a role and for an effect, and the proxy attaches the
+  credential. A server's tool list is fetched once, when the session is created, and
+  stored with it, so tool definitions do not change under a session and reopening
+  one needs no network.
+- **When a server fails.** At session creation an unreachable server, a configured
+  tool the server does not offer, or a schema that cannot be converted fails the
+  opening with the reason. At a call, an unreachable or misbehaving server fails that
+  call, and a request the proxy refuses is a denial.
+- **Deferred tools (T4).** A tool whose source is deferred is not in a request until
+  `tool_search` has found it. The search matches every word of the query against the
+  tool's name, source and description, and says how each tool found is called.
 
 ## 19. Types and boundaries
 

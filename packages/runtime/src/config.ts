@@ -17,6 +17,7 @@ import type {
   HookFilter,
   HookName,
   HookPoint,
+  HttpsUrl,
   Identity,
   LayerId,
   LoopChecks,
@@ -37,15 +38,17 @@ import type {
   SessionId,
   Task,
   ToolDescriptor,
+  ToolName,
+  ToolSource,
   ToolSourceStyle,
   ActorId,
 } from '@fwa/core';
 import { queryInputCodec } from '@fwa/facts/pure';
 import type { QueryInput } from '@fwa/facts/pure';
 import { MEMORY_TOOL_NAMES } from '@fwa/tools';
-import { fields, list, nonEmptyList, oneOf, parseJson, string, tagged, wire } from '@fwa/codec';
+import { fields, list, nonEmptyList, oneOf, parseJson, refine, string, tagged, wire } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
-import { checkEgressParameters, describeParameterProblem } from '@fwa/egress';
+import { checkEgressParameters, describeDenial, describeParameterProblem, parseHttpsUrl } from '@fwa/egress';
 
 export interface HookConfig {
   readonly name: HookName;
@@ -62,6 +65,42 @@ export interface SecretSource {
 }
 
 export type SelfImprovementMode = 'off' | 'report' | 'propose';
+
+/** One tool of an MCP server that the agent may use. A tool the server offers and this list does not name does not exist for the agent. */
+export interface McpToolConfig {
+  /** The name the agent calls it by. */
+  readonly name: ToolName;
+  /** The name the server lists it under. */
+  readonly remote: string;
+  /** Stated here, not taken from the server: what a server says about itself is untrusted (O2). */
+  readonly access: 'ReadOnly' | 'Mutating';
+}
+
+/** An MCP server reached over Streamable HTTP, through the egress proxy like every other request (E1). */
+export interface McpServerConfig {
+  readonly name: string;
+  readonly url: HttpsUrl;
+  /** The tool source its tools belong to. Its calling style is declared in `sources` (T2). */
+  readonly source: ToolSource;
+  /** The role the tool list is fetched as when a session is created. */
+  readonly listAs: RoleName;
+  readonly tools: NonEmptyArray<McpToolConfig>;
+}
+
+/** Extensions (A5): MCP servers, skills and wasm tool plugins. */
+export interface ExtensionsConfig {
+  readonly mcp: {
+    readonly servers: readonly McpServerConfig[];
+    /** A tool whose description is longer is rejected: the text goes into every request that offers the tool. */
+    readonly maxDescriptionBytes: Count;
+    /** A server's tool list comes in pages; one that has not ended after this many is refused. */
+    readonly maxListPages: Count;
+  };
+  /** Directories whose sub-directories are skills, listed for the model at the start of every epoch (D21). */
+  readonly skills: { readonly roots: readonly WorkspacePath[] };
+  /** The executor limits of one call of a wasm tool plugin (S7). */
+  readonly plugins: { readonly wallMs: Count; readonly memoryBytes: Count; readonly outputBytes: Count };
+}
 
 export interface Config {
   /** The role catalogue, with tiers (20.2, 20.7). */
@@ -112,6 +151,7 @@ export interface Config {
    */
   readonly acceptanceJudge: { readonly role: RoleName; readonly evidenceBytes: Count };
   readonly selfImprovement: { readonly mode: SelfImprovementMode };
+  readonly extensions: ExtensionsConfig;
 }
 
 function scope<T>(item: Codec<T>): Codec<Scope<T>> {
@@ -220,6 +260,34 @@ export interface InjectedQuery {
   readonly query: QueryInput;
 }
 
+function urlText(url: HttpsUrl): string {
+  return `https://${url.host}${url.path}${url.query === '' ? '' : `?${url.query}`}`;
+}
+
+/** An `https://` URL as text, parsed by the same parser the egress proxy uses (24.2). */
+const httpsUrlText: Codec<HttpsUrl> = refine(
+  string,
+  (text) => {
+    const parsed = parseHttpsUrl(text);
+    return parsed.ok ? parsed : err({ brand: 'HttpsUrl', expected: `an https:// URL (${describeDenial(parsed.error)})`, found: text });
+  },
+  urlText,
+);
+
+const mcpServer: Codec<McpServerConfig> = fields<McpServerConfig>({
+  name: string,
+  url: httpsUrlText,
+  source: wire.toolSource,
+  listAs: wire.roleName,
+  tools: nonEmptyList(fields<McpToolConfig>({ name: wire.toolName, remote: string, access: oneOf(['ReadOnly', 'Mutating']) })),
+});
+
+const extensions: Codec<ExtensionsConfig> = fields<ExtensionsConfig>({
+  mcp: fields({ servers: list(mcpServer), maxDescriptionBytes: wire.count, maxListPages: wire.count }),
+  skills: fields({ roots: list(wire.workspacePath) }),
+  plugins: fields({ wallMs: wire.count, memoryBytes: wire.count, outputBytes: wire.count }),
+});
+
 export const configCodec: Codec<Config> = fields<Config>({
   roles: nonEmptyList(roleDefinition),
   rootRole: wire.roleName,
@@ -249,6 +317,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   reviewer: wire.modelRef,
   acceptanceJudge: fields({ role: wire.roleName, evidenceBytes: wire.count }),
   selfImprovement: fields({ mode: oneOf(['off', 'report', 'propose']) }),
+  extensions,
 });
 
 export type ConfigError =
@@ -262,9 +331,50 @@ export function describeConfigError(error: ConfigError): string {
   return `configuration is not valid:\n${error.problems.map((problem) => `  - ${problem}`).join('\n')}`;
 }
 
-/** Checks that cannot be expressed by the shape alone. `manifest` is the host's tool list (P7). */
+/** What the extensions section must agree with: the role catalogue, the host's own tools and the deadlines. */
+function checkExtensions(config: Config, manifest: readonly ToolDescriptor[]): readonly string[] {
+  const problems: string[] = [];
+  const { mcp, plugins } = config.extensions;
+  const names = new Set<string>();
+  const sources = new Set<string>();
+  const tools = new Set<string>();
+  for (const server of mcp.servers) {
+    const at = `extensions.mcp server "${server.name}"`;
+    if (server.name === '') problems.push('extensions.mcp: a server has an empty name');
+    if (names.has(server.name)) problems.push(`${at} is declared twice`);
+    names.add(server.name);
+    // One source per server: the calling style, the stubs and the log all tell servers apart by it.
+    if (sources.has(server.source)) problems.push(`${at}: tool source "${server.source}" already belongs to another server`);
+    if (manifest.some((descriptor) => descriptor.source === server.source)) problems.push(`${at}: tool source "${server.source}" belongs to this host's own tools`);
+    sources.add(server.source);
+    if (!config.sources.some((entry) => entry.source === server.source)) problems.push(`${at}: tool source "${server.source}" has no declared calling style`);
+    if (!config.roles.some((role) => role.name === server.listAs)) problems.push(`${at}: listAs "${server.listAs}" is not in the role catalogue`);
+    const remotes = new Set<string>();
+    for (const tool of server.tools) {
+      if (tools.has(tool.name)) problems.push(`${at}: tool "${tool.name}" is declared twice`);
+      if (manifest.some((descriptor) => descriptor.name === tool.name)) problems.push(`${at}: tool "${tool.name}" has the name of one of this host's own tools`);
+      tools.add(tool.name);
+      if (remotes.has(tool.remote)) problems.push(`${at}: the server's tool "${tool.remote}" is listed twice`);
+      remotes.add(tool.remote);
+    }
+  }
+  if (mcp.maxListPages < 1) problems.push('extensions.mcp.maxListPages must be at least 1');
+  if (plugins.wallMs < 1 || plugins.memoryBytes < 1 || plugins.outputBytes < 1) problems.push('extensions.plugins: every limit must be at least 1');
+  // A plugin call is ended by the host's hard kill and nothing sooner (7.1); only then may its effect be given up on.
+  const longestCall = plugins.wallMs + config.processKillGraceMs;
+  if (config.deadlines.runTool <= longestCall) {
+    problems.push(`deadlines.runTool (${config.deadlines.runTool} ms) must be greater than extensions.plugins.wallMs + processKillGraceMs (${longestCall} ms)`);
+  }
+  return problems;
+}
+
+/**
+ * Checks that cannot be expressed by the shape alone. `manifest` is the host's
+ * own tool list (P7); the tools of MCP servers are named by the configuration itself.
+ */
 function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readonly string[] {
   const problems: string[] = [];
+  const remote = config.extensions.mcp.servers.flatMap((server) => server.tools.map((tool) => tool.name));
   const roleNames = config.roles.map((role) => role.name);
   if (!roleNames.includes(config.rootRole)) problems.push(`rootRole "${config.rootRole}" is not in the role catalogue`);
   const seen = new Set<string>();
@@ -273,8 +383,8 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
     seen.add(role.name);
     for (const tool of role.tools) {
       // P7: asking for anything not in the manifest is an error.
-      if (!manifest.some((descriptor) => descriptor.name === tool)) {
-        problems.push(`role "${role.name}" names tool "${tool}", which is not in this host's manifest`);
+      if (!manifest.some((descriptor) => descriptor.name === tool) && !remote.includes(tool)) {
+        problems.push(`role "${role.name}" names tool "${tool}", which is neither in this host's manifest nor a configured MCP tool`);
       }
       if (tool === 'shell' && config.shell === 'off') problems.push(`role "${role.name}" names tool "shell", but shell is "off"`);
     }
@@ -289,6 +399,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   if (judge === undefined) problems.push(`acceptanceJudge.role "${config.acceptanceJudge.role}" is not in the role catalogue`);
   else if (judge.tier !== 'lead') problems.push(`acceptanceJudge.role "${judge.name}" is in the ${judge.tier} tier; a judge must be in the lead tier`);
   if (!/^https:\/\/[^/?#]+\/([^?#]*\/)?$/.test(config.pythonWheels.baseUrl)) problems.push('pythonWheels.baseUrl must be an https:// address that ends with "/" and has no query');
+  problems.push(...checkExtensions(config, manifest));
   for (const problem of checkEgressParameters(config.egress)) problems.push(`egress: ${describeParameterProblem(problem)}`);
   for (const binding of config.egress.bindings) {
     if (!config.secrets.names.some((entry) => entry.id === binding.secret)) {

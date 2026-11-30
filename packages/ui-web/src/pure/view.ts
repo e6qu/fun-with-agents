@@ -134,6 +134,8 @@ export function describeInvocation(invocation: ToolInvocation): { readonly title
           return { title: 'Run Python', detail: { kind: 'Terminal', language: 'Python', source: program.code } };
         case 'Shell':
           return { title: 'Run a shell command', detail: { kind: 'Terminal', language: 'Shell', source: program.command } };
+        case 'Plugin':
+          return { title: `Plugin tool ${program.tool}`, detail: plain(`${program.module}\n${program.input}`) };
         case 'Index':
           return { title: `Index ${program.files.length} ${program.language} files`, detail: plain(program.files.join('\n')) };
       }
@@ -157,6 +159,8 @@ export function describeInvocation(invocation: ToolInvocation): { readonly title
       return { title: 'List agents', detail: plain('') };
     case 'Judge':
       return { title: `Acceptance check: ${invocation.name}`, detail: plain(invocation.criterion) };
+    case 'LoadTools':
+      return { title: `Search tools: ${invocation.query}`, detail: plain(invocation.tools.join('\n')) };
     case 'Opaque':
       return { title: invocation.tool, detail: plain(payloadText(invocation.args)) };
     case 'Invalid':

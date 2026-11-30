@@ -59,6 +59,20 @@ export type SessionNotice =
   | { readonly kind: 'Delta'; readonly actor: ActorId; readonly text: string }
   | { readonly kind: 'Fault'; readonly actor: ActorId; readonly detail: string };
 
+/**
+ * What a tool run by a session is given: the built-in tools' hosts, and the
+ * ports an extension tool works through (A5). A tool has nothing else: its
+ * outbound requests go through this egress proxy and its programs run in this
+ * workspace realm.
+ */
+export type SessionToolHost = ToolHost &
+  IndexHost &
+  InstallHost & {
+    readonly workspace: Workspace;
+    readonly egress: EgressProxy;
+    readonly config: Config;
+  };
+
 export interface SessionDeps {
   readonly config: Config;
   readonly identity: Identity;
@@ -70,7 +84,7 @@ export interface SessionDeps {
   readonly hooks: Hooks;
   readonly egress: EgressProxy;
   readonly providers: readonly ModelProvider[];
-  readonly tools: ToolRegistry<ToolHost & IndexHost & InstallHost>;
+  readonly tools: ToolRegistry<SessionToolHost>;
   /** Installs Python packages for the `install` tool (S10). */
   readonly packages: PackageInstaller;
   /** The project memory (D31): on the agent side, never in the sandbox. */
@@ -134,7 +148,7 @@ export class Session {
   private readonly directory: ActorRunner<DirectoryState, DirectoryMessage, DirectoryEvent>;
   private readonly spans: Span[] = [];
   private readonly aborts = new Map<string, AbortController>();
-  private readonly toolHost: ToolHost & IndexHost & InstallHost;
+  private readonly toolHost: SessionToolHost;
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
@@ -592,14 +606,25 @@ export class Session {
 
       case 'RunTool': {
         const tool = tools.find(body.tool);
-        // What the tool does on the network goes through the proxy and is recorded with its result (E1, E8).
+        // E8: what the tool sent through the egress proxy is logged with its result.
         const records: EgressRecord[] = [];
-        const proxied = this.deps.egress.fetchFor(parameters.role.name, { kind: 'Tool', effect: effect.id }, (record) => records.push(record));
-        const call: CallContext = { agent: actor, role: parameters.role.name, caller: body.caller, layer: body.layer, at: timers.now(), seq: seqOfEffect(effect.id), effect: effect.id, fetch: proxied };
+        const call: CallContext = {
+          agent: actor,
+          role: parameters.role.name,
+          caller: body.caller,
+          layer: body.layer,
+          at: timers.now(),
+          seq: seqOfEffect(effect.id),
+          effect: effect.id,
+          parameters,
+          signal: this.signalFor(effect.id),
+          recordEgress: (record) => records.push(record),
+          fetch: this.deps.egress.fetchFor(parameters.role.name, { kind: 'Tool', effect: effect.id }, (record) => records.push(record)),
+        };
         const outcome =
           tool === undefined || tool.kind !== 'Agent'
             ? ({ kind: 'Failed', message: `"${body.tool}" is not a tool this host can run` } as const)
-            : await tool.run(body.args, this.toolHost, call);
+            : await tool.run(body.args, this.toolHost, call).finally(() => this.aborts.delete(effect.id));
         this.span('execute_tool', started, [['gen_ai.tool.name', body.tool], ['gen_ai.operation.name', 'execute_tool'], ['fwa.outcome', outcome.kind]]);
         runner.answer(effect.id, { kind: 'ToolResult', at: timers.now(), effect: effect.id, outcome, egress: records }, true);
         return;
@@ -821,7 +846,7 @@ export class Session {
     const execution = `${call.effect}.index`;
     if (!ExecutionId.is(execution)) throw new Error(`cannot form an execution id from "${execution}"`);
     // Once nobody waits for the call, the run is ended and what it found is not used.
-    const signal = this.signalFor(call.effect);
+    const signal = call.signal;
     signal.addEventListener('abort', () => workspace.kill(execution), { once: true });
     const result = await workspace.exec(
       {
@@ -836,14 +861,16 @@ export class Session {
       // An indexer has no tools. One that asks for a tool is not the indexer.
       () => workspace.kill(execution),
     );
-    this.aborts.delete(call.effect);
     if (signal.aborted) return { kind: 'Abandoned' };
     return { kind: 'Ended', end: result.end, value: result.value, stderr: result.stderr };
   }
 
-  private makeToolHost(): ToolHost & IndexHost & InstallHost {
+  private makeToolHost(): SessionToolHost {
     const { store, config } = this.deps;
     return {
+      workspace: this.deps.workspace,
+      egress: this.deps.egress,
+      config,
       facts: this.deps.facts,
       installPackages: (names, call) => this.deps.packages.install(names, call.layer, call.fetch),
       sandbox: {

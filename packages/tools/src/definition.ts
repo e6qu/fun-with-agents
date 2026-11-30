@@ -4,7 +4,24 @@
 // into the tool's input type and nowhere else (19.2).
 
 import { ToolName, ToolSource, unknownShape } from '@fwa/core';
-import type { ActorId, CallRef, EffectId, EventSeq, LayerId, MemorySetting, Millis, Payload, Result, RoleName, ToolDescriptor, ToolInvocation, ToolRunOutcome, WorkspacePath } from '@fwa/core';
+import type {
+  ActorId,
+  AgentParameters,
+  CallRef,
+  EffectId,
+  EgressRecord,
+  EventSeq,
+  LayerId,
+  MemorySetting,
+  Millis,
+  Payload,
+  Result,
+  RoleName,
+  ToolDescriptor,
+  ToolInvocation,
+  ToolRunOutcome,
+  WorkspacePath,
+} from '@fwa/core';
 import { parseJsonBytes } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
 
@@ -24,10 +41,16 @@ export interface CallContext {
   readonly at: Millis;
   /** The sequence number of the event that recorded this call. */
   readonly seq: EventSeq;
-  /** The egress proxy's fetch for this call (E1): the only way a tool reaches the network. What it does is recorded with the call's result. */
-  readonly fetch: typeof globalThis.fetch;
-  /** The effect this call runs as: no other call has it. */
+  /** The effect the call runs under: who any request it makes is recorded for (E8). */
   readonly effect: EffectId;
+  /** The calling agent's parameters, its policy among them, already narrowed for its task. */
+  readonly parameters: AgentParameters;
+  /** Ends when the call's deadline passes or its agent stops (K4). */
+  readonly signal: AbortSignal;
+  /** Takes the record of every request the call made through the egress proxy, to be logged with its result (E8). */
+  readonly recordEgress: (record: EgressRecord) => void;
+  /** The egress proxy's fetch for this call (E1): what it sends is recorded as `recordEgress` records. */
+  readonly fetch: typeof globalThis.fetch;
 }
 
 /** A tool the core interprets: its parsed input becomes a typed invocation. */

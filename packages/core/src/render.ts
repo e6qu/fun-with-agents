@@ -3,8 +3,8 @@
 import type { Brief } from './brief.ts';
 import type { Payload } from './payload.ts';
 import { hashText } from './payload.ts';
-import type { Sha256 } from './brand.ts';
-import type { ToolInvocation, FileOp } from './tools.ts';
+import type { Sha256, ToolName } from './brand.ts';
+import type { ToolDescriptor, ToolInvocation, ToolSourceStyle, FileOp } from './tools.ts';
 import type { FsError, Program } from './workspace.ts';
 import type { TypeShape } from './shape.ts';
 import { toHex } from './bytes.ts';
@@ -87,7 +87,23 @@ function describeProgram(program: Program): string {
       return `shell: ${program.command}`;
     case 'Index':
       return `${program.language} indexer over:\n${program.files.join('\n')}`;
+    case 'Plugin':
+      return `plugin ${program.module}, tool ${program.tool}:\n${program.input}`;
   }
+}
+
+/** What tool search answers: the tools it loaded, each with its description (T4). */
+export function renderLoadedTools(manifest: readonly ToolDescriptor[], sources: readonly ToolSourceStyle[], loaded: readonly ToolName[]): string {
+  if (loaded.length === 0) return 'no deferred tool matches';
+  const lines = ['Found. A tool marked "direct" can be called from your next turn; one marked "from code" is called inside run_code as tools.<name>(input).'];
+  for (const name of loaded) {
+    const descriptor = manifest.find((tool) => tool.name === name);
+    if (descriptor === undefined) continue;
+    // T2: how a tool is called is its source's declared style.
+    const direct = sources.some((entry) => entry.source === descriptor.source && entry.style === 'Direct');
+    lines.push(`- ${descriptor.name} (${descriptor.source}, ${direct ? 'direct' : 'from code'}): ${descriptor.description}`);
+  }
+  return lines.join('\n');
 }
 
 /** The brief as the delegated agent first reads it (20.7). */
@@ -197,6 +213,8 @@ export function invocationHash(invocation: ToolInvocation): Sha256 {
       return hashText('ListAgents');
     case 'Judge':
       return hashText(`Judge|${invocation.name}|${hashText(invocation.criterion)}`);
+    case 'LoadTools':
+      return hashText(`LoadTools|${hashText(invocation.query)}|${invocation.tools.join(',')}`);
     case 'Opaque':
       return hashText(`Opaque|${invocation.tool}|${payloadDigest(invocation.args)}`);
     case 'Invalid':

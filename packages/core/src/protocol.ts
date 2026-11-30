@@ -23,7 +23,7 @@ export type CallRef =
   | { readonly kind: 'System'; readonly purpose: SystemPurpose; readonly index: number };
 
 /** Why the core itself made a call: nothing the model asked for. */
-export type SystemPurpose = 'ProjectInstructions' | 'MemoryIndex' | 'PlanFile' | 'AcceptanceCheck';
+export type SystemPurpose = 'ProjectInstructions' | 'MemoryIndex' | 'PlanFile' | 'SkillIndex' | 'AcceptanceCheck';
 
 export function callKey(ref: CallRef): string {
   switch (ref.kind) {
@@ -111,7 +111,9 @@ export type DirectoryRecord =
 
 export type ToolRunOutcome =
   | { readonly kind: 'Succeeded'; readonly content: Payload }
-  | { readonly kind: 'Failed'; readonly message: string };
+  | { readonly kind: 'Failed'; readonly message: string }
+  /** The tool found, while running, that policy does not allow what was asked (D21, E11). */
+  | { readonly kind: 'Denied'; readonly denial: Denial };
 
 export type EffectFailure =
   | { readonly kind: 'DeadlineExceeded' }

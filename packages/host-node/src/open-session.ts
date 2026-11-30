@@ -11,16 +11,18 @@ import { SessionId, WorkspacePath, textPayload } from '@fwa/core';
 import type { Identity, LayerId } from '@fwa/core';
 import { generatePrelude, generateStubs } from '@fwa/codemode';
 import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
-import { createHookRunner } from '@fwa/ext';
+import { admitTools, createHookRunner, describeCatalogueError, loadCatalogue, mcpTools, pluginTools, skillTools, storedRecords, withCatalogueUsage } from '@fwa/ext';
+import type { McpToolEntry } from '@fwa/ext';
 import { PYODIDE_PINS } from '@fwa/python';
 import { parsePyodideLock } from '@fwa/python/install';
 import { DIRECTORY, Session, configCodec, createWheelInstaller, describeConfigError, parseConfig, recordedUsage, systemGraphs } from '@fwa/runtime';
-import type { Config, ModelProvider, SessionNotice, Telemetry } from '@fwa/runtime';
+import type { Config, ModelProvider, SessionNotice, SessionToolHost, Store, Telemetry } from '@fwa/runtime';
 import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { SourceFile } from '@fwa/self';
 import { PositiveInt, ProjectMemory, openNodeSqlStore } from '@fwa/facts';
-import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, installTools, memoryTools } from '@fwa/tools';
-import type { IndexHost, InstallHost, ToolHost, ToolRegistry } from '@fwa/tools';
+import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, installTools, memoryTools, toolSearch } from '@fwa/tools';
+import type { BuiltinTool, ToolRegistry } from '@fwa/tools';
+import type { EgressProxy } from '@fwa/egress';
 import { compileQuickJs, quickJsVersion, quickJsWasmSha256 } from '@fwa/wasm-tools';
 import { NodeWorkspace } from './node-workspace.ts';
 import { nodeTimers } from './ports.ts';
@@ -29,13 +31,30 @@ import { openSqliteStore } from './sqlite-store.ts';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../..');
 
-/** The Node host's manifest (P7): every tool this build can run. The shell is not among them. */
-export function nodeToolRegistry(): ToolRegistry<ToolHost & IndexHost & InstallHost> {
-  return createRegistry<ToolHost & IndexHost & InstallHost>([...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, factsIndexTool, ...installTools, ...memoryTools]);
+/** This build's own tools, apart from the search over the whole manifest. */
+function ownTools(): readonly BuiltinTool<SessionToolHost>[] {
+  return [...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, factsIndexTool, ...installTools, ...memoryTools, ...skillTools, ...pluginTools];
 }
 
-/** Tools a program cannot call: those that start programs, and those that start or steer other agents. */
-const EXEC_TOOLS = ['run_code', 'run_python', 'shell', 'install', 'spawn', 'spawn_workflow', 'send', 'wait', 'cancel', 'list_agents', 'diff_child', 'merge_child'];
+/**
+ * The Node host's manifest (P7): every tool this build can run by itself. The
+ * tools of MCP servers are added per session, from its configuration (A5).
+ */
+export function nodeToolRegistry(): ToolRegistry<SessionToolHost> {
+  return sessionRegistry([]);
+}
+
+/** A session's tools: the host's own, its MCP servers', and the search that loads the deferred among them (T4). */
+function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[]): ToolRegistry<SessionToolHost> {
+  const tools: BuiltinTool<SessionToolHost>[] = [...ownTools(), ...remote];
+  return createRegistry<SessionToolHost>([...tools, toolSearch(tools.map((tool) => tool.descriptor))]);
+}
+
+/**
+ * Tools a program cannot call: those that start programs, and those that start
+ * or steer other agents. A plugin call starts a program in the same realm.
+ */
+const EXEC_TOOLS = ['run_code', 'run_python', 'shell', 'install', 'spawn', 'spawn_workflow', 'send', 'wait', 'cancel', 'list_agents', 'diff_child', 'merge_child', 'plugin_call'];
 
 /** Where installed Python packages live, inside every layer. */
 const SITE_PACKAGES = '/.agent/site-packages';
@@ -144,9 +163,34 @@ async function populate(workspace: NodeWorkspace, layer: LayerId, config: Config
   for (const stub of stubs) await write(stub.path, stub.text);
 }
 
+/**
+ * The tools of the configured MCP servers (A5). A server's list is fetched
+ * through the egress proxy when the session is created and stored with it, so
+ * a reopened session needs no network and its tool definitions do not change
+ * (C5, K2). A server that cannot be reached, or does not offer a configured
+ * tool in a usable form, fails the opening: its tools are never left out silently.
+ */
+async function remoteTools(config: Config, store: Store, egress: EgressProxy, identity: Identity): Promise<readonly McpToolEntry[]> {
+  const entries: McpToolEntry[] = [];
+  for (const server of config.extensions.mcp.servers) {
+    const catalogue = await loadCatalogue(server, {
+      store,
+      egress,
+      client: { name: identity.name, version: identity.version },
+      // The whole fetch of one list, a handful of requests, is given what one request by a tool is given.
+      deadlineMs: config.deadlines.egress,
+      maxPages: config.extensions.mcp.maxListPages,
+    });
+    if (!catalogue.ok) throw new Error(describeCatalogueError(catalogue.error));
+    const admitted = admitTools(server, catalogue.value.tools, config.extensions.mcp.maxDescriptionBytes);
+    if (!admitted.ok) throw new Error(describeCatalogueError(admitted.error));
+    entries.push(...admitted.value);
+  }
+  return entries;
+}
+
 export async function openNodeSession(options: NodeSessionOptions): Promise<NodeSession> {
-  const tools = nodeToolRegistry();
-  const parsed = parseConfig(options.configText, tools.descriptors);
+  const parsed = parseConfig(options.configText, nodeToolRegistry().descriptors);
   if (!parsed.ok) throw new Error(describeConfigError(parsed.error));
   const config = parsed.value;
   const session = SessionId.parse(options.session);
@@ -156,6 +200,23 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
   const store = openSqliteStore(join(options.directory, 'session.sqlite'));
 
   const identity = readIdentity();
+
+  // The requests that fetched the MCP tool lists were made before any agent existed, so they are
+  // in no agent's log: they are stored with the lists and counted here (E9).
+  const listed = config.extensions.mcp.servers.map((server) => {
+    const records = storedRecords(server, store);
+    if (!records.ok) throw new Error(describeCatalogueError(records.error));
+    return { role: server.listAs, records: records.value };
+  });
+  const egress = createEgressProxy({
+    parameters: config.egress,
+    secrets: environmentSecrets(config.secrets.names, options.environment),
+    transport: fetchTransport(options.fetch),
+    // A reopened session continues against the budgets it had already used (E9).
+    initialUsage: withCatalogueUsage(recordedUsage(store, config), listed),
+  });
+  const tools = sessionRegistry(mcpTools(await remoteTools(config, store, egress, identity), { name: identity.name, version: identity.version }));
+
   const sources = readSources();
   const manifest = buildManifest({
     identity,
@@ -203,14 +264,6 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
   if (opened.database === 'Created') {
     await populate(opened.workspace, opened.root, config, manifestJson, sources, generateStubs(callable));
   }
-
-  const egress = createEgressProxy({
-    parameters: config.egress,
-    secrets: environmentSecrets(config.secrets.names, options.environment),
-    transport: fetchTransport(options.fetch),
-    // A reopened session continues against the budgets it had already used (E9).
-    initialUsage: recordedUsage(store, config),
-  });
 
   const hooks = createHookRunner({
     quickjs: await compileQuickJs(readFileSync(quickjsPath)),

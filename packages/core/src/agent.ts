@@ -17,14 +17,14 @@ import type { HookAnswer, HookEvent, HookRef, HookSubject } from './hooks.ts';
 import { judgeLoops } from './loops.ts';
 import type { AgentParameters, BoundName, LoopPattern } from './params.ts';
 import { memoryIndexPath, planFilePath } from './params.ts';
-import { hashText, payloadHash, payloadSize, textPayload } from './payload.ts';
+import { hashText, jsonPayload, payloadHash, payloadSize, textPayload } from './payload.ts';
 import type { Payload } from './payload.ts';
 import { childParameters, findRole } from './params.ts';
 import { authorize, invocationAccess, mayWrite, programAccess } from './policy.ts';
 import type { Denial } from './policy-types.ts';
 import { callKey } from './protocol.ts';
 import type { AgentMessage, CallRef, Effect, EffectBody, EffectMode, HostCallResult, MailBody, Priority, Provenance, TaskOutcome } from './protocol.ts';
-import { briefHash, describeFsError, invocationHash, renderBrief } from './render.ts';
+import { briefHash, describeFsError, invocationHash, renderBrief, renderLoadedTools } from './render.ts';
 import { RoleName } from './brand.ts';
 import type { Workflow } from './workflow.ts';
 import { absurd, err, ok } from './result.ts';
@@ -274,12 +274,17 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     if (!started) issueSummaryCall(tx, { kind: 'NoSwitch' });
   }
 
-  /** Reads the project instructions at the start of an epoch, so they survive compaction (C6). */
+  /**
+   * Reads the project instructions at the start of an epoch, so they survive
+   * compaction (C6). An agent that holds the skill index tool is shown the
+   * index the same way: names and descriptions only, as data (A5).
+   */
   function loadInstructions(tx: Tx): boolean {
     if (tx.state.instructions === 'Loaded') return false;
     const summary = tx.state.epoch.summary;
     const plan = parameters.compaction.mode === 'Handoff' && summary.kind === 'Summary' ? planFilePath(parameters.compaction.planDirectory, self) : undefined;
-    if (parameters.projectInstructions.length === 0 && parameters.memory.kind === 'NoMemory' && plan === undefined) return false;
+    const indexed = role.tools.includes(SKILL_INDEX) && parameters.tools.some((tool) => tool.name === SKILL_INDEX);
+    if (parameters.projectInstructions.length === 0 && parameters.memory.kind === 'NoMemory' && plan === undefined && !indexed) return false;
     const read = (purpose: 'ProjectInstructions' | 'MemoryIndex', path: WorkspacePath, index: number): void => {
       const ref: CallRef = { kind: 'System', purpose, index };
       const id = effectId(tx.state.seq, 'fs');
@@ -300,6 +305,14 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         kind: 'WorkspaceOp',
         op: { kind: 'Fs', request: { kind: 'Write', layer: tx.state.layer, path: plan, content, mode: 'CreateOrOverwrite' }, render: 'ForModel' },
       });
+    }
+    if (indexed) {
+      // A5: the skill index is shown the way the instructions are: names and descriptions only, as data.
+      const ref: CallRef = { kind: 'System', purpose: 'SkillIndex', index: 0 };
+      const id = effectId(tx.state.seq, 'tool');
+      const args = jsonPayload('{}');
+      emit(tx, { kind: 'tool_call', effect: id, ref, invocation: { kind: 'Opaque', tool: SKILL_INDEX, args } });
+      push(tx, id, 'Awaited', { kind: 'RunTool', tool: SKILL_INDEX, args, caller: ref, layer: tx.state.layer });
     }
     parameters.projectInstructions.forEach((path, index) => read('ProjectInstructions', path, index));
     if (parameters.memory.kind === 'Directory') read('MemoryIndex', memoryIndexPath(parameters.memory.path), 0);
@@ -570,6 +583,13 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
             body: invocation.body,
           },
         });
+        return;
+      }
+      case 'LoadTools': {
+        // T4: the definitions appear in the next request; the answer only names them.
+        const loadable = invocation.tools.filter((name) => role.tools.includes(name) && parameters.tools.some((tool) => tool.name === name && tool.loading === 'Deferred'));
+        emit(tx, { kind: 'tool_call', effect: effectId(seq, 'load'), ref: slot.ref, invocation: { ...invocation, tools: loadable } });
+        completeSlot(tx, slot, textPayload(renderLoadedTools(parameters.tools, parameters.sources, loadable)), true, [], 0);
         return;
       }
       case 'Opaque': {
@@ -1129,8 +1149,17 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       }
       case 'ToolResult': {
         for (const record of message.egress) emit(tx, { kind: 'egress_request', record });
-        if (message.outcome.kind === 'Succeeded') completeSlot(tx, slot, message.outcome.content, true, [], 0);
-        else completeSlot(tx, slot, textPayload(message.outcome.message), false, [], 0);
+        switch (message.outcome.kind) {
+          case 'Succeeded':
+            completeSlot(tx, slot, message.outcome.content, true, [], 0);
+            return;
+          case 'Failed':
+            completeSlot(tx, slot, textPayload(message.outcome.message), false, [], 0);
+            return;
+          case 'Denied':
+            denySlot(tx, slot, message.outcome.denial);
+            return;
+        }
         return;
       }
       case 'EgressResult': {
@@ -1686,6 +1715,8 @@ function seedOf(id: EffectId): number {
 
 const SYSTEM_READ = toolName('read_file');
 const SYSTEM_WRITE = toolName('write_file');
+/** The tool whose answer opens every epoch for an agent that holds it. */
+export const SKILL_INDEX = toolName('skill_index');
 const SYSTEM_CHECK = toolName('acceptance_check');
 const SYSTEM_JUDGE = toolName('acceptance_judge');
 

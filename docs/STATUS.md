@@ -40,6 +40,13 @@ On Node 26, from source:
   Python's own parser in Pyodide, over files the role may read, as a program in the
   sandbox. What comes back is parsed before any of it becomes a fact. A file whose
   content was already read by the same indexer version is not read again.
+- Extensions (A5, D21): tools of configured MCP servers over Streamable HTTP through
+  the egress proxy, called directly or from code; skills with an index at the start
+  of every epoch and bodies on demand; wasm tool plugins run in the workspace realm
+  on declared paths only, with input and output checked against declared shapes;
+  `tool_search` for deferred tools. A skill or plugin whose declared needs exceed the
+  loading agent's policy is denied by a typed denial. Skills and plugins written
+  during a session load by the same check.
 - The system graph (F8): conversation links, workflow graphs, the self-manifest and
   bug records are answered as read-only facts by the same query tools, computed from
   the logs each time they have changed and stored nowhere else. The project memory
@@ -155,7 +162,8 @@ only partly measured, and V12 is measured on Node alone.
 | M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), the fact graph with its tools, vocabulary and map view, the two code indexers behind `facts_index`, and the system graph (F8) work on Node. Not done: prompt-cache measurements, and the with/without-facts cost comparison. |
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: the cost comparison against a single-agent baseline (MA16), and a judge on a real model. |
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. Not done: the Cloudflare and Deno hosts, so "the same task passes on every host" is not shown; a WebSocket transport; the file tree and an interactive terminal in the web client. |
-| M6 to M8 | Not started. |
+| M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
+| M7 to M8 | Not started. |
 
 ## Where the implementation departs from the design, or decided something it left open
 
@@ -253,6 +261,19 @@ only partly measured, and V12 is measured on Node alone.
   not in the configuration file, which describes the agent and not where it is served.
 - **Type removal for the web client uses `node:module`'s `stripTypeScriptTypes`**,
   which Node 26 marks experimental and warns about once at start.
+- **An MCP server's tool list is fetched before any agent exists**, when the session
+  is created. Those requests go through the egress proxy as the server's configured
+  listing role and are counted against that role's budgets, but they belong to no
+  agent's effect, so they are not `egress_request` events in an agent's log (E8
+  expects every request to be one). Their records are stored with the list, in the
+  session's store, and a reopened session counts them against the budgets again.
+- **The MCP client is written by hand**, a few buffered JSON-RPC exchanges, and not
+  the protocol's SDK: the SDK would hold the connection and the credential, and every
+  request here must leave through the egress proxy. It does not open the server's
+  event stream, so server-initiated messages, sampling and resources are not
+  supported; tools only.
+- **A plugin's time limit is the host's hard kill.** A plugin call cannot be
+  interrupted from inside the realm.
 - **An indexing call is bounded by two settings.** The indexer is a program under
   the process limits, and `facts_index` is a tool call under `deadlines.runTool`,
   which also covers reading the files' hashes and writing the facts. The smaller of
@@ -266,7 +287,6 @@ only partly measured, and V12 is measured on Node alone.
 
 ## Not started
 
-Browser, Deno, Cloudflare and wasmtime hosts; MCP, skills and wasm tool
-plugins; self-improvement
+Browser, Deno, Cloudflare and wasmtime hosts; self-improvement
 in `report` and `propose` modes; the evaluation suite with graders and held-out tasks;
 bundle-size and heap budgets in CI.

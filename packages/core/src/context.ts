@@ -225,6 +225,9 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
             items.push({ kind: 'Note', text: `The memory index ${index} could not be read: ${plainText(event.outcome.content.bytes)}` });
           }
         }
+        if (event.ref.kind === 'System' && event.ref.purpose === 'SkillIndex' && event.outcome.kind === 'Succeeded') {
+          items.push({ kind: 'Data', label: 'Skills', content: event.outcome.content });
+        }
         break;
       case 'hook_verdict':
         if (event.answer.kind === 'Verdict') {

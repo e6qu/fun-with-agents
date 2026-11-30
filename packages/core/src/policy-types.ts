@@ -1,7 +1,24 @@
 // Why a call was refused. Every denial names what was missing (O1, E11).
 
-import type { ActorId, HookName, RoleName, WorkspacePath } from './brand.ts';
-import type { EgressDenial } from './egress.ts';
+import type { ActorId, HookName, HostName, RoleName, WorkspacePath } from './brand.ts';
+import type { EgressDenial, HttpMethod } from './egress.ts';
+
+/** One thing a skill or a tool plugin says it needs (D21, 18.5). */
+export type ExtensionNeed =
+  | { readonly kind: 'Tool'; readonly tool: string }
+  | { readonly kind: 'Path'; readonly prefix: WorkspacePath; readonly access: 'Read' | 'ReadWrite' }
+  | { readonly kind: 'Egress'; readonly host: HostName; readonly method: HttpMethod; readonly pathPrefix: string };
+
+export function describeExtensionNeed(need: ExtensionNeed): string {
+  switch (need.kind) {
+    case 'Tool':
+      return `the tool "${need.tool}"`;
+    case 'Path':
+      return `to ${need.access === 'Read' ? 'read' : 'read and write'} ${need.prefix}`;
+    case 'Egress':
+      return `to ${need.method} https://${need.host}${need.pathPrefix}`;
+  }
+}
 
 export type Denial =
   | { readonly kind: 'ToolNotInManifest'; readonly tool: string }
@@ -15,7 +32,9 @@ export type Denial =
   | { readonly kind: 'WouldWidenAuthority'; readonly detail: string }
   | { readonly kind: 'NotFromCode'; readonly tool: string }
   | { readonly kind: 'UnknownChild'; readonly child: ActorId }
-  | { readonly kind: 'NotSupported'; readonly feature: string };
+  | { readonly kind: 'NotSupported'; readonly feature: string }
+  /** A skill or tool plugin declares a need its loading agent's own policy does not cover (D21). */
+  | { readonly kind: 'ExtensionNeedsExceedPolicy'; readonly extension: string; readonly role: RoleName; readonly need: ExtensionNeed };
 
 export function describeDenial(denial: Denial): string {
   switch (denial.kind) {
@@ -43,6 +62,8 @@ export function describeDenial(denial: Denial): string {
       return `denied: "${denial.child}" is not a child of this agent`;
     case 'NotSupported':
       return `denied: ${denial.feature} is not supported in this build`;
+    case 'ExtensionNeedsExceedPolicy':
+      return `denied: "${denial.extension}" needs ${describeExtensionNeed(denial.need)}, which no policy rule allows role "${denial.role}"`;
   }
 }
 
