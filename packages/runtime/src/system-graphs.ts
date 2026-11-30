@@ -253,7 +253,7 @@ export function manifestFacts(manifest: SelfManifest, at: Millis): readonly Fact
   for (const entry of manifest.executors) add(HAS_EXECUTOR, text(`${entry.name} ${entry.version}`));
   for (const tool of manifest.tools) add(HAS_TOOL, text(tool.name));
   for (const name of manifest.pythonPackages) add(HAS_PYTHON_PACKAGE, text(name));
-  for (const name of manifest.documents) add(HAS_DOCUMENT, file(`/self/docs/${name}`));
+  for (const document of manifest.documents) add(HAS_DOCUMENT, file(`/self/docs/${document.name}`));
   for (const source of manifest.source.files) add(HAS_SOURCE, file(`/self/src/${source.path}`));
   return facts;
 }

@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SessionId, WorkspacePath, textPayload } from '@fwa/core';
+import { SessionId, WorkspacePath } from '@fwa/core';
 import type { Identity, LayerId } from '@fwa/core';
 import { generatePrelude, generateStubs } from '@fwa/codemode';
 import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
@@ -17,7 +17,7 @@ import { parsePyodideLock } from '@fwa/python/install';
 import { DIRECTORY, Session, configCodec, createWheelInstaller, describeConfigError, parseConfig, recordedUsage, systemGraphs } from '@fwa/runtime';
 import type { Config, ModelProvider, SessionNotice, SessionToolHost, Store, Telemetry } from '@fwa/runtime';
 import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';
-import type { SourceFile } from '@fwa/self';
+import type { DocumentFile, SourceFile } from '@fwa/self';
 import { PositiveInt, ProjectMemory, openNodeSqlStore } from '@fwa/facts';
 import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, installTools, memoryTools, toolSearch } from '@fwa/tools';
 import type { BuiltinTool, ToolRegistry } from '@fwa/tools';
@@ -26,6 +26,7 @@ import { compileQuickJs, quickJsVersion, quickJsWasmSha256, wasiToolPins } from 
 import { NodeWorkspace } from './node-workspace.ts';
 import { nodeTimers } from './ports.ts';
 import type { RuntimeHost } from './runtime-host.ts';
+import { settleBuildMounts } from './self-mount.ts';
 import { openSqliteStore } from './sqlite-store.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -134,8 +135,12 @@ function workspacePath(text: string): WorkspacePath {
   throw new Error(`not a workspace path: ${text}`);
 }
 
-/** Fills a new workspace: the working tree's directories, the `/self` mount and the `/tools` stubs. */
-async function populate(workspace: NodeWorkspace, layer: LayerId, config: Config, manifestJson: string, sources: readonly SourceFile[], stubs: readonly { path: string; text: string }[]): Promise<void> {
+/**
+ * The directories a new workspace needs beside its read-only mounts: the
+ * working tree's, and those the core itself writes into or reads from, where a
+ * missing one would fail the first note or plan.
+ */
+async function makeDirectories(workspace: NodeWorkspace, layer: LayerId, config: Config): Promise<void> {
   const made = new Set<string>(['/']);
   const ensure = async (directory: string): Promise<void> => {
     if (made.has(directory)) return;
@@ -144,20 +149,9 @@ async function populate(workspace: NodeWorkspace, layer: LayerId, config: Config
     if (reply.kind === 'FsFailed' && reply.error.kind !== 'AlreadyExists') throw new Error(`could not create ${directory}: ${reply.error.kind}`);
     made.add(directory);
   };
-  const write = async (path: string, text: string): Promise<void> => {
-    await ensure(dirname(path));
-    const reply = await workspace.fs({ kind: 'Write', layer, path: workspacePath(path), content: textPayload(text), mode: 'CreateOrOverwrite' });
-    if (reply.kind === 'FsFailed') throw new Error(`could not write ${path}: ${reply.error.kind}`);
-  };
-  for (const directory of [config.workingDirectory, '/.agent/offload', '/.agent/site-packages', '/self/runtime', '/tools']) await ensure(directory);
-  // The directories the core itself writes into or reads from: a missing one would fail the first note or plan.
+  for (const directory of [config.workingDirectory, '/.agent/offload', SITE_PACKAGES]) await ensure(directory);
   if (config.memory.kind === 'Directory') await ensure(config.memory.path);
   if (config.compaction.mode === 'Handoff') await ensure(config.compaction.planDirectory);
-  // Indented, so it can be read a part at a time.
-  await write('/self/manifest.json', JSON.stringify(JSON.parse(manifestJson), null, 2));
-  await write('/self/docs/DESIGN.md', readFileSync(join(repoRoot, 'docs/DESIGN.md'), 'utf8'));
-  for (const source of sources) await write(`/self/src/${source.path}`, source.text);
-  for (const stub of stubs) await write(stub.path, stub.text);
 }
 
 /**
@@ -215,6 +209,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
   const tools = sessionRegistry(mcpTools(await remoteTools(config, store, egress, identity), { name: identity.name, version: identity.version }));
 
   const sources = readSources();
+  const documents: DocumentFile[] = [{ name: 'DESIGN.md', text: readFileSync(join(repoRoot, 'docs/DESIGN.md'), 'utf8') }];
   const manifest = buildManifest({
     identity,
     packages: packages(),
@@ -227,7 +222,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
     tools: tools.descriptors,
     pythonPackages: [],
     configShape: configCodec.shape,
-    documents: ['DESIGN.md'],
+    documents,
     sources,
   });
   const manifestJson = selfManifestCodec.encode(manifest);
@@ -259,8 +254,17 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
     hardKillGraceMs: config.processKillGraceMs,
     diagnostics: options.diagnostics,
   });
-  if (opened.database === 'Created') {
-    await populate(opened.workspace, opened.root, config, manifestJson, sources, generateStubs(callable));
+  try {
+    // Before any agent runs: `/self` is the running build's, or the session is not opened (X2).
+    await settleBuildMounts(
+      { workspace: opened.workspace, root: opened.root, store, now: nodeTimers.now, diagnostics: options.diagnostics },
+      { manifest, manifestJson, documents, sources, stubs: generateStubs(callable) },
+      () => makeDirectories(opened.workspace, opened.root, config),
+    );
+  } catch (cause) {
+    // Nothing else holds the realm yet, and a caller that is refused a session has nothing to close.
+    await opened.workspace.terminate();
+    throw cause;
   }
 
   const hooks = createHookRunner({

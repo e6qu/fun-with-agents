@@ -43,6 +43,15 @@ export function contentHash(chunkHashes: readonly Sha256[]): Sha256 {
   return hashBytes(joined);
 }
 
+/** The content hash a file has when it holds exactly `content`. */
+export function hashContent(content: Uint8Array): Sha256 {
+  const hashes: Sha256[] = [];
+  for (let start = 0; start < content.length; start += CHUNK_SIZE) {
+    hashes.push(hashBytes(content.subarray(start, Math.min(content.length, start + CHUNK_SIZE))));
+  }
+  return contentHash(hashes);
+}
+
 // Reading a byte range.
 
 export interface ReadSegment {

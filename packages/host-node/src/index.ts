@@ -6,5 +6,6 @@ export * from './deno-host.ts';
 export * from './node-workspace.ts';
 export * from './realm-options.ts';
 export * from './open-session.ts';
+export * from './self-mount.ts';
 export * from './server.ts';
 export * from './ui-assets.ts';

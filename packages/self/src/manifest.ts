@@ -35,6 +35,12 @@ export interface SourceEntry {
   readonly hash: Sha256;
 }
 
+export interface DocumentEntry {
+  /** File name beneath `/self/docs`. */
+  readonly name: string;
+  readonly hash: Sha256;
+}
+
 export interface SelfManifest {
   readonly identity: Identity;
   readonly packages: readonly PackageEntry[];
@@ -46,8 +52,8 @@ export interface SelfManifest {
   readonly schemas: readonly SchemaEntry[];
   readonly eventSchemaVersion: number;
   readonly budgets: readonly BudgetEntry[];
-  /** Files beneath `/self/docs`. */
-  readonly documents: readonly string[];
+  /** The files beneath `/self/docs`. Hashed, so that the manifest says what all of `/self` holds (X2). */
+  readonly documents: readonly DocumentEntry[];
   /** The agent's own source at the running commit (X2). */
   readonly source: { readonly hash: Sha256; readonly files: readonly SourceEntry[] };
 }
@@ -63,7 +69,7 @@ export const selfManifestCodec: Codec<SelfManifest> = fields<SelfManifest>({
   schemas: list(fields<SchemaEntry>({ name: string, shape: wire.typeShape })),
   eventSchemaVersion: integer,
   budgets: list(fields<BudgetEntry>({ name: string, target: string })),
-  documents: list(string),
+  documents: list(fields<DocumentEntry>({ name: string, hash: wire.sha256 })),
   source: fields({ hash: wire.sha256, files: list(fields<SourceEntry>({ path: string, hash: wire.sha256 })) }),
 });
 
@@ -83,6 +89,11 @@ export interface SourceFile {
   readonly text: string;
 }
 
+export interface DocumentFile {
+  readonly name: string;
+  readonly text: string;
+}
+
 /** One hash for the whole source tree: the hash of its sorted `path hash` lines. */
 export function hashSources(files: readonly SourceFile[]): { readonly hash: Sha256; readonly files: readonly SourceEntry[] } {
   const entries = files.map((file): SourceEntry => ({ path: file.path, hash: hashText(file.text) })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -96,7 +107,7 @@ export interface ManifestInputs {
   readonly tools: readonly ToolDescriptor[];
   readonly pythonPackages: readonly string[];
   readonly configShape: TypeShape;
-  readonly documents: readonly string[];
+  readonly documents: readonly DocumentFile[];
   readonly sources: readonly SourceFile[];
 }
 
@@ -116,7 +127,7 @@ export function buildManifest(inputs: ManifestInputs): SelfManifest {
     ],
     eventSchemaVersion: wire.EVENT_SCHEMA_VERSION,
     budgets: BUDGETS,
-    documents: inputs.documents,
+    documents: inputs.documents.map((document) => ({ name: document.name, hash: hashText(document.text) })),
     source: hashSources(inputs.sources),
   };
 }
@@ -161,7 +172,7 @@ export function summariseManifest(manifest: SelfManifest): string {
     schemas: manifest.schemas.map((schema) => schema.name),
     eventSchemaVersion: manifest.eventSchemaVersion,
     budgets: manifest.budgets,
-    documents: manifest.documents.map((name) => `/self/docs/${name}`),
+    documents: manifest.documents.map((document) => `/self/docs/${document.name}`),
     source: { hash: manifest.source.hash, fileCount: manifest.source.files.length, root: '/self/src' },
     full: '/self/manifest.json',
   });

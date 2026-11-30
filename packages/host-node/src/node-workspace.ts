@@ -11,10 +11,10 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { dirname } from 'node:path';
 import { none, octetPayload, some } from '@fwa/core';
-import type { ExecRequest, FsReply, FsRequest, HostCallResult, LayerId } from '@fwa/core';
+import type { ExecRequest, FsReply, FsRequest, HostCallResult, LayerId, WorkspacePath } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { realmMessage, realmRequest } from '@fwa/runtime';
-import type { HostCallRequest, ProcessResult, RealmMessageBody, RealmRequestBody, WheelInstallRequest, Workspace } from '@fwa/runtime';
+import type { HostCallRequest, MountContent, ProcessResult, RealmMessageBody, RealmRequestBody, WheelInstallRequest, Workspace } from '@fwa/runtime';
 import type { WheelUnpackReply } from '@fwa/python/install';
 import { onLines } from './lines.ts';
 import { realmOptions } from './realm-options.ts';
@@ -184,6 +184,27 @@ export class NodeWorkspace implements Workspace {
   async installWheel(request: WheelInstallRequest): Promise<WheelUnpackReply> {
     const reply = await this.request({ kind: 'InstallWheel', layer: request.layer, fileName: request.fileName, sha256: request.sha256, wheel: octetPayload(request.wheel) }, () => undefined);
     if (reply.kind === 'WheelDone') return reply.reply;
+    throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
+  }
+
+  /**
+   * Replaces what the base layer holds at each mount, all of them or none
+   * (design 16, X2). For the host that opens a session: this is not part of
+   * the `Workspace` port, so nothing an agent asks for can reach it.
+   */
+  async replaceMounts(mounts: readonly MountContent[]): Promise<void> {
+    const reply = await this.request({ kind: 'ReplaceMounts', mounts }, () => undefined);
+    if (reply.kind === 'Done') return;
+    throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
+  }
+
+  /**
+   * The paths at or under these mounts that a layer above the base holds, at
+   * most `limit` of them. None, when the mounts are read-only as they should be.
+   */
+  async mountOverlays(mounts: readonly WorkspacePath[], limit: number): Promise<readonly WorkspacePath[]> {
+    const reply = await this.request({ kind: 'MountOverlays', mounts, limit }, () => undefined);
+    if (reply.kind === 'Overlays') return reply.paths;
     throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
   }
 

@@ -2,10 +2,18 @@
 // 5). Everything the realm says is untrusted input and is parsed with these
 // codecs before anything looks at it (19.2).
 
-import type { ExecRequest, ExecutionId, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256 } from '@fwa/core';
+import type { ExecRequest, ExecutionId, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256, WorkspacePath } from '@fwa/core';
 import type { WheelUnpackReply } from '@fwa/python/install';
 import { fields, integer, list, oneOf, payload, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
+
+/** What one read-only mount is to hold (design 16). */
+export interface MountContent {
+  readonly path: WorkspacePath;
+  /** Directories that hold no file. A file's own directories need not be named. */
+  readonly directories: readonly WorkspacePath[];
+  readonly files: readonly { readonly path: WorkspacePath; readonly content: Payload }[];
+}
 
 export type RealmRequestBody =
   | { readonly kind: 'Fs'; readonly request: FsRequest }
@@ -15,7 +23,15 @@ export type RealmRequestBody =
   | { readonly kind: 'HostReturn'; readonly execution: ExecutionId; readonly index: number; readonly order: number; readonly result: HostCallResult }
   | { readonly kind: 'Kill'; readonly execution: ExecutionId }
   /** Unpack a downloaded wheel into the layer's `site-packages` (S10). */
-  | { readonly kind: 'InstallWheel'; readonly layer: LayerId; readonly fileName: string; readonly sha256: Sha256; readonly wheel: Payload };
+  | { readonly kind: 'InstallWheel'; readonly layer: LayerId; readonly fileName: string; readonly sha256: Sha256; readonly wheel: Payload }
+  /**
+   * Replace what the base layer holds at these mounts, all of them or none (X2).
+   * Sent by the host when it opens a session, never for an agent: it is not a
+   * filesystem request, so no effect of the core can become one.
+   */
+  | { readonly kind: 'ReplaceMounts'; readonly mounts: readonly MountContent[] }
+  /** Which paths at or under these mounts a layer above the base holds, at most `limit` of them (X2). Also the host's alone. */
+  | { readonly kind: 'MountOverlays'; readonly mounts: readonly WorkspacePath[]; readonly limit: number };
 
 export interface RealmRequest {
   readonly id: number;
@@ -41,6 +57,7 @@ export type RealmMessageBody =
       readonly changes: readonly FileChange[];
     }
   | { readonly kind: 'Done' }
+  | { readonly kind: 'Overlays'; readonly paths: readonly WorkspacePath[] }
   | { readonly kind: 'WheelDone'; readonly reply: WheelUnpackReply }
   /** The realm could not do what was asked, or refused to start. */
   | { readonly kind: 'Fault'; readonly detail: string };
@@ -59,6 +76,16 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
     HostReturn: { execution: wire.effectId, index: integer, order: integer, result: wire.hostCallResult },
     Kill: { execution: wire.effectId },
     InstallWheel: { layer: wire.layerId, fileName: string, sha256: wire.sha256, wheel: payload },
+    ReplaceMounts: {
+      mounts: list(
+        fields<MountContent>({
+          path: wire.workspacePath,
+          directories: list(wire.workspacePath),
+          files: list(fields<MountContent['files'][number]>({ path: wire.workspacePath, content: payload })),
+        }),
+      ),
+    },
+    MountOverlays: { mounts: list(wire.workspacePath), limit: integer },
   }),
 });
 
@@ -77,6 +104,7 @@ export const realmMessage: Codec<RealmMessage> = fields<RealmMessage>({
       changes: list(wire.fileChange),
     },
     Done: {},
+    Overlays: { paths: list(wire.workspacePath) },
     WheelDone: { reply: tagged<WheelUnpackReply, 'kind'>('kind', { Installed: { files: integer, bytes: integer }, AlreadyInstalled: {}, InstallFailed: { detail: string } }) },
     Fault: { detail: string },
   }),

@@ -960,6 +960,15 @@ If any is false, work stops and the design is revised with the owner.
   - `/self/docs/`: this document, decision records, changelog.
   - `/self/runtime/`: live views of configuration, agent tree, budgets, metrics and
     recent errors.
+- **Opening an existing session (X2):** a session can outlive the build that created
+  it, so every open compares `/self` and `/tools` with what the running build puts
+  there, before any agent runs. The manifest holds a hash for every file under `/self`.
+  - The same manifest with different content, or anything on either mount in a layer
+    above the base, is an error: the session is not opened and nothing is repaired.
+  - Another build's manifest means both mounts are replaced in the base layer, all or
+    nothing, and the replacement is then recorded as a `self_installed` event in the
+    session's `self` log. A kill leaves the old mounts or the new ones, and the next
+    open finishes whichever step is missing.
 - **`self` tools:** `describe`, `config`, `state`, `events(query)`, `metrics`,
   `traces`. They are ordinary effects answered with data.
 - **Host differences are explicit.** A runtime fact a host cannot provide is absent

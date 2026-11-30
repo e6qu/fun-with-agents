@@ -126,6 +126,15 @@ export interface LayerInfo {
   readonly createdAt: Millis;
 }
 
+/** What one mount is to hold: see `WorkspaceFs.replaceMounts`. */
+export interface MountTree {
+  /** The directory that is replaced. Its parent must exist. */
+  readonly path: WorkspacePath;
+  /** Directories to make that hold no file. The directories of a file are made as they are needed. */
+  readonly directories: readonly WorkspacePath[];
+  readonly files: readonly { readonly path: WorkspacePath; readonly bytes: Uint8Array }[];
+}
+
 const FILE_MODE = 0o644;
 const DIRECTORY_MODE = 0o755;
 const PAGE_ROWS = 512;
@@ -358,6 +367,101 @@ export class WorkspaceFs {
 
   cacheStats(): PageCacheStats {
     return this.cache.stats();
+  }
+
+  /**
+   * Replaces what the base layer holds at each mount with the tree given for
+   * it, all in one transaction that is durable when this returns: after a
+   * crash every mount is as it was, or every one is new (design 16, X2).
+   *
+   * The base layer is the one every other layer is built on, so every layer
+   * shows the new trees. It is written whether or not it is sealed: such a
+   * mount holds what the running build brings, which is no part of what a
+   * snapshot keeps. No layer above the base may hold anything under it; the
+   * policy that makes a mount read-only sees to that, and this refuses when
+   * one does.
+   *
+   * For the host that opens the workspace. No request of an agent leads here.
+   */
+  replaceMounts(mounts: readonly MountTree[]): void {
+    this.flushDirty();
+    try {
+      this.store.transaction<true>(() => {
+        const base = this.baseChain();
+        for (const mount of mounts) this.replaceMount(base, mount);
+        return { kind: 'Commit', value: true };
+      });
+    } catch (cause) {
+      this.chains.clear();
+      throw cause;
+    }
+    this.store.commit();
+  }
+
+  /**
+   * The paths at or under these mounts that a layer other than the base holds
+   * an entry for, in order, at most `limit` of them. A read-only mount has
+   * none: what an agent sees there is then exactly what the base holds.
+   */
+  mountOverlays(mounts: readonly WorkspacePath[], limit: number): readonly WorkspacePath[] {
+    const base = this.baseChain();
+    const found = new Set<WorkspacePath>();
+    for (const mount of mounts) {
+      // Every path beneath the mount sorts between "<mount>/" and "<mount>0": "0" is the character after "/".
+      const rows = this.sql(
+        'SELECT DISTINCT path FROM entries WHERE layer_id <> ? AND (path = ? OR (path >= ? AND path < ?)) ORDER BY path LIMIT ?',
+      ).all([base.top, mount, `${mount}/`, `${mount}0`, limit]);
+      for (const row of rows) {
+        const path = textAt(row, 0);
+        if (!WorkspacePath.is(path)) throw corrupt(`an entry is at "${path}", which is not a path`);
+        found.add(path);
+      }
+    }
+    return [...found].sort().slice(0, limit);
+  }
+
+  private baseChain(): Chain {
+    const rows = this.sql(`SELECT ${LAYER_COLUMNS} FROM layers WHERE parent_id IS NULL`).all([]).map(parseLayer);
+    const [base] = rows;
+    if (base === undefined || rows.length !== 1) throw corrupt(`it has ${rows.length} layers without a parent`);
+    const chain = this.chainOf(base.id);
+    if (!chain.ok) throw corrupt('its base layer cannot be read');
+    return chain.value;
+  }
+
+  private replaceMount(base: Chain, mount: MountTree): void {
+    const root = mount.path;
+    if (root === '/') throw new Error('the root of the workspace is not a mount');
+    const [above] = this.mountOverlays([root], 1);
+    if (above !== undefined) throw new Error(`a layer above the base holds ${above}: the mount ${root} cannot be replaced beneath it`);
+    if (this.find(base, root).kind === 'Present') {
+      const removed = this.remove(base, root, true);
+      if (!removed.ok) throw new Error(`could not clear ${root}: ${removed.error.kind}`);
+    }
+    const made = new Set<WorkspacePath>();
+    const ensure = (directory: WorkspacePath): void => {
+      if (made.has(directory)) return;
+      if (directory !== root) {
+        if (!WorkspacePath.within(directory, root)) throw new Error(`${directory} is not inside the mount ${root}`);
+        ensure(WorkspacePath.parent(directory));
+      }
+      const result = this.makeDirectory(base, directory, DIRECTORY_MODE);
+      if (!result.ok) throw new Error(`could not make the directory ${directory}: ${result.error.kind}`);
+      made.add(directory);
+    };
+    ensure(root);
+    for (const directory of mount.directories) ensure(directory);
+    for (const file of mount.files) {
+      if (file.path === root || !WorkspacePath.within(file.path, root)) {
+        throw new Error(`${file.path} is not inside the mount ${root}`);
+      }
+      if (file.bytes.length > this.maxFileBytes) {
+        throw new Error(`${file.path} holds ${file.bytes.length} bytes; a file may hold ${this.maxFileBytes}`);
+      }
+      ensure(WorkspacePath.parent(file.path));
+      if (this.find(base, file.path).kind === 'Present') throw new Error(`${file.path} is given twice, or is also a directory`);
+      this.replaceContent(base, file.path, none, file.bytes);
+    }
   }
 
   // ---------------------------------------------------------------- requests

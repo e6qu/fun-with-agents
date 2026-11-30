@@ -187,9 +187,61 @@ alone.
   failure, so it is not retried.
 - **`self_describe` returns the manifest in brief.** The whole manifest is too large
   for context; it is `/self/manifest.json`.
-- **`/self` is written when a workspace is created.** It is not refreshed when the
-  agent is upgraded under an existing session, and its hash is not re-checked on open
-  (X2).
+- **`/self` and `/tools` are checked every time a session is opened (X2).** Both are
+  written into the workspace's base layer. On every open, before any agent runs, the
+  host lists them there and compares each entry, by content hash, with what the running
+  build would write. No file is read for this.
+  - The manifest is the running build's and everything matches: nothing is done.
+  - The manifest is the running build's and anything else differs, or a layer above the
+    base holds an entry under either mount: the open fails and names up to five paths.
+    Nothing is repaired.
+  - The manifest is another build's: both mounts are replaced in the base layer in one
+    workspace transaction, and then a `self_installed` event (the build, and the build
+    it replaced) is appended to a log named `self` in the session store. Killed before
+    the transaction commits, the session holds the old mounts and the next open replaces
+    them. Killed after it and before the event, it holds the new mounts and the next
+    open writes the event. Both kills are tests with a real `SIGKILL`
+    (`packages/evals/test/self-upgrade.test.ts`, `packages/workspace-host/test/mounts.test.ts`).
+  - No manifest is there (a new workspace, or a creation that was killed): the mounts
+    are installed and recorded the same way.
+
+  What this decided, and its limits:
+  - "The same build" means the same manifest. The manifest now holds the hash of
+    each document as well as of each source file, so it covers all of `/self`. It also
+    holds the tool list, so a configuration change that changes the tools makes a
+    different manifest and is recorded as a replacement. A changed working tree at the
+    same commit is a different build as well: its source hash differs.
+  - A `/self/manifest.json` that was altered cannot be told from another build's, so it
+    is replaced and recorded, not refused. The record then names whatever build the
+    altered file claims, or says the manifest could not be read.
+  - `/self/manifest.json` is 6.7 MB, because it is indented; as its codec writes it the
+    manifest is 1.0 MB. Making and hashing the indented text took about 140 ms of every
+    open. So a `self_installed` event keeps two hashes:
+    of the manifest as its codec writes it, which names the build, and the one the
+    workspace gives the file. An open whose build is the last one recorded compares the
+    file with the second and does not make the text. The check then takes about 30 ms
+    of an open on the machine the budgets were recorded on. If the file differs and the
+    recorded hash turns out not to be that of the build's manifest, the open fails:
+    replacing would not help, and would happen again on every open.
+  - The workspace and the session store are two databases, so the replacement and its
+    record cannot be one transaction. The order is apply, then record: the log never
+    says something happened that did not.
+  - When the mounts hold the running build and the log has no record at all, the event
+    written says that what was replaced is `Unknown`. This is the state after a kill
+    between the two steps on a new workspace.
+  - The base layer is rewritten even when a snapshot has sealed it. A snapshot keeps
+    the agent's work, not the build's files, so `rewind` does not bring an earlier
+    build's `/self` back.
+  - The `self` log belongs to no agent. `fwa log` and the system graphs do not show it.
+    A replacement writes two lines to the diagnostics stream, which the CLI sends to
+    standard error.
+  - When the mounts are installed or replaced, their whole content, about 8.4 MB of
+    which the manifest is 6.7 MB, goes to the realm in one message, as a wheel does.
+    That is more than "never held in memory" allows for file data, and it was already
+    so for the manifest before this change. A replacement took about 1.5 s on the
+    machine the budgets were recorded on; it happens once for each change of build.
+  - `/self/src` is still read from the checkout the agent runs from, not from a
+    content-addressed archive as section 16 says.
 - **The project memory is one database per session directory** (`facts.sqlite`), not
   yet one per project shared between sessions, and it is a store with an event log
   rather than an actor with a mailbox.

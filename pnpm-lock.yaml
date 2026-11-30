@@ -173,6 +173,9 @@ importers:
       '@fwa/wasm-tools':
         specifier: workspace:*
         version: link:../wasm-tools
+      '@fwa/workspace-core':
+        specifier: workspace:*
+        version: link:../workspace-core
       '@fwa/workspace-host':
         specifier: workspace:*
         version: link:../workspace-host

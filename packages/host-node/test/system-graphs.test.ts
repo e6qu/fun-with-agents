@@ -44,7 +44,7 @@ const manifest: SelfManifest = {
   schemas: [],
   eventSchemaVersion: wire.EVENT_SCHEMA_VERSION,
   budgets: [],
-  documents: ['DESIGN.md'],
+  documents: [{ name: 'DESIGN.md', hash: hashText('design') }],
   source: { hash: hashText(''), files: [{ path: 'packages/core/src/index.ts', hash: hashText('x') }] },
 };
 

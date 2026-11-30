@@ -205,6 +205,19 @@ async function main(runtime: RealmRuntime): Promise<void> {
         runner.kill(body.execution);
         send(request.id, { kind: 'Done' });
         return;
+      case 'ReplaceMounts':
+        fs.replaceMounts(
+          body.mounts.map((mount) => ({
+            path: mount.path,
+            directories: mount.directories,
+            files: mount.files.map((file) => ({ path: file.path, bytes: file.content.bytes })),
+          })),
+        );
+        send(request.id, { kind: 'Done' });
+        return;
+      case 'MountOverlays':
+        send(request.id, { kind: 'Overlays', paths: fs.mountOverlays(body.mounts, body.limit) });
+        return;
       case 'InstallWheel':
         unpackWheel(fs, sitePackages.value, { layer: body.layer, fileName: body.fileName, sha256: body.sha256, wheel: body.wheel.bytes }).then(
           (reply) => send(request.id, { kind: 'WheelDone', reply }),
