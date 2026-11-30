@@ -30,6 +30,7 @@ export const ALL_TOOLS = [
   'run_code',
   'run_python',
   'shell',
+  'install',
   'web_fetch',
   'spawn',
   'spawn_workflow',
@@ -90,7 +91,7 @@ function catalogue(options: ExampleOptions): object[] {
   const role = (name: string, tier: string, instructions: string, tools: readonly string[]) => ({ name, tier, instructions, tools: tools.filter((tool) => options.tools.includes(tool)), paths, model });
   return [
     role('lead', 'lead', 'You are a careful software engineer. Work in small verified steps. Plan, edit code and give the final answer yourself; hand reading, searching and test running to other roles when that saves effort.', options.tools),
-    role('implementer', 'lead', 'Make the one bounded code change your brief describes, inside its write scope, and verify it.', [...READ_ONLY, 'write_file', 'edit_file', 'make_dir', 'remove', 'move', 'run_code', 'run_python', 'shell', 'todo']),
+    role('implementer', 'lead', 'Make the one bounded code change your brief describes, inside its write scope, and verify it.', [...READ_ONLY, 'write_file', 'edit_file', 'make_dir', 'remove', 'move', 'run_code', 'run_python', 'shell', 'install', 'todo']),
     role('reviewer', 'lead', 'Review the change described in your brief with fresh eyes. Report findings with a severity; do not fix them.', READ_ONLY),
     role('reader', 'economy', 'Read what your brief names and report exactly what it asks for. Quote; do not guess.', READ_ONLY),
     role('searcher', 'economy', 'Locate the code or facts your brief asks for. Report paths and line numbers.', READ_ONLY),
@@ -110,9 +111,14 @@ export function exampleConfig(options: ExampleOptions): string {
       rootRole: 'lead',
       sources: [{ source: 'builtin', style: 'Direct' }],
       shell: options.tools.includes('shell') ? 'on' : 'off',
+      // The release of the interpreter this build pins; its lock file names the wheels.
+      pythonWheels: { baseUrl: 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/' },
       hooks: options.hooks.map((hook) => ({ ...hook, filter: { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } } })),
       egress: {
-        rules: [{ id: 'model', roles: ROLE_NAMES, host, methods: ['POST'], pathPrefix: path }],
+        rules: [
+          { id: 'model', roles: ROLE_NAMES, host, methods: ['POST'], pathPrefix: path },
+          { id: 'python-wheels', roles: ['lead', 'implementer'], host: 'cdn.jsdelivr.net', methods: ['GET'], pathPrefix: '/pyodide/v314.0.8/full/' },
+        ],
         bindings: [{ secret: 'model-key', hosts: [host], attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: ROLE_NAMES }],
         budgets: {
           perSession: { requests: 2000, bytes: 500_000_000, spend: 50_000_000 },

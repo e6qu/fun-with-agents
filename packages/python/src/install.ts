@@ -22,3 +22,6 @@ export type { WheelInstallation, WheelInstallError, WheelInstallOptions } from '
 
 export { extractZipEntry, readZipDirectory } from './zip.ts';
 export type { ZipCompression, ZipEntry, ZipError } from './zip.ts';
+
+export { WHEEL_MARKER_DIRECTORY, isWheelFileName } from './unpack-reply.ts';
+export type { WheelUnpackReply } from './unpack-reply.ts';

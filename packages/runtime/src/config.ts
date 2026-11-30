@@ -69,6 +69,12 @@ export interface Config {
   readonly sources: readonly ToolSourceStyle[];
   /** Whether the `shell` tool may be given to any role (T8). A sandbox parameter. */
   readonly shell: 'on' | 'off';
+  /**
+   * Where the `install` tool downloads Python wheels from (S10): a wheel's
+   * address is this followed by its file name from the interpreter's lock file.
+   * The egress rules must allow it for the roles that install.
+   */
+  readonly pythonWheels: { readonly baseUrl: string };
   readonly hooks: readonly HookConfig[];
   readonly egress: EgressParameters;
   readonly secrets: { readonly store: 'Environment'; readonly names: readonly SecretSource[] };
@@ -199,6 +205,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   rootRole: wire.roleName,
   sources: list(fields<ToolSourceStyle>({ source: wire.toolSource, style: oneOf(['Direct', 'CodeMode']) })),
   shell: oneOf(['on', 'off']),
+  pythonWheels: fields({ baseUrl: string }),
   hooks: list(hookConfig),
   egress: egressParameters,
   secrets: fields({ store: oneOf(['Environment']), names: list(fields<SecretSource>({ id: wire.secretId, variable: string })) }),
@@ -255,6 +262,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
       break;
     }
   }
+  if (!/^https:\/\/[^/?#]+\/([^?#]*\/)?$/.test(config.pythonWheels.baseUrl)) problems.push('pythonWheels.baseUrl must be an https:// address that ends with "/" and has no query');
   for (const problem of checkEgressParameters(config.egress)) problems.push(`egress: ${describeParameterProblem(problem)}`);
   for (const binding of config.egress.bindings) {
     if (!config.secrets.names.some((entry) => entry.id === binding.secret)) {

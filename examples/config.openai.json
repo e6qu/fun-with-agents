@@ -21,6 +21,7 @@
         "run_code",
         "run_python",
         "shell",
+        "install",
         "web_fetch",
         "spawn",
         "spawn_workflow",
@@ -107,6 +108,7 @@
         "run_code",
         "run_python",
         "shell",
+        "install",
         "todo"
       ],
       "paths": [
@@ -364,6 +366,9 @@
     }
   ],
   "shell": "on",
+  "pythonWheels": {
+    "baseUrl": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/"
+  },
   "hooks": [],
   "egress": {
     "rules": [
@@ -382,6 +387,18 @@
           "POST"
         ],
         "pathPrefix": "/v1/responses"
+      },
+      {
+        "id": "python-wheels",
+        "roles": [
+          "lead",
+          "implementer"
+        ],
+        "host": "cdn.jsdelivr.net",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/pyodide/v314.0.8/full/"
       }
     ],
     "bindings": [

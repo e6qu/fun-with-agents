@@ -500,9 +500,29 @@ they are the same rules.
   Pyodide's in-memory filesystem.
 - **JavaScript bridge:** the interpreter is started with an empty object as its `js`
   globals. This is hygiene, not containment; containment is section 11.
-- **Packages (S10):** the host-side `install` tool resolves wheels (pure-Python and
-  Pyodide-built), downloads them through `Egress`, verifies hashes, and writes them to
-  `site-packages`.
+- **Packages (S10):** the `install` tool takes package names. It has two sides.
+  - *Agent side.* It resolves the names and what they require against the pinned
+    Pyodide lock file: only packages built for the pinned interpreter exist, and each
+    has one version and one hash. It downloads each wheel from the configured address
+    (`pythonWheels.baseUrl`, section 12) with the egress proxy's fetch for the calling
+    role, so the egress rules decide whether the role may install at all, and every
+    download is in the egress record of the tool call. It checks the hash before
+    handing the wheel on.
+  - *Workspace side.* The realm checks the hash again, then unpacks the wheel into
+    `/.agent/site-packages` of the calling agent's layer. Entry names are checked: one
+    that would leave `site-packages` fails the install. A failed install removes what
+    it wrote. Two records under `site-packages/.installed-wheels` make it safe to
+    interrupt: `<wheel>.partial` before the first file and `<wheel>` after the last. A
+    wheel with the second record is not unpacked again. With the first, the next
+    install writes over what it finds; without it, a file that is already there
+    belongs to something else and the install fails.
+  - A package lives in the layer it was installed in: a subagent sees what its parent
+    had installed when it was spawned, and what it installs itself reaches the parent
+    only by merge.
+  - The whole wheel is in memory while it is downloaded, sent to the realm and
+    unpacked. Its files are written to the filesystem one at a time.
+  - Wheels that are shared libraries for other packages (OpenBLAS for scipy, for
+    example) are refused before anything is downloaded: loading them is not built.
 - **Compiled packages by host:** in the browser, Node and Deno, compiled extension
   modules load at run time. On Cloudflare the platform does not compile WebAssembly at
   run time, so compiled packages must be declared in the build manifest and are bundled
@@ -761,7 +781,9 @@ and out of the agent's reach.
 - **Models:** provider and model for each role; reviewer provider and model; browser
   model access (`relay` or `local-key`).
 - **Tools:** calling style per tool source; shell on or off*; tool-output offload
-  size; code-mode limits on host calls, wall time and output*.
+  size; code-mode limits on host calls, wall time and output*; the address Python
+  wheels are downloaded from*, an `https://` directory, which an egress rule must
+  also allow.
 - **Policy*:** the role catalogue with tiers; allow rules per role for tools and
   paths; hooks.
 - **Egress*:** rules; secret bindings, by id and never by value; the secret store;

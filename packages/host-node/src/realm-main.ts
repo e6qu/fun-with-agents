@@ -21,6 +21,7 @@ import { compileQuickJs } from '@fwa/wasm-tools';
 import { WorkspaceFs } from '@fwa/workspace-host';
 import { openNodeBlockStore } from '@fwa/workspace-host/node';
 import { ProcessRunner } from '@fwa/workspace-host/process';
+import { unpackWheel } from '@fwa/workspace-host/wheels';
 
 function send(id: number, body: RealmMessageBody): void {
   process.stdout.write(`${realmMessage.encode({ id, body })}\n`);
@@ -197,6 +198,12 @@ async function main(): Promise<void> {
       case 'Kill':
         runner.kill(body.execution);
         send(request.id, { kind: 'Done' });
+        return;
+      case 'InstallWheel':
+        unpackWheel(fs, sitePackages.value, { layer: body.layer, fileName: body.fileName, sha256: body.sha256, wheel: body.wheel.bytes }).then(
+          (reply) => send(request.id, { kind: 'WheelDone', reply }),
+          (cause: unknown) => send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the wheel could not be unpacked' }),
+        );
         return;
     }
   };

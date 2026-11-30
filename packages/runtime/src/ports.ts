@@ -14,6 +14,7 @@ import type {
   HookEvent,
   HookName,
   HostCallResult,
+  LayerId,
   Millis,
   ModelFailure,
   ModelRequest,
@@ -23,8 +24,10 @@ import type {
   ProcessEnd,
   ProviderName,
   Result,
+  Sha256,
   ToolInvocation,
 } from '@fwa/core';
+import type { WheelUnpackReply } from '@fwa/python/install';
 
 // --- Store ----------------------------------------------------------------------
 
@@ -150,6 +153,32 @@ export interface Workspace {
   /** `order` is the result's place among those returned to this run (T6). */
   readonly hostReturn: (execution: ExecutionId, index: number, order: number, result: HostCallResult) => void;
   readonly kill: (execution: ExecutionId) => void;
+  /** Unpacks a wheel, already downloaded, into the layer's `site-packages` (S10). */
+  readonly installWheel: (request: WheelInstallRequest) => Promise<WheelUnpackReply>;
+}
+
+export interface WheelInstallRequest {
+  readonly layer: LayerId;
+  readonly fileName: string;
+  /** The hash the interpreter's lock file gives for the wheel; the realm checks the bytes against it. */
+  readonly sha256: Sha256;
+  readonly wheel: Uint8Array;
+}
+
+export interface InstalledPackage {
+  readonly name: string;
+  readonly version: string;
+  readonly state: 'Installed' | 'AlreadyInstalled';
+}
+
+/** Installs Python packages (S10). A host without a Python executor has one that refuses. */
+export interface PackageInstaller {
+  /**
+   * Installs the named packages and what they depend on into `layer`. `fetch`
+   * is the egress proxy's, for the calling role. The error is a sentence that
+   * can be shown to a model.
+   */
+  readonly install: (names: readonly string[], layer: LayerId, fetch: typeof globalThis.fetch) => Promise<Result<readonly InstalledPackage[], string>>;
 }
 
 // --- the rest ------------------------------------------------------------------------

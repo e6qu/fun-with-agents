@@ -35,11 +35,11 @@ import { conformsTo, parseJson, wire } from '@fwa/codec';
 import type { EgressProxy } from '@fwa/egress';
 import { bugRecordCodec, coreFaultRecord } from '@fwa/self';
 import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
-import type { CallContext, FactsHost, FactsPort, ToolHost, ToolRegistry } from '@fwa/tools';
+import type { CallContext, FactsHost, FactsPort, InstallHost, ToolHost, ToolRegistry } from '@fwa/tools';
 import { actorSpec } from './actor-spec.ts';
 import { agentParameters, publicConfigJson } from './config.ts';
 import type { Config } from './config.ts';
-import type { ActorRecord, Hooks, ModelProvider, Store, Telemetry, TelemetryValue, Timers, Workspace } from './ports.ts';
+import type { ActorRecord, Hooks, ModelProvider, PackageInstaller, Store, Telemetry, TelemetryValue, Timers, Workspace } from './ports.ts';
 import { ActorRunner } from './runner.ts';
 import type { ActorBinding } from './runner.ts';
 
@@ -62,7 +62,9 @@ export interface SessionDeps {
   readonly hooks: Hooks;
   readonly egress: EgressProxy;
   readonly providers: readonly ModelProvider[];
-  readonly tools: ToolRegistry<ToolHost & FactsHost>;
+  readonly tools: ToolRegistry<ToolHost & FactsHost & InstallHost>;
+  /** Installs Python packages for the `install` tool (S10). */
+  readonly packages: PackageInstaller;
   /** The project memory (D31): on the agent side, never in the sandbox. */
   readonly facts: FactsPort;
   /** The self-manifest in brief, as JSON text; the whole of it is in `/self/manifest.json` (X1, X4). */
@@ -123,7 +125,7 @@ export class Session {
   private readonly directory: ActorRunner<DirectoryState, DirectoryMessage, DirectoryEvent>;
   private readonly spans: Span[] = [];
   private readonly aborts = new Map<string, AbortController>();
-  private readonly toolHost: ToolHost & FactsHost;
+  private readonly toolHost: ToolHost & FactsHost & InstallHost;
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
@@ -534,13 +536,16 @@ export class Session {
 
       case 'RunTool': {
         const tool = tools.find(body.tool);
-        const call: CallContext = { agent: actor, role: parameters.role.name, caller: body.caller, layer: body.layer, at: timers.now(), seq: seqOfEffect(effect.id) };
+        // What the tool does on the network goes through the proxy and is recorded with its result (E1, E8).
+        const records: EgressRecord[] = [];
+        const proxied = this.deps.egress.fetchFor(parameters.role.name, { kind: 'Tool', effect: effect.id }, (record) => records.push(record));
+        const call: CallContext = { agent: actor, role: parameters.role.name, caller: body.caller, layer: body.layer, at: timers.now(), seq: seqOfEffect(effect.id), fetch: proxied };
         const outcome =
           tool === undefined || tool.kind !== 'Agent'
             ? ({ kind: 'Failed', message: `"${body.tool}" is not a tool this host can run` } as const)
             : await tool.run(body.args, this.toolHost, call);
         this.span('execute_tool', started, [['gen_ai.tool.name', body.tool], ['gen_ai.operation.name', 'execute_tool'], ['fwa.outcome', outcome.kind]]);
-        runner.answer(effect.id, { kind: 'ToolResult', at: timers.now(), effect: effect.id, outcome, egress: [] }, true);
+        runner.answer(effect.id, { kind: 'ToolResult', at: timers.now(), effect: effect.id, outcome, egress: records }, true);
         return;
       }
 
@@ -682,10 +687,11 @@ export class Session {
 
   // --- what agent-side tools may ask of the session -----------------------------------------
 
-  private makeToolHost(): ToolHost & FactsHost {
+  private makeToolHost(): ToolHost & FactsHost & InstallHost {
     const { store, config } = this.deps;
     return {
       facts: this.deps.facts,
+      installPackages: (names, call) => this.deps.packages.install(names, call.layer, call.fetch),
       searchHistory: (agent, query, limit) =>
         store
           .search(query, limit * 4)

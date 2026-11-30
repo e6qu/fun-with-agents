@@ -196,6 +196,9 @@ importers:
       '@fwa/facts':
         specifier: workspace:*
         version: link:../facts
+      '@fwa/python':
+        specifier: workspace:*
+        version: link:../python
       '@fwa/self':
         specifier: workspace:*
         version: link:../self

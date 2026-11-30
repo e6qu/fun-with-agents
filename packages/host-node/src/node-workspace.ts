@@ -9,11 +9,12 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { dirname } from 'node:path';
-import { none, some } from '@fwa/core';
+import { none, octetPayload, some } from '@fwa/core';
 import type { ExecRequest, FsReply, FsRequest, HostCallResult, LayerId } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { realmMessage, realmRequest } from '@fwa/runtime';
-import type { HostCallRequest, ProcessResult, RealmMessageBody, RealmRequestBody, Workspace } from '@fwa/runtime';
+import type { HostCallRequest, ProcessResult, RealmMessageBody, RealmRequestBody, WheelInstallRequest, Workspace } from '@fwa/runtime';
+import type { WheelUnpackReply } from '@fwa/python/install';
 import { onLines } from './lines.ts';
 import { realmOptions } from './realm-options.ts';
 import type { RealmOptions } from './realm-options.ts';
@@ -191,6 +192,12 @@ export class NodeWorkspace implements Workspace {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async installWheel(request: WheelInstallRequest): Promise<WheelUnpackReply> {
+    const reply = await this.request({ kind: 'InstallWheel', layer: request.layer, fileName: request.fileName, sha256: request.sha256, wheel: octetPayload(request.wheel) }, () => undefined);
+    if (reply.kind === 'WheelDone') return reply.reply;
+    throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
   }
 
   hostReturn(execution: ExecRequest['execution'], index: number, order: number, result: HostCallResult): void {

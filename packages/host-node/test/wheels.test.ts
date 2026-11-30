@@ -1,0 +1,101 @@
+// Unpacking a wheel in the realm (S10): the hash check, the record that makes
+// a wheel installed, and what a failed or interrupted install leaves behind.
+
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { Sha256, WorkspacePath, hashBytes, textPayload, utf8Decode } from '@fwa/core';
+import { NodeWorkspace } from '../src/index.ts';
+import { tempDirectory, workspaceOptions } from './support.ts';
+
+const WHEEL = 'numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl';
+const CACHE = process.env['FWA_PYODIDE_WHEEL_CACHE'] ?? '/opt/toolchains/pyodide-cache/v314.0.8';
+const SITE = '/.agent/site-packages';
+
+function path(text: string): WorkspacePath {
+  if (WorkspacePath.is(text)) return text;
+  throw new Error(`not a path: ${text}`);
+}
+
+function wheelBytes(): Uint8Array {
+  const file = join(CACHE, WHEEL);
+  if (!existsSync(file)) throw new Error(`The wheel cache is missing ${WHEEL}. Fetch it with: bash scripts/fetch-test-wheels.sh`);
+  return new Uint8Array(readFileSync(file));
+}
+
+const { workspace, root } = await NodeWorkspace.open(workspaceOptions(tempDirectory('wheels'), ''));
+after(() => workspace.terminate());
+
+async function exists(name: string): Promise<boolean> {
+  return (await workspace.fs({ kind: 'Stat', layer: root, path: path(name) })).kind === 'Statted';
+}
+
+test('a wheel that cannot be unpacked whole leaves nothing behind', async () => {
+  // The same archive with its last entry's name made to climb out of the target: the hash given matches, so only the unpacking can refuse it.
+  const absent = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256: hashBytes(wheelBytes()), wheel: wheelBytes() });
+  assert.deepEqual(absent, { kind: 'InstallFailed', detail: `${SITE} does not exist in this layer` });
+  for (const directory of ['/.agent', SITE]) assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(directory) })).kind, 'DirectoryMade');
+
+  const wheel = wheelBytes();
+  const name = new TextEncoder().encode('numpy-2.4.6.dist-info/RECORD');
+  const padded = new TextEncoder().encode('../../../../../../../.RECORD');
+  assert.equal(padded.length, name.length);
+  let replaced = 0;
+  for (let at = 0; at + name.length <= wheel.length; at++) {
+    if (name.every((byte, index) => wheel[at + index] === byte)) {
+      wheel.set(padded, at);
+      replaced += 1;
+    }
+  }
+  assert.equal(replaced, 2, 'the entry name stands in its local header and in the directory');
+  const other = 'other-1.0-py3-none-any.whl';
+  const reply = await workspace.installWheel({ layer: root, fileName: other, sha256: hashBytes(wheel), wheel });
+  assert.equal(reply.kind, 'InstallFailed');
+  assert.match(reply.kind === 'InstallFailed' ? reply.detail : '', /unsafe name/);
+  assert.equal(await exists(`${SITE}/.installed-wheels/${other}`), false);
+  assert.equal(await exists(`${SITE}/.installed-wheels/${other}.partial`), false);
+  assert.equal(await exists(`${SITE}/numpy`), false, 'what the failed install wrote is gone');
+});
+
+test('S10: a wheel is checked, unpacked, recorded, and not unpacked twice', async () => {
+  const wheel = wheelBytes();
+  const sha256 = hashBytes(wheel);
+
+  const wrong = Sha256.parse('0'.repeat(64));
+  assert.ok(wrong.ok);
+  const refused = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256: wrong.value, wheel });
+  assert.equal(refused.kind, 'InstallFailed');
+  assert.match(refused.kind === 'InstallFailed' ? refused.detail : '', /hash is [0-9a-f]{64}, and the lock file says 0{64}/);
+  assert.equal(await exists(`${SITE}/numpy`), false, 'nothing is written before the hash is checked');
+
+  for (const name of ['../escape.whl', 'a/b.whl', 'numpy.zip', '']) {
+    const bad = await workspace.installWheel({ layer: root, fileName: name, sha256, wheel });
+    assert.deepEqual(bad, { kind: 'InstallFailed', detail: `not a wheel file name: ${name}` });
+  }
+
+  // A file that is already there, with no sign that an install of this wheel was interrupted, is someone else's.
+  assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(`${SITE}/numpy`) })).kind, 'DirectoryMade');
+  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/numpy/__init__.py`), content: textPayload('half a file'), mode: 'Create' })).kind, 'Written');
+  const clash = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256, wheel });
+  assert.equal(clash.kind, 'InstallFailed');
+  assert.match(clash.kind === 'InstallFailed' ? clash.detail : '', /numpy\/__init__\.py/);
+  assert.equal(await exists(`${SITE}/numpy/__init__.py`), true, 'it is left alone');
+  assert.equal(await exists(`${SITE}/numpy/version.py`), false, 'and what the failed install wrote is gone');
+
+  // The same file, with the record an interrupted install leaves: this wheel's own leftover, written over.
+  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/.installed-wheels/${WHEEL}.partial`), content: textPayload(''), mode: 'Create' })).kind, 'Written');
+
+  const installed = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256, wheel });
+  assert.equal(installed.kind, 'Installed');
+  assert.ok(installed.kind === 'Installed' && installed.files > 400 && installed.bytes > 5_000_000, JSON.stringify(installed));
+  const init = await workspace.fs({ kind: 'Read', layer: root, path: path(`${SITE}/numpy/__init__.py`), range: { kind: 'Whole' } });
+  assert.ok(init.kind === 'ReadDone');
+  const text = utf8Decode(init.content.bytes);
+  assert.ok(text.kind === 'Text' && text.text.includes('NumPy') && !text.text.includes('half a file'), 'the leftover was written over');
+  assert.equal(await exists(`${SITE}/.installed-wheels/${WHEEL}`), true);
+  assert.equal(await exists(`${SITE}/.installed-wheels/${WHEEL}.partial`), false);
+
+  assert.deepEqual(await workspace.installWheel({ layer: root, fileName: WHEEL, sha256, wheel }), { kind: 'AlreadyInstalled' });
+});
+

@@ -13,13 +13,14 @@ import { generatePrelude, generateStubs } from '@fwa/codemode';
 import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { createHookRunner } from '@fwa/ext';
 import { PYODIDE_PINS } from '@fwa/python';
-import { Session, configCodec, describeConfigError, parseConfig, recordedUsage } from '@fwa/runtime';
+import { parsePyodideLock } from '@fwa/python/install';
+import { Session, configCodec, createWheelInstaller, describeConfigError, parseConfig, recordedUsage } from '@fwa/runtime';
 import type { Config, ModelProvider, SessionNotice, Telemetry } from '@fwa/runtime';
 import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { SourceFile } from '@fwa/self';
 import { PositiveInt, ProjectMemory, openNodeSqlStore } from '@fwa/facts';
-import { agentTools, createRegistry, delegationTools, execTools, factsTools, fileTools } from '@fwa/tools';
-import type { FactsHost, ToolHost, ToolRegistry } from '@fwa/tools';
+import { agentTools, createRegistry, delegationTools, execTools, factsTools, fileTools, installTools } from '@fwa/tools';
+import type { FactsHost, InstallHost, ToolHost, ToolRegistry } from '@fwa/tools';
 import { compileQuickJs, quickJsVersion, quickJsWasmSha256 } from '@fwa/wasm-tools';
 import { NodeWorkspace } from './node-workspace.ts';
 import { nodeTimers } from './ports.ts';
@@ -29,12 +30,15 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../..');
 
 /** The Node host's manifest (P7): every tool this build can run. The shell is not among them. */
-export function nodeToolRegistry(): ToolRegistry<ToolHost & FactsHost> {
-  return createRegistry<ToolHost & FactsHost>([...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools]);
+export function nodeToolRegistry(): ToolRegistry<ToolHost & FactsHost & InstallHost> {
+  return createRegistry<ToolHost & FactsHost & InstallHost>([...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, ...installTools]);
 }
 
 /** Tools a program cannot call: those that start programs, and those that start or steer other agents. */
-const EXEC_TOOLS = ['run_code', 'run_python', 'shell', 'spawn', 'spawn_workflow', 'send', 'wait', 'cancel', 'list_agents', 'diff_child', 'merge_child'];
+const EXEC_TOOLS = ['run_code', 'run_python', 'shell', 'install', 'spawn', 'spawn_workflow', 'send', 'wait', 'cancel', 'list_agents', 'diff_child', 'merge_child'];
+
+/** Where installed Python packages live, inside every layer. */
+const SITE_PACKAGES = '/.agent/site-packages';
 
 export interface NodeSessionOptions {
   /** Where the session lives: its event store and its workspace database. Created if absent. */
@@ -183,7 +187,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
       stackBytes: 256 * 1024,
       quickjsWasm: quickjsPath,
       python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },
-      sitePackages: '/.agent/site-packages',
+      sitePackages: SITE_PACKAGES,
       workspaceMount: config.workingDirectory,
     },
     prelude: () => prelude,
@@ -228,6 +232,13 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
   });
   if (!facts.ok) throw new Error(`the project memory could not be opened: ${facts.error.kind}`);
 
+  // The same lock file the realm loads; the realm checks it against its pinned hash (7.2).
+  const lock = parsePyodideLock(readFileSync(join(pyodide, 'pyodide-lock.json'), 'utf8'));
+  if (!lock.ok) throw new Error(`the interpreter's lock file does not parse at ${lock.error.path}`);
+  const sitePackages = WorkspacePath.parse(SITE_PACKAGES);
+  if (!sitePackages.ok) throw new Error('the site-packages directory is not a workspace path');
+  const packagesPort = createWheelInstaller({ lock: lock.value, baseUrl: config.pythonWheels.baseUrl, workspace: opened.workspace, sitePackages: sitePackages.value });
+
   const running = new Session({
     config,
     identity,
@@ -240,6 +251,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
     egress,
     providers: options.providers,
     tools,
+    packages: packagesPort,
     facts: facts.value,
     manifest: summariseManifest(manifest),
     initialLayer: opened.root,

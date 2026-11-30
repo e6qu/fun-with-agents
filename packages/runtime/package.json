@@ -12,6 +12,7 @@
     "@fwa/egress": "workspace:*",
     "@fwa/tools": "workspace:*",
     "@fwa/self": "workspace:*",
-    "@fwa/facts": "workspace:*"
+    "@fwa/facts": "workspace:*",
+    "@fwa/python": "workspace:*"
   }
 }

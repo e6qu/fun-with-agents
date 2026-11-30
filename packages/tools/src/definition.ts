@@ -22,6 +22,8 @@ export interface CallContext {
   readonly at: Millis;
   /** The sequence number of the event that recorded this call. */
   readonly seq: EventSeq;
+  /** The egress proxy's fetch for this call (E1): the only way a tool reaches the network. What it does is recorded with the call's result. */
+  readonly fetch: typeof globalThis.fetch;
 }
 
 /** A tool the core interprets: its parsed input becomes a typed invocation. */
