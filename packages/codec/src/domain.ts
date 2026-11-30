@@ -139,6 +139,7 @@ import {
   nonEmptyList,
   number,
   oneOf,
+  optional,
   payload,
   string,
   tagged,
@@ -295,6 +296,7 @@ export const program: Codec<Program> = tagged<Program, 'kind'>('kind', {
   JavaScript: { code: string },
   Python: { code: string },
   Shell: { command: string },
+  Index: { language: oneOf(['TypeScript', 'Python']), files: list(workspacePath), within: optional(effectId) },
 });
 
 export const processLimits: Codec<ProcessLimits> = fields<ProcessLimits>({
