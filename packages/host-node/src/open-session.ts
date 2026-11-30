@@ -13,7 +13,7 @@ import { generatePrelude, generateStubs } from '@fwa/codemode';
 import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { createHookRunner } from '@fwa/ext';
 import { PYODIDE_PINS } from '@fwa/python';
-import { Session, configCodec, describeConfigError, parseConfig, recordedUsage } from '@fwa/runtime';
+import { DIRECTORY, Session, configCodec, describeConfigError, parseConfig, recordedUsage, systemGraphs } from '@fwa/runtime';
 import type { Config, ModelProvider, SessionNotice, Telemetry } from '@fwa/runtime';
 import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { SourceFile } from '@fwa/self';
@@ -227,7 +227,14 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
       maxResults: positive(config.facts.maxResults, 'facts.maxResults'),
     },
     scanChunk: positive(256, 'scan chunk'),
-    systemGraphs: [],
+    // F8: what the session records about itself is read through the same tools, and never written through them.
+    systemGraphs: systemGraphs({
+      store,
+      directory: DIRECTORY,
+      manifest,
+      openedAt: nodeTimers.now(),
+      workflowDeadlines: { workspaceOp: config.deadlines.workspaceOp, delivery: config.deadlines.delivery },
+    }),
   });
   if (!facts.ok) throw new Error(`the project memory could not be opened: ${facts.error.kind}`);
 
