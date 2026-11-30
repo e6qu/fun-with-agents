@@ -56,7 +56,7 @@ type NoInput = { readonly [key in never]: never };
 const noInput = fields<NoInput>({});
 
 const selfDescribe = agentTool<NoInput, ToolHost>(
-  describe('self_describe', 'ReadOnly', 'Your own build: identity, version, commit, host profile, packages, tools, executors, budgets. The same data is in /self/manifest.json.'),
+  describe('self_describe', 'ReadOnly', 'Your own build in brief: identity, version, commit, host, packages, executors, tool names, budgets. The complete manifest, with every schema and source file hash, is /self/manifest.json.'),
   noInput,
   async (_input, host) => succeeded(host.selfManifest()),
 );

@@ -20,6 +20,8 @@
     "@fwa/python": "workspace:*",
     "@fwa/codemode": "workspace:*",
     "@fwa/provider-anthropic": "workspace:*",
-    "@fwa/provider-openai": "workspace:*"
+    "@fwa/provider-openai": "workspace:*",
+    "@fwa/self": "workspace:*",
+    "@fwa/ext": "workspace:*"
   }
 }

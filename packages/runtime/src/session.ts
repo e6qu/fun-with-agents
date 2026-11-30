@@ -26,6 +26,7 @@ import type {
 } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import type { EgressProxy } from '@fwa/egress';
+import { bugRecordCodec, coreFaultRecord } from '@fwa/self';
 import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
 import type { CallContext, ToolHost, ToolRegistry } from '@fwa/tools';
 import { agentParameters, publicConfigJson } from './config.ts';
@@ -53,7 +54,7 @@ export interface SessionDeps {
   readonly egress: EgressProxy;
   readonly providers: readonly ModelProvider[];
   readonly tools: ToolRegistry<ToolHost>;
-  /** The self-manifest as JSON text (X1). */
+  /** The self-manifest in brief, as JSON text; the whole of it is in `/self/manifest.json` (X1, X4). */
   readonly manifest: string;
   /** The writable layer a new session's main agent starts in. */
   readonly initialLayer: LayerId;
@@ -162,12 +163,28 @@ export class Session {
         committed: (actor, events) => {
           for (const event of events) this.deps.notify({ kind: 'Event', actor, event });
         },
-        faulted: (actor, detail) => this.deps.notify({ kind: 'Fault', actor, detail }),
+        faulted: (actor, detail, _from, message) => this.recordFault(actor, detail, message),
         crashLoopLimit: config.crashLoopLimit,
       });
       this.agents.set(record.id, { runner, parameters });
     }
     for (const { runner } of this.agents.values()) runner.start();
+  }
+
+  /** K6, X5: a fault in the core is recorded as a bug with the message that reproduces it. */
+  private recordFault(actor: ActorId, detail: string, message: string): void {
+    const { store, timers } = this.deps;
+    const position = store.lastSeq(actor);
+    const record = coreFaultRecord(this.deps.identity, actor, timers.now(), position.kind === 'Some' ? position.value : -1, message, detail);
+    const known = store.getValue('bugs');
+    store.setValue('bugs', `${known.kind === 'Some' ? `${known.value}\n` : ''}${bugRecordCodec.encode(record)}`);
+    this.deps.notify({ kind: 'Fault', actor, detail });
+  }
+
+  /** The bug records this session holds (18.1). */
+  bugs(): readonly string[] {
+    const index = this.deps.store.getValue('bugs');
+    return index.kind === 'Some' ? index.value.split('\n').filter((line) => line !== '') : [];
   }
 
   // --- the client side (A2, G4) ---------------------------------------------------

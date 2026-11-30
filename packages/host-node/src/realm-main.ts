@@ -8,10 +8,10 @@
 import { constants as fsConstants, existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import process from 'node:process';
-import { createInterface } from 'node:readline';
 import { LayerId, Millis, none, octetPayload, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
+import { onLines } from './lines.ts';
 import { realmOptions } from './realm-options.ts';
 import { loadPythonAssets } from '@fwa/python';
 import type { PythonAssets } from '@fwa/python';
@@ -199,21 +199,23 @@ async function main(): Promise<void> {
 
   send(0, { kind: 'Ready', root, database });
 
-  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  lines.on('line', (line) => {
-    const request = parseJson(realmRequest, line);
-    if (!request.ok) {
-      send(0, { kind: 'Fault', detail: `request: ${request.error.path}: expected ${request.error.expected}` });
-      return;
-    }
-    try {
-      handle(request.value);
-    } catch (cause) {
-      send(request.value.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the realm failed' });
-    }
-  });
-  // Crash-only (K1): when the agent goes away the realm is simply gone too. Committed data is in the database.
-  lines.on('close', () => process.exit(0));
+  onLines(
+    process.stdin,
+    (line) => {
+      const request = parseJson(realmRequest, line);
+      if (!request.ok) {
+        send(0, { kind: 'Fault', detail: `request: ${request.error.path}: expected ${request.error.expected}` });
+        return;
+      }
+      try {
+        handle(request.value);
+      } catch (cause) {
+        send(request.value.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the realm failed' });
+      }
+    },
+    // Crash-only (K1): when the agent goes away the realm is simply gone too. Committed data is in the database.
+    () => process.exit(0),
+  );
 }
 
 main().catch((cause: unknown) => refuse(cause instanceof Error ? cause.message : 'the realm could not start'));

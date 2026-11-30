@@ -9,12 +9,12 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { dirname } from 'node:path';
-import { createInterface } from 'node:readline';
 import { none, some } from '@fwa/core';
 import type { ExecRequest, FsReply, FsRequest, LayerId } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { realmMessage, realmRequest } from '@fwa/runtime';
 import type { HostCallRequest, ProcessResult, RealmMessageBody, RealmRequestBody, Workspace } from '@fwa/runtime';
+import { onLines } from './lines.ts';
 import { realmOptions } from './realm-options.ts';
 import type { RealmOptions } from './realm-options.ts';
 
@@ -92,8 +92,8 @@ export class NodeWorkspace implements Workspace {
       let ready = false;
 
       child.stderr?.on('data', (chunk: Buffer) => options.diagnostics(chunk.toString('utf8')));
-      const lines = createInterface({ input: child.stdout ?? process.stdin, crlfDelay: Infinity });
-      lines.on('line', (line) => {
+      if (child.stdout === null) throw new Error('the realm has no output channel');
+      onLines(child.stdout, (line) => {
         const message = parseJson(realmMessage, line);
         if (!message.ok) {
           options.diagnostics(`realm sent something that does not parse at ${message.error.path}\n`);
@@ -118,7 +118,7 @@ export class NodeWorkspace implements Workspace {
         }
         realm.waiting.delete(id);
         waiting.settle(body);
-      });
+      }, () => undefined);
       child.on('exit', (code, signal) => {
         realm.alive = false;
         const cause = new Error(`the workspace realm ended (${signal ?? `exit code ${code}`})`);

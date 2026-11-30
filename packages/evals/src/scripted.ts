@@ -1,0 +1,78 @@
+// A scripted model (O6, design 13): replies come from a fixed script, so a
+// session is deterministic and needs no network. The reply is chosen by how
+// many assistant messages the request already holds, so the script continues
+// correctly after a restart.
+
+import { CallId, TokenCount, err, jsonPayload, ok } from '@fwa/core';
+import type { AssistantPart, ModelRequest, ProviderName } from '@fwa/core';
+import type { ModelProvider } from '@fwa/runtime';
+
+export type ScriptedPart = { readonly say: string } | { readonly call: string; readonly tool: string; readonly args: string };
+
+export interface ScriptedReply {
+  readonly parts: readonly ScriptedPart[];
+  /** Context size to report, so compaction can be exercised. */
+  readonly inputTokens: number;
+}
+
+export function reply(...parts: ScriptedPart[]): ScriptedReply {
+  return { parts, inputTokens: 100 };
+}
+
+export const say = (text: string): ScriptedPart => ({ say: text });
+export const call = (id: string, tool: string, args: object): ScriptedPart => ({ call: id, tool, args: JSON.stringify(args) });
+
+function tokens(value: number): TokenCount {
+  if (TokenCount.is(value)) return value;
+  throw new Error(`not a token count: ${value}`);
+}
+
+export interface Scripted {
+  readonly provider: ModelProvider;
+  /** Every request the provider received, in order. */
+  readonly requests: ModelRequest[];
+}
+
+export function scriptedProvider(name: ProviderName, script: readonly ScriptedReply[]): Scripted {
+  const requests: ModelRequest[] = [];
+  return {
+    requests,
+    provider: {
+      name,
+      call: async (request, context) => {
+        requests.push(request);
+        if (request.purpose === 'Summary') {
+          return ok({
+            parts: [{ kind: 'Text', text: 'Goal: scripted. Decisions: none. Files touched: none. Open work: none. State: none.' }],
+            stop: { kind: 'EndTurn' },
+            usage: { input: tokens(50), output: tokens(20), cacheRead: tokens(0), cacheWrite: tokens(0) },
+          });
+        }
+        const turn = request.items.filter((item) => item.kind === 'Assistant').length;
+        const scripted = script[turn];
+        if (scripted === undefined) {
+          return err({ kind: 'ProviderError', status: 500, detail: `the script has no reply number ${turn + 1}`, retried: 0 });
+        }
+        const parts: AssistantPart[] = [];
+        let calls = 0;
+        for (const part of scripted.parts) {
+          if ('say' in part) {
+            context.onDelta(part.say);
+            parts.push({ kind: 'Text', text: part.say });
+          } else {
+            const id = CallId.parse(part.call);
+            if (!id.ok) throw new Error(`script: bad call id ${part.call}`);
+            const args = jsonPayload(part.args);
+            parts.push({ kind: 'ToolUse', call: id.value, name: part.tool, args, invocation: context.parseToolCall(part.tool, args) });
+            calls++;
+          }
+        }
+        return ok({
+          parts,
+          stop: calls > 0 ? { kind: 'ToolUse' } : { kind: 'EndTurn' },
+          usage: { input: tokens(scripted.inputTokens), output: tokens(10), cacheRead: tokens(0), cacheWrite: tokens(0) },
+        });
+      },
+    },
+  };
+}

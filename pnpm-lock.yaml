@@ -41,6 +41,45 @@ importers:
         specifier: workspace:*
         version: link:../core
 
+  packages/evals:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../core
+      '@fwa/egress':
+        specifier: workspace:*
+        version: link:../egress
+      '@fwa/host-node':
+        specifier: workspace:*
+        version: link:../host-node
+      '@fwa/provider-anthropic':
+        specifier: workspace:*
+        version: link:../provider-anthropic
+      '@fwa/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@fwa/self':
+        specifier: workspace:*
+        version: link:../self
+
+  packages/ext:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../core
+      '@fwa/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@fwa/wasm-tools':
+        specifier: workspace:*
+        version: link:../wasm-tools
+
   packages/facts:
     dependencies:
       '@fwa/codec':
@@ -64,6 +103,9 @@ importers:
       '@fwa/egress':
         specifier: workspace:*
         version: link:../egress
+      '@fwa/ext':
+        specifier: workspace:*
+        version: link:../ext
       '@fwa/provider-anthropic':
         specifier: workspace:*
         version: link:../provider-anthropic
@@ -76,6 +118,9 @@ importers:
       '@fwa/runtime':
         specifier: workspace:*
         version: link:../runtime
+      '@fwa/self':
+        specifier: workspace:*
+        version: link:../self
       '@fwa/tools':
         specifier: workspace:*
         version: link:../tools
@@ -139,9 +184,21 @@ importers:
       '@fwa/egress':
         specifier: workspace:*
         version: link:../egress
+      '@fwa/self':
+        specifier: workspace:*
+        version: link:../self
       '@fwa/tools':
         specifier: workspace:*
         version: link:../tools
+
+  packages/self:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/tools:
     dependencies:

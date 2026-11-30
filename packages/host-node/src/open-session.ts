@@ -1,0 +1,230 @@
+// Opening a session on Node: the store, the confined workspace realm, the
+// egress proxy, the provider adapters and the hook runner, wired to one
+// `Session`. Opening is also how a stopped or crashed session comes back (K2).
+
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { SessionId, WorkspacePath, textPayload } from '@fwa/core';
+import type { Identity, LayerId } from '@fwa/core';
+import { generatePrelude, generateStubs } from '@fwa/codemode';
+import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
+import { createHookRunner } from '@fwa/ext';
+import { PYODIDE_PINS } from '@fwa/python';
+import { Session, configCodec, describeConfigError, parseConfig } from '@fwa/runtime';
+import type { Config, ModelProvider, SessionNotice, Telemetry } from '@fwa/runtime';
+import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';
+import type { SourceFile } from '@fwa/self';
+import { agentTools, createRegistry, execTools, fileTools } from '@fwa/tools';
+import type { ToolHost, ToolRegistry } from '@fwa/tools';
+import { compileQuickJs, quickJsVersion, quickJsWasmSha256 } from '@fwa/wasm-tools';
+import { NodeWorkspace } from './node-workspace.ts';
+import { nodeTimers } from './ports.ts';
+import { openSqliteStore } from './sqlite-store.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, '../../..');
+
+/** The Node host's manifest (P7): every tool this build can run. The shell is not among them. */
+export function nodeToolRegistry(): ToolRegistry<ToolHost> {
+  return createRegistry<ToolHost>([...fileTools, ...execTools.filter((tool) => tool.descriptor.name !== 'shell'), ...agentTools]);
+}
+
+const EXEC_TOOLS = ['run_code', 'run_python', 'shell'];
+
+export interface NodeSessionOptions {
+  /** Where the session lives: its event store and its workspace database. Created if absent. */
+  readonly directory: string;
+  readonly session: string;
+  /** The configuration, as JSON text. Parsed once, here (19.2). */
+  readonly configText: string;
+  /** Where secret values are read from, by the egress proxy alone (24.4). */
+  readonly environment: { readonly [name: string]: string | undefined };
+  /** The network transport under the egress proxy. Nothing else in the agent opens a connection (E1). */
+  readonly fetch: typeof fetch;
+  readonly providers: readonly ModelProvider[];
+  readonly telemetry: Telemetry;
+  readonly notify: (notice: SessionNotice) => void;
+  readonly diagnostics: (text: string) => void;
+}
+
+export interface NodeSession {
+  readonly session: Session;
+  readonly workspace: NodeWorkspace;
+  readonly config: Config;
+  readonly manifestJson: string;
+}
+
+function walk(directory: string, accept: (path: string) => boolean): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(directory).sort()) {
+    if (entry === 'node_modules' || entry.startsWith('.')) continue;
+    const full = join(directory, entry);
+    if (statSync(full).isDirectory()) out.push(...walk(full, accept));
+    else if (accept(full)) out.push(full);
+  }
+  return out;
+}
+
+function readSources(): SourceFile[] {
+  const files: SourceFile[] = [];
+  for (const packageName of readdirSync(join(repoRoot, 'packages')).sort()) {
+    const source = join(repoRoot, 'packages', packageName, 'src');
+    try {
+      statSync(source);
+    } catch {
+      continue;
+    }
+    for (const file of walk(source, (path) => path.endsWith('.ts'))) {
+      files.push({ path: relative(join(repoRoot, 'packages'), file), text: readFileSync(file, 'utf8') });
+    }
+  }
+  return files;
+}
+
+function readIdentity(): Identity {
+  const root: unknown = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
+  const version = typeof root === 'object' && root !== null && 'version' in root && typeof root.version === 'string' ? root.version : '0.0.0';
+  let commit: string;
+  try {
+    commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    commit = 'unversioned';
+  }
+  return { name: 'fun-with-agents', version, commit, host: 'node' };
+}
+
+function packages(): { name: string; version: string }[] {
+  return readdirSync(join(repoRoot, 'packages'))
+    .sort()
+    .map((name) => {
+      const manifest: unknown = JSON.parse(readFileSync(join(repoRoot, 'packages', name, 'package.json'), 'utf8'));
+      const read = (key: string): string => (typeof manifest === 'object' && manifest !== null && key in manifest ? String(Reflect.get(manifest, key)) : '');
+      return { name: read('name'), version: read('version') };
+    });
+}
+
+function workspacePath(text: string): WorkspacePath {
+  const parsed = WorkspacePath.parse(text);
+  if (parsed.ok) return parsed.value;
+  throw new Error(`not a workspace path: ${text}`);
+}
+
+/** Fills a new workspace: the working tree's directories, the `/self` mount and the `/tools` stubs. */
+async function populate(workspace: NodeWorkspace, layer: LayerId, config: Config, manifestJson: string, sources: readonly SourceFile[], stubs: readonly { path: string; text: string }[]): Promise<void> {
+  const made = new Set<string>(['/']);
+  const ensure = async (directory: string): Promise<void> => {
+    if (made.has(directory)) return;
+    await ensure(dirname(directory));
+    const reply = await workspace.fs({ kind: 'MakeDirectory', layer, path: workspacePath(directory) });
+    if (reply.kind === 'FsFailed' && reply.error.kind !== 'AlreadyExists') throw new Error(`could not create ${directory}: ${reply.error.kind}`);
+    made.add(directory);
+  };
+  const write = async (path: string, text: string): Promise<void> => {
+    await ensure(dirname(path));
+    const reply = await workspace.fs({ kind: 'Write', layer, path: workspacePath(path), content: textPayload(text), mode: 'CreateOrOverwrite' });
+    if (reply.kind === 'FsFailed') throw new Error(`could not write ${path}: ${reply.error.kind}`);
+  };
+  for (const directory of [config.workingDirectory, '/.agent/offload', '/.agent/site-packages', '/memory', '/self/runtime', '/tools']) await ensure(directory);
+  // Indented, so it can be read a part at a time.
+  await write('/self/manifest.json', JSON.stringify(JSON.parse(manifestJson), null, 2));
+  await write('/self/docs/DESIGN.md', readFileSync(join(repoRoot, 'docs/DESIGN.md'), 'utf8'));
+  for (const source of sources) await write(`/self/src/${source.path}`, source.text);
+  for (const stub of stubs) await write(stub.path, stub.text);
+}
+
+export async function openNodeSession(options: NodeSessionOptions): Promise<NodeSession> {
+  const tools = nodeToolRegistry();
+  const parsed = parseConfig(options.configText, tools.descriptors);
+  if (!parsed.ok) throw new Error(describeConfigError(parsed.error));
+  const config = parsed.value;
+  const session = SessionId.parse(options.session);
+  if (!session.ok) throw new Error(`session name: expected ${session.error.expected}`);
+
+  mkdirSync(join(options.directory, 'workspace'), { recursive: true });
+  const store = openSqliteStore(join(options.directory, 'session.sqlite'));
+
+  const identity = readIdentity();
+  const sources = readSources();
+  const manifest = buildManifest({
+    identity,
+    packages: packages(),
+    executors: [
+      { name: 'quickjs', version: quickJsVersion, sha256: quickJsWasmSha256 },
+      { name: 'pyodide', version: PYODIDE_PINS.version, sha256: PYODIDE_PINS.wasm },
+    ],
+    tools: tools.descriptors,
+    pythonPackages: [],
+    configShape: configCodec.shape,
+    documents: ['DESIGN.md'],
+    sources,
+  });
+  const manifestJson = selfManifestCodec.encode(manifest);
+
+  const callable = tools.descriptors.filter((descriptor) => !EXEC_TOOLS.includes(descriptor.name));
+  const prelude = generatePrelude(callable);
+  const require = createRequire(join(repoRoot, 'packages/python/package.json'));
+  const pyodide = dirname(require.resolve('pyodide/package.json'));
+  const quickjsPath = join(repoRoot, 'packages/wasm-tools/dist/quickjs.wasm');
+
+  const opened = await NodeWorkspace.open({
+    node: process.execPath,
+    realmModule: join(here, 'realm-main.ts'),
+    readable: [repoRoot],
+    realm: {
+      database: join(options.directory, 'workspace', 'workspace.sqlite'),
+      pageCacheBytes: config.filesystem.pageCacheBytes,
+      maxFileBytes: config.filesystem.maxFileBytes,
+      maxLayerDepth: config.filesystem.maxLayerDepth,
+      stackBytes: 256 * 1024,
+      quickjsWasm: quickjsPath,
+      python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },
+      sitePackages: '/.agent/site-packages',
+      workspaceMount: config.workingDirectory,
+    },
+    prelude: () => prelude,
+    hardKillGraceMs: 2_000,
+    diagnostics: options.diagnostics,
+  });
+  if (opened.database === 'Created') {
+    await populate(opened.workspace, opened.root, config, manifestJson, sources, generateStubs(callable));
+  }
+
+  const zero = { requests: 0, bytes: 0, spend: 0 };
+  const egress = createEgressProxy({
+    parameters: config.egress,
+    secrets: environmentSecrets(config.secrets.names, options.environment),
+    transport: fetchTransport(options.fetch),
+    initialUsage: { session: zero, perRole: [] },
+  });
+
+  const hooks = createHookRunner({
+    quickjs: await compileQuickJs(readFileSync(quickjsPath)),
+    hooks: config.hooks.map((hook) => ({ name: hook.name, source: hook.source })),
+    memoryBytes: 16 * 1024 * 1024,
+    stackBytes: 256 * 1024,
+    now: () => Date.now(),
+  });
+
+  const running = new Session({
+    config,
+    identity,
+    session: session.value,
+    store,
+    timers: nodeTimers,
+    telemetry: options.telemetry,
+    workspace: opened.workspace,
+    hooks,
+    egress,
+    providers: options.providers,
+    tools,
+    manifest: summariseManifest(manifest),
+    initialLayer: opened.root,
+    notify: options.notify,
+  });
+  running.start();
+  return { session: running, workspace: opened.workspace, config, manifestJson };
+}
+
