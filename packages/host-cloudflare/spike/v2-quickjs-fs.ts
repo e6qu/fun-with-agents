@@ -61,7 +61,7 @@ mkdirSync(join(directory, 'objects-outer'));
 const quickjs = readFileSync(here('../../wasm-tools/dist/quickjs.wasm'));
 const workspace = await bundleWorker(here('./v2-workspace.ts'), ['./quickjs.wasm']);
 const outer = await bundleWorker(here('./facet-host.ts'), []);
-const facet = facetEntry([{ name: 'quickjs.wasm', kind: 'wasm' }]);
+const facet = facetEntry([{ name: 'quickjs.wasm', kind: 'wasm' }], []);
 writeFileSync(join(directory, 'quickjs.wasm'), quickjs);
 writeFileSync(join(directory, 'worker.js'), workspace);
 writeFileSync(join(directory, 'facet-host.js'), outer);

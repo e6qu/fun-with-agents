@@ -24,14 +24,14 @@ export interface FacetHost {
 }
 
 /** `modules` is the whole workspace Worker; its entry is `worker.js`. */
-export function facetHost(compatibilityDate: string, modules: { readonly [name: string]: unknown }): FacetHost {
+export function facetHost(compatibilityDate: string, compatibilityFlags: readonly string[], modules: { readonly [name: string]: unknown }): FacetHost {
   class Host extends DurableObject<Environment> {
     async fetch(request: Request): Promise<Response> {
       // A request may ask for the workspace to be loaded under a processor-time limit, to see what the loader does with one.
       const cpuMs = new URL(request.url).searchParams.get('cpuMs');
       const name = cpuMs === null ? 'workspace' : `workspace-limited-${cpuMs}`;
       const worker = this.env.LOADER.get(name, () => {
-        const code = { compatibilityDate, mainModule: 'worker.js', modules, globalOutbound: null, env: {} };
+        const code = { compatibilityDate, compatibilityFlags, mainModule: 'worker.js', modules, globalOutbound: null, env: {} };
         return cpuMs === null ? code : { ...code, limits: { cpuMs: Number(cpuMs) } };
       });
       const facet = this.ctx.facets.get(name, () => ({ class: worker.getDurableObjectClass('Workspace') }));

@@ -18,6 +18,7 @@ export interface LoadedWorker {
 
 export interface WorkerCode {
   readonly compatibilityDate: string;
+  readonly compatibilityFlags: readonly string[];
   readonly mainModule: string;
   /** Text is an ES module; a compiled WebAssembly module is passed as it is. */
   readonly modules: { readonly [name: string]: unknown };

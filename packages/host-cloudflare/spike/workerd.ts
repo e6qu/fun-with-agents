@@ -60,26 +60,29 @@ export async function bundleWorker(entry: string, external: readonly string[]): 
   return output.contents;
 }
 
-/** A module of the workspace Worker other than its entry: compiled WebAssembly, or bytes. */
+/** A module of the workspace Worker other than its entry: compiled WebAssembly, bytes, or another ES module. */
 export interface FacetModule {
   readonly name: string;
-  readonly kind: 'wasm' | 'data';
+  readonly kind: 'wasm' | 'data' | 'esModule';
 }
 
 /**
  * The entry module of the outer Worker of the facet form, and the module list
  * for its configuration. The entry imports the workspace Worker's bundle as
  * text and its other modules as the platform loaded them, and hands them to
- * `facet-host.ts`, which gives them to the Worker loader.
+ * `facet-host.ts`, which gives them to the Worker loader together with the
+ * workspace Worker's compatibility flags.
  */
-export function facetEntry(modules: readonly FacetModule[]): { readonly entry: string; readonly configModules: string } {
-  const imports = modules.map((module, index) => `import m${index} from './${module.name}';`).join('\n');
-  // Bytes are named as such for the loader; a compiled module is passed as it is.
-  const passed = modules.map((module, index) => `${JSON.stringify(module.name)}: ${module.kind === 'wasm' ? `m${index}` : `{ data: m${index} }`}`).join(', ');
+export function facetEntry(modules: readonly FacetModule[], workspaceFlags: readonly string[]): { readonly entry: string; readonly configModules: string } {
+  // The outer Worker must not run the workspace's ES modules itself, so it holds them as text under another name.
+  const held = (module: FacetModule): string => (module.kind === 'esModule' ? `${module.name}.txt` : module.name);
+  const imports = modules.map((module, index) => `import m${index} from './${held(module)}';`).join('\n');
+  // Bytes are named as such for the loader; a compiled module and the text of an ES module are passed as they are.
+  const passed = modules.map((module, index) => `${JSON.stringify(module.name)}: ${module.kind === 'data' ? `{ data: m${index} }` : `m${index}`}`).join(', ');
   const entry = `import { facetHost } from './facet-host.js';
 import code from './worker.txt';
 ${imports}
-const made = facetHost(${JSON.stringify(compatibilityDate())}, { 'worker.js': code, ${passed} });
+const made = facetHost(${JSON.stringify(compatibilityDate())}, ${JSON.stringify(workspaceFlags)}, { 'worker.js': code, ${passed} });
 export const Host = made.Host;
 export default made.handler;
 `;
@@ -87,7 +90,7 @@ export default made.handler;
     '(name = "outer.js", esModule = embed "outer.js")',
     '(name = "facet-host.js", esModule = embed "facet-host.js")',
     '(name = "worker.txt", text = embed "worker.js")',
-    ...modules.map((module) => `(name = ${JSON.stringify(module.name)}, ${module.kind} = embed ${JSON.stringify(module.name)})`),
+    ...modules.map((module) => `(name = ${JSON.stringify(held(module))}, ${module.kind === 'esModule' ? 'text' : module.kind} = embed ${JSON.stringify(module.name)})`),
   ].join(',\n    ');
   return { entry, configModules };
 }

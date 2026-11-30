@@ -113,6 +113,9 @@ importers:
         specifier: workspace:*
         version: link:../workspace-host
     devDependencies:
+      pyodide:
+        specifier: 314.0.8
+        version: 314.0.8
       workerd:
         specifier: 1.20261129.1
         version: 1.20261129.1

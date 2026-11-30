@@ -21,3 +21,18 @@ declare module '*.wasm' {
   const module: unknown;
   export default module;
 }
+
+// A module the driver writes: a package's compiled libraries, each a module the platform compiled at load.
+declare module '*.libraries.js' {
+  export const libraries: readonly { readonly path: string; readonly module: unknown }[];
+}
+
+// Files loaded as bytes.
+declare module '*.zip' {
+  const bytes: unknown;
+  export default bytes;
+}
+declare module '*.bin' {
+  const bytes: unknown;
+  export default bytes;
+}
