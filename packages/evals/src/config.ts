@@ -37,6 +37,8 @@ export const ALL_TOOLS = [
   'run_python',
   'shell',
   'install',
+  'git_fetch',
+  'git_push',
   'web_fetch',
   'spawn',
   'spawn_workflow',
@@ -132,6 +134,8 @@ export function exampleConfig(options: ExampleOptions): string {
       shell: options.tools.includes('shell') ? 'on' : 'off',
       // The release of the interpreter this build pins; its lock file names the wheels.
       pythonWheels: { baseUrl: 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/' },
+      // No rule below allows a git remote: an operator adds one per host and repository path.
+      git: { maxPackBytes: 10_000_000, fetchDepth: 1, maxDeltaDepth: 50, maxUnpackedBytes: 200_000_000, identity: { name: 'fwa agent', email: 'agent@fwa.invalid' } },
       hooks: options.hooks.map((hook) => ({ ...hook, filter: { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } } })),
       egress: {
         rules: [

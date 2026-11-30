@@ -22,6 +22,8 @@
         "run_python",
         "shell",
         "install",
+        "git_fetch",
+        "git_push",
         "web_fetch",
         "spawn",
         "spawn_workflow",
@@ -402,6 +404,16 @@
   "shell": "on",
   "pythonWheels": {
     "baseUrl": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/"
+  },
+  "git": {
+    "maxPackBytes": 10000000,
+    "fetchDepth": 1,
+    "maxDeltaDepth": 50,
+    "maxUnpackedBytes": 200000000,
+    "identity": {
+      "name": "fwa agent",
+      "email": "agent@fwa.invalid"
+    }
   },
   "hooks": [],
   "egress": {

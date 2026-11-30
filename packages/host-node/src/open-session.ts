@@ -19,7 +19,7 @@ import type { Config, ModelProvider, SessionNotice, SessionToolHost, Store, Tele
 import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { SourceFile } from '@fwa/self';
 import { PositiveInt, ProjectMemory, openNodeSqlStore } from '@fwa/facts';
-import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, installTools, memoryTools, toolSearch } from '@fwa/tools';
+import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, gitTools, installTools, memoryTools, toolSearch } from '@fwa/tools';
 import type { BuiltinTool, ToolRegistry } from '@fwa/tools';
 import type { EgressProxy } from '@fwa/egress';
 import { compileQuickJs, quickJsVersion, quickJsWasmSha256 } from '@fwa/wasm-tools';
@@ -33,7 +33,7 @@ const repoRoot = resolve(here, '../../..');
 
 /** This build's own tools, apart from the search over the whole manifest. */
 function ownTools(): readonly BuiltinTool<SessionToolHost>[] {
-  return [...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, factsIndexTool, ...installTools, ...memoryTools, ...skillTools, ...pluginTools];
+  return [...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, factsIndexTool, ...installTools, ...gitTools, ...memoryTools, ...skillTools, ...pluginTools];
 }
 
 /**
@@ -53,8 +53,11 @@ function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[]): ToolR
 /**
  * Tools a program cannot call: those that start programs, and those that start
  * or steer other agents. A plugin call starts a program in the same realm.
+ * The git tools are here as well: each holds the realm for the whole of an
+ * unpack while the calling program's time limit runs, and a fault in one ends
+ * the realm, and the program with it.
  */
-const EXEC_TOOLS = ['run_code', 'run_python', 'shell', 'install', 'spawn', 'spawn_workflow', 'send', 'wait', 'cancel', 'list_agents', 'diff_child', 'merge_child', 'plugin_call'];
+const EXEC_TOOLS = ['run_code', 'run_python', 'shell', 'install', 'git_fetch', 'git_push', 'spawn', 'spawn_workflow', 'send', 'wait', 'cancel', 'list_agents', 'diff_child', 'merge_child', 'plugin_call'];
 
 /** Where installed Python packages live, inside every layer. */
 const SITE_PACKAGES = '/.agent/site-packages';

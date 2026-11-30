@@ -42,7 +42,7 @@ import type { Codec, client } from '@fwa/codec';
 import type { EgressProxy } from '@fwa/egress';
 import { bugRecordCodec, coreFaultRecord } from '@fwa/self';
 import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
-import type { CallContext, FactsPort, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry } from '@fwa/tools';
+import type { CallContext, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry } from '@fwa/tools';
 import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
 import { agentParameters, publicConfigJson } from './config.ts';
@@ -67,7 +67,8 @@ export type SessionNotice =
  */
 export type SessionToolHost = ToolHost &
   IndexHost &
-  InstallHost & {
+  InstallHost &
+  GitHost & {
     readonly workspace: Workspace;
     readonly egress: EgressProxy;
     readonly config: Config;
@@ -873,6 +874,10 @@ export class Session {
       config,
       facts: this.deps.facts,
       installPackages: (names, call) => this.deps.packages.install(names, call.layer, call.fetch),
+      git: {
+        settings: { ...config.git, maxFileBytes: config.filesystem.maxFileBytes },
+        realm: (request) => this.deps.workspace.git(request),
+      },
       sandbox: {
         access: (agent) => programAccess(this.agent(agent).parameters),
         fs: (request) => this.deps.workspace.fs(request),
