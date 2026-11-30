@@ -32,7 +32,10 @@ const lookup: ToolDescriptor = {
 };
 
 const directory = tempDirectory('indexers');
-const opened = await NodeWorkspace.open(workspaceOptions(directory, generatePrelude([lookup])));
+// A long grace before the hard kill: loading the TypeScript compiler into the engine is one step
+// that cannot be interrupted, and the test below needs the indexer's own time limit to end the run,
+// not the kill, however slow the machine is.
+const opened = await NodeWorkspace.open(workspaceOptions(directory, generatePrelude([lookup]), { hardKillGraceMs: 120_000 }));
 const { workspace, root } = opened;
 after(() => workspace.terminate());
 

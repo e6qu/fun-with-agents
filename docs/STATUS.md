@@ -158,7 +158,7 @@ alone.
 
 | # | State |
 |---|---|
-| M0 | Repo and CI workflow in place. Spikes done for V1, V2 and V10 (local workerd), V3 (Chromium), V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow has not run yet: GitHub has kept every run queued. |
+| M0 | Repo and CI workflow in place. Spikes done for V1, V2 and V10 (local workerd), V3 (Chromium), V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow runs both jobs on every push. |
 | M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Not done: the browser host, the relay, the evaluation harness beyond the tests, a run against live models. |
 | M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. Not done: WASI tools, wheels that are shared libraries (so scipy cannot be installed). |
 | M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), the fact graph with its tools, vocabulary and map view, the two code indexers behind `facts_index`, and the system graph (F8) work on Node. Not done: prompt-cache measurements, and the with/without-facts cost comparison. |
@@ -294,6 +294,11 @@ alone.
 - **A predicate the design's seed list does not name: `indexed_by`.** It records that
   a file's content was read by an indexer version, so that a file with nothing in it
   to report is still known to have been read.
+- **Loading the TypeScript compiler into the indexer's engine cannot be interrupted.**
+  It is one parse of about 9 MB of JavaScript, one to two seconds on a laptop and
+  longer on a slow machine. A time limit that falls inside it takes effect when the
+  load ends; if `processKillGraceMs` is shorter than what is left of the load, the
+  hard kill ends the run first, and the result is `Killed`, not `LimitExceeded`.
 - **A new required setting, `processKillGraceMs`**, and two start-up checks: the
   deadlines for running a program and for a file operation must exceed the program
   time limit plus that grace period.

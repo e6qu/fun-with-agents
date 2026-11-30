@@ -9,9 +9,20 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { emptyTrees, MIB, run, text } from './support/harness.ts';
 
+/**
+ * A time limit the interpreter can start within on this machine: the limit runs
+ * from the call, so it includes the start, and the start is slower on a busy
+ * machine. Measured, not guessed, so that the program is running when it ends.
+ */
+async function limitPastStart(t: Parameters<typeof emptyTrees>[0]): Promise<number> {
+  const idle = await run({ ...emptyTrees(t), code: 'pass' });
+  assert.deepEqual(idle.end, { kind: 'Exited', code: 0 });
+  return Math.ceil(3_000 + 3 * idle.usage.startMs);
+}
+
 test('V8 deadline: a pure-Python busy loop is stopped and reported as LimitExceeded{Time}', async (t) => {
   const trees = emptyTrees(t);
-  const wallMs = 6_000;
+  const wallMs = await limitPastStart(t);
   const started = performance.now();
   const result = await run({ ...trees, code: 'print("started", flush=True)\nwhile True: pass', wallMs });
   const elapsed = performance.now() - started;
@@ -26,7 +37,7 @@ test('V8 deadline: a pure-Python busy loop is stopped and reported as LimitExcee
 
 test('V8 deadline: a program that catches the interrupt is interrupted again', async (t) => {
   const trees = emptyTrees(t);
-  const wallMs = 6_000;
+  const wallMs = await limitPastStart(t);
   const started = performance.now();
   const result = await run({
     ...trees,
