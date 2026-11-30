@@ -165,3 +165,23 @@ test('a tree that cannot be mounted is a crash with a reason, not a program resu
   assert.match(result.end.detail, /the root of the SyncFs is missing/);
   assert.equal(text(result.stdout), '');
 });
+
+test('a program run with a host function exchanges text with it; one run without has no such name', async (t) => {
+  const trees = emptyTrees(t);
+  const heard: string[] = [];
+  const result = await run({
+    ...trees,
+    code: 'reply = __fwa_host__("first")\nprint(__fwa_host__(reply + " and more"))',
+    hostCall: (message) => {
+      heard.push(message);
+      return `heard ${message}`;
+    },
+  });
+  assert.deepEqual(result.end, { kind: 'Exited', code: 0 });
+  assert.deepEqual(heard, ['first', 'heard first and more']);
+  assert.equal(text(result.stdout), 'heard heard first and more\n');
+
+  const without = await run({ ...trees, code: 'print(__fwa_host__("anything"))' });
+  assert.deepEqual(without.end, { kind: 'Exited', code: 1 });
+  assert.match(text(without.stderr), /NameError: name '__fwa_host__' is not defined/);
+});

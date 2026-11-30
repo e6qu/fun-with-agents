@@ -96,6 +96,7 @@ export interface RunRequest {
   readonly wallMs?: number;
   readonly memoryBytes?: number;
   readonly outputBytes?: number;
+  readonly hostCall?: (message: string) => string;
 }
 
 export async function run(request: RunRequest): Promise<PythonRun> {
@@ -111,6 +112,7 @@ export async function run(request: RunRequest): Promise<PythonRun> {
       outputBytes: count(request.outputBytes ?? ROOMY.outputBytes),
     },
     nowMs: () => performance.now(),
+    hostCall: request.hostCall === undefined ? { kind: 'None' } : { kind: 'Some', value: request.hostCall },
   });
 }
 
