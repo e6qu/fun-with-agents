@@ -1,13 +1,15 @@
+// The realm, on whichever of the two runtimes runs this file. What is particular
+// to a runtime, its containment, is tested in `test-node/containment.test.ts`
+// and `test-deno/containment.test.ts`, each run by its own runtime only.
+
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { Count, EffectId, Millis, ToolName, ToolSource, WorkspacePath, textPayload, utf8Decode } from '@fwa/core';
 import type { ExecRequest, FsRequest, LayerId, ToolDescriptor } from '@fwa/core';
 import { generatePrelude } from '@fwa/codemode';
 import type { HostCallRequest } from '@fwa/runtime';
-import { NodeWorkspace, confinement } from '../src/index.ts';
+import { NodeWorkspace } from '../src/index.ts';
 import { tempDirectory, workspaceOptions } from './support.ts';
 
 function must<T>(result: { ok: true; value: T } | { ok: false }): T {
@@ -66,48 +68,6 @@ test('the realm starts contained, creates its database and serves file operation
   const read = await fs({ kind: 'Read', layer: root, path: path('/workspace/hello.txt'), range: { kind: 'Whole' } });
   assert.ok(read.kind === 'ReadDone');
   assert.equal(text(read.content.bytes), 'hello realm');
-});
-
-test('section 11: a process started the way the realm is cannot reach the network, other files, or start processes', () => {
-  const probe = join(directory, 'probe.mjs');
-  writeFileSync(
-    probe,
-    `const tries = {
-  fetch: () => fetch('https://example.com'),
-  socket: async () => { const net = await import('node:net'); await new Promise((ok, no) => { const s = net.connect(443, '93.184.216.34'); s.on('connect', ok); s.on('error', no); }); },
-  dns: async () => (await import('node:dns/promises')).lookup('example.com'),
-  child: async () => (await import('node:child_process')).execSync('echo hi'),
-  worker: async () => new (await import('node:worker_threads')).Worker('1', { eval: true }),
-  readOutside: async () => (await import('node:fs')).readFileSync('/etc/hostname'),
-  writeOutside: async () => (await import('node:fs')).writeFileSync('/tmp/fwa-escape', 'x'),
-  environment: async () => { if (Object.keys(process.env).length > 0) return; throw new Error('empty'); },
-};
-const out = {};
-for (const [name, run] of Object.entries(tries)) { try { await run(); out[name] = 'ALLOWED'; } catch { out[name] = 'denied'; } }
-console.log(JSON.stringify(out));`,
-  );
-  const options = workspaceOptions(directory, prelude);
-  const result = spawnSync(process.execPath, [...confinement(options), probe], { env: {}, encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), {
-    fetch: 'denied',
-    socket: 'denied',
-    dns: 'denied',
-    child: 'denied',
-    worker: 'denied',
-    readOutside: 'denied',
-    writeOutside: 'denied',
-    environment: 'denied',
-  });
-});
-
-test('the realm refuses to start when it is not contained (S6)', async () => {
-  const other = tempDirectory('uncontained');
-  const options = workspaceOptions(other, prelude);
-  // Started without the permission model: the realm must notice and refuse.
-  const result = spawnSync(process.execPath, ['--no-warnings', options.realmModule, JSON.stringify(options.realm)], { env: {}, encoding: 'utf8' });
-  assert.equal(result.status, 1);
-  assert.match(result.stdout, /"kind":"Fault","detail":"containment: the permission model is not enabled"/);
 });
 
 test('JavaScript runs in QuickJS: return value, console output, deterministic clock and randomness', async () => {

@@ -4,6 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { agentProcess } from '@fwa/host-node/testing';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
 import type { ScriptedReply } from '../src/index.ts';
 import { log, open, readFile, settled, tempDirectory } from './support.ts';
@@ -17,7 +18,9 @@ function runUntilKilled(directory: string, script: readonly ScriptedReply[], die
   const scriptFile = join(directory, 'script.json');
   writeFileSync(configFile, config);
   writeFileSync(scriptFile, JSON.stringify(script));
-  const result = spawnSync(process.execPath, ['--no-warnings', driver, directory, configFile, scriptFile, 'Do the work.', dieAt], { encoding: 'utf8', timeout: 60_000 });
+  // On Deno the driver runs with the permissions the launcher gives the agent, so this also shows they are enough.
+  const started = agentProcess(driver, [directory, configFile, scriptFile, 'Do the work.', dieAt], directory, configFile);
+  const result = spawnSync(started.command, started.args, { encoding: 'utf8', timeout: 60_000 });
   assert.equal(result.signal, 'SIGKILL', `the driver should die by SIGKILL at ${dieAt}; stderr: ${result.stderr}`);
   return result.stdout.split('\n').filter((line) => line !== '');
 }

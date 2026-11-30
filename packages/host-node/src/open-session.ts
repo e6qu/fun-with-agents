@@ -1,8 +1,7 @@
-// Opening a session on Node: the store, the confined workspace realm, the
-// egress proxy, the provider adapters and the hook runner, wired to one
+// Opening a session on Node or Deno: the store, the confined workspace realm,
+// the egress proxy, the provider adapters and the hook runner, wired to one
 // `Session`. Opening is also how a stopped or crashed session comes back (K2).
 
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -23,6 +22,7 @@ import type { FactsHost, ToolHost, ToolRegistry } from '@fwa/tools';
 import { compileQuickJs, quickJsVersion, quickJsWasmSha256 } from '@fwa/wasm-tools';
 import { NodeWorkspace } from './node-workspace.ts';
 import { nodeTimers } from './ports.ts';
+import type { RuntimeHost } from './runtime-host.ts';
 import { openSqliteStore } from './sqlite-store.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -37,6 +37,8 @@ export function nodeToolRegistry(): ToolRegistry<ToolHost & FactsHost> {
 const EXEC_TOOLS = ['run_code', 'run_python', 'shell', 'spawn', 'spawn_workflow', 'send', 'wait', 'cancel', 'list_agents', 'diff_child', 'merge_child'];
 
 export interface NodeSessionOptions {
+  /** The runtime this process runs on, as the entry point that was started knows it (P3). */
+  readonly host: RuntimeHost;
   /** Where the session lives: its event store and its workspace database. Created if absent. */
   readonly directory: string;
   readonly session: string;
@@ -86,16 +88,11 @@ function readSources(): SourceFile[] {
   return files;
 }
 
-function readIdentity(): Identity {
+function readIdentity(host: RuntimeHost): Identity {
   const root: unknown = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
   const version = typeof root === 'object' && root !== null && 'version' in root && typeof root.version === 'string' ? root.version : '0.0.0';
-  let commit: string;
-  try {
-    commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch {
-    commit = 'unversioned';
-  }
-  return { name: 'fun-with-agents', version, commit, host: 'node' };
+  const commit = host.commit(repoRoot);
+  return { name: 'fun-with-agents', version, commit: commit.kind === 'Some' ? commit.value : 'unversioned', host: host.name };
 }
 
 function packages(): { name: string; version: string }[] {
@@ -148,7 +145,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
   mkdirSync(join(options.directory, 'workspace'), { recursive: true });
   const store = openSqliteStore(join(options.directory, 'session.sqlite'));
 
-  const identity = readIdentity();
+  const identity = readIdentity(options.host);
   const sources = readSources();
   const manifest = buildManifest({
     identity,
@@ -172,9 +169,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
   const quickjsPath = join(repoRoot, 'packages/wasm-tools/dist/quickjs.wasm');
 
   const opened = await NodeWorkspace.open({
-    node: process.execPath,
-    realmModule: join(here, 'realm-main.ts'),
-    readable: [repoRoot],
+    host: options.host,
     realm: {
       database: join(options.directory, 'workspace', 'workspace.sqlite'),
       pageCacheBytes: config.filesystem.pageCacheBytes,

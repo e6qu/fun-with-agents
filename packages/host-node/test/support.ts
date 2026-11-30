@@ -4,11 +4,15 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import type { NodeWorkspaceOptions } from '../src/index.ts';
+import { hostUnderTest } from '../src/testing.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const repoRoot = resolve(here, '../../..');
 const require = createRequire(join(repoRoot, 'packages/python/package.json'));
 const pyodide = dirname(require.resolve('pyodide/package.json'));
+
+/** The runtime these tests run on, and so the one the realm runs on. */
+export const host = hostUnderTest();
 
 export function tempDirectory(name: string): string {
   return mkdtempSync(join(tmpdir(), `fwa-${name}-`));
@@ -16,9 +20,7 @@ export function tempDirectory(name: string): string {
 
 export function workspaceOptions(directory: string, prelude: string, overrides: Partial<NodeWorkspaceOptions> = {}): NodeWorkspaceOptions {
   return {
-    node: process.execPath,
-    realmModule: join(repoRoot, 'packages/host-node/src/realm-main.ts'),
-    readable: [repoRoot],
+    host,
     realm: {
       database: join(directory, 'workspace.sqlite'),
       pageCacheBytes: 8 * 1024 * 1024,

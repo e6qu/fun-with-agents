@@ -6,7 +6,11 @@ import type { AgentEvent, AgentState, ContextItem } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { ModelProvider, SessionNotice } from '@fwa/runtime';
 import { openNodeSession, silentTelemetry } from '@fwa/host-node';
+import { hostUnderTest } from '@fwa/host-node/testing';
 import type { NodeSession } from '@fwa/host-node';
+
+/** The runtime these tests run on. */
+export const host = hostUnderTest();
 
 export function tempDirectory(name: string): string {
   return mkdtempSync(join(tmpdir(), `fwa-${name}-`));
@@ -24,6 +28,7 @@ export interface Opened extends NodeSession {
 export async function open(directory: string, configText: string, provider: ModelProvider, fetchFn: typeof fetch = offline, environment: { [name: string]: string } = {}): Promise<Opened> {
   const notices: SessionNotice[] = [];
   const opened = await openNodeSession({
+    host,
     directory,
     session: 'test',
     configText,

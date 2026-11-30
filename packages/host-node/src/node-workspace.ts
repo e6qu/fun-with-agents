@@ -1,6 +1,7 @@
-// The Workspace port on Node: the agent's side of the channel to the realm
-// process. It starts the realm confined (section 11), speaks newline-delimited
-// JSON with it, and parses every message it receives as untrusted input.
+// The Workspace port on Node and Deno: the agent's side of the channel to the
+// realm process. It starts the realm confined (section 11) the way the runtime
+// it was given says to, speaks newline-delimited JSON with it, and parses
+// every message it receives as untrusted input.
 //
 // The hard time limit is here (7.1): a program that outlives its limit by the
 // grace period gets the whole realm killed. Nothing committed is lost (S4);
@@ -8,7 +9,6 @@
 
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { dirname } from 'node:path';
 import { none, some } from '@fwa/core';
 import type { ExecRequest, FsReply, FsRequest, HostCallResult, LayerId } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
@@ -17,14 +17,11 @@ import type { HostCallRequest, ProcessResult, RealmMessageBody, RealmRequestBody
 import { onLines } from './lines.ts';
 import { realmOptions } from './realm-options.ts';
 import type { RealmOptions } from './realm-options.ts';
+import type { RuntimeHost } from './runtime-host.ts';
 
 export interface NodeWorkspaceOptions {
-  /** The Node binary to run the realm with. */
-  readonly node: string;
-  /** The realm's entry module. */
-  readonly realmModule: string;
-  /** Directories the realm may read: its own code and the executor binaries. */
-  readonly readable: readonly string[];
+  /** The runtime the agent runs on. It says how a realm is started confined. */
+  readonly host: RuntimeHost;
   readonly realm: RealmOptions;
   /** Returns the script that defines a program's `tools` object (section 10). */
   readonly prelude: () => string;
@@ -32,16 +29,6 @@ export interface NodeWorkspaceOptions {
   readonly hardKillGraceMs: number;
   /** Diagnostics the realm writes to its standard error. */
   readonly diagnostics: (text: string) => void;
-}
-
-/**
- * The flags that confine the realm (section 11): the permission model with
- * read access to the realm's code and write access to its database directory
- * only. Network, child processes, workers, native addons and WASI stay denied.
- */
-export function confinement(options: Pick<NodeWorkspaceOptions, 'readable' | 'realm'>): readonly string[] {
-  const directory = dirname(options.realm.database);
-  return ['--permission', ...options.readable.map((path) => `--allow-fs-read=${path}`), `--allow-fs-read=${directory}`, `--allow-fs-write=${directory}`, '--no-warnings'];
 }
 
 interface Waiting {
@@ -86,9 +73,10 @@ export class NodeWorkspace implements Workspace {
 
   private static spawn(options: NodeWorkspaceOptions): Promise<{ readonly realm: Realm; readonly root: LayerId; readonly database: 'Created' | 'Opened' }> {
     return new Promise((resolve, reject) => {
-      const args = [...confinement(options), options.realmModule, realmOptions.encode(options.realm)];
-      // An empty environment: no secret can be inherited (section 11).
-      const child = spawn(options.node, args, { env: {}, stdio: ['pipe', 'pipe', 'pipe'] });
+      const host = options.host;
+      const args = [...host.confinement(options.realm), host.realmModule, realmOptions.encode(options.realm)];
+      // The realm inherits nothing from the agent's environment: no secret can reach it that way (section 11).
+      const child = spawn(host.binary, args, { env: host.environment(options.realm), stdio: ['pipe', 'pipe', 'pipe'] });
       const realm: Realm = { child, waiting: new Map(), alive: true };
       let ready = false;
 

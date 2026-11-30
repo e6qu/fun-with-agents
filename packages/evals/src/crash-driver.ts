@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { openNodeSession, silentTelemetry } from '@fwa/host-node';
+import { hostUnderTest } from '@fwa/host-node/testing';
 import { scriptedProvider } from './scripted.ts';
 import type { ScriptedReply } from './scripted.ts';
 
@@ -23,6 +24,7 @@ const script: unknown = JSON.parse(readFileSync(scriptFile, 'utf8'));
 if (!isScript(script)) throw new Error('the script file does not hold a list of replies');
 
 const opened = await openNodeSession({
+  host: hostUnderTest(),
   directory,
   session: 'test',
   configText: readFileSync(configFile, 'utf8'),

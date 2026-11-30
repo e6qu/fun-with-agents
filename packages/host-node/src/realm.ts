@@ -1,11 +1,14 @@
-// The workspace realm on Node (7.3, section 11): a child process that owns the
-// workspace database and runs the executors. It is started under Node's
-// permission model with no network, no child processes, no workers and write
-// access to its database directory only, and with an empty environment. It
-// checks all of that itself before doing anything, and refuses to start
-// otherwise (S6).
+// The workspace realm on Node and Deno (7.3, section 11): a child process that
+// owns the workspace database and runs the executors. It is started under the
+// runtime's permission model with no network, no child processes and write
+// access to its database directory only. It checks that itself before doing
+// anything, and refuses to start otherwise (S6).
+//
+// This module is what both runtimes share. What each does differently, the
+// containment check above all, comes in as a `RealmRuntime` from the entry
+// module the realm was started with: `realm-node.ts` or `realm-deno.ts`.
 
-import { constants as fsConstants, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import process from 'node:process';
 import { LayerId, Millis, none, octetPayload, some } from '@fwa/core';
@@ -31,24 +34,16 @@ function refuse(detail: string): never {
   process.exit(1);
 }
 
-/** S6: the realm establishes its own containment, or it does not start. */
-function checkContainment(database: string): void {
-  const permission = process.permission;
-  if (permission === undefined) refuse('containment: the permission model is not enabled');
-  const forbidden: readonly (readonly [string, string])[] = [
-    ['net', 'network access'],
-    ['child', 'starting processes'],
-    ['worker', 'starting worker threads'],
-    ['addon', 'loading native addons'],
-    ['wasi', 'WASI'],
-  ];
-  for (const [scope, what] of forbidden) {
-    if (permission.has(scope)) refuse(`containment: ${what} is allowed`);
-  }
-  if (permission.has('fs.write', '/')) refuse('containment: the whole filesystem is writable');
-  if (!permission.has('fs.write', database)) refuse('containment: the workspace database is not writable');
-  const visible = Object.keys(process.env);
-  if (visible.length > 0) refuse(`containment: the environment is not empty (${visible.length} variables)`);
+/** What a runtime supplies to the realm that runs on it. */
+export interface RealmRuntime {
+  /**
+   * S6: the realm establishes its own containment, or it does not start. This
+   * returns what the process could do that section 11 forbids, or nothing when
+   * it is contained.
+   */
+  readonly uncontained: (database: string) => Promise<Option<string>>;
+  /** Whatever this runtime needs done before the Python interpreter is loaded. */
+  readonly beforePython: () => void;
 }
 
 function now(): Millis {
@@ -57,27 +52,12 @@ function now(): Millis {
   throw new Error('the clock is before 1970');
 }
 
-/**
- * Pyodide's Emscripten runtime, seeing Node, sets up a Node filesystem backend
- * the realm never mounts, and reads the file-open flags for it through
- * `process.binding`, an internal the permission model rightly blocks. The same
- * constants are public as `fs.constants`; this hands it those and nothing else.
- */
-function provideFsConstants(): void {
-  Object.defineProperty(process, 'binding', {
-    configurable: true,
-    value: (name: string): { readonly fs: typeof fsConstants } => {
-      if (name === 'constants') return { fs: fsConstants };
-      throw new Error(`process.binding("${name}") is not available in the workspace realm`);
-    },
-  });
-}
-
-async function main(): Promise<void> {
+async function main(runtime: RealmRuntime): Promise<void> {
   const parsed = parseJson(realmOptions, process.argv[2] ?? '');
   if (!parsed.ok) refuse(`options: ${parsed.error.path}: expected ${parsed.error.expected}`);
   const options = parsed.value;
-  checkContainment(options.database);
+  const fault = await runtime.uncontained(options.database);
+  if (fault.kind === 'Some') refuse(`containment: ${fault.value}`);
 
   const sitePackages = wire.workspacePath.read(options.sitePackages, 'sitePackages');
   const workspaceMount = wire.workspacePath.read(options.workspaceMount, 'workspaceMount');
@@ -116,7 +96,7 @@ async function main(): Promise<void> {
   const quickjs = await compileQuickJs(readFileSync(options.quickjsWasm));
   let python: Option<PythonAssets> = none;
   if (options.python.kind === 'Pyodide') {
-    provideFsConstants();
+    runtime.beforePython();
     const assets = await loadPythonAssets({
       wasm: readFileSync(options.python.wasm),
       stdlib: readFileSync(options.python.stdlib),
@@ -222,4 +202,7 @@ async function main(): Promise<void> {
   );
 }
 
-main().catch((cause: unknown) => refuse(cause instanceof Error ? cause.message : 'the realm could not start'));
+/** Runs the realm on the given runtime. Whatever stops it from starting is told to the agent as a refusal. */
+export function startRealm(runtime: RealmRuntime): void {
+  main(runtime).catch((cause: unknown) => refuse(cause instanceof Error ? cause.message : 'the realm could not start'));
+}
