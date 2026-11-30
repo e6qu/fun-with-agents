@@ -73,9 +73,15 @@ importers:
       '@fwa/core':
         specifier: workspace:*
         version: link:../core
+      '@fwa/egress':
+        specifier: workspace:*
+        version: link:../egress
       '@fwa/runtime':
         specifier: workspace:*
         version: link:../runtime
+      '@fwa/tools':
+        specifier: workspace:*
+        version: link:../tools
       '@fwa/wasm-tools':
         specifier: workspace:*
         version: link:../wasm-tools
