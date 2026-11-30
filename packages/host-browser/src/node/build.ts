@@ -1,0 +1,92 @@
+// Builds the four scripts of the browser host from the repository's own
+// TypeScript (7.3): the page and the agent's Worker for the app origin, the
+// frame and the realm's Worker for the sandbox origin. Each is one file, so
+// that a Worker's script imports nothing and the sandbox origin's policy can
+// forbid every request.
+//
+// Nothing is written to disk: the server holds what is built here.
+
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Plugin } from 'esbuild';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const require = createRequire(join(here, '../../../../package.json'));
+// esbuild is the repository's own build tool, pinned at its root.
+const esbuild = require('esbuild') as typeof import('esbuild');
+
+/** The entry modules of the host as shipped. A test builds with an agent of its own, which runs a scripted model. */
+export const ENTRIES = {
+  page: resolve(here, '../web/page/main.ts'),
+  agent: resolve(here, '../web/agent-main.ts'),
+  frame: resolve(here, '../web/page/frame.ts'),
+  realm: resolve(here, '../web/realm-worker.ts'),
+} as const;
+
+export interface BuildEntries {
+  readonly page: string;
+  readonly agent: string;
+  readonly frame: string;
+  readonly realm: string;
+}
+
+export interface Built {
+  readonly page: Uint8Array;
+  readonly agent: Uint8Array;
+  readonly frame: Uint8Array;
+  readonly realm: Uint8Array;
+}
+
+/**
+ * The type remover (`amaro`, the one Node has built in) is written for Node
+ * and asks for two of its modules by name. All it takes from them exists in a
+ * browser: the text codecs, and reading base64, which is how it carries its
+ * own WebAssembly.
+ */
+const NODE_PARTS: { readonly [name: string]: string } = {
+  util: 'export const TextDecoder = globalThis.TextDecoder; export const TextEncoder = globalThis.TextEncoder;',
+  'node:util': 'export const TextDecoder = globalThis.TextDecoder; export const TextEncoder = globalThis.TextEncoder;',
+  'node:buffer': `export const Buffer = { from(text, encoding) {
+  if (encoding !== 'base64') throw new Error('only base64 is read here');
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+} };`,
+};
+
+const browserParts: Plugin = {
+  name: 'fwa-browser-parts',
+  setup(build) {
+    build.onResolve({ filter: /^(util|node:util|node:buffer)$/ }, (args) => (/[\\/]node_modules[\\/](\.pnpm[\\/])?amaro/.test(args.importer) ? { path: args.path, namespace: 'fwa-node-part' } : undefined));
+    build.onLoad({ filter: /.*/, namespace: 'fwa-node-part' }, (args) => ({ contents: NODE_PARTS[args.path] ?? '', loader: 'js' }));
+  },
+};
+
+async function bundle(entry: string): Promise<Uint8Array> {
+  const result = await esbuild.build({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'browser',
+    target: 'es2023',
+    logLevel: 'silent',
+    legalComments: 'none',
+    plugins: [browserParts],
+    // Pyodide's loader names Node's modules in branches it takes only on Node. They stay as written and are never reached here.
+    external: ['node:*'],
+  });
+  const file = result.outputFiles[0];
+  if (file === undefined || result.outputFiles.length !== 1) throw new Error(`building ${entry} did not give one file`);
+  if (result.warnings.length > 0) throw new Error(`building ${entry}: ${result.warnings.map((warning) => warning.text).join('; ')}`);
+  return file.contents;
+}
+
+/** Builds the four scripts. A failure to build is an error: nothing half-built is served. */
+export async function buildBrowserHost(entries: BuildEntries): Promise<Built> {
+  const [page, agent, frame, realm] = await Promise.all([bundle(entries.page), bundle(entries.agent), bundle(entries.frame), bundle(entries.realm)]);
+  if (page === undefined || agent === undefined || frame === undefined || realm === undefined) throw new Error('the build is incomplete');
+  return { page, agent, frame, realm };
+}

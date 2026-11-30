@@ -1,0 +1,280 @@
+// The agent in the browser (7.3): a Worker on the app origin. It runs the same
+// `Session` as every host, assembled the same way (`assembleSession`); this
+// file opens what differs here. The event log and the project memory are
+// SQLite in this origin's private file system. The workspace realm is a Worker
+// on the sandbox origin, reached through a frame the page makes. Outbound
+// requests go through the egress proxy, which is the relay or runs here,
+// whichever the configuration says (24.4); there is no default.
+//
+// Starting is also how a session comes back (K2): after a reload, or after
+// this Worker ended, the same code opens the same databases.
+
+import { Millis } from '@fwa/core';
+import { parseJson } from '@fwa/codec';
+import type { Codec } from '@fwa/codec';
+import { createEgressProxy, fetchTransport, relayEgressProxy } from '@fwa/egress';
+import type { EgressProxy, EgressUsageSnapshot, Transport } from '@fwa/egress';
+import { SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
+import { ClientService, NoticeFanout, RealmClient, sqlStore } from '@fwa/runtime';
+import type { Config, ModelProvider, OpenedRealm, Session, StartRealm, Telemetry, Timers } from '@fwa/runtime';
+import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent } from '../messages.ts';
+import type { FromAgent, RealmInit, ToAgent } from '../messages.ts';
+import { serveClient } from './client-serve.ts';
+import { RELAY_TOKEN_NAME, appOriginSecrets, readSecret, writeSecret } from './secrets.ts';
+import { factStore, openSqlitePool, storeConnection } from './sqlite.ts';
+import { messageChannel, workerScope } from './worker-api.ts';
+import type { Port, PortMessage } from './worker-api.ts';
+
+const self = workerScope();
+
+export interface AgentOptions {
+  /** The model providers: the vendors' SDKs, or a scripted model in a test. */
+  readonly providers: readonly ModelProvider[];
+  /** Told the session once it is open. The shipped entry does nothing with it; a test reads the event log through it. */
+  readonly opened: (session: Session) => void;
+}
+
+type BrowserConfig = Extract<Config['browser'], { readonly kind: 'Browser' }>;
+
+const timers: Timers = {
+  now: () => {
+    const value = Date.now();
+    if (Millis.is(value)) return value;
+    throw new Error('the system clock returned a time before 1970');
+  },
+  after: (delayMs, fire) => {
+    const handle = setTimeout(fire, delayMs);
+    return () => clearTimeout(handle);
+  },
+};
+
+const noTelemetry: Telemetry = { span: () => undefined };
+
+function post(message: FromAgent, transfer: readonly unknown[] = []): void {
+  self.postMessage(fromAgent.encode(message), transfer);
+}
+
+/** Reads one of the files the app origin serves to this Worker. This is the host loading itself, as a process reads its files: not a request of the agent's. */
+async function own(path: string): Promise<Response> {
+  const response = await fetch(path, { cache: 'no-cache', credentials: 'omit' });
+  if (!response.ok) throw new Error(`${path} could not be read from the app origin: ${response.status}`);
+  return response;
+}
+
+async function ownJson<T>(path: string, codec: Codec<T>): Promise<T> {
+  const parsed = parseJson(codec, await (await own(path)).text());
+  if (!parsed.ok) throw new Error(`${path} does not parse at ${parsed.error.path}: expected ${parsed.error.expected}`);
+  return parsed.value;
+}
+
+async function ownBytes(path: string): Promise<ArrayBuffer> {
+  return (await own(path)).arrayBuffer();
+}
+
+/** Messages from the page that something here is waiting for. */
+class Inbox {
+  private readonly waiting: ((message: ToAgent, ports: readonly Port[]) => boolean)[] = [];
+
+  deliver(message: ToAgent, ports: readonly Port[]): boolean {
+    const index = this.waiting.findIndex((take) => take(message, ports));
+    if (index < 0) return false;
+    this.waiting.splice(index, 1);
+    return true;
+  }
+
+  next<T>(pick: (message: ToAgent, ports: readonly Port[]) => T | undefined): Promise<T> {
+    return new Promise((resolve) => {
+      this.waiting.push((message, ports) => {
+        const picked = pick(message, ports);
+        if (picked === undefined) return false;
+        resolve(picked);
+        return true;
+      });
+    });
+  }
+}
+
+/** The names of the secrets this origin must hold, each asked of a person once and kept. */
+async function ensureSecrets(names: readonly string[], inbox: Inbox): Promise<void> {
+  for (;;) {
+    const missing: string[] = [];
+    for (const name of names) if ((await readSecret(name)) === undefined) missing.push(name);
+    if (missing.length === 0) return;
+    post({ kind: 'NeedSecrets', names: missing });
+    const given = await inbox.next((message) => (message.kind === 'Secrets' ? message.values : undefined));
+    for (const entry of given) if (names.includes(entry.name) && entry.value !== '') await writeSecret(entry.name, entry.value);
+  }
+}
+
+/**
+ * The network as a page has it, under the egress proxy when the proxy runs
+ * here (`local-key`). A browser does not show a redirect's target to a page,
+ * so a redirect cannot be followed and checked hop by hop: it comes back as a
+ * response with status 0 and the request fails.
+ */
+function browserTransport(): Transport {
+  const inner = fetchTransport((input, init) => fetch(input, { ...init, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' }));
+  return (request) => {
+    // Anthropic's API answers a cross-origin request from a browser only when the request says it knows it is one.
+    const direct = new URL(request.url).hostname === 'api.anthropic.com' ? [{ name: 'anthropic-dangerous-direct-browser-access', value: 'true' }] : [];
+    return inner({ ...request, headers: [...request.headers, ...direct] });
+  };
+}
+
+function egressFor(config: Config, browser: BrowserConfig, relayToken: string): (initialUsage: EgressUsageSnapshot) => EgressProxy {
+  if (browser.modelAccess.kind === 'relay') {
+    const relay = browser.modelAccess.origin;
+    return (initialUsage) => relayEgressProxy({ relay, token: () => relayToken, fetch: (input, init) => fetch(input, init), parameters: config.egress, initialUsage });
+  }
+  return (initialUsage) => createEgressProxy({ parameters: config.egress, secrets: appOriginSecrets(config.secrets.names), transport: browserTransport(), initialUsage });
+}
+
+/** Starts realms through the sandbox frame. Each start fetches the binaries the realm cannot fetch itself and hands them over. */
+function realmStarter(control: Port, config: Config, diagnostics: (text: string) => void): StartRealm {
+  let generation = 0;
+  const ended = new Map<number, (detail: string) => void>();
+  control.onmessage = (event: PortMessage) => {
+    // The frame is on the sandbox origin: what it says is parsed as untrusted input.
+    const parsed = typeof event.data === 'string' ? parseJson(fromFrame, event.data) : undefined;
+    if (parsed === undefined || !parsed.ok) {
+      diagnostics('the sandbox frame sent a message that does not parse');
+      return;
+    }
+    const end = ended.get(parsed.value.generation);
+    ended.delete(parsed.value.generation);
+    if (end !== undefined) end(parsed.value.detail);
+  };
+  return (events) => {
+    generation += 1;
+    const mine = generation;
+    const channel = messageChannel();
+    let over = false;
+    const end = (detail: string): void => {
+      if (over) return;
+      over = true;
+      channel.port1.close();
+      events.ended(detail);
+    };
+    ended.set(mine, end);
+    channel.port1.onmessage = (event: PortMessage) => {
+      if (typeof event.data === 'string') events.line(event.data);
+      else diagnostics('the realm sent a message that is not text');
+    };
+    const start = async (): Promise<void> => {
+      const [sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript] = await Promise.all([
+        ownBytes(PATHS.sqliteWasm),
+        ownBytes(PATHS.quickjsWasm),
+        ownBytes(PATHS.pyodideWasm),
+        ownBytes(PATHS.pyodideStdlib),
+        ownBytes(PATHS.pyodideLock),
+        ownBytes(PATHS.typescript),
+      ]);
+      const init: RealmInit = {
+        pageCacheBytes: config.filesystem.pageCacheBytes,
+        maxFileBytes: config.filesystem.maxFileBytes,
+        maxLayerDepth: config.filesystem.maxLayerDepth,
+        stackBytes: 256 * 1024,
+        sitePackages: SITE_PACKAGES,
+        workspaceMount: config.workingDirectory,
+        sqliteWasm,
+        quickjsWasm,
+        pyodideWasm,
+        pyodideStdlib,
+        pyodideLock,
+        typescript,
+      };
+      control.postMessage({ kind: 'Start', generation: mine, init }, [channel.port2, sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript]);
+    };
+    start().catch((cause: unknown) => end(cause instanceof Error ? cause.message : 'the realm could not be started'));
+    return {
+      send: (line) => channel.port1.postMessage(line),
+      // The frame ends the Worker and says so; `ended` follows from its report.
+      kill: () => control.postMessage({ kind: 'Kill', generation: mine }),
+    };
+  };
+}
+
+async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAgent) => void> {
+  const diagnostics = (text: string): void => post({ kind: 'Diagnostic', text });
+  const boot = await ownJson(PATHS.boot, bootInfo);
+  const config = parseSessionConfig(boot.config);
+  const browser = config.browser;
+  if (browser.kind !== 'Browser') throw new Error('this configuration is not for the browser host (browser.kind is "NoBrowser")');
+  // Section 11: the agent's origin is the one the configuration names, and the sandbox is another. This holds in development too.
+  if (self.location.origin !== browser.appOrigin) throw new Error(`this page is served from ${self.location.origin}, and the configuration says the app origin is ${browser.appOrigin}`);
+  if (browser.sandboxOrigin === self.location.origin) throw new Error('the sandbox origin is this origin: the workspace realm must run on an origin of its own');
+
+  // What a person has to give once: the relay's token, or the keys themselves.
+  const needed = browser.modelAccess.kind === 'relay' ? [RELAY_TOKEN_NAME] : config.secrets.names.map((name) => name.variable);
+  await ensureSecrets(needed, inbox);
+  const relayToken = browser.modelAccess.kind === 'relay' ? ((await readSecret(RELAY_TOKEN_NAME)) ?? '') : '';
+
+  const pool = await openSqlitePool({ wasm: await ownBytes(PATHS.sqliteWasm), name: 'fwa-agent', files: 6, diagnostics });
+  const store = sqlStore(storeConnection(pool.open('session.sqlite')), 'session.sqlite');
+  // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
+  const facts = factStore(pool.open('facts.sqlite'));
+
+  const self_ = await ownJson(PATHS.self, selfBundle);
+  const quickjsWasm = new Uint8Array(await ownBytes(PATHS.quickjsWasm));
+  const pyodideLock = await (await own(PATHS.pyodideLock)).text();
+
+  post({ kind: 'OpenSandbox', origin: browser.sandboxOrigin });
+  const control = await inbox.next((message, ports) => {
+    if (message.kind === 'SandboxFailed') return { failed: message.detail };
+    if (message.kind === 'SandboxOpened') return { port: ports[0] };
+    return undefined;
+  });
+  if ('failed' in control) throw new Error(`the sandbox frame could not be opened: ${control.failed}`);
+  const port = control.port;
+  if (port === undefined) throw new Error('the page said the sandbox frame is open and sent no port to it');
+  const start = realmStarter(port, config, diagnostics);
+
+  const fanout = new NoticeFanout();
+  const opened = await assembleSession({
+    session: boot.session,
+    config,
+    self: { identity: self_.identity, packages: self_.packages, sources: self_.sources, design: self_.design },
+    store,
+    facts,
+    egress: egressFor(config, browser, relayToken),
+    quickjsWasm,
+    pyodideLock,
+    openWorkspace: (prelude): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, diagnostics }),
+    timers,
+    providers: options.providers,
+    telemetry: noTelemetry,
+    notify: (notice) => {
+      if (notice.kind === 'Fault') diagnostics(`core fault in ${notice.actor}: ${notice.detail}`);
+      fanout.publish(notice);
+    },
+  });
+
+  const service = new ClientService(opened.session, fanout, { followQueueLimit: boot.followQueue });
+  const call = serveClient(service, (id, reply) => post({ kind: 'Reply', id, reply }));
+  options.opened(opened.session);
+  return (message) => {
+    if (message.kind === 'Call') call(message.id, message.call);
+  };
+}
+
+/** Starts the agent in this Worker. Whatever stops it from starting is told to the page, once. */
+export function startAgent(options: AgentOptions): void {
+  const inbox = new Inbox();
+  let serve: ((message: ToAgent) => void) | undefined;
+  self.addEventListener('message', (event) => {
+    const parsed = typeof event.data === 'string' ? parseJson(toAgent, event.data) : undefined;
+    if (parsed === undefined || !parsed.ok) {
+      post({ kind: 'Diagnostic', text: 'the page sent a message that does not parse' });
+      return;
+    }
+    if (inbox.deliver(parsed.value, event.ports)) return;
+    if (serve !== undefined) serve(parsed.value);
+  });
+  run(options, inbox).then(
+    (serving) => {
+      serve = serving;
+      post({ kind: 'Ready' });
+    },
+    (cause: unknown) => post({ kind: 'Refused', detail: cause instanceof Error ? cause.message : String(cause) }),
+  );
+}

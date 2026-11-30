@@ -1,0 +1,9 @@
+// The agent's Worker as it is shipped: the two vendors' SDKs behind the
+// provider port (principle 2), each given the egress proxy's `fetch` and a
+// placeholder for a key (E10).
+
+import { anthropicProvider } from '@fwa/provider-anthropic';
+import { openaiProvider } from '@fwa/provider-openai';
+import { startAgent } from './agent.ts';
+
+startAgent({ providers: [anthropicProvider(), openaiProvider()], opened: () => undefined });

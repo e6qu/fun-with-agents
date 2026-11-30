@@ -100,6 +100,45 @@ importers:
 
   packages/host-browser:
     dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../core
+      '@fwa/egress':
+        specifier: workspace:*
+        version: link:../egress
+      '@fwa/facts':
+        specifier: workspace:*
+        version: link:../facts
+      '@fwa/host-node':
+        specifier: workspace:*
+        version: link:../host-node
+      '@fwa/provider-anthropic':
+        specifier: workspace:*
+        version: link:../provider-anthropic
+      '@fwa/provider-openai':
+        specifier: workspace:*
+        version: link:../provider-openai
+      '@fwa/python':
+        specifier: workspace:*
+        version: link:../python
+      '@fwa/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@fwa/self':
+        specifier: workspace:*
+        version: link:../self
+      '@fwa/ui-web':
+        specifier: workspace:*
+        version: link:../ui-web
+      '@fwa/wasm-tools':
+        specifier: workspace:*
+        version: link:../wasm-tools
+      '@fwa/workspace-host':
+        specifier: workspace:*
+        version: link:../workspace-host
       '@sqlite.org/sqlite-wasm':
         specifier: 3.54.1-build1
         version: 3.54.1-build1
@@ -107,6 +146,9 @@ importers:
         specifier: 1.1.11
         version: 1.1.11
     devDependencies:
+      '@fwa/evals':
+        specifier: workspace:*
+        version: link:../evals
       playwright:
         specifier: 1.63.0
         version: 1.63.0
