@@ -33,7 +33,14 @@ export interface Scripted {
   readonly requests: ModelRequest[];
 }
 
-export function scriptedProvider(name: ProviderName, script: readonly ScriptedReply[]): Scripted {
+/** The note context assembly puts first in an epoch that follows a compaction. */
+const COMPACTED = 'Earlier history was compacted.';
+
+/**
+ * `afterCompaction` is the script used once the context has been compacted: the
+ * count of assistant messages starts again there, so the replies do too.
+ */
+export function scriptedProvider(name: ProviderName, script: readonly ScriptedReply[], afterCompaction: readonly ScriptedReply[] = []): Scripted {
   const requests: ModelRequest[] = [];
   return {
     requests,
@@ -49,7 +56,8 @@ export function scriptedProvider(name: ProviderName, script: readonly ScriptedRe
           });
         }
         const turn = request.items.filter((item) => item.kind === 'Assistant').length;
-        const scripted = script[turn];
+        const compacted = request.items.some((item) => item.kind === 'Note' && item.text.startsWith(COMPACTED));
+        const scripted = (compacted ? afterCompaction : script)[turn];
         if (scripted === undefined) {
           return err({ kind: 'ProviderError', status: 500, detail: `the script has no reply number ${turn + 1}`, retried: 0 });
         }

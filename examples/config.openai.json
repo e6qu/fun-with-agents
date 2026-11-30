@@ -540,7 +540,10 @@
     "maxLayerDepth": 16
   },
   "workingDirectory": "/workspace",
-  "projectInstructions": [],
+  "projectInstructions": [
+    "/workspace/AGENTS.md",
+    "/memory/MEMORY.md"
+  ],
   "facts": {
     "maxPatterns": 8,
     "maxDepth": 6,
