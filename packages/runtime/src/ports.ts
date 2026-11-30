@@ -28,6 +28,7 @@ import type {
   ToolInvocation,
 } from '@fwa/core';
 import type { WheelUnpackReply } from '@fwa/python/install';
+import type { GitReply, GitRequest } from '@fwa/tools/git';
 
 // --- Store ----------------------------------------------------------------------
 
@@ -155,6 +156,8 @@ export interface Workspace {
   readonly kill: (execution: ExecutionId) => void;
   /** Unpacks a wheel, already downloaded, into the layer's `site-packages` (S10). */
   readonly installWheel: (request: WheelInstallRequest) => Promise<WheelUnpackReply>;
+  /** The file side of the git tools: unpacks a fetched pack, or builds the commit a push sends (24.1). */
+  readonly git: (request: GitRequest) => Promise<GitReply>;
 }
 
 export interface WheelInstallRequest {

@@ -25,6 +25,7 @@ import { WorkspaceFs } from '@fwa/workspace-host';
 import { openNodeBlockStore } from '@fwa/workspace-host/node';
 import { ProcessRunner } from '@fwa/workspace-host/process';
 import { unpackWheel } from '@fwa/workspace-host/wheels';
+import { handleGit } from '@fwa/workspace-host/git';
 
 function send(id: number, body: RealmMessageBody): void {
   process.stdout.write(`${realmMessage.encode({ id, body })}\n`);
@@ -198,6 +199,17 @@ async function main(runtime: RealmRuntime): Promise<void> {
           (reply) => send(request.id, { kind: 'WheelDone', reply }),
           (cause: unknown) => send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the wheel could not be unpacked' }),
         );
+        return;
+      case 'Git':
+        // Synchronous: no other request is handled until this one has committed or changed nothing.
+        try {
+          send(request.id, { kind: 'GitDone', reply: handleGit(fs, body.request) });
+        } catch (cause) {
+          // A refusal is a reply; an exception is a bug, and may have left part of a directory written and not
+          // committed. Crash-only (K1): the realm ends, and with it everything that was not committed.
+          send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the git request failed' });
+          process.exit(1);
+        }
         return;
     }
   };

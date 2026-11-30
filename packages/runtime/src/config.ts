@@ -46,6 +46,8 @@ import type {
 import { queryInputCodec } from '@fwa/facts/pure';
 import type { QueryInput } from '@fwa/facts/pure';
 import { MEMORY_TOOL_NAMES } from '@fwa/tools';
+import { identityCodec, identityProblem } from '@fwa/tools/git';
+import type { Identity as CommitIdentity } from '@fwa/tools/git';
 import { fields, list, nonEmptyList, oneOf, parseJson, refine, string, tagged, wire } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
 import { checkEgressParameters, describeDenial, describeParameterProblem, parseHttpsUrl } from '@fwa/egress';
@@ -102,6 +104,23 @@ export interface ExtensionsConfig {
   readonly plugins: { readonly wallMs: Count; readonly memoryBytes: Count; readonly outputBytes: Count };
 }
 
+/**
+ * What the git tools run under. Which repositories they may reach is not
+ * here: that is the egress rules, as for every other request.
+ */
+export interface GitConfig {
+  /** The most bytes of one answer from a remote, which bounds a fetched pack, and of one pack that is pushed. */
+  readonly maxPackBytes: Count;
+  /** How many generations of commits a fetch asks the remote for. */
+  readonly fetchDepth: Count;
+  /** A pack whose chain of deltas is longer is refused. */
+  readonly maxDeltaDepth: Count;
+  /** The most bytes the objects of a fetched pack, and the tree written from them, may hold in all. */
+  readonly maxUnpackedBytes: Count;
+  /** The author and committer of every commit that is pushed. It is never read from the machine. */
+  readonly identity: CommitIdentity;
+}
+
 export interface Config {
   /** The role catalogue, with tiers (20.2, 20.7). */
   readonly roles: NonEmptyArray<RoleDefinition>;
@@ -117,6 +136,8 @@ export interface Config {
    * The egress rules must allow it for the roles that install.
    */
   readonly pythonWheels: { readonly baseUrl: string };
+  /** The limits and the commit identity of the tools that fetch and push git repositories (24.1). */
+  readonly git: GitConfig;
   readonly hooks: readonly HookConfig[];
   readonly egress: EgressParameters;
   readonly secrets: { readonly store: 'Environment'; readonly names: readonly SecretSource[] };
@@ -294,6 +315,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   sources: list(fields<ToolSourceStyle>({ source: wire.toolSource, style: oneOf(['Direct', 'CodeMode']) })),
   shell: oneOf(['on', 'off']),
   pythonWheels: fields({ baseUrl: string }),
+  git: fields<GitConfig>({ maxPackBytes: wire.count, fetchDepth: wire.count, maxDeltaDepth: wire.count, maxUnpackedBytes: wire.count, identity: identityCodec }),
   hooks: list(hookConfig),
   egress: egressParameters,
   secrets: fields({ store: oneOf(['Environment']), names: list(fields<SecretSource>({ id: wire.secretId, variable: string })) }),
@@ -399,6 +421,12 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   if (judge === undefined) problems.push(`acceptanceJudge.role "${config.acceptanceJudge.role}" is not in the role catalogue`);
   else if (judge.tier !== 'lead') problems.push(`acceptanceJudge.role "${judge.name}" is in the ${judge.tier} tier; a judge must be in the lead tier`);
   if (!/^https:\/\/[^/?#]+\/([^?#]*\/)?$/.test(config.pythonWheels.baseUrl)) problems.push('pythonWheels.baseUrl must be an https:// address that ends with "/" and has no query');
+  const limits = config.git;
+  if (limits.maxPackBytes < 1 || limits.fetchDepth < 1 || limits.maxDeltaDepth < 1 || limits.maxUnpackedBytes < 1) problems.push('git: every limit must be at least 1');
+  // The proxy ends an answer at its own limit, so a larger pack limit would say something that cannot happen.
+  if (limits.maxPackBytes > config.egress.maxResponseBytes) problems.push(`git.maxPackBytes (${limits.maxPackBytes}) may not exceed egress.maxResponseBytes (${config.egress.maxResponseBytes})`);
+  const identity = identityProblem(limits.identity);
+  if (identity.kind === 'Some') problems.push(`git.identity: ${identity.value}`);
   problems.push(...checkExtensions(config, manifest));
   for (const problem of checkEgressParameters(config.egress)) problems.push(`egress: ${describeParameterProblem(problem)}`);
   for (const binding of config.egress.bindings) {

@@ -4,6 +4,8 @@
 
 import type { ExecRequest, ExecutionId, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256 } from '@fwa/core';
 import type { WheelUnpackReply } from '@fwa/python/install';
+import { gitReplyCodec, gitRequestCodec } from '@fwa/tools/git';
+import type { GitReply, GitRequest } from '@fwa/tools/git';
 import { fields, integer, list, oneOf, payload, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 
@@ -15,7 +17,9 @@ export type RealmRequestBody =
   | { readonly kind: 'HostReturn'; readonly execution: ExecutionId; readonly index: number; readonly order: number; readonly result: HostCallResult }
   | { readonly kind: 'Kill'; readonly execution: ExecutionId }
   /** Unpack a downloaded wheel into the layer's `site-packages` (S10). */
-  | { readonly kind: 'InstallWheel'; readonly layer: LayerId; readonly fileName: string; readonly sha256: Sha256; readonly wheel: Payload };
+  | { readonly kind: 'InstallWheel'; readonly layer: LayerId; readonly fileName: string; readonly sha256: Sha256; readonly wheel: Payload }
+  /** The file side of the git tools: unpack a fetched pack, or build the commit a push sends (24.1). */
+  | { readonly kind: 'Git'; readonly request: GitRequest };
 
 export interface RealmRequest {
   readonly id: number;
@@ -42,6 +46,7 @@ export type RealmMessageBody =
     }
   | { readonly kind: 'Done' }
   | { readonly kind: 'WheelDone'; readonly reply: WheelUnpackReply }
+  | { readonly kind: 'GitDone'; readonly reply: GitReply }
   /** The realm could not do what was asked, or refused to start. */
   | { readonly kind: 'Fault'; readonly detail: string };
 
@@ -59,6 +64,7 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
     HostReturn: { execution: wire.effectId, index: integer, order: integer, result: wire.hostCallResult },
     Kill: { execution: wire.effectId },
     InstallWheel: { layer: wire.layerId, fileName: string, sha256: wire.sha256, wheel: payload },
+    Git: { request: gitRequestCodec },
   }),
 });
 
@@ -78,6 +84,7 @@ export const realmMessage: Codec<RealmMessage> = fields<RealmMessage>({
     },
     Done: {},
     WheelDone: { reply: tagged<WheelUnpackReply, 'kind'>('kind', { Installed: { files: integer, bytes: integer }, AlreadyInstalled: {}, InstallFailed: { detail: string } }) },
+    GitDone: { reply: gitReplyCodec },
     Fault: { detail: string },
   }),
 });

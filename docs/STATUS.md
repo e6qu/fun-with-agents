@@ -20,6 +20,15 @@ On Node 26, from source:
   file, downloads wheels through the egress proxy, checks their hashes and unpacks
   them into the calling layer. numpy installed and used by an agent is an end-to-end
   test (against a stand-in for the wheel server that serves the real wheel).
+- Git over HTTPS (design 7.5): `git_fetch` writes the files of one branch, tag or
+  commit of a remote into a new directory, and `git_push` sends what that directory
+  holds now as one commit to a branch of the same remote. Both go through the egress
+  proxy, which holds the credential. There is no git binary and no git library: the
+  protocol, the pack format, SHA-1 and inflate are written here. The tests build
+  repositories with the system's `git`, serve them with `git upload-pack` and
+  `git receive-pack` behind an in-process fetch under the real egress proxy, and
+  read what was pushed back with `git fsck`, `git log` and `git show`. No real
+  hosting service has been contacted.
 - The egress proxy in front of all traffic, model calls included, attaching secrets
   by destination and redacting them from responses.
 - Claude and OpenAI through their official SDKs.
@@ -302,6 +311,71 @@ alone.
 - **A new required setting, `processKillGraceMs`**, and two start-up checks: the
   deadlines for running a program and for a file operation must exceed the program
   time limit plus that grace period.
+- **A new required section, `git`**: `maxPackBytes` (the most of one answer from a
+  remote and of one pack sent; it may not exceed `egress.maxResponseBytes`),
+  `fetchDepth`, `maxDeltaDepth`, `maxUnpackedBytes` and `identity` (name and email of
+  a pushed commit). The design named none. `maxUnpackedBytes` exists because the
+  workspace has a limit on one file and none on its total size; one object is
+  bounded by `filesystem.maxFileBytes`. The identity is never read from the machine.
+- **Git: SHA-1 and inflate are written here.** No SHA-1 was in the repository, and
+  the platform's digest is asynchronous while the realm is not. The inflate used
+  for wheels is the platform's stream, which is asynchronous too and cannot say
+  where one compressed object ends inside a pack. Both are pure code under the
+  purity checker, tested against the system's `git` and `zlib`. SHA-1 is used
+  because git names objects by it, not for security: the tool's description tells
+  the model that a commit id is not proof against a remote that prepared a
+  collision. Repositories that name objects by SHA-256 are not supported.
+- **Git: fetch speaks protocol version 2 only**, and a remote that answers in an
+  older one is refused; there is no second code path. Push uses the original
+  protocol, which is the only one `git-receive-pack` has.
+- **Git: a push is stricter than fast-forward.** A fetch is shallow, so the agent
+  cannot tell whether its commit descends from a branch's tip unless that tip is the
+  commit the directory came from. A branch is updated only when it is absent or
+  exactly there, and the update carries that expected id, so the remote refuses if
+  the branch moved in between. There is no option to force, and a branch name that
+  starts with `+` or `refs/` is refused.
+- **Git: one commit per push, of the whole directory.** There is no index, no
+  history and no merge. The pack sent holds only the objects the base commit did not
+  have, each stored whole, with no deltas.
+- **Git: symbolic links and submodules.** The workspace filesystem has no links. A
+  link is written as a file that holds its target and is pushed back as a link only
+  while that file is unchanged; a changed one becomes an ordinary file. A submodule
+  is an empty directory, pushed back as the same submodule entry; files put under it
+  fail the push.
+- **Git: the record of where a directory came from is under `/.agent/git`** in the
+  same layer, named by a hash of the directory's path. A moved directory cannot be
+  pushed. The example roles cannot write there, but path rules are configuration,
+  so the record is parsed like any other input and the remote in it passes the
+  egress rules like one the model gave.
+- **Git: a retried push finds its commit by a record, not by a repeated time.** The
+  design's rule that the commit time comes from the tool call makes a replay of the
+  same call produce the same commit id, and a test shows it. A model's second call
+  after a lost answer is a new call with a new time, so before a pack is sent the
+  commit is recorded in the layer; the next push of the same directory, branch and
+  content finds the remote branch at that commit and reports success.
+- **Git: the tools cannot be called from programs**, like `install`: an unpack holds
+  the realm while the calling program's time limit runs.
+- **Git: the pack is held in memory**, on the agent side while it is downloaded and
+  in the realm while it is unpacked, bounded by `git.maxPackBytes`. Objects stored
+  whole are inflated a piece at a time and files are written one at a time; a delta
+  is rebuilt with its base in memory, so two objects of at most
+  `filesystem.maxFileBytes` each.
+- **Git: what egress rules can and cannot express.** A rule sees the method and the
+  path, so rules can allow `POST /owner/repo.git/git-upload-pack` and leave out
+  `git-receive-pack`: fetch without push, for one repository. A test does this. The
+  branch a push names is in the request body, which no rule sees, so rules cannot
+  protect one branch; that has to be done by the hosting service or the token's
+  scope. The first request of a push, `GET .../info/refs`, has the same path as a
+  fetch's, so a fetch-only role can still read the list of refs as a push would.
+- **Git: response redaction applies to packs.** The proxy replaces any bound
+  secret's bytes in a response (E7). A pack that held them would be changed and
+  would then fail its checksum, which is a typed failure of the fetch.
+- **Git: not verified.** No real hosting service was contacted, so nothing is known
+  about their redirects, their answers to a wrong credential, their size limits, or
+  servers other than git 2.43's own `upload-pack` and `receive-pack`. The kill of a
+  whole agent process in the middle of a push or a fetch is tested on Node only; on
+  Deno the kill tests are of the realm's part. Packs of more than a few megabytes,
+  and the time a large unpack takes against `deadlines.runTool`, are not measured.
 
 ## Questions for the owner
 

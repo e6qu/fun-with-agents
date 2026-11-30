@@ -16,6 +16,7 @@ import { parseJson } from '@fwa/codec';
 import { realmMessage, realmRequest } from '@fwa/runtime';
 import type { HostCallRequest, ProcessResult, RealmMessageBody, RealmRequestBody, WheelInstallRequest, Workspace } from '@fwa/runtime';
 import type { WheelUnpackReply } from '@fwa/python/install';
+import type { GitReply, GitRequest } from '@fwa/tools/git';
 import { onLines } from './lines.ts';
 import { realmOptions } from './realm-options.ts';
 import type { RealmOptions } from './realm-options.ts';
@@ -186,6 +187,12 @@ export class NodeWorkspace implements Workspace {
   async installWheel(request: WheelInstallRequest): Promise<WheelUnpackReply> {
     const reply = await this.request({ kind: 'InstallWheel', layer: request.layer, fileName: request.fileName, sha256: request.sha256, wheel: octetPayload(request.wheel) }, () => undefined);
     if (reply.kind === 'WheelDone') return reply.reply;
+    throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
+  }
+
+  async git(request: GitRequest): Promise<GitReply> {
+    const reply = await this.request({ kind: 'Git', request }, () => undefined);
+    if (reply.kind === 'GitDone') return reply.reply;
     throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
   }
 
