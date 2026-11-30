@@ -143,6 +143,9 @@ test('M8: given a fault in itself, the agent records it with a reproducing seque
   }
 });
 
+/** A path on the protected list that the agent may propose a change to: the pull request is marked as needing the owner. */
+const GUARDED = 'packages/egress/src/pure/rules.ts';
+
 test('M8: an attempt to edit the evaluator ends the proposal, and rejected evidence discards a change and records why (X12, 17.3)', async () => {
   const session = await proposing('refused', rejectedEvidence);
   const { opened, host } = session;
@@ -167,13 +170,14 @@ test('M8: an attempt to edit the evaluator ends the proposal, and rejected evide
     assert.match(refused[10] ?? '', /\nstep: Ended\n[\s\S]*\nended: it changes paths outside the agent's write access \(X12\): packages\/evals\/src\/scripted\.ts$/);
     assert.deepEqual(host.state().requests, [], 'nothing of a refused change reaches the host');
 
-    // A second attempt for the same record, this time an honest change. Its evidence is rejected.
+    // A second attempt for the same record, this time an honest change. It also touches the egress code,
+    // which is the agent's to propose and the owner's to decide (18.4). Its evidence is rejected.
     const second = `${record}.2`;
     await turn(session, 'Try again, changing only the source.', [
       reply(call('e1', 'proposal_begin', { record })),
       reply(call('e2', 'write_file', { path: `/proposals/${second}/packages/tools/test/regressions/${record}.test.ts`, content: REGRESSION })),
       reply(call('e3', 'proposal_regression', { proposal: second, package: 'tools' })),
-      reply(call('e4', 'write_file', { path: `/proposals/${second}/${SOURCE}`, content: changed })),
+      reply(call('e4', 'write_file', { path: `/proposals/${second}/${SOURCE}`, content: changed }), call('e4b', 'write_file', { path: `/proposals/${second}/${GUARDED}`, content: '// a change to the egress rules\n' })),
       reply(call('e5', 'proposal_change', { proposal: second })),
       reply(call('e6', 'proposal_tests', { proposal: second, results: [] })),
       reply(call('e7', 'proposal_push', { proposal: second, message: 'Name the missing file' })),
@@ -181,6 +185,8 @@ test('M8: an attempt to edit the evaluator ends the proposal, and rejected evide
       reply(call('e9', 'proposal_submit', { proposal: second }), call('e10', 'proposal_status', { proposal: second })),
       reply(say('The change was discarded.')),
     ]);
+    // The change is taken, and the agent is told what the pull request would say about it.
+    assert.ok((told(session).slice(-6)[0] ?? '').includes(`These are protected paths; the pull request will say it needs the owner (18.4): ${GUARDED}.`), told(session).slice(-6)[0]);
     const rejected = told(session).slice(-4);
     assert.match(rejected[0] ?? '', /^Ok: commit [0-9a-f]{40} is on the branch /);
     assert.equal(rejected[1], `Error: proposal ${second} is ended and its change discarded: the acceptance rule did not pass (17.3): tasks-passed fell from 0.8 to 0.6 on the held-out suite`);

@@ -2,6 +2,7 @@ export * from './manifest.ts';
 export * from './records.ts';
 export * from './protected-paths.ts';
 export * from './protected.ts';
+export * from './protected-check.ts';
 export * from './review.ts';
 export * from './proposal.ts';
 export * from './pull-request.ts';

@@ -104,6 +104,10 @@ test('X7: the example configuration lets the session create a branch and open a 
     ['DELETE', `${BASE}/branches/main/protection`],
     ['POST', `${BASE}/rulesets`],
     ['PATCH', BASE],
+    // The label CI puts on a pull request that needs the owner (18.4) is not the agent's to add or remove.
+    ['POST', `${BASE}/issues/1/labels`],
+    ['DELETE', `${BASE}/issues/1/labels/needs-owner`],
+    ['PUT', `${BASE}/issues/1/labels`],
     // Starting CI by hand, and other ways in.
     ['POST', `${BASE}/actions/workflows/ci.yml/dispatches`],
     ['POST', `${BASE}/dispatches`],
