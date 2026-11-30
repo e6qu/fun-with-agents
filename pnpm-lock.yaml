@@ -64,6 +64,9 @@ importers:
       '@fwa/self':
         specifier: workspace:*
         version: link:../self
+      '@fwa/ui-web':
+        specifier: workspace:*
+        version: link:../ui-web
 
   packages/ext:
     dependencies:
@@ -133,6 +136,9 @@ importers:
       '@fwa/tools':
         specifier: workspace:*
         version: link:../tools
+      '@fwa/ui-web':
+        specifier: workspace:*
+        version: link:../ui-web
       '@fwa/wasm-tools':
         specifier: workspace:*
         version: link:../wasm-tools
@@ -229,6 +235,15 @@ importers:
       '@fwa/facts':
         specifier: workspace:*
         version: link:../facts
+
+  packages/ui-web:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/wasm-tools:
     dependencies:

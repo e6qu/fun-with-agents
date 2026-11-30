@@ -37,6 +37,7 @@ import type {
   WorkspacePath,
 } from '@fwa/core';
 import { conformsTo, parseJson, wire } from '@fwa/codec';
+import type { Codec, client } from '@fwa/codec';
 import type { EgressProxy } from '@fwa/egress';
 import { bugRecordCodec, coreFaultRecord } from '@fwa/self';
 import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
@@ -45,7 +46,7 @@ import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
 import { agentParameters, publicConfigJson } from './config.ts';
 import type { Config } from './config.ts';
-import type { ActorRecord, Hooks, ModelProvider, PackageInstaller, Store, Telemetry, TelemetryValue, Timers, Workspace } from './ports.ts';
+import type { ActorRecord, Hooks, ModelProvider, PackageInstaller, Store, StoredEvent, Telemetry, TelemetryValue, Timers, Workspace } from './ports.ts';
 import { ActorRunner } from './runner.ts';
 import type { ActorBinding } from './runner.ts';
 
@@ -466,6 +467,45 @@ export class Session {
       if (!parsed.ok) throw new Error(`log of ${actor}: event ${stored.seq} does not parse at ${parsed.error.path}`);
       return parsed.value;
     });
+  }
+
+  /** Which program this session runs in (X4). */
+  identity(): Identity {
+    return this.deps.identity;
+  }
+
+  /** The kind of the conversation `actor`, when this session has one by that name (21.4). */
+  conversationKind(actor: ActorId): Option<'Agent' | 'Workflow' | 'Directory'> {
+    if (actor === DIRECTORY) return some('Directory');
+    if (this.agents.has(actor)) return some('Agent');
+    if (this.workflows.has(actor)) return some('Workflow');
+    return none;
+  }
+
+  /** The sequence number the next event of `actor` will have. */
+  logEnd(actor: ActorId): number {
+    const last = this.deps.store.lastSeq(actor);
+    return last.kind === 'Some' ? last.value + 1 : 0;
+  }
+
+  /** Any range of any conversation, each event parsed as the kind its conversation is (G4, 21.4). */
+  readConversation(actor: ActorId, from: number, through: number): readonly client.ConversationEvent[] {
+    const kind = this.conversationKind(actor);
+    if (kind.kind === 'None') throw new Error(`there is no conversation "${actor}" in this session`);
+    const parse = <T>(codec: Codec<T>, stored: StoredEvent): T => {
+      const parsed = parseJson(codec, stored.body);
+      if (!parsed.ok) throw new Error(`log of ${actor}: event ${stored.seq} does not parse at ${parsed.error.path}`);
+      return parsed.value;
+    };
+    const stored = this.deps.store.readEvents(actor, from, through);
+    switch (kind.value) {
+      case 'Agent':
+        return stored.map((entry) => ({ kind: 'Agent', event: parse(wire.agentEvent, entry) }));
+      case 'Workflow':
+        return stored.map((entry) => ({ kind: 'Workflow', event: parse(wire.workflowEvent, entry) }));
+      case 'Directory':
+        return stored.map((entry) => ({ kind: 'Directory', event: parse(wire.directoryEvent, entry) }));
+    }
   }
 
   // --- bindings ---------------------------------------------------------------------

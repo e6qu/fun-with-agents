@@ -20,7 +20,8 @@ of truth; [docs/STATUS.md](docs/STATUS.md) says which parts are implemented.
 | `tools`, `ext` | Built-in tools; the hook runner |
 | `provider-anthropic`, `provider-openai` | The two model adapters, each on its vendor's official SDK |
 | `python`, `wasm-tools` | Pyodide with a SQLite-backed filesystem; QuickJS built from source |
-| `host-node` | The Node host: store, confined sandbox process, command line |
+| `host-node` | The Node host: store, confined sandbox process, command line, HTTP server |
+| `ui-web` | The web client: a fold from events to what is shown, the graph layout, and the page |
 | `host-browser` | So far only the storage spike for assumption V3 |
 | `evals` | The scripted model and the end-to-end tests |
 
@@ -52,6 +53,17 @@ ANTHROPIC_API_KEY=... node packages/host-node/src/cli.ts run --config examples/c
 `chat` in place of `run` gives a prompt; `log` prints the session's events. The
 configuration names the environment variable each secret is read from; only the
 egress proxy reads it.
+
+`serve` runs the session behind an HTTP server and the web client:
+
+```bash
+FWA_TOKEN=$(openssl rand -hex 24) ANTHROPIC_API_KEY=... node packages/host-node/src/cli.ts serve --config examples/config.claude.json --dir ./session --listen 127.0.0.1:8080 --token-env FWA_TOKEN --follow-queue 10000
+```
+
+Open `http://127.0.0.1:8080/` and give the page the token, or open
+`http://127.0.0.1:8080/#token=<the token>`. The server speaks plain HTTP: put it
+behind something that terminates TLS before listening anywhere but the loopback
+interface.
 
 ## Licence
 

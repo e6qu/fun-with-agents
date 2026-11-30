@@ -40,7 +40,13 @@ On Node 26, from source:
   every epoch, with tools to keep notes in it; compaction to a summary with the
   latest rounds kept and the history searchable, or a handoff to a plan file.
 - The session directory: every conversation and the links between them.
-- A command line: `node packages/host-node/src/cli.ts run|chat|log`.
+- A command line: `node packages/host-node/src/cli.ts run|chat|log|serve`.
+- Server mode and the web client: `serve` runs a session behind the client protocol
+  (21.4) over HTTP, with followed conversations as server-sent events and a bearer
+  token on every request. The page it serves shows the conversation list as a tree,
+  the graph with its links, and any conversation live: messages, streamed text, tool
+  cards with edits as diffs and program runs as terminal blocks, the todo list, and
+  a workflow's nodes. A client detaches and reattaches by sequence number.
 
 ```bash
 pnpm install
@@ -140,7 +146,8 @@ V12 are only partly measured.
 | M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. Not done: WASI tools, wheels that are shared libraries (so scipy cannot be installed). |
 | M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), and the fact graph with its tools, vocabulary and map view work on Node. Not done: the two code indexers and `facts_index`, the system graph (F8), prompt-cache measurements, and the with/without-facts cost comparison. |
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: the cost comparison against a single-agent baseline (MA16), and a judge on a real model. |
-| M5 to M8 | Not started. |
+| M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. Not done: the Cloudflare and Deno hosts, so "the same task passes on every host" is not shown; a WebSocket transport; the file tree and an interactive terminal in the web client. |
+| M6 to M8 | Not started. |
 
 ## Where the implementation departs from the design, or decided something it left open
 
@@ -227,13 +234,24 @@ V12 are only partly measured.
   A subagent's notes are in its own layer and reach the parent only by a merge.
 - **Injected query results are not in the agent's log.** A request can be rebuilt
   from the log except for them; they are whatever the fact store held at that call.
+- **The web client has no file tree and no terminal of its own.** Section 5's package
+  table lists both. Edits are shown as diffs and program runs as terminal blocks,
+  from the conversation's events; nothing in the client protocol reads the workspace.
+- **The client protocol is served over HTTP with server-sent events only.** No
+  WebSocket, and no keep-alive frames: an idle stream that something in between
+  closes is followed again by the client from its last event.
+- **The server's settings are command-line options, all required**: the address, the
+  environment variable that holds the token, and the follower queue limit. They are
+  not in the configuration file, which describes the agent and not where it is served.
+- **Type removal for the web client uses `node:module`'s `stripTypeScriptTypes`**,
+  which Node 26 marks experimental and warns about once at start.
 - **A new required setting, `processKillGraceMs`**, and two start-up checks: the
   deadlines for running a program and for a file operation must exceed the program
   time limit plus that grace period.
 
 ## Not started
 
-Browser, Deno, Cloudflare and wasmtime hosts; the web UI; MCP, skills and wasm tool
+Browser, Deno, Cloudflare and wasmtime hosts; MCP, skills and wasm tool
 plugins; the code indexers; self-improvement
 in `report` and `propose` modes; the evaluation suite with graders and held-out tasks;
 bundle-size and heap budgets in CI.

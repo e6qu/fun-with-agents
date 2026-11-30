@@ -23,6 +23,7 @@
     "@fwa/provider-openai": "workspace:*",
     "@fwa/self": "workspace:*",
     "@fwa/ext": "workspace:*",
-    "@fwa/facts": "workspace:*"
+    "@fwa/facts": "workspace:*",
+    "@fwa/ui-web": "workspace:*"
   }
 }

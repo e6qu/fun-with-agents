@@ -61,6 +61,7 @@ import type {
   Counters,
   Denial,
   DirectoryEvent,
+  DirectoryState,
   DirectoryMessage,
   DirectoryRecord,
   ConversationEntry,
@@ -1013,7 +1014,7 @@ export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [];
 
 // --- the session directory actor ---------------------------------------------------------------------
 
-const conversationEntry: Codec<ConversationEntry> = fields<ConversationEntry>({
+export const conversationEntry: Codec<ConversationEntry> = fields<ConversationEntry>({
   id: actorId,
   conversation: oneOf(['Agent', 'Workflow', 'Directory', 'ProjectMemory']),
   role: string,
@@ -1022,12 +1023,18 @@ const conversationEntry: Codec<ConversationEntry> = fields<ConversationEntry>({
   updatedAt: millis,
 });
 
-const linkEntry: Codec<LinkEntry> = fields<LinkEntry>({
+export const linkEntry: Codec<LinkEntry> = fields<LinkEntry>({
   link: linkKind,
   source: actorId,
   target: actorId,
   event: fields({ actor: actorId, seq: eventSeq }),
   detail: string,
+});
+
+export const directoryState: Codec<DirectoryState> = fields<DirectoryState>({
+  seq: eventSeq,
+  conversations: list(conversationEntry),
+  links: list(linkEntry),
 });
 
 export const directoryEvent: Codec<DirectoryEvent> = tagged<DirectoryEvent, 'kind'>('kind', {

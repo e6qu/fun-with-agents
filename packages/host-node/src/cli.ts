@@ -10,19 +10,26 @@ import { utf8Decode } from '@fwa/core';
 import type { AgentEvent } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
-import { MAIN_AGENT } from '@fwa/runtime';
+import { ClientService, MAIN_AGENT, NoticeFanout, clientHttpHandler } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
 import { openNodeSession } from './open-session.ts';
 import type { NodeSession } from './open-session.ts';
 import { lineTelemetry, silentTelemetry } from './ports.ts';
+import { startServer } from './server.ts';
+import { webClientAssets } from './ui-assets.ts';
 
 const USAGE = `usage:
   fwa run  --config <file> --dir <session directory> "<prompt>"
   fwa chat --config <file> --dir <session directory>
   fwa log  --config <file> --dir <session directory>
+  fwa serve --config <file> --dir <session directory> --listen <host>:<port>
+            --token-env <variable> --follow-queue <frames>
 
-Every option is required. Secrets are read from the environment variables the
-configuration names, by the egress proxy alone.`;
+Every option is required. \`serve\` runs the session behind the client protocol
+and the web client: the token every client must present is read from the
+environment variable named, and --follow-queue is how many frames may wait
+for one slow client before it is made to reattach. Secrets are read from the
+environment variables the configuration names, by the egress proxy alone.`;
 
 function text(bytes: Uint8Array): string {
   const decoded = utf8Decode(bytes);
@@ -73,16 +80,65 @@ async function open(configFile: string, directory: string, notify: (notice: Sess
   });
 }
 
-async function main(): Promise<number> {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: { config: { type: 'string' }, dir: { type: 'string' }, trace: { type: 'boolean' } },
-  });
-  const [command, ...rest] = positionals;
-  if (command === undefined || values.config === undefined || values.dir === undefined || !['run', 'chat', 'log'].includes(command)) {
+async function serve(configFile: string, directory: string, listen: string | undefined, tokenEnv: string | undefined, followQueue: string | undefined, trace: boolean): Promise<number> {
+  const address = listen === undefined ? null : /^(.+):([0-9]{1,5})$/.exec(listen);
+  if (address === null || tokenEnv === undefined || followQueue === undefined || !/^[1-9][0-9]{0,8}$/.test(followQueue)) {
     process.stderr.write(`${USAGE}\n`);
     return 2;
   }
+  const host = (address[1] ?? '').replace(/^\[(.*)\]$/, '$1');
+  const port = Number(address[2]);
+  const token = process.env[tokenEnv];
+  if (token === undefined || token === '') throw new Error(`the environment variable ${tokenEnv}, named by --token-env, is not set`);
+
+  const fanout = new NoticeFanout();
+  const opened = await open(
+    configFile,
+    directory,
+    (notice) => {
+      if (notice.kind === 'Fault') process.stderr.write(`! core fault in ${notice.actor}: ${notice.detail}\n`);
+      fanout.publish(notice);
+    },
+    trace,
+  );
+  const service = new ClientService(opened.session, fanout, { followQueueLimit: Number(followQueue) });
+  const server = await startServer({
+    host,
+    port,
+    api: await clientHttpHandler(service, token),
+    assets: webClientAssets(),
+    diagnostics: (line) => process.stderr.write(line),
+  });
+  process.stderr.write(`serving the session in ${directory} at http://${host.includes(':') ? `[${host}]` : host}:${server.port}/ (the token is in ${tokenEnv})\n`);
+
+  await new Promise<void>((resolve) => {
+    process.once('SIGINT', resolve);
+    process.once('SIGTERM', resolve);
+  });
+  await server.close();
+  await opened.workspace.terminate();
+  return 0;
+}
+
+async function main(): Promise<number> {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      config: { type: 'string' },
+      dir: { type: 'string' },
+      trace: { type: 'boolean' },
+      listen: { type: 'string' },
+      'token-env': { type: 'string' },
+      'follow-queue': { type: 'string' },
+    },
+  });
+  const [command, ...rest] = positionals;
+  if (command === undefined || values.config === undefined || values.dir === undefined || !['run', 'chat', 'log', 'serve'].includes(command)) {
+    process.stderr.write(`${USAGE}\n`);
+    return 2;
+  }
+
+  if (command === 'serve') return serve(values.config, values.dir, values.listen, values['token-env'], values['follow-queue'], values.trace === true);
 
   let stopped: () => void = () => undefined;
   let midLine = false;

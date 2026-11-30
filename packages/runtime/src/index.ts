@@ -6,3 +6,5 @@ export * from './realm-protocol.ts';
 export * from './usage.ts';
 export * from './actor-spec.ts';
 export * from './install.ts';
+export * from './client.ts';
+export * from './client-http.ts';

@@ -13,6 +13,7 @@
     "@fwa/host-node": "workspace:*",
     "@fwa/provider-anthropic": "workspace:*",
     "@fwa/self": "workspace:*",
-    "@fwa/egress": "workspace:*"
+    "@fwa/egress": "workspace:*",
+    "@fwa/ui-web": "workspace:*"
   }
 }

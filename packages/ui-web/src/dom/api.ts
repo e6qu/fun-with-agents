@@ -1,0 +1,112 @@
+// The web client's side of the client protocol (design 21.4): requests with
+// the token in a header, answers parsed by the same codecs the server encodes
+// with, and followed conversations read as server-sent events.
+
+import type { ActorId, DirectoryState, Priority } from '@fwa/core';
+import { client, parseJson } from '@fwa/codec';
+import type { Codec } from '@fwa/codec';
+import { sseFeed } from '../pure/sse.ts';
+
+/** A request the server refused, or an answer that is not what the protocol says. */
+export class ApiError extends Error {
+  readonly refusal: client.ClientError['kind'] | 'Protocol';
+
+  constructor(refusal: client.ClientError['kind'] | 'Protocol', detail: string) {
+    super(detail);
+    this.refusal = refusal;
+  }
+}
+
+export type FollowEnd =
+  /** The caller's signal ended it. */
+  | { readonly kind: 'Aborted' }
+  /** The stream ended or broke; following again from the last event continues it (A4). */
+  | { readonly kind: 'Lost'; readonly detail: string };
+
+export class Api {
+  private readonly token: string;
+
+  constructor(token: string) {
+    this.token = token;
+  }
+
+  private async request(path: string, init: RequestInit): Promise<Response> {
+    const response = await fetch(path, { ...init, headers: { ...init.headers, authorization: `Bearer ${this.token}` }, cache: 'no-store', credentials: 'omit' });
+    if (response.ok) return response;
+    const refused = parseJson(client.clientError, await response.text());
+    if (!refused.ok) throw new ApiError('Protocol', `${path} answered ${response.status} without saying why`);
+    throw new ApiError(refused.value.kind, refused.value.detail);
+  }
+
+  private async read<T>(path: string, codec: Codec<T>): Promise<T> {
+    const response = await this.request(path, { method: 'GET' });
+    const parsed = parseJson(codec, await response.text());
+    if (!parsed.ok) throw new ApiError('Protocol', `${path}: the answer does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}`);
+    return parsed.value;
+  }
+
+  async session(): Promise<client.SessionInfo> {
+    const info = await this.read('/v1/session', client.sessionInfo);
+    if (info.protocol !== client.CLIENT_PROTOCOL_VERSION) {
+      throw new ApiError('Protocol', `the server speaks client protocol ${info.protocol} and this page speaks ${client.CLIENT_PROTOCOL_VERSION}; reload the page`);
+    }
+    return info;
+  }
+
+  graph(): Promise<DirectoryState> {
+    return this.read('/v1/graph', client.graph);
+  }
+
+  page(conversation: ActorId, from: number, limit: number): Promise<client.EventPage> {
+    return this.read(`/v1/conversations/${encodeURIComponent(conversation)}/events?from=${from}&limit=${limit}`, client.eventPage);
+  }
+
+  async send(text: string, priority: Priority): Promise<void> {
+    await this.request('/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json' }, body: client.sendRequest.encode({ text, priority }) });
+  }
+
+  async stop(): Promise<void> {
+    await this.request('/v1/stop', { method: 'POST' });
+  }
+
+  /**
+   * Follows `conversation` from sequence number `from`, handing each frame to
+   * `onFrame` in order, until `signal` aborts or the stream is lost. A refusal
+   * is thrown.
+   */
+  async follow(conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> {
+    let response: Response;
+    try {
+      response = await this.request(`/v1/conversations/${encodeURIComponent(conversation)}/follow?from=${from}`, { method: 'GET', signal });
+    } catch (cause) {
+      if (signal.aborted) return { kind: 'Aborted' };
+      if (cause instanceof ApiError) throw cause;
+      return { kind: 'Lost', detail: cause instanceof Error ? cause.message : String(cause) };
+    }
+    if (response.body === null) throw new ApiError('Protocol', 'the followed conversation has no body');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let pending = '';
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) return signal.aborted ? { kind: 'Aborted' } : { kind: 'Lost', detail: 'the server ended the stream' };
+        const progress = sseFeed(pending, decoder.decode(chunk.value, { stream: true }));
+        pending = progress.pending;
+        for (const message of progress.messages) {
+          if (message.event === 'error') {
+            const refused = parseJson(client.clientError, message.data);
+            return { kind: 'Lost', detail: refused.ok ? refused.value.detail : 'the server ended the stream with an error it did not explain' };
+          }
+          const parsed = parseJson(client.frame, message.data);
+          if (!parsed.ok) throw new ApiError('Protocol', `a frame does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}`);
+          onFrame(parsed.value);
+        }
+      }
+    } catch (cause) {
+      if (signal.aborted) return { kind: 'Aborted' };
+      if (cause instanceof ApiError) throw cause;
+      return { kind: 'Lost', detail: cause instanceof Error ? cause.message : String(cause) };
+    }
+  }
+}

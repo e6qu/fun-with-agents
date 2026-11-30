@@ -1262,6 +1262,36 @@ any range of one conversation; follow one conversation live; follow the graph li
 The web UI shows the conversation list, the graph, and any conversation opened from
 either. Bug records and pull requests link back to the conversations they cite.
 
+- **One protocol, no transport in it.** The protocol's shapes and codecs are in
+  `codec` (`client`), version 1. A client that is given another version refuses it.
+  The service behind it is in `runtime` and is the same on every host.
+- **A conversation is followed by sequence number.** The client names the first
+  event it does not have. It is sent every stored event from there, a `CaughtUp`
+  frame, and then each event as it is committed. Detaching is closing the stream;
+  reattaching is following again from the last event held (A4). Followed events are
+  read from the log, not taken from the notice that announced them, so a client sees
+  every event once and in order.
+- **The graph is a conversation.** The directory's own log is followed like any other;
+  the directory's rule, applied by the client, gives the graph. Each link names the
+  event that made it (D29), and the client can open that event's conversation.
+- **Streamed model text** is sent to followers as `Delta` frames. It is never stored;
+  the message that follows holds the whole text.
+- **A slow client is ended, not buffered for.** The number of frames that may wait
+  for one follower is a setting of the server. A follower further behind is ended
+  with the reason, and follows again from where it was.
+- **Over HTTP** the protocol is `GET /v1/session`, `/v1/conversations`, `/v1/graph`,
+  `/v1/conversations/<id>/events?from=&limit=`, `/v1/conversations/<id>/follow?from=`
+  (server-sent events), and `POST /v1/messages` and `/v1/stop`. Every request
+  carries a bearer token, compared by digest in constant time. There are no cookies
+  and no cross-origin headers. The server does not terminate TLS: off the loopback
+  interface it belongs behind something that does.
+- **The web client is the repository's own source.** The server sends the client's
+  modules, and the pure packages they import, with their types removed and nothing
+  else changed: the browser parses events with the codecs the server encoded them
+  with. What it shows is a fold over the events of the open conversation, so a
+  reloaded tab shows what the tab before it showed (A3). The page's content security
+  policy allows scripts and styles from the server alone.
+
 ### 21.5 Access by agents (G7)
 
 An agent reads its own conversation through the `self` tools. Reading another

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>fun-with-agents</title>
+<link rel="stylesheet" href="/ui/style.css">
+<!--IMPORT_MAP-->
+<script type="module" src="/ui/app/dom/main.ts"></script>
+</head>
+<body>
+<main id="gate" hidden>
+  <form id="gate-form">
+    <h1>fun-with-agents</h1>
+    <p>This page reads a session through its server. Give it the token the server was started with.</p>
+    <label for="gate-token">Token</label>
+    <input id="gate-token" type="password" autocomplete="off" required>
+    <button type="submit">Open the session</button>
+    <p id="gate-problem" role="alert"></p>
+  </form>
+</main>
+<div id="app" hidden>
+  <nav id="sidebar" aria-label="Conversations">
+    <header>
+      <h1>fun-with-agents</h1>
+      <p id="identity"></p>
+    </header>
+    <div class="tabs" role="tablist">
+      <button id="tab-conversation" type="button" role="tab" aria-selected="true">Conversation</button>
+      <button id="tab-graph" type="button" role="tab" aria-selected="false">Graph</button>
+    </div>
+    <ul id="conversations"></ul>
+  </nav>
+  <div id="main">
+    <header id="heading">
+      <h2 id="title"></h2>
+      <p id="meta"></p>
+      <p id="status" role="status"></p>
+    </header>
+    <div id="body">
+      <section id="conversation" aria-label="Conversation">
+        <div id="items"></div>
+        <pre id="streaming" hidden aria-live="off"></pre>
+      </section>
+      <section id="graph" aria-label="Graph" hidden></section>
+      <aside id="side" hidden></aside>
+    </div>
+    <form id="composer" hidden>
+      <label for="input" class="visually-hidden">Message to the agent</label>
+      <textarea id="input" rows="3" placeholder="Message the agent. Ctrl+Enter sends."></textarea>
+      <div class="composer-row">
+        <label for="priority">Deliver</label>
+        <select id="priority">
+          <option value="Next">after the current step</option>
+          <option value="Interrupt">now, interrupting</option>
+          <option value="Later">when the agent is idle</option>
+        </select>
+        <button id="stop" type="button">Stop</button>
+        <button type="submit" class="primary">Send</button>
+      </div>
+    </form>
+  </div>
+</div>
+</body>
+</html>
