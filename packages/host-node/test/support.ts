@@ -27,6 +27,7 @@ export function workspaceOptions(directory: string, prelude: string, overrides: 
       stackBytes: 256 * 1024,
       quickjsWasm: join(repoRoot, 'packages/wasm-tools/dist/quickjs.wasm'),
       python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },
+      typescript: { kind: 'Compiler', source: createRequire(join(repoRoot, 'package.json')).resolve('typescript/lib/typescript.js') },
       sitePackages: '/.agent/site-packages',
       workspaceMount: '/workspace',
     },

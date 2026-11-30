@@ -170,6 +170,8 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
   const require = createRequire(join(repoRoot, 'packages/python/package.json'));
   const pyodide = dirname(require.resolve('pyodide/package.json'));
   const quickjsPath = join(repoRoot, 'packages/wasm-tools/dist/quickjs.wasm');
+  // The TypeScript indexer parses with the compiler this repository is itself checked with (22.7).
+  const typescriptSource = createRequire(join(repoRoot, 'package.json')).resolve('typescript/lib/typescript.js');
 
   const opened = await NodeWorkspace.open({
     node: process.execPath,
@@ -183,6 +185,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
       stackBytes: 256 * 1024,
       quickjsWasm: quickjsPath,
       python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },
+      typescript: { kind: 'Compiler', source: typescriptSource },
       sitePackages: '/.agent/site-packages',
       workspaceMount: config.workingDirectory,
     },

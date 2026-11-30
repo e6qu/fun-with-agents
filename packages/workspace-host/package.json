@@ -14,6 +14,7 @@
     "@fwa/workspace-core": "workspace:*",
     "@fwa/wasm-tools": "workspace:*",
     "@fwa/python": "workspace:*",
-    "@fwa/runtime": "workspace:*"
+    "@fwa/runtime": "workspace:*",
+    "@fwa/facts": "workspace:*"
   }
 }
