@@ -161,16 +161,25 @@ async function main(host: RuntimeHost): Promise<number> {
   }
 
   const lines = createInterface({ input: process.stdin, output: process.stderr, prompt: '> ' });
-  lines.prompt();
+  // Input that is not a terminal can end while a turn is still running. The lines already read
+  // are still delivered below, but there is nobody left to prompt, and prompting then throws.
+  let inputEnded = false;
+  lines.once('close', () => {
+    inputEnded = true;
+  });
+  const prompt = (): void => {
+    if (!inputEnded) lines.prompt();
+  };
+  prompt();
   for await (const line of lines) {
     if (line.trim() === '') {
-      lines.prompt();
+      prompt();
       continue;
     }
     const done = turnEnds();
     opened.session.send(line, 'Next');
     await done;
-    lines.prompt();
+    prompt();
   }
   return finish(0);
 }
