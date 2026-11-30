@@ -9,3 +9,4 @@ export * from './query.ts';
 export * from './codecs.ts';
 export * from './tools.ts';
 export * from './outline.ts';
+export * from './indexing.ts';

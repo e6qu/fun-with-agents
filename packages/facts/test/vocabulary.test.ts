@@ -42,10 +42,10 @@ import {
   workflowNode,
 } from './support.ts';
 
-test('the seed vocabulary holds the predicates of design 22.3, in order', () => {
+test('the seed vocabulary holds the predicates of design 22.3, in order, then the indexers\' own (22.7)', () => {
   assert.deepEqual(
     listPredicates(seedVocabulary).map((predicate) => predicate.name),
-    ['part_of', 'depends_on', 'imports', 'defines', 'calls', 'references', 'tests', 'supersedes', 'caused_by', 'blocks', 'decided_in', 'relates_to', 'labelled'],
+    ['part_of', 'depends_on', 'imports', 'defines', 'calls', 'references', 'tests', 'supersedes', 'caused_by', 'blocks', 'decided_in', 'relates_to', 'labelled', 'indexed_by'],
   );
   for (const predicate of listPredicates(seedVocabulary)) {
     for (const kind of [...predicate.subjects, ...predicate.objects]) assert.ok(NODE_KINDS.includes(kind));
