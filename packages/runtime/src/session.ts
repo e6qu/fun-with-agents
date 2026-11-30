@@ -534,13 +534,26 @@ export class Session {
 
       case 'RunTool': {
         const tool = tools.find(body.tool);
-        const call: CallContext = { agent: actor, role: parameters.role.name, caller: body.caller, layer: body.layer, at: timers.now(), seq: seqOfEffect(effect.id) };
+        // E8: what the tool sent through the egress proxy is logged with its result.
+        const records: EgressRecord[] = [];
+        const call: CallContext = {
+          agent: actor,
+          role: parameters.role.name,
+          caller: body.caller,
+          layer: body.layer,
+          at: timers.now(),
+          seq: seqOfEffect(effect.id),
+          effect: effect.id,
+          parameters,
+          signal: this.signalFor(effect.id),
+          recordEgress: (record) => records.push(record),
+        };
         const outcome =
           tool === undefined || tool.kind !== 'Agent'
             ? ({ kind: 'Failed', message: `"${body.tool}" is not a tool this host can run` } as const)
-            : await tool.run(body.args, this.toolHost, call);
+            : await tool.run(body.args, this.toolHost, call).finally(() => this.aborts.delete(effect.id));
         this.span('execute_tool', started, [['gen_ai.tool.name', body.tool], ['gen_ai.operation.name', 'execute_tool'], ['fwa.outcome', outcome.kind]]);
-        runner.answer(effect.id, { kind: 'ToolResult', at: timers.now(), effect: effect.id, outcome, egress: [] }, true);
+        runner.answer(effect.id, { kind: 'ToolResult', at: timers.now(), effect: effect.id, outcome, egress: records }, true);
         return;
       }
 
