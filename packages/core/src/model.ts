@@ -1,0 +1,102 @@
+// The one internal message format the core speaks (9.3). Provider adapters
+// translate to and from it.
+
+import type { CallId, Count, MicroUsd, ModelName, TokenCount, ToolName } from './brand.ts';
+import type { Payload } from './payload.ts';
+import type { NonEmptyArray } from './result.ts';
+import type { TypeShape } from './shape.ts';
+import type { ToolInvocation } from './tools.ts';
+
+export type ProviderName = 'anthropic' | 'openai';
+
+/** Price per million tokens, in millionths of a US dollar. */
+export interface ModelPricing {
+  readonly inputPerMillion: MicroUsd;
+  readonly outputPerMillion: MicroUsd;
+  readonly cacheReadPerMillion: MicroUsd;
+  readonly cacheWritePerMillion: MicroUsd;
+}
+
+export interface ModelRef {
+  readonly provider: ProviderName;
+  readonly model: ModelName;
+  readonly maxOutputTokens: Count;
+  readonly pricing: ModelPricing;
+}
+
+export interface ModelUsage {
+  readonly input: TokenCount;
+  readonly output: TokenCount;
+  readonly cacheRead: TokenCount;
+  readonly cacheWrite: TokenCount;
+}
+
+export type AssistantPart =
+  | { readonly kind: 'Text'; readonly text: string }
+  | { readonly kind: 'ToolUse'; readonly call: CallId; readonly invocation: ToolInvocation }
+  /** Vendor reasoning content: stored opaquely, replayed only to the vendor that produced it (9.3). */
+  | { readonly kind: 'Reasoning'; readonly provider: ProviderName; readonly content: Payload };
+
+export type StopCause =
+  | { readonly kind: 'EndTurn' }
+  | { readonly kind: 'ToolUse' }
+  | { readonly kind: 'MaxOutputTokens' }
+  | { readonly kind: 'Refusal'; readonly detail: string };
+
+export interface AssistantMessage {
+  readonly parts: readonly AssistantPart[];
+  readonly stop: StopCause;
+  readonly usage: ModelUsage;
+}
+
+export interface ToolResultItem {
+  readonly call: CallId;
+  readonly status: 'Ok' | 'Error';
+  readonly content: Payload;
+}
+
+export type ContextItem =
+  | { readonly kind: 'User'; readonly text: string }
+  /** Something the system tells the model mid-session; appended as a message, never edited in (C1, 9.2). */
+  | { readonly kind: 'Note'; readonly text: string }
+  /** Data shown to the model under a label. It is content, never instructions (O2). */
+  | { readonly kind: 'Data'; readonly label: string; readonly content: Payload }
+  | { readonly kind: 'Assistant'; readonly message: AssistantMessage }
+  | { readonly kind: 'ToolResults'; readonly results: NonEmptyArray<ToolResultItem> };
+
+export interface ToolDefinition {
+  readonly name: ToolName;
+  readonly description: string;
+  readonly input: TypeShape;
+}
+
+export type CallPurpose = 'Turn' | 'Summary';
+
+/** A complete request to a model: prefix first (tools, then system), then messages (C5). */
+export interface ModelRequest {
+  readonly model: ModelRef;
+  readonly purpose: CallPurpose;
+  readonly tools: readonly ToolDefinition[];
+  readonly system: string;
+  readonly items: readonly ContextItem[];
+}
+
+export type ModelFailure =
+  /** The provider answered with an error. `retried` is how many identical repeats were made (principle 2). */
+  | { readonly kind: 'ProviderError'; readonly status: number; readonly detail: string; readonly retried: number }
+  | { readonly kind: 'ResponseUnparseable'; readonly path: string; readonly expected: string; readonly found: string }
+  | { readonly kind: 'UnsupportedCapability'; readonly capability: string };
+
+/** Spend for one response, from provider-reported usage and configured prices. */
+export function usageCost(usage: ModelUsage, pricing: ModelPricing): number {
+  const micro =
+    usage.input * pricing.inputPerMillion +
+    usage.output * pricing.outputPerMillion +
+    usage.cacheRead * pricing.cacheReadPerMillion +
+    usage.cacheWrite * pricing.cacheWritePerMillion;
+  return Math.ceil(micro / 1_000_000);
+}
+
+export function usageTotal(usage: ModelUsage): number {
+  return usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+}

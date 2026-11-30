@@ -1,0 +1,220 @@
+// Messages into an agent and effects out of it (8.2). Both sets are closed.
+// Every effect carries an idempotency key (its id) and a deadline (K4), and
+// says whether an answer is awaited.
+
+import type { ActorId, CallId, Count, EffectId, EventSeq, ExecutionId, HookName, LayerId, Millis, Sha256, ToolName } from './brand.ts';
+import type { Brief } from './brief.ts';
+import type { EgressOutcome, EgressRecord, EgressRequest } from './egress.ts';
+import type { HookAnswer, HookEvent } from './hooks.ts';
+import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef } from './model.ts';
+import type { Payload } from './payload.ts';
+import type { Denial } from './policy-types.ts';
+import type { ToolInvocation } from './tools.ts';
+import type { ExecRequest, FileChange, FsReply, FsRequest, ProcessEnd } from './workspace.ts';
+
+/** Mailbox priority (8.3): interrupt, next, later. */
+export type Priority = 'Interrupt' | 'Next' | 'Later';
+
+/** Who made a tool call (8.1). */
+export type CallRef =
+  | { readonly kind: 'Model'; readonly call: CallId }
+  | { readonly kind: 'Code'; readonly execution: ExecutionId; readonly index: number; readonly argHash: Sha256 }
+  | { readonly kind: 'System'; readonly purpose: 'ProjectInstructions'; readonly index: number };
+
+export function callKey(ref: CallRef): string {
+  switch (ref.kind) {
+    case 'Model':
+      return `m:${ref.call}`;
+    case 'Code':
+      return `c:${ref.execution}:${ref.index}`;
+    case 'System':
+      return `s:${ref.purpose}:${ref.index}`;
+  }
+}
+
+export type TaskOutcome =
+  | { readonly kind: 'Succeeded'; readonly output: Payload; readonly provenance: Provenance }
+  | { readonly kind: 'Failed'; readonly reason: string };
+
+/** MA13: a result is verified, naming the checks that passed, or it is not. */
+export type Provenance =
+  | { readonly kind: 'Verified'; readonly checks: readonly string[] }
+  | { readonly kind: 'Unverified' };
+
+export interface TaskResult {
+  readonly child: ActorId;
+  readonly outcome: TaskOutcome;
+  /** The child's sealed layer and the layer it was forked from, to diff or merge. */
+  readonly layer: LayerId;
+  readonly base: LayerId;
+  readonly tokens: number;
+  readonly spend: number;
+}
+
+export type MailBody =
+  | { readonly kind: 'Text'; readonly text: string }
+  /** Delivered to the recipient as `CancelRequested` (MA3). */
+  | { readonly kind: 'Cancel' }
+  | { readonly kind: 'TaskResult'; readonly result: TaskResult };
+
+export type LinkKind =
+  | 'spawned'
+  | 'node_of'
+  | 'data'
+  | 'mail'
+  | 'continued_as'
+  | 'forked_from'
+  | 'workspace_base'
+  | 'reviewed'
+  | 'reported';
+
+export type ConversationKind = 'Agent' | 'Workflow' | 'Directory' | 'ProjectMemory';
+
+/** What an actor asks the session directory to record (21.3). Identity and structure only. */
+export type DirectoryRecord =
+  | {
+      readonly kind: 'Conversation';
+      readonly id: ActorId;
+      readonly conversation: ConversationKind;
+      readonly role: string;
+      readonly at: Millis;
+    }
+  | {
+      readonly kind: 'Link';
+      readonly link: LinkKind;
+      readonly source: ActorId;
+      readonly target: ActorId;
+      readonly event: { readonly actor: ActorId; readonly seq: EventSeq };
+      readonly detail: string;
+    }
+  | { readonly kind: 'State'; readonly id: ActorId; readonly state: string; readonly at: Millis };
+
+export type ToolRunOutcome =
+  | { readonly kind: 'Succeeded'; readonly content: Payload }
+  | { readonly kind: 'Failed'; readonly message: string };
+
+export type EffectFailure =
+  | { readonly kind: 'DeadlineExceeded' }
+  | { readonly kind: 'PortFault'; readonly detail: string };
+
+export type WorkspaceResultBody =
+  /** The reply to a file operation, with its rendering for whoever asked. */
+  | { readonly kind: 'Fs'; readonly reply: FsReply; readonly content: Payload }
+  /** A running program asks for a tool call (section 10, dispatch). Not a final answer. */
+  | { readonly kind: 'HostCall'; readonly index: number; readonly invocation: ToolInvocation; readonly argHash: Sha256 }
+  | {
+      readonly kind: 'ProcessEnded';
+      readonly end: ProcessEnd;
+      readonly content: Payload;
+      readonly changes: readonly FileChange[];
+    };
+
+export type AgentMessage =
+  | { readonly kind: 'UserMessage'; readonly at: Millis; readonly text: string; readonly priority: Priority }
+  | { readonly kind: 'StopRequested'; readonly at: Millis }
+  | { readonly kind: 'CancelRequested'; readonly at: Millis; readonly by: ActorId }
+  | { readonly kind: 'ModelChanged'; readonly at: Millis; readonly model: ModelRef }
+  | { readonly kind: 'DeletionRequested'; readonly at: Millis }
+  | {
+      readonly kind: 'ModelResult';
+      readonly at: Millis;
+      readonly effect: EffectId;
+      readonly result:
+        | { readonly kind: 'Completed'; readonly message: AssistantMessage }
+        | { readonly kind: 'Failed'; readonly failure: ModelFailure };
+      readonly egress: readonly EgressRecord[];
+    }
+  | {
+      readonly kind: 'ToolResult';
+      readonly at: Millis;
+      readonly effect: EffectId;
+      readonly outcome: ToolRunOutcome;
+      readonly egress: readonly EgressRecord[];
+    }
+  | { readonly kind: 'HookVerdict'; readonly at: Millis; readonly effect: EffectId; readonly answer: HookAnswer }
+  | {
+      readonly kind: 'EgressResult';
+      readonly at: Millis;
+      readonly effect: EffectId;
+      readonly outcome: EgressOutcome;
+      readonly content: Payload;
+    }
+  | { readonly kind: 'WorkspaceResult'; readonly at: Millis; readonly effect: EffectId; readonly body: WorkspaceResultBody }
+  | { readonly kind: 'Mail'; readonly at: Millis; readonly from: ActorId; readonly body: MailBody }
+  | { readonly kind: 'TimerFired'; readonly at: Millis; readonly effect: EffectId }
+  | { readonly kind: 'EffectFailed'; readonly at: Millis; readonly effect: EffectId; readonly failure: EffectFailure }
+  /** Delivered on every start (8.5): lists the awaited effects that were committed but never answered. */
+  | { readonly kind: 'Resumed'; readonly at: Millis; readonly unanswered: readonly EffectId[] };
+
+export type MessageKind = AgentMessage['kind'];
+
+export type HostCallResult =
+  | { readonly kind: 'Returned'; readonly content: Payload }
+  | { readonly kind: 'Failed'; readonly content: Payload }
+  | { readonly kind: 'Denied'; readonly denial: Denial }
+  | { readonly kind: 'OutcomeUnknown' };
+
+export type WorkspaceOpBody =
+  | { readonly kind: 'Fs'; readonly request: FsRequest; readonly render: 'ForModel' | 'ForCode' }
+  | { readonly kind: 'Exec'; readonly request: ExecRequest }
+  /** Returns a tool result to a running program. */
+  | { readonly kind: 'HostReturn'; readonly execution: ExecutionId; readonly index: number; readonly result: HostCallResult }
+  | { readonly kind: 'Kill'; readonly execution: ExecutionId };
+
+export type EffectBody =
+  | {
+      readonly kind: 'CallModel';
+      readonly purpose: CallPurpose;
+      readonly model: ModelRef;
+      /** The request is assembled by `assembleRequest` from the events in this range. */
+      readonly fromSeq: EventSeq;
+      readonly throughSeq: EventSeq;
+    }
+  | { readonly kind: 'RunTool'; readonly tool: ToolName; readonly args: Payload; readonly caller: CallRef; readonly layer: LayerId }
+  | { readonly kind: 'RunHook'; readonly hook: HookName; readonly event: HookEvent }
+  | { readonly kind: 'Egress'; readonly request: EgressRequest }
+  | { readonly kind: 'WorkspaceOp'; readonly op: WorkspaceOpBody }
+  | { readonly kind: 'SendMail'; readonly to: ActorId; readonly body: MailBody }
+  | { readonly kind: 'SpawnAgent'; readonly child: ActorId; readonly brief: Brief; readonly layer: LayerId; readonly depth: number }
+  | { readonly kind: 'RecordLink'; readonly record: DirectoryRecord }
+  | { readonly kind: 'SetTimer'; readonly at: Millis };
+
+/**
+ * `Awaited`: the effect is answered by a message, and an unanswered one is
+ * reported in `Resumed`. `Detached`: delivery is the whole of it; the shell
+ * redelivers after a crash under the same idempotency key, and only a failure
+ * comes back, as `EffectFailed`.
+ */
+export type EffectMode = 'Awaited' | 'Detached';
+
+export interface Effect {
+  readonly id: EffectId;
+  readonly mode: EffectMode;
+  /** Milliseconds allowed from commit to answer (K4). */
+  readonly deadlineMs: Count;
+  readonly body: EffectBody;
+}
+
+export type EffectKind = EffectBody['kind'];
+
+/** The messages that may answer each effect kind, failure included (8.2). */
+export function answersTo(kind: EffectKind): readonly MessageKind[] {
+  switch (kind) {
+    case 'CallModel':
+      return ['ModelResult', 'EffectFailed'];
+    case 'RunTool':
+      return ['ToolResult', 'EffectFailed'];
+    case 'RunHook':
+      return ['HookVerdict', 'EffectFailed'];
+    case 'Egress':
+      return ['EgressResult', 'EffectFailed'];
+    case 'WorkspaceOp':
+      return ['WorkspaceResult', 'EffectFailed'];
+    case 'SendMail':
+    case 'SpawnAgent':
+    case 'RecordLink':
+      return ['EffectFailed'];
+    case 'SetTimer':
+      return ['TimerFired', 'EffectFailed'];
+  }
+}

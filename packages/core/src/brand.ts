@@ -57,8 +57,9 @@ export type IdempotencyKey = EffectId;
 export type CallId = Brand<string, 'CallId'>;
 export const CallId = stringBrand('CallId', /^[\x21-\x7e]{1,256}$/, 'printable ASCII, 1 to 256 characters');
 
-export type ExecutionId = Brand<string, 'ExecutionId'>;
-export const ExecutionId = stringBrand('ExecutionId', /^[A-Za-z0-9][A-Za-z0-9_.:#-]{0,255}$/, 'an execution id');
+/** A program run is identified by the effect that started it. */
+export type ExecutionId = EffectId;
+export const ExecutionId = EffectId;
 
 export type LayerId = Brand<string, 'LayerId'>;
 export const LayerId = stringBrand('LayerId', /^[A-Za-z0-9][A-Za-z0-9_.:#-]{0,255}$/, 'a layer id');

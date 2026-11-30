@@ -1,0 +1,1182 @@
+// `step`: every decision the agent makes (8.2, 8.4). Pure and synchronous:
+// state and a message in, events and effects out. Time and ids arrive as data.
+
+import { EffectId, ToolName, WorkspacePath } from './brand.ts';
+import type { Millis } from './brand.ts';
+import type { Actor, Decision } from './actor.ts';
+import { allSlots, applyEvent, findSlot, initialState, seqOf, topSlots } from './agent-apply.ts';
+import { boundBeforeModelCall, boundOnStopDenials, boundOnToolCalls } from './bounds.ts';
+import type { BoundHit } from './bounds.ts';
+import { assistantText } from './context.ts';
+import type { AgentError, AgentEvent, AgentEventBody, Continuation, GateSite, ModelSwitch, StopReason, ToolOutcome } from './events.ts';
+import { hooksAt, pointCanDeny } from './hooks.ts';
+import type { HookAnswer, HookEvent, HookRef, HookSubject } from './hooks.ts';
+import { judgeLoops } from './loops.ts';
+import type { AgentParameters, BoundName, LoopPattern } from './params.ts';
+import { hashText, payloadSize, textPayload } from './payload.ts';
+import type { Payload } from './payload.ts';
+import { authorize, invocationAccess } from './policy.ts';
+import type { Denial } from './policy-types.ts';
+import { callKey } from './protocol.ts';
+import type { AgentMessage, CallRef, Effect, EffectBody, EffectMode, HostCallResult, Priority, TaskOutcome } from './protocol.ts';
+import { describeFsError, renderBrief } from './render.ts';
+import { absurd, err, ok } from './result.ts';
+import type { Result } from './result.ts';
+import type { AgentState, Gate, Slot } from './state.ts';
+import type { FileOp, ToolInvocation } from './tools.ts';
+import type { FileChange, FsReply, FsRequest } from './workspace.ts';
+
+/** The directory every agent may be given read access to for offloaded tool output (C4). */
+export const OFFLOAD_DIRECTORY = '/.agent/offload';
+
+interface Tx {
+  state: AgentState;
+  readonly at: Millis;
+  readonly events: AgentEvent[];
+  readonly effects: Effect[];
+}
+
+export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<AgentState, AgentMessage, AgentEvent, Effect> {
+  const self = parameters.self;
+  const role = parameters.role;
+
+  // --- small builders ---------------------------------------------------------
+
+  function emit(tx: Tx, body: AgentEventBody): AgentEvent {
+    const event: AgentEvent = { ...body, seq: tx.state.seq, at: tx.at };
+    tx.state = applyEvent(parameters, tx.state, event);
+    tx.events.push(event);
+    return event;
+  }
+
+  /** The id of an effect recorded by the event that will get sequence number `seq`. */
+  function effectId(seq: number, tag: string): EffectId {
+    const text = `${self}#${seq}:${tag}`;
+    if (EffectId.is(text)) return text;
+    throw new Error(`cannot form an effect id from "${text}"`);
+  }
+
+  function push(tx: Tx, id: EffectId, mode: EffectMode, body: EffectBody): void {
+    tx.effects.push({ id, mode, deadlineMs: deadlineFor(body), body });
+  }
+
+  function deadlineFor(body: EffectBody): Effect['deadlineMs'] {
+    const d = parameters.deadlines;
+    switch (body.kind) {
+      case 'CallModel':
+        return d.callModel;
+      case 'RunTool':
+        return d.runTool;
+      case 'RunHook':
+        return d.runHook;
+      case 'Egress':
+        return d.egress;
+      case 'WorkspaceOp':
+        return body.op.kind === 'Exec' ? d.exec : d.workspaceOp;
+      case 'SendMail':
+      case 'SpawnAgent':
+      case 'RecordLink':
+      case 'SetTimer':
+        return d.delivery;
+    }
+  }
+
+  function fail(tx: Tx, error: AgentError): void {
+    emit(tx, { kind: 'error', error });
+  }
+
+  function unexpected(tx: Tx, message: AgentMessage, detail: string): void {
+    fail(tx, { kind: 'UnexpectedMessage', message: message.kind, phase: tx.state.phase.kind, detail });
+  }
+
+  function subject(invocation: ToolInvocation | undefined): HookSubject {
+    return {
+      role: role.name,
+      tool: invocation === undefined ? { kind: 'NoTool' } : { kind: 'Tool', name: invocation.tool },
+      host: invocation !== undefined && invocation.kind === 'Fetch' ? { kind: 'Host', name: invocation.url.host } : { kind: 'NoHost' },
+    };
+  }
+
+  // --- hooks --------------------------------------------------------------------
+
+  /** Requests the first hook of `chain` at `site`. Returns false when the chain is empty. */
+  function startGate(tx: Tx, chain: readonly HookRef[], site: GateSite, eventFor: (ref: HookRef) => HookEvent): boolean {
+    const [first, ...rest] = chain;
+    if (first === undefined) return false;
+    const id = effectId(tx.state.seq, 'hook');
+    const event = eventFor(first);
+    emit(tx, { kind: 'hook_call', effect: id, hook: first, rest, site, event });
+    push(tx, id, 'Awaited', { kind: 'RunHook', hook: first.hook, event });
+    return true;
+  }
+
+  /** Re-targets a gate's hook event at the next hook's point, keeping its data. */
+  function eventAt(previous: HookEvent, next: HookRef, fallback: (ref: HookRef) => HookEvent): HookEvent {
+    return previous.point === next.point ? previous : fallback(next);
+  }
+
+  // --- stopping ---------------------------------------------------------------------
+
+  /** Gives every unfinished call a result, so no tool use is ever left without one. */
+  function closeOpenSlots(tx: Tx, why: string): void {
+    for (const slot of topSlots(tx.state)) {
+      switch (slot.stage.kind) {
+        case 'Done':
+        case 'AfterHooks':
+          break;
+        case 'Running':
+          if (slot.invocation.kind === 'Exec') {
+            push(tx, effectId(tx.state.seq, 'kill'), 'Detached', {
+              kind: 'WorkspaceOp',
+              op: { kind: 'Kill', execution: slot.stage.effect },
+            });
+          }
+          emit(tx, { kind: 'tool_outcome_unknown', ref: slot.ref });
+          break;
+        case 'Queued':
+        case 'BeforeHooks':
+        case 'Cleared':
+          emit(tx, { kind: 'tool_result', ref: slot.ref, outcome: { kind: 'Failed', content: textPayload(`not run: ${why}`) } });
+          break;
+      }
+    }
+  }
+
+  function halt(tx: Tx, reason: StopReason): void {
+    closeOpenSlots(tx, `the agent stopped (${reason.kind})`);
+    const stopped = emit(tx, { kind: 'stopped', reason });
+    push(tx, effectId(stopped.seq, 'state'), 'Detached', {
+      kind: 'RecordLink',
+      record: { kind: 'State', id: self, state: reason.kind, at: tx.at },
+    });
+    if (parameters.task.kind === 'Delegated') {
+      const id = effectId(stopped.seq, 'mail');
+      const outcome: TaskOutcome =
+        reason.kind === 'Completed'
+          ? { kind: 'Succeeded', output: textPayload(tx.state.lastReply), provenance: { kind: 'Unverified' } }
+          : { kind: 'Failed', reason: `stopped: ${reason.kind}` };
+      push(tx, id, 'Detached', {
+        kind: 'SendMail',
+        to: parameters.task.parent,
+        body: {
+          kind: 'TaskResult',
+          result: {
+            child: self,
+            outcome,
+            layer: tx.state.layer,
+            base: parameters.layer,
+            tokens: tx.state.counters.tokens,
+            spend: tx.state.counters.spend,
+          },
+        },
+      });
+    }
+  }
+
+  function hitBound(tx: Tx, hit: BoundHit): void {
+    emit(tx, { kind: 'limit_reached', bound: hit.bound, limit: hit.limit, value: hit.value });
+    halt(tx, { kind: 'LimitReached', bound: hit.bound });
+  }
+
+  /** Completion: the stopping hooks may deny it (H6); otherwise the turn ends. */
+  function finishTurn(tx: Tx): void {
+    const reason: StopReason = { kind: 'Completed' };
+    const chain = hooksAt(parameters.hooks, 'BeforeStop', subject(undefined));
+    const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'Stop', reason } }, () => ({
+      point: 'BeforeStop',
+      agent: self,
+      role: role.name,
+      reason: 'Completed',
+      filesChanged: tx.state.counters.filesChangedThisUserTurn,
+      acceptance: [],
+    }));
+    if (!started) halt(tx, reason);
+  }
+
+  function stopForLoop(tx: Tx, pattern: LoopPattern): void {
+    const reason: StopReason = { kind: 'LoopDetected', pattern };
+    const chain = hooksAt(parameters.hooks, 'OnLoopDetected', subject(undefined));
+    const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'Stop', reason } }, () => ({
+      point: 'OnLoopDetected',
+      agent: self,
+      role: role.name,
+      pattern,
+      stage: 'Stopped',
+    }));
+    if (!started) halt(tx, reason);
+  }
+
+  // --- model calls ----------------------------------------------------------------------
+
+  function issueModelCall(tx: Tx): void {
+    const seq = tx.state.seq;
+    const id = effectId(seq, 'model');
+    const fromSeq = tx.state.epoch.fromSeq;
+    const model = tx.state.model;
+    emit(tx, { kind: 'model_call', effect: id, purpose: 'Turn', model, fromSeq, switchTo: { kind: 'NoSwitch' } });
+    push(tx, id, 'Awaited', { kind: 'CallModel', purpose: 'Turn', model, fromSeq, throughSeq: seqOf(seq) });
+  }
+
+  function issueSummaryCall(tx: Tx, switchTo: ModelSwitch): void {
+    const seq = tx.state.seq;
+    const id = effectId(seq, 'summary');
+    const fromSeq = tx.state.epoch.fromSeq;
+    const model = tx.state.model;
+    emit(tx, { kind: 'model_call', effect: id, purpose: 'Summary', model, fromSeq, switchTo });
+    push(tx, id, 'Awaited', { kind: 'CallModel', purpose: 'Summary', model, fromSeq, throughSeq: seqOf(seq) });
+  }
+
+  function beginModelCall(tx: Tx, loopHooks: readonly HookRef[], loopEvent: (ref: HookRef) => HookEvent): void {
+    const before = hooksAt(parameters.hooks, 'BeforeModelCall', subject(undefined));
+    const chain = [...loopHooks, ...before];
+    const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'CallModel' } }, (ref) =>
+      ref.point === 'OnLoopDetected' ? loopEvent(ref) : beforeModelEvent(tx),
+    );
+    if (!started) issueModelCall(tx);
+  }
+
+  function beforeModelEvent(tx: Tx): HookEvent {
+    return { point: 'BeforeModelCall', agent: self, role: role.name, modelTurn: tx.state.counters.modelTurnsSession + 1 };
+  }
+
+  function beginCompaction(tx: Tx): void {
+    const chain = hooksAt(parameters.hooks, 'BeforeCompaction', subject(undefined));
+    const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'Compact' } }, () => ({
+      point: 'BeforeCompaction',
+      agent: self,
+      role: role.name,
+      contextTokens: tx.state.contextTokens,
+    }));
+    if (!started) issueSummaryCall(tx, { kind: 'NoSwitch' });
+  }
+
+  /** Reads the project instructions at the start of an epoch, so they survive compaction (C6). */
+  function loadInstructions(tx: Tx): boolean {
+    if (tx.state.instructions === 'Loaded' || parameters.projectInstructions.length === 0) return false;
+    parameters.projectInstructions.forEach((path, index) => {
+      const ref: CallRef = { kind: 'System', purpose: 'ProjectInstructions', index };
+      const id = effectId(tx.state.seq, 'fs');
+      const invocation: ToolInvocation = { kind: 'File', tool: SYSTEM_READ, op: { kind: 'Read', path, range: { kind: 'Whole' } } };
+      emit(tx, { kind: 'tool_call', effect: id, ref, invocation });
+      push(tx, id, 'Awaited', {
+        kind: 'WorkspaceOp',
+        op: { kind: 'Fs', request: { kind: 'Read', layer: tx.state.layer, path, range: { kind: 'Whole' } }, render: 'ForModel' },
+      });
+    });
+    return true;
+  }
+
+  /** The main line is free and a turn is open: check, then ask the model again (8.4 step 3). */
+  function nextRound(tx: Tx, options: { readonly compaction: 'Check' | 'Skip' }): void {
+    const bound = boundBeforeModelCall(parameters, tx.state.counters, tx.at);
+    if (bound.kind === 'Some') {
+      hitBound(tx, bound.value);
+      return;
+    }
+    const verdict = judgeLoops(tx.state.loop, parameters.loops);
+    if (verdict.kind === 'Stop') {
+      emit(tx, {
+        kind: 'loop_detected',
+        pattern: verdict.finding.pattern,
+        stage: 'Stopped',
+        count: verdict.finding.count,
+        detail: verdict.finding.detail,
+      });
+      stopForLoop(tx, verdict.finding.pattern);
+      return;
+    }
+    let loopHooks: readonly HookRef[] = [];
+    let warnedPattern: LoopPattern = 'IdenticalCall';
+    if (verdict.kind === 'Warn') {
+      for (const finding of verdict.findings) {
+        emit(tx, { kind: 'loop_detected', pattern: finding.pattern, stage: 'Warned', count: finding.count, detail: finding.detail });
+        warnedPattern = finding.pattern;
+      }
+      loopHooks = hooksAt(parameters.hooks, 'OnLoopDetected', subject(undefined));
+    }
+    if (loadInstructions(tx)) return;
+    if (options.compaction === 'Check' && tx.state.contextTokens >= parameters.compaction.thresholdTokens) {
+      beginCompaction(tx);
+      return;
+    }
+    beginModelCall(tx, loopHooks, () => ({
+      point: 'OnLoopDetected',
+      agent: self,
+      role: role.name,
+      pattern: warnedPattern,
+      stage: 'Warned',
+    }));
+  }
+
+  /** The assistant message is recorded and its hooks have passed. */
+  function afterModel(tx: Tx): void {
+    const slots = topSlots(tx.state);
+    if (slots.length === 0) {
+      finishTurn(tx);
+      return;
+    }
+    const bound = boundOnToolCalls(parameters, slots.length);
+    if (bound.kind === 'Some') hitBound(tx, bound.value);
+  }
+
+  // --- tool calls -------------------------------------------------------------------------
+
+  function beforeChain(invocation: ToolInvocation): readonly HookRef[] {
+    const s = subject(invocation);
+    const chain = [...hooksAt(parameters.hooks, 'BeforeToolCall', s)];
+    if (invocation.kind === 'Fetch') chain.push(...hooksAt(parameters.hooks, 'BeforeEgress', s));
+    if (invocation.kind === 'Spawn') chain.push(...hooksAt(parameters.hooks, 'BeforeSpawn', s));
+    return chain;
+  }
+
+  function afterChain(invocation: ToolInvocation): readonly HookRef[] {
+    const s = subject(invocation);
+    const chain = [...hooksAt(parameters.hooks, 'AfterToolCall', s)];
+    if (invocation.kind === 'Fetch') chain.push(...hooksAt(parameters.hooks, 'AfterEgress', s));
+    return chain;
+  }
+
+  function beforeEvent(invocation: ToolInvocation, ref: HookRef): HookEvent {
+    if (ref.point === 'BeforeEgress' && invocation.kind === 'Fetch') {
+      return { point: 'BeforeEgress', agent: self, role: role.name, method: invocation.method, host: invocation.url.host, path: invocation.url.path };
+    }
+    if (ref.point === 'BeforeSpawn' && invocation.kind === 'Spawn') {
+      return { point: 'BeforeSpawn', agent: self, role: role.name, brief: invocation.brief };
+    }
+    return { point: 'BeforeToolCall', agent: self, role: role.name, invocation };
+  }
+
+  function afterEvent(invocation: ToolInvocation, ref: HookRef, outcome: ToolOutcome, status: number): HookEvent {
+    if (ref.point === 'AfterEgress' && invocation.kind === 'Fetch') {
+      return { point: 'AfterEgress', agent: self, role: role.name, method: invocation.method, host: invocation.url.host, path: invocation.url.path, status };
+    }
+    return { point: 'AfterToolCall', agent: self, role: role.name, invocation, outcome: outcome.kind };
+  }
+
+  function hostReturn(tx: Tx, ref: CallRef, seq: number, result: HostCallResult): void {
+    if (ref.kind !== 'Code') return;
+    push(tx, effectId(seq, 'ret'), 'Detached', {
+      kind: 'WorkspaceOp',
+      op: { kind: 'HostReturn', execution: ref.execution, index: ref.index, result },
+    });
+  }
+
+  /** Cuts a payload for a preview without splitting a UTF-8 sequence. */
+  function preview(content: Payload): Payload {
+    let end = Math.min(parameters.offloadPreviewBytes, content.bytes.length);
+    while (end > 0 && ((content.bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+    return { mediaType: content.mediaType, bytes: content.bytes.slice(0, end) };
+  }
+
+  /** Records a call's result, offloading large output (C4), then runs the after hooks. */
+  function completeSlot(tx: Tx, slot: Slot, content: Payload, ok: boolean, changes: readonly FileChange[], status: number): void {
+    const seq = tx.state.seq;
+    let outcome: ToolOutcome;
+    if (!ok) {
+      outcome = { kind: 'Failed', content };
+    } else if (slot.ref.kind === 'Model' && payloadSize(content) > parameters.offloadBytes) {
+      const pathText = `${OFFLOAD_DIRECTORY}/${seq}.txt`;
+      const path = WorkspacePath.parse(pathText);
+      if (!path.ok) throw new Error(`cannot form an offload path from "${pathText}"`);
+      push(tx, effectId(seq, 'offload'), 'Detached', {
+        kind: 'WorkspaceOp',
+        op: {
+          kind: 'Fs',
+          request: { kind: 'Write', layer: tx.state.layer, path: path.value, content, mode: 'CreateOrOverwrite' },
+          render: 'ForModel',
+        },
+      });
+      const note = textPayload(
+        `\n\n[output truncated: ${payloadSize(content)} bytes in total. The full output is in ${path.value}; read the part you need.]`,
+      );
+      const head = preview(content);
+      const shown: Payload = { mediaType: content.mediaType, bytes: joinBytes(head.bytes, note.bytes) };
+      outcome = {
+        kind: 'Succeeded',
+        content: shown,
+        offload: { kind: 'Offloaded', path: path.value, bytes: payloadSize(content), hash: hashText(pathText) },
+        changes,
+      };
+    } else {
+      outcome = { kind: 'Succeeded', content, offload: { kind: 'Inline' }, changes };
+    }
+    emit(tx, { kind: 'tool_result', ref: slot.ref, outcome });
+    hostReturn(tx, slot.ref, seq, ok ? { kind: 'Returned', content } : { kind: 'Failed', content });
+    if (slot.ref.kind === 'System') return;
+    const chain = afterChain(slot.invocation);
+    startGate(tx, chain, { kind: 'Slot', ref: slot.ref, when: 'After' }, (ref) => afterEvent(slot.invocation, ref, outcome, status));
+  }
+
+  function denySlot(tx: Tx, slot: Slot, denial: Denial): void {
+    const seq = tx.state.seq;
+    emit(tx, { kind: 'policy_denied', ref: slot.ref, denial });
+    hostReturn(tx, slot.ref, seq, { kind: 'Denied', denial });
+  }
+
+  function fsRequestFor(tx: Tx, op: FileOp): Result<FsRequest, Denial> {
+    const layer = tx.state.layer;
+    switch (op.kind) {
+      case 'Read':
+        return ok({ kind: 'Read', layer, path: op.path, range: op.range });
+      case 'Write':
+        return ok({ kind: 'Write', layer, path: op.path, content: op.content, mode: op.mode });
+      case 'Edit':
+        return ok({ kind: 'Edit', layer, path: op.path, find: op.find, replace: op.replace, occurrence: op.occurrence });
+      case 'List':
+        return ok({ kind: 'List', layer, path: op.path, depth: op.depth });
+      case 'Glob':
+        return ok({ kind: 'Glob', layer, base: op.base, pattern: op.pattern });
+      case 'Grep':
+        return ok({ kind: 'Grep', layer, base: op.base, pattern: op.pattern, caseSensitive: op.caseSensitive, glob: op.glob, limits: op.limits });
+      case 'Stat':
+        return ok({ kind: 'Stat', layer, path: op.path });
+      case 'MakeDirectory':
+        return ok({ kind: 'MakeDirectory', layer, path: op.path });
+      case 'Remove':
+        return ok({ kind: 'Remove', layer, path: op.path, recursive: op.recursive });
+      case 'Move':
+        return ok({ kind: 'Move', layer, from: op.from, to: op.to });
+      case 'Snapshot':
+        return ok({ kind: 'Snapshot', layer, label: op.label });
+      case 'Rewind':
+        return ok({ kind: 'Rewind', layer, to: op.to });
+      case 'DiffChild': {
+        const child = tx.state.children.find((record) => record.id === op.child);
+        if (child === undefined) return err({ kind: 'UnknownChild', child: op.child });
+        return ok({ kind: 'Diff', layer: child.layer, against: child.base });
+      }
+      case 'MergeChild': {
+        const child = tx.state.children.find((record) => record.id === op.child);
+        if (child === undefined) return err({ kind: 'UnknownChild', child: op.child });
+        return ok({ kind: 'Merge', child: child.layer, into: layer });
+      }
+    }
+  }
+
+  /** Issues the effect for a call whose policy and hooks have passed. */
+  function run(tx: Tx, slot: Slot): void {
+    const invocation = slot.invocation;
+    const seq = tx.state.seq;
+    switch (invocation.kind) {
+      case 'Invalid':
+        completeSlot(tx, slot, textPayload(`invalid tool call "${invocation.tool}": ${invocation.problem}`), false, [], 0);
+        return;
+      case 'Todo': {
+        emit(tx, { kind: 'tool_call', effect: effectId(seq, 'todo'), ref: slot.ref, invocation });
+        completeSlot(tx, slot, textPayload(`todo list updated: ${invocation.items.length} items`), true, [], 0);
+        return;
+      }
+      case 'File': {
+        const request = fsRequestFor(tx, invocation.op);
+        if (!request.ok) {
+          denySlot(tx, slot, request.error);
+          return;
+        }
+        const id = effectId(seq, 'fs');
+        emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation });
+        push(tx, id, 'Awaited', {
+          kind: 'WorkspaceOp',
+          op: { kind: 'Fs', request: request.value, render: slot.ref.kind === 'Code' ? 'ForCode' : 'ForModel' },
+        });
+        return;
+      }
+      case 'Exec': {
+        const id = effectId(seq, 'exec');
+        emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation });
+        push(tx, id, 'Awaited', {
+          kind: 'WorkspaceOp',
+          op: {
+            kind: 'Exec',
+            request: {
+              execution: id,
+              layer: tx.state.layer,
+              cwd: parameters.workingDirectory,
+              program: invocation.program,
+              limits: parameters.processLimits,
+              seed: { time: tx.at, random: seedOf(id) },
+            },
+          },
+        });
+        return;
+      }
+      case 'Fetch': {
+        const id = effectId(seq, 'egress');
+        emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation });
+        push(tx, id, 'Awaited', {
+          kind: 'Egress',
+          request: {
+            caller: slot.ref.kind === 'Code' ? { kind: 'Sandbox', execution: slot.ref.execution } : { kind: 'Tool', effect: id },
+            role: role.name,
+            method: invocation.method,
+            url: invocation.url,
+            headers: invocation.headers,
+            body: invocation.body,
+          },
+        });
+        return;
+      }
+      case 'Opaque': {
+        const id = effectId(seq, 'tool');
+        emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation });
+        push(tx, id, 'Awaited', { kind: 'RunTool', tool: invocation.tool, args: invocation.args, caller: slot.ref, layer: tx.state.layer });
+        return;
+      }
+      case 'Spawn':
+      case 'Send':
+      case 'Wait':
+      case 'Cancel':
+      case 'ListAgents':
+        denySlot(tx, slot, { kind: 'NotSupported', feature: `the "${invocation.tool}" tool` });
+        return;
+    }
+  }
+
+  /** Starts a call: policy first, then its hooks, then the effect (8.4 step 2). */
+  function start(tx: Tx, slot: Slot): void {
+    if (slot.stage.kind === 'Cleared') {
+      run(tx, slot);
+      return;
+    }
+    if (slot.ref.kind === 'Model' && tx.state.steering === 'Interrupted') {
+      emit(tx, { kind: 'tool_result', ref: slot.ref, outcome: { kind: 'Failed', content: textPayload('not run: a user message interrupted this turn') } });
+      return;
+    }
+    const allowed = authorize(parameters, slot.invocation, slot.ref);
+    if (!allowed.ok) {
+      denySlot(tx, slot, allowed.error);
+      return;
+    }
+    const chain = slot.invocation.kind === 'Invalid' ? [] : beforeChain(slot.invocation);
+    const started = startGate(tx, chain, { kind: 'Slot', ref: slot.ref, when: 'Before' }, (ref) => beforeEvent(slot.invocation, ref));
+    if (!started) run(tx, slot);
+  }
+
+  /**
+   * The next call that may start. Read-only calls run together; a mutating
+   * call runs alone, in order (8.4).
+   */
+  function nextStartable(slots: readonly Slot[]): Slot | undefined {
+    let earlierAllDone = true;
+    let earlierAllReadOnly = true;
+    for (const slot of slots) {
+      if (slot.stage.kind === 'Done') continue;
+      const readOnly = invocationAccess(parameters, slot.invocation) === 'ReadOnly';
+      if (slot.stage.kind === 'Queued' || slot.stage.kind === 'Cleared') {
+        if (earlierAllDone || (readOnly && earlierAllReadOnly)) return slot;
+      }
+      earlierAllDone = false;
+      if (!readOnly) earlierAllReadOnly = false;
+    }
+    return undefined;
+  }
+
+  function schedule(tx: Tx): void {
+    for (;;) {
+      if (tx.state.phase.kind !== 'AwaitingTools') return;
+      let picked = nextStartable(tx.state.phase.slots);
+      if (picked === undefined) {
+        for (const slot of tx.state.phase.slots) {
+          if (slot.stage.kind !== 'Running') continue;
+          picked = nextStartable(slot.stage.nested);
+          if (picked !== undefined) break;
+        }
+      }
+      if (picked === undefined) return;
+      start(tx, picked);
+    }
+  }
+
+  function roundOpen(state: AgentState): boolean {
+    if (state.hold.kind === 'Held') return false;
+    if (state.phase.kind === 'Ready') return true;
+    return state.phase.kind === 'AwaitingTools' && state.phase.slots.every((slot) => slot.stage.kind === 'Done');
+  }
+
+  /** Drives the main line as far as it can go without waiting. */
+  function advance(tx: Tx): void {
+    schedule(tx);
+    if (roundOpen(tx.state)) nextRound(tx, { compaction: 'Check' });
+    schedule(tx);
+  }
+
+  // --- answers ---------------------------------------------------------------------------------
+
+  function changesOf(reply: FsReply): readonly FileChange[] {
+    switch (reply.kind) {
+      case 'Written':
+      case 'Edited':
+      case 'DirectoryMade':
+        return [reply.change];
+      case 'Removed':
+      case 'Moved':
+      case 'Merged':
+        return reply.changes;
+      case 'ReadDone':
+      case 'Listed':
+      case 'Globbed':
+      case 'Grepped':
+      case 'Statted':
+      case 'Snapshotted':
+      case 'Rewound':
+      case 'Forked':
+      case 'Diffed':
+      case 'Sealed':
+      case 'FsFailed':
+        return [];
+    }
+  }
+
+  function onSlotAnswer(tx: Tx, slot: Slot, message: AgentMessage): void {
+    switch (message.kind) {
+      case 'WorkspaceResult': {
+        const body = message.body;
+        switch (body.kind) {
+          case 'Fs': {
+            if (body.reply.kind === 'FsFailed') {
+              completeSlot(tx, slot, textPayload(describeFsError(body.reply.error)), false, [], 0);
+              return;
+            }
+            if (body.reply.kind === 'Snapshotted') emit(tx, { kind: 'layer_changed', layer: body.reply.opened, cause: 'Snapshot' });
+            if (body.reply.kind === 'Rewound') emit(tx, { kind: 'layer_changed', layer: body.reply.opened, cause: 'Rewind' });
+            completeSlot(tx, slot, body.content, true, changesOf(body.reply), 0);
+            return;
+          }
+          case 'HostCall':
+            onHostCall(tx, slot, message, body.index, body.invocation, body.argHash);
+            return;
+          case 'ProcessEnded': {
+            if (body.end.kind === 'Killed' && slot.stage.kind === 'Running') {
+              emit(tx, { kind: 'process_killed', execution: slot.stage.effect, detail: body.end.detail });
+            }
+            const ok = body.end.kind === 'Exited' && body.end.code === 0;
+            completeSlot(tx, slot, body.content, ok, body.changes, 0);
+            return;
+          }
+        }
+        return;
+      }
+      case 'ToolResult': {
+        for (const record of message.egress) emit(tx, { kind: 'egress_request', record });
+        if (message.outcome.kind === 'Succeeded') completeSlot(tx, slot, message.outcome.content, true, [], 0);
+        else completeSlot(tx, slot, textPayload(message.outcome.message), false, [], 0);
+        return;
+      }
+      case 'EgressResult': {
+        for (const record of message.outcome.records) emit(tx, { kind: 'egress_request', record });
+        switch (message.outcome.kind) {
+          case 'Responded':
+            completeSlot(tx, slot, message.content, true, [], message.outcome.response.status);
+            return;
+          case 'Denied':
+            denySlot(tx, slot, { kind: 'Egress', denial: message.outcome.denial });
+            return;
+          case 'TransportFailed':
+            completeSlot(tx, slot, textPayload(`request failed: ${message.outcome.detail}`), false, [], 0);
+            return;
+        }
+        return;
+      }
+      case 'EffectFailed': {
+        fail(tx, { kind: 'EffectFailed', effect: message.effect, failure: message.failure });
+        if (invocationAccess(parameters, slot.invocation) === 'ReadOnly') {
+          const why = message.failure.kind === 'DeadlineExceeded' ? 'the call timed out' : `the call failed: ${message.failure.detail}`;
+          completeSlot(tx, slot, textPayload(why), false, [], 0);
+        } else {
+          // An action that may or may not have happened (23.2).
+          const seq = tx.state.seq;
+          emit(tx, { kind: 'tool_outcome_unknown', ref: slot.ref });
+          hostReturn(tx, slot.ref, seq, { kind: 'OutcomeUnknown' });
+        }
+        return;
+      }
+      default:
+        unexpected(tx, message, `a ${message.kind} cannot answer a tool call`);
+    }
+  }
+
+  /** A running program asks for a tool call. The log is the journal (section 10, replay). */
+  function onHostCall(tx: Tx, exec: Slot, message: AgentMessage, index: number, invocation: ToolInvocation, argHash: CallRefHash): void {
+    if (exec.stage.kind !== 'Running' || exec.invocation.kind !== 'Exec') {
+      unexpected(tx, message, 'a host call arrived for a call that is not a running program');
+      return;
+    }
+    const execution = exec.stage.effect;
+    const logged = exec.stage.nested.find((slot) => slot.ref.kind === 'Code' && slot.ref.index === index);
+    if (logged !== undefined) {
+      if (logged.ref.kind !== 'Code' || logged.ref.argHash !== argHash) {
+        fail(tx, { kind: 'ReplayMismatch', execution, index });
+        push(tx, effectId(tx.state.seq, 'kill'), 'Detached', { kind: 'WorkspaceOp', op: { kind: 'Kill', execution } });
+        completeSlot(tx, exec, textPayload(`the run was aborted: on replay, call ${index} differed from the recorded one`), false, [], 0);
+        return;
+      }
+      if (logged.stage.kind === 'Done' || logged.stage.kind === 'AfterHooks') {
+        // Replay: the recorded result is returned and nothing is done again (T6).
+        push(tx, effectId(tx.state.seq, `replay${index}`), 'Detached', {
+          kind: 'WorkspaceOp',
+          op: { kind: 'HostReturn', execution, index, result: journalResult(logged) },
+        });
+        return;
+      }
+      unexpected(tx, message, `host call ${index} is already in flight`);
+      return;
+    }
+    if (index >= parameters.processLimits.hostCalls) {
+      emit(tx, { kind: 'limit_reached', bound: 'HostCallsPerRun', limit: parameters.processLimits.hostCalls, value: index + 1 });
+      push(tx, effectId(tx.state.seq, 'kill'), 'Detached', { kind: 'WorkspaceOp', op: { kind: 'Kill', execution } });
+      completeSlot(tx, exec, textPayload(`the run was stopped: more than ${parameters.processLimits.hostCalls} tool calls from code`), false, [], 0);
+      return;
+    }
+    emit(tx, { kind: 'host_call', execution, index, argHash, invocation });
+  }
+
+  function journalResult(slot: Slot): HostCallResult {
+    const outcome = slot.stage.kind === 'Done' || slot.stage.kind === 'AfterHooks' ? slot.stage.outcome : undefined;
+    if (outcome === undefined) throw new Error('journal entry has no outcome');
+    switch (outcome.kind) {
+      case 'Succeeded':
+        return { kind: 'Returned', content: outcome.content };
+      case 'Failed':
+        return { kind: 'Failed', content: outcome.content };
+      case 'Denied':
+        return { kind: 'Denied', denial: outcome.denial };
+      case 'OutcomeUnknown':
+        return { kind: 'OutcomeUnknown' };
+    }
+  }
+
+  // --- hook answers ----------------------------------------------------------------------------
+
+  type Judged = { readonly kind: 'Pass' } | { readonly kind: 'Deny'; readonly reason: string } | { readonly kind: 'Broken'; readonly detail: string };
+
+  function judge(ref: HookRef, answer: HookAnswer): Judged {
+    switch (answer.kind) {
+      case 'Verdict':
+        if (answer.verdict.kind === 'Deny') {
+          return pointCanDeny(ref.point)
+            ? { kind: 'Deny', reason: answer.verdict.reason }
+            : { kind: 'Broken', detail: `a hook at ${ref.point} may not deny` };
+        }
+        return { kind: 'Pass' };
+      case 'Threw':
+        return { kind: 'Broken', detail: `the hook threw: ${answer.message}` };
+      case 'Malformed':
+        return { kind: 'Broken', detail: `the hook returned something that does not parse: ${answer.detail}` };
+      case 'TimedOut':
+        return { kind: 'Broken', detail: 'the hook did not answer by its deadline' };
+    }
+  }
+
+  function onHoldAnswer(tx: Tx, gate: Gate, then: Continuation, answer: HookAnswer): void {
+    emit(tx, { kind: 'hook_verdict', effect: gate.effect, hook: gate.current, answer });
+    let judged = judge(gate.current, answer);
+    if (judged.kind === 'Broken') {
+      fail(tx, { kind: 'HookFailed', hook: gate.current.hook, detail: judged.detail });
+      // H4: before an action a failing hook denies; after one it stops the agent.
+      if (!pointCanDeny(gate.current.point)) {
+        halt(tx, { kind: 'HookFailed', hook: gate.current.hook });
+        return;
+      }
+      judged = { kind: 'Deny', reason: judged.detail };
+    }
+    if (judged.kind === 'Pass') {
+      const [nextHook, ...rest] = gate.rest;
+      if (nextHook !== undefined) {
+        const id = effectId(tx.state.seq, 'hook');
+        const event = eventAt(gate.event, nextHook, () => beforeModelEvent(tx));
+        emit(tx, { kind: 'hook_call', effect: id, hook: nextHook, rest, site: { kind: 'Hold', then }, event });
+        push(tx, id, 'Awaited', { kind: 'RunHook', hook: nextHook.hook, event });
+        return;
+      }
+      switch (then.kind) {
+        case 'StartTurn':
+          return;
+        case 'CallModel':
+          issueModelCall(tx);
+          return;
+        case 'AfterModel':
+          afterModel(tx);
+          return;
+        case 'Compact':
+          issueSummaryCall(tx, { kind: 'NoSwitch' });
+          return;
+        case 'Stop':
+          halt(tx, then.reason);
+          return;
+      }
+    }
+    switch (then.kind) {
+      case 'CallModel':
+        halt(tx, { kind: 'Failed', detail: `the model call was denied by hook "${gate.current.hook}": ${judged.reason}` });
+        return;
+      case 'Compact':
+        // Compaction was refused for this round; the turn goes on without it.
+        nextRound(tx, { compaction: 'Skip' });
+        return;
+      case 'Stop': {
+        // H6: completion was denied. The reason goes back to the agent, within a bound.
+        const bound = boundOnStopDenials(parameters, tx.state.counters);
+        if (bound.kind === 'Some') hitBound(tx, bound.value);
+        return;
+      }
+      case 'StartTurn':
+      case 'AfterModel':
+        return;
+    }
+  }
+
+  function onSlotGateAnswer(tx: Tx, slot: Slot, gate: Gate, when: 'Before' | 'After', answer: HookAnswer): void {
+    emit(tx, { kind: 'hook_verdict', effect: gate.effect, hook: gate.current, answer });
+    let judged = judge(gate.current, answer);
+    if (judged.kind === 'Broken') {
+      fail(tx, { kind: 'HookFailed', hook: gate.current.hook, detail: judged.detail });
+      if (when === 'After') {
+        halt(tx, { kind: 'HookFailed', hook: gate.current.hook });
+        return;
+      }
+      judged = { kind: 'Deny', reason: judged.detail };
+    }
+    if (judged.kind === 'Deny') {
+      denySlot(tx, slot, { kind: 'HookDenied', hook: gate.current.hook, reason: judged.reason });
+      return;
+    }
+    const [nextHook, ...rest] = gate.rest;
+    if (nextHook === undefined) return;
+    const id = effectId(tx.state.seq, 'hook');
+    const event = when === 'Before' ? beforeEvent(slot.invocation, nextHook) : eventAt(gate.event, nextHook, () => gate.event);
+    emit(tx, { kind: 'hook_call', effect: id, hook: nextHook, rest, site: { kind: 'Slot', ref: slot.ref, when }, event });
+    push(tx, id, 'Awaited', { kind: 'RunHook', hook: nextHook.hook, event });
+  }
+
+  // --- messages --------------------------------------------------------------------------------
+
+  function openConversation(tx: Tx): void {
+    if (tx.state.counters.userTurns !== 0 || tx.state.phase.kind !== 'Idle') return;
+    push(tx, effectId(tx.state.seq, 'conversation'), 'Detached', {
+      kind: 'RecordLink',
+      record: { kind: 'Conversation', id: self, conversation: 'Agent', role: role.name, at: tx.at },
+    });
+  }
+
+  /** A turn opens: the session-start hooks run once, before anything else. */
+  function startTurn(tx: Tx, first: boolean): void {
+    if (!first) return;
+    const chain = hooksAt(parameters.hooks, 'SessionStart', subject(undefined));
+    startGate(tx, chain, { kind: 'Hold', then: { kind: 'StartTurn' } }, () => ({ point: 'SessionStart', agent: self, role: role.name }));
+  }
+
+  function resumable(state: AgentState): boolean {
+    if (state.phase.kind === 'Idle') return true;
+    if (state.phase.kind !== 'Stopped') return false;
+    switch (state.phase.reason.kind) {
+      case 'Completed':
+      case 'UserStopped':
+      case 'LoopDetected':
+      case 'Failed':
+        return true;
+      case 'LimitReached':
+        return isPerTurnBound(state.phase.reason.bound);
+      case 'Cancelled':
+      case 'HookFailed':
+      case 'CoreFault':
+      case 'RecoveryFailed':
+        return false;
+    }
+  }
+
+  function onModelResult(tx: Tx, message: Extract<AgentMessage, { kind: 'ModelResult' }>): void {
+    const phase = tx.state.phase;
+    if ((phase.kind !== 'AwaitingModel' && phase.kind !== 'Compacting') || phase.effect !== message.effect) {
+      fail(tx, { kind: 'LateAnswer', effect: message.effect, message: message.kind });
+      return;
+    }
+    for (const record of message.egress) emit(tx, { kind: 'egress_request', record });
+    if (message.result.kind === 'Failed') {
+      // A8: a provider error is reported as it is. Nothing else is tried.
+      fail(tx, { kind: 'ModelFailed', failure: message.result.failure });
+      halt(tx, { kind: 'Failed', detail: `the model call failed: ${message.result.failure.kind}` });
+      return;
+    }
+    const reply = message.result.message;
+    emit(tx, { kind: 'assistant_message', effect: message.effect, message: reply });
+    if (phase.kind === 'Compacting') {
+      const summary = assistantText(reply);
+      if (summary === '') {
+        halt(tx, { kind: 'Failed', detail: 'compaction produced no summary' });
+        return;
+      }
+      const cut = tx.state.recentRounds[0];
+      const tailFrom = cut === undefined ? tx.state.seq : cut;
+      emit(tx, { kind: 'compaction', summary, coversFrom: phase.fromSeq, contextTokens: tx.state.contextTokens });
+      emit(tx, {
+        kind: 'epoch_start',
+        epoch: tx.state.epoch.index + 1,
+        reason: phase.switchTo.kind === 'SwitchTo' ? 'ModelChanged' : 'Compaction',
+        model: phase.switchTo.kind === 'SwitchTo' ? phase.switchTo.model : tx.state.model,
+        tailFrom: phase.switchTo.kind === 'SwitchTo' ? tx.state.seq : tailFrom,
+        summary,
+        todo: tx.state.todo,
+      });
+      if (phase.switchTo.kind === 'SwitchTo') halt(tx, { kind: 'Completed' });
+      return;
+    }
+    const chain = hooksAt(parameters.hooks, 'AfterModelCall', subject(undefined));
+    const tools: string[] = [];
+    for (const part of reply.parts) if (part.kind === 'ToolUse') tools.push(part.invocation.tool);
+    const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'AfterModel' } }, () => ({
+      point: 'AfterModelCall',
+      agent: self,
+      role: role.name,
+      tools,
+      text: assistantText(reply),
+    }));
+    if (!started) afterModel(tx);
+  }
+
+  function onAnswer(tx: Tx, message: Extract<AgentMessage, { readonly effect: EffectId }>): void {
+    const state = tx.state;
+    if (message.kind === 'ModelResult') {
+      onModelResult(tx, message);
+      return;
+    }
+    if (state.hold.kind === 'Held' && state.hold.gate.effect === message.effect) {
+      const answer: HookAnswer | undefined =
+        message.kind === 'HookVerdict' ? message.answer : message.kind === 'EffectFailed' ? failedHook(message.failure) : undefined;
+      if (answer === undefined) unexpected(tx, message, 'a hook is answered only by a verdict or a failure');
+      else onHoldAnswer(tx, state.hold.gate, state.hold.then, answer);
+      return;
+    }
+    for (const slot of allSlots(state)) {
+      if ((slot.stage.kind === 'BeforeHooks' || slot.stage.kind === 'AfterHooks') && slot.stage.gate.effect === message.effect) {
+        const answer: HookAnswer | undefined =
+          message.kind === 'HookVerdict' ? message.answer : message.kind === 'EffectFailed' ? failedHook(message.failure) : undefined;
+        if (answer === undefined) unexpected(tx, message, 'a hook is answered only by a verdict or a failure');
+        else onSlotGateAnswer(tx, slot, slot.stage.gate, slot.stage.kind === 'BeforeHooks' ? 'Before' : 'After', answer);
+        return;
+      }
+      if (slot.stage.kind === 'Running' && slot.stage.effect === message.effect) {
+        onSlotAnswer(tx, slot, message);
+        return;
+      }
+    }
+    const phase = state.phase;
+    if (message.kind === 'EffectFailed') {
+      if ((phase.kind === 'AwaitingModel' || phase.kind === 'Compacting') && phase.effect === message.effect) {
+        fail(tx, { kind: 'EffectFailed', effect: message.effect, failure: message.failure });
+        halt(tx, { kind: 'Failed', detail: 'the model call was not answered' });
+        return;
+      }
+      // A detached effect that could not be delivered.
+      fail(tx, { kind: 'EffectFailed', effect: message.effect, failure: message.failure });
+      return;
+    }
+    // K4: an answer to something no longer awaited is an error event, never a silent success.
+    fail(tx, { kind: 'LateAnswer', effect: message.effect, message: message.kind });
+  }
+
+  function failedHook(failure: Extract<AgentMessage, { kind: 'EffectFailed' }>['failure']): HookAnswer {
+    return failure.kind === 'DeadlineExceeded' ? { kind: 'TimedOut' } : { kind: 'Threw', message: failure.detail };
+  }
+
+  function onResumed(tx: Tx, message: Extract<AgentMessage, { kind: 'Resumed' }>): void {
+    const state = tx.state;
+    for (const id of message.unanswered) {
+      const phase = state.phase;
+      if (phase.kind === 'AwaitingModel' && phase.effect === id) {
+        // Re-issued under its original idempotency key (8.5).
+        push(tx, id, 'Awaited', { kind: 'CallModel', purpose: 'Turn', model: state.model, fromSeq: phase.fromSeq, throughSeq: seqOfModelCall(id) });
+        continue;
+      }
+      if (phase.kind === 'Compacting' && phase.effect === id) {
+        push(tx, id, 'Awaited', { kind: 'CallModel', purpose: 'Summary', model: state.model, fromSeq: phase.fromSeq, throughSeq: seqOfModelCall(id) });
+        continue;
+      }
+      if (state.hold.kind === 'Held' && state.hold.gate.effect === id) {
+        // A hook is pure: the same event gives the same verdict, so it is simply run again.
+        push(tx, id, 'Awaited', { kind: 'RunHook', hook: state.hold.gate.current.hook, event: state.hold.gate.event });
+        continue;
+      }
+      const slot = allSlots(state).find(
+        (candidate) =>
+          (candidate.stage.kind === 'Running' && candidate.stage.effect === id) ||
+          ((candidate.stage.kind === 'BeforeHooks' || candidate.stage.kind === 'AfterHooks') && candidate.stage.gate.effect === id),
+      );
+      if (slot === undefined) {
+        fail(tx, { kind: 'LateAnswer', effect: id, message: 'Resumed' });
+        continue;
+      }
+      if (slot.stage.kind === 'BeforeHooks' || slot.stage.kind === 'AfterHooks') {
+        push(tx, id, 'Awaited', { kind: 'RunHook', hook: slot.stage.gate.current.hook, event: slot.stage.gate.event });
+        continue;
+      }
+      if (slot.invocation.kind === 'Exec' && slot.ref.kind !== 'Code') {
+        // D37: a program run has one way to resume, replay. The same run is started again.
+        emit(tx, { kind: 'process_killed', execution: id, detail: 'lost in a restart; the run is replayed from the log' });
+        push(tx, id, 'Awaited', {
+          kind: 'WorkspaceOp',
+          op: {
+            kind: 'Exec',
+            request: {
+              execution: id,
+              layer: state.layer,
+              cwd: parameters.workingDirectory,
+              program: slot.invocation.program,
+              limits: parameters.processLimits,
+              seed: { time: slot.stage.kind === 'Running' ? slot.stage.startedAt : tx.at, random: seedOf(id) },
+            },
+          },
+        });
+        continue;
+      }
+      emit(tx, { kind: 'tool_outcome_unknown', ref: slot.ref });
+    }
+    if (parameters.task.kind === 'Delegated' && tx.state.phase.kind === 'Idle') {
+      // A delegated agent's first input is its brief.
+      openConversation(tx);
+      emit(tx, { kind: 'user_message', text: renderBrief(parameters.task.brief), priority: 'Next' });
+      startTurn(tx, true);
+    }
+  }
+
+  function seqOfModelCall(id: EffectId): ReturnType<typeof seqOf> {
+    const match = /#(\d+):/.exec(id);
+    const text = match === null ? undefined : match[1];
+    if (text === undefined) throw new Error(`effect id "${id}" carries no sequence number`);
+    return seqOf(Number(text));
+  }
+
+  function step(state: AgentState, message: AgentMessage): Decision<AgentEvent, Effect> {
+    const tx: Tx = { state, at: message.at, events: [], effects: [] };
+    switch (message.kind) {
+      case 'UserMessage': {
+        if (!resumable(state) && (state.phase.kind === 'Idle' || state.phase.kind === 'Stopped')) {
+          unexpected(tx, message, 'this session has ended and cannot take another message');
+          break;
+        }
+        const first = state.counters.userTurns === 0 && state.phase.kind === 'Idle';
+        const opening = state.phase.kind === 'Idle' || state.phase.kind === 'Stopped';
+        openConversation(tx);
+        emit(tx, { kind: 'user_message', text: message.text, priority: message.priority });
+        if (opening) startTurn(tx, first);
+        break;
+      }
+      case 'Mail': {
+        if (message.body.kind === 'Cancel') {
+          if (state.phase.kind !== 'Stopped') halt(tx, { kind: 'Cancelled', by: message.from });
+          break;
+        }
+        if (!resumable(state) && (state.phase.kind === 'Idle' || state.phase.kind === 'Stopped')) {
+          unexpected(tx, message, 'this session has ended and cannot take mail');
+          break;
+        }
+        const first = state.counters.userTurns === 0 && state.phase.kind === 'Idle';
+        const opening = state.phase.kind === 'Idle' || state.phase.kind === 'Stopped';
+        openConversation(tx);
+        emit(tx, { kind: 'mail_in', from: message.from, body: message.body });
+        if (opening) startTurn(tx, first);
+        break;
+      }
+      case 'StopRequested':
+      case 'DeletionRequested':
+        if (state.phase.kind === 'Stopped' || state.phase.kind === 'Idle') {
+          if (message.kind === 'StopRequested') unexpected(tx, message, 'nothing is running');
+        } else {
+          halt(tx, { kind: 'UserStopped' });
+        }
+        break;
+      case 'CancelRequested':
+        if (state.phase.kind !== 'Stopped') halt(tx, { kind: 'Cancelled', by: message.by });
+        break;
+      case 'ModelChanged': {
+        // 9.3: only the user changes the model, and doing so starts a new epoch from a summary.
+        if (state.phase.kind === 'Idle') {
+          emit(tx, { kind: 'epoch_start', epoch: state.epoch.index + 1, reason: 'ModelChanged', model: message.model, tailFrom: tx.state.seq, summary: '', todo: state.todo });
+        } else if (state.phase.kind === 'Stopped' && resumable(state)) {
+          issueSummaryCall(tx, { kind: 'SwitchTo', model: message.model });
+        } else {
+          unexpected(tx, message, 'the model can be changed only between turns');
+        }
+        break;
+      }
+      case 'ModelResult':
+      case 'ToolResult':
+      case 'HookVerdict':
+      case 'EgressResult':
+      case 'WorkspaceResult':
+      case 'EffectFailed':
+        onAnswer(tx, message);
+        break;
+      case 'TimerFired':
+        fail(tx, { kind: 'LateAnswer', effect: message.effect, message: message.kind });
+        break;
+      case 'Resumed':
+        onResumed(tx, message);
+        break;
+      default:
+        absurd(message);
+    }
+    advance(tx);
+    if (tx.events.length > 0 && tx.state.counters.eventsSinceCheckpoint >= parameters.checkpointInterval) {
+      emit(tx, { kind: 'checkpoint', state: tx.state });
+    }
+    return { events: tx.events, effects: tx.effects };
+  }
+
+  function accepts(state: AgentState, priority: Priority): boolean {
+    switch (priority) {
+      case 'Interrupt':
+      case 'Next':
+        return true;
+      case 'Later':
+        // A message sent for later waits until no turn is open.
+        return state.phase.kind === 'Idle' || state.phase.kind === 'Stopped';
+    }
+  }
+
+  return {
+    initial: initialState(parameters, zero),
+    step,
+    apply: (state, event) => applyEvent(parameters, state, event),
+    accepts,
+  };
+}
+
+type CallRefHash = Extract<CallRef, { kind: 'Code' }>['argHash'];
+
+function isPerTurnBound(bound: BoundName): boolean {
+  switch (bound) {
+    case 'ModelTurnsPerUserTurn':
+    case 'ToolCallsPerModelTurn':
+    case 'WallTimePerUserTurn':
+    case 'StopDenialsPerUserTurn':
+    case 'Polls':
+    case 'HostCallsPerRun':
+      return true;
+    case 'ModelTurnsPerSession':
+    case 'WallTimePerSession':
+    case 'TokensPerSession':
+    case 'SpendPerSession':
+    case 'SpawnsPerAgent':
+    case 'SpawnDepth':
+      return false;
+  }
+}
+
+function joinBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+/** A deterministic seed for a run's `Math.random`, from its id. */
+function seedOf(id: EffectId): number {
+  return Number.parseInt(hashText(id).slice(0, 8), 16);
+}
+
+const SYSTEM_READ = toolName('read_file');
+
+function toolName(name: string): ToolName {
+  if (ToolName.is(name)) return name;
+  throw new Error(`not a tool name: ${name}`);
+}
+
