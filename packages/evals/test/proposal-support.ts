@@ -11,14 +11,14 @@ import type { EvaluationOutcome, ReviewAspect } from '@fwa/self';
 import { wire } from '@fwa/codec';
 import { DEFAULT_EXAMPLE, EXAMPLE_REPOSITORY, REVIEWER_ROLES, TEST_SECRETS, call, exampleConfig, reply, say, scriptedEvaluation, scriptedProviderByAgent } from '../src/index.ts';
 import type { ScriptedEvaluation, ScriptedReply } from '../src/index.ts';
-import { fakeRepositoryHost } from '../src/repository-host.ts';
-import type { FakeRepositoryHost } from '../src/repository-host.ts';
+import { fakeRepositoryHost } from '../src/fixtures/repository-host.ts';
+import type { FakeRepositoryHost } from '../src/fixtures/repository-host.ts';
 import { log, openEvaluated, settled, tempDirectory, toolResults } from './support.ts';
 import type { Opened } from './support.ts';
 
 export const config = exampleConfig({ ...DEFAULT_EXAMPLE, selfImprovement: 'propose' });
 export const BASE = `/repos/${EXAMPLE_REPOSITORY.owner}/${EXAMPLE_REPOSITORY.name}`;
-export const SOURCE = 'packages/tools/src/render.ts';
+export const SOURCE = 'packages/tools/src/registry/render.ts';
 export const original = readFileSync(fileURLToPath(new URL(`../../../${SOURCE}`, import.meta.url)), 'utf8');
 export const changed = `${original}\n// The scripted change of the proposal test.\n`;
 export const REGRESSION = "import { test } from 'node:test';\n\ntest('reading a file that is not there says which file', () => {\n  // The scripted regression case of the proposal test.\n});\n";

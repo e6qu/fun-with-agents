@@ -11,7 +11,7 @@ import { parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { describeDenial } from '@fwa/egress';
 import type { EgressProxy } from '@fwa/egress';
-import type { RepositorySettings } from '../config.ts';
+import type { RepositorySettings } from '../config/config.ts';
 import { blobRequest, commitAnswer, commitRequest, createdObject, hostError, pullRequestAnswer, pullRequestList, pullRequestRequest, refRequest, treeRequest } from './codecs.ts';
 import type { Signature, TreeEntry } from './codecs.ts';
 

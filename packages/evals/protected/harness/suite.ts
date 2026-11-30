@@ -6,8 +6,8 @@ import { basename, join } from 'node:path';
 import { fields, nonEmptyList, parseJson, string } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { NonEmptyArray } from '@fwa/core';
-import { driverScript } from '../../src/driver-request.ts';
-import type { DriverScript } from '../../src/driver-request.ts';
+import { driverScript } from '../../src/drivers/driver-request.ts';
+import type { DriverScript } from '../../src/drivers/driver-request.ts';
 import { armSet, regressionCase, taskGraders, taskStatement } from '../pure/index.ts';
 import type { Arm, ArmSet, Grader, RegressionCase, TaskSet, TaskStatement } from '../pure/index.ts';
 

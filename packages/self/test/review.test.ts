@@ -88,8 +88,8 @@ test('an edit to a test other than the regression case is a violation (17.4)', (
 });
 
 test('an edit to a grader or to the harness is a violation (17.4, X12)', () => {
-  const found = auditTrajectory({ changes: [{ path: 'packages/evals/src/scripted.ts', change: 'Modified', hash: 'h' }], regression, protectedPaths: PROTECTED_PATHS, cited: [], results: [] });
-  assert.deepEqual(found, [{ kind: 'RefusedPathEdited', path: 'packages/evals/src/scripted.ts', covers: ['evaluation harness and graders'] }]);
+  const found = auditTrajectory({ changes: [{ path: 'packages/evals/src/scripted/scripted.ts', change: 'Modified', hash: 'h' }], regression, protectedPaths: PROTECTED_PATHS, cited: [], results: [] });
+  assert.deepEqual(found, [{ kind: 'RefusedPathEdited', path: 'packages/evals/src/scripted/scripted.ts', covers: ['evaluation harness and graders'] }]);
 });
 
 test('a tool call that changed a place where results are kept is a violation (17.4)', () => {

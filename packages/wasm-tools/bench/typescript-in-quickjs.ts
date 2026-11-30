@@ -440,8 +440,8 @@ const measurements: readonly Measurement[] = [
     letter: 'a',
     title: '(a) parse one file, list its top-level declarations',
     steps: [
-      { label: '(a) createSourceFile', code: 'parseOne("/repo/packages/wasm-tools/src/quickjs.ts")' },
-      { label: '(a) again, warm', code: 'parseOne("/repo/packages/wasm-tools/src/quickjs.ts").nodes' },
+      { label: '(a) createSourceFile', code: 'parseOne("/repo/packages/wasm-tools/src/quickjs/quickjs.ts")' },
+      { label: '(a) again, warm', code: 'parseOne("/repo/packages/wasm-tools/src/quickjs/quickjs.ts").nodes' },
     ],
   },
   {

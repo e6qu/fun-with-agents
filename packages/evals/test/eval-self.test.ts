@@ -41,7 +41,7 @@ test('X12, 17.2: /self holds only the src directories of the packages: no held-o
   assert.ok(paths.length > 100, `the whole of /self was read (${paths.length} files)`);
   assert.ok(self.has('/self/docs/DESIGN.md') && self.has('/self/manifest.json'));
   // The agent's side of an evaluation is its own code and is there.
-  assert.ok(self.has('/self/src/evals/src/eval-driver.ts') && self.has('/self/src/evals/src/replay-driver.ts'));
+  assert.ok(self.has('/self/src/evals/src/drivers/eval-driver.ts') && self.has('/self/src/evals/src/drivers/replay-driver.ts'));
 
   // The structure: every source file of /self is a file of some package's src directory, and nothing else of a package is.
   const sources = paths.filter((path) => path.startsWith('/self/src/'));

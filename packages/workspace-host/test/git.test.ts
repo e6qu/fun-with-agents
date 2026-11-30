@@ -16,8 +16,8 @@ import { parseJson } from '@fwa/codec';
 import { ObjectId, gitReplyCodec, gitRequestCodec, objectId } from '@fwa/tools/git';
 import type { GitReply, GitRequest, PackLimits } from '@fwa/tools/git';
 import { WorkspaceFs } from '../src/index.ts';
-import { GIT_RECORDS, handleGit } from '../src/git.ts';
-import { openNodeBlockStore } from '../src/node-store.ts';
+import { GIT_RECORDS, handleGit } from '../src/realm/git.ts';
+import { openNodeBlockStore } from '../src/fs/node-store.ts';
 import { git, gitText, rawDelta, rawPack, repository } from '../../tools/test/support/git-remote.ts';
 import type { RawEntry, Repository } from '../../tools/test/support/git-remote.ts';
 

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { tempDirectory } from '../test/support.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const CLI = resolve(root, 'packages/host-node/src/cli.ts');
+const CLI = resolve(root, 'packages/host-node/src/cli/cli.ts');
 // The example with self-improvement off: a user's record is kept in every mode, since keeping one sends nothing anywhere.
 const CONFIG = resolve(root, 'examples/config.claude.json');
 // Made up. The command line needs the variable the configuration names to exist; nothing here calls a model.

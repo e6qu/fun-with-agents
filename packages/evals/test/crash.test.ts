@@ -9,7 +9,7 @@ import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } fr
 import type { ScriptedReply } from '../src/index.ts';
 import { log, open, readFile, settled, tempDirectory } from './support.ts';
 
-const driver = fileURLToPath(new URL('../src/crash-driver.ts', import.meta.url));
+const driver = fileURLToPath(new URL('../src/drivers/crash-driver.ts', import.meta.url));
 // No memory directory here: these tests name kill points by event, and an index read at the start of the epoch would be one more.
 const config = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory' });
 

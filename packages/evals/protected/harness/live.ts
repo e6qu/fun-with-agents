@@ -12,7 +12,7 @@ import { EffectId, err, ok } from '@fwa/core';
 import { EgressDeniedError, ZERO_USAGE, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import type { EgressProxy } from '@fwa/egress';
 import type { Config, ModelProvider } from '@fwa/runtime';
-import { RELAY_METHOD, RELAY_TARGET, RELAY_TOKEN } from '../../src/driver-request.ts';
+import { RELAY_METHOD, RELAY_TARGET, RELAY_TOKEN } from '../../src/drivers/driver-request.ts';
 import type { Judge } from './grade-session.ts';
 
 /** What a live run reaches the vendors with. Held by the harness alone. */

@@ -12,7 +12,7 @@ import {
   seedVocabulary,
   sqlFactIndex,
 } from '../src/index.ts';
-import { openNodeSqlStore } from '../src/node-sql.ts';
+import { openNodeSqlStore } from '../src/store/node-sql.ts';
 import type { Fact, FactEvent, FactIndex, FactScope, GraphNode, PredicateFilter, Projection, SqlStore, SystemGraph } from '../src/index.ts';
 import {
   actor,

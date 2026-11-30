@@ -5,12 +5,12 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./assemble": "./src/assemble-session.ts",
-    "./relay": "./src/cli-relay.ts",
-    "./testing": "./src/testing.ts"
+    "./assemble": "./src/session/assemble-session.ts",
+    "./relay": "./src/cli/cli-relay.ts",
+    "./testing": "./src/testing/testing.ts"
   },
   "bin": {
-    "fwa": "./src/cli.ts"
+    "fwa": "./src/cli/cli.ts"
   },
   "dependencies": {
     "@fwa/core": "workspace:*",

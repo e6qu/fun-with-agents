@@ -163,8 +163,8 @@ test('the pull request body carries the record, the regression case, the evidenc
 });
 
 test('a change that touches a protected path says so at the top of the pull request (X8, 18.4)', () => {
-  const events = pushed.map((event): ProposalEvent => (event.kind === 'CodeChanged' ? { ...event, needsOwner: [{ path: 'packages/egress/src/proxy.ts', agent: 'NeedsOwner', covers: ['egress'] }] } : event));
+  const events = pushed.map((event): ProposalEvent => (event.kind === 'CodeChanged' ? { ...event, needsOwner: [{ path: 'packages/egress/src/proxy/proxy.ts', agent: 'NeedsOwner', covers: ['egress'] }] } : event));
   const body = renderPullRequestBody({ identity: IDENTITY, state: fold(events), record: '{}', regression: '', verdict: accepted });
-  assert.ok(body.indexOf('## Protected paths: needs the owner\n- `packages/egress/src/proxy.ts` (egress)') > 0);
+  assert.ok(body.indexOf('## Protected paths: needs the owner\n- `packages/egress/src/proxy/proxy.ts` (egress)') > 0);
   assert.ok(body.indexOf('## Protected paths: needs the owner') < body.indexOf('## Record'));
 });

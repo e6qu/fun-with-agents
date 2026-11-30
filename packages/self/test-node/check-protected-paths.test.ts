@@ -25,10 +25,10 @@ const plain = (count: number): ListedFile[] => Array.from({ length: count }, (_,
 
 /** The files of each pull request the stand-in knows. */
 const PULL_REQUESTS = new Map<string, readonly ListedFile[]>([
-  ['1', [{ filename: 'packages/tools/src/file-tools.ts' }, { filename: 'README.md' }]],
+  ['1', [{ filename: 'packages/tools/src/workspace/file-tools.ts' }, { filename: 'README.md' }]],
   // Two pages. The protected path is on the second, and only as the place a file was moved from.
   ['2', [...plain(120), { filename: 'packages/tools/src/grade.ts', previous_filename: 'packages/evals/src/grade.ts' }]],
-  ['3', [{ filename: 'packages/egress/src/proxy.ts' }, { filename: 'package.json' }]],
+  ['3', [{ filename: 'packages/egress/src/proxy/proxy.ts' }, { filename: 'package.json' }]],
   ['4', plain(100)],
 ]);
 
@@ -119,7 +119,7 @@ test('18.4, X8: a pull request that moves a file out of a protected directory, l
 test('18.4: the owner’s own pull request touching protected paths is labelled and passes', async () => {
   const ran = await check(pullRequest('3', 2, 'the-owner'), env);
   assert.equal(ran.code, 0, ran.stderr);
-  assert.match(ran.stdout, /^This pull request touches 2 protected path\(s\)\. The owner opened it\.\n- packages\/egress\/src\/proxy\.ts \(egress\)\n- package\.json \(dependencies\)\nLabelled "needs-owner"\.\n$/);
+  assert.match(ran.stdout, /^This pull request touches 2 protected path\(s\)\. The owner opened it\.\n- packages\/egress\/src\/proxy\/proxy\.ts \(egress\)\n- package\.json \(dependencies\)\nLabelled "needs-owner"\.\n$/);
   assert.equal(labelled.filter((entry) => entry.pullRequest === '3').length, 1);
   // The same change from anyone else fails.
   assert.equal((await check(pullRequest('3', 2, 'someone-else'), env)).code, 1);

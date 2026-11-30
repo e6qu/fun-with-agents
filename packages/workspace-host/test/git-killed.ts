@@ -12,8 +12,8 @@ import { LayerId, Millis } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { gitReplyCodec, gitRequestCodec } from '@fwa/tools/git';
 import { WorkspaceFs } from '../src/index.ts';
-import { handleGit } from '../src/git.ts';
-import { openNodeBlockStore } from '../src/node-store.ts';
+import { handleGit } from '../src/realm/git.ts';
+import { openNodeBlockStore } from '../src/fs/node-store.ts';
 
 const [file, requestFile, dieAt] = process.argv.slice(2);
 if (file === undefined || requestFile === undefined || dieAt === undefined) throw new Error('usage: git-killed.ts <database file> <request file> <die-at>');

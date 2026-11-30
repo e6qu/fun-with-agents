@@ -20,7 +20,7 @@ those, and the summary of its failures on them that `summary` writes, and
 nothing else (X12).
 
 `/self/src` in a session is built from `packages/<name>/src` only
-(`readSources` in `packages/host-node/src/open-session.ts`), so nothing here is
+(`readSources` in `packages/host-node/src/session/open-session.ts`), so nothing here is
 in it. `packages/evals/test/eval-self.test.ts` opens a session, reads every
 file of `/self` and proves it.
 
@@ -31,8 +31,8 @@ section 17.4, which is not part of this directory.
 
 ## What belongs to the agent
 
-`packages/evals/src/eval-driver.ts` runs one task in a fresh session and
-exits; `packages/evals/src/replay-driver.ts` replays one regression case on
+`packages/evals/src/drivers/eval-driver.ts` runs one task in a fresh session and
+exits; `packages/evals/src/drivers/replay-driver.ts` replays one regression case on
 the core. They are the agent's code: the harness starts the candidate's copy
 of each as a process of its own, hands it a request file, and reads what it
 leaves behind. Neither is told how a task is graded.

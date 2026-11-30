@@ -10,7 +10,7 @@ import type { NonEmptyArray, Result } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { openSqliteStore } from '@fwa/host-node';
 import type { BugRecord } from '@fwa/self';
-import { replayReply, replayRequest } from '../../src/driver-request.ts';
+import { replayReply, replayRequest } from '../../src/drivers/driver-request.ts';
 import { applyConfigChanges, decideReplay } from '../pure/index.ts';
 import type { ConfigChange, Outcome, RegressionCase } from '../pure/index.ts';
 

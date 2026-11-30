@@ -17,12 +17,12 @@ import { some } from '@fwa/core';
 import type { ReviewAspect } from '@fwa/self';
 import { agentProcess } from '@fwa/host-node/testing';
 import { EXAMPLE_REPOSITORY, TEST_SECRETS, acceptedEvidence, call, reply, say, scriptedEvaluation, scriptedProviderByAgent } from '../src/index.ts';
-import { fakeRepositoryHost, readHostState } from '../src/repository-host.ts';
+import { fakeRepositoryHost, readHostState } from '../src/fixtures/repository-host.ts';
 import type { ScriptedReply } from '../src/index.ts';
 import { openEvaluated, settled, tempDirectory, toolResults } from './support.ts';
 import { ASPECTS, BASE, REGRESSION, SOURCE, changed, claim, config, proposing, resultSeq, reviewBrief, told, turn } from './proposal-support.ts';
 
-const driver = fileURLToPath(new URL('../src/proposal-driver.ts', import.meta.url));
+const driver = fileURLToPath(new URL('../src/drivers/proposal-driver.ts', import.meta.url));
 const PROMPT = 'Find a fault in yourself, fix it and open a pull request.';
 const TITLE = 'Name the missing file in read_file errors';
 

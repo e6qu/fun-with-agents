@@ -5,11 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./node": "./src/node-store.ts",
-    "./process": "./src/process-runner.ts",
-    "./realm": "./src/realm-serve.ts",
-    "./wheels": "./src/wheels.ts",
-    "./git": "./src/git.ts"
+    "./node": "./src/fs/node-store.ts",
+    "./process": "./src/realm/process-runner.ts",
+    "./realm": "./src/realm/realm-serve.ts",
+    "./wheels": "./src/realm/wheels.ts",
+    "./git": "./src/realm/git.ts"
   },
   "dependencies": {
     "@fwa/core": "workspace:*",

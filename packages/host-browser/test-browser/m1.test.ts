@@ -74,7 +74,7 @@ test('M1 on the browser: the agent answers questions about its own build from /s
   await send(
     page,
     JSON.stringify([
-      reply(call('s1', 'self_describe', {}), call('s2', 'read_file', { path: '/self/manifest.json' }), call('s3', 'glob', { base: '/self/src', pattern: 'core/src/agent*.ts' }), call('s4', 'read_file', { path: '/self/src/host-browser/src/web/agent.ts', limit: 2 })),
+      reply(call('s1', 'self_describe', {}), call('s2', 'read_file', { path: '/self/manifest.json' }), call('s3', 'glob', { base: '/self/src', pattern: 'core/src/agent/agent*.ts' }), call('s4', 'read_file', { path: '/self/src/host-browser/src/web/agent.ts', limit: 2 })),
       reply(say('I am fun-with-agents, in a browser.')),
     ]),
   );
@@ -87,7 +87,7 @@ test('M1 on the browser: the agent answers questions about its own build from /s
   assert.ok(summary.tools.includes('read_file'));
   assert.equal(summary.full, '/self/manifest.json');
   assert.match(results[1] ?? '', /"name": "fun-with-agents"/);
-  assert.equal(results[2], 'Ok: /self/src/core/src/agent-apply.ts\n/self/src/core/src/agent.ts');
+  assert.equal(results[2], 'Ok: /self/src/core/src/agent/agent-apply.ts\n/self/src/core/src/agent/agent.ts');
   assert.match(results[3] ?? '', /The agent in the browser \(7\.3\): a Worker on the app origin/, 'its own source, this host included, is in the workspace');
 });
 

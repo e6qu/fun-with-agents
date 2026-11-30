@@ -1,7 +1,7 @@
 // The parts of the WebAssembly JavaScript API this package uses, as small
 // hand-written types. The repository compiles without the DOM library, which
 // is where TypeScript keeps the `WebAssembly` declarations, so the global is
-// read once here and checked. The shapes match packages/python/src/wasm-api.ts
+// read once here and checked. The shapes match packages/python/src/runtime/wasm-api.ts
 // so that a module value is interchangeable between the two packages.
 
 /** A compiled WebAssembly module (`WebAssembly.Module`). */

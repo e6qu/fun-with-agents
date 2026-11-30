@@ -1,0 +1,229 @@
+// The Workspace port over a channel to a workspace realm: the agent's side,
+// the same on every host. A host supplies the channel (`StartRealm`): a child
+// process and its pipes on Node and Deno, a Worker on the sandbox origin and a
+// message port in the browser. Every message received is parsed as untrusted
+// input.
+//
+// The hard time limit is here (7.1): a program that outlives its limit by the
+// grace period gets the whole realm killed. Nothing committed is lost (S4);
+// the next request starts a fresh realm on the same database.
+
+import { none, octetPayload, some } from '@fwa/core';
+import type { ExecRequest, FsReply, FsRequest, HostCallResult, LayerId } from '@fwa/core';
+import { parseJson } from '@fwa/codec';
+import type { WheelUnpackReply } from '@fwa/python/install';
+import type { GitReply, GitRequest } from '@fwa/tools/git';
+import type { HostCallRequest, ProcessResult, WheelInstallRequest, Workspace } from '../ports/ports.ts';
+import { realmMessage, realmRequest } from './realm-protocol.ts';
+import type { RealmMessageBody, RealmRequestBody } from './realm-protocol.ts';
+
+/** What the client is told about one realm it started. */
+export interface RealmLinkEvents {
+  /** One encoded message from the realm. */
+  readonly line: (line: string) => void;
+  /** The realm has gone, however that came about. Called once. */
+  readonly ended: (detail: string) => void;
+}
+
+/** One started realm, as the client holds it. */
+export interface RealmLink {
+  /** Sends one encoded request. */
+  readonly send: (line: string) => void;
+  /** Ends the realm at once, whatever it is doing. `ended` follows. */
+  readonly kill: () => void;
+}
+
+/** Starts a realm, confined as section 11 requires on this host. */
+export type StartRealm = (events: RealmLinkEvents) => RealmLink;
+
+export interface RealmClientOptions {
+  readonly start: StartRealm;
+  /** Returns the script that defines a program's `tools` object (section 10). */
+  readonly prelude: () => string;
+  /** How long past its time limit a program may run before the realm is killed. */
+  readonly hardKillGraceMs: number;
+  readonly diagnostics: (text: string) => void;
+}
+
+interface Waiting {
+  readonly settle: (body: RealmMessageBody) => void;
+  readonly fail: (cause: Error) => void;
+  readonly hostCall: (call: HostCallRequest) => void;
+  readonly started: () => void;
+}
+
+interface Realm {
+  readonly link: RealmLink;
+  readonly waiting: Map<number, Waiting>;
+  readonly onEnd: (() => void)[];
+  alive: boolean;
+}
+
+export interface OpenedRealm {
+  readonly workspace: RealmClient;
+  readonly root: LayerId;
+  readonly database: 'Created' | 'Opened';
+}
+
+export class RealmClient implements Workspace {
+  private readonly options: RealmClientOptions;
+  private realm: Promise<Realm>;
+  private nextId = 1;
+
+  private constructor(options: RealmClientOptions, realm: Promise<Realm>) {
+    this.options = options;
+    this.realm = realm;
+  }
+
+  /** Starts the realm and waits until it reports that it is contained and ready. */
+  static async open(options: RealmClientOptions): Promise<OpenedRealm> {
+    const started = RealmClient.spawn(options);
+    const workspace = new RealmClient(
+      options,
+      started.then((ready) => ready.realm),
+    );
+    const ready = await started;
+    return { workspace, root: ready.root, database: ready.database };
+  }
+
+  private static spawn(options: RealmClientOptions): Promise<{ readonly realm: Realm; readonly root: LayerId; readonly database: 'Created' | 'Opened' }> {
+    return new Promise((resolve, reject) => {
+      let ready = false;
+      const waiting = new Map<number, Waiting>();
+      const onEnd: (() => void)[] = [];
+      const held: { realm: Realm | undefined } = { realm: undefined };
+      const link = options.start({
+        line: (line) => {
+          const message = parseJson(realmMessage, line);
+          if (!message.ok) {
+            options.diagnostics(`realm sent something that does not parse at ${message.error.path}\n`);
+            return;
+          }
+          const { id, body } = message.value;
+          if (id === 0) {
+            if (body.kind === 'Ready' && !ready && held.realm !== undefined) {
+              ready = true;
+              resolve({ realm: held.realm, root: body.root, database: body.database });
+            } else if (body.kind === 'Fault') {
+              if (!ready) reject(new Error(`the workspace realm refused to start: ${body.detail}`));
+              else options.diagnostics(`realm fault: ${body.detail}\n`);
+            }
+            return;
+          }
+          const request = waiting.get(id);
+          if (request === undefined) return;
+          if (body.kind === 'HostCall') {
+            request.hostCall({ index: body.index, tool: body.tool, args: body.args });
+            return;
+          }
+          if (body.kind === 'Started') {
+            request.started();
+            return;
+          }
+          waiting.delete(id);
+          request.settle(body);
+        },
+        ended: (detail) => {
+          if (held.realm !== undefined) held.realm.alive = false;
+          const cause = new Error(`the workspace realm ended (${detail})`);
+          if (!ready) reject(cause);
+          for (const request of waiting.values()) request.fail(cause);
+          waiting.clear();
+          for (const told of onEnd.splice(0)) told();
+        },
+      });
+      held.realm = { link, waiting, onEnd, alive: true };
+    });
+  }
+
+  private async current(): Promise<Realm> {
+    for (;;) {
+      const pending = this.realm;
+      const realm = await pending;
+      if (realm.alive) return realm;
+      // Recovery of the realm is reopening its database (23.1). Several requests can find it dead at
+      // once: only the first starts a new one, and the rest wait for that one.
+      if (this.realm === pending) this.realm = RealmClient.spawn(this.options).then((ready) => ready.realm);
+    }
+  }
+
+  private async request(body: RealmRequestBody, hostCall: (call: HostCallRequest) => void, started: (realm: Realm) => void = () => undefined): Promise<RealmMessageBody> {
+    const realm = await this.current();
+    const id = this.nextId++;
+    return new Promise<RealmMessageBody>((resolve, reject) => {
+      realm.waiting.set(id, { settle: resolve, fail: reject, hostCall, started: () => started(realm) });
+      realm.link.send(realmRequest.encode({ id, body }));
+    });
+  }
+
+  async fs(request: FsRequest): Promise<FsReply> {
+    const reply = await this.request({ kind: 'Fs', request }, () => undefined);
+    if (reply.kind === 'FsDone') return reply.reply;
+    throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
+  }
+
+  async exec(request: ExecRequest, onHostCall: (call: HostCallRequest) => void): Promise<ProcessResult> {
+    const empty = new Uint8Array(0);
+    // The hard limit: kill the realm (7.1). It counts from when the program starts to run, not from
+    // when it was asked for: programs run one at a time, and one that waits its turn is not running.
+    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+    const arm = (realm: Realm): void => {
+      if (timer !== undefined) return;
+      timer = setTimeout(() => realm.link.kill(), request.limits.wallMs + this.options.hardKillGraceMs);
+    };
+    try {
+      const reply = await this.request({ kind: 'Exec', request, prelude: this.options.prelude() }, onHostCall, arm);
+      if (reply.kind === 'ProcessDone') {
+        return {
+          end: reply.end,
+          stdout: reply.stdout.bytes,
+          stderr: reply.stderr.bytes,
+          value: reply.value.kind === 'Returned' ? some(reply.value.json) : none,
+          changes: reply.changes,
+        };
+      }
+      const detail = reply.kind === 'Fault' ? reply.detail : `unexpected reply ${reply.kind}`;
+      return { end: { kind: 'Killed', detail }, stdout: empty, stderr: empty, value: none, changes: [] };
+    } catch (cause) {
+      // The realm died under the program: a kill, reported as one. No file data is lost.
+      return { end: { kind: 'Killed', detail: cause instanceof Error ? cause.message : 'the workspace realm ended' }, stdout: empty, stderr: empty, value: none, changes: [] };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async installWheel(request: WheelInstallRequest): Promise<WheelUnpackReply> {
+    const reply = await this.request({ kind: 'InstallWheel', layer: request.layer, fileName: request.fileName, sha256: request.sha256, wheel: octetPayload(request.wheel) }, () => undefined);
+    if (reply.kind === 'WheelDone') return reply.reply;
+    throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
+  }
+
+  async git(request: GitRequest): Promise<GitReply> {
+    const reply = await this.request({ kind: 'Git', request }, () => undefined);
+    if (reply.kind === 'GitDone') return reply.reply;
+    // A git request that faulted may have written part of a directory without committing it. The realm ends
+    // itself where it can; it is killed from here as well, so that on every host the next request finds a
+    // fresh realm on what was committed (K1).
+    await this.terminate();
+    throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
+  }
+
+  hostReturn(execution: ExecRequest['execution'], index: number, order: number, result: HostCallResult): void {
+    void this.request({ kind: 'HostReturn', execution, index, order, result }, () => undefined).catch(() => undefined);
+  }
+
+  kill(execution: ExecRequest['execution']): void {
+    void this.request({ kind: 'Kill', execution }, () => undefined).catch(() => undefined);
+  }
+
+  /** Kills the realm. There is no gentler way to stop it (K1). */
+  async terminate(): Promise<void> {
+    const realm = await this.realm.catch(() => undefined);
+    if (realm === undefined || !realm.alive) return;
+    // Resolves once the realm has gone, so nothing sent afterwards can reach the one that is ending.
+    await new Promise<void>((resolve) => {
+      realm.onEnd.push(resolve);
+      realm.link.kill();
+    });
+  }
+}

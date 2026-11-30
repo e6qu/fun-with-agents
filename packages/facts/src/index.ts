@@ -3,5 +3,5 @@
 // imperative shell: the project-memory store on SQLite.
 
 export * from './pure/index.ts';
-export * from './sql.ts';
-export * from './project-memory.ts';
+export * from './store/sql.ts';
+export * from './store/project-memory.ts';

@@ -76,7 +76,7 @@ test('principle 3: both commands refuse to start without every option, and say w
     const result = spawnSync(process.execPath, [fileURLToPath(new URL(script, import.meta.url)), ...args], { encoding: 'utf8', env: {} });
     return { status: result.status, stderr: result.stderr };
   };
-  const relayed = run('../../host-node/src/cli.ts', ['relay', '--listen', '127.0.0.1:0']);
+  const relayed = run('../../host-node/src/cli/cli.ts', ['relay', '--listen', '127.0.0.1:0']);
   assert.equal(relayed.status, 2);
   assert.match(relayed.stderr, /fwa relay --config <file> --listen <host>:<port> --token-env <variable>/);
   const served = run('../src/node/cli.ts', ['serve', '--config', 'x.json', '--session', 'main', '--app-listen', '127.0.0.1:4310']);

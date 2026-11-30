@@ -64,7 +64,7 @@ On Node 26, from source:
   every epoch, with tools to keep notes in it; compaction to a summary with the
   latest rounds kept and the history searchable, or a handoff to a plan file.
 - The session directory: every conversation and the links between them.
-- A command line: `node packages/host-node/src/cli.ts run|chat|log|serve`.
+- A command line: `node packages/host-node/src/cli/cli.ts run|chat|log|serve`.
 - Server mode and the web client: `serve` runs a session behind the client protocol
   (21.4) over HTTP, with followed conversations as server-sent events and a bearer
   token on every request. The page it serves shows the conversation list as a tree,
@@ -123,7 +123,7 @@ node packages/host-browser/src/node/cli.ts serve --config examples/config.browse
 ```
 
 ```bash
-RELAY_TOKEN=... ANTHROPIC_API_KEY=... node packages/host-node/src/cli.ts relay --config examples/config.browser-relay.json --listen 127.0.0.1:8789 --token-env RELAY_TOKEN --max-request-bytes 4000000 --max-concurrent 8
+RELAY_TOKEN=... ANTHROPIC_API_KEY=... node packages/host-node/src/cli/cli.ts relay --config examples/config.browser-relay.json --listen 127.0.0.1:8789 --token-env RELAY_TOKEN --max-request-bytes 4000000 --max-concurrent 8
 ```
 
 The page at `http://127.0.0.1:8787/` asks for the relay's token once. The `browser`
@@ -147,7 +147,7 @@ pnpm run check
 ```
 
 ```bash
-ANTHROPIC_API_KEY=... node packages/host-node/src/cli.ts run --config examples/config.claude.json --dir ./session "Write hello.py and run it."
+ANTHROPIC_API_KEY=... node packages/host-node/src/cli/cli.ts run --config examples/config.claude.json --dir ./session "Write hello.py and run it."
 ```
 
 The examples in `examples/` are written by `scripts/write-examples.ts` from the same
@@ -241,6 +241,14 @@ alone.
 
 ## Where the implementation departs from the design, or decided something it left open
 
+- **Each package's `src/` is divided into directories by concern** (the table under
+  "Layout" in `README.md`). When the files moved, three entries of the protected-path
+  list (18.4) were widened and none was narrowed: `packages/host-node/src/realm/**`
+  and `packages/host-node/src/hosts/**` replace the patterns `realm*.ts` and
+  `deno-*.ts`, so the agent's side of the realm channel and the Node host's
+  confinement flags are now covered as well, and `packages/host-browser/**` is new,
+  because the browser's containment (the second origin, the frame, the content
+  security policy) lives there and no entry covered it.
 - **More events than 8.1 listed** (`model_call`, `hook_call`, `host_call`,
   `layer_changed`), a `Failed` stop reason, a `Literal` shape, and a `runtime`
   package. DESIGN.md has been updated for each.

@@ -97,13 +97,13 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashBytes, ok } from '@fwa/core';
 import { PYODIDE_PINS } from '@fwa/python';
-import { extractZipEntry, readZipDirectory } from '../../python/src/zip.ts';
+import { extractZipEntry, readZipDirectory } from '../../python/src/install/zip.ts';
 import { bundleWorker, compatibilityDate, facetEntry, gzippedBytes, mib, processUsage, scratchDirectory, serve } from './workerd.ts';
 import type { FacetModule } from './workerd.ts';
 
 const here = (name: string): string => fileURLToPath(new URL(name, import.meta.url));
 // The interpreter's files are the ones the Python package depends on.
-const release = dirname(createRequire(here('../../python/src/interpreter.ts')).resolve('pyodide/package.json'));
+const release = dirname(createRequire(here('../../python/src/runtime/interpreter.ts')).resolve('pyodide/package.json'));
 const directory = scratchDirectory('v10');
 mkdirSync(join(directory, 'objects-plain'));
 mkdirSync(join(directory, 'objects-outer'));

@@ -2,7 +2,7 @@
 // the first time. Worker-side code, shared by the V2 and V10 spikes.
 
 import { LayerId, Millis } from '@fwa/core';
-import { WorkspaceFs } from '../../workspace-host/src/workspace-fs.ts';
+import { WorkspaceFs } from '../../workspace-host/src/fs/workspace-fs.ts';
 import { durableObjectBlockStore } from './do-store.ts';
 import type { DurableStorage } from './do-store.ts';
 

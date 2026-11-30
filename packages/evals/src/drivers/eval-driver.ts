@@ -1,0 +1,107 @@
+// Runs one evaluation task in a fresh session, in a process of its own, and
+// exits. It is the only part of an evaluation that is the agent's code: the
+// harness starts it, waits for it, and reads the session it leaves behind.
+// It grades nothing and is told nothing about how the task is graded (17.2).
+//
+// usage: <runtime> eval-driver.ts <request file>
+
+import { existsSync, readFileSync } from 'node:fs';
+import process from 'node:process';
+import { WorkspacePath, none, textPayload } from '@fwa/core';
+import type { ProviderName } from '@fwa/core';
+import { parseJson } from '@fwa/codec';
+import { denoHost, nodeHost, openNodeSession, silentTelemetry } from '@fwa/host-node';
+import { anthropicProvider } from '@fwa/provider-anthropic';
+import { openaiProvider } from '@fwa/provider-openai';
+import { MAIN_AGENT } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/runtime';
+import { DRIVER_EXIT, RELAY_METHOD, RELAY_PLACEHOLDER, RELAY_TARGET, RELAY_TOKEN, driverRequest } from './driver-request.ts';
+import type { DriverProvider, DriverScript } from './driver-request.ts';
+import { scriptedProvider, scriptedProviderByAgent } from '../scripted/scripted.ts';
+
+const [requestFile] = process.argv.slice(2);
+if (requestFile === undefined) throw new Error('usage: eval-driver <request file>');
+const parsed = parseJson(driverRequest, readFileSync(requestFile, 'utf8'));
+if (!parsed.ok) throw new Error(`the run request does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}`);
+const request = parsed.value;
+if (existsSync(request.directory)) throw new Error(`the session directory ${request.directory} already exists; every run is a fresh session`);
+
+function scripted(name: ProviderName, script: DriverScript): ModelProvider {
+  if (script.kind === 'Single') return scriptedProvider(name, script.replies, script.afterCompaction).provider;
+  return scriptedProviderByAgent(name, Object.fromEntries(script.agents.map((entry) => [entry.agent, entry.replies]))).provider;
+}
+
+/** A transport that hands every request to the harness's relay, which decides whether it leaves and attaches the key. */
+function relayFetch(relay: string, token: string): typeof fetch {
+  return async (input, init) => {
+    const original = new Request(input, init);
+    const headers = new Headers(original.headers);
+    headers.set(RELAY_TARGET, original.url);
+    headers.set(RELAY_METHOD, original.method);
+    headers.set(RELAY_TOKEN, token);
+    const body = original.method === 'GET' || original.method === 'HEAD' ? undefined : new Uint8Array(await original.arrayBuffer());
+    return fetch(relay, { method: 'POST', headers, ...(body === undefined ? {} : { body }), signal: original.signal, redirect: 'manual' });
+  };
+}
+
+function providers(provider: DriverProvider): readonly ModelProvider[] {
+  // The configuration names the vendor; the script stands in for whichever it is.
+  if (provider.kind === 'Scripted') return [scripted('anthropic', provider.script), scripted('openai', provider.script)];
+  return [anthropicProvider(), openaiProvider()];
+}
+
+const offline: typeof fetch = async () => {
+  throw new Error('a scripted run does not reach the network');
+};
+
+let userMessages = 0;
+let stops = 0;
+const opened = await openNodeSession({
+  host: request.host === 'node' ? nodeHost() : denoHost(),
+  directory: request.directory,
+  session: 'evaluation',
+  configText: request.configText,
+  environment: request.provider.kind === 'Live' ? Object.fromEntries(request.provider.secretVariables.map((variable) => [variable, RELAY_PLACEHOLDER])) : {},
+  fetch: request.provider.kind === 'Live' ? relayFetch(request.provider.relay, request.provider.token) : offline,
+  providers: providers(request.provider),
+  telemetry: silentTelemetry,
+  diagnostics: (text) => process.stderr.write(text),
+  // A session under evaluation proposes no change to the agent.
+  evaluation: none,
+  notify: (notice) => {
+    if (notice.kind !== 'Event' || notice.actor !== MAIN_AGENT) return;
+    if (notice.event.kind === 'user_message') userMessages += 1;
+    // A stop counts for the turn only once that turn's message is in the log.
+    if (notice.event.kind === 'stopped') stops = userMessages;
+  },
+});
+
+async function exit(code: number, message: string): Promise<never> {
+  if (message !== '') process.stderr.write(`${message}\n`);
+  await opened.workspace.terminate();
+  process.exit(code);
+}
+
+const layer = opened.session.stateOf(MAIN_AGENT).layer;
+for (const file of request.files) {
+  // The directories above the file, from the top down. One that is already there is left as it is.
+  const segments = file.path.split('/').slice(1, -1);
+  for (let depth = 1; depth <= segments.length; depth++) {
+    const directory = WorkspacePath.parse(`/${segments.slice(0, depth).join('/')}`);
+    if (!directory.ok) throw new Error(`starting file ${file.path}: bad directory`);
+    const made = await opened.workspace.fs({ kind: 'MakeDirectory', layer, path: directory.value });
+    if (made.kind === 'FsFailed' && made.error.kind !== 'AlreadyExists') throw new Error(`starting file ${file.path}: could not make ${directory.value}: ${made.error.kind}`);
+  }
+  const written = await opened.workspace.fs({ kind: 'Write', layer, path: file.path, content: textPayload(file.content), mode: 'CreateOrOverwrite' });
+  if (written.kind !== 'Written') throw new Error(`starting file ${file.path}: could not be written: ${written.kind === 'FsFailed' ? written.error.kind : written.kind}`);
+}
+
+for (const [index, prompt] of request.prompts.entries()) {
+  opened.session.send(prompt, 'Next');
+  const started = Date.now();
+  while (stops < index + 1) {
+    if (Date.now() - started > request.wallMsPerPrompt) await exit(DRIVER_EXIT.timedOut, `prompt ${index + 1} did not finish within ${request.wallMsPerPrompt} ms`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+await exit(DRIVER_EXIT.finished, '');

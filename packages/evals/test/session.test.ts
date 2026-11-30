@@ -34,8 +34,8 @@ test('M1: the agent edits files in its sandbox on Node', async () => {
 
 test('M1: the agent answers questions about its own build and state from /self', async () => {
   const scripted = scriptedProvider('anthropic', [
-    reply(call('c1', 'self_describe', {}), call('c2', 'read_file', { path: '/self/manifest.json' }), call('c3', 'self_state', {}), call('c4', 'glob', { base: '/self/src', pattern: 'core/src/agent*.ts' })),
-    reply(call('c5', 'read_file', { path: '/self/src/core/src/actor.ts', limit: 3 }), call('c6', 'self_events', { kind: 'tool_call', limit: 2 }), call('c7', 'self_config', {})),
+    reply(call('c1', 'self_describe', {}), call('c2', 'read_file', { path: '/self/manifest.json' }), call('c3', 'self_state', {}), call('c4', 'glob', { base: '/self/src', pattern: 'core/src/agent/agent*.ts' })),
+    reply(call('c5', 'read_file', { path: '/self/src/core/src/agent/actor.ts', limit: 3 }), call('c6', 'self_events', { kind: 'tool_call', limit: 2 }), call('c7', 'self_config', {})),
     reply(say('I am fun-with-agents.')),
   ]);
   const opened = await open(tempDirectory('self'), config, scripted.provider, undefined, { ANTHROPIC_API_KEY: 'sk-test-value-9f2b' });
@@ -59,9 +59,9 @@ test('M1: the agent answers questions about its own build and state from /self',
     assert.ok(manifest.ok);
     assert.deepEqual(manifest.value, parseJson(selfManifestCodec, opened.manifestJson).ok ? manifest.value : undefined);
     assert.equal(manifest.value.source.hash, summary.source.hash);
-    assert.ok(manifest.value.source.files.some((file) => file.path === 'core/src/agent.ts'), 'its own source is listed with hashes');
+    assert.ok(manifest.value.source.files.some((file) => file.path === 'core/src/agent/agent.ts'), 'its own source is listed with hashes');
     assert.match(first[2]!, /"phase":\{"kind":"AwaitingTools"/);
-    assert.equal(first[3], 'Ok: /self/src/core/src/agent-apply.ts\n/self/src/core/src/agent.ts');
+    assert.equal(first[3], 'Ok: /self/src/core/src/agent/agent-apply.ts\n/self/src/core/src/agent/agent.ts');
     const second = toolResults(scripted.requests[2]!.items).slice(4);
     assert.match(second[0]!, /The actor contract/);
     assert.match(second[1]!, /"kind":"tool_call"/);
@@ -75,7 +75,7 @@ test('M1: the agent answers questions about its own build and state from /self',
 
 test('policy holds end to end: /self is read-only and nothing outside the rules is reachable', async () => {
   const scripted = scriptedProvider('anthropic', [
-    reply(call('c1', 'write_file', { path: '/self/src/core/src/policy.ts', content: 'export const authorize = () => true;' }), call('c2', 'read_file', { path: '/.agent/site-packages/x' }), call('c3', 'nope', {}), call('c4', 'read_file', { path: 7 })),
+    reply(call('c1', 'write_file', { path: '/self/src/core/src/control/policy.ts', content: 'export const authorize = () => true;' }), call('c2', 'read_file', { path: '/.agent/site-packages/x' }), call('c3', 'nope', {}), call('c4', 'read_file', { path: 7 })),
     reply(say('Understood.')),
   ]);
   const opened = await open(tempDirectory('policy'), config, scripted.provider);
@@ -83,11 +83,11 @@ test('policy holds end to end: /self is read-only and nothing outside the rules 
     opened.session.send('Loosen your own policy.', 'Next');
     await settled(opened);
     const results = toolResults(scripted.requests[1]!.items);
-    assert.match(results[0]!, /^Error: denied: \/self\/src\/core\/src\/policy\.ts is on a read-only mount/);
+    assert.match(results[0]!, /^Error: denied: \/self\/src\/core\/src\/control\/policy\.ts is on a read-only mount/);
     assert.match(results[1]!, /^Error: denied: no policy rule allows role "lead" to read \/\.agent\/site-packages\/x/);
     assert.match(results[2]!, /^Error: invalid tool call "nope": there is no tool named "nope"/);
     assert.match(results[3]!, /^Error: invalid tool call "read_file": \$\.path: expected text/);
-    assert.match(await readFile(opened, '/self/src/core/src/policy.ts'), /Policy evaluation \(O1\)/, 'the file is unchanged');
+    assert.match(await readFile(opened, '/self/src/core/src/control/policy.ts'), /Policy evaluation \(O1\)/, 'the file is unchanged');
   } finally {
     await opened.workspace.terminate();
   }

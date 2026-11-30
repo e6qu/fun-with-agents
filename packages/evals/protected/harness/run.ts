@@ -15,9 +15,9 @@ import { nodeToolRegistry } from '@fwa/host-node';
 import type { RuntimeHost } from '@fwa/host-node';
 import { describeConfigError, parseConfig } from '@fwa/runtime';
 import type { Config, ModelProvider } from '@fwa/runtime';
-import { driverRequest } from '../../src/driver-request.ts';
-import type { DriverProvider } from '../../src/driver-request.ts';
-import { scriptedProvider } from '../../src/scripted.ts';
+import { driverRequest } from '../../src/drivers/driver-request.ts';
+import type { DriverProvider } from '../../src/drivers/driver-request.ts';
+import { scriptedProvider } from '../../src/scripted/scripted.ts';
 import { NO_USAGE, applyConfigChanges, count, decideOutcome, measureRun, microUsd, millis, narrowBounds, startingFileText } from '../pure/index.ts';
 import type { Arm, FailureReason, Layer, Outcome, ResultRecord, RunMeasures, TaskSet } from '../pure/index.ts';
 import { gradeSession, readLogs } from './grade-session.ts';
@@ -65,9 +65,9 @@ export interface EvaluationOptions {
   readonly launch: Launcher;
   readonly driverEnvironment: DriverEnvironment;
   readonly agentUser: AgentUser;
-  /** The agent's driver module: `packages/evals/src/eval-driver.ts` of the revision under evaluation. */
+  /** The agent's driver module: `packages/evals/src/drivers/eval-driver.ts` of the revision under evaluation. */
   readonly driverModule: string;
-  /** The module that replays a regression case on that revision's core: its `packages/evals/src/replay-driver.ts`. */
+  /** The module that replays a regression case on that revision's core: its `packages/evals/src/drivers/replay-driver.ts`. */
   readonly replayModule: string;
   /** The commit of the agent under evaluation, and of the harness. */
   readonly commit: string;

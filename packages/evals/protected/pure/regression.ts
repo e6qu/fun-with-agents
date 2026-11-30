@@ -1,6 +1,6 @@
 // The regression layer's decision (17.1). The replay itself, folding a recorded
 // log to the position of a bug and applying the message that reproduced it,
-// runs in the revision under evaluation (`packages/evals/src/replay-driver.ts`);
+// runs in the revision under evaluation (`packages/evals/src/drivers/replay-driver.ts`);
 // what the core is expected to do stays here, with the graders.
 // Replaying is the failing test of 18.1; a fixed bug stays fixed while its case passes.
 

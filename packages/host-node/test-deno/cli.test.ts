@@ -17,8 +17,8 @@ import { DENO_IMPORT_HOSTS, denoAgentAccess, denoAgentPermissions, denoHost, nod
 import { repoRoot, tempDirectory } from '../test/support.ts';
 
 const host = denoHost();
-const cli = fileURLToPath(new URL('../src/cli-deno.ts', import.meta.url));
-const launcher = fileURLToPath(new URL('../src/deno-launch.ts', import.meta.url));
+const cli = fileURLToPath(new URL('../src/cli/cli-deno.ts', import.meta.url));
+const launcher = fileURLToPath(new URL('../src/cli/deno-launch.ts', import.meta.url));
 const configFile = join(repoRoot, 'examples/config.claude.json');
 // Not a key: nothing is ever sent. The variable must exist for the egress proxy to read.
 const environment = { ANTHROPIC_API_KEY: 'sk-test-not-a-key', NO_COLOR: '1' };

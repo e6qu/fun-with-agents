@@ -226,10 +226,13 @@ test('X7: a configuration whose rules would let the repository host be asked for
 
 const packages = fileURLToPath(new URL('../../', import.meta.url));
 
+/** Every source file under a directory, at any depth. */
 function sourcesOf(directory: string): { readonly file: string; readonly text: string }[] {
-  return readdirSync(join(packages, directory))
-    .filter((name) => name.endsWith('.ts'))
-    .map((name) => ({ file: `${directory}/${name}`, text: readFileSync(join(packages, directory, name), 'utf8') }));
+  return readdirSync(join(packages, directory), { withFileTypes: true }).flatMap((entry) => {
+    const file = `${directory}/${entry.name}`;
+    if (entry.isDirectory()) return sourcesOf(file);
+    return entry.name.endsWith('.ts') ? [{ file, text: readFileSync(join(packages, file), 'utf8') }] : [];
+  });
 }
 
 /** The text of a source file without its comments: a comment may say what the code must not do. */

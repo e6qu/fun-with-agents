@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import type { NodeWorkspaceOptions } from '../src/index.ts';
-import { hostUnderTest } from '../src/testing.ts';
+import { hostUnderTest } from '../src/testing/testing.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const repoRoot = resolve(here, '../../..');

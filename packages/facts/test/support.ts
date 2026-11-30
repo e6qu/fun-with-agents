@@ -29,8 +29,8 @@ import {
   SystemGraphName,
   VariableName,
 } from '../src/index.ts';
-import { openNodeSqlStore } from '../src/node-sql.ts';
-import type { NodeSqlStore } from '../src/node-sql.ts';
+import { openNodeSqlStore } from '../src/store/node-sql.ts';
+import type { NodeSqlStore } from '../src/store/node-sql.ts';
 import type {
   AgentOrigin,
   Caller,

@@ -5,8 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeConfigError, parseConfig } from '@fwa/runtime';
 import { hostToolRegistry } from '@fwa/host-node/assemble';
-import { DEFAULT_EXAMPLE, exampleConfig } from '../src/config.ts';
-import type { ExampleBrowser } from '../src/config.ts';
+import { DEFAULT_EXAMPLE, exampleConfig } from '../src/fixtures/config.ts';
+import type { ExampleBrowser } from '../src/fixtures/config.ts';
 
 const APP = 'http://127.0.0.1:8787';
 const SANDBOX = 'http://127.0.0.1:8788';

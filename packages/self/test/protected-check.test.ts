@@ -10,7 +10,7 @@ function facts(changed: readonly string[], author: string): PullRequestFacts {
 }
 
 test('18.4: a pull request touching no protected path is clear: it passes and is not labelled', () => {
-  const verdict = ownerVerdict(PROTECTED_PATHS, facts(['packages/tools/src/file-tools.ts', 'README.md'], 'someone'));
+  const verdict = ownerVerdict(PROTECTED_PATHS, facts(['packages/tools/src/workspace/file-tools.ts', 'README.md'], 'someone'));
   assert.deepEqual(verdict, { kind: 'Clear' });
   assert.equal(verdictPasses(verdict), true);
   assert.equal(verdictLabels(verdict), false);
@@ -18,12 +18,12 @@ test('18.4: a pull request touching no protected path is clear: it passes and is
 });
 
 test('18.4, X8: a pull request touching a protected path that the owner did not open is labelled and fails', () => {
-  const verdict = ownerVerdict(PROTECTED_PATHS, facts(['packages/tools/src/a.ts', 'packages/egress/src/proxy.ts', 'packages/evals/src/grade.ts'], 'the-agent'));
+  const verdict = ownerVerdict(PROTECTED_PATHS, facts(['packages/tools/src/a.ts', 'packages/egress/src/proxy/proxy.ts', 'packages/evals/src/grade.ts'], 'the-agent'));
   assert.deepEqual(verdict, {
     kind: 'NeedsOwner',
     byOwner: false,
     touched: [
-      { path: 'packages/egress/src/proxy.ts', agent: 'NeedsOwner', covers: ['egress'] },
+      { path: 'packages/egress/src/proxy/proxy.ts', agent: 'NeedsOwner', covers: ['egress'] },
       { path: 'packages/evals/src/grade.ts', agent: 'Refused', covers: ['evaluation harness and graders'] },
     ],
   });
@@ -31,12 +31,12 @@ test('18.4, X8: a pull request touching a protected path that the owner did not 
   assert.equal(verdictLabels(verdict), true);
   assert.equal(
     describeVerdict(verdict),
-    'This pull request touches 2 protected path(s) and needs the owner (18.4). This check fails until the owner decides.\n- packages/egress/src/proxy.ts (egress)\n- packages/evals/src/grade.ts (evaluation harness and graders)',
+    'This pull request touches 2 protected path(s) and needs the owner (18.4). This check fails until the owner decides.\n- packages/egress/src/proxy/proxy.ts (egress)\n- packages/evals/src/grade.ts (evaluation harness and graders)',
   );
 });
 
 test('18.4: the list of protected paths, this check and its workflow are themselves protected', () => {
-  for (const path of ['packages/self/src/protected-paths.ts', 'packages/self/src/protected-check.ts', 'scripts/check-protected-paths.ts', '.github/workflows/protected-paths.yml']) {
+  for (const path of ['packages/self/src/protected-paths/protected-paths.ts', 'packages/self/src/protected-paths/protected-check.ts', 'scripts/check-protected-paths.ts', '.github/workflows/protected-paths.yml']) {
     const verdict = ownerVerdict(PROTECTED_PATHS, facts([path], 'the-agent'));
     assert.equal(verdict.kind, 'NeedsOwner', path);
     assert.equal(verdictPasses(verdict), false, path);

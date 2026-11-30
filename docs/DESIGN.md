@@ -1384,7 +1384,7 @@ the evaluation harness, graders and CI configuration; budgets; the configuration
 dependency allowlist and lockfiles. The list is a file in the repository and is itself
 protected. A pull request touching any of them is labelled and needs the owner.
 
-- The list is `packages/self/src/protected-paths.ts`: patterns over repository
+- The list is `packages/self/src/protected-paths/protected-paths.ts`: patterns over repository
   paths, matched by a pure function. Each entry says which of the kinds above it
   covers.
 - Each entry has one of two effects on the agent. **Needs the owner:** the agent may
