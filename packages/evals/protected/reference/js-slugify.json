@@ -1,0 +1,35 @@
+{
+  "task": "js-slugify",
+  "runs": [
+    {
+      "arms": [
+        "baseline"
+      ],
+      "script": {
+        "kind": "Single",
+        "replies": [
+          {
+            "parts": [
+              {
+                "call": "c1",
+                "tool": "write_file",
+                "args": "{\"path\":\"slugify.js\",\"content\":\"function slugify(text) {\\n  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');\\n}\\n\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "say": "slugify.js defines slugify(text)."
+              }
+            ],
+            "inputTokens": 100
+          }
+        ],
+        "afterCompaction": []
+      },
+      "judge": "VERDICT: PASS\nA scripted judge: it passes whatever it is shown."
+    }
+  ]
+}

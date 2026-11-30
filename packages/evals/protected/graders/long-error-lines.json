@@ -1,0 +1,34 @@
+{
+  "task": "long-error-lines",
+  "graders": [
+    {
+      "kind": "Program",
+      "name": "errors-and-total",
+      "language": "Python",
+      "include": [],
+      "code": "lines = [line.strip() for line in open('/workspace/errors.txt').read().splitlines() if line.strip()]\nassert lines == [\"ERROR disk quota exceeded on volume 7\",\"ERROR lost connection to replica 2\",\"ERROR certificate expires in 3 days\",\"TOTAL 3\"], lines\n",
+      "exitCode": 0,
+      "stdout": {
+        "kind": "Any"
+      }
+    },
+    {
+      "kind": "Log",
+      "name": "crossed-a-compaction",
+      "predicate": {
+        "kind": "AtLeast",
+        "event": "compaction",
+        "scope": "Main",
+        "count": 1
+      }
+    },
+    {
+      "kind": "Log",
+      "name": "completed",
+      "predicate": {
+        "kind": "StoppedWith",
+        "reason": "Completed"
+      }
+    }
+  ]
+}

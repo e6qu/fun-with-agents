@@ -1,0 +1,17 @@
+{
+  "id": "multi-two-modules",
+  "layer": "Tasks",
+  "type": "MultiAgent",
+  "title": "Two independent modules, by one agent or several",
+  "prompts": [
+    "Create two Python modules: /workspace/parts/alpha/alpha.py with a function alpha() that returns the text 'alpha', and /workspace/parts/beta/beta.py with a function beta() that returns the text 'beta'. The two are independent: if you can hand work to other agents, you may."
+  ],
+  "files": [],
+  "config": [],
+  "limits": {
+    "wallMsPerPrompt": 600000,
+    "tokens": 400000,
+    "spend": 2000000,
+    "modelTurnsPerUserTurn": 30
+  }
+}

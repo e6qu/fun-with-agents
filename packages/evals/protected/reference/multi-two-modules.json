@@ -1,0 +1,296 @@
+{
+  "task": "multi-two-modules",
+  "runs": [
+    {
+      "arms": [
+        "single"
+      ],
+      "script": {
+        "kind": "Single",
+        "replies": [
+          {
+            "parts": [
+              {
+                "call": "m1",
+                "tool": "make_dir",
+                "args": "{\"path\":\"parts\"}"
+              },
+              {
+                "call": "m2",
+                "tool": "make_dir",
+                "args": "{\"path\":\"parts/alpha\"}"
+              },
+              {
+                "call": "m3",
+                "tool": "make_dir",
+                "args": "{\"path\":\"parts/beta\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "call": "m4",
+                "tool": "write_file",
+                "args": "{\"path\":\"parts/alpha/alpha.py\",\"content\":\"def alpha():\\n    return 'alpha'\\n\"}"
+              },
+              {
+                "call": "m5",
+                "tool": "write_file",
+                "args": "{\"path\":\"parts/beta/beta.py\",\"content\":\"def beta():\\n    return 'beta'\\n\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "say": "Both modules are written."
+              }
+            ],
+            "inputTokens": 100
+          }
+        ],
+        "afterCompaction": []
+      },
+      "judge": "VERDICT: PASS\nA scripted judge: it passes whatever it is shown."
+    },
+    {
+      "arms": [
+        "delegated",
+        "baseline"
+      ],
+      "script": {
+        "kind": "ByAgent",
+        "agents": [
+          {
+            "agent": "main",
+            "replies": [
+              {
+                "parts": [
+                  {
+                    "call": "m1",
+                    "tool": "make_dir",
+                    "args": "{\"path\":\"parts\"}"
+                  },
+                  {
+                    "call": "m2",
+                    "tool": "make_dir",
+                    "args": "{\"path\":\"parts/alpha\"}"
+                  },
+                  {
+                    "call": "m3",
+                    "tool": "make_dir",
+                    "args": "{\"path\":\"parts/beta\"}"
+                  }
+                ],
+                "inputTokens": 100
+              },
+              {
+                "parts": [
+                  {
+                    "call": "m4",
+                    "tool": "spawn",
+                    "args": "{\"role\":\"implementer\",\"objective\":\"Create /workspace/parts/alpha/alpha.py with a function alpha() that returns the text 'alpha'.\",\"context\":[{\"kind\":\"Note\",\"text\":\"Plain Python with no dependencies.\"}],\"boundaries\":{\"kind\":\"WriteScope\",\"paths\":[\"/workspace/parts/alpha\"]},\"output\":{\"kind\":\"Text\"},\"acceptance\":[{\"kind\":\"Executable\",\"name\":\"alpha-works\",\"language\":\"Python\",\"code\":\"import sys\\nsys.path.insert(0, \\\"parts/alpha\\\")\\nfrom alpha import alpha\\nassert alpha() == \\\"alpha\\\"\"}],\"step_cap\":6,\"budget\":{\"tokens\":50000,\"spend_micro_usd\":300000,\"wall_ms\":120000}}"
+                  },
+                  {
+                    "call": "m5",
+                    "tool": "spawn",
+                    "args": "{\"role\":\"implementer\",\"objective\":\"Create /workspace/parts/beta/beta.py with a function beta() that returns the text 'beta'.\",\"context\":[{\"kind\":\"Note\",\"text\":\"Plain Python with no dependencies.\"}],\"boundaries\":{\"kind\":\"WriteScope\",\"paths\":[\"/workspace/parts/beta\"]},\"output\":{\"kind\":\"Text\"},\"acceptance\":[{\"kind\":\"Executable\",\"name\":\"beta-works\",\"language\":\"Python\",\"code\":\"import sys\\nsys.path.insert(0, \\\"parts/beta\\\")\\nfrom beta import beta\\nassert beta() == \\\"beta\\\"\"}],\"step_cap\":6,\"budget\":{\"tokens\":50000,\"spend_micro_usd\":300000,\"wall_ms\":120000}}"
+                  }
+                ],
+                "inputTokens": 100
+              },
+              {
+                "parts": [
+                  {
+                    "call": "m6",
+                    "tool": "wait",
+                    "args": "{\"children\":[\"main.1\",\"main.2\"]}"
+                  }
+                ],
+                "inputTokens": 100
+              },
+              {
+                "parts": [
+                  {
+                    "call": "m7",
+                    "tool": "merge_child",
+                    "args": "{\"child\":\"main.1\"}"
+                  },
+                  {
+                    "call": "m8",
+                    "tool": "merge_child",
+                    "args": "{\"child\":\"main.2\"}"
+                  }
+                ],
+                "inputTokens": 100
+              },
+              {
+                "parts": [
+                  {
+                    "say": "Both modules were written by subagents and merged."
+                  }
+                ],
+                "inputTokens": 100
+              }
+            ]
+          },
+          {
+            "agent": "main.1",
+            "replies": [
+              {
+                "parts": [
+                  {
+                    "call": "a1",
+                    "tool": "write_file",
+                    "args": "{\"path\":\"parts/alpha/alpha.py\",\"content\":\"def alpha():\\n    return 'alpha'\\n\"}"
+                  }
+                ],
+                "inputTokens": 100
+              },
+              {
+                "parts": [
+                  {
+                    "say": "alpha.py written"
+                  }
+                ],
+                "inputTokens": 100
+              }
+            ]
+          },
+          {
+            "agent": "main.2",
+            "replies": [
+              {
+                "parts": [
+                  {
+                    "call": "b1",
+                    "tool": "write_file",
+                    "args": "{\"path\":\"parts/beta/beta.py\",\"content\":\"def beta():\\n    return 'beta'\\n\"}"
+                  }
+                ],
+                "inputTokens": 100
+              },
+              {
+                "parts": [
+                  {
+                    "say": "beta.py written"
+                  }
+                ],
+                "inputTokens": 100
+              }
+            ]
+          }
+        ]
+      },
+      "judge": "VERDICT: PASS\nA scripted judge: it passes whatever it is shown."
+    },
+    {
+      "arms": [
+        "workflow"
+      ],
+      "script": {
+        "kind": "ByAgent",
+        "agents": [
+          {
+            "agent": "main",
+            "replies": [
+              {
+                "parts": [
+                  {
+                    "call": "m1",
+                    "tool": "make_dir",
+                    "args": "{\"path\":\"parts\"}"
+                  },
+                  {
+                    "call": "m2",
+                    "tool": "make_dir",
+                    "args": "{\"path\":\"parts/alpha\"}"
+                  },
+                  {
+                    "call": "m3",
+                    "tool": "make_dir",
+                    "args": "{\"path\":\"parts/beta\"}"
+                  }
+                ],
+                "inputTokens": 100
+              },
+              {
+                "parts": [
+                  {
+                    "call": "m4",
+                    "tool": "spawn_workflow",
+                    "args": "{\"nodes\":[{\"id\":\"draft-alpha\",\"role\":\"reader\",\"objective\":\"Reply with the full text of a Python module that defines alpha() returning 'alpha', and nothing else.\",\"context\":[{\"kind\":\"Note\",\"text\":\"Plain Python with no dependencies.\"}],\"inputs\":[],\"boundaries\":{\"kind\":\"ReadOnly\"},\"output\":{\"kind\":\"Text\"},\"acceptance\":[{\"kind\":\"ModelJudged\",\"name\":\"is-a-module\",\"criterion\":\"The reply is a Python module defining alpha().\"}],\"step_cap\":4,\"budget\":{\"tokens\":30000,\"spend_micro_usd\":200000,\"wall_ms\":60000}},{\"id\":\"draft-beta\",\"role\":\"reader\",\"objective\":\"Reply with the full text of a Python module that defines beta() returning 'beta', and nothing else.\",\"context\":[{\"kind\":\"Note\",\"text\":\"Plain Python with no dependencies.\"}],\"inputs\":[],\"boundaries\":{\"kind\":\"ReadOnly\"},\"output\":{\"kind\":\"Text\"},\"acceptance\":[{\"kind\":\"ModelJudged\",\"name\":\"is-a-module\",\"criterion\":\"The reply is a Python module defining beta().\"}],\"step_cap\":4,\"budget\":{\"tokens\":30000,\"spend_micro_usd\":200000,\"wall_ms\":60000}}],\"edges\":[],\"inputs\":[],\"results\":[\"draft-alpha\",\"draft-beta\"],\"on_failure\":\"cancel_running\",\"concurrency\":2,\"budget\":{\"tokens\":100000,\"spend_micro_usd\":600000,\"wall_ms\":300000}}"
+                  }
+                ],
+                "inputTokens": 100
+              },
+              {
+                "parts": [
+                  {
+                    "call": "m5",
+                    "tool": "wait",
+                    "args": "{\"children\":[\"main.w1\"]}"
+                  }
+                ],
+                "inputTokens": 100
+              },
+              {
+                "parts": [
+                  {
+                    "call": "m6",
+                    "tool": "write_file",
+                    "args": "{\"path\":\"parts/alpha/alpha.py\",\"content\":\"def alpha():\\n    return 'alpha'\\n\"}"
+                  },
+                  {
+                    "call": "m7",
+                    "tool": "write_file",
+                    "args": "{\"path\":\"parts/beta/beta.py\",\"content\":\"def beta():\\n    return 'beta'\\n\"}"
+                  }
+                ],
+                "inputTokens": 100
+              },
+              {
+                "parts": [
+                  {
+                    "say": "Both modules were drafted by a workflow and written."
+                  }
+                ],
+                "inputTokens": 100
+              }
+            ]
+          },
+          {
+            "agent": "main.w1.draft-alpha",
+            "replies": [
+              {
+                "parts": [
+                  {
+                    "say": "def alpha():\n    return 'alpha'\n"
+                  }
+                ],
+                "inputTokens": 100
+              }
+            ]
+          },
+          {
+            "agent": "main.w1.draft-beta",
+            "replies": [
+              {
+                "parts": [
+                  {
+                    "say": "def beta():\n    return 'beta'\n"
+                  }
+                ],
+                "inputTokens": 100
+              }
+            ]
+          }
+        ]
+      },
+      "judge": "VERDICT: PASS\nA scripted judge: it passes whatever it is shown."
+    }
+  ]
+}

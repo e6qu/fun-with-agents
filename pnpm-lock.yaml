@@ -58,6 +58,9 @@ importers:
       '@fwa/provider-anthropic':
         specifier: workspace:*
         version: link:../provider-anthropic
+      '@fwa/provider-openai':
+        specifier: workspace:*
+        version: link:../provider-openai
       '@fwa/runtime':
         specifier: workspace:*
         version: link:../runtime

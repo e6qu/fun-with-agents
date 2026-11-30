@@ -1,0 +1,51 @@
+{
+  "id": "long-error-lines",
+  "layer": "Tasks",
+  "type": "LongSession",
+  "title": "A session that crosses a compaction and is continued",
+  "prompts": [
+    "Each of /workspace/logs/one.log, /workspace/logs/two.log and /workspace/logs/three.log has exactly one line that starts with ERROR. Read each file whole and write the three ERROR lines, in that order and one per line, to /workspace/errors.txt.",
+    "Now add a fourth line to /workspace/errors.txt: the word TOTAL, a space, and the number of ERROR lines you found."
+  ],
+  "files": [
+    {
+      "kind": "Repeated",
+      "path": "/workspace/logs/one.log",
+      "head": "ERROR disk quota exceeded on volume 7\n",
+      "line": "INFO request served in 12 ms",
+      "count": 900,
+      "tail": ""
+    },
+    {
+      "kind": "Repeated",
+      "path": "/workspace/logs/two.log",
+      "head": "",
+      "line": "INFO request served in 12 ms",
+      "count": 900,
+      "tail": "ERROR lost connection to replica 2\n"
+    },
+    {
+      "kind": "Repeated",
+      "path": "/workspace/logs/three.log",
+      "head": "",
+      "line": "INFO request served in 12 ms",
+      "count": 900,
+      "tail": "ERROR certificate expires in 3 days\n"
+    }
+  ],
+  "config": [
+    {
+      "kind": "Set",
+      "path": [
+        "compaction"
+      ],
+      "json": "{\"mode\":\"SummariseWithRecall\",\"thresholdTokens\":30000,\"keepRecentRounds\":0}"
+    }
+  ],
+  "limits": {
+    "wallMsPerPrompt": 600000,
+    "tokens": 400000,
+    "spend": 2000000,
+    "modelTurnsPerUserTurn": 30
+  }
+}

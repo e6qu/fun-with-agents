@@ -1,0 +1,26 @@
+{
+  "task": "js-slugify",
+  "graders": [
+    {
+      "kind": "Program",
+      "name": "slugify-cases",
+      "language": "JavaScript",
+      "include": [
+        "/workspace/slugify.js"
+      ],
+      "code": "const cases = [['Hello, World!', 'hello-world'], ['  A  b__C ', 'a-b-c'], ['already-ok', 'already-ok'], ['', ''], ['9 Lives', '9-lives'], ['--x--', 'x']];\nfor (const [input, expected] of cases) {\n  const got = slugify(input);\n  if (got !== expected) throw new Error('slugify(' + JSON.stringify(input) + ') gave ' + JSON.stringify(got));\n}\nreturn 'ok';",
+      "exitCode": 0,
+      "stdout": {
+        "kind": "Any"
+      }
+    },
+    {
+      "kind": "Log",
+      "name": "completed",
+      "predicate": {
+        "kind": "StoppedWith",
+        "reason": "Completed"
+      }
+    }
+  ]
+}
