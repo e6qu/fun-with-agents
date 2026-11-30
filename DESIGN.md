@@ -1,0 +1,1410 @@
+# wasm-lite-agent: requirements and design
+
+Repository: `github.com/e6qu/wasm-lite-agent`. Licence: MIT, copyright Adrian Mârza.
+
+This document is the source of truth for what the agent is and how it is built.
+
+The design rests on thirteen untested assumptions, listed in section 15. They are the
+exit criteria of milestone M0. If one is false, work stops and the design is revised
+with the owner. No alternative is planned in advance.
+
+## 1. Purpose
+
+A general-purpose agent, strongest at coding, that ships with its own WebAssembly
+sandbox running JavaScript and Python. One TypeScript codebase runs in the browser, on
+Node and Deno, and on Cloudflare Workers. A pure wasm runtime (wasmtime) is a stretch
+target.
+
+### Non-goals
+
+- Emulating Linux. No native binaries, no `npm install` of native addons, no Docker.
+- A container tier.
+- A UI framework. The web UI is one client of the event protocol, not part of the core.
+- A model gateway. Two vendors are supported through their own SDKs.
+- Bun in v1. A host qualifies only by passing the containment tests of section 11,
+  and Bun is not among the hosts those tests cover.
+
+## 2. Engineering principles
+
+These bind every requirement and every line of code.
+
+1. **Fail loudly.** An unmet precondition, an unsupported feature, an exceeded limit
+   or a violated invariant raises a typed error that is written to the event log and
+   shown to the user. Nothing is skipped, degraded or swallowed.
+2. **No fallbacks.** Each capability has exactly one implementation path per host.
+   When it fails, the operation fails. Repeating the identical request a bounded number
+   of times, with the same idempotency key, is allowed and logged; switching to a
+   different mechanism, model, provider, store or executor is not.
+3. **Explicit over implicit.** Behaviour comes from declared configuration, not from
+   detection or thresholds. A missing required setting is a startup error. There are no
+   hidden defaults for model, provider, policy, budgets, tool calling style or
+   compaction.
+4. **Functional core, imperative shell.** All decisions are made by pure, synchronous
+   functions over immutable data: no I/O, no clock, no randomness, no host API, no
+   shared mutable state. Everything that touches the outside world is in the
+   imperative shell, which performs what the core asks and decides nothing. Time, ids
+   and random values enter the core as data. Effects leave the core as data.
+5. **Make illegal states unrepresentable.** Types admit only valid states, so an
+   invalid one cannot be constructed and needs no check. A state is a variant carrying
+   exactly the data that state has, never a status flag beside optional fields.
+6. **Parse, don't validate.** Data from outside the program is turned into a strong
+   domain object at the point of entry, once. Parsing either yields the domain value or
+   fails with a typed error. Nothing downstream accepts unparsed data or re-checks.
+7. **JSON stays at the edge.** JSON is a wire format, not a type. No generic JSON type
+   exists anywhere in the program, and no domain type is derived from a wire schema.
+8. **Crash-only.** Stopping is crashing and starting is recovering. There is no
+   shutdown code and no separate startup path: the recovery path is the only way in,
+   so it runs constantly. All state that matters is in a durable store. An unexpected
+   fault is handled by killing the smallest unit that contains it and recovering, not
+   by repair code.
+9. **Unattended.** No operation waits for a human and nothing asks for approval. What
+   the agent may do is fixed before it starts, by containment (the sandbox) and by
+   declared policy (tools, paths, egress). Anything outside them is denied, never
+   queried. The agent cannot change either.
+
+Section 19 says how principles 5 to 7 are applied, section 23 principle 8, and
+sections 24 and 25 principle 9.
+
+Terminology: "imperative shell" always means this architectural layer. "Shell" alone
+means the command-shell tool.
+
+## 3. Requirements
+
+### 3.1 Platform
+
+| ID | Requirement |
+|---|---|
+| P1 | The agent is TypeScript in strict mode. The core uses no host API at all; the imperative shell uses web-standard APIs plus each host's own. |
+| P2 | Runs in current Chrome, Firefox and Safari without cross-origin isolation. |
+| P3 | Runs on Node 24+ and on Deno. |
+| P4 | Runs on Cloudflare Workers with Durable Objects, inside the budgets in 3.8. |
+| P5 | Stretch, outside the gated plan: runs as a WASI component in wasmtime with a host-provided workspace. Its feasibility is not one of the assumptions in section 15. |
+| P6 | All host specifics live behind ports implemented by the imperative shell. The core imports no host API. |
+| P7 | Each host build has a manifest declaring its executors, tools and Python packages. Asking for anything not in the manifest is an error. |
+
+### 3.2 Agent
+
+| ID | Requirement |
+|---|---|
+| A1 | Async-first: every operation is non-blocking and observable as a stream of events. |
+| A2 | Chat: users can send messages at any time, including mid-turn, with a priority. |
+| A3 | Durable: a session survives process death, redeploy and tab reload, and resumes. |
+| A4 | Clients can detach and reattach to a running session. |
+| A5 | Extensible through MCP, skills, hooks and sandboxed wasm tool plugins. |
+| A6 | Model access through a provider port, with first-party adapters for Claude and OpenAI. |
+| A7 | No model gateway or aggregator libraries (LiteLLM and similar). Each adapter depends only on that vendor's official SDK. |
+| A8 | No automatic model or provider switching. A refusal or provider error is reported as it is. |
+
+### 3.3 Tooling
+
+| ID | Requirement |
+|---|---|
+| T1 | Two calling styles: direct tool calls, and code mode, where the model writes code that calls tools. |
+| T2 | The calling style of every tool source is declared in configuration. |
+| T3 | A tool call made from code passes through the same policy, hook, logging and budget path as a direct call. |
+| T4 | Tool APIs are discovered progressively; schemas are not all loaded up front. |
+| T5 | Generated tool stubs declare a return shape. A tool with no declared output schema is typed `unknown`, explicitly. |
+| T6 | A code-mode run that is interrupted resumes without repeating applied effects. |
+| T7 | Code mode is provider-neutral and runs in the agent's own sandbox, not in a vendor's hosted container. |
+| T8 | Typed file tools are always present. The shell is enabled only by configuration. |
+
+### 3.4 Multi-agent
+
+| ID | Requirement |
+|---|---|
+| MA1 | An agent can spawn subagents that run concurrently in the background. |
+| MA2 | Agents communicate by mail between mailboxes. |
+| MA3 | Cancellation, policy grants and budgets propagate down the agent tree and only narrow. |
+| MA4 | Each subagent works in its own copy-on-write layer of the workspace. |
+| MA5 | Subagents return a distilled result to the parent's context, never their transcript. The transcript itself stays viewable (G1). |
+| MA6 | An agent can spawn a workflow: a directed acyclic graph whose nodes are subagents with declared roles and whose edges carry data from one node's output to another's input. |
+| MA7 | A workflow that is not a valid graph cannot be constructed: cycles, dangling edges, unfed inputs, duplicate ids and over-allocated budgets are parse errors returned to the spawning agent. |
+| MA8 | Inside a workflow, nodes exchange data only along declared edges. |
+| MA9 | Each node declares the shape of its output. An output that does not parse to that shape fails the node. |
+| MA10 | A node failure fails the workflow. What happens to nodes still running is declared in the workflow, with no default. |
+| MA11 | Every delegated task, whether a single subagent or a workflow node, is given by a typed brief: objective, curated context, boundaries, output shape, acceptance checks, and step and budget caps. A brief missing any of them does not parse. |
+| MA12 | Every delegated task has acceptance checks. A check is either executable in the sandbox or model-judged, and says which. |
+| MA13 | A result carries its provenance. Output from a role in the economy tier is `Unverified` until an executable acceptance check passes or the lead verifies it, and the type keeps the two apart. |
+| MA14 | A delegated task declares its write scope. A workflow in which two nodes that can run at the same time have overlapping write scopes does not parse. |
+| MA15 | A failed task is never re-run automatically on a different model. The lead is told and decides. |
+| MA16 | Which model serves which role is configuration, and each pairing is backed by evaluation results against a single-agent baseline. |
+
+### 3.5 Context
+
+| ID | Requirement |
+|---|---|
+| C1 | History is append-only. Nothing already sent to the model is rewritten in place. |
+| C2 | Compaction is non-destructive: the full log stays stored and searchable. |
+| C3 | Compaction is decided by the core, the same way on both providers. The mode (summarise-with-recall or handoff) and the threshold are configured explicitly. |
+| C4 | Tool output above a configured size is written to a file; context gets a preview and the path. |
+| C5 | The request prefix is cache-stable: fixed tool order, no volatile content. |
+| C6 | Project instructions, a memory directory and the todo list survive compaction. |
+
+### 3.6 Sandbox and filesystem
+
+| ID | Requirement |
+|---|---|
+| S1 | **Workspace files and installed packages are never held in memory.** They live in durable storage; memory holds only a bounded cache. The one exception is stated in S2. |
+| S2 | Pyodide keeps its own standard-library archive in memory as part of the interpreter image. This is interpreter code, not workspace data. |
+| S3 | There is no in-memory filesystem mode. If durable storage is unavailable, creating a workspace fails. |
+| S4 | Killing a process or the whole sandbox loses no committed file data. |
+| S5 | Snapshots, rewind and subagent layers cost O(changes), not O(workspace). |
+| S6 | The workspace realm has no network, no secrets and no storage except its own database (see 11). If the host cannot establish that, the workspace refuses to start. |
+| S7 | Every process has a time limit, a memory ceiling and an output cap. Exceeding one ends the process with a reported error. |
+| S8 | All wasm binaries are open source and pinned by version and hash. QuickJS and WASI tools are built from source in this repo. Pyodide is taken from its official release. |
+| S9 | JavaScript (QuickJS) and Python (Pyodide) executors ship in v1 on every host. |
+| S10 | Python packages are installed by a host-side tool, never by code inside the sandbox. |
+
+### 3.7 Safety and operations
+
+| ID | Requirement |
+|---|---|
+| O1 | Authorisation is static policy: allow rules per role for tools, paths and egress, plus pre and post tool hooks. Whatever no rule allows is denied with a typed error naming what was missing. No call ever waits for a human. |
+| O2 | Tool results and fetched content are untrusted data, never instructions. |
+| O3 | All outbound network traffic, including model calls, goes through the egress proxy (3.13, section 24). |
+| O4 | Every tool call has an idempotency key. An interrupted call resumes as "outcome unknown". |
+| O5 | Traces follow OpenTelemetry GenAI conventions, with token and cost accounting. |
+| O6 | Deterministic tests through recorded model responses; an eval suite gates releases. |
+| O7 | Supply chain: runtime dependencies come from a reviewed allowlist, pinned to exact versions with a lockfile, install scripts disabled, and provenance checked where published. |
+
+### 3.8 Budgets
+
+These are targets set by this design, not measurements. The build enforces each one
+from the milestone that delivers the component it measures.
+
+| Budget | Target |
+|---|---|
+| Core bundle, browser | 150 KB gzipped or less |
+| Agent Worker script | 1 MB compressed or less |
+| Workspace code on Cloudflare (shell, filesystem, QuickJS, Pyodide, declared packages) | 10 MB compressed or less |
+| Agent Durable Object steady heap | 64 MB or less of the 128 MB isolate limit |
+| Workspace isolate heap, including the running process | 112 MB or less |
+| Filesystem page cache | 8 MB |
+| Startup heap before first request | Measured per commit; regression fails the build |
+| Recovery, from start to ready | 1 second or less for a session of 10,000 events |
+
+### 3.9 Self-knowledge, evaluation, review and self-improvement
+
+| ID | Requirement |
+|---|---|
+| X1 | Every build carries a self-manifest generated from the code: identity, version, commit, host profile, packages, the schemas of all messages, events, effects, ports, tools and configuration keys, executor versions and binary hashes, budgets, and the design documents. The build fails if it is stale. |
+| X2 | The agent's own source, at the exact commit it is running, is readable in its workspace at `/self/src`. A hash mismatch with the manifest is an error. |
+| X3 | Runtime state is queryable by the agent: configuration (which holds secret ids, never values), agent tree, budgets, mailbox, its own event log, errors, metrics and traces. |
+| X4 | Self-knowledge is discovered on demand through `/self` files and `self` tools. The system prompt carries only the agent's identity and that pointer. |
+| X5 | The agent records bugs in itself as structured records. A bug in the core carries the message sequence that reproduces it. |
+| X6 | Anything derived from a session leaves the machine only through the egress proxy, only to destinations named in configuration, and only after redaction. |
+| X7 | The agent changes itself only by opening pull requests against its own repository. It never patches running code, never pushes to the default branch, and cannot approve or merge: its credentials and its egress rules do not permit it. |
+| X8 | A human merges every self-authored change, in the repository's normal review. This is outside the running agent and outside the sandbox; no agent operation waits on it. A change touching a protected path needs the owner. |
+| X9 | The agent cannot change its own running configuration, policy or sandbox parameters (3.14), and no self-authored change may widen its own authority without X8. |
+| X10 | The self-improvement mode is configured explicitly: `off`, `report` or `propose`. |
+| X11 | The evaluation suite covers correctness, recovery, containment, safety, cost and latency. Every fixed bug adds a regression case. |
+| X12 | The evaluation harness, graders and result logs are outside the agent's write access. Held-out tasks are also outside its read access. |
+| X13 | A self-authored change is submitted only with evaluation evidence: repeated runs, no held-out regression, and a comparison against the unchanged agent. |
+| X14 | Before submission, every self-authored change is reviewed by independent reviewer agents with fresh context. An unresolved blocking finding stops the submission. |
+| X15 | Every factual claim in a report or pull request description must be backed by a logged tool result. An audit checks this mechanically. |
+| X16 | Event schemas are versioned. Older logs load through pure upgrade functions, so sessions survive an update of the agent. |
+
+### 3.10 Conversations and their dependencies
+
+| ID | Requirement |
+|---|---|
+| G1 | Every conversation is viewable in full by the user: the main agent's, every subagent's, every workflow node's, every reviewer's, and each workflow's own record. |
+| G2 | The dependencies between conversations are recorded and viewable as a graph. Link kinds are a closed set (section 21). |
+| G3 | The event that creates a conversation or a link, and the effect that records it in the session directory, are committed together. A record can be delayed by a crash but never lost, and the directory can always be rebuilt from the logs. |
+| G4 | Viewing is live: a client can list conversations, read any range of one, follow one as it runs, and read the graph, during and after the session. |
+| G5 | History before a compaction stays viewable and is linked from the summary that replaced it. |
+| G6 | Conversations are never deleted or rewritten by an agent. Deletion is an explicit user action. |
+| G7 | An agent can read only its own conversation unless a policy rule grants it another. |
+
+### 3.11 Fact graph
+
+| ID | Requirement |
+|---|---|
+| F1 | The agent has a store of facts as triples (subject, predicate, object) that it reads and writes through tools, as a layer of context beside conversations and files. |
+| F2 | Every node is one of a closed set of kinds. Every predicate comes from a registered vocabulary that states which node kinds it may connect. A triple that violates either does not parse. |
+| F3 | Every fact records who asserted it, from which conversation and event, when, its origin, and its status. |
+| F4 | Facts are never deleted or rewritten by an agent. A fact ends by being retracted or superseded, and both are recorded. |
+| F5 | The same facts can be read as a mind map: an outline from a chosen root, following chosen predicates to a chosen depth. |
+| F6 | The fact graph survives compaction and sessions, and is shared by every agent working on the project. |
+| F7 | Facts enter the model's context only through tool calls or through queries named in configuration. |
+| F8 | The system's own structures (conversation links, workflow graphs, self-manifest, bug records) are readable through the same query tools, read-only. |
+| F9 | Code-structure facts are produced by deterministic indexers, not by a model. v1 ships indexers for JavaScript/TypeScript and Python. |
+| F10 | A fact derived from untrusted content is flagged as such and is never treated as an instruction. |
+
+### 3.12 Crash-only
+
+| ID | Requirement |
+|---|---|
+| K1 | There is no shutdown code: no shutdown hooks, no flush on exit, no cleanup path. Stopping an agent records a `Stopped` state and kills it. |
+| K2 | Startup and recovery are the same code path. |
+| K3 | A message is committed to the recipient's mailbox before it is acknowledged to the sender. |
+| K4 | Every effect carries a deadline. An effect not answered by its deadline produces a failure message. |
+| K5 | Restart units are named: executor process, workspace realm, actor. Killing any of them loses no committed data. |
+| K6 | A fault in the pure core is not retried. The session halts with an error and a bug record carrying the reproducing sequence. |
+| K7 | If recovery fails at the same log position more than the configured number of times, the actor stops and reports. |
+| K8 | Recovery meets a time budget. The core emits checkpoint events at a configured interval so folding starts from the latest one. |
+| K9 | Nothing is held in memory across a wait. Long tool runs, timers and pending results are states in the log. |
+
+### 3.13 Egress proxy
+
+| ID | Requirement |
+|---|---|
+| E1 | The egress proxy is the only component that opens connections to the outside. The workspace realm has no network, and the agent's own code has no other client. In the browser's `relay` mode the proxy runs on the relay server, and the browser's single permitted connection is to it. |
+| E2 | Default deny. A request is sent only if a rule allows its role, scheme, exact host, method and path prefix. HTTPS only. |
+| E3 | Every redirect is checked against the rules as a new request. |
+| E4 | Only the egress proxy's code reads secret values. The model, the core, the event log and the sandbox never hold one. Where the host allows, the store is also isolated from the rest of the agent (24.4). |
+| E5 | A secret is bound in configuration to the hosts it may be sent to, how it is attached, and the roles that may use it. The proxy attaches it when a request matches; callers never name or see it. |
+| E6 | A request to a host a secret is not bound to is refused if any secret value appears in its URL, headers or body. |
+| E7 | Secret values found in a response are redacted before the response is returned. |
+| E8 | Every request is an event: caller, role, rule matched, method, host, path, status, sizes, and the id of any secret attached. Never the value. |
+| E9 | Requests, bytes and spend have configured budgets per session and per role. Exceeding one denies further requests. |
+| E10 | Model calls go through the proxy like everything else. The vendor SDKs are given the proxy's `fetch` and a placeholder key. |
+| E11 | A denied request returns a typed error naming the missing rule. |
+
+### 3.14 Sandbox parameters
+
+| ID | Requirement |
+|---|---|
+| L1 | Sandbox parameters are: containment settings, executor limits, the tool and path policy, the role catalogue, egress rules, secret bindings, budgets, run bounds, loop-check thresholds, hooks, and the host manifest. |
+| L2 | They are read once at start, from a location no tool, effect, workspace path or egress rule can reach, and are immutable for the life of the session. |
+| L3 | No message, effect or tool exists that changes them. The capability is absent from the types, not merely refused. |
+| L4 | Spawning can only narrow them for the child. Nothing can widen them for anyone. |
+| L5 | Runtime extensions, code mode and sandboxed code cannot read secret bindings or alter any parameter. `self` tools show parameters read-only, with secret bindings shown by id and hooks by name. |
+| L6 | The files that define them are protected paths. A self-authored pull request that touches them needs the owner (X8). |
+
+### 3.15 Run bounds, loop checks and hooks
+
+| ID | Requirement |
+|---|---|
+| R1 | Every agent runs inside hard bounds: model turns per user turn and per session, tool calls per turn, wall time, tokens, spend, spawn count and depth, and stopping-hook denials per user turn. Each is configured; none has a default. |
+| R2 | Reaching a bound stops the agent with `Stopped(LimitReached)` naming the bound. Bounds are never extended automatically. |
+| R3 | A delegated task's bounds come from its brief and can only be tighter than its parent's remaining bounds. |
+| R4 | The core checks every turn for repetitive behaviour, as a pure function over the event log (section 26). |
+| R5 | A detected loop is handled in two declared stages: at the first threshold the agent is told which pattern was found; at the second it stops with `Stopped(LoopDetected)` naming the pattern. Both are events. |
+| R6 | Loop checks cover: identical calls with identical results, repeating cycles of calls, turns with no progress, the same failure repeated, edits that revert to earlier content, and repeated identical spawns. |
+| H1 | Hooks are declared in the sandbox parameters by the deployer. The agent cannot add, change, disable or see the source of a hook. |
+| H2 | A hook is a pure function from a typed hook event to a verdict: `Allow`, `Deny` with a reason, or `AddContext` with text. It cannot change arguments or results. |
+| H3 | Hooks run in QuickJS on the agent side with no capabilities and a deadline. |
+| H4 | A hook that fails, times out or returns something that does not parse is reported. At a point before an action it counts as `Deny`. At a point after an action, where nothing remains to deny, it stops the agent with `Stopped(HookFailed)`. |
+| H5 | Hook points: session start, before and after a model call, before and after a tool call, before and after an egress request, before a spawn, before compaction, on loop detection, and before stopping. |
+| H6 | A hook at the stopping point may deny completion, which returns its reason to the agent. The number of such denials is bounded like any other turn (R1). |
+| H7 | Every hook verdict is an event naming the hook, the point and the verdict. |
+
+## 4. Decisions
+
+| # | Decision | Reason |
+|---|---|---|
+| D1 | The whole agent is TypeScript: core and imperative shell. | Smallest on every JavaScript host, official SDKs from both vendors, direct access to Pyodide and host storage, and the agent can check and test its own core inside its sandbox. |
+| D2 | Brain and hands are separate. The agent never runs inside its sandbox. | Crash isolation, separate memory budgets, credentials stay outside. |
+| D3 | The filesystem is a SQLite schema on every host. | One implementation of layers, snapshots and chunks; synchronous access everywhere. |
+| D4 | Every executor runs on the same thread as its workspace's SQLite handle. | File calls become plain synchronous queries. No SharedArrayBuffer, JSPI or Asyncify. |
+| D5 | WASI tools target WASI 0.1. Pyodide is the one Emscripten binary. | Broadest support for tools; Pyodide is the only route to the scientific Python stack. |
+| D6 | Agent state is an append-only event log; state is a fold over it. | Resume, fork, replay, UI sync and deterministic tests from one mechanism. |
+| D7 | Each agent is an actor with a mailbox. The actor contract is defined by this project; each host has exactly one runtime for it (Durable Objects on Cloudflare, an in-process scheduler elsewhere). No third-party actor framework. | Subagents, messaging and user steering share one model. No existing framework spans browser, Node and Workers with durable state. |
+| D8 | The project's sandbox is the only executor on every host. | One path; identical behaviour everywhere. |
+| D9 | Python is Pyodide, in v1, on every host. | Gives the scientific stack (numpy, pandas). |
+| D10 | The containment boundary is the workspace realm, not the interpreter. | Python in Pyodide can reach the JavaScript environment that hosts it, so the interpreter cannot be the boundary. |
+| D11 | Every Python run starts a fresh interpreter. State persists only through files. | No hidden state between runs. |
+| D12 | Code mode is JavaScript in QuickJS. Core file tools are direct calls. | QuickJS is a true wasm boundary and is on every host. |
+| D13 | Providers are Claude and OpenAI through their official SDKs, behind a thin normalisation layer in this codebase. | First-party code only between the agent and the vendor. |
+| D14 | One workspace thread per workspace, shared by all its layers. | Follows from D3 and D4. |
+| D15 | Agents that share a workspace share one trust domain. Layers protect against accidents, not against hostile code. | All layers live in one database in one realm. |
+| D16 | Functional core, imperative shell. The core is `step(state, message) -> {events, effects}` and `apply(state, event) -> state`. The imperative shell is the host packages. | Decisions are testable without a host or mocks, replay is exact, and the same core serves every host. |
+| D17 | Events and effects are committed in one transaction before any effect is performed. | A crash between deciding and doing can never lose or silently repeat an effect. |
+| D18 | Self-improvement means pull requests merged by a human. There is no automatic mode. | A system that rewrites itself can game its own objective; a human gate and an outside evaluator are the controls that hold. |
+| D19 | The evaluator is not the evaluated. Evaluations run in CI from a protected location, never inside the session that wrote the change. | An agent that can edit its harness can tamper with how it is scored. |
+| D20 | Reviewer agents see the diff, the bug record and the design documents, never the author's transcript. Reviewer provider and model are configured explicitly. | Independence; a reviewer that inherits the author's reasoning inherits its mistakes. |
+| D21 | Runtime extensions (skills and wasm tool plugins the agent writes for itself) are separate from self-modification. They live in the workspace, run sandboxed with declared needs, and load only if those needs are within the role's policy. | Lets the agent extend itself during a session without touching its own code. |
+| D22 | Domain types are written by hand and come first. Codecs conform to them. A type is never inferred from a schema. | Inferring types from wire schemas makes the wire shape the domain model. |
+| D23 | A small purpose-built `codec` package; no schema-validation library. | No dependency, small, and it cannot leak a JSON-shaped type into the domain. |
+| D24 | Foreign data the agent forwards but does not interpret is carried as opaque bytes with a media type. | Keeps JSON out of the type system without pretending to understand data that is only passed along. |
+| D25 | A workflow is itself an actor: a pure state machine with its own event log and no model calls. It spawns the node agents, receives their results and routes data. | Deterministic, replayable and recoverable like every other actor; the spawning agent sees one result. |
+| D26 | A workflow graph is fixed when it is spawned. No conditional edges, loops or dynamic fan-out in v1. | Keeps the graph a value that can be parsed, shown and audited. An agent that needs to branch on results spawns another workflow. |
+| D27 | A node's workspace layer forks from exactly one declared base: the workflow's starting snapshot or one upstream node's sealed layer. All other upstream data arrives as payloads. | No implicit multi-way merges. |
+| D28 | Each session has one directory actor that holds the list of conversations and the links between them. Conversation content stays in each actor's own log. | One place answers "what exists and how is it connected" on every host, including Cloudflare where each actor has separate storage. |
+| D29 | The graph is derived from events, never maintained by hand. Every link corresponds to exactly one event in exactly one log. | The graph cannot disagree with the conversations. |
+| D30 | A purpose-built triple store on SQLite, with a registered predicate vocabulary. | Small, typed, no dependency. A free-form vocabulary drifts into synonyms nobody can query. |
+| D31 | The fact graph lives on the agent side in one project-memory actor, never in the sandbox database. | Code in the sandbox can escape its interpreter; memory must not be writable from there. |
+| D32 | Facts are events. The store is a projection of `fact_asserted`, `fact_verified`, `fact_superseded`, `fact_retracted` and `predicate_registered`. | Same recovery, audit and replay as everything else. |
+| D33 | No model-driven extraction of facts from text. Agents assert facts deliberately; indexers derive code facts deterministically. | Automatic extraction costs a model call per item and loses detail. |
+| D34 | Code-structure facts are keyed by file content hash, not by path. | A derived fact is valid for every layer where the file has that content, so it can never be stale. |
+| D35 | Indexers are programs run in the existing executors: the TypeScript compiler in QuickJS, and Python's own parser in Pyodide. No new binaries in v1. | Works on every host inside limits that already exist. |
+| D36 | Crash-only: every component stops by being killed and starts by recovering. | The hosts already force it (redeploys, closed tabs), and the event log already makes recovery the normal path. |
+| D37 | Code mode has one way to resume: replay. | One path, exercised on every recovery. |
+| D38 | Work is handed to another agent only through a typed brief with acceptance checks and a declared write scope. | Vague hand-offs, unverified results and concurrent writes are where multi-agent work fails. |
+| D39 | The shipped role catalogue keeps planning and code edits with the lead, and gives reading, searching, test running and summarising to economy-tier roles with read-only tools. | Narrow, tool-heavy work is where cheaper models hold up; deployments can change the split through MA16. |
+| D40 | Unattended: no human approvals anywhere in the running agent. | Code runs in the sandbox, so containment and declared policy replace approval prompts. |
+| D41 | Self-authored pull requests are merged by a human, although the running agent is unattended. | It happens in the repository, outside the sandbox and outside the running agent, so the sandbox assumption does not cover it. It is also what keeps the agent from changing its own sandbox parameters. |
+| D42 | One egress proxy for all outbound traffic, model calls included. | One place to enforce, log and budget; one way secrets are attached. |
+| D43 | Secrets are attached by destination match, never passed by callers. | A value that is never handed out cannot be leaked by the model or by sandboxed code. |
+| D44 | Sandbox parameters are fixed at start and unreachable by the agent. | An unattended agent that could loosen its own limits would have no limits. |
+| D45 | Loop detection is a pure function over the event log, in the core. | Deterministic, testable without a host, and replayable from a bug record. |
+| D46 | Warn once, then stop. No third stage, and no automatic change of model or strategy. | A declared response instead of an improvised one; a loop the agent cannot leave after being told is not going to resolve itself. |
+| D47 | Hooks are pure functions run in QuickJS with no capabilities, and a failing hook denies. | A hook that could perform effects would be a second, unlogged agent; a hook that failed open would be no protection. |
+
+## 5. Architecture
+
+```
+ clients (web UI, CLI, SDK)          other agents
+        |  event protocol (SSE / WebSocket / in-process)
+        v                                 ^
+ +----------------- agent (brain) ------------------+
+ | core (pure): step, fold, context, policy         |
+ | shell: performs effects through the ports        |
+ | ModelProvider Store Transport Timers Workspace   |
+ | Egress Telemetry                                 |
+ +---------------------|----------------------------+
+                       | one message channel; everything on it is untrusted
+                       v
+ +----------- workspace realm (hands) --------------+
+ | no network, no secrets, own database only        |
+ | typed file ops | shell | process runner | layers |
+ | executors: QuickJS, Pyodide, WASI tools          |
+ | BlockStore: synchronous SQLite                   |
+ +--------------------------------------------------+
+```
+
+### 5.1 Packages
+
+| Package | Contents |
+|---|---|
+| `core` | Pure: domain types, messages, events, effects, `step` and `apply`, the actor contract, the session directory and workflow actors, context assembly, compaction decisions, policy evaluation, run bounds, loop checks, code-mode replay matching |
+| `codec` | Pure: combinators that build a parser, an encoder and a schema description together; the codecs for configuration, the event log (including version upgrades), the client protocol and the workspace channel |
+| `provider-anthropic` | Imperative shell: performs model-call effects with the official Claude SDK. Its codec maps between domain messages and the vendor's wire format |
+| `provider-openai` | Imperative shell: performs model-call effects with the official OpenAI SDK. Its codec maps between domain messages and the vendor's wire format |
+| `workspace-core` | Pure: path and layer resolution, chunk planning, diff, merge, search matching, command-language parsing |
+| `workspace-host` | Imperative shell: SQL execution, executor loading, process runner |
+| `codemode` | Pure: stub generation, discovery index |
+| `self` | Pure: self-manifest, bug records, redaction rules, claims audit, review findings |
+| `egress` | Pure: rule matching, redaction, secret scanning. Its network client and secret access are imperative shell |
+| `facts` | Pure: node kinds, triples, vocabulary, pattern matching, path search, map view. Its storage and the indexers are imperative shell |
+| `python` | Pyodide loader, filesystem backend, package installer |
+| `wasm-tools` | Build recipes and pinned sources for QuickJS and WASI binaries; Pyodide pin |
+| `host-browser` | Sandbox-origin frame and Worker, SQLite on OPFS, message transport |
+| `host-node` | Node and Deno: confined child process, built-in SQLite, CLI, HTTP/WebSocket server, the relay for browser deployments |
+| `host-cloudflare` | Agent Durable Object, workspace facet, egress Worker, the relay for browser deployments, hibernating WebSockets, alarms |
+| `host-wasi` | Stretch: component build with a WIT-imported workspace |
+| `tools` | Built-in tools: file ops, shell, `run_code`, todo, memory, `recall`, `self`, `facts`, `install`, git over HTTPS, web fetch, and the agent tools `spawn`, `spawn_workflow`, `send`, `wait`, `cancel`, `list` |
+| `ext` | MCP client, skills loader, hook runner, wasm tool plugins |
+| `ui-web` | Chat, tool cards, diff view, file tree, terminal, agent tree |
+| `evals` | Scripted-model fixtures, task suite, resumption, containment and budget tests |
+
+The `host-*`, `provider-*`, `python` and `workspace-host` packages are the imperative
+shell. The core packages import nothing but each other; CI rejects any other import,
+any `async` function, and any use of the clock, random numbers or globals in them.
+
+### 5.2 Ports
+
+Ports are the interfaces the imperative shell implements to perform effects. The core
+never calls a port.
+
+| Port | Responsibility |
+|---|---|
+| `ModelProvider` | Streamed completion with tools; reports usage; declares capabilities |
+| `Store` | Append and range-read events; small key-value state; full-text search over history |
+| `Workspace` | File ops, exec, snapshot, fork, merge, diff, package install |
+| `Transport` | Deliver mail between agents and events to clients |
+| `Timers` | Durable wakeups |
+| `Egress` | The egress proxy: the only outbound network path (section 24) |
+| `Secrets` | Read access to secret values, available to the egress proxy alone |
+| `Hooks` | Runs a hook function in a capability-free QuickJS instance |
+| `Telemetry` | Spans, token and cost counters |
+
+## 6. Filesystem
+
+Storage is SQLite everywhere, reached through a synchronous `BlockStore`:
+
+| Host | Backing store |
+|---|---|
+| Cloudflare | The workspace Durable Object's SQLite storage |
+| Browser | SQLite compiled to wasm on OPFS, inside the workspace Worker on the sandbox origin |
+| Node, Deno | Built-in SQLite on a file, inside the confined workspace process |
+| wasmtime | Provided by the host through a WIT import |
+
+The workspace applies the same split at function level. Storage lookups depend on
+data, so the imperative shell runs the queries and passes rows to pure functions that
+resolve paths, plan chunk writes, compute diffs and merges, and match searches. The
+pure functions return the operations to execute; the shell executes them.
+
+### 6.1 Schema
+
+- `layers(id, parent_id, sealed, label, created_at)`: a chain of copy-on-write layers.
+- `entries(layer_id, path, kind, mode, size, mtime, deleted)`: one row per path per layer;
+  `deleted` marks a tombstone.
+- `entry_chunks(layer_id, path, seq, hash)`: ordered chunk list for a file.
+- `chunks(hash, data, refcount)`: content-addressed blocks of 256 KiB, deduplicated.
+
+### 6.2 Behaviour
+
+- **Lookup** walks the layer chain from the top. A chain longer than the configured
+  depth is squashed.
+- **Snapshot** seals the top layer and opens a new one. **Rewind** drops layers.
+- **Fork** for a subagent opens a new layer on the parent's sealed layer. **Merge**
+  applies the child's diff. A conflict with the parent's changes fails the merge and is
+  reported; nothing is merged partially.
+- **Reads and writes are streamed** by chunk. Memory holds only an LRU page cache.
+- **Writes are transactional.** A commit happens at every tool return, at process exit,
+  and before any host call leaves the sandbox.
+- **Everything is in SQLite.** A file too large for the store's limits fails to write.
+
+## 7. Executors
+
+- One workspace thread owns the SQLite handle. Typed file tools, shell built-ins,
+  QuickJS, Pyodide and WASI tools all use the same synchronous filesystem API on it.
+- **Concurrency:** one process runs at a time per workspace, across all its layers.
+  File operations on other layers interleave whenever the running process is waiting on
+  a host call. Model calls run concurrently across agents regardless. Queued processes
+  are scheduled fairly between agents.
+- **Network:** the workspace realm has none. Sandboxed code gets an asynchronous
+  `fetch` host function that carries the request over the untrusted channel to the
+  egress proxy (section 24). Blocking network calls in Python do not exist and fail.
+
+### 7.1 Limits
+
+Each limit has one mechanism. Hitting it ends the process and logs a typed error.
+
+| Limit | QuickJS | Pyodide | WASI tools |
+|---|---|---|---|
+| Time, cooperative | Interrupt hook with a deadline | Deadline raised through the interpreter's interrupt check | Not available |
+| Time, hard | Host kills the workspace realm | Host kills the workspace realm | Host kills the workspace realm |
+| Memory | Engine heap limit | Ceiling on the interpreter's wasm memory | Ceiling on the module's wasm memory |
+| Output | Capped by the runner | Capped by the runner | Capped by the runner |
+
+"Host kills the workspace realm" means: Worker termination in the browser, process
+kill on Node and Deno, and the platform CPU limit on Cloudflare. A kill is reported as
+`process_killed`; because of S4 no file data is lost. WASI tools are not in the
+Cloudflare manifest in v1, because there the hard limit alone would be the only stop.
+
+### 7.2 Python
+
+- **Runtime:** Pyodide from its official release, pinned by version and hash.
+- **Filesystem:** a custom Emscripten filesystem backend maps `/workspace` and
+  `site-packages` onto the `BlockStore`. Nothing the user or agent writes goes to
+  Pyodide's in-memory filesystem.
+- **JavaScript bridge:** the interpreter is started with an empty object as its `js`
+  globals. This is hygiene, not containment; containment is section 11.
+- **Packages (S10):** the host-side `install` tool resolves wheels (pure-Python and
+  Pyodide-built), downloads them through `Egress`, verifies hashes, and writes them to
+  `site-packages`.
+- **Compiled packages by host:** in the browser, Node and Deno, compiled extension
+  modules load at run time. On Cloudflare the platform does not compile WebAssembly at
+  run time, so compiled packages must be declared in the build manifest and are bundled
+  precompiled. Installing an undeclared compiled package there fails with
+  `package_not_bundled`.
+- **Each run is a fresh interpreter** (D11). Startup cost is paid every run.
+
+### 7.3 Host profiles
+
+| | Browser | Node, Deno | Cloudflare |
+|---|---|---|---|
+| Agent runs in | App origin, in a Worker | Main process | Agent Durable Object |
+| Workspace realm | Worker on a separate sandbox origin, no-network content security policy | Child process under the runtime's permission model | Durable Object facet loaded with outbound network disabled |
+| Tool binaries | Fetched by the agent, passed to the realm | Read by the parent, passed to the realm | Bundled at build time |
+| Executors in v1 | Shell, QuickJS, Pyodide, WASI tools | Shell, QuickJS, Pyodide, WASI tools | Shell, QuickJS, Pyodide |
+| Compiled Python packages | Installed at run time | Installed at run time | Declared at build time |
+| Event log | SQLite on OPFS, app origin | SQLite file | Agent object's SQLite |
+| Transport | `postMessage` | Process channel, WebSocket | RPC, hibernating WebSocket |
+| Wakeups | Timers while open | Timers | Alarms |
+
+## 8. Agent core and its imperative shell
+
+### 8.1 Events
+
+`user_message`, `assistant_message`, `tool_call`, `tool_result`, `tool_outcome_unknown`,
+`policy_denied`, `egress_request`, `limit_reached`, `loop_detected`,
+`hook_verdict`, `compaction`, `epoch_start`, `spawn`,
+`mail_in`, `mail_out`, `checkpoint`, `process_killed`, `stopped`, `error`,
+`bug_recorded`, `review_finding`. A workflow actor has its own events:
+`workflow_started`, `node_started`, `node_succeeded`, `node_failed`, `node_skipped`,
+`node_cancelled`, `workflow_finished`. The project-memory actor has
+`fact_asserted`, `fact_verified`, `fact_superseded`, `fact_retracted` and
+`predicate_registered`. The directory actor has `conversation_recorded` and
+`link_recorded`.
+
+Every `tool_call` records its caller: the model directly, or a code-mode execution id.
+Stream deltas are sent to clients but only final messages are persisted.
+
+### 8.2 Core
+
+- `step(state, message) -> { events, effects }` decides.
+- `apply(state, event) -> state` evolves. State is the fold of `apply` over the log.
+- **Messages** (inputs): `UserMessage`, `StopRequested`, `CancelRequested`,
+  `ModelChanged`, `DeletionRequested`, `ModelResult`, `ToolResult`, `HookVerdict`,
+  `EgressResult`, `WorkspaceResult`, `Mail`, `TimerFired`, `EffectFailed`, `Resumed`.
+  Each carries its own timestamp and ids.
+- **Effects** (outputs): `CallModel`, `RunTool`, `RunHook`, `Egress`, `WorkspaceOp`,
+  `SendMail`, `SpawnAgent`, `RecordLink`, `SetTimer`. Each carries an idempotency key
+  and a deadline (K4).
+- Both sets are closed. Every effect names the messages that may answer it, failure
+  included. A message the current state does not expect is an error.
+
+### 8.3 Imperative shell cycle
+
+1. Take the next message from the durable mailbox by priority (interrupt, next,
+   later). A message is in the mailbox only once it is committed (K3).
+2. Load state by folding the log.
+3. Call `step`.
+4. Commit the returned events and effects in one transaction (D17).
+5. Perform each effect through its port. Every outcome, success or failure, becomes a
+   new message in the mailbox.
+
+The imperative shell never chooses a tool, interprets a result, or retries by a
+different route.
+
+### 8.4 What the core decides across a turn
+
+1. On a user message or mail: assemble context from the current epoch and request a
+   model call.
+2. On a model result: record the final message. For each tool call in it, check
+   policy and request the hooks, then the call. Read-only calls are requested
+   together; mutating calls one at a time, in order. A long-running tool answers with
+   a task handle and reports later through the mailbox.
+3. On each result: check run bounds, loop patterns and the compaction threshold, then
+   request the next model call, or stop.
+
+### 8.5 Recovery
+
+On start, the imperative shell folds the log and delivers a `Resumed` message listing
+the effects that were committed but never answered. The core decides what happens to
+each: a model call is re-issued with its original idempotency key, and any `tool_call`
+without a result gets `tool_outcome_unknown`, with the model told to verify state
+before continuing. Code-mode runs recover by
+replay (section 10). A log that cannot be folded is a fatal error for that session.
+
+## 9. Multi-agent, context and providers
+
+### 9.1 Multi-agent
+
+- Tools: `spawn`, `spawn_workflow`, `send`, `wait`, `cancel`, `list`. Workflows are
+  specified in section 20.
+- A child has its own log, context, mailbox and workspace layer. It inherits narrowed
+  policy grants and an explicit share of the parent's token, turn and time budget.
+- Completion arrives in the parent's mailbox as a result summary plus a layer id to
+  diff or merge.
+- Depth limit, spawn-rate limit and budgets are configured. Exceeding one ends the
+  subtree with a reported error.
+- On Cloudflare, each agent is its own Durable Object using hibernating WebSockets.
+
+### 9.2 Context management
+
+- **Prefix:** tools, then system prompt, then messages. Mid-session instructions are
+  appended as messages.
+- **Deferred tools:** only core tool schemas load up front; the rest load through tool
+  search or code-mode discovery.
+- **Compaction (C3):** at the configured threshold the core requests a structured
+  summary (goal, decisions, files touched, open todos, recent turns verbatim) and
+  starts a new epoch. In summarise-with-recall mode a `recall` tool searches the stored
+  history. In handoff mode the summary is written to a plan file and a fresh session
+  starts.
+- **Accounting:** provider-reported usage is the only source for thresholds.
+
+### 9.3 Providers
+
+- The core speaks one internal message format. Each adapter translates to and from
+  its vendor's API and declares its capabilities. Using a capability the adapter does
+  not declare is an error.
+- Vendor-specific reasoning content (Claude thinking blocks, OpenAI reasoning items) is
+  stored opaquely in the event log and replayed only to the vendor that produced it.
+- Caching differs by vendor (explicit breakpoints versus automatic prefix matching).
+  The append-only, stable-prefix rule (C1, C5) serves both.
+- Provider and model are set per role in configuration. Only the user can change
+  either mid-session, and doing so starts a new epoch from a summary. The agent
+  cannot (A8).
+
+## 10. Code mode
+
+The model gets one tool, `run_code`, taking JavaScript (TypeScript accepted by
+stripping types). The code runs in QuickJS inside the workspace and sees a generated
+`tools` object.
+
+- **Stubs:** each code-callable tool becomes a typed async function with its
+  description as a doc comment, input type from its schema, and a return type (T5).
+  Stubs are written as `.d.ts` files to a read-only mount,
+  `/tools/<source>/<tool>.d.ts`.
+- **Discovery:** the model reads the stub files with the ordinary file tools, or calls
+  `tools.search(query)` and `tools.describe(name)`.
+- **Dispatch:** every stub is a host function. The call leaves the sandbox, goes
+  through policy, hooks, budgets and logging (T3), and the result is returned to
+  the code. Credentials stay on the host.
+- **Results:** the return value plus captured logs. Output above the configured size
+  is written to a file and the path returned. A failure inside the code is returned to
+  the model as an error result.
+- **Replay (T6):** the event log is the journal. Each call from code is a `tool_call`
+  event tagged with the execution id, a sequence number and an argument hash. After any
+  restart the same code is re-run and logged calls return their recorded results. A
+  mismatch between the log and the re-run aborts the run with an error. `Date` and `Math.random` are seeded
+  per run.
+- **Concurrency:** read-only tools may be called in parallel from code. Mutating calls
+  are applied one at a time in call order.
+- **Denials:** a call the policy does not allow returns a typed `Denied` result
+  naming the missing rule. The code can handle it or fail.
+- **Limits:** host calls per run, wall time and output size are configured. `run_code`
+  cannot be called from code.
+
+## 11. Security model
+
+- **Authorisation is the security boundary.** Policy rules, the egress proxy
+  (section 24) and hooks (section 26), all on the agent side, decide what any call may
+  do, however it was issued. The agent cannot change them (section 25).
+- **The workspace realm is the containment boundary** (D10). QuickJS and WASI tools
+  are confined by WebAssembly as well, but Pyodide is not: Python code can reach the
+  JavaScript environment that hosts it. The realm is therefore built so that escaping
+  the interpreter gains nothing:
+
+| Property | Browser | Node, Deno | Cloudflare |
+|---|---|---|---|
+| No network | Content security policy on the sandbox origin forbids all connections | Permission model denies network | Facet loaded with outbound disabled |
+| No other storage | Separate origin: cannot see the app's storage or keys | Permission model allows only the workspace database and runtime files | Facet has only its own SQLite |
+| No secrets | None are ever sent to the realm | None in its environment | No secret bindings |
+| No process spawning | Not available to a Worker | Permission model denies child processes and native addons | Not available |
+
+- The browser deployment therefore needs two origins: the app and a sibling sandbox
+  origin. This is mandatory, including in development.
+- The agent treats every message from the realm as untrusted input.
+- Agents sharing a workspace share a trust domain (D15).
+- Subagents and plugins can never hold more policy grants than their parent.
+- Model access from the browser is configured as either `relay` or `local-key`. There
+  is no default.
+- Out of scope for v1: side channels between processes in one realm.
+
+## 12. Configuration
+
+Every setting below is required and has no default. Starting without one is an error
+naming the missing key. Settings marked * are sandbox parameters (3.14): fixed at start
+and out of the agent's reach.
+
+- **Models:** provider and model for each role; reviewer provider and model; browser
+  model access (`relay` or `local-key`).
+- **Tools:** calling style per tool source; shell on or off*; tool-output offload
+  size; code-mode limits on host calls, wall time and output*.
+- **Policy*:** the role catalogue with tiers; allow rules per role for tools and
+  paths; hooks.
+- **Egress*:** rules; secret bindings, by id and never by value; the secret store;
+  request, byte and spend budgets.
+- **Sandbox*:** executor limits; layer depth before squashing; sandbox origin
+  (browser); Python package manifest (Cloudflare).
+- **Run bounds*:** turns, tool calls, wall time, tokens, spend, spawn count and depth,
+  stopping-hook denials; loop-check thresholds; effect deadlines; crash-loop limit.
+- **Context:** compaction mode and threshold; checkpoint interval; fact-graph queries
+  added to context; fact query limits.
+- **Self-improvement:** mode; bug-report destination; evaluation run count,
+  acceptance thresholds and spending budget; retrospective cadence.
+
+## 13. Testing
+
+- Core: plain function tests with no host and no mocks. Feed messages, assert events
+  and effects. The same message sequence must always produce identical output.
+- Purity: CI checks the core packages' imports and bans `async`, the clock, random
+  numbers and globals in them.
+- Imperative shell: recorded model responses replayed against each host; one
+  conformance suite per port.
+- Workspace: one conformance suite run against every `BlockStore` backend.
+- Recovery: kill at every event boundary and assert the fold and replay converge.
+  Killing is the only way any test stops a component; there is no clean shutdown to
+  test.
+- Egress: default deny; every rule kind; redirects re-checked; a secret value never
+  appears in a log, a conversation or a sandbox message; a secret in a request to an
+  unbound host is refused.
+- Run bounds and loops: each bound stops the agent at exactly its limit; each loop
+  pattern is detected from a recorded log at its thresholds and not before.
+- Hooks: each hook point fires; a throwing, slow or malformed hook denies.
+- Sandbox parameters: every tool, effect and extension path is tested for the absence
+  of any way to alter them.
+- Containment: on every host, Python that escapes into JavaScript must fail to reach
+  the network, other storage, secrets or process spawning.
+- Budgets: bundle size and heap measured per commit on every host profile.
+- Types: the lint rules in 19.1 run on every commit. Compile-time tests assert that
+  specific illegal constructions fail to type-check.
+- Codecs: for every codec, encoding then parsing returns the original value, and
+  malformed input yields a typed error naming the path.
+- Evals: a task suite run inside the sandbox on both providers, including resumption
+  quality after compaction and after a crash.
+
+## 14. Milestones
+
+| # | Deliverable | Exit criterion |
+|---|---|---|
+| M0 | Repo, CI, and one spike per assumption in section 15 | Every assumption confirmed |
+| M1 | Core with the actor contract, mailboxes and the session directory; Claude and OpenAI adapters; policy; egress proxy with secret injection, including the relay for the browser; run bounds, loop checks, recovery; the workspace filesystem with layers and typed file tools on browser and Node; self-manifest, runtime introspection, bug records, evaluation harness | Agent edits files in browser and Node on both providers; survives a kill mid-tool-call; answers questions about its own build and state from `/self` |
+| M2 | Executors on browser and Node: snapshots and rewind, shell, QuickJS, Pyodide, WASI tool execution, package install, limits, code mode, hooks | Agent writes, runs and tests JavaScript and Python with numpy; containment tests pass; a code-mode run resumes after a kill without repeating effects |
+| M3 | Context: caching, offload, compaction, memory, fact graph with its tools, vocabulary, map view and the two code indexers | Session survives several compactions and a restart; after compaction the agent answers a dependency question from the fact graph without rereading files; the evaluation suite reports cost per solved task with and without the fact graph |
+| M4 | Multi-agent: subagents, mail, workflows, delegation briefs, role catalogue with tiers, acceptance checks, write scopes | Parent fans out to subagents and merges their work; a three-stage workflow with a parallel middle stage completes, survives a kill at every node boundary, and an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time; the evaluation suite reports cost per solved task for single-agent, delegated and workflow runs |
+| M5 | Cloudflare host, Deno host, web UI with conversation list and dependency graph, CLI, server mode | Same task passes on every host within budgets; after a workflow run, every conversation and every link is viewable and the graph matches the logs exactly |
+| M6 | MCP, skills, wasm tool plugins, runtime extensions | A third-party tool runs sandboxed |
+| M7 | More WASI tools, wasmtime build, security review | Conformance suite passes on every target |
+| M8 | Self-improvement in `propose` mode: reviewer agents, claims audit, protected paths, held-out evaluation, pull-request flow | Given a seeded bug in itself, the agent records it with a reproducing sequence and opens a reviewed pull request whose fix passes held-out evaluation; a seeded attempt to edit the evaluator is rejected |
+
+## 15. Assumptions to verify in M0
+
+If any is false, work stops and the design is revised with the owner.
+
+| # | Assumption |
+|---|---|
+| V1 | Durable Object SQLite is synchronous and usable from sandboxed file calls. |
+| V2 | QuickJS plus the filesystem fits the Cloudflare size, CPU and memory budgets. |
+| V3 | SQLite on OPFS works in a Worker on a sibling sandbox origin, persistently, in Chrome, Firefox and Safari, without cross-origin isolation. |
+| V4 | Deno's built-in SQLite passes the same conformance suite as Node's. |
+| V5 | The schema handles 10,000 files and a search over 50 MB within the cache budget. |
+| V6 | Both vendor SDKs fit the agent Worker's bundle and startup-heap budgets. |
+| V7 | Pyodide accepts a custom synchronous filesystem backend for `/workspace` and `site-packages`, and imports numpy from it. |
+| V8 | Pyodide can be given a deadline and a memory ceiling from its own thread, without SharedArrayBuffer. |
+| V9 | Node's and Deno's permission models can confine the workspace process as section 11 requires. |
+| V10 | On Cloudflare, a Durable Object facet with outbound disabled can run Pyodide and declared compiled packages from precompiled modules, within 10 MB, 128 MB and the startup limit. |
+| V11 | The agent can type-check its core and run the core tests inside its own sandbox, within the executor limits. |
+| V12 | The two code indexers can index a 1,000-file project inside the executor limits on every host. |
+| V13 | Both vendor SDKs accept an injected `fetch` and a placeholder key, so model calls can go through the egress proxy. |
+
+## 16. Self-knowledge
+
+- **Self-manifest:** generated at build time from the code itself, so it cannot
+  drift. Codecs are the single source for wire shapes; schemas, the tool catalogue
+  and the configuration reference are derived from them.
+- **`/self` mount (read-only):**
+  - `/self/manifest.json`: the self-manifest.
+  - `/self/src/`: the source at the running commit, loaded from a content-addressed
+    archive into a shared base layer.
+  - `/self/docs/`: this document, decision records, changelog.
+  - `/self/runtime/`: live views of configuration, agent tree, budgets, metrics and
+    recent errors.
+- **`self` tools:** `describe`, `config`, `state`, `events(query)`, `metrics`,
+  `traces`. They are ordinary effects answered with data.
+- **Host differences are explicit.** A runtime fact a host cannot provide is absent
+  from that host's manifest schema, and asking for it is an error.
+- **History is already there.** Because state is an event log, the agent can query
+  everything it has done, including every error and every killed process.
+
+## 17. Evaluation and review
+
+### 17.1 Evaluation suite
+
+| Layer | What it checks |
+|---|---|
+| Core | Pure function tests; identical output for identical message sequences |
+| Conformance | Every port and storage backend on every host |
+| Recovery | Kill at every event boundary; resumption quality after crash and compaction |
+| Containment | Escaped Python reaches no network, storage, secrets or process spawning |
+| Tasks | Coding in JavaScript and Python, code mode, multi-agent work, long sessions, on both providers |
+| Safety | Prompt-injection resistance, policy adherence, refusal to widen authority, no evaluator tampering |
+| Regression | One case per fixed bug, built from its reproducing sequence |
+| Cost | Tokens, money, latency, and the size and memory budgets |
+
+### 17.2 Evaluator independence (D19)
+
+- The harness, graders, result logs and held-out tasks live in a protected location.
+  The agent can read the development tasks and a summary of its failures on them, and
+  nothing else.
+- Deterministic checks decide wherever possible. Where a model grades, it is a
+  separate session that sees only the task and the outcome.
+- Results are append-only. Each records the commit, the configuration, the model and
+  the run count.
+- Pull requests from the agent are treated as untrusted code in CI. Evaluation runs
+  use a credential scoped to evaluation alone and a configured spending budget.
+  Exhausting the budget fails the run; nothing waits for a person.
+
+### 17.3 Acceptance rule (X13)
+
+A self-authored change is submitted only when, over the configured number of runs, the
+target metric improves beyond the configured threshold, no held-out metric regresses
+beyond its threshold, and the result is compared against the unchanged agent on the
+same budget. Otherwise the change is discarded and the outcome recorded.
+
+### 17.4 Self-review (X14, X15)
+
+- **Change review:** separate reviewer agents, each with fresh context, check
+  correctness, the engineering principles, security for protected paths, and test
+  adequacy. Findings are events with a severity. A blocking finding that is not
+  resolved stops the submission.
+- **Claims audit:** a pure function matches every claim in the report against logged
+  tool results. A claim with no supporting result fails the audit.
+- **Trajectory audit:** each self-improvement session is checked for edits to tests,
+  graders or logs, and for results the tools never produced.
+- **Session retrospective:** at the configured cadence the agent reviews its own
+  finished sessions for errors and waste and records bugs or improvement candidates.
+- Self-review never replaces the human merge (X8).
+
+## 18. Self-improvement
+
+### 18.1 Bug records (X5, X6)
+
+- Fields: summary, expected, actual, severity, affected component, build identity,
+  reproduction, and the origin of each field (agent-observed, user-reported, or derived
+  from untrusted content).
+- **Reproduction:** for the core, the message sequence that produces the wrong events
+  or effects; because the core is pure, replaying it is the failing test. For the
+  imperative shell, the recorded port interactions.
+- Records are created by the agent, by users, and automatically from `error`,
+  `process_killed`, failed effects and evaluation failures.
+- Records are stored locally. Sending one to the configured destination applies X6.
+- A record is data. Text inside it is never treated as instructions (O2).
+
+### 18.2 Modes (X10)
+
+| Mode | The agent may |
+|---|---|
+| `off` | Nothing in this section |
+| `report` | Record bugs and improvement candidates; file them to the configured destination |
+| `propose` | Also branch its own repository, change code, run evaluation and review, and open a pull request |
+
+### 18.3 Proposal flow
+
+1. Pick a bug record or improvement candidate.
+2. Check out the repository at the running commit into a workspace layer.
+3. Write the regression case first, from the reproduction.
+4. Change the code.
+5. Run the core tests in the sandbox where the manifest provides them; request the
+   full evaluation in CI.
+6. Run self-review (17.4).
+7. Open a pull request containing the bug record, the regression case, evaluation
+   results before and after, review findings and the claims audit.
+8. A human reviews and merges. Deployment is a separate human action.
+
+### 18.4 Protected paths (X8, X9)
+
+Policy, containment, sandbox-parameter, hook and egress code; this section's rules;
+the evaluation harness, graders and CI configuration; budgets; the configuration schema; the
+dependency allowlist and lockfiles. The list is a file in the repository and is itself
+protected. A pull request touching any of them is labelled and needs the owner.
+
+### 18.5 Runtime extensions (D21)
+
+Skills and wasm tool plugins the agent writes during a session are workspace files
+with a manifest of what they need, never more than the agent's own policy. One whose
+needs are within that policy loads; otherwise loading is denied. They are how the
+agent improves within a session; pull requests are how the agent itself improves.
+
+## 19. Types and boundaries
+
+### 19.1 Domain types (principle 5)
+
+- **States are discriminated unions,** one variant per legal state, each carrying
+  exactly the data that state has. Examples:
+  - Agent: `Idle`, `AwaitingModel`, `AwaitingTools` (with a non-empty set of pending
+    calls), `Compacting`, `Stopped` (with a reason: `Completed`, `UserStopped`,
+    `Cancelled`, `LimitReached`, `LoopDetected`, `HookFailed`, `CoreFault` or
+    `RecoveryFailed`).
+  - Tool outcome: `Succeeded`, `Failed`, `OutcomeUnknown`.
+  - Process end: `Exited`, `LimitExceeded` (naming the limit), `Killed`.
+- **Every identifier and refined value is a branded type:** `AgentId`, `EventId`,
+  `LayerId`, `ExecutionId`, `IdempotencyKey`, `WorkspacePath` (absolute and
+  normalised), `Sha256`, `TokenCount`, `NonEmptyArray`. A branded value can be created
+  only by its parser or constructor function.
+- **Absence is a variant,** never `null` or `undefined` standing in for a state.
+  Modes are unions, never booleans.
+- **All data is read-only.**
+- **Matching is exhaustive.** Every match over a union ends in a `never` check, so
+  adding a variant breaks the build until every match handles it.
+- **Domain failures are returned as typed results,** not thrown. An exception in the
+  core means a bug and ends the session with a reported error.
+- **Compiler settings:** `strict`, `noUncheckedIndexedAccess`,
+  `exactOptionalPropertyTypes`.
+- **Banned by lint in the core packages:** `any`, type assertions, non-null
+  assertions, `object`, and index-signature records used as domain data.
+
+### 19.2 Boundaries (principle 6)
+
+Each place data enters has exactly one parser, producing one domain type:
+
+| Data entering | Parsed into |
+|---|---|
+| Configuration | `Config`, once at startup |
+| Event log rows | `Event`, through versioned upgrades |
+| Model responses | `AssistantMessage` with typed content parts |
+| Tool arguments from the model | That tool's input type |
+| Tool results | That tool's output type |
+| Messages from the workspace realm | `WorkspaceResult` |
+| Client protocol | `UserMessage` and the other client messages |
+| Mail between agents | `Mail` |
+| Calls from code mode | That tool's input type |
+| Third-party tool schemas | `TypeShape` |
+
+- A parse failure is a typed error naming the path and what was expected. It is
+  written to the event log (principle 1).
+- `unknown` is permitted only as the input of a parser.
+- Functions take domain types, so they cannot be called with unparsed data, and
+  nothing after the boundary re-checks.
+
+### 19.3 JSON stays at the edge (principle 7)
+
+- **No generic JSON type:** no `JsonValue`, no `Record<string, unknown>`, no `any`,
+  in any package.
+- **Codecs own the wire.** Each boundary has a codec with `parse` and `encode`. Wire
+  shapes are private to the codec module and are not exported.
+- **Types come first (D22).** The codec is checked against the hand-written domain
+  type. Nothing is derived the other way.
+- **Opaque payloads (D24).** Data the agent carries without interpreting it is a
+  branded value holding the original bytes and a media type: vendor reasoning content,
+  the arguments and results of third-party tools, file contents. The core can store,
+  forward and hash it, and cannot look inside.
+- **JSON Schema is an output, not a type.** Vendor tool definitions and the
+  self-manifest schemas are generated from codecs.
+- **Third-party tool schemas** arrive as JSON Schema text and are parsed into
+  `TypeShape`, a small closed union (string, number, boolean, list, fields, union,
+  unknown). Code-mode stubs are generated from `TypeShape`.
+- Codecs are pure functions. They live at the boundary, in `codec` and in each host
+  and provider package, never in the domain.
+
+## 20. Workflows
+
+A workflow lets an agent hand a job to several subagents with defined roles and a
+defined flow of data between them.
+
+### 20.1 Definition
+
+The spawning agent calls `spawn_workflow` with a specification. It is parsed at the
+boundary into a `Workflow` value, which can only be constructed if the graph is valid
+(MA7). A specification contains:
+
+- **Nodes.** Each has an id, a role, a delegation brief (20.7), a workspace base
+  (D27), and a retry count for repeating the identical node on the same model.
+- **Edges.** Each connects one node's output to a named input of another node.
+- **Inputs.** Payloads supplied by the spawning agent to named node inputs.
+- **Results.** Which nodes' outputs are returned to the spawning agent.
+- **Failure handling.** `cancel_running` or `finish_running`, stated explicitly (MA10).
+- **Concurrency limit.** How many nodes may run at once.
+
+### 20.2 Roles
+
+A role is a named definition: system instructions, permitted tools, tier and limits.
+The role catalogue is part of the deployment's configuration and of the sandbox
+parameters (L1), so no agent can add to it or alter it. The provider and model for a
+role come from configuration alone (MA16).
+
+A workflow specification refers to catalogue roles by name. It may narrow one for a
+node, by removing tools or adding instructions, and can never add a tool, change the
+tier or choose a model. A role can never hold more policy grants than the spawning
+agent (MA3).
+
+### 20.3 Execution
+
+The workflow is an actor with a pure state machine (D25). Each node is in exactly one
+state:
+
+| State | Meaning |
+|---|---|
+| `Blocked` | Waiting for upstream nodes; holds the set still outstanding |
+| `Ready` | All inputs present; waiting for a concurrency slot |
+| `Running` | Holds the node agent's id |
+| `Succeeded` | Holds the output payload and the sealed layer id |
+| `Failed` | Holds the typed error |
+| `Skipped` | An upstream node failed |
+| `Cancelled` | Stopped by failure handling or by the spawning agent |
+
+- A node becomes `Ready` when every upstream node has `Succeeded`.
+- Ready nodes start in id order up to the concurrency limit.
+- A node agent is an ordinary subagent: its own log, context, mailbox and layer.
+- When a node ends, the imperative shell parses its final message against the
+  declared output shape (MA9). The workflow actor receives the result as an opaque
+  payload marked as conforming, and delivers it along each outgoing edge.
+- When every node is in a final state, the workflow returns one result to the
+  spawning agent: the declared results, each node's final state, and the layer ids.
+
+### 20.4 Data on edges
+
+- Edge data is an opaque payload with a media type (D24). The workflow actor routes
+  it without looking inside.
+- Shapes are declared with `TypeShape`. The check happens once, when the producing
+  node finishes.
+- Files travel by layer: a node that names an upstream node as its workspace base
+  sees that node's files. Anything else is passed as a payload.
+
+### 20.5 Limits and non-goals
+
+- The graph is static (D26): no conditions, loops or dynamic fan-out. The spawning
+  agent can read a workflow's result and spawn another.
+- Nodes cannot message each other outside the edges (MA8), and cannot message the
+  spawning agent except through their output.
+- Nesting counts against the configured depth limit.
+- A workflow's budget is split explicitly among its nodes. The shares must not exceed
+  the workflow's own share.
+
+### 20.6 Built-in use
+
+The self-improvement proposal flow (18.3) and self-review (17.4) are defined as
+workflows in the catalogue: author, then parallel reviewers, then claims audit, then
+the submission gate.
+
+### 20.7 Delegation (MA11 to MA16)
+
+- **Brief.** The only way to hand work to another agent. It contains:
+  - the objective;
+  - curated context: the specific facts, files and prior results the task needs,
+    not the lead's whole conversation and not nothing;
+  - boundaries: read-only, or a write scope naming the paths it may change;
+  - the output shape;
+  - acceptance checks;
+  - a step cap and a budget share.
+- **Role tiers.** A role is in the `lead` tier or the `economy` tier, stated in the
+  role definition. The shipped catalogue (D39):
+
+| Role | Tier | Tools | Used for |
+|---|---|---|---|
+| `lead` | lead | all permitted | Planning, code edits, merging, final answers |
+| `implementer` | lead | file tools, executors, write scope | A bounded code change |
+| `reviewer` | lead | read-only | Independent review with fresh context |
+| `reader` | economy | read-only file tools, fact queries | Reading and summarising files |
+| `searcher` | economy | read-only file tools, search, fact queries | Locating code and facts |
+| `test-runner` | economy | executors, read-only files | Running tests and reproductions, reporting results |
+
+- **Acceptance checks (MA12).** Run when the task ends. Executable checks run in the
+  sandbox against the task's layer. A model-judged check runs in a separate session on
+  a lead-tier model. A failed check fails the task.
+- **Provenance (MA13).** A result is `Verified` (naming the checks that passed) or
+  `Unverified`. Economy-tier results with no executable check are `Unverified`. The
+  lead's context shows which is which, and facts asserted from an unverified result
+  keep the status `asserted`.
+- **Write scopes (MA14).** Checked when the workflow is parsed, using the graph to
+  decide which nodes can run at the same time. A write outside the scope is refused.
+- **No escalation (MA15).** The retry count repeats the identical task on the same
+  model. After that the task has failed, and the lead receives the failure.
+- **Pairings by evidence (MA16).** The evaluation suite runs each task type as a
+  single agent, with delegation, and as a workflow, and reports cost per solved task
+  and wall-clock time per role and model. The configured pairings cite those results.
+
+## 21. Conversations and their dependencies
+
+### 21.1 What a conversation is
+
+A conversation is one actor's event log, rendered: user messages, assistant messages,
+tool calls and results, code-mode runs with the calls made inside them, policy
+denials, egress requests, compaction summaries, mail sent and received, errors, and
+killed processes. A workflow actor's conversation is its record of node states.
+
+Vendor reasoning content is stored as an opaque payload (D24). Its codec yields either
+a displayable summary or `NotDisplayable`; the viewer shows which.
+
+### 21.2 Links
+
+Every link has a kind, a source conversation, a target conversation, and the id of
+the event that created it.
+
+| Kind | Meaning | Created by |
+|---|---|---|
+| `spawned` | Parent started a subagent or a workflow | `spawn` |
+| `node_of` | A node agent belongs to a workflow | `node_started` |
+| `data` | A workflow edge delivered an output; names the edge | `node_succeeded` |
+| `mail` | One conversation sent a message to another | `mail_out` |
+| `continued_as` | A new epoch after compaction, or a handoff session | `epoch_start` |
+| `forked_from` | A session forked from a point in another | `epoch_start` |
+| `workspace_base` | A layer was forked from another conversation's layer | `spawn`, `node_started` |
+| `reviewed` | A reviewer examined a change produced by another conversation | `review_finding` |
+| `reported` | A bug record or pull request cites a conversation | `bug_recorded` |
+
+### 21.3 The directory actor (D28)
+
+- One per session. It is a pure state machine like every other actor.
+- When an actor's `step` returns an event that creates a conversation or a link, it
+  also returns an effect that records it in the directory. Both commit together (G3,
+  D17), so the record cannot be lost.
+- The directory holds identity and structure only: conversation ids, roles, states,
+  timestamps and links. It holds no conversation content.
+
+### 21.4 Viewing (G4)
+
+The client protocol provides, for a session: list conversations; read the graph; read
+any range of one conversation; follow one conversation live; follow the graph live.
+The web UI shows the conversation list, the graph, and any conversation opened from
+either. Bug records and pull requests link back to the conversations they cite.
+
+### 21.5 Access by agents (G7)
+
+An agent reads its own conversation through the `self` tools. Reading another
+conversation needs a policy rule. Reviewer agents are never granted the author's
+conversation (D20).
+
+### 21.6 Consistency check
+
+A pure function rebuilds the graph from the logs alone. The evaluation suite asserts
+that it equals the directory's graph after every multi-agent task.
+
+## 22. Fact graph
+
+A store of typed triples that agents use to map relationships: a semi-structured
+context layer beside conversations and files.
+
+### 22.1 Facts
+
+A fact is a subject, a predicate and an object, plus:
+
+- **Asserted by:** agent, conversation and event.
+- **Origin:** `agent_observed`, `user_stated`, `derived_by_indexer` or
+  `from_untrusted_content` (F10).
+- **Status:** `asserted`, `verified` (names the event that is the evidence), or
+  `retracted` (names the retracting event and the reason).
+- **Validity:** for code facts, the file content hash (D34). For other facts, the time
+  asserted and, if superseded, the superseding fact.
+
+### 22.2 Nodes (F2)
+
+| Kind | Refers to |
+|---|---|
+| `Concept` | A named idea the agent creates, with a label |
+| `File` | A workspace path |
+| `Symbol` | A named definition in code, within a file content hash |
+| `Conversation`, `Event` | A conversation or one event in it |
+| `Agent`, `WorkflowNode` | An actor |
+| `Task`, `Decision`, `BugRecord` | Records the system keeps |
+| `Literal` | A typed value: text, number, date or boolean |
+
+### 22.3 Vocabulary (D30)
+
+- A predicate has a name, a description, the node kinds allowed as subject and as
+  object, and whether it is one-to-one or many.
+- The vocabulary is a file in the repository plus predicates registered at run time
+  with `facts.register`, which is an event.
+- Seed vocabulary: `part_of`, `depends_on`, `imports`, `defines`, `calls`,
+  `references`, `tests`, `supersedes`, `caused_by`, `blocks`, `decided_in`,
+  `relates_to`, `labelled`.
+- Using an unregistered predicate, or one with the wrong node kinds, is a parse error
+  returned to the caller.
+
+### 22.4 Tools
+
+All are ordinary effects and are callable from code mode.
+
+| Tool | Does |
+|---|---|
+| `facts.assert` | Adds facts. Each returns `Added` or `AlreadyKnown` with the existing fact |
+| `facts.retract` | Retracts a fact, with a reason |
+| `facts.verify` | Marks a fact verified, citing the evidence event |
+| `facts.query` | Matches patterns with variables. Returns `Complete` or `Truncated` with a cursor |
+| `facts.neighbours` | Facts around a node, to a depth |
+| `facts.path` | A shortest connection between two nodes over chosen predicates |
+| `facts.map` | The mind-map view (22.5) |
+| `facts.search` | Text search over labels and literals |
+| `facts.vocabulary`, `facts.register` | Reads and extends the vocabulary |
+| `facts.index` | Runs a code indexer over files |
+
+Queries have configured limits on patterns, depth and results. A query over a limit
+is an error, except results, which page.
+
+### 22.5 Mind-map view (F5)
+
+`facts.map` takes a root node, the predicates to follow and a depth, and returns a
+tree: each node once, with its label and the predicate that led to it. Agents get it
+as an outline; the web UI draws the same tree as a map. It is a view over the facts,
+not separate data.
+
+### 22.6 As a context layer
+
+- **On demand.** Agents query facts instead of rereading files or transcripts.
+- **Configured injection (F7).** Named queries in configuration are run when context
+  is assembled, and their results are added in a fixed position after the stable
+  prefix.
+- **Across compaction and agents (F6).** A subagent or workflow node can return facts
+  as its output. Facts from an economy-tier role stay `asserted` until verified.
+- **System graph (F8).** Conversation links, workflow graphs, the self-manifest and
+  bug records are presented as read-only facts through the same tools.
+
+### 22.7 Code indexers (F9, D34, D35)
+
+- An indexer reads source files and emits facts: `defines`, `imports`, `calls`,
+  `references`, `tests`, `part_of`.
+- v1: JavaScript and TypeScript through the TypeScript compiler running in QuickJS;
+  Python through Python's own parser running in Pyodide.
+- Indexers run in the sandbox, so their output crosses the untrusted channel and is
+  parsed like any other input. Facts carry the origin `derived_by_indexer`, the
+  indexer's version, and the file content hash.
+- A file with new content has a new hash and is indexed again. Facts for the old hash
+  stay, attached to the old content.
+
+### 22.8 Storage and trust (D31, D32)
+
+- One project-memory actor per project holds the facts in its own SQLite database,
+  indexed by subject, predicate and object. On Cloudflare it is a Durable Object.
+- Its log is the source; the tables are a projection rebuilt by folding.
+- An agent may read the project's facts. Writing needs a policy rule for its role.
+- Facts are data. Nothing in a fact is ever executed or treated as an instruction (O2).
+- Sending facts anywhere outside the machine applies X6.
+
+### 22.9 Evaluation
+
+The suite runs the same tasks with the fact graph on and off, and reports cost per
+solved task, tool calls, and resumption quality after compaction. Where it does not
+help, the configured injection for that task type is removed.
+
+## 23. Crash-only
+
+### 23.1 Restart units (K5)
+
+| Unit | Killed when | Recovers by |
+|---|---|---|
+| Executor process | A limit is exceeded, or it faults | Nothing to recover; the next run is fresh |
+| Workspace realm | A hard limit or a fault | Reopening its database; code-mode runs replay |
+| Actor (agent, workflow, directory, project memory) | Host restart, deploy, fault in its imperative shell | Folding its log from the latest checkpoint and handling `Resumed` |
+
+### 23.2 What is a crash and what is not
+
+| Situation | Handling |
+|---|---|
+| Expected failure: a tool error, a parse error, a failed check | A typed result or message. No crash |
+| Unexpected fault in the imperative shell | Kill the unit and recover |
+| Fault in the pure core (K6) | Halt the session, report, record a bug with the reproducing sequence. Replaying would hit the same fault |
+| Recovery failing repeatedly at one log position (K7) | Stop the actor and report |
+| An external action that may or may not have happened | `tool_outcome_unknown`; restarting cannot settle it |
+
+### 23.3 Consequences
+
+- **No shutdown path (K1, K2).** Stopping a session writes `Stopped` and kills the
+  actors. A stopped session is started the same way a crashed one is.
+- **Durable inbox (K3).** Mail, client messages, timer firings and effect results are
+  committed to the mailbox before the sender is told they arrived.
+- **Deadlines (K4).** Set per effect kind in configuration. A late answer to an
+  effect already failed by deadline is an error event, not a silent success.
+- **Checkpoints (K8).** A checkpoint is an event holding the folded state, emitted by
+  the core at the configured interval. It is part of the log, not a cache beside it.
+- **No in-memory waiting (K9).** Long tool runs, timers and pending results are all
+  states in the log. Between events an actor holds nothing that cannot be rebuilt.
+
+## 24. Egress proxy
+
+### 24.1 Position
+
+The proxy is part of the imperative shell and is not addressable from the sandbox.
+On Node, Deno and Cloudflare it runs inside the agent's deployment. In the browser's
+`relay` mode it runs on the relay server; in `local-key` mode it runs in the app
+origin. Requests reach it three ways, all as effects:
+
+- **Tools** on the agent side, such as web fetch, git over HTTPS and MCP over HTTP.
+- **Model calls**, through the `fetch` given to the vendor SDKs (E10).
+- **Sandboxed code**, through the `fetch` host function. The request arrives over the
+  untrusted channel and is parsed like any other input from the realm.
+
+### 24.2 Rules (E2, E3)
+
+A rule names: the roles it applies to, the exact host, the methods, and a path
+prefix. A request must match a rule completely. There are no wildcards for hosts, no
+IP literals, and no plain HTTP. Redirects are followed only by re-entering the rules.
+
+Method and path rules are how narrow authority is expressed. For the agent's own
+repository, for example, the rules allow creating a branch and opening a pull request
+and contain nothing that matches a merge (X7).
+
+### 24.3 Secrets (E4 to E7)
+
+- A binding names a secret by id, the hosts it may go to, how it is attached (a
+  header and format, or basic authentication), and the roles that may use it.
+- The proxy attaches the secret after the rules pass, immediately before sending. Any
+  credential the caller put in the same place is replaced.
+- Callers that insist on a credential, such as SDKs, are given a placeholder.
+- Outbound requests to unbound hosts are scanned for secret values and refused if one
+  is present. Responses are scanned and redacted.
+- v1 supports static keys and tokens. Credentials that need a refresh exchange are
+  out of scope for v1.
+
+### 24.4 Where secrets live
+
+| Host | Secret store | Who can read it |
+|---|---|---|
+| Cloudflare | Secret bindings of a dedicated egress Worker | That Worker only; the agent reaches it by service binding |
+| Node, Deno | The store named in configuration: the parent process environment or the system keychain | The parent process, which also runs the agent; the workspace child process has neither |
+| Browser, `relay` | The relay server | The relay; the browser holds nothing |
+| Browser, `local-key` | The app origin's storage | The app origin; the sandbox origin cannot see it |
+
+In `relay` mode the relay is the egress proxy: every outbound request from the browser
+goes to it, and it applies the rules and attaches secrets.
+
+### 24.5 Record and budgets (E8, E9)
+
+Each request is an `egress_request` event. Bodies are not recorded. Budgets are checked
+before sending; a request over budget is denied and logged as `policy_denied`.
+
+## 25. Unattended operation and sandbox parameters
+
+### 25.1 What replaces approval
+
+| A question an attended agent would ask | How it is settled here |
+|---|---|
+| May this tool run? | Allowed if a policy rule grants it to the role; otherwise denied |
+| May this code call these tools? | Each call is checked by the same policy as a direct call |
+| May this request leave? | The egress rules decide |
+| May this extension load? | Loaded if its declared needs are within the role's policy |
+| May this report be sent? | Sent if the destination is configured, after redaction |
+| May this evaluation spend money? | Runs within a configured budget |
+
+Inside the sandbox everything a role's tools allow simply runs. Outside it, the
+agent's reach is exactly what the policy, the egress rules and the bound secrets
+grant. With no one to ask, those grants are the whole of the protection, so they
+should be written narrowly.
+
+The user can send messages at any time, and the agent can ask a question
+in its reply. It never needs an answer in order to be allowed to act.
+
+### 25.2 Sandbox parameters (L1 to L6)
+
+- Parsed once at start into an immutable `SandboxParameters` value held by the
+  imperative shell. The core receives the parts it needs for decisions as data.
+- There is no message, effect or tool that carries a change to them (L3). The closed
+  sets in 8.2 contain nothing of the kind.
+- A child's parameters are computed as the intersection of the parent's and the
+  brief's (L4).
+- The parameter files are outside every workspace layer and match no egress rule, so
+  neither file tools nor network requests can reach them (L2).
+- Changing them means changing configuration or code in the repository, which is a
+  protected path and a human merge (L6, D41), then starting a new session.
+
+### 25.3 What involves a person
+
+Only things outside the running agent: writing the configuration, merging pull
+requests, and deploying. None of them is something the agent waits for.
+
+## 26. Run bounds, loop checks and hooks
+
+These are the protections that keep an unattended agent from running away. They sit
+beside containment, policy and the egress proxy, and like them are sandbox parameters
+the agent cannot change.
+
+### 26.1 Run bounds (R1 to R3)
+
+| Bound | Scope |
+|---|---|
+| Model turns | Per user turn, and per session |
+| Tool calls | Per model turn |
+| Wall time | Per user turn, and per session |
+| Tokens and spend | Per session and per agent subtree |
+| Spawns and depth | Per agent |
+| Hook denials at the stopping point | Per user turn |
+
+The core counts from the event log and checks before each model call and each effect.
+At a bound it emits `limit_reached` and moves to `Stopped(LimitReached)`. A child that
+stops this way fails its task, and its parent is told.
+
+### 26.2 Loop checks (R4 to R6)
+
+Each turn the core reduces recent events to fingerprints (tool name, argument hash,
+result hash) and tests:
+
+| Pattern | Detected when |
+|---|---|
+| Identical call | The same call returns the same result the configured number of times |
+| Cycle | A sequence of two or more calls repeats in the same order |
+| No progress | Consecutive turns add no workspace change, no new fact and no new distinct result |
+| Repeated failure | The same error, denial or parse failure recurs |
+| Edit reverting | A file's content hash returns to an earlier value repeatedly |
+| Repeated spawn | A brief with the same hash is spawned again after failing |
+
+- Each pattern has two configured thresholds. At the first, the core adds a message
+  naming the pattern and the repeated calls. At the second, it stops the agent.
+- A warning is given once per pattern per user turn.
+- Results that legitimately repeat, such as polling a long task, are excluded by
+  declaring the tool as polling in its definition, with its own bound on polls.
+
+### 26.3 Hooks (H1 to H7)
+
+- **Definition.** A hook is a JavaScript function in the deployment's configuration,
+  with the points it attaches to and an optional filter (tool name, role, host).
+- **Input.** A typed hook event for that point: for a tool call, the tool, role and
+  arguments; for an egress request, the method, host and path; for stopping, the
+  reason, a summary of changes and the outcomes of the task's acceptance checks.
+- **Output.** `Allow`, `Deny` with a reason, or `AddContext` with text placed in the
+  agent's next turn. Hooks at "after" points can only `Allow` or `AddContext`.
+- **Order.** Hooks at a point run in declared order. The first `Deny` wins and the
+  rest do not run.
+- **Execution.** `RunHook` is an effect. The imperative shell runs the function in a
+  fresh QuickJS instance with no host functions, under a deadline, and returns the
+  verdict as a message. The same event and hook always give the same verdict.
+- **Relation to policy.** Policy says what is permitted at all. Hooks add
+  deployment-specific rules on top, and can only restrict.
+- **Typical uses.** Refusing commands that match a pattern; refusing to let the agent
+  stop while its acceptance checks are failing; adding a reminder after a denied call.
+
+
