@@ -99,3 +99,31 @@ test('E2, E11: a model call to a host no rule allows is denied with a typed erro
     await opened.workspace.terminate();
   }
 });
+
+test('E9: a reopened session continues against the egress budget it had already used', async () => {
+  const network: typeof fetch = async () => textReply('Hello.');
+  // One request is all the session may make.
+  const config = JSON.parse(exampleConfig(DEFAULT_EXAMPLE));
+  config.egress.budgets.perSession.requests = 1;
+  const directory = tempDirectory('egress-budget');
+  const first = await open(directory, JSON.stringify(config), anthropicProvider(), network, { ANTHROPIC_API_KEY: SECRET });
+  try {
+    first.session.send('Say hello.', 'Next');
+    assert.deepEqual((await settled(first)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+  } finally {
+    await first.workspace.terminate();
+  }
+  const second = await open(directory, JSON.stringify(config), anthropicProvider(), network, { ANTHROPIC_API_KEY: SECRET });
+  try {
+    second.session.send('Say hello again.', 'Next');
+    const state = await settled(second);
+    assert.equal(state.phase.kind === 'Stopped' && state.phase.reason.kind, 'Failed', 'the budget was already spent before the restart');
+    const denied = log(second).filter((event) => event.kind === 'egress_request' && event.record.disposition.kind === 'Denied');
+    assert.equal(denied.length, 1);
+    const last = denied[0];
+    assert.ok(last?.kind === 'egress_request' && last.record.disposition.kind === 'Denied');
+    assert.deepEqual(last.record.disposition.denial, { kind: 'BudgetExceeded', scope: 'Session', budget: 'Requests' });
+  } finally {
+    await second.workspace.terminate();
+  }
+});

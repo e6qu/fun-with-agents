@@ -99,8 +99,6 @@ and V10 need hosts that do not exist yet.
 - **The project memory is one database per session directory** (`facts.sqlite`), not
   yet one per project shared between sessions, and it is a store with an event log
   rather than an actor with a mailbox.
-- **Egress budgets restart at zero when a session is reopened.** They should be
-  rebuilt from the `egress_request` events.
 - **The model switch (9.3) is accepted only between turns.**
 - **A spawn past the spawn count or depth bound stops the agent** (R2), like any other
   bound. A spawn that asks for more budget or write scope than its parent has is

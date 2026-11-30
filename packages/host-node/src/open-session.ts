@@ -13,7 +13,7 @@ import { generatePrelude, generateStubs } from '@fwa/codemode';
 import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { createHookRunner } from '@fwa/ext';
 import { PYODIDE_PINS } from '@fwa/python';
-import { Session, configCodec, describeConfigError, parseConfig } from '@fwa/runtime';
+import { Session, configCodec, describeConfigError, parseConfig, recordedUsage } from '@fwa/runtime';
 import type { Config, ModelProvider, SessionNotice, Telemetry } from '@fwa/runtime';
 import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { SourceFile } from '@fwa/self';
@@ -194,12 +194,12 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
     await populate(opened.workspace, opened.root, config, manifestJson, sources, generateStubs(callable));
   }
 
-  const zero = { requests: 0, bytes: 0, spend: 0 };
   const egress = createEgressProxy({
     parameters: config.egress,
     secrets: environmentSecrets(config.secrets.names, options.environment),
     transport: fetchTransport(options.fetch),
-    initialUsage: { session: zero, perRole: [] },
+    // A reopened session continues against the budgets it had already used (E9).
+    initialUsage: recordedUsage(store, config),
   });
 
   const hooks = createHookRunner({
