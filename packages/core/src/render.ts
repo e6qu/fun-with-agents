@@ -4,7 +4,7 @@ import type { Brief } from './brief.ts';
 import type { Payload } from './payload.ts';
 import { hashText } from './payload.ts';
 import type { Sha256, ToolName } from './brand.ts';
-import type { ToolDescriptor, ToolInvocation, FileOp } from './tools.ts';
+import type { ToolDescriptor, ToolInvocation, ToolSourceStyle, FileOp } from './tools.ts';
 import type { FsError, Program } from './workspace.ts';
 import type { TypeShape } from './shape.ts';
 import { toHex } from './bytes.ts';
@@ -91,12 +91,15 @@ function describeProgram(program: Program): string {
 }
 
 /** What tool search answers: the tools it loaded, each with its description (T4). */
-export function renderLoadedTools(manifest: readonly ToolDescriptor[], loaded: readonly ToolName[]): string {
+export function renderLoadedTools(manifest: readonly ToolDescriptor[], sources: readonly ToolSourceStyle[], loaded: readonly ToolName[]): string {
   if (loaded.length === 0) return 'no deferred tool matches';
-  const lines = ['Loaded. These tools can be called from your next turn:'];
+  const lines = ['Found. A tool marked "direct" can be called from your next turn; one marked "from code" is called inside run_code as tools.<name>(input).'];
   for (const name of loaded) {
     const descriptor = manifest.find((tool) => tool.name === name);
-    if (descriptor !== undefined) lines.push(`- ${descriptor.name} (${descriptor.source}): ${descriptor.description}`);
+    if (descriptor === undefined) continue;
+    // T2: how a tool is called is its source's declared style.
+    const direct = sources.some((entry) => entry.source === descriptor.source && entry.style === 'Direct');
+    lines.push(`- ${descriptor.name} (${descriptor.source}, ${direct ? 'direct' : 'from code'}): ${descriptor.description}`);
   }
   return lines.join('\n');
 }

@@ -563,7 +563,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         // T4: the definitions appear in the next request; the answer only names them.
         const loadable = invocation.tools.filter((name) => role.tools.includes(name) && parameters.tools.some((tool) => tool.name === name && tool.loading === 'Deferred'));
         emit(tx, { kind: 'tool_call', effect: effectId(seq, 'load'), ref: slot.ref, invocation: { ...invocation, tools: loadable } });
-        completeSlot(tx, slot, textPayload(renderLoadedTools(parameters.tools, loadable)), true, [], 0);
+        completeSlot(tx, slot, textPayload(renderLoadedTools(parameters.tools, parameters.sources, loadable)), true, [], 0);
         return;
       }
       case 'Opaque': {

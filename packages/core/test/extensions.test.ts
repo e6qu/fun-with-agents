@@ -64,7 +64,7 @@ test('deferred loading (T4): a deferred tool is not defined until it is loaded, 
   assert.ok(!after.tools.map((t) => t.name).includes(tool('issue_list')), 'a deferred tool that was not asked for stays out');
   const results = after.items.find((item) => item.kind === 'ToolResults');
   assert.ok(results?.kind === 'ToolResults');
-  assert.match(decode(results.results[0]!.content.bytes), /Loaded\. These tools can be called from your next turn:\n- issue_get \(tracker\): Reads one issue\./);
+  assert.match(decode(results.results[0]!.content.bytes), /^Found\..*\n- issue_get \(tracker, direct\): Reads one issue\.$/);
 });
 
 test('deferred loading: loading again adds to what is loaded, and a search with no match says so', () => {
