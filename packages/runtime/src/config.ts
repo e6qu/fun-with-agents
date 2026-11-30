@@ -4,7 +4,7 @@
 // part of it and are out of the agent's reach: nothing in the core's closed
 // sets of messages, effects or tools carries a change to them (L3).
 
-import { HOOK_POINTS, err, ok } from '@fwa/core';
+import { HOOK_POINTS, WorkspacePath, err, ok } from '@fwa/core';
 import type {
   AgentParameters,
   CompactionSettings,
@@ -21,6 +21,7 @@ import type {
   LayerId,
   LoopChecks,
   LoopThreshold,
+  MemorySetting,
   ModelRef,
   NonEmptyArray,
   PathRule,
@@ -37,9 +38,11 @@ import type {
   Task,
   ToolDescriptor,
   ToolSourceStyle,
-  WorkspacePath,
   ActorId,
 } from '@fwa/core';
+import { queryInputCodec } from '@fwa/facts/pure';
+import type { QueryInput } from '@fwa/facts/pure';
+import { MEMORY_TOOL_NAMES } from '@fwa/tools';
 import { fields, list, nonEmptyList, oneOf, parseJson, string, tagged, wire } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
 import { checkEgressParameters, describeParameterProblem } from '@fwa/egress';
@@ -95,6 +98,10 @@ export interface Config {
   readonly filesystem: { readonly pageCacheBytes: Count; readonly maxFileBytes: Count; readonly maxLayerDepth: Count };
   readonly workingDirectory: WorkspacePath;
   readonly projectInstructions: readonly WorkspacePath[];
+  /** The memory directory (C6): made when the workspace is, its index read at the start of every epoch. */
+  readonly memory: MemorySetting;
+  /** F7: queries run against the fact graph whenever a turn request is assembled. Their results follow the conversation. */
+  readonly injectedFacts: readonly InjectedQuery[];
   /** Limits on fact-graph queries (22.4). A query over one is an error; results page. */
   readonly facts: { readonly maxPatterns: Count; readonly maxDepth: Count; readonly maxResults: Count };
   readonly reviewer: ModelRef;
@@ -200,11 +207,18 @@ const deadlines: Codec<EffectDeadlines> = fields<EffectDeadlines>({
   delivery: wire.count,
 });
 
-const compaction: Codec<CompactionSettings> = fields<CompactionSettings>({
-  mode: oneOf(['SummariseWithRecall', 'Handoff']),
-  thresholdTokens: wire.tokenCount,
-  keepRecentRounds: wire.count,
+const compaction: Codec<CompactionSettings> = tagged<CompactionSettings, 'mode'>('mode', {
+  SummariseWithRecall: { thresholdTokens: wire.tokenCount, keepRecentRounds: wire.count },
+  Handoff: { thresholdTokens: wire.tokenCount, planDirectory: wire.workspacePath },
 });
+
+const memory: Codec<MemorySetting> = tagged<MemorySetting, 'kind'>('kind', { NoMemory: {}, Directory: { path: wire.workspacePath } });
+
+/** A query named in configuration (F7): its result is put before the model at every turn request. */
+export interface InjectedQuery {
+  readonly name: string;
+  readonly query: QueryInput;
+}
 
 export const configCodec: Codec<Config> = fields<Config>({
   roles: nonEmptyList(roleDefinition),
@@ -229,6 +243,8 @@ export const configCodec: Codec<Config> = fields<Config>({
   filesystem: fields({ pageCacheBytes: wire.count, maxFileBytes: wire.count, maxLayerDepth: wire.count }),
   workingDirectory: wire.workspacePath,
   projectInstructions: list(wire.workspacePath),
+  memory,
+  injectedFacts: list(fields<InjectedQuery>({ name: string, query: queryInputCodec })),
   facts: fields({ maxPatterns: wire.count, maxDepth: wire.count, maxResults: wire.count }),
   reviewer: wire.modelRef,
   acceptanceJudge: fields({ role: wire.roleName, evidenceBytes: wire.count }),
@@ -294,7 +310,28 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   ] as const) {
     if (limits.warn < 1 || limits.stop <= limits.warn) problems.push(`loops.${name}: stop must be greater than warn, and warn at least 1`);
   }
-  if (config.compaction.mode === 'Handoff') problems.push('compaction.mode "Handoff" is not supported in this build');
+  // A plan or a note the model cannot write back to is a setting that contradicts itself: said at startup.
+  const writable = (role: RoleDefinition, path: WorkspacePath): boolean =>
+    role.paths.some((rule) => rule.access === 'ReadWrite' && WorkspacePath.within(path, rule.prefix));
+  if (config.compaction.mode === 'Handoff') {
+    for (const role of config.roles) {
+      if (!writable(role, config.compaction.planDirectory)) problems.push(`compaction.planDirectory ${config.compaction.planDirectory} is not under a path role "${role.name}" may write`);
+    }
+  }
+  for (const role of config.roles) {
+    const held = role.tools.filter((tool) => MEMORY_TOOL_NAMES.includes(tool));
+    if (held.length === 0) continue;
+    if (config.memory.kind === 'NoMemory') problems.push(`role "${role.name}" has the tool ${held[0]} but memory is "NoMemory"`);
+    else if (!writable(role, config.memory.path)) problems.push(`role "${role.name}" has the tool ${held[0]} but may not write under the memory directory ${config.memory.path}`);
+  }
+  const queryNames = new Set<string>();
+  for (const injected of config.injectedFacts) {
+    if (injected.name === '') problems.push('injectedFacts: a query has an empty name');
+    if (queryNames.has(injected.name)) problems.push(`injectedFacts: the query "${injected.name}" is defined twice`);
+    queryNames.add(injected.name);
+    if (injected.query.patterns.length > config.facts.maxPatterns) problems.push(`injectedFacts: the query "${injected.name}" has more patterns than facts.maxPatterns`);
+    if (injected.query.cursor.kind === 'Some') problems.push(`injectedFacts: the query "${injected.name}" has a cursor; a configured query starts from the beginning`);
+  }
   if (config.facts.maxPatterns < 1 || config.facts.maxDepth < 1 || config.facts.maxResults < 1) problems.push('facts: every limit must be at least 1');
   if (config.offloadPreviewBytes > config.offloadBytes) problems.push('offloadPreviewBytes may not exceed offloadBytes');
   // A program is ended by its own limit, then by the host; only after both may its effect be given up on.
@@ -378,5 +415,6 @@ export function agentParameters(config: Config, manifest: readonly ToolDescripto
     layer: placement.layer,
     workingDirectory: config.workingDirectory,
     projectInstructions: config.projectInstructions,
+    memory: config.memory,
   };
 }

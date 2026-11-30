@@ -19,7 +19,7 @@ import type { Config, ModelProvider, SessionNotice, Telemetry } from '@fwa/runti
 import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { SourceFile } from '@fwa/self';
 import { PositiveInt, ProjectMemory, openNodeSqlStore } from '@fwa/facts';
-import { agentTools, createRegistry, delegationTools, execTools, factsTools, fileTools, installTools } from '@fwa/tools';
+import { agentTools, createRegistry, delegationTools, execTools, factsTools, fileTools, installTools, memoryTools } from '@fwa/tools';
 import type { FactsHost, InstallHost, ToolHost, ToolRegistry } from '@fwa/tools';
 import { compileQuickJs, quickJsVersion, quickJsWasmSha256 } from '@fwa/wasm-tools';
 import { NodeWorkspace } from './node-workspace.ts';
@@ -31,7 +31,7 @@ const repoRoot = resolve(here, '../../..');
 
 /** The Node host's manifest (P7): every tool this build can run. The shell is not among them. */
 export function nodeToolRegistry(): ToolRegistry<ToolHost & FactsHost & InstallHost> {
-  return createRegistry<ToolHost & FactsHost & InstallHost>([...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, ...installTools]);
+  return createRegistry<ToolHost & FactsHost & InstallHost>([...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, ...installTools, ...memoryTools]);
 }
 
 /** Tools a program cannot call: those that start programs, and those that start or steer other agents. */
@@ -133,7 +133,10 @@ async function populate(workspace: NodeWorkspace, layer: LayerId, config: Config
     const reply = await workspace.fs({ kind: 'Write', layer, path: workspacePath(path), content: textPayload(text), mode: 'CreateOrOverwrite' });
     if (reply.kind === 'FsFailed') throw new Error(`could not write ${path}: ${reply.error.kind}`);
   };
-  for (const directory of [config.workingDirectory, '/.agent/offload', '/.agent/site-packages', '/memory', '/self/runtime', '/tools']) await ensure(directory);
+  for (const directory of [config.workingDirectory, '/.agent/offload', '/.agent/site-packages', '/self/runtime', '/tools']) await ensure(directory);
+  // The directories the core itself writes into or reads from: a missing one would fail the first note or plan.
+  if (config.memory.kind === 'Directory') await ensure(config.memory.path);
+  if (config.compaction.mode === 'Handoff') await ensure(config.compaction.planDirectory);
   // Indented, so it can be read a part at a time.
   await write('/self/manifest.json', JSON.stringify(JSON.parse(manifestJson), null, 2));
   await write('/self/docs/DESIGN.md', readFileSync(join(repoRoot, 'docs/DESIGN.md'), 'utf8'));

@@ -635,7 +635,7 @@ export const priority = oneOf(['Interrupt', 'Next', 'Later']);
 export const callRef: Codec<CallRef> = tagged<CallRef, 'kind'>('kind', {
   Model: { call: callId },
   Code: { execution: effectId, index: integer, argHash: sha256 },
-  System: { purpose: oneOf(['ProjectInstructions', 'AcceptanceCheck']), index: integer },
+  System: { purpose: oneOf(['ProjectInstructions', 'MemoryIndex', 'PlanFile', 'AcceptanceCheck']), index: integer },
 });
 
 const provenance: Codec<Provenance> = tagged<Provenance, 'kind'>('kind', { Verified: { checks: list(string) }, Unverified: {} });
@@ -985,7 +985,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
   epoch_start: {
     ...base,
     epoch: integer,
-    reason: oneOf(['Compaction', 'ModelChanged']),
+    reason: oneOf(['Compaction', 'Handoff', 'ModelChanged']),
     model: modelRef,
     tailFrom: eventSeq,
     summary: string,

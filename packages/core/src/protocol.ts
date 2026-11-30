@@ -20,7 +20,10 @@ export type Priority = 'Interrupt' | 'Next' | 'Later';
 export type CallRef =
   | { readonly kind: 'Model'; readonly call: CallId }
   | { readonly kind: 'Code'; readonly execution: ExecutionId; readonly index: number; readonly argHash: Sha256 }
-  | { readonly kind: 'System'; readonly purpose: 'ProjectInstructions' | 'AcceptanceCheck'; readonly index: number };
+  | { readonly kind: 'System'; readonly purpose: SystemPurpose; readonly index: number };
+
+/** Why the core itself made a call: nothing the model asked for. */
+export type SystemPurpose = 'ProjectInstructions' | 'MemoryIndex' | 'PlanFile' | 'AcceptanceCheck';
 
 export function callKey(ref: CallRef): string {
   switch (ref.kind) {

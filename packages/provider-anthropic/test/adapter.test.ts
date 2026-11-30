@@ -24,6 +24,7 @@ const request: ModelRequest = {
   purpose: 'Turn',
   tools: [{ name: tool, description: 'Read a file', input: fields<{ readonly path: string }>({ path: string }).shape }],
   system: 'You are a test.',
+  injected: [],
   items: [
     { kind: 'User', text: 'read a.txt' },
     {
@@ -176,4 +177,23 @@ test('a denial by the egress proxy is a decision: status 403, not a transient fa
   const result = await anthropicProvider().call(request, context(denying, [], []));
   assert.equal(result.ok, false);
   if (!result.ok) assert.equal(result.error.kind === 'ProviderError' && result.error.status, 403);
+});
+
+test('F7: injected results follow the conversation, and the cache breakpoint is set before them', async () => {
+  const seen: Seen[] = [];
+  const injected = [{ name: 'imports', content: textPayload('{"kind":"Complete","rows":[]}') }];
+  await anthropicProvider().call({ ...request, injected }, context(fakeFetch(() => sse(reply), seen), [], []));
+  const body = seen[0]!.body;
+  assert.equal(body['cache_control'], undefined, 'the automatic breakpoint would land on what changes every request');
+  const messages = body['messages'] as { role: string; content: { type: string; text?: string; cache_control?: unknown }[] }[];
+  const last = messages.at(-1)!;
+  assert.deepEqual(last, { role: 'user', content: [{ type: 'text', text: '<data label="Facts: imports">\n{"kind":"Complete","rows":[]}\n</data>' }] });
+  const before = messages.at(-2)!;
+  assert.deepEqual(before.content.at(-1)!.cache_control, { type: 'ephemeral' }, 'the conversation before them is what is cached');
+  assert.equal(messages.flatMap((message) => message.content).filter((block) => block.cache_control !== undefined).length, 1);
+
+  // Without injected results the automatic breakpoint follows the conversation, as before.
+  const plain: Seen[] = [];
+  await anthropicProvider().call(request, context(fakeFetch(() => sse(reply), plain), [], []));
+  assert.deepEqual(plain[0]!.body['cache_control'], { type: 'ephemeral' });
 });

@@ -280,7 +280,8 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         // What the summary may fold away is still unseen: only a turn request shows input to the model as it was sent.
         return { ...next, completion: 'Open', phase: { kind: 'Compacting', effect: event.effect, fromSeq: event.fromSeq, switchTo: event.switchTo } };
       }
-      const keep = parameters.compaction.keepRecentRounds;
+      // A handoff keeps no rounds: the next epoch starts from the plan file alone.
+      const keep = parameters.compaction.mode === 'Handoff' ? 0 : parameters.compaction.keepRecentRounds;
       const recentRounds = keep === 0 ? [] : [...state.recentRounds, event.seq].slice(-keep);
       return {
         ...next,

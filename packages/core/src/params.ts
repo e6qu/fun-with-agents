@@ -94,14 +94,50 @@ export interface EffectDeadlines {
   readonly delivery: Count;
 }
 
-export type CompactionMode = 'SummariseWithRecall' | 'Handoff';
+/**
+ * How a full context is cut down (C3, 9.2). Each mode has only the settings it uses:
+ * a handoff keeps no rounds, and a summary with recall writes no plan file.
+ */
+export type CompactionSettings =
+  | {
+      readonly mode: 'SummariseWithRecall';
+      /** Context size, from provider-reported usage, at which compaction starts (C3). */
+      readonly thresholdTokens: TokenCount;
+      /** Model rounds kept verbatim after the summary. */
+      readonly keepRecentRounds: Count;
+    }
+  | {
+      readonly mode: 'Handoff';
+      readonly thresholdTokens: TokenCount;
+      /**
+       * Where plans are written. Each agent has its own file here, named by its id,
+       * so the plans of a parent and its children never meet in a merge.
+       */
+      readonly planDirectory: WorkspacePath;
+    };
 
-export interface CompactionSettings {
-  readonly mode: CompactionMode;
-  /** Context size, from provider-reported usage, at which compaction starts (C3). */
-  readonly thresholdTokens: TokenCount;
-  /** Model rounds kept verbatim after the summary. */
-  readonly keepRecentRounds: Count;
+/** The plan file of the agent `self`. An actor id is letters, digits, dot, dash and underscore: a file name. */
+export function planFilePath(planDirectory: WorkspacePath, self: ActorId): WorkspacePath {
+  const joined = WorkspacePathBrand.resolve(planDirectory, `${self}.md`);
+  if (!joined.ok) throw new Error(`agent ${self} has no plan file under ${planDirectory}`);
+  return joined.value;
+}
+
+export type CompactionMode = CompactionSettings['mode'];
+
+/** The file in the memory directory that is shown at the start of every epoch (C6). */
+export const MEMORY_INDEX = 'MEMORY.md';
+
+/** Whether the agent keeps notes in the workspace that outlive compaction (C6). */
+export type MemorySetting =
+  | { readonly kind: 'NoMemory' }
+  | { readonly kind: 'Directory'; readonly path: WorkspacePath };
+
+/** The path of the memory index. The directory is a normalised path, so joining a plain name to it is one too. */
+export function memoryIndexPath(directory: WorkspacePath): WorkspacePath {
+  const joined = WorkspacePathBrand.resolve(directory, MEMORY_INDEX);
+  if (!joined.ok) throw new Error(`the memory index has no path under ${directory}`);
+  return joined.value;
 }
 
 export interface Identity {
@@ -148,6 +184,8 @@ export interface AgentParameters {
   readonly workingDirectory: WorkspacePath;
   /** Read at the start of every epoch so they survive compaction (C6). */
   readonly projectInstructions: readonly WorkspacePath[];
+  /** The memory directory, whose index is read at the start of every epoch (C6). */
+  readonly memory: MemorySetting;
 }
 
 export function findRole(catalogue: readonly RoleDefinition[], name: RoleName): Option<RoleDefinition> {

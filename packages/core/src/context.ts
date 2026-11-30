@@ -8,12 +8,15 @@ import type {
   AssistantMessage,
   CallPurpose,
   ContextItem,
+  InjectedData,
   ModelRef,
   ModelRequest,
   ToolDefinition,
   ToolResultItem,
 } from './model.ts';
 import type { AgentParameters } from './params.ts';
+import { memoryIndexPath, planFilePath } from './params.ts';
+import { utf8Decode } from './bytes.ts';
 import { textPayload } from './payload.ts';
 import { describeDenial } from './policy-types.ts';
 import { isNonEmpty } from './result.ts';
@@ -88,7 +91,30 @@ export interface AssemblyInput {
   readonly loadedTools: readonly ToolName[];
   /** The events from the epoch's first verbatim event through the one before the model call. */
   readonly events: readonly AgentEvent[];
+  /** What the configured fact queries returned just now (F7). A summary request is sent none. */
+  readonly injected: readonly InjectedData[];
 }
+
+function plainText(bytes: Uint8Array): string {
+  const decoded = utf8Decode(bytes);
+  return decoded.kind === 'Text' ? decoded.text : `${bytes.length} bytes that are not text`;
+}
+
+function epochLead(parameters: AgentParameters, summary: string): string {
+  if (parameters.compaction.mode === 'Handoff') {
+    return `Earlier work was handed off: its history is not shown to you. The plan written at the handoff is in ${planFilePath(parameters.compaction.planDirectory, parameters.self)} and reads:\n\n${summary}\n\nKeep that file current as the work goes on: the next handoff starts from what it then says.`;
+  }
+  return `Earlier history was compacted. Summary of it:\n\n${summary}\n\nThe full history is still stored; search it with the recall tool if you need a detail.`;
+}
+
+export const HANDOFF_INSTRUCTION = [
+  'The context is full and the work is being handed off. Do not call any tool. Reply with the plan the work continues from: whoever continues sees this plan and none of the history above. Give it these sections:',
+  '1. Goal: what the user asked for, in their terms.',
+  '2. Done: what is finished, and each file that changed.',
+  '3. Decisions: what was decided and why.',
+  '4. Next steps: what remains, in the order to do it, including open todo items.',
+  '5. State: anything needed to continue that is not in the files.',
+].join('\n');
 
 /**
  * Builds the request. Throws if the events break an invariant the core
@@ -124,12 +150,7 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
         break;
       case 'epoch_start': {
         const items: ContextItem[] = [];
-        if (event.summary !== '') {
-          items.push({
-            kind: 'Note',
-            text: `Earlier history was compacted. Summary of it:\n\n${event.summary}\n\nThe full history is still stored; search it with the recall tool if you need a detail.`,
-          });
-        }
+        if (event.summary !== '') items.push({ kind: 'Note', text: epochLead(parameters, event.summary) });
         if (event.todo.length > 0) items.push({ kind: 'Note', text: renderTodo(event.todo) });
         lead = items;
         break;
@@ -195,6 +216,15 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
         if (event.ref.kind === 'System' && event.ref.purpose === 'ProjectInstructions' && event.outcome.kind === 'Succeeded') {
           items.push({ kind: 'Data', label: 'Project instructions', content: event.outcome.content });
         }
+        if (event.ref.kind === 'System' && event.ref.purpose === 'MemoryIndex' && parameters.memory.kind === 'Directory') {
+          const index = memoryIndexPath(parameters.memory.path);
+          if (event.outcome.kind === 'Succeeded') {
+            items.push({ kind: 'Data', label: `Memory index (${index}); the notes it lists are in ${parameters.memory.path}`, content: event.outcome.content });
+          } else {
+            // Nothing remembered yet is an ordinary state, and any other failure is said as it is.
+            items.push({ kind: 'Note', text: `The memory index ${index} could not be read: ${plainText(event.outcome.content.bytes)}` });
+          }
+        }
         break;
       case 'hook_verdict':
         if (event.answer.kind === 'Verdict') {
@@ -242,7 +272,9 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
     }
   }
 
-  if (input.purpose === 'Summary') items.push({ kind: 'Note', text: SUMMARY_INSTRUCTION });
+  if (input.purpose === 'Summary') {
+    items.push({ kind: 'Note', text: parameters.compaction.mode === 'Handoff' ? HANDOFF_INSTRUCTION : SUMMARY_INSTRUCTION });
+  }
 
   return {
     model: input.model,
@@ -250,6 +282,7 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
     tools: toolDefinitions(parameters, input.loadedTools),
     system: systemPrompt(parameters),
     items,
+    injected: input.purpose === 'Summary' ? [] : input.injected,
   };
 }
 

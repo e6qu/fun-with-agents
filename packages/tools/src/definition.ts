@@ -4,13 +4,15 @@
 // into the tool's input type and nowhere else (19.2).
 
 import { ToolName, ToolSource, unknownShape } from '@fwa/core';
-import type { ActorId, CallRef, EventSeq, LayerId, Millis, Payload, Result, RoleName, ToolDescriptor, ToolInvocation, ToolRunOutcome, WorkspacePath } from '@fwa/core';
+import type { ActorId, CallRef, EventSeq, LayerId, MemorySetting, Millis, Payload, Result, RoleName, ToolDescriptor, ToolInvocation, ToolRunOutcome, WorkspacePath } from '@fwa/core';
 import { parseJsonBytes } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
 
 export interface ParseContext {
   /** Relative paths in tool arguments resolve against this. */
   readonly workingDirectory: WorkspacePath;
+  /** Where the memory tools keep their notes, if anywhere (C6). */
+  readonly memory: MemorySetting;
 }
 
 /** Who is calling an agent-side tool, and from where. */

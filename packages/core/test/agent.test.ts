@@ -20,6 +20,7 @@ function request(driver: Driver) {
     model: call.body.model,
     loadedTools: driver.state.loadedTools,
     events: driver.log.filter((event) => event.seq >= from && event.seq <= through),
+    injected: [],
   });
 }
 

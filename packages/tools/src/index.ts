@@ -7,3 +7,4 @@ export * from './agent-tools.ts';
 export * from './delegation-tools.ts';
 export * from './facts-tools.ts';
 export * from './install-tools.ts';
+export * from './memory-tools.ts';

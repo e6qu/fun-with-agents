@@ -202,7 +202,14 @@ export function openaiProvider(): ModelProvider {
           {
             model: request.model.model,
             instructions: request.system,
-            input: inputOf(request.items),
+            // Configured query results follow the conversation (F7), so the prefix the provider caches stays the conversation.
+            input: [
+              ...inputOf(request.items),
+              ...request.injected.map((entry): ResponseInputItem => ({
+                role: 'user',
+                content: `<data label=${JSON.stringify(`Facts: ${entry.name}`)}>\n${textOf(entry.content)}\n</data>`,
+              })),
+            ],
             tools,
             max_output_tokens: request.model.maxOutputTokens,
             reasoning: { effort: request.model.effort },

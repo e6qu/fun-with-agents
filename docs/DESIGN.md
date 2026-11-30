@@ -701,6 +701,27 @@ its tokens and cost are counted, because they were spent.
   starts a new epoch. In summarise-with-recall mode a `recall` tool searches the stored
   history. In handoff mode the summary is written to a plan file and a fresh session
   starts.
+  - *Handoff.* The fresh session is a new epoch of the same session: the same log,
+    the same budgets and bounds, and none of the earlier conversation. No round is
+    kept verbatim. The summary request asks for a plan (goal, done, decisions, next
+    steps, state). The core writes the reply to the agent's plan file, which is
+    `<agent id>.md` in the configured plan directory, so a parent's plan and a
+    child's never meet in a merge. The write is the core's own and is not put to
+    policy. If it fails, the agent stops with the failure. The new epoch is shown the
+    plan and where it is, and is told to keep the file current. Every role must be
+    allowed to write under the plan directory; a configuration where one is not is
+    refused at start.
+  - *The settings differ by mode.* A summary with recall states how many rounds are
+    kept; a handoff states the plan directory. Neither accepts the other's setting.
+- **Memory (C6):** configuration either names a memory directory or says there is
+  none. With one, the file `MEMORY.md` in it is read at the start of every epoch and
+  shown as data, after the project instructions. When it cannot be read, the model
+  is told so with the reason, which at first is that it does not exist. The
+  `memory_read`, `memory_write`, `memory_list` and `memory_remove` tools work on
+  files directly in that directory, named by one plain file name. Each becomes an
+  ordinary file operation, so policy, hooks and layers treat a note as any other
+  file. A role that has a memory tool with no memory directory, or without write
+  access to it, is refused at start.
 - **Accounting:** provider-reported usage is the only source for thresholds.
 
 ### 9.3 Providers
@@ -799,8 +820,9 @@ and out of the agent's reach.
   The deadlines for running a program and for a file operation must each be longer
   than the program time limit plus the kill grace period; a configuration where they
   are not is refused at start.
-- **Context:** compaction mode and threshold; checkpoint interval; fact-graph queries
-  added to context; fact query limits.
+- **Context:** compaction mode and threshold, with the rounds kept (summary with
+  recall) or the plan directory (handoff); the memory directory, or that there is
+  none; checkpoint interval; fact-graph queries added to context; fact query limits.
 - **Self-improvement:** mode; bug-report destination; evaluation run count,
   acceptance thresholds and spending budget; retrospective cadence.
 
@@ -1325,6 +1347,16 @@ not separate data.
 - **Configured injection (F7).** Named queries in configuration are run when context
   is assembled, and their results are added in a fixed position after the stable
   prefix.
+  - The queries run for every turn request, against the graph as it is at that
+    moment. A summary request and a judge's request are sent none.
+  - The results are the last thing in the request, after the whole conversation,
+    each as data labelled with the query's name. They are not part of the cached
+    prefix: on Claude the cache breakpoint is set on the last block before them, and
+    on OpenAI they are the last input.
+  - A query that fails (an unregistered predicate, for example) is shown as its
+    error in the place its rows would have been, as the query tool would report it.
+  - The results are not written to the agent's log. They are a view of the fact
+    store, which has its own record of every change.
 - **Across compaction and agents (F6).** A subagent or workflow node can return facts
   as its output. Facts from an economy-tier role stay `asserted` until verified.
 - **System graph (F8).** Conversation links, workflow graphs, the self-manifest and

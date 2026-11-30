@@ -34,7 +34,11 @@ On Node 26, from source:
   with data on declared edges, a concurrency limit, retries, declared failure
   handling, and one result back to the spawning agent.
 - The fact graph: the `facts_*` tools over the project-memory store, from direct calls
-  and from code mode, surviving the session.
+  and from code mode, surviving the session. Queries named in configuration are run
+  for every turn request and their results follow the conversation.
+- Memory and compaction: a memory directory whose index is read at the start of
+  every epoch, with tools to keep notes in it; compaction to a summary with the
+  latest rounds kept and the history searchable, or a handoff to a plan file.
 - The session directory: every conversation and the links between them.
 - A command line: `node packages/host-node/src/cli.ts run|chat|log`.
 
@@ -134,7 +138,7 @@ V12 are only partly measured.
 | M0 | Repo and CI workflow in place. Spikes done for V2, V3 (Chromium), V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow has not run yet: GitHub has kept every run queued. |
 | M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Not done: the browser host, the relay, the evaluation harness beyond the tests, a run against live models. |
 | M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. Not done: WASI tools, wheels that are shared libraries (so scipy cannot be installed). |
-| M3 | Compaction, offload, and the fact graph with its tools, vocabulary and map view work on Node. Not done: the two code indexers and `facts_index`, configured injection of fact queries into context (F7), the system graph (F8), memory tools, handoff mode, prompt-cache measurements, and the with/without-facts cost comparison. |
+| M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), and the fact graph with its tools, vocabulary and map view work on Node. Not done: the two code indexers and `facts_index`, the system graph (F8), prompt-cache measurements, and the with/without-facts cost comparison. |
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: the cost comparison against a single-agent baseline (MA16), and a judge on a real model. |
 | M5 to M8 | Not started. |
 
@@ -209,6 +213,20 @@ V12 are only partly measured.
   time.
 - **A tool that runs on the agent side gets the egress proxy's fetch for its call**,
   and the requests it makes are recorded with the tool's result.
+- **Handoff starts a new epoch, not a new session.** The design says "a fresh session
+  starts". Here the session, its log and its budgets go on, and the conversation
+  starts again from the plan file alone. A run bound counted per session would
+  otherwise be escaped by handing off.
+- **The plan file is per agent**: `<agent id>.md` in the configured `planDirectory`.
+  One shared file would be a merge conflict between a parent and each child.
+- **Three new required settings**: `memory` (a directory, or `NoMemory`),
+  `injectedFacts` (a list, possibly empty) and, in handoff mode, `planDirectory` in
+  place of `keepRecentRounds`.
+- **Only the memory index survives compaction by itself.** `MEMORY.md` is read at
+  the start of every epoch; the other notes are read when the agent asks for them.
+  A subagent's notes are in its own layer and reach the parent only by a merge.
+- **Injected query results are not in the agent's log.** A request can be rebuilt
+  from the log except for them; they are whatever the fact store held at that call.
 - **A new required setting, `processKillGraceMs`**, and two start-up checks: the
   deadlines for running a program and for a file operation must exceed the program
   time limit plus that grace period.

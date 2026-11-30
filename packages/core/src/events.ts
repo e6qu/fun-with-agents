@@ -119,7 +119,7 @@ export type AgentEventBody =
   | {
       readonly kind: 'epoch_start';
       readonly epoch: number;
-      readonly reason: 'Compaction' | 'ModelChanged';
+      readonly reason: 'Compaction' | 'Handoff' | 'ModelChanged';
       readonly model: ModelRef;
       /** Events from here on are replayed verbatim after the summary. */
       readonly tailFrom: EventSeq;

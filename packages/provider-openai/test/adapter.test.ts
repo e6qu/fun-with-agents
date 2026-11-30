@@ -26,6 +26,7 @@ const request: ModelRequest = {
   purpose: 'Turn',
   tools: [{ name: tool, description: 'Read a file', input: fields<{ readonly path: string }>({ path: string }).shape }],
   system: 'You are a test.',
+  injected: [],
   items: [
     { kind: 'User', text: 'read a.txt' },
     {
@@ -156,4 +157,19 @@ test('a response cut off at the output limit: its tool call is never run', async
   const use = result.value.parts.find((part) => part.kind === 'ToolUse');
   assert.equal(use?.kind === 'ToolUse' && use.invocation.kind, 'Invalid');
   assert.deepEqual(parsed, []);
+});
+
+test('F7: injected results are the last input, after the conversation', async () => {
+  const seen: { [key: string]: unknown }[] = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    seen.push(JSON.parse(await new Request(input, init).text()) as { [key: string]: unknown });
+    return replyWith(finished);
+  };
+  const injected = [{ name: 'imports', content: textPayload('{"kind":"Complete","rows":[]}') }];
+  await openaiProvider().call({ ...request, injected }, context(fakeFetch, [], []));
+  await openaiProvider().call(request, context(fakeFetch, [], []));
+  const withResults = seen[0]!['input'] as unknown[];
+  const without = seen[1]!['input'] as unknown[];
+  assert.deepEqual(withResults.slice(0, -1), without, 'the prefix is the conversation, unchanged');
+  assert.deepEqual(withResults.at(-1), { role: 'user', content: '<data label="Facts: imports">\n{"kind":"Complete","rows":[]}\n</data>' });
 });

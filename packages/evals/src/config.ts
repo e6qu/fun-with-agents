@@ -8,6 +8,12 @@ export interface ExampleOptions {
   readonly hooks: readonly { readonly name: string; readonly points: readonly string[]; readonly source: string }[];
   readonly compactionThreshold: number;
   readonly keepRecentRounds: number;
+  /** How a full context is cut down (9.2). A handoff keeps no rounds and writes a plan under /plans. */
+  readonly compactionMode: 'SummariseWithRecall' | 'Handoff';
+  /** Whether there is a memory directory, /memory, whose index is read at the start of every epoch (C6). */
+  readonly memory: 'Directory' | 'NoMemory';
+  /** Queries whose results follow the conversation in every turn request (F7), as configuration JSON. */
+  readonly injectedFacts: readonly object[];
   readonly modelTurnsPerUserTurn: number;
   /** Files read at the start of every epoch, so they survive compaction (C6). */
   readonly projectInstructions: readonly string[];
@@ -41,6 +47,10 @@ export const ALL_TOOLS = [
   'diff_child',
   'merge_child',
   'recall',
+  'memory_read',
+  'memory_write',
+  'memory_list',
+  'memory_remove',
   'self_describe',
   'self_config',
   'self_state',
@@ -66,6 +76,9 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   hooks: [],
   compactionThreshold: 150_000,
   keepRecentRounds: 2,
+  compactionMode: 'SummariseWithRecall',
+  memory: 'Directory',
+  injectedFacts: [],
   modelTurnsPerUserTurn: 60,
   projectInstructions: [],
 };
@@ -84,11 +97,13 @@ function catalogue(options: ExampleOptions): object[] {
   const paths = [
     { prefix: '/workspace', access: 'ReadWrite' },
     { prefix: '/memory', access: 'ReadWrite' },
+    { prefix: '/plans', access: 'ReadWrite' },
     { prefix: '/self', access: 'Read' },
     { prefix: '/tools', access: 'Read' },
     { prefix: '/.agent/offload', access: 'Read' },
   ];
-  const role = (name: string, tier: string, instructions: string, tools: readonly string[]) => ({ name, tier, instructions, tools: tools.filter((tool) => options.tools.includes(tool)), paths, model });
+  const offered = options.memory === 'Directory' ? options.tools : options.tools.filter((tool) => !tool.startsWith('memory_'));
+  const role = (name: string, tier: string, instructions: string, tools: readonly string[]) => ({ name, tier, instructions, tools: tools.filter((tool) => offered.includes(tool)), paths, model });
   return [
     role('lead', 'lead', 'You are a careful software engineer. Work in small verified steps. Plan, edit code and give the final answer yourself; hand reading, searching and test running to other roles when that saves effort.', options.tools),
     role('implementer', 'lead', 'Make the one bounded code change your brief describes, inside its write scope, and verify it.', [...READ_ONLY, 'write_file', 'edit_file', 'make_dir', 'remove', 'move', 'run_code', 'run_python', 'shell', 'install', 'todo']),
@@ -152,7 +167,10 @@ export function exampleConfig(options: ExampleOptions): string {
       deadlines: { callModel: 600_000, runTool: 60_000, runHook: 2_000, egress: 60_000, workspaceOp: 150_000, exec: 180_000, delivery: 10_000 },
       crashLoopLimit: 3,
       modelRetries: 2,
-      compaction: { mode: 'SummariseWithRecall', thresholdTokens: options.compactionThreshold, keepRecentRounds: options.keepRecentRounds },
+      compaction:
+        options.compactionMode === 'Handoff'
+          ? { mode: 'Handoff', thresholdTokens: options.compactionThreshold, planDirectory: '/plans' }
+          : { mode: 'SummariseWithRecall', thresholdTokens: options.compactionThreshold, keepRecentRounds: options.keepRecentRounds },
       checkpointInterval: 200,
       offloadBytes: 30_000,
       offloadPreviewBytes: 2_000,
@@ -161,6 +179,8 @@ export function exampleConfig(options: ExampleOptions): string {
       filesystem: { pageCacheBytes: 8_388_608, maxFileBytes: 67_108_864, maxLayerDepth: 16 },
       workingDirectory: '/workspace',
       projectInstructions: options.projectInstructions,
+      memory: options.memory === 'Directory' ? { kind: 'Directory', path: '/memory' } : { kind: 'NoMemory' },
+      injectedFacts: options.injectedFacts,
       facts: { maxPatterns: 8, maxDepth: 6, maxResults: 200 },
       reviewer: {
         provider: options.provider,

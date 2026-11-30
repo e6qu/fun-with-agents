@@ -8,7 +8,7 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { CallId, TokenCount, err, jsonPayload, ok, utf8Decode } from '@fwa/core';
-import type { AssistantMessage, AssistantPart, ContextItem, ModelFailure, ModelRequest, Payload, Result, StopCause } from '@fwa/core';
+import type { AssistantMessage, AssistantPart, ContextItem, InjectedData, ModelFailure, ModelRequest, Payload, Result, StopCause } from '@fwa/core';
 import { toJsonSchema } from '@fwa/codec';
 import type { ModelCallContext, ModelProvider } from '@fwa/runtime';
 
@@ -76,6 +76,32 @@ function assistantBlocks(message: AssistantMessage): Anthropic.ContentBlockParam
     }
   }
   return blocks;
+}
+
+/**
+ * Puts the results of configured queries after the conversation (F7). They change
+ * from one request to the next, so the cache breakpoint goes on the last block
+ * before them: what is cached is the conversation, which only grows.
+ */
+function withInjected(messages: Anthropic.MessageParam[], injected: readonly InjectedData[]): Anthropic.MessageParam[] {
+  if (injected.length === 0) return messages;
+  const last = messages[messages.length - 1];
+  if (last !== undefined && typeof last.content !== 'string') {
+    const block = last.content[last.content.length - 1];
+    if (block !== undefined && (block.type === 'text' || block.type === 'tool_result' || block.type === 'tool_use')) {
+      block.cache_control = { type: 'ephemeral' };
+    }
+  }
+  return [
+    ...messages,
+    {
+      role: 'user',
+      content: injected.map((entry) => ({
+        type: 'text' as const,
+        text: `<data label=${JSON.stringify(`Facts: ${entry.name}`)}>\n${textOf(entry.content)}\n</data>`,
+      })),
+    },
+  ];
 }
 
 function messagesOf(items: readonly ContextItem[]): Anthropic.MessageParam[] {
@@ -247,11 +273,12 @@ export function anthropicProvider(): ModelProvider {
             // The prefix is stable (C5): tools, then system, each request. One explicit
             // breakpoint closes it; the automatic one follows the growing conversation.
             system: [{ type: 'text', text: request.system, cache_control: { type: 'ephemeral' } }],
-            cache_control: { type: 'ephemeral' },
+            // With injected results the conversation's breakpoint is set by hand, before them (F7).
+            ...(request.injected.length === 0 ? { cache_control: { type: 'ephemeral' as const } } : {}),
             tools,
             thinking: { type: 'adaptive' },
             output_config: { effort: request.model.effort },
-            messages: messagesOf(request.items),
+            messages: withInjected(messagesOf(request.items), request.injected),
           },
           // The effect's id travels as the idempotency key, so a call re-issued after a
           // crash carries the same one (8.5). The SDK does not send it by itself.

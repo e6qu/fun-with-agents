@@ -160,6 +160,7 @@ export function parameters(overrides: Partial<AgentParameters> = {}): AgentParam
     layer: layer('L1'),
     workingDirectory: path('/workspace'),
     projectInstructions: [],
+    memory: { kind: 'NoMemory' },
     ...overrides,
   };
 }

@@ -89,6 +89,18 @@ export interface ModelRequest {
   readonly tools: readonly ToolDefinition[];
   readonly system: string;
   readonly items: readonly ContextItem[];
+  /**
+   * Results of the queries named in configuration (F7), run again for every request.
+   * They follow the items and are never part of the cached prefix: what a query
+   * returns changes between requests, and the conversation before it does not.
+   */
+  readonly injected: readonly InjectedData[];
+}
+
+/** One named query's result, shown as data under its name. */
+export interface InjectedData {
+  readonly name: string;
+  readonly content: Payload;
 }
 
 export type ModelFailure =

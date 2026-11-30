@@ -16,6 +16,7 @@ import { hooksAt, pointCanDeny } from './hooks.ts';
 import type { HookAnswer, HookEvent, HookRef, HookSubject } from './hooks.ts';
 import { judgeLoops } from './loops.ts';
 import type { AgentParameters, BoundName, LoopPattern } from './params.ts';
+import { memoryIndexPath, planFilePath } from './params.ts';
 import { hashText, payloadHash, payloadSize, textPayload } from './payload.ts';
 import type { Payload } from './payload.ts';
 import { childParameters, findRole } from './params.ts';
@@ -275,9 +276,12 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   /** Reads the project instructions at the start of an epoch, so they survive compaction (C6). */
   function loadInstructions(tx: Tx): boolean {
-    if (tx.state.instructions === 'Loaded' || parameters.projectInstructions.length === 0) return false;
-    parameters.projectInstructions.forEach((path, index) => {
-      const ref: CallRef = { kind: 'System', purpose: 'ProjectInstructions', index };
+    if (tx.state.instructions === 'Loaded') return false;
+    const summary = tx.state.epoch.summary;
+    const plan = parameters.compaction.mode === 'Handoff' && summary.kind === 'Summary' ? planFilePath(parameters.compaction.planDirectory, self) : undefined;
+    if (parameters.projectInstructions.length === 0 && parameters.memory.kind === 'NoMemory' && plan === undefined) return false;
+    const read = (purpose: 'ProjectInstructions' | 'MemoryIndex', path: WorkspacePath, index: number): void => {
+      const ref: CallRef = { kind: 'System', purpose, index };
       const id = effectId(tx.state.seq, 'fs');
       const invocation: ToolInvocation = { kind: 'File', tool: SYSTEM_READ, op: { kind: 'Read', path, range: { kind: 'Whole' } } };
       emit(tx, { kind: 'tool_call', effect: id, ref, invocation });
@@ -285,7 +289,20 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         kind: 'WorkspaceOp',
         op: { kind: 'Fs', request: { kind: 'Read', layer: tx.state.layer, path, range: { kind: 'Whole' } }, render: 'ForModel' },
       });
-    });
+    };
+    if (plan !== undefined && summary.kind === 'Summary') {
+      // 9.2: the handoff's summary becomes the plan file. The write is the core's own, so no policy rule is asked.
+      const content = textPayload(summary.text);
+      const id = effectId(tx.state.seq, 'fs');
+      const op: FileOp = { kind: 'Write', path: plan, content, mode: 'CreateOrOverwrite' };
+      emit(tx, { kind: 'tool_call', effect: id, ref: { kind: 'System', purpose: 'PlanFile', index: 0 }, invocation: { kind: 'File', tool: SYSTEM_WRITE, op } });
+      push(tx, id, 'Awaited', {
+        kind: 'WorkspaceOp',
+        op: { kind: 'Fs', request: { kind: 'Write', layer: tx.state.layer, path: plan, content, mode: 'CreateOrOverwrite' }, render: 'ForModel' },
+      });
+    }
+    parameters.projectInstructions.forEach((path, index) => read('ProjectInstructions', path, index));
+    if (parameters.memory.kind === 'Directory') read('MemoryIndex', memoryIndexPath(parameters.memory.path), 0);
     return true;
   }
 
@@ -447,7 +464,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
     emit(tx, { kind: 'tool_result', ref: slot.ref, outcome });
     hostReturn(tx, slot.ref, seq, ok ? { kind: 'Returned', content } : { kind: 'Failed', content });
-    if (slot.ref.kind === 'System') return;
+    if (slot.ref.kind === 'System') {
+      // A handoff whose plan was not written would continue from a file that is not there.
+      if (slot.ref.purpose === 'PlanFile' && !ok) halt(tx, { kind: 'Failed', detail: `the handoff plan could not be written: ${payloadText(content)}` });
+      return;
+    }
     const chain = afterChain(slot.invocation);
     startGate(tx, chain, { kind: 'Slot', ref: slot.ref, when: 'After' }, (ref) => afterEvent(slot.invocation, ref, outcome, status));
   }
@@ -1380,7 +1401,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       emit(tx, {
         kind: 'epoch_start',
         epoch: tx.state.epoch.index + 1,
-        reason: phase.switchTo.kind === 'SwitchTo' ? 'ModelChanged' : 'Compaction',
+        reason: phase.switchTo.kind === 'SwitchTo' ? 'ModelChanged' : parameters.compaction.mode === 'Handoff' ? 'Handoff' : 'Compaction',
         model: phase.switchTo.kind === 'SwitchTo' ? phase.switchTo.model : tx.state.model,
         tailFrom,
         summary,
@@ -1664,6 +1685,7 @@ function seedOf(id: EffectId): number {
 }
 
 const SYSTEM_READ = toolName('read_file');
+const SYSTEM_WRITE = toolName('write_file');
 const SYSTEM_CHECK = toolName('acceptance_check');
 const SYSTEM_JUDGE = toolName('acceptance_judge');
 

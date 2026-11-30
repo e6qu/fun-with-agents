@@ -4,13 +4,13 @@ import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } fr
 import type { ScriptedReply } from '../src/index.ts';
 import { log, mainState, open, settled, tempDirectory, text, toolResults } from './support.ts';
 
-const config = exampleConfig({ ...DEFAULT_EXAMPLE, compactionThreshold: 5000, keepRecentRounds: 0, projectInstructions: ['/workspace/AGENTS.md', '/memory/MEMORY.md'] });
+const config = exampleConfig({ ...DEFAULT_EXAMPLE, compactionThreshold: 5000, keepRecentRounds: 0, projectInstructions: ['/workspace/AGENTS.md'] });
 
 const big = (parts: ScriptedReply, inputTokens: number): ScriptedReply => ({ ...parts, inputTokens });
 
 test('M3: the session survives compaction and a restart; the summary, the todo list and memory carry over; history stays searchable', async () => {
   const before = [
-    reply(call('c1', 'write_file', { path: '/memory/MEMORY.md', content: 'The user prefers tabs over spaces.' }), call('c2', 'write_file', { path: 'zebra.txt', content: 'the quokka fact' })),
+    reply(call('c1', 'memory_write', { name: 'MEMORY.md', content: 'The user prefers tabs over spaces.' }), call('c2', 'write_file', { path: 'zebra.txt', content: 'the quokka fact' })),
     // This reply reports a context above the threshold: the core compacts before the next model call.
     big(reply(call('c3', 'todo', { items: [{ text: 'ship the release', status: 'InProgress' }, { text: 'write notes', status: 'Pending' }] })), 9000),
   ];
@@ -34,8 +34,11 @@ test('M3: the session survives compaction and a restart; the summary, the todo l
     assert.match(notes[0]!, /^Earlier history was compacted\. Summary of it:\n\nGoal: scripted\./);
     assert.match(notes[0]!, /search it with the recall tool/);
     assert.equal(notes[1], 'Current todo list:\n[~] ship the release\n[ ] write notes');
-    const memory = next.items.flatMap((item) => (item.kind === 'Data' ? [text(item.content.bytes)] : []));
-    assert.deepEqual(memory, ['The user prefers tabs over spaces.'], 'the memory index was read again for the new epoch (C6)');
+    const memory = next.items.flatMap((item) => (item.kind === 'Data' ? [`${item.label}: ${text(item.content.bytes)}`] : []));
+    assert.deepEqual(memory, ['Memory index (/memory/MEMORY.md); the notes it lists are in /memory: The user prefers tabs over spaces.'], 'the memory index was read again for the new epoch (C6)');
+    // Before anything was noted, the first epoch said so.
+    const first0 = first.requests[0]!.items.flatMap((item) => (item.kind === 'Note' ? [item.text] : []));
+    assert.deepEqual(first0, ['The memory index /memory/MEMORY.md could not be read: no such file or directory: /memory/MEMORY.md']);
     assert.equal(next.items.some((item) => item.kind === 'User'), false, 'the turns before the compaction are not replayed');
     assert.equal(JSON.stringify(next.items).includes('quokka'), false);
   } finally {

@@ -9,7 +9,8 @@ import type { ScriptedReply } from '../src/index.ts';
 import { log, open, readFile, settled, tempDirectory } from './support.ts';
 
 const driver = fileURLToPath(new URL('../src/crash-driver.ts', import.meta.url));
-const config = exampleConfig(DEFAULT_EXAMPLE);
+// No memory directory here: these tests name kill points by event, and an index read at the start of the epoch would be one more.
+const config = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory' });
 
 /** Runs the session in another process until it kills itself at `dieAt`. Returns the events it committed. */
 function runUntilKilled(directory: string, script: readonly ScriptedReply[], dieAt: string): string[] {

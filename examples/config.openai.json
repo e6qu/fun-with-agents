@@ -32,6 +32,10 @@
         "diff_child",
         "merge_child",
         "recall",
+        "memory_read",
+        "memory_write",
+        "memory_list",
+        "memory_remove",
         "self_describe",
         "self_config",
         "self_state",
@@ -56,6 +60,10 @@
         },
         {
           "prefix": "/memory",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/plans",
           "access": "ReadWrite"
         },
         {
@@ -121,6 +129,10 @@
           "access": "ReadWrite"
         },
         {
+          "prefix": "/plans",
+          "access": "ReadWrite"
+        },
+        {
           "prefix": "/self",
           "access": "Read"
         },
@@ -170,6 +182,10 @@
         },
         {
           "prefix": "/memory",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/plans",
           "access": "ReadWrite"
         },
         {
@@ -225,6 +241,10 @@
           "access": "ReadWrite"
         },
         {
+          "prefix": "/plans",
+          "access": "ReadWrite"
+        },
+        {
           "prefix": "/self",
           "access": "Read"
         },
@@ -274,6 +294,10 @@
         },
         {
           "prefix": "/memory",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/plans",
           "access": "ReadWrite"
         },
         {
@@ -329,6 +353,10 @@
         },
         {
           "prefix": "/memory",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/plans",
           "access": "ReadWrite"
         },
         {
@@ -566,6 +594,11 @@
     "/workspace/AGENTS.md",
     "/memory/MEMORY.md"
   ],
+  "memory": {
+    "kind": "Directory",
+    "path": "/memory"
+  },
+  "injectedFacts": [],
   "facts": {
     "maxPatterns": 8,
     "maxDepth": 6,

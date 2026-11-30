@@ -2,8 +2,9 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, absurd, assembleJudgeRequest, assembleRequest, changedFiles, describeFsError, evidenceText, childParameters, directoryActor, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, none, some, textPayload, usageCost } from '@fwa/core';
+import { ActorId, absurd, assembleJudgeRequest, assembleRequest, changedFiles, describeFsError, evidenceText, childParameters, directoryActor, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, none, some, textPayload, usageCost } from '@fwa/core';
 import type {
+  InjectedData,
   MailBody,
   TaskResult,
   WorkflowEvent,
@@ -39,7 +40,8 @@ import { conformsTo, parseJson, wire } from '@fwa/codec';
 import type { EgressProxy } from '@fwa/egress';
 import { bugRecordCodec, coreFaultRecord } from '@fwa/self';
 import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
-import type { CallContext, FactsHost, FactsPort, InstallHost, ToolHost, ToolRegistry } from '@fwa/tools';
+import type { CallContext, FactsHost, FactsPort, InstallHost, ParseContext, ToolHost, ToolRegistry } from '@fwa/tools';
+import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
 import { agentParameters, publicConfigJson } from './config.ts';
 import type { Config } from './config.ts';
@@ -530,7 +532,7 @@ export class Session {
     const { timers, workspace, tools } = this.deps;
     const body = effect.body;
     const started = timers.now();
-    const parseContext = { workingDirectory: parameters.workingDirectory };
+    const parseContext: ParseContext = { workingDirectory: parameters.workingDirectory, memory: parameters.memory };
 
     switch (body.kind) {
       case 'CallModel': {
@@ -654,8 +656,9 @@ export class Session {
     records: EgressRecord[],
   ): Promise<Result<AssistantMessage, ModelFailure>> {
     const events = this.read(actor, body.fromSeq, body.throughSeq);
-    const request = assembleRequest(parameters, { purpose: body.purpose, model: body.model, loadedTools: state.loadedTools, events });
-    return this.ask(request, parameters.role.name, effect, parameters.workingDirectory, records, (text) => this.deps.notify({ kind: 'Delta', actor, text }));
+    const injected = body.purpose === 'Turn' ? this.injectedFacts() : [];
+    const request = assembleRequest(parameters, { purpose: body.purpose, model: body.model, loadedTools: state.loadedTools, events, injected });
+    return this.ask(request, parameters.role.name, effect, { workingDirectory: parameters.workingDirectory, memory: parameters.memory }, records, (text) => this.deps.notify({ kind: 'Delta', actor, text }));
   }
 
   /**
@@ -694,7 +697,21 @@ export class Session {
     }
     const request = assembleJudgeRequest({ model: body.model, objective: parameters.task.brief.objective, name: body.name, criterion: body.criterion, answer: body.answer, files });
     // The judge's words are not the agent's: nothing of them is streamed into its conversation.
-    return this.ask(request, body.role, effect, parameters.workingDirectory, records, () => undefined);
+    return this.ask(request, body.role, effect, { workingDirectory: parameters.workingDirectory, memory: parameters.memory }, records, () => undefined);
+  }
+
+  /**
+   * F7: runs the queries named in configuration against the fact graph as it is now.
+   * A query that fails is shown as its error, where its rows would have been: the
+   * same answer the query tool gives, and the model can act on it.
+   */
+  private injectedFacts(): readonly InjectedData[] {
+    return this.deps.config.injectedFacts.map(({ name, query }) => {
+      const result = this.deps.facts.query(query);
+      return result.ok
+        ? { name, content: jsonPayload(queryOutputCodec.encode(result.value)) }
+        : { name: `${name} (the query failed)`, content: jsonPayload(factErrorCodec.encode(result.error)) };
+    });
   }
 
   /** Sends one request to its provider, under `role`'s egress rules, repeating it only as principle 2 allows. */
@@ -702,7 +719,7 @@ export class Session {
     request: ModelRequest,
     role: RoleName,
     effect: EffectId,
-    workingDirectory: WorkspacePath,
+    parseContext: ParseContext,
     records: EgressRecord[],
     onDelta: (text: string) => void,
   ): Promise<Result<AssistantMessage, ModelFailure>> {
@@ -711,7 +728,6 @@ export class Session {
     const provider = this.deps.providers.find((candidate) => candidate.name === body.model.provider);
     if (provider === undefined) return { ok: false, error: { kind: 'UnsupportedCapability', capability: `provider ${body.model.provider}` } };
     const proxied = egress.fetchFor(role, { kind: 'Model', effect }, (record) => records.push(record));
-    const parseContext = { workingDirectory };
     // One signal for the call and its repeats: once nobody waits for the answer, nothing more is sent.
     const signal = this.signalFor(effect);
     let retried = 0;

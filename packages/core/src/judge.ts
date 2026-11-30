@@ -65,7 +65,7 @@ export function assembleJudgeRequest(input: JudgeInput): ModelRequest {
   }
   const tail = input.files.length === 0 ? ['The task changed no files.'] : notes;
   items.push({ kind: 'User', text: [...tail, `Does the result meet the criterion "${input.name}"?`].join('\n') });
-  return { model: input.model, purpose: 'Judge', tools: [], system: JUDGE_SYSTEM, items };
+  return { model: input.model, purpose: 'Judge', tools: [], system: JUDGE_SYSTEM, items, injected: [] };
 }
 
 export interface Verdict {
