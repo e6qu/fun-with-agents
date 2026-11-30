@@ -7,7 +7,7 @@ import { WorkspacePath, describeDenial, jsonPayload, none, programMayWrite, prog
 import type { EntryInfo, ExecRequest, ExecutionId, FileChange, HostCallResult, Option, Payload, ProcessEnd, ProgramAccess, Sha256, SyncFs, SyncFsResult } from '@fwa/core';
 import { runPython } from '@fwa/python';
 import type { PythonAssets } from '@fwa/python';
-import { QuickJs } from '@fwa/wasm-tools';
+import { QuickJs, describePluginRefusal, runPlugin } from '@fwa/wasm-tools';
 import type { HostCallSettlement, WasmModule } from '@fwa/wasm-tools';
 import { subtreeFs } from '@fwa/workspace-core';
 import type { WorkspaceFs } from './workspace-fs.ts';
@@ -296,6 +296,53 @@ export class ProcessRunner {
           value: none,
           changes: [],
         };
+      case 'Plugin':
+        return this.runPluginCall(request, program.module, program.tool, program.input);
+    }
+  }
+
+  /**
+   * One call of a wasm tool plugin (A5, D21). The plugin reads through the
+   * paths its caller passed as readable and writes nothing. It cannot be
+   * interrupted from here: its time limit is the host's hard kill (7.1).
+   */
+  private async runPluginCall(request: ExecRequest, modulePath: WorkspacePath, tool: string, input: string): Promise<ProcessDone> {
+    const empty = new Uint8Array(0);
+    const fs = this.options.fs.view(request.layer);
+    const failed = (message: string): ProcessDone => ({ end: { kind: 'Exited', code: 1 }, stdout: empty, stderr: utf8Encode(message), value: none, changes: [] });
+    const whole = (path: WorkspacePath): SyncFsResult<Uint8Array> => {
+      if (programSees(request.access, path) !== 'Whole') return { ok: false, error: { kind: 'NotFound', path } };
+      const info = fs.stat(path);
+      if (!info.ok) return info;
+      if (info.value.kind !== 'File') return { ok: false, error: { kind: 'NotAFile', path } };
+      return fs.read(path, 0, info.value.size);
+    };
+    const binary = whole(modulePath);
+    if (!binary.ok) return failed(`the plugin module ${modulePath} could not be read: ${binary.error.kind}`);
+    const run = await runPlugin(binary.value, tool, input, { memoryBytes: request.limits.memoryBytes, outputBytes: request.limits.outputBytes }, {
+      size: (text) => {
+        const path = WorkspacePath.parse(text);
+        if (!path.ok) return { ok: false, error: 'BadPath' };
+        const info = programSees(request.access, path.value) === 'Whole' ? fs.stat(path.value) : undefined;
+        return info !== undefined && info.ok && info.value.kind === 'File' ? { ok: true, value: info.value.size } : { ok: false, error: 'Unreadable' };
+      },
+      read: (text, offset, length) => {
+        const path = WorkspacePath.parse(text);
+        if (!path.ok) return { ok: false, error: 'BadPath' };
+        const data = programSees(request.access, path.value) === 'Whole' ? fs.read(path.value, offset, length) : undefined;
+        return data !== undefined && data.ok ? { ok: true, value: data.value } : { ok: false, error: 'Unreadable' };
+      },
+    });
+    switch (run.kind) {
+      case 'Returned':
+        return { end: { kind: 'Exited', code: 0 }, stdout: empty, stderr: empty, value: some(run.output), changes: [] };
+      case 'Refused':
+        if (run.refusal.kind === 'MemoryOverLimit') return { end: { kind: 'LimitExceeded', limit: 'Memory' }, stdout: empty, stderr: utf8Encode(describePluginRefusal(run.refusal)), value: none, changes: [] };
+        return failed(describePluginRefusal(run.refusal));
+      case 'Failed':
+        return failed(run.detail);
+      case 'OutputOverLimit':
+        return { end: { kind: 'LimitExceeded', limit: 'Output' }, stdout: empty, stderr: empty, value: none, changes: [] };
     }
   }
 
