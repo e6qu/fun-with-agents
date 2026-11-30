@@ -629,6 +629,24 @@
   "selfImprovement": {
     "mode": "off"
   },
+  "evaluation": {
+    "runs": 3,
+    "spendBudget": 20000000,
+    "acceptance": {
+      "minImprovement": {
+        "solveRate": 500,
+        "costPerSolved": 500,
+        "tokensPerSolved": 500,
+        "wallMsPerSolved": 500
+      },
+      "maxRegression": {
+        "solveRate": 200,
+        "costPerSolved": 1000,
+        "tokensPerSolved": 1000,
+        "wallMsPerSolved": 2000
+      }
+    }
+  },
   "extensions": {
     "mcp": {
       "servers": [],

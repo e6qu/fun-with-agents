@@ -195,6 +195,15 @@ export function exampleConfig(options: ExampleOptions): string {
       },
       acceptanceJudge: { role: 'reviewer', evidenceBytes: 200_000 },
       selfImprovement: { mode: 'off' },
+      // An evaluation run: three runs of each task, twenty dollars in all, and thresholds in basis points (17.3).
+      evaluation: {
+        runs: 3,
+        spendBudget: 20_000_000,
+        acceptance: {
+          minImprovement: { solveRate: 500, costPerSolved: 500, tokensPerSolved: 500, wallMsPerSolved: 500 },
+          maxRegression: { solveRate: 200, costPerSolved: 1000, tokensPerSolved: 1000, wallMsPerSolved: 2000 },
+        },
+      },
       extensions: {
         mcp: { servers: [], maxDescriptionBytes: 4_000, maxListPages: 20 },
         skills: { roots: ['/workspace/skills', '/memory/skills'] },
