@@ -30,8 +30,10 @@ import { cpus, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { fields, integer, number, parseJson, string } from '../packages/codec/src/index.ts';
 import type { Codec } from '../packages/codec/src/index.ts';
+import { ENTRIES, buildBrowserHost } from '../packages/host-browser/src/node/build.ts';
 import { nodeToolRegistry } from '../packages/host-node/src/index.ts';
 import { describeConfigError, parseConfig } from '../packages/runtime/src/index.ts';
 import { AGENT_BUNDLE, CORE_BUNDLE, measureBundle } from './measure-bundles.ts';
@@ -50,7 +52,13 @@ const RECOVERY_LIMIT_MS = 1000;
 const RECOVERY_EVENTS = 10_000;
 /** How many times recovery and the calibration are timed, in turn. The smallest of each is used. */
 const TIMED_RUNS = 9;
-const SHIPPED_CONFIGURATIONS: readonly string[] = ['examples/config.claude.json', 'examples/config.openai.json'];
+const SHIPPED_CONFIGURATIONS: readonly string[] = [
+  'examples/config.claude.json',
+  'examples/config.openai.json',
+  'examples/config.self-improvement.json',
+  'examples/config.browser-relay.json',
+  'examples/config.browser-local-key.json',
+];
 
 // --- the baseline ------------------------------------------------------------------
 
@@ -173,10 +181,21 @@ function notMeasured(budget: string, limit: string, reason: string): Line {
 async function bundleLines(): Promise<Line[]> {
   const core = await measureBundle(CORE_BUNDLE);
   const agent = await measureBundle(AGENT_BUNDLE);
-  const standIn = 'No browser or Cloudflare host exists yet: this is the bundle such a host would carry of the code that exists.';
+  // The browser host's scripts are measured as its server builds and serves them: not minified.
+  const browser = await buildBrowserHost(ENTRIES);
+  const browserAgent = gzipSync(browser.agent, { level: 9 }).length;
+  const browserRealm = gzipSync(browser.realm, { level: 9 }).length;
   return [
-    measuredLine('Core bundle, browser (gzipped)', core.gzippedBytes, CORE_BUNDLE.budgetBytes, kb, [`${CORE_BUNDLE.name}; ${kb(core.minifiedBytes)} minified. ${standIn}`]),
-    measuredLine('Agent Worker script (gzipped)', agent.gzippedBytes, AGENT_BUNDLE.budgetBytes, kb, [`${AGENT_BUNDLE.name}; ${kb(agent.minifiedBytes)} minified. ${standIn}`]),
+    measuredLine('Core bundle, browser (gzipped)', core.gzippedBytes, CORE_BUNDLE.budgetBytes, kb, [
+      `${CORE_BUNDLE.name}; ${kb(core.minifiedBytes)} minified. The browser host carries the core inside its agent Worker's script and serves no file of the core alone: this is the core bundled by itself.`,
+    ]),
+    measuredLine('Agent Worker script, browser host (gzipped)', browserAgent, AGENT_BUNDLE.budgetBytes, kb, [
+      `The script the browser host's server builds for the agent's Worker; ${kb(browser.agent.length)} as served, which is not minified and not compressed by that server.`,
+      `The realm Worker's script is ${kb(browserRealm)} gzipped, ${kb(browser.realm.length)} as served; 3.8 has no budget for it outside Cloudflare.`,
+    ]),
+    measuredLine('Agent Worker script, as a Cloudflare host would carry it (gzipped)', agent.gzippedBytes, AGENT_BUNDLE.budgetBytes, kb, [
+      `${AGENT_BUNDLE.name}; ${kb(agent.minifiedBytes)} minified. No Cloudflare host exists yet: this is the bundle such a host would carry of the code that exists.`,
+    ]),
   ];
 }
 
@@ -270,7 +289,7 @@ function unmeasuredLines(): Line[] {
     notMeasured('Agent Durable Object steady heap', '64 MB', noCloudflare),
     notMeasured('Workspace isolate heap, including the running process', '112 MB', noCloudflare),
     notMeasured('Startup heap and recovery on the Deno host', 'as on Node', 'The measurements above are made on Node. The Deno host runs the same code; its heap and its recovery time are not measured.'),
-    notMeasured('Every budget on the browser host', 'as above', 'There is no browser host.'),
+    notMeasured('Startup heap and recovery on the browser host', 'as on Node', 'The measurements above are made on Node. The browser host runs the same agent code in a Worker; its heap and its recovery time are not measured.'),
   ];
 }
 

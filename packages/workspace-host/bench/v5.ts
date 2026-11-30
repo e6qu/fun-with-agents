@@ -18,7 +18,7 @@ import type { FsReply } from '@fwa/core';
 
 import { WorkspaceFs } from '../src/index.ts';
 import type { WorkspaceFsOptions } from '../src/index.ts';
-import { openNodeBlockStore } from '../src/node-store.ts';
+import { openNodeBlockStore } from '../src/fs/node-store.ts';
 
 /** Each layer operation is asked under a key of its own; asked again under the same key it is answered as before. */
 let keyCount = 0;

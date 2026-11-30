@@ -9,11 +9,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
-import { Count, LayerId, Millis, textPayload, utf8Decode, WorkspacePath } from '@fwa/core';
-import { hashContent } from '@fwa/workspace-core';
-import type { MountTree } from '../src/index.ts';
+import { Count, LayerId, Millis, textPayload, utf8Decode } from '@fwa/core';
+import { CHUNK_SIZE, MOUNT_PIECE_BYTES, hashContent } from '@fwa/workspace-core';
 import { WorkspaceFs } from '../src/index.ts';
-import { openNodeBlockStore } from '../src/node-store.ts';
+import { openNodeBlockStore } from '../src/fs/node-store.ts';
+import { LARGE, NEW_TREES, bytes, path, pieces, replace, stage, tree } from './staging.ts';
 
 const directories: string[] = [];
 
@@ -26,6 +26,8 @@ function freshDatabase(): string {
 after(() => {
   for (const directory of directories) rmSync(directory, { recursive: true, force: true });
 });
+
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 function options(file: string) {
   let layers = 0;
@@ -44,23 +46,8 @@ function options(file: string) {
       throw new Error('bad layer id');
     },
     pageCacheBytes: 1024 * 1024,
-    maxFileBytes: 1024 * 1024,
+    maxFileBytes: MAX_FILE_BYTES,
     maxLayerDepth: 8,
-  };
-}
-
-function path(text: string): WorkspacePath {
-  if (WorkspacePath.is(text)) return text;
-  throw new Error(`not a path: ${text}`);
-}
-
-const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
-
-function tree(root: string, files: { readonly [path: string]: string | Uint8Array }, directories: readonly string[] = []): MountTree {
-  return {
-    path: path(root),
-    directories: directories.map(path),
-    files: Object.entries(files).map(([name, content]) => ({ path: path(name), bytes: typeof content === 'string' ? bytes(content) : content })),
   };
 }
 
@@ -87,7 +74,7 @@ function listing(fs: WorkspaceFs, layer: LayerId, name = '/'): readonly string[]
 /** A workspace as a host leaves it: the mounts in the base, and a file beside them. */
 function created(file: string): { readonly fs: WorkspaceFs; readonly root: LayerId } {
   const { fs, root } = WorkspaceFs.create(options(file));
-  fs.replaceMounts([OLD_SELF, OLD_TOOLS]);
+  replace(fs, [OLD_SELF, OLD_TOOLS]);
   assert.equal(fs.handle({ kind: 'Write', layer: root, path: path('/work.txt'), content: textPayload('work'), mode: 'Create' }).kind, 'Written');
   return { fs, root };
 }
@@ -107,11 +94,17 @@ test('X2: a mount is replaced in the base layer although it is sealed, and every
   const refused = fs.handle({ kind: 'Write', layer: root, path: path('/self/x'), content: textPayload('no'), mode: 'Create' });
   assert.ok(refused.kind === 'FsFailed' && refused.error.kind === 'LayerSealed');
 
-  const large = new Uint8Array(700_000).fill(66);
-  fs.replaceMounts([
-    tree('/self', { '/self/manifest.json': 'new manifest', '/self/src/a.ts': 'new a', '/self/src/added/b.ts': large }, ['/self/runtime']),
-    tree('/tools', { '/tools/new.d.ts': 'new stub' }),
-  ]);
+  // Staged a piece at a time: until it is committed no layer shows any of it, and the workspace is used as before.
+  assert.equal(stage(fs, NEW_TREES), 5, 'the large file came in two requests, each other file in one');
+  for (const layer of [root, upper, forked.opened]) {
+    assert.equal(read(fs, layer, '/self/manifest.json'), 'old manifest');
+    assert.equal(read(fs, layer, '/tools/new.d.ts'), '<NotFound>');
+  }
+  assert.deepEqual(listing(fs, root), OLD_LISTING);
+  assert.deepEqual(fs.mountOverlays([path('/self'), path('/tools')], 8), [], 'what is staged is no layer above the base');
+  assert.equal(fs.handle({ kind: 'Write', layer: upper, path: path('/meanwhile.txt'), content: textPayload('meanwhile'), mode: 'Create' }).kind, 'Written');
+  assert.equal(fs.handle({ kind: 'Remove', layer: upper, path: path('/meanwhile.txt'), recursive: false }).kind, 'Removed');
+  fs.commitMounts();
 
   for (const layer of [root, upper, forked.opened]) {
     assert.equal(read(fs, layer, '/self/manifest.json'), 'new manifest');
@@ -133,7 +126,7 @@ test('X2: a mount is replaced in the base layer although it is sealed, and every
   if (listed.kind !== 'Listed') return;
   const hashes = new Map(listed.entries.map((entry) => [entry.path, entry.content.kind === 'FileContent' ? entry.content.hash : 'directory']));
   assert.equal(hashes.get(path('/self/manifest.json')), hashContent(bytes('new manifest')));
-  assert.equal(hashes.get(path('/self/src/added/b.ts')), hashContent(large), 'also for a file of several chunks');
+  assert.equal(hashes.get(path('/self/src/added/b.ts')), hashContent(LARGE), 'also for a file that came in several requests');
   assert.equal(hashes.get(path('/self/runtime')), 'directory');
 
   // Durable: another opening of the same database sees the same.
@@ -152,19 +145,43 @@ test('X2: a replacement that cannot be made whole is not made at all', () => {
     assert.equal(read(fs, root, '/tools/old.d.ts'), 'old stub');
   };
 
-  // Each of these fails after `/self` has been cleared and partly written.
-  assert.throws(() => fs.replaceMounts([tree('/self', { '/self/manifest.json': 'new', '/work.txt': 'stray' })]), /\/work\.txt is not inside the mount \/self/);
-  unchanged();
-  assert.throws(() => fs.replaceMounts([tree('/self', { '/self/manifest.json': 'new', '/selfish/x': 'stray' })]), /\/selfish\/x is not inside the mount \/self/);
-  unchanged();
-  assert.throws(() => fs.replaceMounts([tree('/self', { '/self/a': 'one', '/self/a/b': 'two' })]), /could not make the directory \/self\/a|given twice/);
-  unchanged();
-  assert.throws(() => fs.replaceMounts([tree('/self', { '/self/big': new Uint8Array(1024 * 1024 + 1) })]), /a file may hold 1048576/);
-  unchanged();
+  const refused = (trees: Parameters<typeof replace>[1], why: RegExp): void => {
+    assert.throws(() => replace(fs, trees), why);
+    // A replacement that a step of has failed is over: nothing of it can be committed.
+    assert.throws(() => fs.commitMounts(), /no replacement of the mounts is under way/);
+    unchanged();
+  };
+
+  // Each of these fails after part of the new content has been staged.
+  refused([tree('/self', { '/self/manifest.json': 'new', '/work.txt': 'stray' })], /\/work\.txt is not inside a mount that is being replaced/);
+  refused([tree('/self', { '/self/manifest.json': 'new', '/selfish/x': 'stray' })], /\/selfish\/x is not inside a mount that is being replaced/);
+  refused([tree('/self', { '/self/a': 'one', '/self/a/b': 'two' })], /\/self\/a is given as a file and as a directory/);
+  refused([tree('/self', { '/self/a/b': 'two', '/self/a': 'one' })], /\/self\/a is given twice, or is also a directory/);
+  refused([tree('/self', { '/self/big': new Uint8Array(MAX_FILE_BYTES + 1) })], /a file may hold 2097152/);
   // The first mount is fine and the second is not: neither is replaced.
-  assert.throws(() => fs.replaceMounts([tree('/self', { '/self/manifest.json': 'new' }), tree('/tools', { '/elsewhere': 'stray' })]), /\/elsewhere is not inside the mount \/tools/);
+  refused([tree('/self', { '/self/manifest.json': 'new' }), tree('/tools', { '/elsewhere': 'stray' })], /\/elsewhere is not inside a mount that is being replaced/);
+  refused([tree('/', { '/x': 'x' })], /the root of the workspace is not a mount/);
+  refused([tree('/self', {}), tree('/self/src', {})], /the mounts \/self and \/self\/src are not apart/);
+
+  // What one request may bring is bounded, whatever the mounts hold in all (S1).
+  const small = tree('/self', { '/self/manifest.json': 'new' });
+  const [first, second] = pieces({ path: path('/self/two'), bytes: new Uint8Array(MOUNT_PIECE_BYTES + 1) });
+  assert.ok(first !== undefined && second !== undefined);
+  stage(fs, [small]);
+  assert.throws(() => fs.stageFiles([first, second]), /1048577 bytes were given at once; a request may bring 1048576 to a mount/);
+  assert.throws(() => fs.commitMounts(), /no replacement of the mounts is under way/);
+  // A piece that is not a file's last holds whole chunks, and each piece starts where the one before it ended.
+  stage(fs, [small]);
+  assert.throws(() => fs.stageFiles([{ path: path('/self/x'), offset: 0, bytes: new Uint8Array(CHUNK_SIZE - 1), end: 'More' }]), /not a number of whole chunks/);
+  stage(fs, [small]);
+  assert.throws(() => fs.stageFiles([{ path: path('/self/x'), offset: CHUNK_SIZE, bytes: new Uint8Array(1), end: 'Last' }]), /a piece of \/self\/x starts at 262144, and 0 bytes of it were given/);
+  // A file whose end never came stops the commit.
+  stage(fs, [small]);
+  fs.stageFiles([{ path: path('/self/x'), offset: 0, bytes: new Uint8Array(CHUNK_SIZE), end: 'More' }]);
+  assert.throws(() => fs.commitMounts(), /\/self\/x was not given to its end/);
   unchanged();
-  assert.throws(() => fs.replaceMounts([tree('/', { '/x': 'x' })]), /the root of the workspace is not a mount/);
+  // Nothing is staged without a replacement having been started.
+  assert.throws(() => fs.stageFiles([{ path: path('/self/x'), offset: 0, bytes: bytes('x'), end: 'Last' }]), /no replacement of the mounts is under way/);
   unchanged();
 
   // The file system itself has no policy: a layer above the base can be given a file under the mount, and
@@ -179,35 +196,52 @@ test('X2: a replacement that cannot be made whole is not made at all', () => {
   // A changed file and a removed one both count; a neighbour whose name only starts the same does not.
   assert.deepEqual(fs.mountOverlays([path('/self'), path('/tools')], 8), ['/self/src/a.ts', '/self/src/removed.ts']);
   assert.deepEqual(fs.mountOverlays([path('/self'), path('/tools')], 1), ['/self/src/a.ts']);
-  assert.throws(() => fs.replaceMounts([tree('/self', { '/self/manifest.json': 'new' })]), /a layer above the base holds \/self\/src\/a\.ts: the mount \/self cannot be replaced beneath it/);
+  assert.throws(() => replace(fs, [tree('/self', { '/self/manifest.json': 'new' })]), /a layer above the base holds \/self\/src\/a\.ts: the mount \/self cannot be replaced beneath it/);
   assert.deepEqual(listing(fs, root), OLD_LISTING);
   assert.equal(read(fs, root, '/self/manifest.json'), 'old manifest');
   // The other mount has nothing above it and can still be replaced.
-  fs.replaceMounts([tree('/tools', { '/tools/new.d.ts': 'new stub' })]);
+  replace(fs, [tree('/tools', { '/tools/new.d.ts': 'new stub' })]);
   assert.equal(read(fs, snapshot.opened, '/tools/new.d.ts'), 'new stub');
   assert.equal(read(fs, snapshot.opened, '/tools/old.d.ts'), '<NotFound>');
 });
 
-function killedReplacing(file: string, dieAt: 'before-commit' | 'after-commit'): void {
+function killedReplacing(file: string, dieAt: 'staged' | 'before-commit' | 'after-commit'): void {
   const child = spawnSync(process.execPath, [join(import.meta.dirname, 'killed-mounts.ts'), file, dieAt], { encoding: 'utf8', timeout: 60_000 });
   assert.equal(child.signal, 'SIGKILL', child.stderr);
 }
 
-test('X2: a process killed while it replaces the mounts leaves the old ones whole', () => {
-  const file = freshDatabase();
-  const { root } = created(file);
-  killedReplacing(file, 'before-commit');
+function count(file: string, sql: string): number {
+  const store = openNodeBlockStore(file);
+  const row = store.prepare(sql).get([]);
+  const value = row.kind === 'Some' ? row.value[0] : undefined;
+  assert.ok(typeof value === 'number');
+  return value;
+}
 
-  const after = WorkspaceFs.open(options(file));
-  assert.deepEqual(listing(after, root), OLD_LISTING);
-  assert.equal(read(after, root, '/self/manifest.json'), 'old manifest');
-  assert.equal(read(after, root, '/self/src/a.ts'), 'old a');
-  assert.equal(read(after, root, '/self/src/removed.ts'), 'old only');
-  assert.equal(read(after, root, '/tools/old.d.ts'), 'old stub');
-  // And the job can be done again from the start.
-  after.replaceMounts([tree('/self', { '/self/manifest.json': 'new manifest' }), tree('/tools', {})]);
-  assert.deepEqual(listing(after, root), ['/self', '/self/manifest.json', '/tools', '/work.txt']);
-});
+for (const dieAt of ['staged', 'before-commit'] as const) {
+  test(`X2: a process killed while it replaces the mounts leaves the old ones whole (killed ${dieAt})`, () => {
+    const file = freshDatabase();
+    const { root } = created(file);
+    const chunksBefore = count(file, 'SELECT COUNT(*) FROM chunks');
+    killedReplacing(file, dieAt);
+    assert.ok(count(file, 'SELECT COUNT(*) FROM entries WHERE layer_id = 0') > 0, 'the staged content was durable when the process died');
+
+    const after = WorkspaceFs.open(options(file));
+    assert.deepEqual(listing(after, root), OLD_LISTING);
+    assert.equal(read(after, root, '/self/manifest.json'), 'old manifest');
+    assert.equal(read(after, root, '/self/src/a.ts'), 'old a');
+    assert.equal(read(after, root, '/self/src/removed.ts'), 'old only');
+    assert.equal(read(after, root, '/tools/old.d.ts'), 'old stub');
+    // What was staged is dropped when the workspace is opened, its content with it, and cannot be committed now.
+    assert.equal(count(file, 'SELECT COUNT(*) FROM entries WHERE layer_id = 0'), 0);
+    assert.equal(count(file, 'SELECT COUNT(*) FROM entry_chunks WHERE layer_id = 0'), 0);
+    assert.equal(count(file, 'SELECT COUNT(*) FROM chunks'), chunksBefore);
+    assert.throws(() => after.commitMounts(), /no replacement of the mounts is under way/);
+    // And the job can be done again from the start.
+    replace(after, [tree('/self', { '/self/manifest.json': 'new manifest' }), tree('/tools', {})]);
+    assert.deepEqual(listing(after, root), ['/self', '/self/manifest.json', '/tools', '/work.txt']);
+  });
+}
 
 test('X2: a process killed once the replacement is durable leaves the new mounts whole', () => {
   const file = freshDatabase();
@@ -219,6 +253,7 @@ test('X2: a process killed once the replacement is durable leaves the new mounts
   assert.equal(read(after, root, '/self/manifest.json'), 'new manifest');
   assert.equal(read(after, root, '/self/src/a.ts'), 'new a');
   assert.equal(read(after, root, '/tools/new.d.ts'), 'new stub');
-  const large = after.view(root).read(path('/self/src/added/b.ts'), 0, 1024 * 1024);
-  assert.ok(large.ok && large.value.length === 700_000 && large.value.every((byte) => byte === 66));
+  const large = after.view(root).read(path('/self/src/added/b.ts'), 0, 4 * 1024 * 1024);
+  assert.ok(large.ok && large.value.length === LARGE.length && large.value.every((byte) => byte === 66));
+  assert.equal(count(file, 'SELECT COUNT(*) FROM entries WHERE layer_id = 0'), 0, 'nothing is left staged');
 });

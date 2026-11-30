@@ -1,19 +1,17 @@
-// Helper for mounts.test.ts: replaces a mount of an existing workspace and is
-// killed without warning, either just before the replacement is made durable
-// or just after. Run as a child process.
+// Helper for mounts.test.ts: replaces the mounts of an existing workspace and
+// is killed without warning: once everything is staged, or just before the
+// replacement is made durable, or just after. Run as a child process.
 
-import { LayerId, Millis, WorkspacePath } from '@fwa/core';
+import { LayerId, Millis } from '@fwa/core';
 
 import { WorkspaceFs } from '../src/index.ts';
 import type { BlockStore } from '../src/index.ts';
-import { openNodeBlockStore } from '../src/node-store.ts';
+import { openNodeBlockStore } from '../src/fs/node-store.ts';
+import { NEW_TREES, stage } from './staging.ts';
 
 const [file, dieAt] = process.argv.slice(2);
-if (file === undefined || (dieAt !== 'before-commit' && dieAt !== 'after-commit')) throw new Error('usage: killed-mounts.ts <database file> before-commit|after-commit');
-
-function path(text: string): WorkspacePath {
-  if (WorkspacePath.is(text)) return text;
-  throw new Error(`not a path: ${text}`);
+if (file === undefined || (dieAt !== 'staged' && dieAt !== 'before-commit' && dieAt !== 'after-commit')) {
+  throw new Error('usage: killed-mounts.ts <database file> staged|before-commit|after-commit');
 }
 
 function die(): never {
@@ -51,18 +49,9 @@ const fs = WorkspaceFs.open({
   maxLayerDepth: 8,
 });
 
-const text = (value: string): Uint8Array => new TextEncoder().encode(value);
+// Every piece is staged and durable where no layer shows it.
+stage(fs, NEW_TREES);
+if (dieAt === 'staged') die();
 armed = true;
-fs.replaceMounts([
-  {
-    path: path('/self'),
-    directories: [path('/self/runtime')],
-    files: [
-      { path: path('/self/manifest.json'), bytes: text('new manifest') },
-      { path: path('/self/src/a.ts'), bytes: text('new a') },
-      { path: path('/self/src/added/b.ts'), bytes: new Uint8Array(700_000).fill(66) },
-    ],
-  },
-  { path: path('/tools'), directories: [], files: [{ path: path('/tools/new.d.ts'), bytes: text('new stub') }] },
-]);
+fs.commitMounts();
 throw new Error('the replacement returned: the process should have been killed');

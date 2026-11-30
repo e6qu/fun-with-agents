@@ -30,7 +30,7 @@ const WIDE = { requests: count(1000), bytes: count(10_000_000), spend: must(Micr
 /** The tracker host is allowed for both roles, and its token is attached for both. */
 export function egressParameters(overrides: Partial<EgressParameters> = {}): EgressParameters {
   return {
-    rules: [{ id: 'tracker', roles: [LEAD, CODER], host: must(HostName.parse('mcp.example.com')), methods: ['POST'], pathPrefix: '/mcp' }],
+    rules: [{ id: 'tracker', roles: [LEAD, CODER], host: must(HostName.parse('mcp.example.com')), methods: ['POST'], path: { kind: 'Prefix', prefix: '/mcp' } }],
     bindings: [{ secret: TRACKER, hosts: [must(HostName.parse('mcp.example.com'))], attach: { kind: 'Header', header: 'Authorization', prefix: 'Bearer ' }, roles: [LEAD, CODER] }],
     budgets: {
       perSession: WIDE,

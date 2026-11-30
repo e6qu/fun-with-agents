@@ -58,6 +58,9 @@ importers:
       '@fwa/provider-anthropic':
         specifier: workspace:*
         version: link:../provider-anthropic
+      '@fwa/provider-openai':
+        specifier: workspace:*
+        version: link:../provider-openai
       '@fwa/runtime':
         specifier: workspace:*
         version: link:../runtime
@@ -100,9 +103,58 @@ importers:
 
   packages/host-browser:
     dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../core
+      '@fwa/egress':
+        specifier: workspace:*
+        version: link:../egress
+      '@fwa/facts':
+        specifier: workspace:*
+        version: link:../facts
+      '@fwa/host-node':
+        specifier: workspace:*
+        version: link:../host-node
+      '@fwa/provider-anthropic':
+        specifier: workspace:*
+        version: link:../provider-anthropic
+      '@fwa/provider-openai':
+        specifier: workspace:*
+        version: link:../provider-openai
+      '@fwa/python':
+        specifier: workspace:*
+        version: link:../python
+      '@fwa/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@fwa/self':
+        specifier: workspace:*
+        version: link:../self
+      '@fwa/ui-web':
+        specifier: workspace:*
+        version: link:../ui-web
+      '@fwa/wasm-tools':
+        specifier: workspace:*
+        version: link:../wasm-tools
+      '@fwa/workspace-host':
+        specifier: workspace:*
+        version: link:../workspace-host
       '@sqlite.org/sqlite-wasm':
         specifier: 3.54.1-build1
         version: 3.54.1-build1
+      amaro:
+        specifier: 1.1.11
+        version: 1.1.11
+    devDependencies:
+      '@fwa/evals':
+        specifier: workspace:*
+        version: link:../evals
+      playwright:
+        specifier: 1.63.0
+        version: 1.63.0
 
   packages/host-cloudflare:
     dependencies:
@@ -311,6 +363,9 @@ importers:
       '@fwa/runtime':
         specifier: workspace:*
         version: link:../runtime
+      '@fwa/tools':
+        specifier: workspace:*
+        version: link:../tools
       '@fwa/wasm-tools':
         specifier: workspace:*
         version: link:../wasm-tools
@@ -536,6 +591,10 @@ packages:
   '@types/node@26.6.11':
     resolution: {integrity: sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ==}
 
+  amaro@1.1.11:
+    resolution: {integrity: sha512-Tg8KzTpeCUQ23RNSuA2GeVRxHhkHyq8U9jNpKRjiMQKY2C9iJ7pLlGw2iRy4nNMYtB+tkLghk3swCo13O68zDg==}
+    engines: {node: '>=22'}
+
   esbuild@0.28.2:
     resolution: {integrity: sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==}
     engines: {node: '>=18'}
@@ -574,6 +633,16 @@ packages:
         optional: true
       zod:
         optional: true
+
+  playwright-core@1.63.0:
+    resolution: {integrity: sha512-rYCsBF/M5HjUch52bbtVONEFjv6Xu8sm8h72dNlR5bzIE1fvC/bxgspzkjSfU+MweEMmPM8KJebG6nnyxo5mCg==}
+    engines: {node: '>=20'}
+    hasBin: true
+
+  playwright@1.63.0:
+    resolution: {integrity: sha512-+7ziBLidS4NaNCdt57SUDT+wYmmd5fmiQejUic/kb+YsYSCPyOOE9sebzMjNmQrsnNpDJqd4WHvV/8lfKfUDUg==}
+    engines: {node: '>=20'}
+    hasBin: true
 
   pyodide@314.0.8:
     resolution: {integrity: sha512-74Wq1kXOC+CCEzAfxuRAO701nAcCMLjf8NrwvWpu8S41dVMXwXmLQ05dYB+F4e46AdnGo0oq7YHSVUpHsoarLQ==}
@@ -725,6 +794,8 @@ snapshots:
     dependencies:
       undici-types: 8.9.0
 
+  amaro@1.1.11: {}
+
   esbuild@0.28.2:
     optionalDependencies:
       '@esbuild/aix-ppc64': 0.28.2
@@ -764,6 +835,12 @@ snapshots:
   openai@7.65.0(ws@8.23.1):
     optionalDependencies:
       ws: 8.23.1
+
+  playwright-core@1.63.0: {}
+
+  playwright@1.63.0:
+    dependencies:
+      playwright-core: 1.63.0
 
   pyodide@314.0.8:
     dependencies:

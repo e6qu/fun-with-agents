@@ -52,7 +52,7 @@ export function rule(
   roles: NonEmptyArray<string> = ['coder'],
 ): EgressRule {
   const [first, ...rest] = roles;
-  return { id, roles: [role(first), ...rest.map(role)], host: host(hostName), methods, pathPrefix };
+  return { id, roles: [role(first), ...rest.map(role)], host: host(hostName), methods, path: { kind: 'Prefix', prefix: pathPrefix } };
 }
 
 export const budget = (requests: number, bytes: number, spend: number): EgressBudget => ({

@@ -1,5 +1,5 @@
 // A small tool plugin for the tests, written against the plugin interface
-// `fwa-plugin-1` (see ../../src/plugin.ts). Freestanding: no libc, no WASI.
+// `fwa-plugin-1` (see ../../src/plugin/plugin.ts). Freestanding: no libc, no WASI.
 // Rebuild with ./build.sh; the binary is committed so the tests need no compiler.
 
 __attribute__((import_module("fwa"), import_name("size"))) int host_size(const char *path, int path_len);

@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./node": "./src/fixtures/repository-host.ts",
+    "./harness": "./protected/harness/index.ts"
   },
   "scripts": {
     "bench:v12": "node bench/v12.ts"
@@ -15,6 +17,7 @@
     "@fwa/runtime": "workspace:*",
     "@fwa/host-node": "workspace:*",
     "@fwa/provider-anthropic": "workspace:*",
+    "@fwa/provider-openai": "workspace:*",
     "@fwa/self": "workspace:*",
     "@fwa/egress": "workspace:*",
     "@fwa/ui-web": "workspace:*"

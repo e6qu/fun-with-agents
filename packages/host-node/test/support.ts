@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { wasiToolPins } from '@fwa/wasm-tools';
 import type { NodeWorkspaceOptions } from '../src/index.ts';
-import { hostUnderTest } from '../src/testing.ts';
+import { hostUnderTest } from '../src/testing/testing.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const repoRoot = resolve(here, '../../..');

@@ -1,0 +1,541 @@
+// `apply`: how the agent's state evolves with each event (8.2). It decides
+// nothing; every decision was made by `step` and recorded in the event.
+
+import { EventSeq } from '../base/brand.ts';
+import type { Millis } from '../base/brand.ts';
+import type { AgentEvent } from './events.ts';
+import { assistantText } from './context.ts';
+import { closeRound, emptyLoopState, recordCall, recordEdit } from '../control/loops.ts';
+import { usageCost, usageTotal } from './model.ts';
+import type { AgentParameters } from '../domain/params.ts';
+import { hashText, payloadHash } from '../base/payload.ts';
+import { describeDenial } from '../control/policy-types.ts';
+import { callKey } from './protocol.ts';
+import type { CallRef } from './protocol.ts';
+import { invocationHash } from './render.ts';
+import { isNonEmpty } from '../base/result.ts';
+import type { NonEmptyArray } from '../base/result.ts';
+import type { AgentState, ChildRecord, Counters, Fingerprint, LoopState, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
+import type { ToolInvocation } from '../domain/tools.ts';
+import type { FileChange } from '../domain/workspace.ts';
+import type { Sha256 } from '../base/brand.ts';
+
+export function seqOf(value: number): EventSeq {
+  if (EventSeq.is(value)) return value;
+  throw new Error(`not an event sequence number: ${value}`);
+}
+
+export function initialState(parameters: AgentParameters, zero: Millis): AgentState {
+  return {
+    seq: seqOf(0),
+    phase: { kind: 'Idle' },
+    hold: { kind: 'NoHold' },
+    epoch: { index: 0, fromSeq: seqOf(0), summary: { kind: 'NoSummary' } },
+    model: parameters.role.model,
+    layer: parameters.layer,
+    counters: {
+      userTurns: 0,
+      modelTurnsThisUserTurn: 0,
+      modelTurnsSession: 0,
+      tokens: 0,
+      spend: 0,
+      spawns: 0,
+      stopDenialsThisUserTurn: 0,
+      userTurnStartedAt: zero,
+      sessionStartedAt: zero,
+      eventsSinceCheckpoint: 0,
+      reservedTokens: 0,
+      reservedSpend: 0,
+      filesChangedThisUserTurn: 0,
+    },
+    loop: emptyLoopState,
+    todo: [],
+    loadedTools: [],
+    children: [],
+    recentRounds: [],
+    contextTokens: 0,
+    steering: 'None',
+    lastSealed: parameters.layer,
+    completion: 'Open',
+    lastReply: '',
+    instructions: 'NotLoaded',
+    unseen: { kind: 'None' },
+  };
+}
+
+// --- slots ------------------------------------------------------------------
+
+export function topSlots(state: AgentState): readonly Slot[] {
+  return state.phase.kind === 'AwaitingTools' ? state.phase.slots : [];
+}
+
+/** Every slot, nested ones included. */
+export function allSlots(state: AgentState): readonly Slot[] {
+  const out: Slot[] = [];
+  for (const slot of topSlots(state)) {
+    out.push(slot);
+    if (slot.stage.kind === 'Running') out.push(...slot.stage.nested);
+  }
+  return out;
+}
+
+export function findSlot(state: AgentState, ref: CallRef): Slot | undefined {
+  const key = callKey(ref);
+  return allSlots(state).find((slot) => callKey(slot.ref) === key);
+}
+
+function mapSlots(slots: readonly Slot[], key: string, change: (slot: Slot) => Slot): readonly Slot[] {
+  return slots.map((slot) => {
+    if (callKey(slot.ref) === key) return change(slot);
+    if (slot.stage.kind === 'Running' && slot.stage.nested.some((inner) => callKey(inner.ref) === key)) {
+      return { ...slot, stage: { ...slot.stage, nested: mapSlots(slot.stage.nested, key, change) } };
+    }
+    return slot;
+  });
+}
+
+function withSlot(phase: Phase, ref: CallRef, change: (slot: Slot) => Slot): Phase {
+  if (phase.kind !== 'AwaitingTools') return phase;
+  const slots = mapSlots(phase.slots, callKey(ref), change);
+  return isNonEmpty(slots) ? { kind: 'AwaitingTools', slots } : phase;
+}
+
+function setStage(phase: Phase, ref: CallRef, stage: SlotStage): Phase {
+  return withSlot(phase, ref, (slot) => ({ ...slot, stage }));
+}
+
+function outcomeOf(stage: SlotStage): SlotOutcome {
+  if (stage.kind === 'Done' || stage.kind === 'AfterHooks') return stage.outcome;
+  throw new Error(`slot has no outcome in stage ${stage.kind}`);
+}
+
+// --- loop bookkeeping ----------------------------------------------------------
+
+function isPolling(parameters: AgentParameters, invocation: ToolInvocation): boolean {
+  const descriptor = parameters.tools.find((tool) => tool.name === invocation.tool);
+  return descriptor !== undefined && descriptor.polling.kind === 'Polling';
+}
+
+function fingerprint(parameters: AgentParameters, invocation: ToolInvocation, result: Sha256, ok: boolean): Fingerprint {
+  return { tool: invocation.tool, args: invocationHash(invocation), result, ok, polling: isPolling(parameters, invocation) };
+}
+
+function recordChanges(parameters: AgentParameters, loop: LoopState, changes: readonly FileChange[]): LoopState {
+  let next = loop;
+  for (const change of changes) {
+    if (change.kind === 'Added') next = recordEdit(next, parameters.loops, change.path, change.hash);
+    else if (change.kind === 'Modified') next = recordEdit(next, parameters.loops, change.path, change.after);
+  }
+  return next;
+}
+
+function startUserTurn(counters: Counters, at: Millis): Counters {
+  return {
+    ...counters,
+    userTurns: counters.userTurns + 1,
+    modelTurnsThisUserTurn: 0,
+    stopDenialsThisUserTurn: 0,
+    filesChangedThisUserTurn: 0,
+    userTurnStartedAt: at,
+    sessionStartedAt: counters.userTurns === 0 ? at : counters.sessionStartedAt,
+  };
+}
+
+function atRest(phase: Phase): boolean {
+  return phase.kind === 'Idle' || phase.kind === 'Stopped';
+}
+
+/**
+ * Whether mail arriving now opens a turn. It does for an agent that has not
+ * started, and for a root agent that completed its last turn: its children's
+ * reports are what it is waiting for. An agent stopped for any other reason
+ * stays stopped, and a delegated agent that has stopped is final: its one
+ * result has been sent (MA5).
+ */
+export function mailOpensTurn(parameters: AgentParameters, state: AgentState): boolean {
+  if (state.phase.kind === 'Idle') return true;
+  return state.phase.kind === 'Stopped' && state.phase.reason.kind === 'Completed' && parameters.task.kind === 'Root';
+}
+
+/** The running program a nested call belongs to. */
+export function execSlot(state: AgentState, ref: CallRef): Slot | undefined {
+  if (ref.kind !== 'Code') return undefined;
+  return topSlots(state).find((slot) => slot.stage.kind === 'Running' && slot.stage.effect === ref.execution);
+}
+
+/** Records that a nested call's result was returned to its program, in order (T6). */
+function recordReturn(phase: Phase, ref: CallRef): Phase {
+  if (ref.kind !== 'Code' || phase.kind !== 'AwaitingTools') return phase;
+  const index = ref.index;
+  const slots = phase.slots.map((slot) =>
+    slot.stage.kind === 'Running' && slot.stage.effect === ref.execution && !slot.stage.returns.includes(index)
+      ? { ...slot, stage: { ...slot.stage, returns: [...slot.stage.returns, index] } }
+      : slot,
+  );
+  return isNonEmpty(slots) ? { kind: 'AwaitingTools', slots } : phase;
+}
+
+function cancelling(children: readonly ChildRecord[], only: (child: ChildRecord) => boolean): readonly ChildRecord[] {
+  return children.map((child) => (child.status.kind === 'Running' && only(child) ? { ...child, status: { kind: 'Cancelling' } } : child));
+}
+
+const noneUnseen: AgentState['unseen'] = { kind: 'None' };
+
+function noteUnseen(state: AgentState, seq: EventSeq): AgentState['unseen'] {
+  return state.unseen.kind === 'None' ? { kind: 'Since', seq } : state.unseen;
+}
+
+// --- apply ------------------------------------------------------------------------
+
+export function applyEvent(parameters: AgentParameters, state: AgentState, event: AgentEvent): AgentState {
+  if (event.kind === 'checkpoint') {
+    // A checkpoint holds the folded state (K8), so folding may start from it.
+    return { ...event.state, seq: seqOf(event.seq + 1), counters: { ...event.state.counters, eventsSinceCheckpoint: 0 } };
+  }
+  if (event.seq !== state.seq) {
+    throw new Error(`event ${event.seq} applied to a state expecting ${state.seq}: the log is out of order`);
+  }
+  const next: AgentState = {
+    ...state,
+    seq: seqOf(state.seq + 1),
+    counters: { ...state.counters, eventsSinceCheckpoint: state.counters.eventsSinceCheckpoint + 1 },
+  };
+
+  switch (event.kind) {
+    case 'user_message': {
+      if (atRest(state.phase)) {
+        // The user asks again: what was counted as a loop before does not hold against the new turn (R5).
+        return {
+          ...next,
+          phase: { kind: 'Ready' },
+          completion: 'Open',
+          unseen: noneUnseen,
+          counters: startUserTurn(next.counters, event.at),
+          loop: { ...emptyLoopState, progressThisRound: true },
+        };
+      }
+      if (state.phase.kind === 'Compacting' && state.phase.switchTo.kind === 'SwitchTo' && state.unseen.kind === 'None') {
+        // Sent while the summary for a model change is being written: it opens the next turn, under the new model.
+        return {
+          ...next,
+          unseen: { kind: 'Since', seq: event.seq },
+          counters: startUserTurn(next.counters, event.at),
+          loop: { ...emptyLoopState, progressThisRound: true },
+        };
+      }
+      const unseen = noteUnseen(state, event.seq);
+      return event.priority === 'Interrupt' ? { ...next, unseen, steering: 'Interrupted' } : { ...next, unseen };
+    }
+
+    case 'mail_in': {
+      let children = state.children;
+      let loop = state.loop;
+      let settled = next.counters;
+      if (event.body.kind === 'TaskResult' || event.body.kind === 'WorkflowResult') {
+        const result =
+          event.body.kind === 'TaskResult'
+            ? { child: event.body.result.child, succeeded: event.body.result.outcome.kind === 'Succeeded', tokens: event.body.result.tokens, spend: event.body.result.spend }
+            : { child: event.body.result.workflow, succeeded: event.body.result.succeeded, tokens: event.body.result.tokens, spend: event.body.result.spend };
+        const succeeded = result.succeeded;
+        // A child reports once. A second report, or one from a child already settled, changes nothing.
+        children = children.map((child) => {
+          if (child.id !== result.child) return child;
+          if (child.status.kind === 'Running') return { ...child, status: { kind: 'Finished', succeeded } };
+          if (child.status.kind === 'Cancelling') return { ...child, status: { kind: 'Cancelled' } };
+          return child;
+        });
+        const record = state.children.find((child) => child.id === result.child);
+        if (!succeeded && record !== undefined && record.status.kind === 'Running') {
+          loop = { ...loop, failedBriefs: [...loop.failedBriefs, record.briefHash] };
+        }
+        if (record !== undefined && (record.status.kind === 'Running' || record.status.kind === 'Cancelling')) {
+          // The child reported back: its reservation is released and what it used is counted (26.1, subtree).
+          settled = {
+            ...settled,
+            reservedTokens: Math.max(0, settled.reservedTokens - record.budget.tokens),
+            reservedSpend: Math.max(0, settled.reservedSpend - record.budget.spend),
+            tokens: settled.tokens + result.tokens,
+            spend: settled.spend + result.spend,
+          };
+        }
+      }
+      if (atRest(state.phase)) {
+        // A report to an agent that will not run again is still accounted for; it opens no turn.
+        if (!mailOpensTurn(parameters, state)) return { ...next, children, counters: settled, loop };
+        return {
+          ...next,
+          children,
+          phase: { kind: 'Ready' },
+          completion: 'Open',
+          unseen: noneUnseen,
+          counters: startUserTurn(settled, event.at),
+          loop: { ...loop, warned: [], polls: [], roundsWithoutProgress: 0, progressThisRound: true },
+        };
+      }
+      return { ...next, children, counters: settled, unseen: noteUnseen(state, event.seq), loop: { ...loop, progressThisRound: true } };
+    }
+
+    case 'model_call': {
+      if (event.purpose === 'Summary') {
+        // What the summary may fold away is still unseen: only a turn request shows input to the model as it was sent.
+        return { ...next, completion: 'Open', phase: { kind: 'Compacting', effect: event.effect, fromSeq: event.fromSeq, switchTo: event.switchTo } };
+      }
+      // A handoff keeps no rounds: the next epoch starts from the plan file alone.
+      const keep = parameters.compaction.mode === 'Handoff' ? 0 : parameters.compaction.keepRecentRounds;
+      const recentRounds = keep === 0 ? [] : [...state.recentRounds, event.seq].slice(-keep);
+      return {
+        ...next,
+        phase: { kind: 'AwaitingModel', effect: event.effect, fromSeq: event.fromSeq },
+        steering: 'None',
+        unseen: noneUnseen,
+        completion: 'Open',
+        recentRounds,
+        loop: closeRound(state.loop),
+      };
+    }
+
+    case 'assistant_message': {
+      const usage = event.message.usage;
+      const counters: Counters = {
+        ...next.counters,
+        tokens: next.counters.tokens + usageTotal(usage),
+        spend: next.counters.spend + usageCost(usage, state.model.pricing),
+      };
+      if (state.phase.kind === 'Compacting') return { ...next, counters };
+      const slots: Slot[] = [];
+      for (const part of event.message.parts) {
+        if (part.kind === 'ToolUse') {
+          slots.push({ ref: { kind: 'Model', call: part.call }, invocation: part.invocation, stage: { kind: 'Queued' } });
+        }
+      }
+      return {
+        ...next,
+        counters: {
+          ...counters,
+          modelTurnsThisUserTurn: counters.modelTurnsThisUserTurn + 1,
+          modelTurnsSession: counters.modelTurnsSession + 1,
+        },
+        contextTokens: usageTotal(usage),
+        lastReply: assistantText(event.message),
+        phase: isNonEmpty(slots) ? { kind: 'AwaitingTools', slots } : { kind: 'Ready' },
+      };
+    }
+
+    case 'hook_call': {
+      const gate = { effect: event.effect, current: event.hook, rest: event.rest, event: event.event };
+      if (event.site.kind === 'Hold') return { ...next, hold: { kind: 'Held', gate, then: event.site.then } };
+      const { ref, when } = event.site;
+      return {
+        ...next,
+        phase: withSlot(state.phase, ref, (slot) => ({
+          ...slot,
+          stage: when === 'Before' ? { kind: 'BeforeHooks', gate } : { kind: 'AfterHooks', gate, outcome: outcomeOf(slot.stage) },
+        })),
+      };
+    }
+
+    case 'hook_verdict': {
+      const denied =
+        event.answer.kind !== 'Verdict' || event.answer.verdict.kind === 'Deny' ? event.hook.point === 'BeforeStop' : false;
+      const counters: Counters = denied
+        ? { ...next.counters, stopDenialsThisUserTurn: next.counters.stopDenialsThisUserTurn + 1 }
+        : next.counters;
+      if (state.hold.kind === 'Held' && state.hold.gate.effect === event.effect) {
+        return { ...next, counters, hold: { kind: 'NoHold' } };
+      }
+      const waiting = allSlots(state).find(
+        (slot) =>
+          (slot.stage.kind === 'BeforeHooks' || slot.stage.kind === 'AfterHooks') && slot.stage.gate.effect === event.effect,
+      );
+      if (waiting === undefined) return { ...next, counters };
+      const stage: SlotStage =
+        waiting.stage.kind === 'AfterHooks' ? { kind: 'Done', outcome: waiting.stage.outcome } : { kind: 'Cleared' };
+      return { ...next, counters, phase: setStage(state.phase, waiting.ref, stage) };
+    }
+
+    case 'host_call': {
+      if (state.phase.kind !== 'AwaitingTools') return next;
+      const added: Slot = {
+        ref: { kind: 'Code', execution: event.execution, index: event.index, argHash: event.argHash },
+        invocation: event.invocation,
+        stage: { kind: 'Queued' },
+      };
+      const slots = state.phase.slots.map((slot) =>
+        slot.stage.kind === 'Running' && slot.stage.effect === event.execution
+          ? { ...slot, stage: { ...slot.stage, nested: [...slot.stage.nested, added] } }
+          : slot,
+      );
+      return { ...next, phase: isNonEmpty(slots) ? { kind: 'AwaitingTools', slots } : state.phase };
+    }
+
+    case 'tool_call': {
+      const todo = event.invocation.kind === 'Todo' ? event.invocation.items : state.todo;
+      // T4: a loaded tool stays loaded; its definition is in every later request.
+      const loadedTools = event.invocation.kind === 'LoadTools' ? [...state.loadedTools, ...event.invocation.tools.filter((name) => !state.loadedTools.includes(name))] : state.loadedTools;
+      const running: SlotStage = { kind: 'Running', effect: event.effect, startedAt: event.at, nested: [], returns: [] };
+      if (event.ref.kind === 'System') {
+        const added: Slot = { ref: event.ref, invocation: event.invocation, stage: running };
+        const existing = topSlots(state);
+        const slots: NonEmptyArray<Slot> = isNonEmpty(existing) ? [...existing, added] : [added];
+        if (event.ref.purpose === 'AcceptanceCheck') return { ...next, completion: 'Verifying', phase: { kind: 'AwaitingTools', slots } };
+        return { ...next, todo, instructions: 'Loaded', phase: { kind: 'AwaitingTools', slots } };
+      }
+      // A re-issued run keeps the calls it already made: they are its replay journal.
+      return {
+        ...next,
+        todo,
+        loadedTools,
+        phase: withSlot(state.phase, event.ref, (slot) => ({
+          ...slot,
+          stage: slot.stage.kind === 'Running' ? { ...slot.stage, effect: event.effect } : running,
+        })),
+      };
+    }
+
+    case 'tool_result': {
+      const slot = findSlot(state, event.ref);
+      if (slot === undefined) return next;
+      const outcome: SlotOutcome =
+        event.outcome.kind === 'Succeeded'
+          ? { kind: 'Succeeded', content: event.outcome.content }
+          : { kind: 'Failed', content: event.outcome.content };
+      const changes = event.outcome.kind === 'Succeeded' ? event.outcome.changes : [];
+      // An offloaded result is compared by the hash of all of it, not of the preview the model was shown.
+      const shown =
+        event.outcome.kind === 'Succeeded' && event.outcome.offload.kind === 'Offloaded' ? event.outcome.offload.hash : payloadHash(event.outcome.content);
+      const print = fingerprint(parameters, slot.invocation, shown, event.outcome.kind === 'Succeeded');
+      const loop =
+        event.ref.kind === 'System'
+          ? state.loop
+          : recordChanges(parameters, recordCall(state.loop, parameters.loops, print, changes.length > 0), changes);
+      return {
+        ...next,
+        loop,
+        counters: { ...next.counters, filesChangedThisUserTurn: next.counters.filesChangedThisUserTurn + changes.length },
+        phase: recordReturn(setStage(state.phase, event.ref, { kind: 'Done', outcome }), event.ref),
+      };
+    }
+
+    case 'tool_outcome_unknown': {
+      const slot = findSlot(state, event.ref);
+      if (slot === undefined) return next;
+      const print = fingerprint(parameters, slot.invocation, hashText('outcome unknown'), false);
+      return {
+        ...next,
+        loop: recordCall(state.loop, parameters.loops, print, true),
+        phase: recordReturn(setStage(state.phase, event.ref, { kind: 'Done', outcome: { kind: 'OutcomeUnknown' } }), event.ref),
+      };
+    }
+
+    case 'policy_denied': {
+      const slot = findSlot(state, event.ref);
+      if (slot === undefined) return next;
+      const print = fingerprint(parameters, slot.invocation, hashText(describeDenial(event.denial)), false);
+      return {
+        ...next,
+        loop: recordCall(state.loop, parameters.loops, print, false),
+        phase: recordReturn(setStage(state.phase, event.ref, { kind: 'Done', outcome: { kind: 'Denied', denial: event.denial } }), event.ref),
+      };
+    }
+
+    case 'loop_detected':
+      return event.stage === 'Warned' ? { ...next, loop: { ...state.loop, warned: [...state.loop.warned, event.pattern] } } : next;
+
+    case 'compaction':
+      return { ...next, contextTokens: 0 };
+
+    case 'epoch_start':
+      return {
+        ...next,
+        epoch: {
+          index: event.epoch,
+          fromSeq: event.tailFrom,
+          summary: event.summary === '' ? { kind: 'NoSummary' } : { kind: 'Summary', text: event.summary },
+        },
+        model: event.model,
+        instructions: 'NotLoaded',
+        recentRounds: [],
+        phase: state.phase.kind === 'Compacting' ? { kind: 'Ready' } : state.phase,
+      };
+
+    case 'spawn':
+      return {
+        ...next,
+        counters: {
+          ...next.counters,
+          spawns: next.counters.spawns + 1,
+          reservedTokens: next.counters.reservedTokens + event.budget.tokens,
+          reservedSpend: next.counters.reservedSpend + event.budget.spend,
+        },
+        children: [
+          ...state.children,
+          { id: event.child, layer: event.layer, base: event.base, briefHash: event.briefHash, budget: event.budget, status: { kind: 'Running' } },
+        ],
+      };
+
+    case 'layer_changed':
+      return { ...next, layer: event.layer, lastSealed: event.sealed };
+
+    case 'stopped': {
+      // MA3: the agent takes its running children with it, unless it is a root that completed and awaits them.
+      const takesChildren = event.reason.kind !== 'Completed' || parameters.task.kind === 'Delegated';
+      return {
+        ...next,
+        phase: { kind: 'Stopped', reason: event.reason },
+        hold: { kind: 'NoHold' },
+        steering: 'None',
+        completion: 'Open',
+        unseen: noneUnseen,
+        children: takesChildren ? cancelling(state.children, () => true) : state.children,
+      };
+    }
+
+    case 'mail_out':
+      return event.body.kind === 'Cancel' ? { ...next, children: cancelling(state.children, (child) => child.id === event.to) } : next;
+
+    case 'error': {
+      if (event.error.kind !== 'LateModelAnswer') return next;
+      // The answer was discarded, but it was paid for (R1). Priced at the current model's rates.
+      const usage = event.error.usage;
+      return {
+        ...next,
+        counters: {
+          ...next.counters,
+          tokens: next.counters.tokens + usageTotal(usage),
+          spend: next.counters.spend + usageCost(usage, state.model.pricing),
+        },
+      };
+    }
+
+    case 'judge_message': {
+      // A judged check is paid for by the task it judges, at the judging model's rates (R1).
+      const usage = event.message.usage;
+      return {
+        ...next,
+        counters: {
+          ...next.counters,
+          tokens: next.counters.tokens + usageTotal(usage),
+          spend: next.counters.spend + usageCost(usage, parameters.judge.model.pricing),
+        },
+      };
+    }
+
+    case 'egress_request':
+    case 'limit_reached':
+    case 'process_killed':
+      return next;
+  }
+}
+
+/**
+ * The events the imperative shell appends when the core itself cannot: a fault
+ * inside `step` (K6) or recovery failing repeatedly at one log position (K7).
+ * Nothing is decided here; the two reasons are the only inputs.
+ */
+export function haltEvents(
+  state: AgentState,
+  at: Millis,
+  reason: { readonly kind: 'CoreFault'; readonly detail: string } | { readonly kind: 'RecoveryFailed'; readonly detail: string },
+): readonly AgentEvent[] {
+  return [{ kind: 'stopped', seq: state.seq, at, reason }];
+}

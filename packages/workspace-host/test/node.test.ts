@@ -11,7 +11,7 @@ import { after, test } from 'node:test';
 import { Count, LayerId, Millis, utf8Decode, WorkspacePath } from '@fwa/core';
 import type { BlockStore } from '../src/index.ts';
 import { conformanceCases, WorkspaceFs } from '../src/index.ts';
-import { openNodeBlockStore } from '../src/node-store.ts';
+import { openNodeBlockStore } from '../src/fs/node-store.ts';
 
 const directories: string[] = [];
 

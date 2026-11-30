@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
+import { none } from '../packages/core/src/index.ts';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../packages/evals/src/index.ts';
 import type { ScriptedReply } from '../packages/evals/src/index.ts';
 import { nodeHost, openNodeSession, silentTelemetry } from '../packages/host-node/src/index.ts';
@@ -49,6 +50,7 @@ function open(directory: string, configText: string, provider: ModelProvider): P
     telemetry: silentTelemetry,
     notify: () => undefined,
     diagnostics: (text) => process.stderr.write(text),
+    evaluation: none,
   });
 }
 

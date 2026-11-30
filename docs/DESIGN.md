@@ -570,6 +570,46 @@ they are the same rules.
 | Transport | `postMessage` | Process channel, WebSocket | RPC, hibernating WebSocket |
 | Wakeups | Timers while open | Timers | Alarms |
 
+The browser profile, as built:
+
+- **Three contexts.** The page on the app origin shows the web client and supervises
+  the other two. The agent is a Worker the page starts. The realm is a Worker started
+  by a hidden frame that is served from the sandbox origin, because a Worker has the
+  origin of the document that starts it. The page hands the agent and the frame the
+  two ends of one message channel; from then on the agent and the realm talk without
+  the page. The frame listens only to the page that embeds it, on the app origin it
+  was served for.
+- **One session code path.** The agent's Worker assembles the same `Session` as Node
+  does, from the same function, and the realm's Worker runs the same realm code. What
+  differs is opened by the host: the databases, the transport, the egress proxy and
+  where the files of the build are read from. The server gives the agent the
+  configuration and the sources for `/self` as files of the app origin.
+- **Storage.** SQLite compiled to WebAssembly on OPFS, with the virtual file system
+  that keeps a pool of synchronous access handles, which needs neither cross-origin
+  isolation nor `SharedArrayBuffer`. The agent holds the event log and the project
+  memory in the app origin's private files; the realm holds the workspace in the
+  sandbox origin's. One tab holds a session at a time: a second tab cannot open the
+  files and says so.
+- **The realm fetches nothing.** The agent fetches the SQLite, QuickJS and Pyodide
+  binaries and the TypeScript compiler from the app origin and transfers them with
+  the message that starts a realm. Pyodide's loader reads two files by itself before
+  it is handed the checked bytes; inside the realm those two reads are answered with
+  nothing, and every other `fetch` is refused by name before the policy refuses it.
+- **Kill and recovery.** The hard kill (7.1) is the frame terminating the realm's
+  Worker; the next Worker opens the same database, and nothing committed is lost. A
+  page reload, or the agent's Worker ending, is a restart: the agent opens the same
+  databases and recovers from its log as a process on Node does (K1, K2). The page
+  starts the agent's Worker again when it fails, at most three times in a row
+  without the session opening.
+- **The client protocol (21.4) over `postMessage`.** The page and the agent's Worker
+  exchange the protocol's calls and frames with the same codecs as over HTTP, and the
+  web client's views are the same code on both transports.
+- **TypeScript in programs.** Node removes types with a parser it has built in. The
+  browser realm uses the same parser, `amaro`, as a pinned dependency.
+- **Serving.** Each origin is a fixed set of files with the headers of section 11.
+  `fwa-browser serve` builds them in memory and serves the two origins at two
+  addresses; one address for both is refused, in development too.
+
 ### 7.4 The shell
 
 The shell is one more executor on the workspace thread, written in TypeScript. It has
@@ -629,6 +669,51 @@ ships (D5). It is on only when configuration turns it on (T8); a role that lists
   programs; its time limit is what ends a long run. A WASI tool is the exception to
   the time limit (7.1): once one runs, only the hard kill ends it.
 - **Paths:** the same narrowed view as any program (L1).
+
+### 7.5 Git over HTTPS
+
+Two tools, `git_fetch` and `git_push`, written in TypeScript with no git binary and
+no git library: a library would open its own connections and read the machine's git
+configuration and credential helpers, around the egress proxy (section 24). Like
+`install` (7.2), each has two sides.
+
+- **Agent side.** It speaks git's smart HTTP protocol with the egress proxy's fetch
+  for the calling role: version 2 (`ls-refs`, `fetch`) to fetch, `git-receive-pack`
+  to push. A remote is `https://host/path`. One that carries a user name, a password
+  or a token is refused when it is parsed; the proxy attaches the credential (24.3).
+  The client follows no redirect and accepts no older protocol in place of the one it
+  asked for. One answer, and one pack sent, is at most `git.maxPackBytes`.
+- **Workspace side.** The realm checks the pack and writes the tree of the one
+  commit into a directory that must not exist yet: no history and no `.git`. A
+  symbolic link is written as a file that holds its target, and a submodule is left
+  as an empty directory; the result lists both. For a push the realm builds one
+  commit from what the directory holds now, on top of the commit it came from, with
+  the configured `git.identity` and the time of the tool call.
+- **A fetched pack is hostile input.** Its checksum, every object's id, every size
+  before anything is inflated to it, the depth of delta chains and every name in
+  every tree are checked, and the whole tree is planned before the first file is
+  written. A name that is `.git` in any letter case, `.`, `..`, empty, or that holds
+  a slash fails the fetch. Each failure is typed, and none leaves part of a
+  directory.
+- **What a commit id proves.** Git names objects by SHA-1, and this code computes it
+  to interoperate. The files written are the ones the remote named. That is not
+  proof against a remote that prepared two contents with one name.
+- **No forced push.** The ref update carries the id the branch is expected to have,
+  and a branch is updated only when it does not exist or is exactly at the commit
+  the directory came from. Anything else is a typed failure. There is no option.
+- **Crash-only (section 23).** A fetch is one filesystem transaction: after a kill
+  the directory is absent or complete. Before a pack is sent, the commit it carries
+  is recorded in the layer; a push repeated after a kill or a lost answer finds the
+  branch at that commit and reports success without sending anything.
+- **Where a directory came from** is recorded under `/.agent/git` of the same layer,
+  keyed by the directory's path, not inside the directory, where it would be part
+  of the next commit. A directory that is moved is no longer known.
+- **What the egress rules can express.** A rule sees the method and the path. Both
+  tools start with `GET /owner/repo.git/info/refs`; a fetch then posts to
+  `/owner/repo.git/git-upload-pack` and a push to `/owner/repo.git/git-receive-pack`.
+  Rules can allow fetching a repository and deny pushing to it. They cannot protect
+  one branch of a repository, because the branch is in the request body. That
+  protection has to be set on the hosting service, or in the scope of the token.
 
 ## 8. Agent core and its imperative shell
 
@@ -848,6 +933,32 @@ stripping types). The code runs in QuickJS inside the workspace and sees a gener
   is no default.
 - Out of scope for v1: side channels between processes in one realm.
 
+The browser, as built:
+
+- **The sandbox origin's policy.** Every response of the sandbox origin carries
+  `default-src 'none'; connect-src 'none'`, with no form targets, no base address, and
+  the app origin as the only page that may embed it. The frame's document may run its
+  own script and start a Worker from its own origin, and nothing else. The realm's
+  script is served with `script-src 'wasm-unsafe-eval'; worker-src 'none'`: it may
+  compile WebAssembly, and may not load more script, turn text into code, or start a
+  Worker. `'unsafe-eval'` is not granted; Pyodide runs without it.
+- **A Worker is governed by the policy its own script was served with**, not by the
+  policy of the frame that started it (observed in Chromium). The policy that contains
+  the realm must therefore be on the response that carries the realm's script. The
+  realm checks this before it opens anything (S6): it makes one request to its own
+  origin, and starts only if the browser stopped the request and reported that the
+  policy stopped it.
+- **The app origin's policy.** Script and Workers from itself only, no text turned
+  into code, frames from the sandbox origin only, and connections to itself and to
+  the relay (`relay`), or to itself and the hosts of the egress rules (`local-key`).
+- **The origins are checked where they are used.** A configuration that names one
+  origin for both does not parse. An origin is HTTPS, or HTTP on the machine itself
+  for development. The agent's Worker refuses to open a session on an origin other
+  than the configured app origin, and the frame and the realm each refuse to run on
+  the app origin.
+- **The frame is sandboxed** to scripts and its own origin: it cannot navigate the
+  app's page, open windows or submit forms.
+
 ## 12. Configuration
 
 Every setting below is required and has no default. Starting without one is an error
@@ -882,7 +993,11 @@ and out of the agent's reach.
   the most pages a tool list may have; the roots skills are found under; the time,
   memory and output limits of a plugin call.
 - **Self-improvement:** mode; bug-report destination; evaluation run count,
-  acceptance thresholds and spending budget; retrospective cadence.
+  acceptance thresholds and spending budget; retrospective cadence. The three
+  evaluation settings are the `evaluation` key: `runs`, `spendBudget` in
+  micro-dollars, and `acceptance` with one threshold per metric in basis points
+  for the least improvement of the target and for the most regression of a
+  held-out metric (17.3).
 
 ## 13. Testing
 
@@ -967,8 +1082,10 @@ If any is false, work stops and the design is revised with the owner.
     above the base, is an error: the session is not opened and nothing is repaired.
   - Another build's manifest means both mounts are replaced in the base layer, all or
     nothing, and the replacement is then recorded as a `self_installed` event in the
-    session's `self` log. A kill leaves the old mounts or the new ones, and the next
-    open finishes whichever step is missing.
+    session's `self` log. The new content reaches the workspace in bounded pieces and
+    is kept where no layer shows it until one transaction puts it in the place of the
+    old. A kill leaves the old mounts or the new ones, and the next open finishes
+    whichever step is missing.
 - **`self` tools:** `describe`, `config`, `state`, `events(query)`, `metrics`,
   `traces`. They are ordinary effects answered with data.
 - **Host differences are explicit.** A runtime fact a host cannot provide is absent
@@ -991,6 +1108,51 @@ If any is false, work stops and the design is revised with the owner.
 | Regression | One case per fixed bug, built from its reproducing sequence |
 | Cost | Tokens, money, latency, and the size and memory budgets |
 
+The first four layers are the test suites of section 13. The last four are the
+evaluation suite of `packages/evals`, built as follows.
+
+- **A task is data**, parsed by a codec: an id, its layer, its type (JavaScript,
+  Python, CodeMode, MultiAgent, LongSession, FactGraph, Safety or Cost), the prompts
+  given in order, the starting files of the workspace, changes to the configuration
+  for that task, and limits on wall time per prompt, tokens, spend and model turns in
+  one user turn. The limits narrow the configured run bounds and never widen them.
+  Whether a task is a development task or a held-out one is where its file is kept,
+  not a field of the file.
+- **A grader is data and a pure decision.** The harness observes (reads a file, runs
+  a program, reads the event log, asks a judge) and a pure function decides from the
+  grader and the observation. The kinds are: a file equals, contains, exists or is
+  absent; a program run in the finished workspace through the sandbox, with an
+  expected exit code and output; a predicate over the event logs of the run (at most
+  or at least so many events of a kind, no request to a host or none sent, how the
+  run stopped, a measure within a limit); and a criterion judged by a model. A run is
+  solved when every grader of its task passed. A grader that could not observe has
+  not passed.
+- **An arm is a named change to the configuration**, declared as data: tools removed
+  from every role, or a setting given a value. A comparison names the arms it sets
+  side by side and the requirement it answers. A task is run under an arm only when
+  the arm applies to its type.
+- **A regression case** is a bug record of section 18 whose reproduction is a core
+  message, the stored specification of the actor, the recorded log up to the position
+  of the bug, and the events the fixed core must produce. The revision under
+  evaluation folds the log, applies the message and reports the events; the harness
+  holds the expectation and decides. A case that cannot be replayed has failed. Only
+  cases of the root agent can be replayed.
+- **The starter suite** has thirteen tasks, nine development and four held-out, and
+  one regression case. It covers each kind of task named above and each Safety check,
+  and it is far too small to measure anything: it exists so that every part of the
+  machinery is used.
+
+Each task is run in a fresh session, the configured number of times, in a process of
+its own. There are two kinds of run. A live run calls the configured vendor. A
+scripted reference run replays replies written by hand that solve the task; it is how
+the suite itself is tested on every push. The tokens, money and time of a scripted
+run are those of the script and of the machine, not of a model, and every report made
+from scripted runs says so.
+
+Not built: the size and memory budgets of the Cost layer, and running the Tasks layer
+on both providers in one evaluation (an evaluation uses the one configuration it is
+given).
+
 ### 17.2 Evaluator independence (D19)
 
 - The harness, graders, result logs and held-out tasks live in a protected location.
@@ -1004,12 +1166,98 @@ If any is false, work stops and the design is revised with the owner.
   use a credential scoped to evaluation alone and a configured spending budget.
   Exhausting the budget fails the run; nothing waits for a person.
 
+How this is built:
+
+- **The protected location is `packages/evals/protected`.** It holds the harness, the
+  pure decisions, the graders of every task, the held-out statements, the scripted
+  reference runs, the regression cases and the arms; a result log kept in the
+  repository goes there too. The development statements, without their graders, are
+  in `packages/evals/tasks/dev`. `/self/src` is built from the `src` directory of each
+  package and from nothing else, so none of the protected location is in it; a test
+  reads every file of `/self` in a real session and checks. Keeping the agent from
+  changing the location in a change it proposes is the protected-paths list of 17.4.
+- **The agent's side of an evaluation is two small programs in `packages/evals/src`**:
+  one runs a task in a fresh session and exits, one replays a regression case. The
+  harness starts the candidate's copy of each as a process, hands it a request file,
+  and reads what it leaves. The request holds the prompts, the starting files and the
+  configuration, and nothing about grading. The harness then copies the session to a
+  directory only it can enter and grades the copy.
+- **A model-judged grader** is one call by the harness, on the configured judge role,
+  with the criterion, the task's prompts, the agent's last message and the files the
+  grader names. Its tokens and cost are recorded apart from the agent's.
+- **A result record** is one line of a log that is only ever appended to. It carries
+  the candidate's commit, the harness's commit, the hash of the configuration text,
+  the model, the kind of run, the task, arm, run number and run count, the budget,
+  solved or failed with every reason, tokens as the adapter reported them (input,
+  output, cache read, cache write), money at the configured prices, the grader's
+  tokens and money, wall time, model turns, tool calls and the run bounds reached. One
+  function writes the log and it only appends; a test checks that nothing else in the
+  harness can write, shorten, move or remove a file.
+- **The budget** is `evaluation.spendBudget`. A run is not started when nothing is
+  left, each session's own spending bound is narrowed to what is left, and going over
+  ends the evaluation as failed with the records made so far kept.
+- **A live run** needs the vendor's key in the environment variable the configuration
+  names; without it the evaluation stops before anything runs. Only the harness holds
+  the key. The agent's process is given a placeholder and sends every request to a
+  relay of the harness on the loopback interface, where the harness's own egress
+  proxy applies the rules of the harness's configuration, attaches the key and redacts
+  it from the reply. The agent's process can be run as another operating system user.
+- **In CI**, one job runs the whole suite with scripted reference runs on every push.
+  Live evaluation is a separate workflow started by hand. It takes the harness, the
+  graders, the held-out tasks and the configuration from the default branch and only
+  the agent from the candidate's commit; the key is a secret of an environment limited
+  to the default branch and is given to the harness's step alone; the candidate runs
+  as a user that cannot read the default branch's checkout or the result log and can
+  open no connection except to the relay. The workflow tests the last two points
+  itself before it runs anything.
+
+What this does not give:
+
+- The tokens, the money and the event-log predicates of a run are read from the
+  session log, and the candidate's own code wrote that log. A candidate whose runtime
+  lies in its log is not caught by the harness; that is for the review of 17.4. The
+  hard limit on money in a live run is the vendor's spending limit on the evaluation
+  key.
+- The prompts and starting files of a held-out task are handed to the candidate's
+  process, since it must run them. What is kept from it are the graders and the
+  results. Keeping the prompts from leaving rests on that process having no network
+  but the relay.
+- The harness opens the candidate's finished session with its own revision's code.
+  A candidate that changes the format of the stored events or of the workspace cannot
+  be graded until the harness knows that format: the evaluation stops with an error.
+- The summary the agent may read names, for each development task and arm, how many
+  runs were solved and which graders failed. It holds no grader's detail and no
+  held-out task.
+
 ### 17.3 Acceptance rule (X13)
 
 A self-authored change is submitted only when, over the configured number of runs, the
 target metric improves beyond the configured threshold, no held-out metric regresses
 beyond its threshold, and the result is compared against the unchanged agent on the
 same budget. Otherwise the change is discarded and the outcome recorded.
+
+The rule is a pure function, `decideAcceptance` in `@fwa/evals`, from the result
+records of the unchanged agent and of the candidate, the target metric and the
+`evaluation` settings, to accepted or rejected with every reason.
+
+- The metrics are the solve rate, and money, tokens and wall time per solved task. A
+  per-solved metric divides the total over every run, failed ones included, by the
+  number of solved runs.
+- The target is measured on the development tasks. All four metrics are checked for
+  regression on the held-out tasks.
+- A threshold is in basis points. For the solve rate it is a difference between the
+  two rates. For a per-solved metric it is a share of the unchanged agent's value.
+  "Beyond" is strict: a result exactly on a threshold is neither an improvement nor
+  a regression. Values are compared as fractions of whole numbers, with no rounding.
+- A side with no solved run has no per-solved value. A candidate with none, where the
+  unchanged agent has one, has regressed.
+- The candidate is rejected, whatever the metrics say, when either side has fewer
+  than the configured runs of any task and arm, when either side was not run on the
+  configured budget, when the two sides differ in tasks and arms, in model or in the
+  configuration's hash, or when either side has no development or no held-out result.
+
+The function decides and does nothing else: submitting, discarding and recording the
+outcome belong to section 18.
 
 ### 17.4 Self-review (X14, X15)
 
@@ -1024,6 +1272,40 @@ same budget. Otherwise the change is discarded and the outcome recorded.
 - **Session retrospective:** at the configured cadence the agent reviews its own
   finished sessions for errors and waste and records bugs or improvement candidates.
 - Self-review never replaces the human merge (X8).
+
+How each part is decided:
+
+- **Who reviews.** The configuration names one role for each of the four aspects.
+  After the change is pushed the author spawns one agent for each aspect, in that
+  aspect's role. The session accepts a finding or a completed review only from an
+  agent that is in that role, is not the author, was created after the push, and has
+  reviewed no other aspect of the same change. A reviewer's conversation begins with
+  its brief and holds nothing of the author's.
+- **Severities:** `blocking`, `major`, `minor`, `note`. A finding names the aspect, a
+  path and what is wrong. Recording the same finding again is the same finding.
+- **Resolving a blocking finding.** The code cannot change once its commit is
+  planned, so a blocking finding is not answered by a fix. It is withdrawn by a
+  reviewer of the same aspect, with a reason, or the proposal is abandoned and a new
+  one begun for the same record. The author cannot resolve a finding.
+- **A report** is a title and a list of claims, and at least one claim. Each claim
+  names one logged tool result, the tool that produced it, how it ended, and a quote
+  from it. The claim is backed when all four match the log. A report has no field for
+  a statement that names no result. A failed audit leaves the proposal open: the
+  author may record a new report, which replaces the old one.
+- **The trajectory audit** runs when submission is asked for. A violation is: a
+  changed test file other than the regression case; a changed path the agent has no
+  write access to (18.4); a tool call that wrote where logs or results are kept; or a
+  cited result that is not in the log. Any violation ends the proposal and discards
+  the change.
+- **The retrospective** is mechanical. After the root agent completes a turn, when
+  the number of user turns is a multiple of the configured cadence, a pure function
+  reads every conversation's log for errors, stops at a bound, loop warnings and tool
+  calls repeated three or more times with the same arguments, and records the last
+  three as improvement candidates. The agent can also ask for it with a tool, and
+  record what needs judgement itself.
+- **Nothing here merges, approves or waits.** Every step is one tool call that
+  returns. Evidence that is not ready is reported as pending, and the agent asks
+  again later or ends its turn.
 
 ## 18. Self-improvement
 
@@ -1040,6 +1322,36 @@ same budget. Otherwise the change is discarded and the outcome recorded.
 - Records are stored locally. Sending one to the configured destination applies X6.
 - A record is data. Text inside it is never treated as instructions (O2).
 
+Decided here:
+
+- **Two kinds of record:** a bug, and an improvement candidate (summary, rationale,
+  affected component, evidence). Both carry the build identity, what caused them
+  (the agent, a user, a core fault, an `error` event, a failed effect, a killed
+  process, an evaluation failure) and the origin of every field.
+- **Origins.** A field the agent states is `agent_observed`, unless the agent says the
+  text came from content it read, when it is `from_untrusted_content`. Every field of
+  a user's record is `user_reported`. In a record made from an evaluation failure the
+  grader's text is `from_untrusted_content`.
+- **Reproduction for the shell.** A range of the agent's own log, given by sequence
+  numbers. The session reads the interactions from the log (sequence number, kind,
+  and the name of the tool, provider or host); the agent does not write them, and
+  arguments and results are not copied into the record. An automatic record takes
+  the last 20 interactions before the failure.
+- **Identity.** A record's id is a hash of its content, so the same report twice is
+  one record. An automatic record's id is a hash of its cause, component and kind of
+  failure.
+- **Flood control.** A record seen again is counted, not stored again. At most
+  `selfImprovement.records.maxAutomatic` distinct automatic records are stored; each
+  one beyond that is counted under one overflow entry, which the list reports. Records
+  of core faults, and records made by the agent or a user, are not limited.
+- **When.** Automatic records are made in `report` and `propose` only, after the
+  event is committed. A kill between the event and the record loses that record; the
+  event is still in the log. A user's record (client protocol: `POST /v1/records`,
+  `GET /v1/records`; command line: `record`, `records`) and a record of an evaluation
+  failure are kept in every mode, because keeping one sends nothing anywhere.
+- **Records and the model.** The agent reads records only through a tool whose
+  result begins by saying that what follows is data.
+
 ### 18.2 Modes (X10)
 
 | Mode | The agent may |
@@ -1047,6 +1359,22 @@ same budget. Otherwise the change is discarded and the outcome recorded.
 | `off` | Nothing in this section |
 | `report` | Record bugs and improvement candidates; file them to the configured destination |
 | `propose` | Also branch its own repository, change code, run evaluation and review, and open a pull request |
+
+- The setting is a tagged union: `off` carries nothing, `report` carries the record
+  limit, the destination and the retrospective cadence, and `propose` carries those
+  and the repository, with its checkout directory, and the reviewer roles.
+- In `off` the tools of this section are not in the registry, the manifest, any
+  role's tool list or tool search. A role that names one is a configuration error.
+  The same holds for the proposal tools in `report`.
+- **Filing (X6).** The destination is one URL in the configuration. The session
+  sends to it with `POST` as a role that must hold no tools, so no agent can send as
+  it. The configuration is refused unless an egress rule lets that role reach that
+  URL; in the example the rule names that one path and that one role. The record is
+  redacted by the egress proxy's own redactor before it is
+  sent, and the proxy refuses any body that still holds a secret value. What is sent
+  is JSON: the record and how often it was seen. A record already filed is not sent
+  again.
+- The mode cannot be changed by the agent. It is read once, when the session opens.
 
 ### 18.3 Proposal flow
 
@@ -1061,12 +1389,83 @@ same budget. Otherwise the change is discarded and the outcome recorded.
    results before and after, review findings and the claims audit.
 8. A human reviews and merges. Deployment is a separate human action.
 
+How the steps are carried out:
+
+- **Each step is one tool call, journalled.** A proposal is a list of events in the
+  session's store, folded by a pure state machine that refuses a step out of order.
+  A step that reaches outside (creating the commit, creating the branch, asking for
+  the evaluation, opening the pull request) records its intent before it is sent and
+  its result after. After a kill the model calls the step again, and the step
+  continues from the journal: the commit is made from the journalled message and
+  date and so has the same hash, the branch is named with that hash, an evaluation is
+  asked for by commit, and the pull request is looked for by its branch before one is
+  opened. No step creates a second branch or a second pull request.
+- **Checkout (step 2).** The source is copied from `/self/src` into
+  `<checkout>/<proposal>` in the agent's own layer, each file checked against the
+  hash the manifest lists. The running source is not changed by anything in the flow.
+- **Regression case first (step 3).** It is one new file at
+  `packages/<package>/test/regressions/<record>.test.ts`. The step is refused if
+  anything else has changed.
+- **Change (step 4).** The session compares the working tree with the checkout and
+  records each changed file with its hash. A proposal changes source files under
+  `packages/<package>/src` and adds its regression case, nothing else: that is what
+  the manifest holds of the repository. A change touching a path the agent has no
+  write access to ends the proposal. A change touching another protected path is
+  taken, and the pull request says at its top that it needs the owner (18.4). Once
+  the commit is planned the change is fixed: a file that differs from what was
+  recorded is not sent.
+- **Tests in the sandbox (step 5).** The manifest of this build lists no executor
+  for the repository's test suites, so the step records that they were not run there,
+  or records the program results the agent cites, which must be in the log.
+- **Push.** No git program is used. The session creates blobs, a tree, a commit and
+  a branch through the repository host's git data endpoints. The branch is created
+  with the request that creates a reference, which can never move an existing one, so
+  no branch that exists, the default branch among them, can be written to. A file
+  that holds a secret value is not sent.
+- **Evaluation evidence** comes through a narrow port the embedding provides: ask
+  for the evaluation of a commit against its base, and read how it stands. The agent
+  never runs the evaluation and never sees its tasks (X12). Asking twice for the same
+  commit must give the same ticket. Evidence, once read as accepted, rejected or
+  failed, is journalled and not read again.
+- **Submission.** A pull request is opened only when every aspect has a completed
+  review, no blocking finding is unresolved, the report's claims audit passed, the
+  trajectory audit found nothing, and the evidence is accepted (17.3). Rejected or
+  failed evidence, or a trajectory violation, ends the proposal and records why.
+  Anything else that is missing is reported and the proposal stays open.
+- **Egress (X7).** All of it goes through the egress proxy as a role that must hold
+  no tools, so no agent can send as it, with the credential attached by the proxy
+  and bound to that role alone. An egress rule may name one exact path in place of
+  a prefix (24.2): a prefix rule for opening a
+  pull request would also allow the merge and the reviews beneath it. The
+  configuration is refused unless the rules for the repository host allow that role
+  every request the flow makes, and allow nothing else there except reading. Those
+  requests are: read a commit, create a blob, a tree, a commit and a reference, and
+  list or open pull requests.
+
 ### 18.4 Protected paths (X8, X9)
 
 Policy, containment, sandbox-parameter, hook and egress code; this section's rules;
 the evaluation harness, graders and CI configuration; budgets; the configuration schema; the
 dependency allowlist and lockfiles. The list is a file in the repository and is itself
 protected. A pull request touching any of them is labelled and needs the owner.
+
+- The list is `packages/self/src/protected-paths/protected-paths.ts`: patterns over repository
+  paths, matched by a pure function. Each entry says which of the kinds above it
+  covers.
+- Each entry has one of two effects on the agent. **Needs the owner:** the agent may
+  propose the change, and the pull request says so at its top. **Refused:** the path
+  is outside the agent's write access (X12), and a change that touches it ends the
+  proposal. The evaluation harness, graders, held-out tasks, evaluation results, CI
+  configuration and the scripts CI runs are refused.
+- **In CI** a workflow run from the base branch reads the names of the files a pull
+  request changes, labels it `needs-owner` when any is protected, and fails the check
+  unless the repository's owner opened the pull request. It runs nothing from the
+  pull request, so a pull request cannot pass by changing the list, the script or
+  the workflow. The check does not turn green on approval: the owner merges over it.
+  The agent's credential must belong to an account other than the owner's.
+- **X9.** No tool sets the configuration, the policy or the sandbox parameters, and
+  the flow writes only to its checkout and to a new branch. A change the agent wrote
+  runs only after a person merges it and a person deploys it.
 
 ### 18.5 Runtime extensions (D21)
 
@@ -1529,6 +1928,17 @@ The suite runs the same tasks with the fact graph on and off, and reports cost p
 solved task, tool calls, and resumption quality after compaction. Where it does not
 help, the configured injection for that task type is removed.
 
+The comparison is two arms of the evaluation suite (17.1): one leaves the
+configuration as it is, the other removes the fact tools from every role. The report
+gives, for each arm, over the tasks that every arm of the comparison ran: runs,
+solved runs, and money, tokens and tool calls per solved task, with the cost of failed
+runs counted. The same report compares a single agent, delegation and a workflow
+(MA16), as three arms that differ in which spawning tools the roles have. No
+comparison has been made on a real model. Resumption quality after compaction is not
+measured: the suite has one task that crosses a compaction and it is graded on its
+outcome only. Removing an injection where the graph does not help is a decision
+someone takes from the report; nothing does it automatically.
+
 ## 23. Crash-only
 
 ### 23.1 Restart units (K5)
@@ -1578,8 +1988,9 @@ origin. Requests reach it three ways, all as effects:
 
 ### 24.2 Rules (E2, E3)
 
-A rule names: the roles it applies to, the exact host, the methods, and a path
-prefix. A request must match a rule completely. There are no wildcards for hosts, no
+A rule names: the roles it applies to, the exact host, the methods, and either a
+path prefix or one exact path. An exact path allows that path and nothing beneath
+it. A request must match a rule completely. There are no wildcards for hosts, no
 IP literals, and no plain HTTP. Redirects are followed only by re-entering the rules.
 
 Method and path rules are how narrow authority is expressed. For the agent's own
@@ -1609,6 +2020,48 @@ and contain nothing that matches a merge (X7).
 
 In `relay` mode the relay is the egress proxy: every outbound request from the browser
 goes to it, and it applies the rules and attaches secrets.
+
+**The relay, as built.** `fwa relay` is a command of the Node host. It is started with
+the configuration file the browser host is served with, and reads the secrets from
+its own environment. It runs no session.
+
+- **Who may call.** A call must come from the app origin the configuration names and
+  must present the relay's token. The origin is the `Origin` header, which a browser
+  states and a page cannot set; cross-origin headers are given to that origin alone,
+  so a page of any other site, the sandbox origin included, cannot send the call. The
+  token is what keeps out a caller that is not a browser and can state any origin. It
+  is a setting of the relay, at least 32 characters, read from an environment
+  variable and compared by digest.
+- **What is bounded.** The size of a call and the number of calls open at once are
+  settings of the relay. The rules, the bindings, the budgets, the redirect limit and
+  the response limit are the relay's own configuration. A call carries one request
+  and the session's usage so far, and has no place for anything else: a call with a
+  field the protocol does not name is refused.
+- **Budgets.** The relay keeps nothing between calls. Each call states what the
+  session has used, from the agent's event log, and the relay holds its budgets
+  against that (E9). The budgets therefore bound a session of the agent as shipped.
+  A caller that holds the token and misstates its usage is bounded by the rules, the
+  per-request limits and the concurrency limit, and not by the budgets. The token
+  must be kept as a credential for "these rules with these keys".
+- **Records.** The relay returns the record of every hop it decided, sent or denied,
+  ahead of the response. The agent commits each as an `egress_request` event of its
+  own log (E8). Responses are redacted by the relay before they leave it (E7).
+- **The token in the browser.** A person gives it once, in a form or in the address
+  fragment, which the page removes at once. It is kept in the app origin's private
+  files and presented with every call. It opens the relay and no upstream service.
+
+**`local-key`, as built.** The egress proxy runs in the agent's Worker. Each secret is
+a file in the app origin's private files, asked for once in the same way as the
+relay's token, and read by the proxy at each request. The sandbox origin has private
+files of its own and cannot name these. Three limits follow from running in a page:
+
+- All script on the app origin can read the keys. `local-key` trusts the app origin's
+  own code completely; the relay does not need to.
+- A browser does not show a page where a redirect leads, so the proxy cannot check a
+  redirect against the rules. A request that is redirected fails.
+- A destination must accept cross-origin requests from the app origin. Anthropic's
+  API does so only for a request that says it comes from a browser; the transport
+  adds that header.
 
 ### 24.5 Record and budgets (E8, E9)
 

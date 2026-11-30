@@ -324,6 +324,7 @@ async function measure(language: IndexedLanguage, generate: (i: number) => Gener
     },
     providers: [script.provider],
     telemetry: silentTelemetry,
+    evaluation: none,
     notify: () => undefined,
     diagnostics: (text) => process.stderr.write(text),
   });

@@ -17,7 +17,7 @@
 
 import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
-import type { BlockStore, SqlRow, SqlValue, Statement, TransactionEnd } from '../../workspace-host/src/block-store.ts';
+import type { BlockStore, SqlRow, SqlValue, Statement, TransactionEnd } from '../../workspace-host/src/fs/block-store.ts';
 
 /** The parts of the platform's storage interface this store uses. */
 export interface SqlCursor {

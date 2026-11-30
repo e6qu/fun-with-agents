@@ -128,7 +128,7 @@ test('a role without the skills index tool gets no index call', () => {
 });
 
 const host = must(HostName.parse('api.example.com'));
-const RULES: readonly EgressRule[] = [{ id: 'api', roles: [roleName('lead')], host, methods: ['GET'], pathPrefix: '/v1' }];
+const RULES: readonly EgressRule[] = [{ id: 'api', roles: [roleName('lead')], host, methods: ['GET'], path: { kind: 'Prefix', prefix: '/v1' } }];
 const NONE: ExtensionNeeds = { tools: [], paths: [], egress: [] };
 
 test('extension needs: every tool, path and egress need must be covered by the loading role (D21, 18.5)', () => {

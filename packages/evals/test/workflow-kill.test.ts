@@ -14,7 +14,7 @@ import { ActorId } from '@fwa/core';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProviderByAgent } from '../src/index.ts';
 import { open, settled, tempDirectory, text } from './support.ts';
 
-const driver = fileURLToPath(new URL('../src/crash-driver.ts', import.meta.url));
+const driver = fileURLToPath(new URL('../src/drivers/crash-driver.ts', import.meta.url));
 const config = exampleConfig(DEFAULT_EXAMPLE);
 
 const common = {

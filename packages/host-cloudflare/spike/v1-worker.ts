@@ -3,7 +3,7 @@
 // One Durable Object is one SQLite database, so each conformance case, which
 // needs a database of its own, runs in an object of its own.
 
-import { conformanceCases } from '../../workspace-host/src/conformance.ts';
+import { conformanceCases } from '../../workspace-host/src/fs/conformance.ts';
 import { durableObjectBlockStore } from './do-store.ts';
 import type { DurableStorage } from './do-store.ts';
 

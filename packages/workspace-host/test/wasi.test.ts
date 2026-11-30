@@ -14,7 +14,7 @@ import type { SyncFs } from '@fwa/core';
 import { describeWasiRefusal, prepareWasi, runWasi } from '@fwa/wasm-tools';
 import type { WasiEnd, WasiProgram } from '@fwa/wasm-tools';
 import { WorkspaceFs } from '../src/index.ts';
-import { openNodeBlockStore } from '../src/node-store.ts';
+import { openNodeBlockStore } from '../src/fs/node-store.ts';
 
 const fixture = (name: string): Uint8Array => readFileSync(new URL(`../../wasm-tools/test/fixtures/wasi/${name}`, import.meta.url));
 

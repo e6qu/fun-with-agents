@@ -5,7 +5,7 @@
 #
 #   build/wasi/build.sh                 build and check the results against pins.json
 #   build/wasi/build.sh --update-pins   build and record the results in pins.json,
-#                                       dist/<tool>.wasm.sha256 and src/wasi-tools-pin.ts
+#                                       dist/<tool>.wasm.sha256 and src/wasi/wasi-tools-pin.ts
 #
 # Inputs, all pinned in ../../pins.json and verified before use:
 #   - each tool's source archive (sha256 of the archive)
@@ -373,5 +373,5 @@ node --input-type=commonjs -e '
       "",
     ].join("\n"),
   );
-' "$pins" "$(sha256_of "$here/cwd.c")" "$record" "$package/src/wasi-tools-pin.ts"
-echo "build.sh: updated pins.json, dist/*.wasm, dist/*.wasm.sha256 and src/wasi-tools-pin.ts" >&2
+' "$pins" "$(sha256_of "$here/cwd.c")" "$record" "$package/src/wasi/wasi-tools-pin.ts"
+echo "build.sh: updated pins.json, dist/*.wasm, dist/*.wasm.sha256 and src/wasi/wasi-tools-pin.ts" >&2

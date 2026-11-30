@@ -23,6 +23,8 @@
         "shell",
         "run_command",
         "install",
+        "git_fetch",
+        "git_push",
         "web_fetch",
         "spawn",
         "spawn_workflow",
@@ -406,6 +408,16 @@
   "pythonWheels": {
     "baseUrl": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/"
   },
+  "git": {
+    "maxPackBytes": 10000000,
+    "fetchDepth": 1,
+    "maxDeltaDepth": 50,
+    "maxUnpackedBytes": 200000000,
+    "identity": {
+      "name": "fwa agent",
+      "email": "agent@fwa.invalid"
+    }
+  },
   "hooks": [],
   "egress": {
     "rules": [
@@ -528,6 +540,9 @@
       }
     ]
   },
+  "browser": {
+    "kind": "NoBrowser"
+  },
   "bounds": {
     "modelTurnsPerUserTurn": 60,
     "modelTurnsPerSession": 500,
@@ -631,6 +646,24 @@
   },
   "selfImprovement": {
     "mode": "off"
+  },
+  "evaluation": {
+    "runs": 3,
+    "spendBudget": 20000000,
+    "acceptance": {
+      "minImprovement": {
+        "solveRate": 500,
+        "costPerSolved": 500,
+        "tokensPerSolved": 500,
+        "wallMsPerSolved": 500
+      },
+      "maxRegression": {
+        "solveRate": 200,
+        "costPerSolved": 1000,
+        "tokensPerSolved": 1000,
+        "wallMsPerSolved": 2000
+      }
+    }
   },
   "extensions": {
     "mcp": {

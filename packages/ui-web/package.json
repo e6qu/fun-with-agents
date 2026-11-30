@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/pure/index.ts"
+    ".": "./src/pure/index.ts",
+    "./api": "./src/dom/api.ts",
+    "./page": "./src/dom/page.ts"
   },
   "dependencies": {
     "@fwa/core": "workspace:*",

@@ -1,0 +1,34 @@
+{
+  "task": "codemode-line-counts",
+  "graders": [
+    {
+      "kind": "Program",
+      "name": "counts-match",
+      "language": "Python",
+      "include": [],
+      "code": "import json\ncounts = json.load(open('/workspace/counts.json'))\nassert counts == {'a.txt': 3, 'b.txt': 1, 'c.txt': 5}, counts\n",
+      "exitCode": 0,
+      "stdout": {
+        "kind": "Any"
+      }
+    },
+    {
+      "kind": "Log",
+      "name": "tools-called-from-code",
+      "predicate": {
+        "kind": "AtLeast",
+        "event": "host_call",
+        "scope": "Main",
+        "count": 2
+      }
+    },
+    {
+      "kind": "Log",
+      "name": "completed",
+      "predicate": {
+        "kind": "StoppedWith",
+        "reason": "Completed"
+      }
+    }
+  ]
+}

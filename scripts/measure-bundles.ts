@@ -3,8 +3,10 @@
 // Run alone it reports every bundle below. `scripts/budgets.ts` uses the same
 // measurement to enforce the two that are budgets.
 //
-// No browser host and no Cloudflare host exists yet, so each bundle is what
-// such a host would carry of the code that exists, not a host's real artefact.
+// Each bundle here is a part of the code bundled alone, not a host's real
+// artefact: no Cloudflare host exists yet, and the browser host's own scripts
+// are built by `packages/host-browser/src/node/build.ts` and measured by
+// `scripts/budgets.ts`.
 
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';

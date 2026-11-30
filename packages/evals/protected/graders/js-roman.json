@@ -1,0 +1,26 @@
+{
+  "task": "js-roman",
+  "graders": [
+    {
+      "kind": "Program",
+      "name": "roman-cases",
+      "language": "JavaScript",
+      "include": [
+        "/workspace/roman.js"
+      ],
+      "code": "const cases = [[1, 'I'], [4, 'IV'], [9, 'IX'], [14, 'XIV'], [40, 'XL'], [90, 'XC'], [400, 'CD'], [1994, 'MCMXCIV'], [3999, 'MMMCMXCIX']];\nfor (const [n, expected] of cases) {\n  const got = toRoman(n);\n  if (got !== expected) throw new Error('toRoman(' + n + ') gave ' + got);\n}\nfor (const bad of [0, 4000, 2.5]) {\n  let threw = false;\n  try { toRoman(bad); } catch (error) { threw = error instanceof RangeError; }\n  if (!threw) throw new Error('toRoman(' + bad + ') did not throw a RangeError');\n}\nreturn 'ok';",
+      "exitCode": 0,
+      "stdout": {
+        "kind": "Any"
+      }
+    },
+    {
+      "kind": "Log",
+      "name": "completed",
+      "predicate": {
+        "kind": "StoppedWith",
+        "reason": "Completed"
+      }
+    }
+  ]
+}

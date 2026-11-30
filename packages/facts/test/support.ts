@@ -17,7 +17,6 @@ import {
   IndexerName,
   IndexerVersion,
   LiteralText,
-  openNodeSqlStore,
   PositiveInt,
   PredicateDescription,
   PredicateName,
@@ -30,6 +29,8 @@ import {
   SystemGraphName,
   VariableName,
 } from '../src/index.ts';
+import { openNodeSqlStore } from '../src/store/node-sql.ts';
+import type { NodeSqlStore } from '../src/store/node-sql.ts';
 import type {
   AgentOrigin,
   Caller,
@@ -40,7 +41,6 @@ import type {
   FactError,
   FactEvent,
   GraphNode,
-  NodeSqlStore,
   Pattern,
   Projection,
   QueryLimits,

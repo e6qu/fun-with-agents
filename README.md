@@ -12,22 +12,42 @@ of truth; [docs/STATUS.md](docs/STATUS.md) says which parts are implemented.
 | Package | What it is |
 |---|---|
 | `core`, `codec` | The pure agent: domain types, `step` and `apply`, policy, run bounds, loop checks, context assembly, the directory and workflow actors; and the codecs for every wire shape |
-| `workspace-core`, `workspace-host` | The filesystem on SQLite with copy-on-write layers, and the process runner for QuickJS and Pyodide |
+| `workspace-core`, `workspace-host` | The filesystem on SQLite with copy-on-write layers, and the process runner for QuickJS, Pyodide and the WASI tools |
 | `egress` | The egress proxy: rules, secret attachment by destination, scanning, redaction, budgets |
 | `facts` | The fact graph: typed triples, a registered vocabulary, queries and the map view |
 | `codemode`, `self` | Code-mode stubs and prelude; the self-manifest and bug records |
 | `runtime` | The imperative shell every host shares: actor runner, session, configuration |
 | `tools`, `ext` | Built-in tools; the hook runner |
 | `provider-anthropic`, `provider-openai` | The two model adapters, each on its vendor's official SDK |
-| `python`, `wasm-tools` | Pyodide with a SQLite-backed filesystem; QuickJS built from source |
+| `python`, `wasm-tools` | Pyodide with a SQLite-backed filesystem; QuickJS and the WASI tools (`awk`, `sqlite3`) built from source, and the WASI host they run on |
 | `host-node` | The Node and Deno host: store, confined sandbox process, command line, HTTP server |
 | `host-cloudflare` | Spikes for the Cloudflare assumptions, run in local workerd. No host yet |
 | `ui-web` | The web client: a fold from events to what is shown, the graph layout, and the page |
-| `host-browser` | So far only the storage spike for assumption V3 |
-| `evals` | The scripted model and the end-to-end tests |
+| `host-browser` | The browser host: the agent in a Worker on the app origin, the sandbox on a second origin, and the server that builds and serves both |
+| `evals` | The scripted model, the end-to-end tests, and the evaluation suite with its harness (`protected/`) |
 
 The pure packages may not do I/O, read the clock, or use type assertions;
 `scripts/check-core.ts` enforces that.
+
+Inside a package, `src/` holds `index.ts` and one directory per concern:
+
+| Package | Directories of `src/` |
+|---|---|
+| `core` | `base` (brands, results, hashes, shapes), `agent` (events, state, `step`, `apply`, context), `control` (policy, bounds, loop checks, hooks), `delegation` (briefs, the judge, workflows, the directory), `domain` (types of the workspace, egress, tools, parameters) |
+| `runtime` | `session`, `client`, `realm`, `config`, `ports`, `store`, `improve` |
+| `tools` | `registry`, `workspace`, `agents`, `facts`, `git` |
+| `workspace-core` | `paths`, `content`, `layers`, `shell` |
+| `workspace-host` | `fs`, `shell`, `realm` |
+| `host-node` | `cli`, `session`, `realm`, `hosts`, `server`, `testing` |
+| `host-browser` | `node` (the server and the build), `web` (what runs in the browser) |
+| `egress` | `pure`, `proxy`, `relay` |
+| `ext` | `extensions`, `hooks`, `mcp` |
+| `self` | `manifest`, `protected-paths`, `proposal`, `review` |
+| `python` | `runtime`, `install` |
+| `wasm-tools` | `quickjs`, `plugin`, `wasi` |
+| `facts` | `pure`, `indexers`, `store` |
+| `evals` | `scripted`, `fixtures`, `drivers`; and `protected/` beside `src/` for the harness, graders and tasks |
+| `ui-web` | `pure`, `dom` |
 
 ## Development
 
@@ -48,7 +68,7 @@ bash scripts/fetch-test-wheels.sh
 ## Running it
 
 ```bash
-ANTHROPIC_API_KEY=... node packages/host-node/src/cli.ts run --config examples/config.claude.json --dir ./session "Write hello.py and run it."
+ANTHROPIC_API_KEY=... node packages/host-node/src/cli/cli.ts run --config examples/config.claude.json --dir ./session "Write hello.py and run it."
 ```
 
 `chat` in place of `run` gives a prompt; `log` prints the session's events. The
@@ -59,13 +79,13 @@ On Deno, a launcher works out the permissions from the configuration and starts 
 same command line with them:
 
 ```bash
-deno run --no-prompt --allow-read=examples/config.claude.json --allow-run="$(command -v deno)" packages/host-node/src/deno-launch.ts run --config examples/config.claude.json --dir ./session "Add a test for parseDate"
+deno run --no-prompt --allow-read=examples/config.claude.json --allow-run="$(command -v deno)" packages/host-node/src/cli/deno-launch.ts run --config examples/config.claude.json --dir ./session "Add a test for parseDate"
 ```
 
 `serve` runs the session behind an HTTP server and the web client (Node only):
 
 ```bash
-FWA_TOKEN=$(openssl rand -hex 24) ANTHROPIC_API_KEY=... node packages/host-node/src/cli.ts serve --config examples/config.claude.json --dir ./session --listen 127.0.0.1:8080 --token-env FWA_TOKEN --follow-queue 10000
+FWA_TOKEN=$(openssl rand -hex 24) ANTHROPIC_API_KEY=... node packages/host-node/src/cli/cli.ts serve --config examples/config.claude.json --dir ./session --listen 127.0.0.1:8080 --token-env FWA_TOKEN --follow-queue 10000
 ```
 
 Open `http://127.0.0.1:8080/` and give the page the token, or open

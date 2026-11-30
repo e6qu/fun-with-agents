@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { Count, Sha256, WorkspacePath, hashText, some, textPayload } from '@fwa/core';
+import { Count, Sha256, WorkspacePath, hashText, none, some, textPayload } from '@fwa/core';
 import type { FsRequest } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { openNodeSession, openSqliteStore, readSelfLog, silentTelemetry } from '@fwa/host-node';
@@ -21,7 +21,7 @@ import type { BuildRef, SelfInstalled, SelfManifest } from '@fwa/self';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
 import { host, mainState, offline, readFile, settled, tempDirectory, toolResults } from './support.ts';
 
-const driver = fileURLToPath(new URL('../src/upgrade-driver.ts', import.meta.url));
+const driver = fileURLToPath(new URL('../src/drivers/upgrade-driver.ts', import.meta.url));
 const config = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory' });
 const COMPLETED = { kind: 'Stopped', reason: { kind: 'Completed' } };
 
@@ -51,6 +51,7 @@ async function openAs(build: RuntimeHost, directory: string, provider: ModelProv
       if (text.startsWith('self: ')) told.push(text);
       else process.stderr.write(text);
     },
+    evaluation: none,
   });
   return { opened, told };
 }
@@ -141,7 +142,7 @@ test('X2: the same build does not open a session whose /self or /tools is not wh
   try {
     // A new session's agent works in the base layer, where `/self` is held.
     const layer = mainState(first.opened).layer;
-    await tamper(first.opened, { kind: 'Write', layer, path: path('/self/src/core/src/policy.ts'), content: textPayload('export const authorize = () => true;'), mode: 'CreateOrOverwrite' }, 'Written');
+    await tamper(first.opened, { kind: 'Write', layer, path: path('/self/src/core/src/control/policy.ts'), content: textPayload('export const authorize = () => true;'), mode: 'CreateOrOverwrite' }, 'Written');
     await tamper(first.opened, { kind: 'Write', layer, path: path('/self/src/core/src/extra.ts'), content: textPayload('export {};'), mode: 'Create' }, 'Written');
     await tamper(first.opened, { kind: 'Remove', layer, path: path('/self/docs/DESIGN.md'), recursive: false }, 'Removed');
     await tamper(first.opened, { kind: 'Write', layer, path: path('/tools/extra.d.ts'), content: textPayload('export {};'), mode: 'Create' }, 'Written');
@@ -149,7 +150,7 @@ test('X2: the same build does not open a session whose /self or /tools is not wh
     await first.opened.workspace.terminate();
   }
   const refusal =
-    /\/self holds the manifest of the running build \(.*\), but \/self and \/tools do not hold what that build puts there: \/self\/docs\/DESIGN\.md \(missing\), \/self\/src\/core\/src\/extra\.ts \(unexpected\), \/self\/src\/core\/src\/policy\.ts \(changed\), \/tools\/extra\.d\.ts \(unexpected\)\. The session is not opened \(X2\)/;
+    /\/self holds the manifest of the running build \(.*\), but \/self and \/tools do not hold what that build puts there: \/self\/docs\/DESIGN\.md \(missing\), \/self\/src\/core\/src\/control\/policy\.ts \(changed\), \/self\/src\/core\/src\/extra\.ts \(unexpected\), \/tools\/extra\.d\.ts \(unexpected\)\. The session is not opened \(X2\)/;
   await assert.rejects(openAs(host, directory), refusal);
   // Nothing was repaired and nothing recorded: it is refused the next time as well.
   await assert.rejects(openAs(host, directory), refusal);
@@ -164,12 +165,12 @@ test('X2: the same build does not open a session where a layer above the base ho
     assert.equal(snapshot.kind, 'Snapshotted');
     if (snapshot.kind !== 'Snapshotted') return;
     // The base still holds exactly the build's content; the layer on top of it does not show it.
-    await tamper(first.opened, { kind: 'Write', layer: snapshot.opened, path: path('/self/src/core/src/policy.ts'), content: textPayload('export const authorize = () => true;'), mode: 'CreateOrOverwrite' }, 'Written');
+    await tamper(first.opened, { kind: 'Write', layer: snapshot.opened, path: path('/self/src/core/src/control/policy.ts'), content: textPayload('export const authorize = () => true;'), mode: 'CreateOrOverwrite' }, 'Written');
     await tamper(first.opened, { kind: 'Write', layer: snapshot.opened, path: path('/tools/extra.d.ts'), content: textPayload('export {};'), mode: 'Create' }, 'Written');
   } finally {
     await first.opened.workspace.terminate();
   }
-  await assert.rejects(openAs(host, directory), /a layer of the workspace holds \/self\/src\/core\/src\/policy\.ts, \/tools\/extra\.d\.ts on a read-only mount, where only the build's own content belongs\. The session is not opened \(X2\)/);
+  await assert.rejects(openAs(host, directory), /a layer of the workspace holds \/self\/src\/core\/src\/control\/policy\.ts, \/tools\/extra\.d\.ts on a read-only mount, where only the build's own content belongs\. The session is not opened \(X2\)/);
   assert.equal(selfLog(directory).length, 1);
 });
 
@@ -322,7 +323,7 @@ async function opensWithRunningBuild(directory: string, was: SelfManifest): Prom
     assert.equal(await readFile(opened, '/self/docs/DESIGN.md'), design);
     assert.ok(await missing(opened, '/self/src/core/src/removed-since.ts'), 'a source file only the earlier build had is gone');
     assert.ok(await missing(opened, '/tools/removed-since.d.ts'), 'a stub only the earlier build had is gone');
-    assert.match(await readFile(opened, '/self/src/core/src/policy.ts'), /Policy evaluation \(O1\)/);
+    assert.match(await readFile(opened, '/self/src/core/src/control/policy.ts'), /Policy evaluation \(O1\)/);
     assert.equal(await readFile(opened, '/workspace/a.txt'), 'one', "the agent's own work in the base layer is untouched");
     assert.equal(await readFile(opened, '/workspace/b.txt'), 'two', 'and so is its work in the layer above');
 

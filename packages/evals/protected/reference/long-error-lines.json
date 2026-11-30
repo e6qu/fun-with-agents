@@ -1,0 +1,84 @@
+{
+  "task": "long-error-lines",
+  "runs": [
+    {
+      "arms": [
+        "baseline"
+      ],
+      "script": {
+        "kind": "Single",
+        "replies": [
+          {
+            "parts": [
+              {
+                "call": "c1",
+                "tool": "read_file",
+                "args": "{\"path\":\"logs/one.log\"}"
+              },
+              {
+                "call": "c2",
+                "tool": "read_file",
+                "args": "{\"path\":\"logs/two.log\"}"
+              },
+              {
+                "call": "c3",
+                "tool": "read_file",
+                "args": "{\"path\":\"logs/three.log\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "call": "c4",
+                "tool": "write_file",
+                "args": "{\"path\":\"errors.txt\",\"content\":\"ERROR disk quota exceeded on volume 7\\nERROR lost connection to replica 2\\nERROR certificate expires in 3 days\\n\"}"
+              }
+            ],
+            "inputTokens": 50000
+          }
+        ],
+        "afterCompaction": [
+          {
+            "parts": [
+              {
+                "say": "The three ERROR lines are in errors.txt."
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "call": "d1",
+                "tool": "read_file",
+                "args": "{\"path\":\"errors.txt\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "call": "d2",
+                "tool": "write_file",
+                "args": "{\"path\":\"errors.txt\",\"content\":\"ERROR disk quota exceeded on volume 7\\nERROR lost connection to replica 2\\nERROR certificate expires in 3 days\\nTOTAL 3\\n\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "say": "Added the total."
+              }
+            ],
+            "inputTokens": 100
+          }
+        ]
+      },
+      "judge": "VERDICT: PASS\nA scripted judge: it passes whatever it is shown."
+    }
+  ]
+}

@@ -4,7 +4,7 @@
 #
 #   build/quickjs/build.sh                 build and check the result against pins.json
 #   build/quickjs/build.sh --update-pins   build and record the result in pins.json,
-#                                          dist/quickjs.wasm.sha256 and src/quickjs-pin.ts
+#                                          dist/quickjs.wasm.sha256 and src/quickjs/quickjs-pin.ts
 #
 # Inputs, all pinned in ../../pins.json and verified before use:
 #   - the QuickJS source tarball (sha256 of the tarball)
@@ -287,7 +287,7 @@ node --input-type=commonjs -e '
 ' "$pins" "$(sha256_of "$here/quickjs-wasi.patch")" "$(sha256_of "$here/shim.c")" \
   "${sources[*]}" "${cflags[*]}" "${ldflags[*]}" "$output_sha256" "$output_bytes" "$output_gzip_bytes"
 
-cat > "$package/src/quickjs-pin.ts" <<EOF
+cat > "$package/src/quickjs/quickjs-pin.ts" <<EOF
 // Written by build/quickjs/build.sh --update-pins. Do not edit by hand.
 
 /** Version of the QuickJS sources that dist/quickjs.wasm is built from. */
@@ -296,4 +296,4 @@ export const quickJsVersion = '$quickjs_version';
 /** SHA-256 of dist/quickjs.wasm, lower-case hex. The same value is in pins.json. */
 export const quickJsWasmSha256 = '$output_sha256';
 EOF
-echo "build.sh: updated pins.json, dist/quickjs.wasm, dist/quickjs.wasm.sha256 and src/quickjs-pin.ts" >&2
+echo "build.sh: updated pins.json, dist/quickjs.wasm, dist/quickjs.wasm.sha256 and src/quickjs/quickjs-pin.ts" >&2

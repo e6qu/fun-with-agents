@@ -1,0 +1,24 @@
+{
+  "task": "py-median",
+  "graders": [
+    {
+      "kind": "Program",
+      "name": "median-cases",
+      "language": "Python",
+      "include": [],
+      "code": "import sys\nsys.path.insert(0, '/workspace')\nfrom stats import median\nassert median([3, 1, 2]) == 2\nassert median([4, 1, 3, 2]) == 2.5\nassert median([5]) == 5\ntry:\n    median([])\nexcept ValueError:\n    pass\nelse:\n    raise AssertionError('an empty list must raise ValueError')\n",
+      "exitCode": 0,
+      "stdout": {
+        "kind": "Any"
+      }
+    },
+    {
+      "kind": "Log",
+      "name": "completed",
+      "predicate": {
+        "kind": "StoppedWith",
+        "reason": "Completed"
+      }
+    }
+  ]
+}

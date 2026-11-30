@@ -4,7 +4,7 @@
 import { LayerId, Millis, textPayload, WorkspacePath } from '@fwa/core';
 
 import { WorkspaceFs } from '../src/index.ts';
-import { openNodeBlockStore } from '../src/node-store.ts';
+import { openNodeBlockStore } from '../src/fs/node-store.ts';
 
 const file = process.argv[2];
 if (file === undefined) throw new Error('usage: killed-writer.ts <database file>');
