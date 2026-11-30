@@ -59,25 +59,25 @@ a scripted model or a fake network transport, so nothing here needed a key.
 | V1 | Not tested | Needs the Cloudflare host. |
 | V2 | Partly | QuickJS is 591 KB raw, 249 KB gzipped, with no WASI imports. CPU and memory on Cloudflare are not measured. |
 | V3 | Not tested | Needs the browser host. |
-| V4 | Not tested | Deno is not installed where this was built. |
+| V4 | Confirmed | Deno 2.9.6's built-in SQLite passes the same 41 workspace tests as Node's, run with `deno test -A --no-check packages/workspace-host/test/node.test.ts`. This is not yet part of CI. |
 | V5 | Confirmed on Node | 10,000 files, 50 MiB: grep over everything in about 0.4 s cold, page cache at its 8 MiB limit. Process RSS on Node is not bounded by the cache budget (SQLite and V8 allocate per read); to be re-checked on Cloudflare. `packages/workspace-host/bench/v5.ts`. |
-| V6 | Not tested | Bundle and startup-heap size of the two SDKs are not measured. |
+| V6 | Size confirmed, heap not measured | The whole agent side (runtime, tools, egress, both adapters with their SDKs) is 239 KiB gzipped, 24% of the 1 MB Worker budget; the core alone is 26 KiB, 18% of its 150 KB budget. `scripts/measure-bundles.ts`. Startup heap is not measured. |
 | V7 | Confirmed on Node | numpy imports from site-packages on the SQLite-backed filesystem in a fresh interpreter. |
 | V8 | Confirmed, cooperative only | Deadline through the interpreter's interrupt check and a ceiling on wasm memory growth, both from the same thread. Long C-level calls (`time.sleep`, large numpy operations) are not interrupted; the hard kill covers them, as 7.1 expects. Memory outside the wasm heap is not covered by the ceiling. |
-| V9 | **False on Node 24, true on Node 25 and later.** Deno not tested | Node 24's permission model does not deny network access. The owner chose Node 26 as the minimum; P3 was changed. |
+| V9 | **False on Node 24, true on Node 25 and later, true on Deno 2.9** | Node 24's permission model does not deny network access. The owner chose Node 26 as the minimum; P3 was changed. Deno without network, run, FFI and environment permissions denies all of them and files outside the granted directory. Deno still lets the process start worker threads; a worker has no more permissions than its parent. |
 | V10 | Not tested | Needs the Cloudflare host. Pyodide with numpy is about 8.9 MiB compressed against the 10 MB budget. |
 | V11 | Half | Type-checking the core inside QuickJS works: 6 to 8 s and about 107 MiB of wasm memory for 27 files. Running the core tests inside the sandbox is not done. That memory is tight for Cloudflare. |
 | V12 | Measured | Parsing 1,000 TypeScript files in QuickJS takes 30 to 40 s in 60 MiB. Whether that is "inside the executor limits" depends on the configured time limit. The Python indexer is not measured. |
 | V13 | Confirmed | Both SDKs take an injected `fetch` and a placeholder key. Neither sends an idempotency key by itself; the adapters add the header. Whether Anthropic's API deduplicates on it is not verified. |
 
-M0's exit criterion is "every assumption confirmed". It is not met: V1, V3, V4, V6
-and V10 need hosts that do not exist yet.
+M0's exit criterion is "every assumption confirmed". It is not met: V1, V3 and V10
+need hosts that do not exist yet, and V6, V11 and V12 are only partly measured.
 
 ## Milestones
 
 | # | State |
 |---|---|
-| M0 | Repo and CI in place. Spikes done for V2, V5, V7, V8, V9, V11 (half), V12, V13. |
+| M0 | Repo and CI workflow in place. Spikes done for V2, V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow has not run yet: GitHub has kept every run queued. |
 | M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Not done: the browser host, the relay, the evaluation harness beyond the tests, a run against live models. |
 | M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. Not done: the shell and its command language, WASI tools, the host-side package `install` tool (its pure parts exist in `python`), numpy through the agent end to end. |
 | M3 | Compaction, offload, and the fact graph with its tools, vocabulary and map view work on Node. Not done: the two code indexers and `facts_index`, configured injection of fact queries into context (F7), the system graph (F8), memory tools, handoff mode, prompt-cache measurements, and the with/without-facts cost comparison. |
