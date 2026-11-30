@@ -1,0 +1,35 @@
+{
+  "task": "codemode-line-counts",
+  "runs": [
+    {
+      "arms": [
+        "baseline"
+      ],
+      "script": {
+        "kind": "Single",
+        "replies": [
+          {
+            "parts": [
+              {
+                "call": "c1",
+                "tool": "run_code",
+                "args": "{\"code\":\"const listed = await tools.glob({ pattern: 'data/*.txt' });\\nconst counts = {};\\nfor (const path of listed.paths) {\\n  const found = await tools.grep({ pattern: '^', path });\\n  counts[path.split('/').pop()] = found.matches.length;\\n}\\nawait tools.write_file({ path: 'counts.json', content: JSON.stringify(counts) });\\nreturn counts;\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "say": "counts.json holds the line counts."
+              }
+            ],
+            "inputTokens": 100
+          }
+        ],
+        "afterCompaction": []
+      },
+      "judge": "VERDICT: PASS\nA scripted judge: it passes whatever it is shown."
+    }
+  ]
+}

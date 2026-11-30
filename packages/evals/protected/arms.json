@@ -1,0 +1,138 @@
+{
+  "arms": [
+    {
+      "name": "baseline",
+      "description": "The configuration as it is given.",
+      "appliesTo": {
+        "kind": "AllTasks"
+      },
+      "changes": []
+    },
+    {
+      "name": "with-facts",
+      "description": "The fact graph on: the configuration as it is given, on the fact-graph tasks.",
+      "appliesTo": {
+        "kind": "Types",
+        "types": [
+          "FactGraph"
+        ]
+      },
+      "changes": []
+    },
+    {
+      "name": "without-facts",
+      "description": "The fact graph off: no role has a fact tool and nothing is injected from the graph.",
+      "appliesTo": {
+        "kind": "Types",
+        "types": [
+          "FactGraph"
+        ]
+      },
+      "changes": [
+        {
+          "kind": "RemoveTools",
+          "tools": [
+            "facts_assert",
+            "facts_retract",
+            "facts_verify",
+            "facts_register",
+            "facts_query",
+            "facts_neighbours",
+            "facts_path",
+            "facts_map",
+            "facts_search",
+            "facts_vocabulary",
+            "facts_index"
+          ]
+        },
+        {
+          "kind": "Set",
+          "path": [
+            "injectedFacts"
+          ],
+          "json": "[]"
+        }
+      ]
+    },
+    {
+      "name": "single",
+      "description": "One agent: no role can spawn, wait for or merge another.",
+      "appliesTo": {
+        "kind": "Types",
+        "types": [
+          "MultiAgent"
+        ]
+      },
+      "changes": [
+        {
+          "kind": "RemoveTools",
+          "tools": [
+            "spawn",
+            "spawn_workflow",
+            "send",
+            "wait",
+            "cancel",
+            "list_agents",
+            "diff_child",
+            "merge_child"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "delegated",
+      "description": "Subagents by spawn, and no workflows.",
+      "appliesTo": {
+        "kind": "Types",
+        "types": [
+          "MultiAgent"
+        ]
+      },
+      "changes": [
+        {
+          "kind": "RemoveTools",
+          "tools": [
+            "spawn_workflow"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "workflow",
+      "description": "Workflows, and no single spawns.",
+      "appliesTo": {
+        "kind": "Types",
+        "types": [
+          "MultiAgent"
+        ]
+      },
+      "changes": [
+        {
+          "kind": "RemoveTools",
+          "tools": [
+            "spawn"
+          ]
+        }
+      ]
+    }
+  ],
+  "comparisons": [
+    {
+      "name": "fact-graph",
+      "requirement": "M3 exit, 22.9",
+      "arms": [
+        "with-facts",
+        "without-facts"
+      ]
+    },
+    {
+      "name": "delegation",
+      "requirement": "M4 exit, MA16",
+      "arms": [
+        "single",
+        "delegated",
+        "workflow"
+      ]
+    }
+  ]
+}

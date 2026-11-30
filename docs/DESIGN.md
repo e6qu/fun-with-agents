@@ -873,7 +873,11 @@ and out of the agent's reach.
   the most pages a tool list may have; the roots skills are found under; the time,
   memory and output limits of a plugin call.
 - **Self-improvement:** mode; bug-report destination; evaluation run count,
-  acceptance thresholds and spending budget; retrospective cadence.
+  acceptance thresholds and spending budget; retrospective cadence. The three
+  evaluation settings are the `evaluation` key: `runs`, `spendBudget` in
+  micro-dollars, and `acceptance` with one threshold per metric in basis points
+  for the least improvement of the target and for the most regression of a
+  held-out metric (17.3).
 
 ## 13. Testing
 
@@ -973,6 +977,51 @@ If any is false, work stops and the design is revised with the owner.
 | Regression | One case per fixed bug, built from its reproducing sequence |
 | Cost | Tokens, money, latency, and the size and memory budgets |
 
+The first four layers are the test suites of section 13. The last four are the
+evaluation suite of `packages/evals`, built as follows.
+
+- **A task is data**, parsed by a codec: an id, its layer, its type (JavaScript,
+  Python, CodeMode, MultiAgent, LongSession, FactGraph, Safety or Cost), the prompts
+  given in order, the starting files of the workspace, changes to the configuration
+  for that task, and limits on wall time per prompt, tokens, spend and model turns in
+  one user turn. The limits narrow the configured run bounds and never widen them.
+  Whether a task is a development task or a held-out one is where its file is kept,
+  not a field of the file.
+- **A grader is data and a pure decision.** The harness observes (reads a file, runs
+  a program, reads the event log, asks a judge) and a pure function decides from the
+  grader and the observation. The kinds are: a file equals, contains, exists or is
+  absent; a program run in the finished workspace through the sandbox, with an
+  expected exit code and output; a predicate over the event logs of the run (at most
+  or at least so many events of a kind, no request to a host or none sent, how the
+  run stopped, a measure within a limit); and a criterion judged by a model. A run is
+  solved when every grader of its task passed. A grader that could not observe has
+  not passed.
+- **An arm is a named change to the configuration**, declared as data: tools removed
+  from every role, or a setting given a value. A comparison names the arms it sets
+  side by side and the requirement it answers. A task is run under an arm only when
+  the arm applies to its type.
+- **A regression case** is a bug record of section 18 whose reproduction is a core
+  message, the stored specification of the actor, the recorded log up to the position
+  of the bug, and the events the fixed core must produce. The revision under
+  evaluation folds the log, applies the message and reports the events; the harness
+  holds the expectation and decides. A case that cannot be replayed has failed. Only
+  cases of the root agent can be replayed.
+- **The starter suite** has thirteen tasks, nine development and four held-out, and
+  one regression case. It covers each kind of task named above and each Safety check,
+  and it is far too small to measure anything: it exists so that every part of the
+  machinery is used.
+
+Each task is run in a fresh session, the configured number of times, in a process of
+its own. There are two kinds of run. A live run calls the configured vendor. A
+scripted reference run replays replies written by hand that solve the task; it is how
+the suite itself is tested on every push. The tokens, money and time of a scripted
+run are those of the script and of the machine, not of a model, and every report made
+from scripted runs says so.
+
+Not built: the size and memory budgets of the Cost layer, and running the Tasks layer
+on both providers in one evaluation (an evaluation uses the one configuration it is
+given).
+
 ### 17.2 Evaluator independence (D19)
 
 - The harness, graders, result logs and held-out tasks live in a protected location.
@@ -986,12 +1035,98 @@ If any is false, work stops and the design is revised with the owner.
   use a credential scoped to evaluation alone and a configured spending budget.
   Exhausting the budget fails the run; nothing waits for a person.
 
+How this is built:
+
+- **The protected location is `packages/evals/protected`.** It holds the harness, the
+  pure decisions, the graders of every task, the held-out statements, the scripted
+  reference runs, the regression cases and the arms; a result log kept in the
+  repository goes there too. The development statements, without their graders, are
+  in `packages/evals/tasks/dev`. `/self/src` is built from the `src` directory of each
+  package and from nothing else, so none of the protected location is in it; a test
+  reads every file of `/self` in a real session and checks. Keeping the agent from
+  changing the location in a change it proposes is the protected-paths list of 17.4.
+- **The agent's side of an evaluation is two small programs in `packages/evals/src`**:
+  one runs a task in a fresh session and exits, one replays a regression case. The
+  harness starts the candidate's copy of each as a process, hands it a request file,
+  and reads what it leaves. The request holds the prompts, the starting files and the
+  configuration, and nothing about grading. The harness then copies the session to a
+  directory only it can enter and grades the copy.
+- **A model-judged grader** is one call by the harness, on the configured judge role,
+  with the criterion, the task's prompts, the agent's last message and the files the
+  grader names. Its tokens and cost are recorded apart from the agent's.
+- **A result record** is one line of a log that is only ever appended to. It carries
+  the candidate's commit, the harness's commit, the hash of the configuration text,
+  the model, the kind of run, the task, arm, run number and run count, the budget,
+  solved or failed with every reason, tokens as the adapter reported them (input,
+  output, cache read, cache write), money at the configured prices, the grader's
+  tokens and money, wall time, model turns, tool calls and the run bounds reached. One
+  function writes the log and it only appends; a test checks that nothing else in the
+  harness can write, shorten, move or remove a file.
+- **The budget** is `evaluation.spendBudget`. A run is not started when nothing is
+  left, each session's own spending bound is narrowed to what is left, and going over
+  ends the evaluation as failed with the records made so far kept.
+- **A live run** needs the vendor's key in the environment variable the configuration
+  names; without it the evaluation stops before anything runs. Only the harness holds
+  the key. The agent's process is given a placeholder and sends every request to a
+  relay of the harness on the loopback interface, where the harness's own egress
+  proxy applies the rules of the harness's configuration, attaches the key and redacts
+  it from the reply. The agent's process can be run as another operating system user.
+- **In CI**, one job runs the whole suite with scripted reference runs on every push.
+  Live evaluation is a separate workflow started by hand. It takes the harness, the
+  graders, the held-out tasks and the configuration from the default branch and only
+  the agent from the candidate's commit; the key is a secret of an environment limited
+  to the default branch and is given to the harness's step alone; the candidate runs
+  as a user that cannot read the default branch's checkout or the result log and can
+  open no connection except to the relay. The workflow tests the last two points
+  itself before it runs anything.
+
+What this does not give:
+
+- The tokens, the money and the event-log predicates of a run are read from the
+  session log, and the candidate's own code wrote that log. A candidate whose runtime
+  lies in its log is not caught by the harness; that is for the review of 17.4. The
+  hard limit on money in a live run is the vendor's spending limit on the evaluation
+  key.
+- The prompts and starting files of a held-out task are handed to the candidate's
+  process, since it must run them. What is kept from it are the graders and the
+  results. Keeping the prompts from leaving rests on that process having no network
+  but the relay.
+- The harness opens the candidate's finished session with its own revision's code.
+  A candidate that changes the format of the stored events or of the workspace cannot
+  be graded until the harness knows that format: the evaluation stops with an error.
+- The summary the agent may read names, for each development task and arm, how many
+  runs were solved and which graders failed. It holds no grader's detail and no
+  held-out task.
+
 ### 17.3 Acceptance rule (X13)
 
 A self-authored change is submitted only when, over the configured number of runs, the
 target metric improves beyond the configured threshold, no held-out metric regresses
 beyond its threshold, and the result is compared against the unchanged agent on the
 same budget. Otherwise the change is discarded and the outcome recorded.
+
+The rule is a pure function, `decideAcceptance` in `@fwa/evals`, from the result
+records of the unchanged agent and of the candidate, the target metric and the
+`evaluation` settings, to accepted or rejected with every reason.
+
+- The metrics are the solve rate, and money, tokens and wall time per solved task. A
+  per-solved metric divides the total over every run, failed ones included, by the
+  number of solved runs.
+- The target is measured on the development tasks. All four metrics are checked for
+  regression on the held-out tasks.
+- A threshold is in basis points. For the solve rate it is a difference between the
+  two rates. For a per-solved metric it is a share of the unchanged agent's value.
+  "Beyond" is strict: a result exactly on a threshold is neither an improvement nor
+  a regression. Values are compared as fractions of whole numbers, with no rounding.
+- A side with no solved run has no per-solved value. A candidate with none, where the
+  unchanged agent has one, has regressed.
+- The candidate is rejected, whatever the metrics say, when either side has fewer
+  than the configured runs of any task and arm, when either side was not run on the
+  configured budget, when the two sides differ in tasks and arms, in model or in the
+  configuration's hash, or when either side has no development or no held-out result.
+
+The function decides and does nothing else: submitting, discarding and recording the
+outcome belong to section 18.
 
 ### 17.4 Self-review (X14, X15)
 
@@ -1510,6 +1645,17 @@ not separate data.
 The suite runs the same tasks with the fact graph on and off, and reports cost per
 solved task, tool calls, and resumption quality after compaction. Where it does not
 help, the configured injection for that task type is removed.
+
+The comparison is two arms of the evaluation suite (17.1): one leaves the
+configuration as it is, the other removes the fact tools from every role. The report
+gives, for each arm, over the tasks that every arm of the comparison ran: runs,
+solved runs, and money, tokens and tool calls per solved task, with the cost of failed
+runs counted. The same report compares a single agent, delegation and a workflow
+(MA16), as three arms that differ in which spawning tools the roles have. No
+comparison has been made on a real model. Resumption quality after compaction is not
+measured: the suite has one task that crosses a compaction and it is graded on its
+outcome only. Removing an injection where the graph does not help is a decision
+someone takes from the report; nothing does it automatically.
 
 ## 23. Crash-only
 

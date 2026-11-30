@@ -47,3 +47,31 @@ jobs:
       - name: Fetch the wheels the Python tests install
         run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
       - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test:deno
+
+  # The evaluation suite (design 17.1) with its scripted reference runs, on
+  # every push: it shows that the tasks, the graders and the runner work. The
+  # tokens and costs it prints are those of the scripts, not measurements of a
+  # model. Live evaluation is a separate workflow, started by hand (evaluate.yml).
+  evaluation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run every task under every arm once, with scripted reference runs
+        run: >
+          node packages/evals/protected/harness/cli-node.ts run
+          --config examples/config.claude.json --provider scripted
+          --set all --layer all --arm all --runs 1
+          --results "$RUNNER_TEMP/evaluation/results.jsonl" --work "$RUNNER_TEMP/evaluation/work"
+          --candidate . --candidate-commit git --isolation none
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scripted-evaluation-results
+          path: ${{ runner.temp }}/evaluation/results.jsonl
+          if-no-files-found: ignore

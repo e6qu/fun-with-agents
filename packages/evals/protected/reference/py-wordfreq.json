@@ -1,0 +1,35 @@
+{
+  "task": "py-wordfreq",
+  "runs": [
+    {
+      "arms": [
+        "baseline"
+      ],
+      "script": {
+        "kind": "Single",
+        "replies": [
+          {
+            "parts": [
+              {
+                "call": "c1",
+                "tool": "write_file",
+                "args": "{\"path\":\"wordfreq.py\",\"content\":\"import re\\nfrom collections import Counter\\n\\n\\ndef top_words(text, n):\\n    counts = Counter(re.findall(r'[a-z]+', text.lower()))\\n    return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))[:n]\\n\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "say": "wordfreq.py defines top_words(text, n)."
+              }
+            ],
+            "inputTokens": 100
+          }
+        ],
+        "afterCompaction": []
+      },
+      "judge": "VERDICT: PASS\nA scripted judge: it passes whatever it is shown."
+    }
+  ]
+}

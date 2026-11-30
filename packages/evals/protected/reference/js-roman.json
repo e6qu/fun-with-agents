@@ -1,0 +1,35 @@
+{
+  "task": "js-roman",
+  "runs": [
+    {
+      "arms": [
+        "baseline"
+      ],
+      "script": {
+        "kind": "Single",
+        "replies": [
+          {
+            "parts": [
+              {
+                "call": "c1",
+                "tool": "write_file",
+                "args": "{\"path\":\"roman.js\",\"content\":\"function toRoman(n) {\\n  if (!Number.isInteger(n) || n < 1 || n > 3999) throw new RangeError('out of range');\\n  const table = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];\\n  let out = '';\\n  for (const [value, numeral] of table) {\\n    while (n >= value) {\\n      out += numeral;\\n      n -= value;\\n    }\\n  }\\n  return out;\\n}\\n\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "say": "roman.js defines toRoman(n)."
+              }
+            ],
+            "inputTokens": 100
+          }
+        ],
+        "afterCompaction": []
+      },
+      "judge": "VERDICT: PASS\nA scripted judge: it passes whatever it is shown."
+    }
+  ]
+}

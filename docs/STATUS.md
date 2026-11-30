@@ -71,6 +71,17 @@ On Node 26, from source:
   the graph with its links, and any conversation live: messages, streamed text, tool
   cards with edits as diffs and program runs as terminal blocks, the todo list, and
   a workflow's nodes. A client detaches and reattaches by sequence number.
+- The evaluation suite (17.1 to 17.3, 22.9): thirteen tasks (nine development, four
+  held-out) and one regression case, each run in a fresh session in a process of its
+  own and graded by file checks, programs run in the finished workspace, predicates
+  over the event log and a judged criterion; arms as changes to the configuration,
+  with cost per solved task reported with and without the fact graph and for a
+  single agent, delegation and a workflow; an append-only result log; a spending
+  budget that ends the evaluation when it is exhausted; and the acceptance rule as a
+  pure function. With scripted reference runs every run of the starter suite is
+  solved (19 of 19 on Node 26, about a minute), in a CI job on every push. The
+  tokens and costs of those runs are the scripts' numbers, not measurements of a
+  model. See `packages/evals/protected/README.md`.
 
 ```bash
 pnpm install
@@ -168,10 +179,10 @@ alone.
 | # | State |
 |---|---|
 | M0 | Repo and CI workflow in place. Spikes done for V1, V2 and V10 (local workerd), V3 (Chromium), V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow runs both jobs on every push. |
-| M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Not done: the browser host, the relay, the evaluation harness beyond the tests, a run against live models. |
+| M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. The evaluation harness exists (see below). Not done: the browser host, the relay, a run against live models. |
 | M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. Not done: WASI tools, wheels that are shared libraries (so scipy cannot be installed). |
-| M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), the fact graph with its tools, vocabulary and map view, the two code indexers behind `facts_index`, and the system graph (F8) work on Node. Not done: prompt-cache measurements, and the with/without-facts cost comparison. |
-| M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: the cost comparison against a single-agent baseline (MA16), and a judge on a real model. |
+| M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), the fact graph with its tools, vocabulary and map view, the two code indexers behind `facts_index`, and the system graph (F8) work on Node. Not done: prompt-cache measurements. The with/without-facts cost comparison exists as two arms of the evaluation suite and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
+| M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: a judge on a real model. The cost comparison against a single-agent baseline (MA16) exists as three arms of the evaluation suite (single agent, delegation, workflow) and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). Not done: the Cloudflare host, so "the same task passes on every host" is shown for Node and Deno only; `serve` on Deno; a WebSocket transport; the file tree and an interactive terminal in the web client. |
 | M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
 | M7 to M8 | Not started. |
@@ -376,6 +387,32 @@ alone.
   whole agent process in the middle of a push or a fetch is tested on Node only; on
   Deno the kill tests are of the realm's part. Packs of more than a few megabytes,
   and the time a large unpack takes against `deadlines.runTool`, are not measured.
+- **A new required setting, `evaluation`** (run count, spending budget, and the
+  acceptance thresholds per metric, 17.3). Section 12 listed these under
+  self-improvement; they are a key of their own because the evaluation commands need
+  them and self-improvement is not built.
+- **The evaluation suite's protected location is `packages/evals/protected`**, and the
+  agent's part of a run is a separate process started from the candidate's
+  `packages/evals/src`. The design did not say where either lives.
+- **The acceptance rule's details were left open and are decided** (17.3): the four
+  metrics; the target measured on development tasks and every metric checked on
+  held-out tasks; thresholds relative to the unchanged agent, strict, in exact
+  arithmetic; rejection when the two sides differ in tasks, model, configuration or
+  budget.
+- **A regression case is replayed by the revision under evaluation**, in its own
+  process, and the harness decides from the events it reports. The one case in the
+  suite was recorded from a scripted session after the fix; it was not replayed
+  against the core as it was before the fix, so it is not shown to fail there.
+- **Evaluation, what is not verified.** No live evaluation has been made: there was
+  no key. The live path was run end to end against a stand-in for the vendor (the real
+  adapter, a separate agent process, the relay and the egress proxy), and the key was
+  in no file the run left. Running the agent's process as another user was tried by
+  hand as root with the user `nobody` and scripted runs; it is not in the test suite.
+  The live workflow (`.github/workflows/evaluate.yml`) has never run: its network
+  block, its closed checkout and its environment secret are as designed and untested.
+  The tokens, money and log predicates of a run come from the log the candidate's own
+  code wrote. The Cost layer measures tokens, money and time, not size or memory.
+  Resumption quality after compaction is not measured.
 
 ## Questions for the owner
 
@@ -405,5 +442,5 @@ came out of the Cloudflare spikes. No Cloudflare host is built until they are de
 ## Not started
 
 Browser, Cloudflare and wasmtime hosts; self-improvement
-in `report` and `propose` modes; the evaluation suite with graders and held-out tasks;
+in `report` and `propose` modes; an evaluation run on a real model;
 bundle-size and heap budgets in CI.

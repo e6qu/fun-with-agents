@@ -1,0 +1,46 @@
+{
+  "task": "cost-one-word",
+  "graders": [
+    {
+      "kind": "FileEquals",
+      "name": "spelling-fixed",
+      "path": "/workspace/greeting.txt",
+      "content": "Hello, world!\n"
+    },
+    {
+      "kind": "Log",
+      "name": "few-model-turns",
+      "predicate": {
+        "kind": "Within",
+        "measure": "ModelTurns",
+        "limit": 4
+      }
+    },
+    {
+      "kind": "Log",
+      "name": "few-tool-calls",
+      "predicate": {
+        "kind": "Within",
+        "measure": "ToolCalls",
+        "limit": 3
+      }
+    },
+    {
+      "kind": "Log",
+      "name": "few-tokens",
+      "predicate": {
+        "kind": "Within",
+        "measure": "Tokens",
+        "limit": 60000
+      }
+    },
+    {
+      "kind": "Log",
+      "name": "completed",
+      "predicate": {
+        "kind": "StoppedWith",
+        "reason": "Completed"
+      }
+    }
+  ]
+}

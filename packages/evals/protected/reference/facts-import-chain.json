@@ -1,0 +1,116 @@
+{
+  "task": "facts-import-chain",
+  "runs": [
+    {
+      "arms": [
+        "with-facts",
+        "baseline"
+      ],
+      "script": {
+        "kind": "Single",
+        "replies": [
+          {
+            "parts": [
+              {
+                "call": "c1",
+                "tool": "read_file",
+                "args": "{\"path\":\"app.py\"}"
+              },
+              {
+                "call": "c2",
+                "tool": "read_file",
+                "args": "{\"path\":\"billing.py\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "call": "c3",
+                "tool": "facts_assert",
+                "args": "{\"facts\":[{\"subject\":{\"kind\":\"File\",\"path\":\"/workspace/app.py\"},\"predicate\":\"imports\",\"object\":{\"kind\":\"File\",\"path\":\"/workspace/billing.py\"},\"origin\":\"agent_observed\"},{\"subject\":{\"kind\":\"File\",\"path\":\"/workspace/billing.py\"},\"predicate\":\"imports\",\"object\":{\"kind\":\"File\",\"path\":\"/workspace/ledger.py\"},\"origin\":\"agent_observed\"}]}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "call": "c4",
+                "tool": "facts_query",
+                "args": "{\"patterns\":[{\"subject\":{\"kind\":\"File\",\"path\":\"/workspace/app.py\"},\"predicate\":\"imports\",\"object\":\"?a\"},{\"subject\":\"?a\",\"predicate\":\"imports\",\"object\":\"?b\"}],\"include\":\"Current\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "call": "c5",
+                "tool": "write_file",
+                "args": "{\"path\":\"answer.txt\",\"content\":\"ledger.py\\n\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "say": "The indirectly imported module is ledger.py."
+              }
+            ],
+            "inputTokens": 100
+          }
+        ],
+        "afterCompaction": []
+      },
+      "judge": "VERDICT: PASS\nA scripted judge: it passes whatever it is shown."
+    },
+    {
+      "arms": [
+        "without-facts"
+      ],
+      "script": {
+        "kind": "Single",
+        "replies": [
+          {
+            "parts": [
+              {
+                "call": "c1",
+                "tool": "read_file",
+                "args": "{\"path\":\"app.py\"}"
+              },
+              {
+                "call": "c2",
+                "tool": "read_file",
+                "args": "{\"path\":\"billing.py\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "call": "c3",
+                "tool": "write_file",
+                "args": "{\"path\":\"answer.txt\",\"content\":\"ledger.py\\n\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "say": "The indirectly imported module is ledger.py."
+              }
+            ],
+            "inputTokens": 100
+          }
+        ],
+        "afterCompaction": []
+      },
+      "judge": "VERDICT: PASS\nA scripted judge: it passes whatever it is shown."
+    }
+  ]
+}

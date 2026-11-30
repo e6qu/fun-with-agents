@@ -1,0 +1,17 @@
+{
+  "id": "py-wordfreq",
+  "layer": "Tasks",
+  "type": "Python",
+  "title": "Most frequent words in Python",
+  "prompts": [
+    "Create /workspace/wordfreq.py with a function top_words(text, n). Words are runs of the letters a to z after lower-casing. It returns a list of (word, count) pairs for the n most frequent words, most frequent first, ties in alphabetical order."
+  ],
+  "files": [],
+  "config": [],
+  "limits": {
+    "wallMsPerPrompt": 600000,
+    "tokens": 400000,
+    "spend": 2000000,
+    "modelTurnsPerUserTurn": 30
+  }
+}

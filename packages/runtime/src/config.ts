@@ -23,6 +23,7 @@ import type {
   LoopChecks,
   LoopThreshold,
   MemorySetting,
+  MicroUsd,
   ModelRef,
   NonEmptyArray,
   PathRule,
@@ -67,6 +68,32 @@ export interface SecretSource {
 }
 
 export type SelfImprovementMode = 'off' | 'report' | 'propose';
+
+/**
+ * One threshold per evaluation metric, in basis points (hundredths of a percent).
+ * For the solve rate it is a difference between two rates; for the per-solved-task
+ * metrics it is a change relative to the unchanged agent's value.
+ */
+export interface MetricThresholds {
+  readonly solveRate: Count;
+  readonly costPerSolved: Count;
+  readonly tokensPerSolved: Count;
+  readonly wallMsPerSolved: Count;
+}
+
+/** What an evaluation run is held to (17.2, 17.3). */
+export interface EvaluationSettings {
+  /** How many times each task is run. The acceptance rule refuses results with fewer. */
+  readonly runs: Count;
+  /** What one evaluation run may spend in all, the graders' model calls included. Exhausting it fails the run. */
+  readonly spendBudget: MicroUsd;
+  readonly acceptance: {
+    /** The target metric must improve by more than this. */
+    readonly minImprovement: MetricThresholds;
+    /** A held-out metric that gets worse by more than this rejects the change. */
+    readonly maxRegression: MetricThresholds;
+  };
+}
 
 /** One tool of an MCP server that the agent may use. A tool the server offers and this list does not name does not exist for the agent. */
 export interface McpToolConfig {
@@ -172,6 +199,7 @@ export interface Config {
    */
   readonly acceptanceJudge: { readonly role: RoleName; readonly evidenceBytes: Count };
   readonly selfImprovement: { readonly mode: SelfImprovementMode };
+  readonly evaluation: EvaluationSettings;
   readonly extensions: ExtensionsConfig;
 }
 
@@ -309,6 +337,14 @@ const extensions: Codec<ExtensionsConfig> = fields<ExtensionsConfig>({
   plugins: fields({ wallMs: wire.count, memoryBytes: wire.count, outputBytes: wire.count }),
 });
 
+const metricThresholds: Codec<MetricThresholds> = fields<MetricThresholds>({ solveRate: wire.count, costPerSolved: wire.count, tokensPerSolved: wire.count, wallMsPerSolved: wire.count });
+
+export const evaluationSettings: Codec<EvaluationSettings> = fields<EvaluationSettings>({
+  runs: wire.count,
+  spendBudget: wire.microUsd,
+  acceptance: fields({ minImprovement: metricThresholds, maxRegression: metricThresholds }),
+});
+
 export const configCodec: Codec<Config> = fields<Config>({
   roles: nonEmptyList(roleDefinition),
   rootRole: wire.roleName,
@@ -339,6 +375,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   reviewer: wire.modelRef,
   acceptanceJudge: fields({ role: wire.roleName, evidenceBytes: wire.count }),
   selfImprovement: fields({ mode: oneOf(['off', 'report', 'propose']) }),
+  evaluation: evaluationSettings,
   extensions,
 });
 
@@ -420,6 +457,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   const judge = config.roles.find((role) => role.name === config.acceptanceJudge.role);
   if (judge === undefined) problems.push(`acceptanceJudge.role "${config.acceptanceJudge.role}" is not in the role catalogue`);
   else if (judge.tier !== 'lead') problems.push(`acceptanceJudge.role "${judge.name}" is in the ${judge.tier} tier; a judge must be in the lead tier`);
+  if (config.evaluation.runs < 1) problems.push('evaluation.runs must be at least 1');
   if (!/^https:\/\/[^/?#]+\/([^?#]*\/)?$/.test(config.pythonWheels.baseUrl)) problems.push('pythonWheels.baseUrl must be an https:// address that ends with "/" and has no query');
   const limits = config.git;
   if (limits.maxPackBytes < 1 || limits.fetchDepth < 1 || limits.maxDeltaDepth < 1 || limits.maxUnpackedBytes < 1) problems.push('git: every limit must be at least 1');
