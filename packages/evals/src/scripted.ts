@@ -76,3 +76,25 @@ export function scriptedProvider(name: ProviderName, script: readonly ScriptedRe
     },
   };
 }
+
+/** One script per agent, chosen by the agent id in the request's system prompt. For multi-agent sessions. */
+export function scriptedProviderByAgent(name: ProviderName, scripts: { readonly [agent: string]: readonly ScriptedReply[] }): Scripted & { readonly requestsOf: (agent: string) => ModelRequest[] } {
+  const providers = new Map<string, Scripted>();
+  for (const agent of Object.keys(scripts)) providers.set(agent, scriptedProvider(name, scripts[agent] ?? []));
+  const requests: ModelRequest[] = [];
+  return {
+    requests,
+    requestsOf: (agent) => providers.get(agent)?.requests ?? [],
+    provider: {
+      name,
+      call: async (request, context) => {
+        requests.push(request);
+        const match = /running on the \S+ host as agent "([^"]+)"/.exec(request.system);
+        const agent = match === null ? undefined : match[1];
+        const scripted = agent === undefined ? undefined : providers.get(agent);
+        if (scripted === undefined) return err({ kind: 'ProviderError', status: 500, detail: `there is no script for agent ${String(agent)}`, retried: 0 });
+        return scripted.provider.call(request, context);
+      },
+    },
+  };
+}

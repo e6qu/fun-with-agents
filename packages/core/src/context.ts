@@ -179,7 +179,7 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
         break;
       }
       case 'tool_result':
-        if (event.ref.kind === 'System' && event.outcome.kind === 'Succeeded') {
+        if (event.ref.kind === 'System' && event.ref.purpose === 'ProjectInstructions' && event.outcome.kind === 'Succeeded') {
           items.push({ kind: 'Data', label: 'Project instructions', content: event.outcome.content });
         }
         break;

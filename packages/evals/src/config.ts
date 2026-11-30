@@ -27,6 +27,13 @@ export const ALL_TOOLS = [
   'run_code',
   'run_python',
   'web_fetch',
+  'spawn',
+  'send',
+  'wait',
+  'cancel',
+  'list_agents',
+  'diff_child',
+  'merge_child',
   'recall',
   'self_describe',
   'self_config',
@@ -45,43 +52,53 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   modelTurnsPerUserTurn: 60,
 };
 
+const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat'];
+
+/** The shipped role catalogue (D39, 20.7). */
+function catalogue(options: ExampleOptions): object[] {
+  const model = {
+    provider: options.provider,
+    model: options.model,
+    maxOutputTokens: 16000,
+    effort: 'high',
+    pricing: { inputPerMillion: 4_000_000, outputPerMillion: 20_000_000, cacheReadPerMillion: 200_000, cacheWritePerMillion: 5_000_000 },
+  };
+  const paths = [
+    { prefix: '/workspace', access: 'ReadWrite' },
+    { prefix: '/memory', access: 'ReadWrite' },
+    { prefix: '/self', access: 'Read' },
+    { prefix: '/tools', access: 'Read' },
+    { prefix: '/.agent/offload', access: 'Read' },
+  ];
+  const role = (name: string, tier: string, instructions: string, tools: readonly string[]) => ({ name, tier, instructions, tools: tools.filter((tool) => options.tools.includes(tool)), paths, model });
+  return [
+    role('lead', 'lead', 'You are a careful software engineer. Work in small verified steps. Plan, edit code and give the final answer yourself; hand reading, searching and test running to other roles when that saves effort.', options.tools),
+    role('implementer', 'lead', 'Make the one bounded code change your brief describes, inside its write scope, and verify it.', [...READ_ONLY, 'write_file', 'edit_file', 'make_dir', 'remove', 'move', 'run_code', 'run_python', 'todo']),
+    role('reviewer', 'lead', 'Review the change described in your brief with fresh eyes. Report findings with a severity; do not fix them.', READ_ONLY),
+    role('reader', 'economy', 'Read what your brief names and report exactly what it asks for. Quote; do not guess.', READ_ONLY),
+    role('searcher', 'economy', 'Locate the code or facts your brief asks for. Report paths and line numbers.', READ_ONLY),
+    role('test-runner', 'economy', 'Run the tests or reproduction your brief describes and report the results exactly.', [...READ_ONLY, 'run_code', 'run_python']),
+  ];
+}
+
+const ROLE_NAMES = ['lead', 'implementer', 'reviewer', 'reader', 'searcher', 'test-runner'];
+
 export function exampleConfig(options: ExampleOptions): string {
   const host = options.provider === 'anthropic' ? 'api.anthropic.com' : 'api.openai.com';
   const path = options.provider === 'anthropic' ? '/v1/messages' : '/v1/responses';
   const threshold = (warn: number, stop: number) => ({ warn, stop });
   return JSON.stringify(
     {
-      roles: [
-        {
-          name: 'lead',
-          tier: 'lead',
-          instructions: 'You are a careful software engineer. Work in small verified steps.',
-          tools: options.tools,
-          paths: [
-            { prefix: '/workspace', access: 'ReadWrite' },
-            { prefix: '/memory', access: 'ReadWrite' },
-            { prefix: '/self', access: 'Read' },
-            { prefix: '/tools', access: 'Read' },
-            { prefix: '/.agent/offload', access: 'Read' },
-          ],
-          model: {
-            provider: options.provider,
-            model: options.model,
-            maxOutputTokens: 16000,
-            effort: 'high',
-            pricing: { inputPerMillion: 4_000_000, outputPerMillion: 20_000_000, cacheReadPerMillion: 200_000, cacheWritePerMillion: 5_000_000 },
-          },
-        },
-      ],
+      roles: catalogue(options),
       rootRole: 'lead',
       sources: [{ source: 'builtin', style: 'Direct' }],
       hooks: options.hooks.map((hook) => ({ ...hook, filter: { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } } })),
       egress: {
-        rules: [{ id: 'model', roles: ['lead'], host, methods: ['POST'], pathPrefix: path }],
-        bindings: [{ secret: 'model-key', hosts: [host], attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: ['lead'] }],
+        rules: [{ id: 'model', roles: ROLE_NAMES, host, methods: ['POST'], pathPrefix: path }],
+        bindings: [{ secret: 'model-key', hosts: [host], attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: ROLE_NAMES }],
         budgets: {
           perSession: { requests: 2000, bytes: 500_000_000, spend: 50_000_000 },
-          perRole: [{ role: 'lead', budget: { requests: 2000, bytes: 500_000_000, spend: 50_000_000 } }],
+          perRole: ROLE_NAMES.map((role) => ({ role, budget: { requests: 2000, bytes: 500_000_000, spend: 50_000_000 } })),
         },
         maxRedirects: 3,
         maxResponseBytes: 10_000_000,

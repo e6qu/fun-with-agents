@@ -575,7 +575,7 @@ export const priority = oneOf(['Interrupt', 'Next', 'Later']);
 export const callRef: Codec<CallRef> = tagged<CallRef, 'kind'>('kind', {
   Model: { call: callId },
   Code: { execution: effectId, index: integer, argHash: sha256 },
-  System: { purpose: oneOf(['ProjectInstructions']), index: integer },
+  System: { purpose: oneOf(['ProjectInstructions', 'AcceptanceCheck']), index: integer },
 });
 
 const provenance: Codec<Provenance> = tagged<Provenance, 'kind'>('kind', { Verified: { checks: list(string) }, Unverified: {} });
@@ -823,6 +823,8 @@ const counters: Codec<Counters> = fields<Counters>({
   userTurnStartedAt: millis,
   sessionStartedAt: millis,
   eventsSinceCheckpoint: integer,
+  reservedTokens: integer,
+  reservedSpend: integer,
   filesChangedThisUserTurn: integer,
 });
 
@@ -843,6 +845,7 @@ const childRecord: Codec<ChildRecord> = fields<ChildRecord>({
   layer: layerId,
   base: layerId,
   briefHash: sha256,
+  budget: budgetShare,
   status: tagged<ChildRecord['status'], 'kind'>('kind', { Running: {}, Finished: { succeeded: boolean }, Cancelled: {} }),
 });
 
@@ -867,6 +870,8 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   recentRounds: list(eventSeq),
   contextTokens: integer,
   steering: oneOf(['None', 'Interrupted']),
+  lastSealed: layerId,
+  completion: oneOf(['Open', 'Verifying']),
   lastReply: string,
   instructions: oneOf(['NotLoaded', 'Loaded']),
 });
@@ -897,10 +902,10 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
     summary: string,
     todo: list(todoItem),
   },
-  spawn: { ...base, child: actorId, role: roleName, briefHash: sha256, layer: layerId, base: layerId },
+  spawn: { ...base, child: actorId, role: roleName, briefHash: sha256, layer: layerId, base: layerId, budget: budgetShare },
   mail_in: { ...base, from: actorId, body: mailBody },
   mail_out: { ...base, effect: effectId, to: actorId, body: mailBody },
-  layer_changed: { ...base, layer: layerId, cause: oneOf(['Snapshot', 'Rewind']) },
+  layer_changed: { ...base, layer: layerId, sealed: layerId, cause: oneOf(['Snapshot', 'Rewind']) },
   checkpoint: { ...base, state: agentState },
   process_killed: { ...base, execution: effectId, detail: string },
   stopped: { ...base, reason: stopReason },

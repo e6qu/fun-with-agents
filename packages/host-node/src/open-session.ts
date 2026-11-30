@@ -17,7 +17,7 @@ import { Session, configCodec, describeConfigError, parseConfig } from '@fwa/run
 import type { Config, ModelProvider, SessionNotice, Telemetry } from '@fwa/runtime';
 import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { SourceFile } from '@fwa/self';
-import { agentTools, createRegistry, execTools, fileTools } from '@fwa/tools';
+import { agentTools, createRegistry, delegationTools, execTools, fileTools } from '@fwa/tools';
 import type { ToolHost, ToolRegistry } from '@fwa/tools';
 import { compileQuickJs, quickJsVersion, quickJsWasmSha256 } from '@fwa/wasm-tools';
 import { NodeWorkspace } from './node-workspace.ts';
@@ -29,10 +29,11 @@ const repoRoot = resolve(here, '../../..');
 
 /** The Node host's manifest (P7): every tool this build can run. The shell is not among them. */
 export function nodeToolRegistry(): ToolRegistry<ToolHost> {
-  return createRegistry<ToolHost>([...fileTools, ...execTools.filter((tool) => tool.descriptor.name !== 'shell'), ...agentTools]);
+  return createRegistry<ToolHost>([...fileTools, ...execTools.filter((tool) => tool.descriptor.name !== 'shell'), ...delegationTools, ...agentTools]);
 }
 
-const EXEC_TOOLS = ['run_code', 'run_python', 'shell'];
+/** Tools a program cannot call: those that start programs, and those that start or steer other agents. */
+const EXEC_TOOLS = ['run_code', 'run_python', 'shell', 'spawn', 'send', 'wait', 'cancel', 'list_agents', 'diff_child', 'merge_child'];
 
 export interface NodeSessionOptions {
   /** Where the session lives: its event store and its workspace database. Created if absent. */

@@ -1,8 +1,9 @@
 // `step`: every decision the agent makes (8.2, 8.4). Pure and synchronous:
 // state and a message in, events and effects out. Time and ids arrive as data.
 
-import { EffectId, ToolName, WorkspacePath } from './brand.ts';
+import { ActorId, EffectId, ToolName, WorkspacePath } from './brand.ts';
 import type { Millis } from './brand.ts';
+import type { Brief } from './brief.ts';
 import type { Actor, Decision } from './actor.ts';
 import { allSlots, applyEvent, findSlot, initialState, seqOf, topSlots } from './agent-apply.ts';
 import { boundBeforeModelCall, boundOnStopDenials, boundOnToolCalls } from './bounds.ts';
@@ -15,15 +16,16 @@ import { judgeLoops } from './loops.ts';
 import type { AgentParameters, BoundName, LoopPattern } from './params.ts';
 import { hashText, payloadSize, textPayload } from './payload.ts';
 import type { Payload } from './payload.ts';
-import { authorize, invocationAccess } from './policy.ts';
+import { findRole } from './params.ts';
+import { authorize, invocationAccess, mayWrite } from './policy.ts';
 import type { Denial } from './policy-types.ts';
 import { callKey } from './protocol.ts';
-import type { AgentMessage, CallRef, Effect, EffectBody, EffectMode, HostCallResult, Priority, TaskOutcome } from './protocol.ts';
-import { describeFsError, renderBrief } from './render.ts';
+import type { AgentMessage, CallRef, Effect, EffectBody, EffectMode, HostCallResult, MailBody, Priority, Provenance, TaskOutcome } from './protocol.ts';
+import { briefHash, describeFsError, renderBrief } from './render.ts';
 import { absurd, err, ok } from './result.ts';
 import type { Result } from './result.ts';
 import type { AgentState, Gate, Slot } from './state.ts';
-import type { FileOp, ToolInvocation } from './tools.ts';
+import type { FileOp, ToolInvocation, WaitTarget } from './tools.ts';
 import type { FileChange, FsReply, FsRequest } from './workspace.ts';
 
 /** The directory every agent may be given read access to for offloaded tool output (C4). */
@@ -142,32 +144,37 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
   }
 
-  function halt(tx: Tx, reason: StopReason): void {
+  function halt(tx: Tx, reason: StopReason, provenance: Provenance = { kind: 'Unverified' }): void {
     closeOpenSlots(tx, `the agent stopped (${reason.kind})`);
     const stopped = emit(tx, { kind: 'stopped', reason });
     push(tx, effectId(stopped.seq, 'state'), 'Detached', {
       kind: 'RecordLink',
       record: { kind: 'State', id: self, state: reason.kind, at: tx.at },
     });
+    // MA3: cancellation propagates down the tree. An agent that stops for any reason but completion takes its children with it.
+    if (reason.kind !== 'Completed') {
+      tx.state.children.forEach((child, index) => {
+        if (child.status.kind === 'Running') {
+          push(tx, effectId(stopped.seq, `cancel${index}`), 'Detached', { kind: 'SendMail', to: child.id, body: { kind: 'Cancel' } });
+        }
+      });
+    }
     if (parameters.task.kind === 'Delegated') {
-      const id = effectId(stopped.seq, 'mail');
+      // The layer is sealed so the parent can diff or merge it; then the parent is told (9.1).
+      push(tx, effectId(stopped.seq, 'seal'), 'Detached', {
+        kind: 'WorkspaceOp',
+        op: { kind: 'Fs', request: { kind: 'Seal', layer: tx.state.layer }, render: 'ForModel' },
+      });
       const outcome: TaskOutcome =
         reason.kind === 'Completed'
-          ? { kind: 'Succeeded', output: textPayload(tx.state.lastReply), provenance: { kind: 'Unverified' } }
-          : { kind: 'Failed', reason: `stopped: ${reason.kind}` };
-      push(tx, id, 'Detached', {
+          ? { kind: 'Succeeded', output: textPayload(tx.state.lastReply), provenance }
+          : { kind: 'Failed', reason: 'detail' in reason ? `${reason.kind}: ${reason.detail}` : `stopped: ${reason.kind}` };
+      push(tx, effectId(stopped.seq, 'mail'), 'Detached', {
         kind: 'SendMail',
         to: parameters.task.parent,
         body: {
           kind: 'TaskResult',
-          result: {
-            child: self,
-            outcome,
-            layer: tx.state.layer,
-            base: parameters.layer,
-            tokens: tx.state.counters.tokens,
-            spend: tx.state.counters.spend,
-          },
+          result: { child: self, outcome, layer: tx.state.layer, base: parameters.layer, tokens: tx.state.counters.tokens, spend: tx.state.counters.spend },
         },
       });
     }
@@ -180,6 +187,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   /** Completion: the stopping hooks may deny it (H6); otherwise the turn ends. */
   function finishTurn(tx: Tx): void {
+    if (beginChecks(tx)) return;
     const reason: StopReason = { kind: 'Completed' };
     const chain = hooksAt(parameters.hooks, 'BeforeStop', subject(undefined));
     const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'Stop', reason } }, () => ({
@@ -522,13 +530,211 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         return;
       }
       case 'Spawn':
-      case 'Send':
-      case 'Wait':
-      case 'Cancel':
+        beginSpawn(tx, slot, invocation.brief);
+        return;
+      case 'Send': {
+        if (!knows(tx.state, invocation.to)) {
+          denySlot(tx, slot, { kind: 'UnknownChild', child: invocation.to });
+          return;
+        }
+        const id = effectId(seq, 'mail');
+        const body: MailBody = { kind: 'Text', text: invocation.text };
+        const sent = emit(tx, { kind: 'mail_out', effect: id, to: invocation.to, body });
+        push(tx, id, 'Detached', { kind: 'SendMail', to: invocation.to, body });
+        push(tx, effectId(sent.seq, 'link'), 'Detached', {
+          kind: 'RecordLink',
+          record: { kind: 'Link', link: 'mail', source: self, target: invocation.to, event: { actor: self, seq: sent.seq }, detail: '' },
+        });
+        completeSlot(tx, slot, textPayload(`sent to ${invocation.to}`), true, [], 0);
+        return;
+      }
+      case 'Cancel': {
+        if (!tx.state.children.some((child) => child.id === invocation.child)) {
+          denySlot(tx, slot, { kind: 'UnknownChild', child: invocation.child });
+          return;
+        }
+        const id = effectId(seq, 'mail');
+        emit(tx, { kind: 'mail_out', effect: id, to: invocation.child, body: { kind: 'Cancel' } });
+        push(tx, id, 'Detached', { kind: 'SendMail', to: invocation.child, body: { kind: 'Cancel' } });
+        completeSlot(tx, slot, textPayload(`cancellation of ${invocation.child} requested`), true, [], 0);
+        return;
+      }
+      case 'Wait': {
+        const target = invocation.target;
+        if (target.kind === 'Children') {
+          const unknown = target.children.find((id) => !tx.state.children.some((child) => child.id === id));
+          if (unknown !== undefined) {
+            denySlot(tx, slot, { kind: 'UnknownChild', child: unknown });
+            return;
+          }
+        } else if (tx.state.children.length === 0) {
+          completeSlot(tx, slot, textPayload('there are no children to wait for'), false, [], 0);
+          return;
+        }
+        if (waitOver(tx.state, target)) {
+          completeSlot(tx, slot, textPayload(describeChildren(tx.state)), true, [], 0);
+          return;
+        }
+        // Nothing is asked of any port: the slot is answered by the mail the children send.
+        emit(tx, { kind: 'tool_call', effect: effectId(seq, 'wait'), ref: slot.ref, invocation });
+        return;
+      }
       case 'ListAgents':
-        denySlot(tx, slot, { kind: 'NotSupported', feature: `the "${invocation.tool}" tool` });
+        completeSlot(tx, slot, textPayload(describeChildren(tx.state)), true, [], 0);
         return;
     }
+  }
+
+  // --- other agents (9.1, 20.7) -----------------------------------------------------------------
+
+  function knows(state: AgentState, id: ActorId): boolean {
+    return state.children.some((child) => child.id === id) || (parameters.task.kind === 'Delegated' && parameters.task.parent === id);
+  }
+
+  function waitOver(state: AgentState, target: WaitTarget): boolean {
+    const finished = (id: ActorId): boolean => state.children.some((child) => child.id === id && child.status.kind !== 'Running');
+    return target.kind === 'AnyChild' ? state.children.some((child) => child.status.kind !== 'Running') : target.children.every(finished);
+  }
+
+  function describeChildren(state: AgentState): string {
+    if (state.children.length === 0) return '(no children)';
+    return state.children
+      .map((child) => {
+        const status = child.status.kind === 'Running' ? 'running' : child.status.kind === 'Cancelled' ? 'cancelled' : child.status.succeeded ? 'finished' : 'failed';
+        return `${child.id}: ${status}; its changes are in layer ${child.layer}`;
+      })
+      .join('\n');
+  }
+
+  function depthOf(): number {
+    return parameters.task.kind === 'Delegated' ? parameters.task.depth : 0;
+  }
+
+  /** What this agent may still give away: its own limits, less what it has used and already reserved. */
+  function budgetLeft(state: AgentState): { readonly tokens: number; readonly spend: number } {
+    const own = parameters.task.kind === 'Delegated' ? parameters.task.brief.budget : { tokens: parameters.bounds.tokensPerSession, spend: parameters.bounds.spendPerSession };
+    const tokens = Math.min(own.tokens, parameters.bounds.tokensPerSession) - state.counters.tokens - state.counters.reservedTokens;
+    const spend = Math.min(own.spend, parameters.bounds.spendPerSession) - state.counters.spend - state.counters.reservedSpend;
+    return { tokens, spend };
+  }
+
+  /** Spawning (MA1, MA4): seal this agent's layer, fork the child's from it, then start the child. */
+  function beginSpawn(tx: Tx, slot: Slot, brief: Brief): void {
+    if (findRole(parameters.catalogue, brief.role.role).kind === 'None') {
+      denySlot(tx, slot, { kind: 'RoleNotInCatalogue', role: brief.role.role });
+      return;
+    }
+    if (depthOf() + 1 > parameters.bounds.spawnDepth) {
+      hitBound(tx, { bound: 'SpawnDepth', limit: parameters.bounds.spawnDepth, value: depthOf() + 1 });
+      return;
+    }
+    if (tx.state.counters.spawns >= parameters.bounds.spawnsPerAgent) {
+      hitBound(tx, { bound: 'SpawnsPerAgent', limit: parameters.bounds.spawnsPerAgent, value: tx.state.counters.spawns + 1 });
+      return;
+    }
+    // R3, L4: a task's bounds and scope can only be tighter than what its parent has.
+    const left = budgetLeft(tx.state);
+    if (brief.budget.tokens > left.tokens || brief.budget.spend > left.spend) {
+      denySlot(tx, slot, { kind: 'WouldWidenAuthority', detail: `the brief asks for more budget than this agent has left (${Math.max(0, left.tokens)} tokens, ${Math.max(0, left.spend)} micro-dollars)` });
+      return;
+    }
+    if (brief.boundaries.kind === 'WriteScope') {
+      for (const path of brief.boundaries.paths) {
+        const allowed = mayWrite(parameters, path);
+        if (!allowed.ok) {
+          denySlot(tx, slot, { kind: 'WouldWidenAuthority', detail: `the brief's write scope includes ${path}, which this agent may not write` });
+          return;
+        }
+      }
+    }
+    const id = effectId(tx.state.seq, 'fs');
+    emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation: slot.invocation });
+    push(tx, id, 'Awaited', {
+      kind: 'WorkspaceOp',
+      op: { kind: 'Fs', request: { kind: 'Snapshot', layer: tx.state.layer, label: `before spawning ${childIdFor(tx.state)}` }, render: 'ForModel' },
+    });
+  }
+
+  function childIdFor(state: AgentState): ActorId {
+    const text = `${self}.${state.counters.spawns + 1}`;
+    if (ActorId.is(text)) return text;
+    throw new Error(`cannot form a child id from "${text}"`);
+  }
+
+  function onSpawnStep(tx: Tx, slot: Slot, brief: Brief, reply: FsReply): void {
+    if (reply.kind === 'Snapshotted') {
+      emit(tx, { kind: 'layer_changed', layer: reply.opened, sealed: reply.sealed, cause: 'Snapshot' });
+      const id = effectId(tx.state.seq, 'fs');
+      emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation: slot.invocation });
+      push(tx, id, 'Awaited', {
+        kind: 'WorkspaceOp',
+        op: { kind: 'Fs', request: { kind: 'Fork', base: reply.sealed, label: childIdFor(tx.state) }, render: 'ForModel' },
+      });
+      return;
+    }
+    if (reply.kind !== 'Forked') {
+      completeSlot(tx, slot, textPayload(`the workspace could not prepare a layer for the child (${reply.kind})`), false, [], 0);
+      return;
+    }
+    const child = childIdFor(tx.state);
+    const base = tx.state.lastSealed;
+    const spawned = emit(tx, { kind: 'spawn', child, role: brief.role.role, briefHash: briefHash(brief), layer: reply.opened, base, budget: brief.budget });
+    push(tx, effectId(spawned.seq, 'spawn'), 'Detached', { kind: 'SpawnAgent', child, brief, layer: reply.opened, depth: depthOf() + 1 });
+    // G3: the event that creates a conversation and the effects that record its links commit together.
+    push(tx, effectId(spawned.seq, 'link0'), 'Detached', {
+      kind: 'RecordLink',
+      record: { kind: 'Link', link: 'spawned', source: self, target: child, event: { actor: self, seq: spawned.seq }, detail: brief.role.role },
+    });
+    push(tx, effectId(spawned.seq, 'link1'), 'Detached', {
+      kind: 'RecordLink',
+      record: { kind: 'Link', link: 'workspace_base', source: child, target: self, event: { actor: self, seq: spawned.seq }, detail: base },
+    });
+    completeSlot(tx, slot, textPayload(`spawned ${child} as "${brief.role.role}". It runs in the background in its own layer; its result arrives as mail. Use wait to block until it reports.`), true, [], 0);
+  }
+
+  /** Answers every wait whose children have now reported. */
+  function settleWaits(tx: Tx): void {
+    for (const slot of topSlots(tx.state)) {
+      if (slot.invocation.kind === 'Wait' && slot.stage.kind === 'Running' && waitOver(tx.state, slot.invocation.target)) {
+        completeSlot(tx, slot, textPayload(describeChildren(tx.state)), true, [], 0);
+      }
+    }
+  }
+
+  /** MA12: a delegated task's executable acceptance checks run in the sandbox, against its layer, when it ends. */
+  function beginChecks(tx: Tx): boolean {
+    if (parameters.task.kind !== 'Delegated' || tx.state.completion === 'Verifying') return false;
+    const checks = parameters.task.brief.acceptance.flatMap((check, index) => (check.kind === 'Executable' ? [{ check, index }] : []));
+    if (checks.length === 0) return false;
+    for (const { check, index } of checks) {
+      const id = effectId(tx.state.seq, 'check');
+      const ref: CallRef = { kind: 'System', purpose: 'AcceptanceCheck', index };
+      emit(tx, { kind: 'tool_call', effect: id, ref, invocation: { kind: 'Exec', tool: SYSTEM_CHECK, program: check.program } });
+      push(tx, id, 'Awaited', {
+        kind: 'WorkspaceOp',
+        op: {
+          kind: 'Exec',
+          request: { execution: id, layer: tx.state.layer, cwd: parameters.workingDirectory, program: check.program, limits: parameters.processLimits, seed: { time: tx.at, random: seedOf(id) } },
+        },
+      });
+    }
+    return true;
+  }
+
+  /** The checks have all ended: a failed check fails the task; passed ones make its result verified (MA13). */
+  function concludeChecks(tx: Tx): void {
+    if (parameters.task.kind !== 'Delegated') return;
+    const brief = parameters.task.brief;
+    const passed: string[] = [];
+    const failed: string[] = [];
+    for (const slot of topSlots(tx.state)) {
+      if (slot.ref.kind !== 'System' || slot.ref.purpose !== 'AcceptanceCheck' || slot.stage.kind !== 'Done') continue;
+      const check = brief.acceptance[slot.ref.index];
+      const name = check === undefined ? `check ${slot.ref.index}` : check.name;
+      (slot.stage.outcome.kind === 'Succeeded' ? passed : failed).push(name);
+    }
+    if (failed.length > 0) halt(tx, { kind: 'Failed', detail: `acceptance check failed: ${failed.join(', ')}` });
+    else halt(tx, { kind: 'Completed' }, { kind: 'Verified', checks: passed });
   }
 
   /** Starts a call: policy first, then its hooks, then the effect (8.4 step 2). */
@@ -595,7 +801,10 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   /** Drives the main line as far as it can go without waiting. */
   function advance(tx: Tx): void {
     schedule(tx);
-    if (roundOpen(tx.state)) nextRound(tx, { compaction: 'Check' });
+    if (roundOpen(tx.state)) {
+      if (tx.state.completion === 'Verifying') concludeChecks(tx);
+      else nextRound(tx, { compaction: 'Check' });
+    }
     schedule(tx);
   }
 
@@ -636,8 +845,16 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
               completeSlot(tx, slot, textPayload(describeFsError(body.reply.error)), false, [], 0);
               return;
             }
-            if (body.reply.kind === 'Snapshotted') emit(tx, { kind: 'layer_changed', layer: body.reply.opened, cause: 'Snapshot' });
-            if (body.reply.kind === 'Rewound') emit(tx, { kind: 'layer_changed', layer: body.reply.opened, cause: 'Rewind' });
+            if (slot.invocation.kind === 'Spawn') {
+              onSpawnStep(tx, slot, slot.invocation.brief, body.reply);
+              return;
+            }
+            if (body.reply.kind === 'Snapshotted') {
+              emit(tx, { kind: 'layer_changed', layer: body.reply.opened, sealed: body.reply.sealed, cause: 'Snapshot' });
+            }
+            if (body.reply.kind === 'Rewound' && slot.invocation.kind === 'File' && slot.invocation.op.kind === 'Rewind') {
+              emit(tx, { kind: 'layer_changed', layer: body.reply.opened, sealed: slot.invocation.op.to, cause: 'Rewind' });
+            }
             completeSlot(tx, slot, body.content, true, changesOf(body.reply), 0);
             return;
           }
@@ -1072,6 +1289,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         const opening = state.phase.kind === 'Idle' || state.phase.kind === 'Stopped';
         openConversation(tx);
         emit(tx, { kind: 'mail_in', from: message.from, body: message.body });
+        settleWaits(tx);
         if (opening) startTurn(tx, first);
         break;
       }
@@ -1174,6 +1392,7 @@ function seedOf(id: EffectId): number {
 }
 
 const SYSTEM_READ = toolName('read_file');
+const SYSTEM_CHECK = toolName('acceptance_check');
 
 function toolName(name: string): ToolName {
   if (ToolName.is(name)) return name;

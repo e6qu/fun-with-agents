@@ -44,6 +44,8 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
       userTurnStartedAt: zero,
       sessionStartedAt: zero,
       eventsSinceCheckpoint: 0,
+      reservedTokens: 0,
+      reservedSpend: 0,
       filesChangedThisUserTurn: 0,
     },
     loop: emptyLoopState,
@@ -53,6 +55,8 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     recentRounds: [],
     contextTokens: 0,
     steering: 'None',
+    lastSealed: parameters.layer,
+    completion: 'Open',
     lastReply: '',
     instructions: 'NotLoaded',
   };
@@ -162,6 +166,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         return {
           ...next,
           phase: { kind: 'Ready' },
+          completion: 'Open',
           counters: startUserTurn(next.counters, event.at),
           loop: { ...state.loop, warned: [], polls: 0, roundsWithoutProgress: 0, progressThisRound: true },
         };
@@ -172,6 +177,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     case 'mail_in': {
       let children = state.children;
       let loop = state.loop;
+      let settled = next.counters;
       if (event.body.kind === 'TaskResult') {
         const result = event.body.result;
         const succeeded = result.outcome.kind === 'Succeeded';
@@ -180,17 +186,28 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         );
         const record = state.children.find((child) => child.id === result.child);
         if (!succeeded && record !== undefined) loop = { ...loop, failedBriefs: [...loop.failedBriefs, record.briefHash] };
+        if (record !== undefined && record.status.kind === 'Running') {
+          // The child reported back: its reservation is released and what it used is counted (26.1, subtree).
+          settled = {
+            ...settled,
+            reservedTokens: Math.max(0, settled.reservedTokens - record.budget.tokens),
+            reservedSpend: Math.max(0, settled.reservedSpend - record.budget.spend),
+            tokens: settled.tokens + result.tokens,
+            spend: settled.spend + result.spend,
+          };
+        }
       }
       if (atRest(state.phase)) {
         return {
           ...next,
           children,
           phase: { kind: 'Ready' },
-          counters: startUserTurn(next.counters, event.at),
+          completion: 'Open',
+          counters: startUserTurn(settled, event.at),
           loop: { ...loop, warned: [], polls: 0, roundsWithoutProgress: 0, progressThisRound: true },
         };
       }
-      return { ...next, children, loop: { ...loop, progressThisRound: true } };
+      return { ...next, children, counters: settled, loop: { ...loop, progressThisRound: true } };
     }
 
     case 'model_call': {
@@ -289,6 +306,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         const added: Slot = { ref: event.ref, invocation: event.invocation, stage: running };
         const existing = topSlots(state);
         const slots: NonEmptyArray<Slot> = isNonEmpty(existing) ? [...existing, added] : [added];
+        if (event.ref.purpose === 'AcceptanceCheck') return { ...next, completion: 'Verifying', phase: { kind: 'AwaitingTools', slots } };
         return { ...next, todo, instructions: 'Loaded', phase: { kind: 'AwaitingTools', slots } };
       }
       // A re-issued run keeps the calls it already made: they are its replay journal.
@@ -368,18 +386,23 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     case 'spawn':
       return {
         ...next,
-        counters: { ...next.counters, spawns: next.counters.spawns + 1 },
+        counters: {
+          ...next.counters,
+          spawns: next.counters.spawns + 1,
+          reservedTokens: next.counters.reservedTokens + event.budget.tokens,
+          reservedSpend: next.counters.reservedSpend + event.budget.spend,
+        },
         children: [
           ...state.children,
-          { id: event.child, layer: event.layer, base: event.base, briefHash: event.briefHash, status: { kind: 'Running' } },
+          { id: event.child, layer: event.layer, base: event.base, briefHash: event.briefHash, budget: event.budget, status: { kind: 'Running' } },
         ],
       };
 
     case 'layer_changed':
-      return { ...next, layer: event.layer };
+      return { ...next, layer: event.layer, lastSealed: event.sealed };
 
     case 'stopped':
-      return { ...next, phase: { kind: 'Stopped', reason: event.reason }, hold: { kind: 'NoHold' }, steering: 'None' };
+      return { ...next, phase: { kind: 'Stopped', reason: event.reason }, hold: { kind: 'NoHold' }, steering: 'None', completion: 'Open' };
 
     case 'egress_request':
     case 'limit_reached':

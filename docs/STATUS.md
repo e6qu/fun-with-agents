@@ -17,6 +17,11 @@ On Node 26, from source:
   by destination and redacting them from responses.
 - Claude and OpenAI through their official SDKs.
 - `/self`, the `self` tools, the self-manifest, and bug records for core faults.
+- Subagents: an agent hands a task to another through a typed brief; the child runs in
+  the background in a forked layer of the workspace, with narrowed tools and paths
+  and a share of the budget, and reports by mail. Wait, send, cancel, list, diff and
+  merge. Executable acceptance checks run in the sandbox and make a result verified.
+- The session directory: every conversation and the links between them.
 - A command line: `node packages/host-node/src/cli.ts run|chat|log`.
 
 ```bash
@@ -71,7 +76,7 @@ and V10 need hosts that do not exist yet.
 | M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Not done: the browser host, the relay, the evaluation harness beyond the tests, a run against live models. |
 | M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. Not done: the shell and its command language, WASI tools, the host-side package `install` tool (its pure parts exist in `python`), numpy through the agent end to end. |
 | M3 | Compaction, offload and the fact graph package exist. Not wired: the `facts` tools, the memory tools, the code indexers, handoff mode. |
-| M4 | Types only (briefs, roles, the directory actor). Spawning, mail between agents, workflows and acceptance checks are not implemented; the agent tools answer "not supported". |
+| M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes and executable acceptance checks work on Node, end to end with a scripted model. Not done: workflows (the DAG actor), model-judged checks (such results come back unverified), checking a result against its declared output shape (MA9), and the cost comparison against a single-agent baseline (MA16). |
 | M5 to M8 | Not started. |
 
 ## Where the implementation departs from the design, or decided something it left open
@@ -89,6 +94,12 @@ and V10 need hosts that do not exist yet.
 - **Egress budgets restart at zero when a session is reopened.** They should be
   rebuilt from the `egress_request` events.
 - **The model switch (9.3) is accepted only between turns.**
+- **A spawn past the spawn count or depth bound stops the agent** (R2), like any other
+  bound. A spawn that asks for more budget or write scope than its parent has is
+  denied, and the parent continues.
+- **A delegated agent's stopping hooks do not run when it has executable acceptance
+  checks**: the checks decide. The hook's `acceptance` input is always empty.
+- **A program cannot spawn, steer or merge agents.** Those tools are refused from code.
 - **Session-start hooks cannot deny.** They may add context; a failure stops the agent.
 - **Messages sent with priority `Later`** wait in the mailbox until no turn is open.
 - **Merge conflicts** are paths both sides changed to different content; identical
@@ -104,6 +115,6 @@ and V10 need hosts that do not exist yet.
 ## Not started
 
 Browser, Deno, Cloudflare and wasmtime hosts; the web UI; MCP, skills and wasm tool
-plugins; subagents and workflows; the fact-graph tools and indexers; self-improvement
+plugins; workflows; the fact-graph tools and indexers; self-improvement
 in `report` and `propose` modes; the evaluation suite with graders and held-out tasks;
 bundle-size and heap budgets in CI.

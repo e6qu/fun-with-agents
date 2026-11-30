@@ -8,8 +8,9 @@ import type { HookDefinition } from './hooks.ts';
 import type { ModelRef } from './model.ts';
 import type { ToolDescriptor, ToolSourceStyle } from './tools.ts';
 import type { ProcessLimits } from './workspace.ts';
-import { none, some } from './result.ts';
-import type { Option } from './result.ts';
+import { WorkspacePath as WorkspacePathBrand } from './brand.ts';
+import { err, none, ok, some } from './result.ts';
+import type { Option, Result } from './result.ts';
 
 export type Tier = 'lead' | 'economy';
 
@@ -149,4 +150,46 @@ export interface AgentParameters {
 export function findRole(catalogue: readonly RoleDefinition[], name: RoleName): Option<RoleDefinition> {
   const found = catalogue.find((role) => role.name === name);
   return found === undefined ? none : some(found);
+}
+
+function narrowerAccess(a: PathRule['access'], b: PathRule['access']): PathRule['access'] {
+  return a === 'ReadWrite' && b === 'ReadWrite' ? 'ReadWrite' : 'Read';
+}
+
+/** The path rules both sets allow: never more than either (MA3). */
+export function intersectPaths(parent: readonly PathRule[], child: readonly PathRule[]): readonly PathRule[] {
+  const out: PathRule[] = [];
+  const add = (rule: PathRule): void => {
+    if (!out.some((existing) => existing.prefix === rule.prefix && existing.access === rule.access)) out.push(rule);
+  };
+  for (const outer of parent) {
+    for (const inner of child) {
+      const access = narrowerAccess(outer.access, inner.access);
+      if (WorkspacePathBrand.within(inner.prefix, outer.prefix)) add({ prefix: inner.prefix, access });
+      else if (WorkspacePathBrand.within(outer.prefix, inner.prefix)) add({ prefix: outer.prefix, access });
+    }
+  }
+  return out;
+}
+
+export type ChildParametersError = { readonly kind: 'RoleNotInCatalogue'; readonly role: RoleName };
+
+/**
+ * A child's parameters: the intersection of its parent's and its brief's (L4).
+ * Its tools and paths are those of its catalogue role that its parent also
+ * holds; nothing here can widen anything for anyone.
+ */
+export function childParameters(parent: AgentParameters, child: ActorId, brief: Brief, layer: LayerId, depth: number): Result<AgentParameters, ChildParametersError> {
+  const role = findRole(parent.catalogue, brief.role.role);
+  if (role.kind === 'None') return err({ kind: 'RoleNotInCatalogue', role: brief.role.role });
+  const narrowed: RoleDefinition = {
+    name: role.value.name,
+    tier: role.value.tier,
+    instructions: role.value.instructions,
+    tools: role.value.tools.filter((tool) => parent.role.tools.includes(tool) && !brief.role.withoutTools.includes(tool)),
+    paths: intersectPaths(parent.role.paths, role.value.paths),
+    // MA16: which model serves a role is configuration alone.
+    model: role.value.model,
+  };
+  return ok({ ...parent, self: child, task: { kind: 'Delegated', parent: parent.self, brief, depth }, role: narrowed, layer });
 }

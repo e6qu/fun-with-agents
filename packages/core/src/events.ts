@@ -2,6 +2,7 @@
 // state is the fold of `apply` over it (D6).
 
 import type { ActorId, EffectId, EventSeq, ExecutionId, HookName, LayerId, Millis, RoleName, Sha256, WorkspacePath } from './brand.ts';
+import type { BudgetShare } from './brief.ts';
 import type { EgressRecord } from './egress.ts';
 import type { HookAnswer, HookEvent, HookRef, StopKind } from './hooks.ts';
 import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef } from './model.ts';
@@ -129,10 +130,13 @@ export type AgentEventBody =
       readonly briefHash: Sha256;
       readonly layer: LayerId;
       readonly base: LayerId;
+      /** The share of this agent's budget reserved for the child until it reports back (9.1). */
+      readonly budget: BudgetShare;
     }
   | { readonly kind: 'mail_in'; readonly from: ActorId; readonly body: MailBody }
   | { readonly kind: 'mail_out'; readonly effect: EffectId; readonly to: ActorId; readonly body: MailBody }
-  | { readonly kind: 'layer_changed'; readonly layer: LayerId; readonly cause: 'Snapshot' | 'Rewind' }
+  /** The agent moved to a new writable layer; `sealed` is the layer left behind, now read-only. */
+  | { readonly kind: 'layer_changed'; readonly layer: LayerId; readonly sealed: LayerId; readonly cause: 'Snapshot' | 'Rewind' }
   | { readonly kind: 'checkpoint'; readonly state: AgentState }
   | { readonly kind: 'process_killed'; readonly execution: ExecutionId; readonly detail: string }
   | { readonly kind: 'stopped'; readonly reason: StopReason }

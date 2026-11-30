@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, absurd, assembleRequest, directoryActor, haltEvents, invocationHash, makeAgent, none, some, textPayload, usageCost } from '@fwa/core';
+import { ActorId, absurd, assembleRequest, childParameters, directoryActor, haltEvents, invocationHash, makeAgent, none, some, textPayload, usageCost } from '@fwa/core';
 import type {
   AgentEvent,
   AgentMessage,
@@ -29,9 +29,10 @@ import type { EgressProxy } from '@fwa/egress';
 import { bugRecordCodec, coreFaultRecord } from '@fwa/self';
 import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
 import type { CallContext, ToolHost, ToolRegistry } from '@fwa/tools';
+import { actorSpec } from './actor-spec.ts';
 import { agentParameters, publicConfigJson } from './config.ts';
 import type { Config } from './config.ts';
-import type { Hooks, ModelProvider, Store, Telemetry, TelemetryValue, Timers, Workspace } from './ports.ts';
+import type { ActorRecord, Hooks, ModelProvider, Store, Telemetry, TelemetryValue, Timers, Workspace } from './ports.ts';
 import { ActorRunner } from './runner.ts';
 import type { ActorBinding } from './runner.ts';
 
@@ -135,40 +136,60 @@ export class Session {
 
   /** Starts every actor of the session. Starting is recovering (K2). */
   start(): void {
-    const { store, config } = this.deps;
+    const { store } = this.deps;
     this.directory.start();
     if (store.getActor(MAIN_AGENT).kind === 'None') {
-      store.putActor({ id: MAIN_AGENT, kind: 'Agent', spec: wire.layerId.encode(this.deps.initialLayer), createdAt: this.deps.timers.now() });
+      store.putActor({ id: MAIN_AGENT, kind: 'Agent', spec: actorSpec.encode({ kind: 'Root', layer: this.deps.initialLayer }), createdAt: this.deps.timers.now() });
     }
+    // Parents are created before their children, so every child finds its parent's parameters.
+    const created: ActorRunner<AgentState, AgentMessage, AgentEvent>[] = [];
     for (const record of store.listActors()) {
-      if (record.kind !== 'Agent') continue;
-      if (record.id !== MAIN_AGENT) throw new Error(`actor "${record.id}": delegated agents are not supported in this build`);
-      const layer = parseJson(wire.layerId, record.spec);
-      if (!layer.ok) throw new Error(`actor "${record.id}": its stored layer does not parse`);
+      if (record.kind === 'Agent') created.push(this.adopt(record));
+    }
+    for (const runner of created) runner.start();
+  }
+
+  /** Builds the runner for a stored agent. Its parameters are recomputed from configuration and its spec. */
+  private adopt(record: ActorRecord): ActorRunner<AgentState, AgentMessage, AgentEvent> {
+    const { store, config } = this.deps;
+    const spec = parseJson(actorSpec, record.spec);
+    if (!spec.ok) throw new Error(`actor "${record.id}": its stored spec does not parse at ${spec.error.path}`);
+    let parameters: AgentParameters;
+    if (spec.value.kind === 'Root') {
       const role = config.roles.find((candidate) => candidate.name === config.rootRole);
       if (role === undefined) throw new Error(`rootRole "${config.rootRole}" is not in the role catalogue`);
-      const parameters = agentParameters(config, this.deps.tools.descriptors, {
+      parameters = agentParameters(config, this.deps.tools.descriptors, {
         identity: this.deps.identity,
         session: this.deps.session,
         self: record.id,
         directory: DIRECTORY,
         task: { kind: 'Root' },
         role,
-        layer: layer.value,
+        layer: spec.value.layer,
       });
-      const runner = new ActorRunner(this.agentBinding(parameters), {
-        store,
-        timers: this.deps.timers,
-        perform: (actor, effect) => this.perform(actor, effect),
-        committed: (actor, events) => {
-          for (const event of events) this.deps.notify({ kind: 'Event', actor, event });
-        },
-        faulted: (actor, detail, _from, message) => this.recordFault(actor, detail, message),
-        crashLoopLimit: config.crashLoopLimit,
-      });
-      this.agents.set(record.id, { runner, parameters });
+    } else {
+      // L4: a child's parameters are the intersection of its parent's and its brief's.
+      const narrowed = childParameters(this.agent(spec.value.parent).parameters, record.id, spec.value.brief, spec.value.layer, spec.value.depth);
+      if (!narrowed.ok) throw new Error(`actor "${record.id}": role "${narrowed.error.role}" is not in the role catalogue`);
+      parameters = narrowed.value;
     }
-    for (const { runner } of this.agents.values()) runner.start();
+    const runner = new ActorRunner(this.agentBinding(parameters), {
+      store,
+      timers: this.deps.timers,
+      perform: (actor, effect) => this.perform(actor, effect),
+      committed: (actor, events) => {
+        for (const event of events) this.deps.notify({ kind: 'Event', actor, event });
+      },
+      faulted: (actor, detail, _from, message) => this.recordFault(actor, detail, message),
+      crashLoopLimit: config.crashLoopLimit,
+    });
+    this.agents.set(record.id, { runner, parameters });
+    return runner;
+  }
+
+  /** Every agent of the session, in creation order. */
+  agentIds(): readonly ActorId[] {
+    return [...this.agents.values()].map(({ parameters }) => parameters.self);
   }
 
   /** K6, X5: a fault in the core is recorded as a bug with the message that reproduces it. */
@@ -179,6 +200,20 @@ export class Session {
     const known = store.getValue('bugs');
     store.setValue('bugs', `${known.kind === 'Some' ? `${known.value}\n` : ''}${bugRecordCodec.encode(record)}`);
     this.deps.notify({ kind: 'Fault', actor, detail });
+    // A faulted child cannot report for itself. Its parent is told on its behalf, so nothing waits on it forever.
+    const faulted = this.agents.get(actor);
+    if (faulted !== undefined && faulted.parameters.task.kind === 'Delegated') {
+      const state = faulted.runner.state;
+      this.agent(faulted.parameters.task.parent).runner.deliver({
+        kind: 'Mail',
+        at: timers.now(),
+        from: actor,
+        body: {
+          kind: 'TaskResult',
+          result: { child: actor, outcome: { kind: 'Failed', reason: `the agent faulted: ${detail}` }, layer: state.layer, base: faulted.parameters.layer, tokens: state.counters.tokens, spend: state.counters.spend },
+        },
+      });
+    }
   }
 
   /** The bug records this session holds (18.1). */
@@ -376,8 +411,20 @@ export class Session {
         return;
       }
 
-      case 'SpawnAgent':
-        throw new Error('delegated agents are not supported in this build');
+      case 'SpawnAgent': {
+        // Delivery is at least once: a child that already exists is not created again.
+        if (this.agents.has(body.child)) return;
+        const record: ActorRecord = {
+          id: body.child,
+          kind: 'Agent',
+          spec: actorSpec.encode({ kind: 'Child', parent: actor, brief: body.brief, layer: body.layer, depth: body.depth }),
+          createdAt: timers.now(),
+        };
+        this.deps.store.putActor(record);
+        // Starting is recovering (K2): the child's first message is `Resumed`, and it begins from its brief.
+        this.adopt(record).start();
+        return;
+      }
 
       default:
         absurd(body);

@@ -2,6 +2,7 @@
 // unions, one variant per legal state, each carrying exactly its data (19.1).
 
 import type { ActorId, EffectId, EventSeq, LayerId, Millis, Sha256, ToolName, WorkspacePath } from './brand.ts';
+import type { BudgetShare } from './brief.ts';
 import type { Continuation, ModelSwitch, StopReason } from './events.ts';
 import type { HookEvent, HookRef } from './hooks.ts';
 import type { ModelRef } from './model.ts';
@@ -67,6 +68,9 @@ export interface Counters {
   readonly userTurnStartedAt: Millis;
   readonly sessionStartedAt: Millis;
   readonly eventsSinceCheckpoint: number;
+  /** Budget set aside for children that have not reported back yet. */
+  readonly reservedTokens: number;
+  readonly reservedSpend: number;
   readonly filesChangedThisUserTurn: number;
 }
 
@@ -102,6 +106,7 @@ export interface ChildRecord {
   readonly layer: LayerId;
   readonly base: LayerId;
   readonly briefHash: Sha256;
+  readonly budget: BudgetShare;
   readonly status: ChildStatus;
 }
 
@@ -131,6 +136,10 @@ export interface AgentState {
   readonly contextTokens: number;
   /** Set by an interrupting user message; cleared when the next model call is requested. */
   readonly steering: 'None' | 'Interrupted';
+  /** The layer most recently sealed by a snapshot; a child is forked from it. */
+  readonly lastSealed: LayerId;
+  /** `Verifying` while a delegated task's executable acceptance checks run (MA12). */
+  readonly completion: 'Open' | 'Verifying';
   /** The text of the latest assistant message; a delegated agent's result is taken from it. */
   readonly lastReply: string;
   /** Whether this epoch's project instructions have been requested (C6). */

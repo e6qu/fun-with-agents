@@ -3,7 +3,7 @@
     {
       "name": "lead",
       "tier": "lead",
-      "instructions": "You are a careful software engineer. Work in small verified steps.",
+      "instructions": "You are a careful software engineer. Work in small verified steps. Plan, edit code and give the final answer yourself; hand reading, searching and test running to other roles when that saves effort.",
       "tools": [
         "read_file",
         "write_file",
@@ -21,6 +21,13 @@
         "run_code",
         "run_python",
         "web_fetch",
+        "spawn",
+        "send",
+        "wait",
+        "cancel",
+        "list_agents",
+        "diff_child",
+        "merge_child",
         "recall",
         "self_describe",
         "self_config",
@@ -28,6 +35,246 @@
         "self_events",
         "self_metrics",
         "self_traces"
+      ],
+      "paths": [
+        {
+          "prefix": "/workspace",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/memory",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/self",
+          "access": "Read"
+        },
+        {
+          "prefix": "/tools",
+          "access": "Read"
+        },
+        {
+          "prefix": "/.agent/offload",
+          "access": "Read"
+        }
+      ],
+      "model": {
+        "provider": "anthropic",
+        "model": "claude-opus-5-5",
+        "maxOutputTokens": 16000,
+        "effort": "high",
+        "pricing": {
+          "inputPerMillion": 4000000,
+          "outputPerMillion": 20000000,
+          "cacheReadPerMillion": 200000,
+          "cacheWritePerMillion": 5000000
+        }
+      }
+    },
+    {
+      "name": "implementer",
+      "tier": "lead",
+      "instructions": "Make the one bounded code change your brief describes, inside its write scope, and verify it.",
+      "tools": [
+        "read_file",
+        "list_dir",
+        "glob",
+        "grep",
+        "stat",
+        "write_file",
+        "edit_file",
+        "make_dir",
+        "remove",
+        "move",
+        "run_code",
+        "run_python",
+        "todo"
+      ],
+      "paths": [
+        {
+          "prefix": "/workspace",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/memory",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/self",
+          "access": "Read"
+        },
+        {
+          "prefix": "/tools",
+          "access": "Read"
+        },
+        {
+          "prefix": "/.agent/offload",
+          "access": "Read"
+        }
+      ],
+      "model": {
+        "provider": "anthropic",
+        "model": "claude-opus-5-5",
+        "maxOutputTokens": 16000,
+        "effort": "high",
+        "pricing": {
+          "inputPerMillion": 4000000,
+          "outputPerMillion": 20000000,
+          "cacheReadPerMillion": 200000,
+          "cacheWritePerMillion": 5000000
+        }
+      }
+    },
+    {
+      "name": "reviewer",
+      "tier": "lead",
+      "instructions": "Review the change described in your brief with fresh eyes. Report findings with a severity; do not fix them.",
+      "tools": [
+        "read_file",
+        "list_dir",
+        "glob",
+        "grep",
+        "stat"
+      ],
+      "paths": [
+        {
+          "prefix": "/workspace",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/memory",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/self",
+          "access": "Read"
+        },
+        {
+          "prefix": "/tools",
+          "access": "Read"
+        },
+        {
+          "prefix": "/.agent/offload",
+          "access": "Read"
+        }
+      ],
+      "model": {
+        "provider": "anthropic",
+        "model": "claude-opus-5-5",
+        "maxOutputTokens": 16000,
+        "effort": "high",
+        "pricing": {
+          "inputPerMillion": 4000000,
+          "outputPerMillion": 20000000,
+          "cacheReadPerMillion": 200000,
+          "cacheWritePerMillion": 5000000
+        }
+      }
+    },
+    {
+      "name": "reader",
+      "tier": "economy",
+      "instructions": "Read what your brief names and report exactly what it asks for. Quote; do not guess.",
+      "tools": [
+        "read_file",
+        "list_dir",
+        "glob",
+        "grep",
+        "stat"
+      ],
+      "paths": [
+        {
+          "prefix": "/workspace",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/memory",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/self",
+          "access": "Read"
+        },
+        {
+          "prefix": "/tools",
+          "access": "Read"
+        },
+        {
+          "prefix": "/.agent/offload",
+          "access": "Read"
+        }
+      ],
+      "model": {
+        "provider": "anthropic",
+        "model": "claude-opus-5-5",
+        "maxOutputTokens": 16000,
+        "effort": "high",
+        "pricing": {
+          "inputPerMillion": 4000000,
+          "outputPerMillion": 20000000,
+          "cacheReadPerMillion": 200000,
+          "cacheWritePerMillion": 5000000
+        }
+      }
+    },
+    {
+      "name": "searcher",
+      "tier": "economy",
+      "instructions": "Locate the code or facts your brief asks for. Report paths and line numbers.",
+      "tools": [
+        "read_file",
+        "list_dir",
+        "glob",
+        "grep",
+        "stat"
+      ],
+      "paths": [
+        {
+          "prefix": "/workspace",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/memory",
+          "access": "ReadWrite"
+        },
+        {
+          "prefix": "/self",
+          "access": "Read"
+        },
+        {
+          "prefix": "/tools",
+          "access": "Read"
+        },
+        {
+          "prefix": "/.agent/offload",
+          "access": "Read"
+        }
+      ],
+      "model": {
+        "provider": "anthropic",
+        "model": "claude-opus-5-5",
+        "maxOutputTokens": 16000,
+        "effort": "high",
+        "pricing": {
+          "inputPerMillion": 4000000,
+          "outputPerMillion": 20000000,
+          "cacheReadPerMillion": 200000,
+          "cacheWritePerMillion": 5000000
+        }
+      }
+    },
+    {
+      "name": "test-runner",
+      "tier": "economy",
+      "instructions": "Run the tests or reproduction your brief describes and report the results exactly.",
+      "tools": [
+        "read_file",
+        "list_dir",
+        "glob",
+        "grep",
+        "stat",
+        "run_code",
+        "run_python"
       ],
       "paths": [
         {
@@ -78,7 +325,12 @@
       {
         "id": "model",
         "roles": [
-          "lead"
+          "lead",
+          "implementer",
+          "reviewer",
+          "reader",
+          "searcher",
+          "test-runner"
         ],
         "host": "api.anthropic.com",
         "methods": [
@@ -99,7 +351,12 @@
           "prefix": "Bearer "
         },
         "roles": [
-          "lead"
+          "lead",
+          "implementer",
+          "reviewer",
+          "reader",
+          "searcher",
+          "test-runner"
         ]
       }
     ],
@@ -112,6 +369,46 @@
       "perRole": [
         {
           "role": "lead",
+          "budget": {
+            "requests": 2000,
+            "bytes": 500000000,
+            "spend": 50000000
+          }
+        },
+        {
+          "role": "implementer",
+          "budget": {
+            "requests": 2000,
+            "bytes": 500000000,
+            "spend": 50000000
+          }
+        },
+        {
+          "role": "reviewer",
+          "budget": {
+            "requests": 2000,
+            "bytes": 500000000,
+            "spend": 50000000
+          }
+        },
+        {
+          "role": "reader",
+          "budget": {
+            "requests": 2000,
+            "bytes": 500000000,
+            "spend": 50000000
+          }
+        },
+        {
+          "role": "searcher",
+          "budget": {
+            "requests": 2000,
+            "bytes": 500000000,
+            "spend": 50000000
+          }
+        },
+        {
+          "role": "test-runner",
           "budget": {
             "requests": 2000,
             "bytes": 500000000,

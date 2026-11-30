@@ -116,6 +116,11 @@ function checkPath(parameters: AgentParameters, role: RoleDefinition, use: PathU
   return ok(true);
 }
 
+/** Whether this agent may write `path`: its role's rules, the read-only mounts and its own write scope. */
+export function mayWrite(parameters: AgentParameters, path: WorkspacePath): Result<true, Denial> {
+  return checkPath(parameters, parameters.role, { path, access: 'Write' });
+}
+
 /**
  * Decides whether a parsed call may run. A call made from code passes through
  * exactly this function, like a direct call (T3).
@@ -128,7 +133,25 @@ export function authorize(parameters: AgentParameters, invocation: ToolInvocatio
     return err({ kind: 'ToolNotInManifest', tool });
   }
   if (!role.tools.includes(tool)) return err({ kind: 'ToolNotAllowed', tool, role: role.name });
-  if (ref.kind === 'Code' && invocation.kind === 'Exec') return err({ kind: 'NotFromCode', tool });
+  // A program does not start programs, and does not start or steer other agents (section 10, limits).
+  if (ref.kind === 'Code') {
+    switch (invocation.kind) {
+      case 'Exec':
+      case 'Spawn':
+      case 'Send':
+      case 'Wait':
+      case 'Cancel':
+      case 'ListAgents':
+        return err({ kind: 'NotFromCode', tool });
+      case 'File':
+        if (invocation.op.kind === 'MergeChild' || invocation.op.kind === 'DiffChild') return err({ kind: 'NotFromCode', tool });
+        break;
+      case 'Fetch':
+      case 'Todo':
+      case 'Opaque':
+        break;
+    }
+  }
 
   switch (invocation.kind) {
     case 'File': {
