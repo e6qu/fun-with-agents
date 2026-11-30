@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, absurd, assembleRequest, childParameters, directoryActor, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, none, some, textPayload, usageCost } from '@fwa/core';
+import { ActorId, ExecutionId, absurd, assembleRequest, childParameters, directoryActor, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, none, programAccess, some, textPayload, usageCost } from '@fwa/core';
 import type {
   MailBody,
   TaskResult,
@@ -22,6 +22,7 @@ import type {
   EffectId,
   EgressRecord,
   Identity,
+  IndexedLanguage,
   LayerId,
   Millis,
   ModelFailure,
@@ -30,12 +31,13 @@ import type {
   Result,
   SessionId,
   StopReason,
+  WorkspacePath,
 } from '@fwa/core';
 import { conformsTo, parseJson, wire } from '@fwa/codec';
 import type { EgressProxy } from '@fwa/egress';
 import { bugRecordCodec, coreFaultRecord } from '@fwa/self';
 import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
-import type { CallContext, FactsHost, FactsPort, ToolHost, ToolRegistry } from '@fwa/tools';
+import type { CallContext, FactsPort, IndexHost, IndexerRun, ToolHost, ToolRegistry } from '@fwa/tools';
 import { actorSpec } from './actor-spec.ts';
 import { agentParameters, publicConfigJson } from './config.ts';
 import type { Config } from './config.ts';
@@ -62,7 +64,7 @@ export interface SessionDeps {
   readonly hooks: Hooks;
   readonly egress: EgressProxy;
   readonly providers: readonly ModelProvider[];
-  readonly tools: ToolRegistry<ToolHost & FactsHost>;
+  readonly tools: ToolRegistry<ToolHost & IndexHost>;
   /** The project memory (D31): on the agent side, never in the sandbox. */
   readonly facts: FactsPort;
   /** The self-manifest in brief, as JSON text; the whole of it is in `/self/manifest.json` (X1, X4). */
@@ -123,7 +125,7 @@ export class Session {
   private readonly directory: ActorRunner<DirectoryState, DirectoryMessage, DirectoryEvent>;
   private readonly spans: Span[] = [];
   private readonly aborts = new Map<string, AbortController>();
-  private readonly toolHost: ToolHost & FactsHost;
+  private readonly toolHost: ToolHost & IndexHost;
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
@@ -534,7 +536,7 @@ export class Session {
 
       case 'RunTool': {
         const tool = tools.find(body.tool);
-        const call: CallContext = { agent: actor, role: parameters.role.name, caller: body.caller, layer: body.layer, at: timers.now(), seq: seqOfEffect(effect.id) };
+        const call: CallContext = { agent: actor, role: parameters.role.name, caller: body.caller, layer: body.layer, at: timers.now(), seq: seqOfEffect(effect.id), effect: effect.id };
         const outcome =
           tool === undefined || tool.kind !== 'Agent'
             ? ({ kind: 'Failed', message: `"${body.tool}" is not a tool this host can run` } as const)
@@ -682,10 +684,47 @@ export class Session {
 
   // --- what agent-side tools may ask of the session -----------------------------------------
 
-  private makeToolHost(): ToolHost & FactsHost {
+  /**
+   * Runs a code indexer in the sandbox for a `facts_index` call (22.7, D35):
+   * a program like any other, with the caller's own path rules and process
+   * limits. A call made from a running program names that program, which
+   * waits for the answer.
+   */
+  private async runIndexer(call: CallContext, language: IndexedLanguage, files: readonly WorkspacePath[]): Promise<IndexerRun> {
+    const { workspace } = this.deps;
+    const { parameters } = this.agent(call.agent);
+    const execution = `${call.effect}.index`;
+    if (!ExecutionId.is(execution)) throw new Error(`cannot form an execution id from "${execution}"`);
+    // Once nobody waits for the call, the run is ended and what it found is not used.
+    const signal = this.signalFor(call.effect);
+    signal.addEventListener('abort', () => workspace.kill(execution), { once: true });
+    const result = await workspace.exec(
+      {
+        execution,
+        layer: call.layer,
+        cwd: parameters.workingDirectory,
+        program: { kind: 'Index', language, files, within: call.caller.kind === 'Code' ? some(call.caller.execution) : none },
+        limits: parameters.processLimits,
+        seed: { time: call.at, random: 0 },
+        access: programAccess(parameters),
+      },
+      // An indexer has no tools. One that asks for a tool is not the indexer.
+      () => workspace.kill(execution),
+    );
+    this.aborts.delete(call.effect);
+    if (signal.aborted) return { kind: 'Abandoned' };
+    return { kind: 'Ended', end: result.end, value: result.value, stderr: result.stderr };
+  }
+
+  private makeToolHost(): ToolHost & IndexHost {
     const { store, config } = this.deps;
     return {
       facts: this.deps.facts,
+      sandbox: {
+        access: (agent) => programAccess(this.agent(agent).parameters),
+        fs: (request) => this.deps.workspace.fs(request),
+        index: (call, language, files) => this.runIndexer(call, language, files),
+      },
       searchHistory: (agent, query, limit) =>
         store
           .search(query, limit * 4)

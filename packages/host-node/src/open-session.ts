@@ -18,8 +18,8 @@ import type { Config, ModelProvider, SessionNotice, Telemetry } from '@fwa/runti
 import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { SourceFile } from '@fwa/self';
 import { PositiveInt, ProjectMemory, openNodeSqlStore } from '@fwa/facts';
-import { agentTools, createRegistry, delegationTools, execTools, factsTools, fileTools } from '@fwa/tools';
-import type { FactsHost, ToolHost, ToolRegistry } from '@fwa/tools';
+import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools } from '@fwa/tools';
+import type { IndexHost, ToolHost, ToolRegistry } from '@fwa/tools';
 import { compileQuickJs, quickJsVersion, quickJsWasmSha256 } from '@fwa/wasm-tools';
 import { NodeWorkspace } from './node-workspace.ts';
 import { nodeTimers } from './ports.ts';
@@ -29,8 +29,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../..');
 
 /** The Node host's manifest (P7): every tool this build can run. The shell is not among them. */
-export function nodeToolRegistry(): ToolRegistry<ToolHost & FactsHost> {
-  return createRegistry<ToolHost & FactsHost>([...fileTools, ...execTools.filter((tool) => tool.descriptor.name !== 'shell'), ...delegationTools, ...agentTools, ...factsTools]);
+export function nodeToolRegistry(): ToolRegistry<ToolHost & IndexHost> {
+  return createRegistry<ToolHost & IndexHost>([...fileTools, ...execTools.filter((tool) => tool.descriptor.name !== 'shell'), ...delegationTools, ...agentTools, ...factsTools, factsIndexTool]);
 }
 
 /** Tools a program cannot call: those that start programs, and those that start or steer other agents. */

@@ -45,7 +45,8 @@
         "facts_path",
         "facts_map",
         "facts_search",
-        "facts_vocabulary"
+        "facts_vocabulary",
+        "facts_index"
       ],
       "paths": [
         {

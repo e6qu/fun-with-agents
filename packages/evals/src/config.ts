@@ -55,6 +55,7 @@ export const ALL_TOOLS = [
   'facts_map',
   'facts_search',
   'facts_vocabulary',
+  'facts_index',
 ];
 
 export const DEFAULT_EXAMPLE: ExampleOptions = {
