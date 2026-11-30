@@ -3,5 +3,33 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "dependencies": { "@sqlite.org/sqlite-wasm": "3.54.1-build1" }
+  "dependencies": {
+    "@fwa/core": "workspace:*",
+    "@fwa/codec": "workspace:*",
+    "@fwa/egress": "workspace:*",
+    "@fwa/facts": "workspace:*",
+    "@fwa/runtime": "workspace:*",
+    "@fwa/workspace-host": "workspace:*",
+    "@fwa/wasm-tools": "workspace:*",
+    "@fwa/python": "workspace:*",
+    "@fwa/provider-anthropic": "workspace:*",
+    "@fwa/provider-openai": "workspace:*",
+    "@fwa/self": "workspace:*",
+    "@fwa/host-node": "workspace:*",
+    "@fwa/ui-web": "workspace:*",
+    "@sqlite.org/sqlite-wasm": "3.54.1-build1",
+    "amaro": "1.1.11"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0",
+    "@fwa/evals": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/node/index.ts",
+    "./messages": "./src/messages.ts",
+    "./agent": "./src/web/agent.ts"
+  },
+  "bin": {
+    "fwa-browser": "./src/node/cli.ts"
+  }
 }

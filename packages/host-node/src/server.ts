@@ -79,33 +79,33 @@ async function send(response: Response, outgoing: ServerResponse): Promise<void>
   outgoing.end();
 }
 
-function sendAsset(asset: Asset, method: string, outgoing: ServerResponse): void {
-  outgoing.writeHead(200, {
-    'content-type': asset.contentType,
-    'content-length': String(asset.body.length),
-    'cache-control': 'no-cache',
-    'x-content-type-options': 'nosniff',
-    'referrer-policy': 'no-referrer',
-    ...Object.fromEntries(asset.headers),
+function assetResponse(asset: Asset, method: string): Response {
+  return new Response(method === 'HEAD' ? null : new Uint8Array(asset.body), {
+    status: 200,
+    headers: {
+      'content-type': asset.contentType,
+      'content-length': String(asset.body.length),
+      'cache-control': 'no-cache',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      ...Object.fromEntries(asset.headers),
+    },
   });
-  outgoing.end(method === 'HEAD' ? undefined : asset.body);
 }
 
-export function startServer(options: ServerOptions): Promise<RunningServer> {
+export interface HttpServerOptions {
+  readonly host: string;
+  /** 0 asks the system for a free port. */
+  readonly port: number;
+  /** Answers every request. A rejection is a 500 and a line of diagnostics. */
+  readonly handler: (request: Request) => Promise<Response>;
+  readonly diagnostics: (line: string) => void;
+}
+
+/** One HTTP server that hands every request to `handler`: the session's server, the relay and the browser host's two origins are each one. */
+export function startHttpServer(options: HttpServerOptions): Promise<RunningServer> {
   const open = new Set<AbortController>();
   const server: Server = createServer((incoming, outgoing) => {
-    const path = new URL(incoming.url ?? '/', 'http://localhost').pathname;
-    const method = incoming.method ?? 'GET';
-    if (!path.startsWith(CLIENT_API_PREFIX)) {
-      const asset = options.assets.get(path);
-      if (asset === undefined || (method !== 'GET' && method !== 'HEAD')) {
-        outgoing.writeHead(asset === undefined ? 404 : 405, { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff' });
-        outgoing.end(asset === undefined ? `there is nothing at ${path}\n` : `${path} is read with GET\n`);
-        return;
-      }
-      sendAsset(asset, method, outgoing);
-      return;
-    }
     const abort = new AbortController();
     open.add(abort);
     outgoing.once('close', () => {
@@ -113,10 +113,10 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
       abort.abort();
     });
     options
-      .api(toRequest(incoming, incoming.headers.host ?? `${options.host}:${options.port}`, abort.signal))
+      .handler(toRequest(incoming, incoming.headers.host ?? `${options.host}:${options.port}`, abort.signal))
       .then((response) => send(response, outgoing))
       .catch((cause: unknown) => {
-        options.diagnostics(`! ${method} ${path} failed: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}\n`);
+        options.diagnostics(`! ${incoming.method ?? 'GET'} ${incoming.url ?? '/'} failed: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}\n`);
         if (!outgoing.headersSent) outgoing.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
         outgoing.end();
         outgoing.destroy();
@@ -142,5 +142,22 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
           }),
       });
     });
+  });
+}
+
+export function startServer(options: ServerOptions): Promise<RunningServer> {
+  const plain = { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff' };
+  return startHttpServer({
+    host: options.host,
+    port: options.port,
+    diagnostics: options.diagnostics,
+    handler: async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path.startsWith(CLIENT_API_PREFIX)) return options.api(request);
+      const asset = options.assets.get(path);
+      if (asset === undefined) return new Response(`there is nothing at ${path}\n`, { status: 404, headers: plain });
+      if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(`${path} is read with GET\n`, { status: 405, headers: plain });
+      return assetResponse(asset, request.method);
+    },
   });
 }

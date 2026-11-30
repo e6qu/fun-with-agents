@@ -75,3 +75,23 @@ jobs:
           name: scripted-evaluation-results
           path: ${{ runner.temp }}/evaluation/results.jsonl
           if-no-files-found: ignore
+
+  # The browser host (7.3) in Chromium: the agent and the realm in their Workers
+  # on two origins, driven by Playwright. The browser is the build that the
+  # Playwright version in the lockfile is made for, so the lockfile pins it;
+  # only the headless shell is fetched, which is what the tests run.
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install the Chromium that the pinned Playwright runs, and the system libraries it needs
+        run: pnpm --filter @fwa/host-browser exec playwright install --with-deps --only-shell chromium
+      - name: Fetch the wheels the Python tests install
+        run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
+      - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test:browser

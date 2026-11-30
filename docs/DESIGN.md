@@ -543,6 +543,46 @@ they are the same rules.
 | Transport | `postMessage` | Process channel, WebSocket | RPC, hibernating WebSocket |
 | Wakeups | Timers while open | Timers | Alarms |
 
+The browser profile, as built:
+
+- **Three contexts.** The page on the app origin shows the web client and supervises
+  the other two. The agent is a Worker the page starts. The realm is a Worker started
+  by a hidden frame that is served from the sandbox origin, because a Worker has the
+  origin of the document that starts it. The page hands the agent and the frame the
+  two ends of one message channel; from then on the agent and the realm talk without
+  the page. The frame listens only to the page that embeds it, on the app origin it
+  was served for.
+- **One session code path.** The agent's Worker assembles the same `Session` as Node
+  does, from the same function, and the realm's Worker runs the same realm code. What
+  differs is opened by the host: the databases, the transport, the egress proxy and
+  where the files of the build are read from. The server gives the agent the
+  configuration and the sources for `/self` as files of the app origin.
+- **Storage.** SQLite compiled to WebAssembly on OPFS, with the virtual file system
+  that keeps a pool of synchronous access handles, which needs neither cross-origin
+  isolation nor `SharedArrayBuffer`. The agent holds the event log and the project
+  memory in the app origin's private files; the realm holds the workspace in the
+  sandbox origin's. One tab holds a session at a time: a second tab cannot open the
+  files and says so.
+- **The realm fetches nothing.** The agent fetches the SQLite, QuickJS and Pyodide
+  binaries and the TypeScript compiler from the app origin and transfers them with
+  the message that starts a realm. Pyodide's loader reads two files by itself before
+  it is handed the checked bytes; inside the realm those two reads are answered with
+  nothing, and every other `fetch` is refused by name before the policy refuses it.
+- **Kill and recovery.** The hard kill (7.1) is the frame terminating the realm's
+  Worker; the next Worker opens the same database, and nothing committed is lost. A
+  page reload, or the agent's Worker ending, is a restart: the agent opens the same
+  databases and recovers from its log as a process on Node does (K1, K2). The page
+  starts the agent's Worker again when it fails, at most three times in a row
+  without the session opening.
+- **The client protocol (21.4) over `postMessage`.** The page and the agent's Worker
+  exchange the protocol's calls and frames with the same codecs as over HTTP, and the
+  web client's views are the same code on both transports.
+- **TypeScript in programs.** Node removes types with a parser it has built in. The
+  browser realm uses the same parser, `amaro`, as a pinned dependency.
+- **Serving.** Each origin is a fixed set of files with the headers of section 11.
+  `fwa-browser serve` builds them in memory and serves the two origins at two
+  addresses; one address for both is refused, in development too.
+
 ### 7.4 The shell
 
 The shell is one more executor on the workspace thread, written in TypeScript. It has
@@ -838,6 +878,32 @@ stripping types). The code runs in QuickJS inside the workspace and sees a gener
 - Model access from the browser is configured as either `relay` or `local-key`. There
   is no default.
 - Out of scope for v1: side channels between processes in one realm.
+
+The browser, as built:
+
+- **The sandbox origin's policy.** Every response of the sandbox origin carries
+  `default-src 'none'; connect-src 'none'`, with no form targets, no base address, and
+  the app origin as the only page that may embed it. The frame's document may run its
+  own script and start a Worker from its own origin, and nothing else. The realm's
+  script is served with `script-src 'wasm-unsafe-eval'; worker-src 'none'`: it may
+  compile WebAssembly, and may not load more script, turn text into code, or start a
+  Worker. `'unsafe-eval'` is not granted; Pyodide runs without it.
+- **A Worker is governed by the policy its own script was served with**, not by the
+  policy of the frame that started it (observed in Chromium). The policy that contains
+  the realm must therefore be on the response that carries the realm's script. The
+  realm checks this before it opens anything (S6): it makes one request to its own
+  origin, and starts only if the browser stopped the request and reported that the
+  policy stopped it.
+- **The app origin's policy.** Script and Workers from itself only, no text turned
+  into code, frames from the sandbox origin only, and connections to itself and to
+  the relay (`relay`), or to itself and the hosts of the egress rules (`local-key`).
+- **The origins are checked where they are used.** A configuration that names one
+  origin for both does not parse. An origin is HTTPS, or HTTP on the machine itself
+  for development. The agent's Worker refuses to open a session on an origin other
+  than the configured app origin, and the frame and the realm each refuse to run on
+  the app origin.
+- **The frame is sandboxed** to scripts and its own origin: it cannot navigate the
+  app's page, open windows or submit forms.
 
 ## 12. Configuration
 
@@ -1889,6 +1955,48 @@ and contain nothing that matches a merge (X7).
 
 In `relay` mode the relay is the egress proxy: every outbound request from the browser
 goes to it, and it applies the rules and attaches secrets.
+
+**The relay, as built.** `fwa relay` is a command of the Node host. It is started with
+the configuration file the browser host is served with, and reads the secrets from
+its own environment. It runs no session.
+
+- **Who may call.** A call must come from the app origin the configuration names and
+  must present the relay's token. The origin is the `Origin` header, which a browser
+  states and a page cannot set; cross-origin headers are given to that origin alone,
+  so a page of any other site, the sandbox origin included, cannot send the call. The
+  token is what keeps out a caller that is not a browser and can state any origin. It
+  is a setting of the relay, at least 32 characters, read from an environment
+  variable and compared by digest.
+- **What is bounded.** The size of a call and the number of calls open at once are
+  settings of the relay. The rules, the bindings, the budgets, the redirect limit and
+  the response limit are the relay's own configuration. A call carries one request
+  and the session's usage so far, and has no place for anything else: a call with a
+  field the protocol does not name is refused.
+- **Budgets.** The relay keeps nothing between calls. Each call states what the
+  session has used, from the agent's event log, and the relay holds its budgets
+  against that (E9). The budgets therefore bound a session of the agent as shipped.
+  A caller that holds the token and misstates its usage is bounded by the rules, the
+  per-request limits and the concurrency limit, and not by the budgets. The token
+  must be kept as a credential for "these rules with these keys".
+- **Records.** The relay returns the record of every hop it decided, sent or denied,
+  ahead of the response. The agent commits each as an `egress_request` event of its
+  own log (E8). Responses are redacted by the relay before they leave it (E7).
+- **The token in the browser.** A person gives it once, in a form or in the address
+  fragment, which the page removes at once. It is kept in the app origin's private
+  files and presented with every call. It opens the relay and no upstream service.
+
+**`local-key`, as built.** The egress proxy runs in the agent's Worker. Each secret is
+a file in the app origin's private files, asked for once in the same way as the
+relay's token, and read by the proxy at each request. The sandbox origin has private
+files of its own and cannot name these. Three limits follow from running in a page:
+
+- All script on the app origin can read the keys. `local-key` trusts the app origin's
+  own code completely; the relay does not need to.
+- A browser does not show a page where a redirect leads, so the proxy cannot check a
+  redirect against the rules. A request that is redirected fails.
+- A destination must accept cross-origin requests from the app origin. Anthropic's
+  API does so only for a request that says it comes from a browser; the transport
+  adds that header.
 
 ### 24.5 Record and budgets (E8, E9)
 

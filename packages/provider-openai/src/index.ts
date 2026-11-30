@@ -190,7 +190,9 @@ export function openaiProvider(): ModelProvider {
     call: async (request, context) => {
       // No retries here: repeating a request is the session's decision, bounded and logged (principle 2).
       // The address is stated here so that nothing in the environment can redirect the request.
-      const client = new OpenAI({ apiKey: PLACEHOLDER_KEY, baseURL: API_BASE, fetch: context.fetch, maxRetries: 0 });
+      // The SDK refuses to start in a browser or a browser's Worker unless told to, because a key there can be read by
+      // the page. This client is given no key: the placeholder is all it holds on any host (E5), so the refusal is lifted.
+      const client = new OpenAI({ apiKey: PLACEHOLDER_KEY, baseURL: API_BASE, fetch: context.fetch, maxRetries: 0, dangerouslyAllowBrowser: true });
       let tools: FunctionTool[];
       try {
         tools = toolsOf(request);

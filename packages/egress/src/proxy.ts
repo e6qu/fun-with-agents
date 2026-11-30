@@ -88,6 +88,14 @@ export interface EgressProxy {
   readonly redactor: () => Promise<(text: string) => { readonly text: string; readonly redactions: number }>;
 }
 
+/**
+ * The proxy with its streamed form in the open: what a relay serves from
+ * (24.4). `onRecord` is called as for `fetchFor`.
+ */
+export interface StreamingEgressProxy extends EgressProxy {
+  readonly open: OpenEgress;
+}
+
 /** What `fetchFor`'s fetch rejects with, and what its body fails with, when the proxy says no. */
 export class EgressDeniedError extends Error {
   readonly denial: EgressDenial;
@@ -117,7 +125,8 @@ interface Loaded {
   readonly unavailable: Option<SecretId>;
 }
 
-type BodyEvent =
+/** One step of a response body as the proxy hands it on, already redacted. */
+export type EgressBodyEvent =
   | { readonly kind: 'Chunk'; readonly bytes: Uint8Array }
   | { readonly kind: 'End' }
   | { readonly kind: 'Refused'; readonly denial: EgressDenial }
@@ -127,14 +136,15 @@ type Closed =
   | { readonly kind: 'Denied'; readonly denial: EgressDenial }
   | { readonly kind: 'TransportFailed'; readonly detail: string };
 
-type Opened =
+/** One logical request, opened: refused, or answered with a body still to be read. */
+export type EgressStream =
   | Closed
   | {
       readonly kind: 'Open';
       readonly status: number;
       readonly headers: readonly HttpHeader[];
       /** The next piece of the redacted body. The hop's record is emitted when this stops yielding chunks. */
-      readonly read: () => Promise<BodyEvent>;
+      readonly read: () => Promise<EgressBodyEvent>;
       /** Abandons the body. The hop is recorded with what had been received. */
       readonly cancel: () => Promise<void>;
     };
@@ -181,7 +191,133 @@ function mediaTypeOf(headers: readonly HttpHeader[]): MediaType {
   return parsed.ok ? parsed.value : OCTET_STREAM;
 }
 
-export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
+/** Opens one logical request: every hop decided, sent or refused, and recorded through `onRecord`. */
+export type OpenEgress = (request: EgressRequest, signal: AbortSignal, onRecord: (record: EgressRecord) => void) => Promise<EgressStream>;
+
+/**
+ * The two forms a caller uses, the buffered request and the fetch for a vendor
+ * SDK, over one way of opening a request. The proxy opens through its own
+ * rules and transport; a browser without secrets opens through its relay
+ * (24.4). `unroutable` records a request that has no destination to decide on.
+ */
+export function egressOver(open: OpenEgress, unroutable: (hop: Extract<Hop, { readonly kind: 'Unroutable' }>) => Promise<EgressRecord>): Pick<EgressProxy, 'request' | 'fetchFor'> {
+  const request = async (first: EgressRequest, signal: AbortSignal): Promise<EgressOutcome> => {
+    const records: EgressRecord[] = [];
+    const opened = await open(first, signal, (record) => {
+      records.push(record);
+    });
+    if (opened.kind === 'Denied') return { kind: 'Denied', denial: opened.denial, records: recorded(records) };
+    if (opened.kind === 'TransportFailed') return { kind: 'TransportFailed', detail: opened.detail, records: recorded(records) };
+    const parts: Uint8Array[] = [];
+    for (;;) {
+      const event = await opened.read();
+      switch (event.kind) {
+        case 'Chunk':
+          parts.push(event.bytes);
+          break;
+        case 'End':
+          return {
+            kind: 'Responded',
+            response: {
+              status: opened.status,
+              headers: opened.headers,
+              body: { mediaType: mediaTypeOf(opened.headers), bytes: concatBytes(parts) },
+            },
+            records: recorded(records),
+          };
+        case 'Refused':
+          return { kind: 'Denied', denial: event.denial, records: recorded(records) };
+        case 'Failed':
+          return { kind: 'TransportFailed', detail: event.detail, records: recorded(records) };
+        default:
+          return absurd(event);
+      }
+    }
+  };
+
+  const fetchFor = (role: RoleName, caller: EgressCaller, onRecord: (record: EgressRecord) => void): typeof fetch => {
+    return async (input, init) => {
+      const methodText = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      const method = parseMethod(methodText);
+      // The proxy has no rules for other methods, so there is nothing to decide or record.
+      if (method.kind === 'None') throw new TypeError(`egress: the method ${methodText} is not supported`);
+
+      // A string is parsed as it was written, so nothing a URL parser would repair gets through.
+      const urlText = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const url = parseHttpsUrl(urlText);
+      if (!url.ok) {
+        const record = await unroutable({
+          kind: 'Unroutable',
+          caller,
+          role,
+          method: method.value,
+          refusal: { kind: 'Denied', denial: url.error },
+        });
+        onRecord(record);
+        const closed = closedBy(record.disposition);
+        throw closed.kind === 'Denied' ? new EgressDeniedError(closed.denial) : new EgressTransportError(closed.detail);
+      }
+
+      // Throws a TypeError for a request fetch itself would refuse to build.
+      const prepared = new Request(input, init);
+      const headers: HttpHeader[] = [];
+      for (const [name, value] of prepared.headers) headers.push({ name, value });
+      const egressRequest: EgressRequest = {
+        caller,
+        role,
+        method: method.value,
+        url: url.value,
+        headers,
+        body:
+          prepared.body === null
+            ? { kind: 'NoBody' }
+            : { kind: 'Body', payload: { mediaType: mediaTypeOf(headers), bytes: new Uint8Array(await prepared.arrayBuffer()) } },
+      };
+      const { signal } = prepared;
+      const failure = (detail: string): unknown => (signal.aborted ? signal.reason : new EgressTransportError(detail));
+
+      const opened = await open(egressRequest, signal, onRecord);
+      if (opened.kind === 'Denied') throw new EgressDeniedError(opened.denial);
+      if (opened.kind === 'TransportFailed') throw failure(opened.detail);
+
+      const responseHeaders = new Headers();
+      for (const header of opened.headers) responseHeaders.append(header.name, header.value);
+      if (opened.status === 204 || opened.status === 205 || opened.status === 304) {
+        await opened.cancel();
+        return new Response(null, { status: opened.status, headers: responseHeaders });
+      }
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const event = await opened.read();
+          switch (event.kind) {
+            case 'Chunk':
+              controller.enqueue(event.bytes);
+              return;
+            case 'End':
+              controller.close();
+              return;
+            case 'Refused':
+              controller.error(new EgressDeniedError(event.denial));
+              return;
+            case 'Failed':
+              controller.error(failure(event.detail));
+              return;
+            default:
+              absurd(event);
+          }
+        },
+        async cancel() {
+          await opened.cancel();
+        },
+      });
+      return new Response(body, { status: opened.status, headers: responseHeaders });
+    };
+  };
+
+  return { request, fetchFor };
+}
+
+export function createEgressProxy(options: EgressProxyOptions): StreamingEgressProxy {
   const { parameters, secrets, transport } = options;
 
   const problems = checkEgressParameters(parameters);
@@ -234,7 +370,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     redirectsFollowed: number,
     signal: AbortSignal,
     emit: (record: EgressRecord) => void,
-  ): Promise<Opened> => {
+  ): Promise<EgressStream> => {
     const { patterns } = loaded;
     const refuse = (refused: Hop): Closed => {
       const record = recordHop(patterns, refused);
@@ -355,7 +491,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     };
     // Asked through a function, because `state` changes while a read is waiting.
     const isFinished = (): boolean => state.kind === 'Finished';
-    const ended = (disposition: EgressDisposition): BodyEvent => {
+    const ended = (disposition: EgressDisposition): EgressBodyEvent => {
       switch (disposition.kind) {
         case 'Sent':
           return { kind: 'End' };
@@ -368,7 +504,7 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
       }
     };
 
-    const read = async (): Promise<BodyEvent> => {
+    const read = async (): Promise<EgressBodyEvent> => {
       if (state.kind === 'Finished') throw new Error('egress: a response body was read after it ended');
       if (state.kind === 'Draining') return ended(finish({ kind: 'Sent', status }));
       for (;;) {
@@ -415,124 +551,13 @@ export function createEgressProxy(options: EgressProxyOptions): EgressProxy {
     return { kind: 'Open', status, headers: responseHeaders, read, cancel };
   };
 
-  const request = async (first: EgressRequest, signal: AbortSignal): Promise<EgressOutcome> => {
-    const records: EgressRecord[] = [];
-    const loaded = await loadSecrets();
-    const opened = await hop(loaded, first, 0, signal, (record) => {
-      records.push(record);
-    });
-    if (opened.kind === 'Denied') return { kind: 'Denied', denial: opened.denial, records: recorded(records) };
-    if (opened.kind === 'TransportFailed') return { kind: 'TransportFailed', detail: opened.detail, records: recorded(records) };
-    const parts: Uint8Array[] = [];
-    for (;;) {
-      const event = await opened.read();
-      switch (event.kind) {
-        case 'Chunk':
-          parts.push(event.bytes);
-          break;
-        case 'End':
-          return {
-            kind: 'Responded',
-            response: {
-              status: opened.status,
-              headers: opened.headers,
-              body: { mediaType: mediaTypeOf(opened.headers), bytes: concatBytes(parts) },
-            },
-            records: recorded(records),
-          };
-        case 'Refused':
-          return { kind: 'Denied', denial: event.denial, records: recorded(records) };
-        case 'Failed':
-          return { kind: 'TransportFailed', detail: event.detail, records: recorded(records) };
-        default:
-          return absurd(event);
-      }
-    }
-  };
-
-  const fetchFor = (role: RoleName, caller: EgressCaller, onRecord: (record: EgressRecord) => void): typeof fetch => {
-    return async (input, init) => {
-      const methodText = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-      const method = parseMethod(methodText);
-      // The proxy has no rules for other methods, so there is nothing to decide or record.
-      if (method.kind === 'None') throw new TypeError(`egress: the method ${methodText} is not supported`);
-
-      const loaded = await loadSecrets();
-      // A string is parsed as it was written, so nothing a URL parser would repair gets through.
-      const urlText = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      const url = parseHttpsUrl(urlText);
-      if (!url.ok) {
-        const record = recordHop(loaded.patterns, {
-          kind: 'Unroutable',
-          caller,
-          role,
-          method: method.value,
-          refusal: { kind: 'Denied', denial: url.error },
-        });
-        onRecord(record);
-        const closed = closedBy(record.disposition);
-        throw closed.kind === 'Denied' ? new EgressDeniedError(closed.denial) : new EgressTransportError(closed.detail);
-      }
-
-      // Throws a TypeError for a request fetch itself would refuse to build.
-      const prepared = new Request(input, init);
-      const headers: HttpHeader[] = [];
-      for (const [name, value] of prepared.headers) headers.push({ name, value });
-      const egressRequest: EgressRequest = {
-        caller,
-        role,
-        method: method.value,
-        url: url.value,
-        headers,
-        body:
-          prepared.body === null
-            ? { kind: 'NoBody' }
-            : { kind: 'Body', payload: { mediaType: mediaTypeOf(headers), bytes: new Uint8Array(await prepared.arrayBuffer()) } },
-      };
-      const { signal } = prepared;
-      const failure = (detail: string): unknown => (signal.aborted ? signal.reason : new EgressTransportError(detail));
-
-      const opened = await hop(loaded, egressRequest, 0, signal, onRecord);
-      if (opened.kind === 'Denied') throw new EgressDeniedError(opened.denial);
-      if (opened.kind === 'TransportFailed') throw failure(opened.detail);
-
-      const responseHeaders = new Headers();
-      for (const header of opened.headers) responseHeaders.append(header.name, header.value);
-      if (opened.status === 204 || opened.status === 205 || opened.status === 304) {
-        await opened.cancel();
-        return new Response(null, { status: opened.status, headers: responseHeaders });
-      }
-      const body = new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          const event = await opened.read();
-          switch (event.kind) {
-            case 'Chunk':
-              controller.enqueue(event.bytes);
-              return;
-            case 'End':
-              controller.close();
-              return;
-            case 'Refused':
-              controller.error(new EgressDeniedError(event.denial));
-              return;
-            case 'Failed':
-              controller.error(failure(event.detail));
-              return;
-            default:
-              absurd(event);
-          }
-        },
-        async cancel() {
-          await opened.cancel();
-        },
-      });
-      return new Response(body, { status: opened.status, headers: responseHeaders });
-    };
-  };
+  const open: OpenEgress = async (first, signal, onRecord) => hop(await loadSecrets(), first, 0, signal, onRecord);
+  const { request, fetchFor } = egressOver(open, async (unroutableHop) => recordHop((await loadSecrets()).patterns, unroutableHop));
 
   return {
     request,
     fetchFor,
+    open,
     usage: () => ({ session, perRole: [...perRole].map(([role, usage]) => ({ role, usage })) }),
     recordSpend: (role, amount) => {
       charge(role, { requests: 0, bytes: 0, spend: amount });

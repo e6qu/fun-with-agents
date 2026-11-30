@@ -24,7 +24,13 @@ export interface ExampleOptions {
    * egress rules of X7.
    */
   readonly selfImprovement: 'off' | 'report' | 'propose';
+  /** Whether the configuration is for the browser host, and then its origins and how it reaches the network (7.3, 24.4). */
+  readonly browser: ExampleBrowser;
 }
+
+export type ExampleBrowser =
+  | { readonly kind: 'NoBrowser' }
+  | { readonly kind: 'Browser'; readonly appOrigin: string; readonly sandboxOrigin: string; readonly modelAccess: { readonly kind: 'relay'; readonly origin: string } | { readonly kind: 'local-key' } };
 
 /** The tools of the `report` mode (18.1, 17.4), as `@fwa/self` names them. */
 export const REPORT_TOOLS = ['record_bug', 'record_improvement', 'records_list', 'records_file', 'retrospective'];
@@ -130,6 +136,7 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   modelTurnsPerUserTurn: 60,
   projectInstructions: [],
   selfImprovement: 'off',
+  browser: { kind: 'NoBrowser' },
 };
 
 const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat', 'facts_query', 'facts_neighbours', 'facts_path', 'facts_map', 'facts_search', 'facts_vocabulary'];
@@ -284,13 +291,15 @@ export function exampleConfig(options: ExampleOptions): string {
         maxResponseBytes: 10_000_000,
       },
       secrets: {
-        store: 'Environment',
+        // In a browser that holds its own keys they are in the app origin's storage; everywhere else, in the environment of the process that runs the egress proxy.
+        store: options.browser.kind === 'Browser' && options.browser.modelAccess.kind === 'local-key' ? 'AppOriginStorage' : 'Environment',
         names: [
           { id: 'model-key', variable: options.provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY' },
           ...(mode === 'off' ? [] : [{ id: 'records-token', variable: 'FWA_RECORDS_TOKEN' }]),
           ...(mode === 'propose' ? [{ id: 'repository-token', variable: 'FWA_REPOSITORY_TOKEN' }] : []),
         ],
       },
+      browser: options.browser,
       bounds: {
         modelTurnsPerUserTurn: options.modelTurnsPerUserTurn,
         modelTurnsPerSession: 500,

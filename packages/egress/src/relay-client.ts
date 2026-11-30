@@ -1,0 +1,190 @@
+// The egress proxy of an agent that holds no secret (design 24.4, `relay`
+// mode): every request is handed to the relay, which decides, attaches the
+// secret and sends it. This side decides nothing and holds no rule that
+// matters; it turns the relay's frames back into the proxy's two forms and
+// passes on the record of every hop, so that each one is logged with the
+// agent's own events (E8).
+//
+// A call the relay never answers, or answers with something that is not its
+// protocol, has no record from the relay. One is written here, so that such a
+// request is in the log too.
+
+import { parseJson } from '@fwa/codec';
+import type { EgressParameters, EgressRecord, EgressRequest, EgressUsage, RoleName } from '@fwa/core';
+import { addUsage, compileSecretPatterns, matchRule, recordHop, ZERO_USAGE } from './pure/index.ts';
+import { egressOver } from './proxy.ts';
+import type { EgressBodyEvent, EgressProxy, EgressStream, EgressUsageSnapshot, OpenEgress } from './proxy.ts';
+import { RELAY_PATH, RELAY_PROTOCOL_VERSION, relayCall, relayFrame } from './relay-protocol.ts';
+import type { RelayFrame } from './relay-protocol.ts';
+
+/** Every option is required; nothing has a default (principle 3). */
+export interface RelayClientOptions {
+  /** The relay's origin, as the configuration names it. */
+  readonly relay: string;
+  /** The relay token, read at each call. It is the relay's credential and no upstream's. */
+  readonly token: () => string;
+  /** The network. In a browser the page's policy lets it reach the relay and nothing else. */
+  readonly fetch: typeof fetch;
+  /**
+   * The egress rules as the agent's own configuration states them. They are
+   * used for one thing: to name the rule in a record this side has to write
+   * itself. The relay decides by its own.
+   */
+  readonly parameters: EgressParameters;
+  /** The counters to continue from: zero for a new session, the logged totals after a recovery. */
+  readonly initialUsage: EgressUsageSnapshot;
+}
+
+/** The longest refusal text of the relay that is kept. */
+const REFUSAL_TEXT_LIMIT = 300;
+
+type Step = { readonly kind: 'Frame'; readonly frame: RelayFrame } | { readonly kind: 'Broken'; readonly detail: string };
+
+/** Reads the relay's answer a frame at a time. Everything in it is parsed as untrusted input. */
+function frameReader(body: ReadableStream<Uint8Array>): { readonly next: () => Promise<Step>; readonly cancel: () => Promise<void> } {
+  const reader = body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let buffered = '';
+  let done = false;
+  const next = async (): Promise<Step> => {
+    for (;;) {
+      const end = buffered.indexOf('\n');
+      if (end >= 0) {
+        const line = buffered.slice(0, end);
+        buffered = buffered.slice(end + 1);
+        const frame = parseJson(relayFrame, line);
+        if (!frame.ok) return { kind: 'Broken', detail: `the relay sent something that is not its protocol at ${frame.error.path}` };
+        return { kind: 'Frame', frame: frame.value };
+      }
+      if (done) return { kind: 'Broken', detail: 'the connection to the relay ended before the response did' };
+      try {
+        const chunk = await reader.read();
+        if (chunk.done) done = true;
+        else buffered += decoder.decode(chunk.value, { stream: true });
+      } catch (cause) {
+        return { kind: 'Broken', detail: `the connection to the relay failed: ${cause instanceof Error ? cause.message : 'no reason given'}` };
+      }
+    }
+  };
+  return { next, cancel: () => reader.cancel().catch(() => undefined) };
+}
+
+export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
+  const endpoint = `${options.relay}${RELAY_PATH}`;
+  // No secret is here to be redacted: the relay has already done it.
+  const noSecrets = compileSecretPatterns([]);
+
+  let session = options.initialUsage.session;
+  const perRole = new Map<RoleName, EgressUsage>();
+  for (const entry of options.initialUsage.perRole) {
+    if (perRole.has(entry.role)) throw new Error(`egress: initial usage names role ${entry.role} twice`);
+    perRole.set(entry.role, entry.usage);
+  }
+  const charge = (role: RoleName, delta: EgressUsage): void => {
+    session = addUsage(session, delta);
+    perRole.set(role, addUsage(perRole.get(role) ?? ZERO_USAGE, delta));
+  };
+  const usage = (): EgressUsageSnapshot => ({ session, perRole: [...perRole].map(([role, used]) => ({ role, usage: used })) });
+
+  const open: OpenEgress = async (request: EgressRequest, signal, onRecord): Promise<EgressStream> => {
+    // Counted as the session's log will count it when the session is reopened (E9): a hop that was sent.
+    const note = (record: EgressRecord): void => {
+      if (record.disposition.kind === 'Sent') charge(record.role, { requests: 1, bytes: record.requestBytes + record.responseBytes, spend: 0 });
+      onRecord(record);
+    };
+    const unanswered = (detail: string): { readonly kind: 'TransportFailed'; readonly detail: string } => {
+      onRecord(
+        recordHop(noSecrets, {
+          kind: 'NotSent',
+          request,
+          rule: matchRule(options.parameters.rules, request.role, request.method, request.url),
+          refusal: { kind: 'TransportFailed', detail },
+        }),
+      );
+      return { kind: 'TransportFailed', detail };
+    };
+
+    let response: Response;
+    try {
+      response = await options.fetch(endpoint, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${options.token()}`, 'content-type': 'application/json' },
+        body: relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: usage(), request }),
+        signal,
+        // The relay is another origin; nothing of this origin's is sent to it but the token above.
+        credentials: 'omit',
+        redirect: 'error',
+      });
+    } catch (cause) {
+      return unanswered(`the relay could not be reached: ${cause instanceof Error ? cause.message : 'no reason given'}`);
+    }
+    if (response.status !== 200 || response.body === null) {
+      const said = await response.text().catch(() => '');
+      return unanswered(`the relay refused the call (${response.status}): ${said.trim().slice(0, REFUSAL_TEXT_LIMIT)}`);
+    }
+
+    const frames = frameReader(response.body);
+    let finished = false;
+    const broken = async (detail: string): Promise<{ readonly kind: 'TransportFailed'; readonly detail: string }> => {
+      finished = true;
+      await frames.cancel();
+      return unanswered(detail);
+    };
+    for (;;) {
+      const step = await frames.next();
+      if (step.kind === 'Broken') return broken(step.detail);
+      const frame = step.frame;
+      if (frame.kind === 'Record') {
+        note(frame.record);
+        continue;
+      }
+      if (frame.kind === 'Refused') return { kind: 'Denied', denial: frame.denial };
+      if (frame.kind === 'Failed') return { kind: 'TransportFailed', detail: frame.detail };
+      if (frame.kind !== 'Head') return broken('the relay sent a response body before its status');
+      const read = async (): Promise<EgressBodyEvent> => {
+        if (finished) throw new Error('egress: a response body was read after it ended');
+        for (;;) {
+          const next = await frames.next();
+          if (next.kind === 'Broken') return { kind: 'Failed', detail: (await broken(next.detail)).detail };
+          switch (next.frame.kind) {
+            case 'Record':
+              note(next.frame.record);
+              break;
+            case 'Chunk':
+              return { kind: 'Chunk', bytes: next.frame.bytes };
+            case 'End':
+              finished = true;
+              return { kind: 'End' };
+            case 'Refused':
+              finished = true;
+              return { kind: 'Refused', denial: next.frame.denial };
+            case 'Failed':
+              finished = true;
+              return { kind: 'Failed', detail: next.frame.detail };
+            case 'Head':
+              return { kind: 'Failed', detail: (await broken('the relay sent a second status')).detail };
+          }
+        }
+      };
+      const cancel = async (): Promise<void> => {
+        if (finished) return;
+        // The relay ends the hop and records it; that record does not reach this side any more, so one is written here.
+        await broken('the response was abandoned before it ended');
+      };
+      return { kind: 'Open', status: frame.status, headers: frame.headers, read, cancel };
+    }
+  };
+
+  const { request, fetchFor } = egressOver(open, (hop) => Promise.resolve(recordHop(noSecrets, hop)));
+  return {
+    request,
+    fetchFor,
+    usage,
+    recordSpend: (role, amount) => {
+      charge(role, { requests: 0, bytes: 0, spend: amount });
+    },
+    // No secret value is ever on this side: the relay attaches them and removes them from what comes back.
+    // So there is nothing here to replace, and the relay still refuses a request body that holds one.
+    redactor: () => Promise.resolve((text) => ({ text, redactions: 0 })),
+  };
+}

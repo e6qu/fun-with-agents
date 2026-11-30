@@ -1022,6 +1022,9 @@
       }
     ]
   },
+  "browser": {
+    "kind": "NoBrowser"
+  },
   "bounds": {
     "modelTurnsPerUserTurn": 60,
     "modelTurnsPerSession": 500,

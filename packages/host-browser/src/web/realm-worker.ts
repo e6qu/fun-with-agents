@@ -1,0 +1,186 @@
+// The workspace realm in the browser (7.3, section 11): a Worker on the
+// sandbox origin. It owns the workspace database, in that origin's private
+// file system, and runs the executors. What it does once open is what the
+// realm does on every host (`serveRealm`); this file is how it starts here.
+//
+// The realm fetches nothing: the frame that starts it hands over the binaries
+// the agent fetched. It checks its own containment before doing anything and
+// refuses to start otherwise (S6): the response that carried this script must
+// have come with a policy that forbids every connection, and this must not be
+// the agent's origin.
+
+import { transformSync } from 'amaro';
+import { LayerId, Millis, none, some } from '@fwa/core';
+import type { Option } from '@fwa/core';
+import { wire } from '@fwa/codec';
+import { loadPythonAssets } from '@fwa/python';
+import { realmMessage } from '@fwa/runtime';
+import type { RealmMessageBody } from '@fwa/runtime';
+import { compileQuickJs } from '@fwa/wasm-tools';
+import { WorkspaceFs } from '@fwa/workspace-host';
+import { programStripper, serveRealm } from '@fwa/workspace-host/realm';
+import { PATHS, readRealmInit } from '../messages.ts';
+import type { RealmInit } from '../messages.ts';
+import { blockStore, openSqlitePool } from './sqlite.ts';
+import { workerScope } from './worker-api.ts';
+import type { PortMessage } from './worker-api.ts';
+
+const self = workerScope();
+
+/** How long the policy's own report of a blocked request is waited for. */
+const POLICY_REPORT_MS = 3000;
+
+function now(): Millis {
+  const value = Date.now();
+  if (Millis.is(value)) return value;
+  throw new Error('the clock is before 1970');
+}
+
+/**
+ * S6 for this host. A request to this very origin is tried: with the policy
+ * the sandbox origin is served with, the browser stops it before it leaves and
+ * says so. Anything else, a response or a failure the policy did not cause,
+ * means the realm is not contained. Returns what is wrong, or nothing.
+ */
+async function uncontained(appOrigin: string): Promise<Option<string>> {
+  if (self.location.origin === appOrigin) return some("the realm is on the agent's own origin");
+  if (self.crossOriginIsolated) return some('the realm is cross-origin isolated, which this design does not ask for');
+  const reported = new Promise<boolean>((resolve) => {
+    self.addEventListener('securitypolicyviolation', (event) => {
+      if (event.effectiveDirective === 'connect-src') resolve(true);
+    });
+    setTimeout(() => resolve(false), POLICY_REPORT_MS);
+  });
+  const reached = await fetch(PATHS.realmWorker, { method: 'HEAD', cache: 'no-store' }).then(
+    () => true,
+    () => false,
+  );
+  if (reached) return some('the network is reachable: a request to this origin was answered');
+  if (!(await reported)) return some('a request failed, but not because the content security policy forbids connections');
+  return none;
+}
+
+/**
+ * Pyodide's loader reads the interpreter and the standard library itself, from
+ * where it was loaded, before the hooks that hand it the checked bytes run
+ * (`interpreter.ts`). Here that would be a request, which the policy forbids.
+ * From now on `fetch` in this realm answers those two reads with nothing, since
+ * what they return is never used, and refuses everything else by name. This is
+ * tidiness: the policy is what contains the realm, and it is checked first.
+ */
+function answerLoaderReads(): void {
+  const unused = /\/(pyodide\.asm\.wasm|python_stdlib\.zip)$/;
+  const local = (input: string | URL | Request): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (unused.test(new URL(url, self.location.href).pathname)) return Promise.resolve(new Response(new Uint8Array(0), { status: 200 }));
+    return Promise.reject(new TypeError(`the workspace realm has no network: ${url}`));
+  };
+  Object.defineProperty(self, 'fetch', { configurable: false, writable: false, value: local });
+}
+
+async function main(init: RealmInit, appOrigin: string, send: (id: number, body: RealmMessageBody) => void): Promise<(line: string) => void> {
+  const fault = await uncontained(appOrigin);
+  if (fault.kind === 'Some') throw new Error(`containment: ${fault.value}`);
+
+  const sitePackages = wire.workspacePath.read(init.sitePackages, 'sitePackages');
+  const workspaceMount = wire.workspacePath.read(init.workspaceMount, 'workspaceMount');
+  if (!sitePackages.ok || !workspaceMount.ok) throw new Error('options: the mount paths are not workspace paths');
+
+  const pool = await openSqlitePool({
+    wasm: init.sqliteWasm,
+    name: 'fwa-workspace',
+    files: 4,
+    diagnostics: (text) => console.warn(`[sqlite] ${text}`),
+  });
+  const db = pool.open('workspace.sqlite');
+  // A database that was created and never committed to has no tables, and is created again.
+  const existed = Number(db.selectValue('SELECT count(*) FROM sqlite_master')) > 0;
+  let counter = 0;
+  const fsOptions = {
+    store: blockStore(db),
+    now,
+    newLayerId: (): LayerId => {
+      const text = `L${Date.now().toString(36)}-${(counter++).toString(36)}`;
+      if (LayerId.is(text)) return text;
+      throw new Error('could not form a layer id');
+    },
+    pageCacheBytes: init.pageCacheBytes,
+    maxFileBytes: init.maxFileBytes,
+    maxLayerDepth: init.maxLayerDepth,
+  };
+  let fs: WorkspaceFs;
+  let root: LayerId;
+  let database: 'Created' | 'Opened';
+  if (existed) {
+    fs = WorkspaceFs.open(fsOptions);
+    const first = fs.layers()[0];
+    if (first === undefined) throw new Error('the workspace database has no layers');
+    root = first.id;
+    database = 'Opened';
+  } else {
+    const created = WorkspaceFs.create(fsOptions);
+    fs = created.fs;
+    root = created.root;
+    database = 'Created';
+  }
+
+  const quickjs = await compileQuickJs(new Uint8Array(init.quickjsWasm));
+  answerLoaderReads();
+  const assets = await loadPythonAssets({ wasm: new Uint8Array(init.pyodideWasm), stdlib: new Uint8Array(init.pyodideStdlib), lock: new Uint8Array(init.pyodideLock) });
+  if (!assets.ok) throw new Error(`the Python interpreter could not be loaded: ${assets.error.kind}`);
+
+  // The compiler's source is some megabytes and most sessions never index: it is decoded when first asked for.
+  let compilerSource: Option<string> = none;
+  const typescriptCompiler = (): string => {
+    if (compilerSource.kind === 'Some') return compilerSource.value;
+    const source = new TextDecoder('utf-8', { fatal: true }).decode(init.typescript);
+    compilerSource = some(source);
+    return source;
+  };
+
+  const receive = serveRealm({
+    fs,
+    quickjs,
+    python: some(assets.value),
+    sitePackages: sitePackages.value,
+    workspaceMount: workspaceMount.value,
+    typescriptCompiler: some(typescriptCompiler),
+    // The same type remover, at the same version, that Node has built in.
+    stripTypes: programStripper((source) => transformSync(source, { mode: 'strip-only' }).code),
+    stackBytes: init.stackBytes,
+    send,
+    // The Worker handles nothing more. The agent's side then has the frame terminate it, which is what reports the end.
+    end: () => self.close(),
+  });
+  send(0, { kind: 'Ready', root, database });
+  return receive;
+}
+
+// The one message the frame posts: what to start with, and the port to the agent.
+let started = false;
+self.addEventListener('message', (event) => {
+  if (started) return;
+  started = true;
+  {
+    const port = event.ports[0];
+    if (port === undefined) throw new Error('the realm was started without a port to the agent');
+    const send = (id: number, body: RealmMessageBody): void => port.postMessage(realmMessage.encode({ id, body }));
+    const data = event.data;
+    const appOrigin: unknown = typeof data === 'object' && data !== null ? Reflect.get(data, 'appOrigin') : undefined;
+    const init = readRealmInit(typeof data === 'object' && data !== null ? Reflect.get(data, 'init') : undefined);
+    if (typeof init === 'string' || typeof appOrigin !== 'string') {
+      send(0, { kind: 'Fault', detail: `options: ${typeof init === 'string' ? init : 'the app origin is not given'}` });
+      return;
+    }
+    // Requests wait in the port until the realm is open: the agent sends none before it is told `Ready`.
+    main(init, appOrigin, send).then(
+      (receive) => {
+        port.onmessage = (message: PortMessage) => {
+          if (typeof message.data === 'string') receive(message.data);
+        };
+      },
+      // Whatever stops the realm from starting is told to the agent as a refusal.
+      (cause: unknown) => send(0, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the realm could not start' }),
+    );
+  }
+});

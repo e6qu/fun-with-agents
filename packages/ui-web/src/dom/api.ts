@@ -23,7 +23,23 @@ export type FollowEnd =
   /** The stream ended or broke; following again from the last event continues it (A4). */
   | { readonly kind: 'Lost'; readonly detail: string };
 
-export class Api {
+/** The session as the views reach it, on whatever carries the client protocol. */
+export interface ClientApi {
+  readonly session: () => Promise<client.SessionInfo>;
+  readonly graph: () => Promise<DirectoryState>;
+  readonly page: (conversation: ActorId, from: number, limit: number) => Promise<client.EventPage>;
+  readonly send: (text: string, priority: Priority) => Promise<void>;
+  readonly stop: () => Promise<void>;
+  /**
+   * Follows `conversation` from sequence number `from`, handing each frame to
+   * `onFrame` in order, until `signal` aborts or the stream is lost. A refusal
+   * is thrown.
+   */
+  readonly follow: (conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal) => Promise<FollowEnd>;
+}
+
+/** The client protocol over HTTP. */
+export class Api implements ClientApi {
   private readonly token: string;
 
   constructor(token: string) {
@@ -69,11 +85,6 @@ export class Api {
     await this.request('/v1/stop', { method: 'POST' });
   }
 
-  /**
-   * Follows `conversation` from sequence number `from`, handing each frame to
-   * `onFrame` in order, until `signal` aborts or the stream is lost. A refusal
-   * is thrown.
-   */
   async follow(conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> {
     let response: Response;
     try {

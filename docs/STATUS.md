@@ -102,6 +102,38 @@ On Node 26, from source:
   (`.github/workflows/protected-paths.yml`) that labels a pull request touching one
   and fails it unless the owner opened it.
 
+In a browser (Chromium), served from Node:
+
+- The same agent in a Worker on the app origin, with the workspace realm in a Worker
+  on a second origin (7.3). The session, the tools, the shell, QuickJS and Pyodide are
+  the code that runs on Node; the browser host opens the databases (SQLite on OPFS,
+  one per origin), the message transport and the egress proxy. `install` works:
+  numpy from the real wheel, fetched through the relay, is an end-to-end test.
+- Both ways of model access (24.4). With `relay`, `fwa relay` is the egress proxy and
+  holds the keys, and the browser holds the relay's token. With `local-key`, the
+  proxy runs in the agent's Worker and the keys are files of the app origin.
+- The web client's own views, fed by the client protocol over messages to the
+  agent's Worker instead of HTTP.
+- Recovery: the hard kill of the realm's Worker, a page reload, and a failure of the
+  agent's Worker, each in the middle of a tool call, are tests. So is a second tab,
+  which is refused and takes nothing from the first.
+
+```bash
+node packages/host-browser/src/node/cli.ts serve --config examples/config.browser-relay.json --session main --app-listen 127.0.0.1:8787 --sandbox-listen 127.0.0.1:8788 --follow-queue 1000
+```
+
+```bash
+RELAY_TOKEN=... ANTHROPIC_API_KEY=... node packages/host-node/src/cli.ts relay --config examples/config.browser-relay.json --listen 127.0.0.1:8789 --token-env RELAY_TOKEN --max-request-bytes 4000000 --max-concurrent 8
+```
+
+The page at `http://127.0.0.1:8787/` asks for the relay's token once. The `browser`
+setting of the configuration names the two origins and the way to the model;
+`examples/config.browser-local-key.json` is the other way, and needs no relay. Both
+commands were started with the example and answered as expected; a session with the
+example against the real model was not run. The browser tests are
+`pnpm run test:browser`, which needs the Chromium that the pinned Playwright runs
+(`pnpm --filter @fwa/host-browser exec playwright install --only-shell chromium`).
+
 ```bash
 pnpm install
 ```
@@ -175,7 +207,7 @@ Known limits left in place:
 |---|---|---|
 | V1 | Confirmed in local workerd, with a finding that needs the owner | The workspace conformance suite passes (38 of 38) against a block store on `ctx.storage.sql` inside a Durable Object, every call made with no `await`, in workerd 1.20261129.1. There is no commit call: statements become durable whenever the object waits. After a kill, a write followed by a wait was kept and a write after which the object never yielded was lost. The block store's rule, "a crash before `commit` loses everything since the last one", therefore holds only for code that does not wait between its first statement and `commit`, and the process runner waits. See "Questions for the owner". Replication, latency and size limits cannot be seen locally. `packages/host-cloudflare/spike/v1-do-sqlite.ts`. |
 | V2 | Size confirmed; CPU and memory measured locally only | QuickJS programs read and write files through synchronous host calls on a Durable Object's SQLite, as an ordinary object and as a facet loaded with `globalOutbound: null`, which was refused `fetch` and sockets. The workspace Worker and `quickjs.wasm` together are 274 KB gzipped, 2.6% of 10 MB. 200 files of 64 KiB took 0.6 to 0.9 s; the engine's wasm memory stayed under 7 MiB. Local workerd enforces no CPU, memory or size limit, so the platform's accounting is not tested. `packages/host-cloudflare/spike/v2-quickjs-fs.ts`. |
-| V3 | Confirmed on Chromium only | SQLite 3.54 on OPFS (the pool-of-access-handles VFS) runs in a Worker inside a frame on a second origin, with no cross-origin isolation and no SharedArrayBuffer, and its data persists across page loads. With the sandbox origin's content security policy, `fetch` and WebSocket from the Worker are blocked, so the SQLite binary is fetched by the app and passed in. Firefox and Safari are not installed here and are untested. `packages/host-browser/spike/v3-opfs.ts`. |
+| V3 | Confirmed on Chromium only | SQLite 3.54 on OPFS (the pool-of-access-handles VFS) runs in a Worker inside a frame on a second origin, with no cross-origin isolation and no SharedArrayBuffer, and its data persists across page loads. With the sandbox origin's content security policy, `fetch` and WebSocket from the Worker are blocked, so the SQLite binary is fetched by the app and passed in. The browser host now runs whole sessions this way, on both origins (`pnpm run test:browser`, Chrome Headless Shell 153). Three things were learned. The pool deletes its own files when opening them fails, unless told to keep them, and opening fails whenever another Worker still holds them: the host tells it to keep them. A Worker that was terminated, or a page that was reloaded, lets go of the files a moment later, so the next open is tried again for a bounded time. And one tab holds a session at a time. The first open of a session took 10 to 12 s on this machine, most of it loading Pyodide; recovery after a reload took about 1.5 s. Firefox and Safari are not installed here and are untested. `packages/host-browser/spike/v3-opfs.ts`. |
 | V4 | Confirmed | Deno 2.9.6's built-in SQLite passes the same 42 workspace tests as Node's. They run in the `deno` CI job. |
 | V5 | Confirmed on Node | 10,000 files, 50 MiB: grep over everything in about 0.4 s cold, page cache at its 8 MiB limit. Process RSS on Node is not bounded by the cache budget (SQLite and V8 allocate per read); to be re-checked on Cloudflare. `packages/workspace-host/bench/v5.ts`. |
 | V6 | Size confirmed, heap not measured | The whole agent side (runtime, tools, egress, both adapters with their SDKs) is 239 KiB gzipped, 24% of the 1 MB Worker budget; the core alone is 26 KiB, 18% of its 150 KB budget. `scripts/measure-bundles.ts`. Startup heap is not measured. |
@@ -185,7 +217,7 @@ Known limits left in place:
 | V10 | Holds in local workerd only under conditions this repository does not meet | The interpreter starts from a precompiled module in a Durable Object and in a facet with no outbound network, and runs programs through this repository's `runPython`, but only with the Worker loaded without Node compatibility, a stand-in global `location`, and a way to build the interpreter's assets from an already compiled module, which `loadPythonAssets` does not have. numpy imports only when its 13 libraries are modules of the Worker, registered before the program runs and linked against the interpreter alone; the process runner has no such step. Gzipped: 6.66 MB for the interpreter, standard library and QuickJS, 8.23 MB with numpy's libraries, against 10 MB. The 128 MB and startup limits are not enforced locally and are untested. See "Questions for the owner". `packages/host-cloudflare/spike/v10-*.ts`. |
 | V11 | Half | Type-checking the core inside QuickJS works: 6 to 8 s and about 107 MiB of wasm memory for 27 files. Running the core tests inside the sandbox is not done. That memory is tight for Cloudflare. |
 | V12 | Confirmed on Node | 1,000 generated files through the real path (`packages/evals/bench/v12.ts`): the TypeScript indexer takes 13.4 s alone and 17.6 s as a whole `facts_index` call; the Python indexer 4.6 s and 8.6 s. Both are inside the example configuration's limits (120 s for a program, 60 s for a tool call). About 1.8 KB of database for each fact. Not measured on any other host. |
-| V13 | Confirmed | Both SDKs take an injected `fetch` and a placeholder key. Neither sends an idempotency key by itself; the adapters add the header. Whether Anthropic's API deduplicates on it is not verified. |
+| V13 | Confirmed | Both SDKs take an injected `fetch` and a placeholder key. Neither sends an idempotency key by itself; the adapters add the header. Whether Anthropic's API deduplicates on it is not verified. Both also run in a browser's Worker; OpenAI's refuses to start there unless told to (see the departures). |
 
 M0's exit criterion is "every assumption confirmed". It is not met: V1, V2 and V10
 are tested in local workerd only, which enforces none of the platform's limits, and
@@ -198,8 +230,8 @@ alone.
 | # | State |
 |---|---|
 | M0 | Repo and CI workflow in place. Spikes done for V1, V2 and V10 (local workerd), V3 (Chromium), V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow runs both jobs on every push. |
-| M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. The evaluation harness exists (see below). Not done: the browser host, the relay, a run against live models. |
-| M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. Not done: WASI tools, wheels that are shared libraries (so scipy cannot be installed). |
+| M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Done in the browser (Chromium), with a scripted model: edits files, answers from `/self`, and resumes after the realm's Worker is terminated, after a page reload and after the agent's Worker fails, each in the middle of a tool call. The relay exists, and both vendors' SDKs call a stand-in for their service through it from the agent's Worker. The evaluation harness exists (see below). Not done: a run against live models, Firefox and Safari. |
+| M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. In the browser (Chromium) the same executors run in the realm's Worker: the agent writes, runs and tests JavaScript (TypeScript included) and Python, installs numpy from the real wheel through the relay and uses it, a program that was running when the page was reloaded resumes by replay without repeating its effects, and the containment tests pass. Not done: WASI tools, wheels that are shared libraries (so scipy cannot be installed). |
 | M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), the fact graph with its tools, vocabulary and map view, the two code indexers behind `facts_index`, and the system graph (F8) work on Node. Not done: prompt-cache measurements. The with/without-facts cost comparison exists as two arms of the evaluation suite and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: a judge on a real model. The cost comparison against a single-agent baseline (MA16) exists as three arms of the evaluation suite (single agent, delegation, workflow) and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). Not done: the Cloudflare host, so "the same task passes on every host" is shown for Node and Deno only; `serve` on Deno; a WebSocket transport; the file tree and an interactive terminal in the web client. |
@@ -491,6 +523,84 @@ alone.
   code wrote. The Cost layer measures tokens, money and time, not size or memory.
   Resumption quality after compaction is not measured.
 
+- **A new required setting, `browser`**: `NoBrowser`, or the app origin, the sandbox
+  origin and the way to the model (`relay` with the relay's origin, or `local-key`).
+  A configuration with `browser` set is refused by the Node and Deno hosts, and one
+  without it by the browser host. `secrets.store` has a value for each way.
+- **The browser host is served by a command of its own**, `fwa-browser serve`, in
+  `host-browser`, and not by `fwa`. It builds four bundles with esbuild in memory at
+  start. Its options are all required: the configuration, the session's name, the
+  two listen addresses and the follower queue limit.
+- **One served app is one session.** The session's name is an option of the server,
+  as `--dir` is on Node. The databases have fixed names in the origin's private
+  files, so a second session needs another browser profile or another pair of
+  origins.
+- **The relay keeps no account of usage.** Each call states what the session has
+  used, and the relay holds its budgets against that. A holder of the relay's token
+  that misstates its usage is bounded by the rules, the per-request limits, the size
+  of a call and the number of calls open at once, and not by the budgets. Design 24.4
+  says this now. An account kept by the relay per token would close it and is not
+  built.
+- **The relay authenticates by origin and by token.** The design did not say how. The
+  token is a setting of the relay, read from an environment variable, and the browser
+  is given it once and keeps it in the app origin's private files.
+- **Secrets are given to the browser in a form or in the address fragment**
+  (`#secret.<name>=<value>`), which the page removes from the address at once. The
+  fragment exists so that a test, or a link a person makes for themselves, can open a
+  session without typing.
+- **With `local-key`, all script on the app origin can read the keys**, and a
+  redirect cannot be checked against the rules, so a redirected request fails. Both
+  are in design 24.4 now. Neither applies to `relay`.
+- **The realm's script has a stricter policy than the frame that starts it**, and
+  `'unsafe-eval'` is granted nowhere. Chromium governs a Worker by the policy of its
+  own script, which a test relies on: served without that header, the realm refuses
+  to start.
+- **`fetch` is replaced inside the browser realm** by a function that answers the two
+  reads Pyodide's loader makes by itself with nothing and refuses the rest. The
+  policy is the containment; this keeps the loader from failing on it.
+- **The browser realm removes types with `amaro` 1.1.11**, the parser Node has built
+  in, as a dependency, with three of its imports of Node modules answered by small
+  functions at build time.
+- **SQLite's WebAssembly build is `@sqlite.org/sqlite-wasm` 3.54.1-build1**, pinned by
+  the hash of its binary, which the server checks at start and each Worker checks
+  before use.
+- **The OpenAI adapter sets the SDK's `dangerouslyAllowBrowser`.** The SDK refuses to
+  start in a browser's Worker without it, to keep keys out of pages. The adapter's
+  client holds a placeholder and no key on any host.
+- **The page restarts the agent's Worker at most three times in a row.** The design
+  has a crash-loop limit for actors and none for a host's own process; on Node the
+  process is restarted by whoever runs it.
+- **An interrupted program is replayed after a reload; an interrupted request is
+  not.** This is the Node behaviour, seen again in the browser: `run_code` and
+  `run_python` start again and applied host calls are not repeated, while a
+  `web_fetch` that was on its way is recorded as outcome unknown and not sent again.
+- **Playwright 1.63.0 is a development dependency of `host-browser`**, for the browser
+  tests only. The CI job `browser` installs the Chromium headless shell that version
+  is built for, so the lockfile pins the browser.
+
+## Not verified on the browser host
+
+- Firefox and Safari. Neither is installed here. Everything above was run on Chrome
+  Headless Shell 153 only.
+- The vendors' real services. The relay and `local-key` tests answer for
+  `api.anthropic.com` and `api.openai.com` themselves. In particular, that
+  Anthropic's API accepts a direct call from a page with the header the transport
+  adds, and that OpenAI's accepts one at all, was not tried.
+- A relay on another machine, behind TLS. The tests run the relay and both origins on
+  this machine over HTTP.
+- A redirected request with `local-key`: the code fails it, and no test follows one.
+- Storage limits and eviction. A browser may evict an origin's private files; the
+  host does not ask for persistent storage, and nothing was measured.
+- Serving a different session name to a browser that already holds a session. The
+  databases are found by fixed names, and what the host does with a log that belongs
+  to another session was not tried.
+- Two tabs beyond what the test covers: a second tab is refused and the first goes
+  on. Closing the first tab and then opening the session in the second was not
+  tried.
+- Bundle sizes are not held to a budget: the agent's bundle is 3.3 MB and the realm's
+  6.4 MB, before compression and without the binaries.
+- WASI tools, which are not built on any host.
+
 ## Questions for the owner
 
 The design says work on an assumption stops when it does not hold as written. These
@@ -518,5 +628,5 @@ came out of the Cloudflare spikes. No Cloudflare host is built until they are de
 
 ## Not started
 
-Browser, Cloudflare and wasmtime hosts; an evaluation run on a real model;
+Cloudflare and wasmtime hosts; an evaluation run on a real model;
 bundle-size and heap budgets in CI.

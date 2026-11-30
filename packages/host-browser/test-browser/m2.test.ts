@@ -1,0 +1,162 @@
+// M2 on the browser host (design 14, 7.3): the agent writes, runs and tests
+// JavaScript and Python in the realm's Worker on the sandbox origin, with the
+// same executors as on Node; installs numpy from a wheel that came through the
+// relay; and a program that was running when the page was reloaded resumes by
+// replay.
+//
+// Chromium, driven by Playwright. The model is scripted, and the network beyond
+// the relay is a function of this file that knows one wheel.
+
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { call, reply, say } from '@fwa/evals';
+import { agentWorker, logWhen, send, settled, shown, startHost, stops, toolResults } from './support.ts';
+import type { LoggedEvent } from './support.ts';
+import type { TestHooks } from './web/hooks.ts';
+
+const BASE = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
+const WHEEL = 'numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl';
+const CACHE = process.env['FWA_PYODIDE_WHEEL_CACHE'] ?? '/opt/toolchains/pyodide-cache/v314.0.8';
+
+function cached(name: string): Uint8Array {
+  const file = join(CACHE, name);
+  if (!existsSync(file)) throw new Error(`The wheel cache is missing ${name}. Fetch it with: bash scripts/fetch-test-wheels.sh`);
+  return readFileSync(file);
+}
+
+/** The network beyond the relay. It knows one wheel, and notes everything it is asked for. */
+const asked: string[] = [];
+const upstream: typeof fetch = async (input, init) => {
+  const request = new Request(input, init);
+  asked.push(`${request.method} ${request.url}`);
+  if (request.url !== `${BASE}${WHEEL}`) return new Response('not found', { status: 404 });
+  return new Response(new Uint8Array(cached(WHEEL)), { status: 200, headers: { 'content-type': 'application/zip' } });
+};
+
+const host = await startHost({ access: 'relay', agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream });
+after(() => host.close());
+const page = await host.open();
+
+const requestCount = (): Promise<number> => agentWorker(page).evaluate(() => (globalThis as unknown as { fwaTest: TestHooks }).fwaTest.requestCount());
+let turns = 0;
+
+/** Sends a script and waits for the turn it starts to end. Returns the log, and the number of the script's first request. */
+async function run(script: readonly object[], timeoutMs = 120_000): Promise<{ readonly log: LoggedEvent[]; readonly first: number }> {
+  const first = await requestCount();
+  await send(page, JSON.stringify(script));
+  turns += 1;
+  const log = await settled(page, turns, timeoutMs);
+  assert.equal(stops(log).at(-1), 'Completed');
+  return { log, first };
+}
+
+const ref = (event: LoggedEvent): { readonly kind: string; readonly index?: number } => event['ref'] as { kind: string; index?: number };
+
+test('M2 on the browser: the agent writes, runs and tests JavaScript; calls from code go through the same policy path', { timeout: 180_000 }, async () => {
+  // TypeScript: the realm removes the types before QuickJS runs it.
+  const program = [
+    'const add = (a: number, b: number): number => a + b;',
+    'await tools.write_file({ path: "data.json", content: JSON.stringify({ n: [1, 2, 3] }) });',
+    'const denied = await tools.write_file({ path: "/self/x", content: "no" });',
+    'const listing = await tools.list_dir({ path: "." });',
+    'return { sum: add(2, 3), denied: denied.kind, entries: listing.entries.map((e: { path: string }) => e.path) };',
+  ].join('\n');
+  const check = ['const listing = await tools.list_dir({ path: "." });', 'if (listing.entries.length !== 2) throw new Error("expected 2 entries, got " + listing.entries.length);', 'return "passed";'].join('\n');
+  const { log, first } = await run([
+    reply(call('j1', 'run_code', { code: program })),
+    reply(call('j2', 'run_code', { code: check })),
+    reply(call('j3', 'shell', { command: 'mkdir -p src && printf "alpha\\nbeta\\nalpha\\n" > src/words.txt && sort src/words.txt | uniq -c | sort -rn | head -n 1' })),
+    reply(say('Done.')),
+  ]);
+  assert.equal((await toolResults(page, first + 1))[0], 'Ok: returned: {"sum":5,"denied":"Denied","entries":["/workspace/data.json"]}');
+  assert.match((await toolResults(page, first + 2))[1] ?? '', /^Error: .*expected 2 entries, got 1/s, 'a failing test is reported to the model as a failure');
+  assert.equal((await toolResults(page, first + 3))[2], 'Ok: stdout:\n      2 alpha\n');
+  // Every call made from code is logged with its caller, like a direct call (T3, 8.1).
+  assert.equal(log.filter((event) => event.kind === 'tool_call' && ref(event).kind === 'Code').length, 3, 'the allowed calls were issued; the denied one never was');
+  assert.equal(log.filter((event) => event.kind === 'policy_denied' && ref(event).kind === 'Code').length, 1);
+});
+
+test('M2 on the browser: the agent writes, runs and tests Python', { timeout: 180_000 }, async () => {
+  const tests = [
+    'import sys, unittest',
+    'sys.path.insert(0, "/workspace")',
+    'import calc',
+    'class CalcTest(unittest.TestCase):',
+    '    def test_mean(self):',
+    '        self.assertEqual(calc.mean([1, 2, 3]), 2)',
+    '    def test_empty(self):',
+    '        with self.assertRaises(ValueError):',
+    '            calc.mean([])',
+    'result = unittest.TextTestRunner(stream=sys.stdout, verbosity=0).run(unittest.defaultTestLoader.loadTestsFromTestCase(CalcTest))',
+    'print("tests", result.testsRun, "ok", result.wasSuccessful())',
+    'open("/workspace/report.txt", "w").write(sys.version.split()[0])',
+  ].join('\n');
+  const { first } = await run([
+    reply(call('p1', 'write_file', { path: 'calc.py', content: 'def mean(values):\n    if not values:\n        raise ValueError("no values")\n    return sum(values) / len(values)\n' })),
+    reply(call('p2', 'run_python', { code: tests })),
+    reply(call('p3', 'read_file', { path: 'report.txt' })),
+    reply(say('Done.')),
+  ]);
+  assert.match((await toolResults(page, first + 2))[1] ?? '', /tests 2 ok True\n$/);
+  assert.equal((await toolResults(page, first + 3))[2], 'Ok: 3.14.2', 'a file the Python program wrote is in the workspace');
+});
+
+test('M2, S10 on the browser: numpy is installed from a wheel fetched through the relay, and used from Python', { timeout: 300_000 }, async () => {
+  const { log, first } = await run(
+    [
+      reply(call('i1', 'install', { packages: ['numpy'] })),
+      reply(call('i2', 'run_python', { code: 'import numpy\nprint(numpy.arange(10).sum(), numpy.linalg.det(numpy.eye(3)))' })),
+      reply(call('i3', 'install', { packages: ['NumPy'] })),
+      reply(say('Done.')),
+    ],
+    240_000,
+  );
+  assert.equal((await toolResults(page, first + 1))[0], 'Ok: numpy 2.4.6: installed');
+  assert.equal((await toolResults(page, first + 2))[1], 'Ok: stdout:\n45 1.0\n');
+  assert.equal((await toolResults(page, first + 3))[2], 'Ok: numpy 2.4.6: already installed');
+  assert.deepEqual(asked, [`GET ${BASE}${WHEEL}`], 'one download, and it left from the relay: the browser reached nothing but the relay');
+  // The relay decided and sent the request; its record is an event of the agent's own log (E8).
+  const records = log.filter((event) => event.kind === 'egress_request').map((event) => event['record'] as { rule: unknown; host: string; disposition: { kind: string } });
+  assert.deepEqual(records.map((record) => [record.host, record.rule]), [['cdn.jsdelivr.net', { kind: 'Matched', id: 'python-wheels' }]]);
+});
+
+test('24.4 on the browser: a request the rules do not allow is denied by the relay, and the denial is an event of the agent', { timeout: 180_000 }, async () => {
+  const before = asked.length;
+  const { log, first } = await run([reply(call('d1', 'web_fetch', { url: 'https://example.org/anything' })), reply(say('It was denied.'))]);
+  assert.match((await toolResults(page, first + 1))[0] ?? '', /^Error: .*no egress rule/s);
+  assert.equal(asked.length, before, 'nothing was sent');
+  const record = log.filter((event) => event.kind === 'egress_request').at(-1)?.['record'] as { host: string; rule: unknown; disposition: { kind: string; denial?: { kind: string } } };
+  assert.equal(record.host, 'example.org');
+  assert.deepEqual(record.rule, { kind: 'NoRule' });
+  assert.equal(record.disposition.kind, 'Denied');
+  assert.equal(record.disposition.denial?.kind, 'NoRule');
+});
+
+test('M2, T6 on the browser: a program that was running when the page was reloaded resumes by replay, without repeating applied effects', { timeout: 300_000 }, async () => {
+  const program = [
+    'await tools.write_file({ path: "first.txt", content: "one" });',
+    // Long enough for the page to be reloaded while it runs.
+    'let spin = 0; for (let i = 0; i < 40000000; i++) spin += i % 7;',
+    'const seen = await tools.list_dir({ path: "." });',
+    'await tools.write_file({ path: "second.txt", content: "first.txt seen: " + seen.entries.some((e) => e.path.endsWith("/first.txt")) });',
+    'return "finished";',
+  ].join('\n');
+  await send(page, JSON.stringify([reply(call('t1', 'run_code', { code: program })), reply(call('t2', 'read_file', { path: 'second.txt' })), reply(say('All done.'))]));
+  turns += 1;
+  // The first write's result is committed, and the program is in its loop.
+  const firstWrite = (event: LoggedEvent): boolean => ref(event).kind === 'Code' && ref(event).index === 0;
+  const inTurn = (log: readonly LoggedEvent[]): LoggedEvent[] => log.slice(log.findLastIndex((event) => event.kind === 'user_message'));
+  await logWhen(page, 'the first write from the program', (log) => inTurn(log).some((event) => event.kind === 'tool_result' && firstWrite(event)));
+  await page.reload();
+  await shown(page, host.console);
+
+  const log = inTurn(await settled(page, turns, 240_000));
+  assert.equal(stops(log).at(-1), 'Completed');
+  assert.equal(log.filter((event) => event.kind === 'tool_call' && firstWrite(event)).length, 1, 'the first write was applied once and not repeated on replay');
+  assert.ok(log.some((event) => event.kind === 'process_killed'), 'the lost process is on record');
+  const results = await toolResults(page, (await requestCount()) - 1);
+  assert.equal(results[0], 'Ok: returned: "finished"');
+  assert.equal(results[1], 'Ok: first.txt seen: true');
+});

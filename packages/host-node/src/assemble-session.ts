@@ -1,0 +1,293 @@
+// Putting a session together from its parts, the same way on every host: the
+// tools, the self-manifest, the workspace's first contents, the hook runner,
+// the project memory and the wheel installer, wired to one `Session`. A host
+// opens what differs (the store, the realm, the egress proxy) and reads what
+// the build is made of, from files on Node and Deno, from the app origin in
+// the browser. Nothing here touches a file, a process or the network.
+
+import { SessionId, WorkspacePath, textPayload } from '@fwa/core';
+import type { Identity, LayerId, Option } from '@fwa/core';
+import { generatePrelude, generateStubs } from '@fwa/codemode';
+import type { EgressProxy, EgressUsageSnapshot } from '@fwa/egress';
+import { admitTools, createHookRunner, describeCatalogueError, loadCatalogue, mcpTools, pluginTools, skillTools, storedRecords, withCatalogueUsage } from '@fwa/ext';
+import type { McpToolEntry } from '@fwa/ext';
+import { PositiveInt, ProjectMemory } from '@fwa/facts';
+import type { SqlStore } from '@fwa/facts';
+import { PYODIDE_PINS, parsePyodideLock } from '@fwa/python/install';
+import { DIRECTORY, Session, configCodec, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedUsage, systemGraphs } from '@fwa/runtime';
+import type { Config, EvaluationPort, ModelProvider, OpenedRealm, RealmClient, SessionNotice, SessionToolHost, Store, Telemetry, Timers } from '@fwa/runtime';
+import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
+import type { SourceFile } from '@fwa/self';
+import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, gitTools, installTools, memoryTools, toolSearch } from '@fwa/tools';
+import type { BuiltinTool, ToolRegistry } from '@fwa/tools';
+import { compileQuickJs, quickJsVersion, quickJsWasmSha256 } from '@fwa/wasm-tools';
+
+/** This build's own tools, apart from the search over the whole manifest. */
+function ownTools(): readonly BuiltinTool<SessionToolHost>[] {
+  return [...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, factsIndexTool, ...installTools, ...gitTools, ...memoryTools, ...skillTools, ...pluginTools, ...improveTools];
+}
+
+/**
+ * The host's manifest (P7): every tool this build can run by itself. The
+ * tools of MCP servers are added per session, from its configuration (A5).
+ */
+export function hostToolRegistry(): ToolRegistry<SessionToolHost> {
+  return sessionRegistry([], SELF_IMPROVEMENT_TOOL_NAMES);
+}
+
+/**
+ * A session's tools: the host's own, its MCP servers', and the search that
+ * loads the deferred among them (T4). Of the self-improvement tools it has
+ * those its mode provides and no others (X10): in `off`, none exists for any
+ * role, in the registry, the manifest, the stubs or the search.
+ */
+function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[], selfImprovement: readonly string[]): ToolRegistry<SessionToolHost> {
+  const own = ownTools().filter((tool) => !SELF_IMPROVEMENT_TOOL_NAMES.includes(tool.descriptor.name) || selfImprovement.includes(tool.descriptor.name));
+  const tools: BuiltinTool<SessionToolHost>[] = [...own, ...remote];
+  return createRegistry<SessionToolHost>([...tools, toolSearch(tools.map((tool) => tool.descriptor))]);
+}
+
+/**
+ * Tools a program cannot call: those that start programs, and those that start
+ * or steer other agents. A plugin call starts a program in the same realm.
+ * The git tools are here as well: each holds the realm for the whole of an
+ * unpack while the calling program's time limit runs, and a fault in one ends
+ * the realm, and the program with it.
+ */
+const EXEC_TOOLS = [
+  'run_code',
+  'run_python',
+  'shell',
+  'install',
+  'git_fetch',
+  'git_push',
+  'spawn',
+  'spawn_workflow',
+  'send',
+  'wait',
+  'cancel',
+  'list_agents',
+  'diff_child',
+  'merge_child',
+  'plugin_call',
+  // Records, proposals and reviews are made by an agent's own tool calls, which are logged one by one; a program makes none (X14, X15).
+  ...SELF_IMPROVEMENT_TOOL_NAMES,
+];
+
+/** Where installed Python packages live, inside every layer. */
+export const SITE_PACKAGES = '/.agent/site-packages';
+
+/** What the build is made of, for the self-manifest and the `/self` mount (section 16). */
+export interface SelfSources {
+  readonly identity: Identity;
+  readonly packages: readonly { readonly name: string; readonly version: string }[];
+  readonly sources: readonly SourceFile[];
+  /** The text of `docs/DESIGN.md`. */
+  readonly design: string;
+}
+
+export interface AssembleOptions {
+  readonly session: string;
+  /** The configuration, already parsed with `parseSessionConfig` (19.2). */
+  readonly config: Config;
+  readonly self: SelfSources;
+  readonly store: Store;
+  /** The project memory's own database (D31): on the agent side, never in the sandbox. */
+  readonly facts: SqlStore;
+  /** Makes the egress proxy, given what the session had already used of its budgets (E9). */
+  readonly egress: (initialUsage: EgressUsageSnapshot) => EgressProxy;
+  /** The QuickJS binary, for the hook runner. The realm is given its own copy by the host. */
+  readonly quickjsWasm: Uint8Array;
+  /** The interpreter's lock file, the same one the realm loads. */
+  readonly pyodideLock: string;
+  /** Starts the confined workspace realm. `prelude` returns the script that defines a program's `tools` object. */
+  readonly openWorkspace: (prelude: () => string) => Promise<OpenedRealm>;
+  readonly timers: Timers;
+  readonly providers: readonly ModelProvider[];
+  readonly telemetry: Telemetry;
+  readonly notify: (notice: SessionNotice) => void;
+  /**
+   * Where a proposal's evaluation evidence comes from (17.3, X13). A session
+   * whose `selfImprovement.mode` is `propose` does not open without one.
+   */
+  readonly evaluation: Option<EvaluationPort>;
+}
+
+export interface AssembledSession {
+  readonly session: Session;
+  readonly workspace: RealmClient;
+  readonly config: Config;
+  readonly manifestJson: string;
+}
+
+/** Parses the configuration against this build's tools. A configuration that does not parse stops the start (19.2). */
+export function parseSessionConfig(configText: string): Config {
+  const parsed = parseConfig(configText, hostToolRegistry().descriptors);
+  if (!parsed.ok) throw new Error(describeConfigError(parsed.error));
+  return parsed.value;
+}
+
+function parentOf(path: string): string {
+  const cut = path.lastIndexOf('/');
+  return cut <= 0 ? '/' : path.slice(0, cut);
+}
+
+function workspacePath(text: string): WorkspacePath {
+  const parsed = WorkspacePath.parse(text);
+  if (parsed.ok) return parsed.value;
+  throw new Error(`not a workspace path: ${text}`);
+}
+
+/** Fills a new workspace: the working tree's directories, the `/self` mount and the `/tools` stubs. */
+async function populate(workspace: RealmClient, layer: LayerId, config: Config, manifestJson: string, self: SelfSources, stubs: readonly { path: string; text: string }[]): Promise<void> {
+  const made = new Set<string>(['/']);
+  const ensure = async (directory: string): Promise<void> => {
+    if (made.has(directory)) return;
+    await ensure(parentOf(directory));
+    const reply = await workspace.fs({ kind: 'MakeDirectory', layer, path: workspacePath(directory) });
+    if (reply.kind === 'FsFailed' && reply.error.kind !== 'AlreadyExists') throw new Error(`could not create ${directory}: ${reply.error.kind}`);
+    made.add(directory);
+  };
+  const write = async (path: string, text: string): Promise<void> => {
+    await ensure(parentOf(path));
+    const reply = await workspace.fs({ kind: 'Write', layer, path: workspacePath(path), content: textPayload(text), mode: 'CreateOrOverwrite' });
+    if (reply.kind === 'FsFailed') throw new Error(`could not write ${path}: ${reply.error.kind}`);
+  };
+  for (const directory of [config.workingDirectory, '/.agent/offload', '/.agent/site-packages', '/self/runtime', '/tools']) await ensure(directory);
+  // The directories the core itself writes into or reads from: a missing one would fail the first note or plan.
+  if (config.memory.kind === 'Directory') await ensure(config.memory.path);
+  if (config.compaction.mode === 'Handoff') await ensure(config.compaction.planDirectory);
+  // Indented, so it can be read a part at a time.
+  await write('/self/manifest.json', JSON.stringify(JSON.parse(manifestJson), null, 2));
+  await write('/self/docs/DESIGN.md', self.design);
+  for (const source of self.sources) await write(`/self/src/${source.path}`, source.text);
+  for (const stub of stubs) await write(stub.path, stub.text);
+}
+
+/**
+ * The tools of the configured MCP servers (A5). A server's list is fetched
+ * through the egress proxy when the session is created and stored with it, so
+ * a reopened session needs no network and its tool definitions do not change
+ * (C5, K2). A server that cannot be reached, or does not offer a configured
+ * tool in a usable form, fails the opening: its tools are never left out silently.
+ */
+async function remoteTools(config: Config, store: Store, egress: EgressProxy, identity: Identity): Promise<readonly McpToolEntry[]> {
+  const entries: McpToolEntry[] = [];
+  for (const server of config.extensions.mcp.servers) {
+    const catalogue = await loadCatalogue(server, {
+      store,
+      egress,
+      client: { name: identity.name, version: identity.version },
+      // The whole fetch of one list, a handful of requests, is given what one request by a tool is given.
+      deadlineMs: config.deadlines.egress,
+      maxPages: config.extensions.mcp.maxListPages,
+    });
+    if (!catalogue.ok) throw new Error(describeCatalogueError(catalogue.error));
+    const admitted = admitTools(server, catalogue.value.tools, config.extensions.mcp.maxDescriptionBytes);
+    if (!admitted.ok) throw new Error(describeCatalogueError(admitted.error));
+    entries.push(...admitted.value);
+  }
+  return entries;
+}
+
+export async function assembleSession(options: AssembleOptions): Promise<AssembledSession> {
+  const { config, store, timers } = options;
+  const session = SessionId.parse(options.session);
+  if (!session.ok) throw new Error(`session name: expected ${session.error.expected}`);
+  const identity = options.self.identity;
+
+  // The requests that fetched the MCP tool lists were made before any agent existed, so they are
+  // in no agent's log: they are stored with the lists and counted here (E9).
+  const listed = config.extensions.mcp.servers.map((server) => {
+    const records = storedRecords(server, store);
+    if (!records.ok) throw new Error(describeCatalogueError(records.error));
+    return { role: server.listAs, records: records.value };
+  });
+  // A reopened session continues against the budgets it had already used (E9).
+  const egress = options.egress(withCatalogueUsage(recordedUsage(store, config), listed));
+  const tools = sessionRegistry(mcpTools(await remoteTools(config, store, egress, identity), { name: identity.name, version: identity.version }), selfImprovementToolNames(config.selfImprovement.mode));
+
+  const manifest = buildManifest({
+    identity,
+    packages: [...options.self.packages],
+    executors: [
+      { name: 'quickjs', version: quickJsVersion, sha256: quickJsWasmSha256 },
+      { name: 'pyodide', version: PYODIDE_PINS.version, sha256: PYODIDE_PINS.wasm },
+    ],
+    tools: tools.descriptors,
+    pythonPackages: [],
+    configShape: configCodec.shape,
+    documents: ['DESIGN.md'],
+    sources: [...options.self.sources],
+  });
+  const manifestJson = selfManifestCodec.encode(manifest);
+
+  const callable = tools.descriptors.filter((descriptor) => !EXEC_TOOLS.includes(descriptor.name));
+  const prelude = generatePrelude(callable);
+
+  const opened = await options.openWorkspace(() => prelude);
+  if (opened.database === 'Created') {
+    await populate(opened.workspace, opened.root, config, manifestJson, options.self, generateStubs(callable));
+  }
+
+  const hooks = createHookRunner({
+    quickjs: await compileQuickJs(options.quickjsWasm),
+    hooks: config.hooks.map((hook) => ({ name: hook.name, source: hook.source })),
+    memoryBytes: 16 * 1024 * 1024,
+    stackBytes: 256 * 1024,
+    now: () => Date.now(),
+  });
+
+  // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
+  const positive = (value: number, what: string): PositiveInt => {
+    if (PositiveInt.is(value)) return value;
+    throw new Error(`${what} must be a whole number of at least 1`);
+  };
+  const facts = ProjectMemory.open(options.facts, {
+    limits: {
+      maxPatterns: positive(config.facts.maxPatterns, 'facts.maxPatterns'),
+      maxDepth: positive(config.facts.maxDepth, 'facts.maxDepth'),
+      maxResults: positive(config.facts.maxResults, 'facts.maxResults'),
+    },
+    scanChunk: positive(256, 'scan chunk'),
+    // F8: what the session records about itself is read through the same tools, and never written through them.
+    systemGraphs: systemGraphs({
+      store,
+      directory: DIRECTORY,
+      manifest,
+      openedAt: timers.now(),
+      workflowDeadlines: { workspaceOp: config.deadlines.workspaceOp, delivery: config.deadlines.delivery },
+    }),
+  });
+  if (!facts.ok) throw new Error(`the project memory could not be opened: ${facts.error.kind}`);
+
+  // The same lock file the realm loads; the realm checks it against its pinned hash (7.2).
+  const lock = parsePyodideLock(options.pyodideLock);
+  if (!lock.ok) throw new Error(`the interpreter's lock file does not parse at ${lock.error.path}`);
+  const sitePackages = WorkspacePath.parse(SITE_PACKAGES);
+  if (!sitePackages.ok) throw new Error('the site-packages directory is not a workspace path');
+  const packagesPort = createWheelInstaller({ lock: lock.value, baseUrl: config.pythonWheels.baseUrl, workspace: opened.workspace, sitePackages: sitePackages.value });
+
+  const running = new Session({
+    config,
+    identity,
+    session: session.value,
+    store,
+    timers,
+    telemetry: options.telemetry,
+    workspace: opened.workspace,
+    hooks,
+    egress,
+    providers: options.providers,
+    tools,
+    packages: packagesPort,
+    facts: facts.value,
+    manifest: summariseManifest(manifest),
+    sources: manifest.source.files,
+    evaluation: options.evaluation,
+    initialLayer: opened.root,
+    notify: options.notify,
+  });
+  running.start();
+  return { session: running, workspace: opened.workspace, config, manifestJson };
+}

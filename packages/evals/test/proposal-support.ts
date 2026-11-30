@@ -9,8 +9,10 @@ import { hashText, none, some } from '@fwa/core';
 import type { ModelRequest } from '@fwa/core';
 import type { EvaluationOutcome, ReviewAspect } from '@fwa/self';
 import { wire } from '@fwa/codec';
-import { DEFAULT_EXAMPLE, EXAMPLE_REPOSITORY, REVIEWER_ROLES, TEST_SECRETS, call, exampleConfig, fakeRepositoryHost, reply, say, scriptedEvaluation, scriptedProviderByAgent } from '../src/index.ts';
-import type { FakeRepositoryHost, ScriptedEvaluation, ScriptedReply } from '../src/index.ts';
+import { DEFAULT_EXAMPLE, EXAMPLE_REPOSITORY, REVIEWER_ROLES, TEST_SECRETS, call, exampleConfig, reply, say, scriptedEvaluation, scriptedProviderByAgent } from '../src/index.ts';
+import type { ScriptedEvaluation, ScriptedReply } from '../src/index.ts';
+import { fakeRepositoryHost } from '../src/repository-host.ts';
+import type { FakeRepositoryHost } from '../src/repository-host.ts';
 import { log, openEvaluated, settled, tempDirectory, toolResults } from './support.ts';
 import type { Opened } from './support.ts';
 
