@@ -49,7 +49,8 @@ test('M1: the agent answers questions about its own build and state from /self',
     // The commit is read through the runtime's own way of starting a program; it must agree with asking directly.
     const asked = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' });
     assert.equal(summary.identity.commit, asked.status === 0 ? asked.stdout.trim() : 'unversioned');
-    assert.deepEqual(summary.executors.map((executor: { name: string }) => executor.name), ['quickjs', 'pyodide']);
+    // The WASI tools are part of what this build runs, so they are in its description of itself (D5, section 16).
+    assert.deepEqual(summary.executors.map((executor: { name: string }) => executor.name), ['quickjs', 'pyodide', 'awk', 'sqlite3']);
     assert.ok(summary.tools.includes('read_file'));
     assert.equal(summary.full, '/self/manifest.json');
     // The file is large, so the tool result is a preview with the path of the whole output (C4).
@@ -146,6 +147,41 @@ test('M2: the shell runs built-in commands in the sandbox under the same path ru
   const settings = JSON.parse(config);
   settings.shell = 'off';
   await assert.rejects(open(tempDirectory('shell-off'), JSON.stringify(settings), scriptedProvider('anthropic', []).provider), /names tool "shell", but shell is "off"/);
+});
+
+test('M2: the agent uses the WASI tools awk and sqlite3 through the shell and directly, under the same path rules (D5)', async () => {
+  const awkProgram = '{ total[$1] += $2 } END { for (name in total) printf "%s %d\\n", name, total[name] }';
+  const scripted = scriptedProvider('anthropic', [
+    // Through the shell: a tool is found by name after the built-ins and takes its place in a pipeline (7.4).
+    reply(call('w1', 'shell', { command: `printf "tea 3\\ncake 4\\ntea 5\\n" > orders.txt && awk '${awkProgram}' orders.txt | sort > totals.txt && cat totals.txt` })),
+    reply(call('w2', 'shell', { command: `sqlite3 shop.db "create table sold(item text, n int); insert into sold values ('tea', 8), ('cake', 4);" && sqlite3 shop.db "select item from sold order by n desc limit 1;"` })),
+    // Directly: each argument reaches the tool as given, with nothing to quote, and standard input is the request's.
+    reply(call('w3', 'run_command', { command: 'sqlite3', args: ['shop.db', 'select sum(n) from sold;'] }), call('w4', 'run_command', { command: 'awk', args: ['{ print NR ": " toupper($0) }'], stdin: "it's\nquoted\n" })),
+    // A tool is held to the caller's paths like anything else, and there is no other program to find.
+    reply(call('w5', 'shell', { command: `awk 'BEGIN { print "no" > "/self/x" }'; echo "status $?"` }), call('w6', 'run_command', { command: 'git', args: ['status'] })),
+    reply(say('Done.')),
+  ]);
+  const opened = await open(tempDirectory('wasi'), config, scripted.provider);
+  try {
+    opened.session.send('Total the orders.', 'Next');
+    const state = await settled(opened);
+    assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const results = toolResults(scripted.requests[4]!.items);
+    assert.equal(results[0], 'Ok: stdout:\ncake 4\ntea 8\n');
+    assert.equal(await readFile(opened, '/workspace/totals.txt'), 'cake 4\ntea 8\n', 'what a tool wrote is in the workspace');
+    assert.equal(results[1], 'Ok: stdout:\ntea\n', 'the database a tool made is there for the next run');
+    assert.equal(results[2], 'Ok: stdout:\n12\n');
+    assert.equal(results[3], "Ok: stdout:\n1: IT'S\n2: QUOTED\n");
+    assert.match(results[4]!, /status 2/, '/self cannot be written by a tool either');
+    assert.match(results[4]!, /awk: can't redirect to \/self\/x|awk: can't open file \/self\/x/);
+    assert.match(results[5]!, /exit code 127/);
+    assert.match(results[5]!, /git/);
+    // A direct run is logged as the program it was, like any other (T3).
+    const direct = log(opened).filter((event) => event.kind === 'tool_call' && event.invocation.kind === 'Exec' && event.invocation.program.kind === 'Wasi');
+    assert.equal(direct.length, 3);
+  } finally {
+    await opened.workspace.terminate();
+  }
 });
 
 test('configuration: a deadline that could expire while a program is still within its own limit is refused', async () => {

@@ -11,7 +11,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import process from 'node:process';
-import { LayerId, Millis, none, octetPayload, some } from '@fwa/core';
+import { LayerId, Millis, none, octetPayload, sha256Hex, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import { onLines } from './lines.ts';
@@ -107,6 +107,17 @@ async function main(runtime: RealmRuntime): Promise<void> {
     python = some(assets.value);
   }
 
+  // Read and checked now, so a binary that is not the pinned one stops the realm before any program runs (S8).
+  // Each is compiled when it is first run: the memory ceiling of that run is part of the compiled module.
+  const wasiTools = new Map<string, Uint8Array>();
+  for (const tool of options.wasiTools) {
+    if (wasiTools.has(tool.name)) refuse(`options: the tool ${tool.name} is named twice`);
+    const bytes = readFileSync(tool.wasm);
+    const actual = sha256Hex(bytes);
+    if (actual !== tool.sha256) refuse(`the tool ${tool.name} is not the pinned binary: expected sha256 ${tool.sha256}, found ${actual}`);
+    wasiTools.set(tool.name, bytes);
+  }
+
   // The compiler's source is some megabytes and most sessions never index: it is read when first asked for.
   let compilerSource: Option<string> = none;
   const typescript = options.typescript;
@@ -129,6 +140,7 @@ async function main(runtime: RealmRuntime): Promise<void> {
     sitePackages: sitePackages.value,
     workspaceMount: workspaceMount.value,
     typescriptCompiler,
+    wasiTools,
     stripTypes: (code) => {
       // A program is the body of an async function, so `return` and `await` are legal at its top level.
       // It is wrapped to be parsed as one, and stripping keeps every character's position, so the wrapper is cut off again.

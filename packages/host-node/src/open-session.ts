@@ -22,7 +22,7 @@ import { PositiveInt, ProjectMemory, openNodeSqlStore } from '@fwa/facts';
 import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, installTools, memoryTools, toolSearch } from '@fwa/tools';
 import type { BuiltinTool, ToolRegistry } from '@fwa/tools';
 import type { EgressProxy } from '@fwa/egress';
-import { compileQuickJs, quickJsVersion, quickJsWasmSha256 } from '@fwa/wasm-tools';
+import { compileQuickJs, quickJsVersion, quickJsWasmSha256, wasiToolPins } from '@fwa/wasm-tools';
 import { NodeWorkspace } from './node-workspace.ts';
 import { nodeTimers } from './ports.ts';
 import type { RuntimeHost } from './runtime-host.ts';
@@ -54,7 +54,7 @@ function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[]): ToolR
  * Tools a program cannot call: those that start programs, and those that start
  * or steer other agents. A plugin call starts a program in the same realm.
  */
-const EXEC_TOOLS = ['run_code', 'run_python', 'shell', 'install', 'spawn', 'spawn_workflow', 'send', 'wait', 'cancel', 'list_agents', 'diff_child', 'merge_child', 'plugin_call'];
+const EXEC_TOOLS = ['run_code', 'run_python', 'shell', 'run_command', 'install', 'spawn', 'spawn_workflow', 'send', 'wait', 'cancel', 'list_agents', 'diff_child', 'merge_child', 'plugin_call'];
 
 /** Where installed Python packages live, inside every layer. */
 const SITE_PACKAGES = '/.agent/site-packages';
@@ -221,6 +221,8 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
     executors: [
       { name: 'quickjs', version: quickJsVersion, sha256: quickJsWasmSha256 },
       { name: 'pyodide', version: PYODIDE_PINS.version, sha256: PYODIDE_PINS.wasm },
+      // The WASI tools (D5): each binary is part of what this build runs, so each is in its identity.
+      ...wasiToolPins.map((tool) => ({ name: tool.name, version: tool.version, sha256: tool.sha256 })),
     ],
     tools: tools.descriptors,
     pythonPackages: [],
@@ -249,6 +251,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
       quickjsWasm: quickjsPath,
       python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },
       typescript: { kind: 'Compiler', source: typescriptSource },
+      wasiTools: wasiToolPins.map((tool) => ({ name: tool.name, wasm: join(repoRoot, `packages/wasm-tools/dist/${tool.name}.wasm`), sha256: tool.sha256 })),
       sitePackages: SITE_PACKAGES,
       workspaceMount: config.workingDirectory,
     },

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { wasiToolPins } from '@fwa/wasm-tools';
 import type { NodeWorkspaceOptions } from '../src/index.ts';
 import { hostUnderTest } from '../src/testing.ts';
 
@@ -30,6 +31,7 @@ export function workspaceOptions(directory: string, prelude: string, overrides: 
       quickjsWasm: join(repoRoot, 'packages/wasm-tools/dist/quickjs.wasm'),
       python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },
       typescript: { kind: 'Compiler', source: createRequire(join(repoRoot, 'package.json')).resolve('typescript/lib/typescript.js') },
+      wasiTools: wasiToolPins.map((tool) => ({ name: tool.name, wasm: join(repoRoot, `packages/wasm-tools/dist/${tool.name}.wasm`), sha256: tool.sha256 })),
       sitePackages: '/.agent/site-packages',
       workspaceMount: '/workspace',
     },

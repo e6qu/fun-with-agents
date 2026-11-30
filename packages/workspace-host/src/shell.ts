@@ -1,8 +1,9 @@
 // The shell executor (T8, section 7): runs a parsed command line on the
-// workspace thread. Every command is a built-in working on the same
-// synchronous filesystem view as the other executors; there are no native
-// binaries. Commands run one after another, so a pipe is a bounded buffer
-// between two commands and nothing is ever held past the configured limits.
+// workspace thread. A command is a built-in, or one of the WASI tools the host
+// provides (7.4); both work on the same synchronous filesystem view as the
+// other executors, and there are no native binaries. Commands run one after
+// another, so a pipe is a bounded buffer between two commands and nothing is
+// ever held past the configured limits.
 
 import { WorkspacePath, describeFsError, utf8Decode, utf8Encode } from '@fwa/core';
 import type { FsError, ProcessEnd, SyncFs } from '@fwa/core';
@@ -23,6 +24,8 @@ export interface ShellRun {
   readonly command: string;
   readonly limits: ShellLimits;
   readonly now: () => number;
+  /** The WASI tools of this host, by command name (7.4). A built-in of the same name comes first. */
+  readonly tools: ReadonlyMap<string, ShellTool>;
 }
 
 export interface ShellResult {
@@ -33,8 +36,8 @@ export interface ShellResult {
 
 /** Ends the whole run: a limit was hit. */
 export class LimitHit {
-  readonly limit: 'Time' | 'Memory';
-  constructor(limit: 'Time' | 'Memory') {
+  readonly limit: 'Time' | 'Memory' | 'Output';
+  constructor(limit: 'Time' | 'Memory' | 'Output') {
     this.limit = limit;
   }
 }
@@ -124,6 +127,26 @@ export interface CommandContext {
 /** A built-in command: returns its exit status. */
 export type CommandRun = (context: CommandContext) => number;
 
+/** What a WASI tool is given when the shell runs it. */
+export interface ToolRun {
+  /** The command name and its arguments. */
+  readonly argv: readonly string[];
+  /** The shell's variables as they stand, with `PWD` the directory the command runs in. */
+  readonly env: readonly (readonly [string, string])[];
+  readonly stdin: Uint8Array;
+  readonly out: Sink;
+  readonly err: Sink;
+  /**
+   * True once the run's own output has passed its cap. A built-in is ended by
+   * the time limit; a tool has none it can be made to check (7.1), so it is
+   * stopped here instead of running on with its output dropped.
+   */
+  readonly outputFull: () => boolean;
+}
+
+/** A WASI tool as the shell sees it: runs to its end and returns its exit status. */
+export type ShellTool = (run: ToolRun) => number;
+
 export function put(sink: Sink, text: string): void {
   if (text !== '') sink.write(utf8Encode(text));
 }
@@ -134,16 +157,20 @@ export class Shell {
   readonly fs: SyncFs;
   readonly env = new Map<string, string>();
   readonly limits: ShellLimits;
+  readonly tools: ReadonlyMap<string, ShellTool>;
   cwd: WorkspacePath;
   status = 0;
   private readonly now: () => number;
   private readonly deadline: number;
+  private readonly outputFull: () => boolean;
 
-  constructor(run: ShellRun) {
+  constructor(run: ShellRun, outputFull: () => boolean) {
     this.fs = run.fs;
     this.cwd = run.cwd;
     this.limits = run.limits;
+    this.tools = run.tools;
     this.now = run.now;
+    this.outputFull = outputFull;
     this.deadline = run.now() + run.limits.wallMs;
     this.env.set('PWD', run.cwd);
     this.env.set('HOME', run.cwd);
@@ -202,13 +229,23 @@ export class Shell {
     const name = argv[0];
     if (name === undefined) return 0;
     this.tick();
+    // A name is a built-in first, then a tool of the host. Nothing is looked up in the workspace:
+    // a file there is never run because of its name (7.4).
     const command = COMMANDS.get(name);
-    if (command === undefined) {
-      const hint = name === 'python' || name === 'python3' || name === 'pip' ? ' Python runs with the run_python tool.' : name === 'node' || name === 'npm' || name === 'npx' ? ' JavaScript runs with the run_code tool.' : '';
-      put(err, `${name}: command not found. This shell has built-in commands only (run \`help\` to list them).${hint}\n`);
-      return 127;
+    if (command !== undefined) return command({ name, args: argv.slice(1), stdin, out, err, shell: this });
+    const tool = this.tools.get(name);
+    if (tool !== undefined) {
+      const env: (readonly [string, string])[] = [...this.env].filter(([variable]) => variable !== 'PWD');
+      env.push(['PWD', this.cwd]);
+      // Checked before as well as after: once the cap is passed, nothing a tool could say would be kept.
+      if (this.outputFull()) throw new LimitHit('Output');
+      const status = tool({ argv, env, stdin, out, err, outputFull: this.outputFull });
+      if (this.outputFull()) throw new LimitHit('Output');
+      return status;
     }
-    return command({ name, args: argv.slice(1), stdin, out, err, shell: this });
+    const hint = name === 'python' || name === 'python3' || name === 'pip' ? ' Python runs with the run_python tool.' : name === 'node' || name === 'npm' || name === 'npx' ? ' JavaScript runs with the run_code tool.' : '';
+    put(err, `${name}: command not found. This shell has its built-in commands and the tools \`help\` lists, and no others.${hint}\n`);
+    return 127;
   }
 
   // --- expansion -------------------------------------------------------------------
@@ -509,7 +546,7 @@ export function runShell(run: ShellRun): ShellResult {
     put(stderr, `sh: ${describeShellSyntaxError(parsed.error)}\n`);
     return finish({ kind: 'Exited', code: 2 });
   }
-  const shell = new Shell(run);
+  const shell = new Shell(run, () => budget.exceeded);
   try {
     shell.runScript(parsed.value, new Uint8Array(0), stdout, stderr);
     return finish({ kind: 'Exited', code: shell.status });

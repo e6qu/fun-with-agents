@@ -1,7 +1,7 @@
 // What the agent tells a realm process when it starts it. Trusted: it comes
 // from the parent, on the command line.
 
-import { fields, integer, string, tagged } from '@fwa/codec';
+import { fields, integer, list, string, tagged } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 
 export interface RealmOptions {
@@ -14,6 +14,12 @@ export interface RealmOptions {
   readonly python: { readonly kind: 'NoPython' } | { readonly kind: 'Pyodide'; readonly wasm: string; readonly stdlib: string; readonly lock: string };
   /** The source of the TypeScript compiler, for the TypeScript indexer (22.7). The realm cannot fetch it, so it is told where it is. */
   readonly typescript: { readonly kind: 'NoTypeScript' } | { readonly kind: 'Compiler'; readonly source: string };
+  /**
+   * The WASI tools the realm may run (D5, 7.4): a command name, where its
+   * binary is, and the hash that binary must have. The realm checks each hash
+   * when it starts and does not start with a binary that differs (S8).
+   */
+  readonly wasiTools: readonly { readonly name: string; readonly wasm: string; readonly sha256: string }[];
   readonly sitePackages: string;
   readonly workspaceMount: string;
 }
@@ -27,6 +33,7 @@ export const realmOptions: Codec<RealmOptions> = fields<RealmOptions>({
   quickjsWasm: string,
   python: tagged<RealmOptions['python'], 'kind'>('kind', { NoPython: {}, Pyodide: { wasm: string, stdlib: string, lock: string } }),
   typescript: tagged<RealmOptions['typescript'], 'kind'>('kind', { NoTypeScript: {}, Compiler: { source: string } }),
+  wasiTools: list(fields({ name: string, wasm: string, sha256: string })),
   sitePackages: string,
   workspaceMount: string,
 });

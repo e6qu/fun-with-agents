@@ -16,6 +16,13 @@ On Node 26, from source:
 - The shell: a command language with pipes, redirections, here-documents, variables
   and command substitution, and about forty built-in commands, all working on the
   SQLite filesystem under the caller's path rules and the program limits.
+- WASI tools (D5): a WASI 0.1 host over the same filesystem view, and two tools built
+  from source in this repository, `awk` and `sqlite3`. The shell finds them by name
+  after its built-in commands, and the `run_command` tool runs one without the shell.
+  Each binary is pinned like QuickJS: source, patch, flags, imports and output hash in
+  `packages/wasm-tools/pins.json`, rebuilt bit for bit by
+  `packages/wasm-tools/build/wasi/build.sh`, and checked against its hash in CI and
+  when the realm starts.
 - Python packages: the `install` tool resolves names against the pinned Pyodide lock
   file, downloads wheels through the egress proxy, checks their hashes and unpacks
   them into the calling layer. numpy installed and used by an agent is an end-to-end
@@ -160,12 +167,13 @@ alone.
 |---|---|
 | M0 | Repo and CI workflow in place. Spikes done for V1, V2 and V10 (local workerd), V3 (Chromium), V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow runs both jobs on every push. |
 | M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Not done: the browser host, the relay, the evaluation harness beyond the tests, a run against live models. |
-| M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. Not done: WASI tools, wheels that are shared libraries (so scipy cannot be installed). |
+| M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. WASI tools work on Node and Deno: the host, `awk` and `sqlite3`, from the shell and through `run_command`, under the path rules and the limits of 7.1, with the hard kill as their only time limit. Not done: wheels that are shared libraries (so scipy cannot be installed). |
 | M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), the fact graph with its tools, vocabulary and map view, the two code indexers behind `facts_index`, and the system graph (F8) work on Node. Not done: prompt-cache measurements, and the with/without-facts cost comparison. |
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: the cost comparison against a single-agent baseline (MA16), and a judge on a real model. |
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). Not done: the Cloudflare host, so "the same task passes on every host" is shown for Node and Deno only; `serve` on Deno; a WebSocket transport; the file tree and an interactive terminal in the web client. |
 | M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
-| M7 to M8 | Not started. |
+| M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. Not done: the wasmtime build, the security review. |
+| M8 | Not started. |
 
 ## Where the implementation departs from the design, or decided something it left open
 
@@ -302,6 +310,71 @@ alone.
 - **A new required setting, `processKillGraceMs`**, and two start-up checks: the
   deadlines for running a program and for a file operation must exceed the program
   time limit plus that grace period.
+- **Which WASI tools, and why these.** The shell's built-in commands already cover
+  reading, searching and rewriting text by line. Two things a coding agent does often
+  were missing and are not small to write again: a field and record language, and a
+  database.
+  - `awk`: the One True Awk, second edition, version 20251225 (Lucent's permissive
+    notice). Columns, sums, joins and reports over text in one line, which the
+    built-in `cut`, `sed` and `sort` do not do. Chosen over gawk and mawk, which are
+    GPL.
+  - `sqlite3`: the SQLite shell, 3.54.1 (public domain), with FTS5 and the math
+    functions. Opening, querying and building SQLite databases, CSV import and
+    export, and SQL over data too large to handle a line at a time.
+  - Not shipped: `diff`. The candidate with the smallest port was OpenBSD's, and its
+    `diffreg.c` carries the four-clause BSD licence with the advertising clause, which
+    the task's "permissive licences only" was read to exclude. `git diff` is not in a
+    WASI tool's reach at all (it starts processes). A diff tool is still missing.
+  - No other tool was tried.
+- **`awk`'s source is pinned from Debian's snapshot archive**, the upstream tarball
+  Debian keeps for its `original-awk` package, by URL and hash. The project's own
+  release archives are on a host this build environment could not reach. The content
+  is the upstream release; the pin names the origin.
+- **Rebuilding the WASI tools needs two host programs besides the pinned wasi-sdk**:
+  `bison` (awk's grammar; the recipe refuses any version but the pinned 3.8.2, because
+  its output is compiled into the binary) and a C compiler for the build machine
+  (awk's `maketab`, which writes a table and is not part of the binary). CI does not
+  rebuild; it checks the committed binaries against their hashes, as for QuickJS.
+- **What the tools cannot do, said by the tool and not passed over.** WASI 0.1 has no
+  processes and no signals. In `awk`, `system()`, `cmd | getline` and `print | cmd`
+  fail with a message that names the reason, and no signal handler is installed. In
+  `sqlite3`, `.shell` and `.system` and everything else that starts a program are
+  compiled out (SQLite's own `SQLITE_NOHAVE_SYSTEM` and `SQLITE_OMIT_POPEN`), so they
+  are unknown commands; extensions cannot be loaded; there is no interrupt handler,
+  no process id and no host name; `.timer` reports wall time only. The source changes
+  are patch files with pinned hashes, and the flags are pinned with the build.
+- **`sqlite3` runs without file locks and without WAL.** The realm runs one program at
+  a time, so there is nobody to lock against, and the lock files of the default
+  locking would be left behind by a hard kill. Journal mode is the rollback journal;
+  a killed run leaves a journal that the next open rolls back. Temporary tables are
+  in memory.
+- **A WASI tool's clock and random numbers are the run's seed.** The clock advances by
+  one tick for each reading, so a tool sees time move but a run is replayable.
+  Neither shipped tool asks the host for random numbers: `sqlite3` seeds its own from
+  the clock and `awk`'s `srand()` uses the clock, so both are the seed's too.
+- **A tool that runs out of memory says so itself.** The ceiling is the maximum of the
+  module's memory, so growth past it fails inside the tool (`awk: out of memory`, exit
+  status 2). The run is reported as exceeding the memory limit only when the module
+  cannot start under the ceiling. DESIGN 7.1 says which is which.
+- **A WASI tool has no cooperative time limit**, as 7.1 has it. A tool that never ends
+  holds the realm until the hard kill, `processKillGraceMs` after the time limit, and
+  the run is `Killed`. Nothing committed is lost, and a `sqlite3` database it was
+  writing is whole on the next open (a test does this). The shell's own time limit
+  does not reach inside a tool. The `shell` and `run_command` tool descriptions say
+  so.
+- **A new agent tool, `run_command`**, and a `Program` kind `Wasi`. The design names
+  the shell as the way to a WASI tool and leaves a direct way open. It is in the
+  example roles that have `shell`. It does not depend on the `shell` setting.
+- **Command names resolve to built-in commands, then to the host's tool table, and to
+  nothing else** (7.4). A file in the workspace is never run by name, and the agent
+  cannot add a tool: the table is part of the build, and the realm refuses to start
+  with a binary whose hash is not the pinned one.
+- **A shell run whose working directory does not exist** works for built-in commands
+  that take absolute paths, but a WASI tool exits with status 126: it cannot enter the
+  directory.
+- **WASI tools are not on Cloudflare** (7.1, 7.3), and no browser host exists yet, so
+  they run on Node and Deno only.
+- **Not WASI 0.2.** The host is preview 1 only, as D5 says for v1.
 
 ## Questions for the owner
 

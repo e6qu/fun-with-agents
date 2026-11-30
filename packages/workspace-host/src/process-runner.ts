@@ -3,7 +3,8 @@
 // JavaScript runs in QuickJS (code mode, section 10); Python runs in a fresh
 // Pyodide interpreter (D11). A limit ends the process with a reported end.
 // The code indexers are fixed programs of the host that run in the same two
-// executors (22.7, D35).
+// executors (22.7, D35). WASI tools (D5) are binaries of the host, run by name
+// from the shell or as a program of their own.
 
 import { Millis, WorkspacePath, describeDenial, jsonPayload, none, programMayWrite, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
 import type { EntryInfo, ExecRequest, ExecutionId, FileChange, HostCallResult, Option, Payload, ProcessEnd, ProgramAccess, Sha256, SyncFs, SyncFsResult } from '@fwa/core';
@@ -13,10 +14,11 @@ import { indexReportCodec } from '@fwa/facts/pure';
 import type { FileReading, FileReport } from '@fwa/facts/pure';
 import { runPython } from '@fwa/python';
 import type { PythonAssets } from '@fwa/python';
-import { QuickJs, describePluginRefusal, runPlugin } from '@fwa/wasm-tools';
-import type { HostCallSettlement, WasmModule } from '@fwa/wasm-tools';
+import { QuickJs, describePluginRefusal, describeWasiEnd, describeWasiRefusal, prepareWasi, runPlugin, runWasi } from '@fwa/wasm-tools';
+import type { HostCallSettlement, StreamAnswer, WasiProgram, WasmModule } from '@fwa/wasm-tools';
 import { subtreeFs } from '@fwa/workspace-core';
-import { runShell } from './shell.ts';
+import { LimitHit, put, runShell } from './shell.ts';
+import type { ShellTool, Sink } from './shell.ts';
 import type { WorkspaceFs } from './workspace-fs.ts';
 
 export interface ProcessDone {
@@ -52,6 +54,39 @@ export interface ProcessRunnerOptions {
    * Absent on a host without that indexer; asking for it there is an error (P7).
    */
   readonly typescriptCompiler: Option<() => string>;
+  /**
+   * The WASI tools of this host, by command name (D5, 7.4): the bytes of each
+   * binary, which the host has checked against its pinned hash. A tool is
+   * compiled when it is first run.
+   */
+  readonly wasiTools: ReadonlyMap<string, Uint8Array>;
+}
+
+/** How one run of a WASI tool ended, as the shell and the runner report it. */
+type ToolOutcome =
+  /** It ended with a status. `message` is what the host adds to its standard error: why it could not run, or how it broke. */
+  | { readonly kind: 'Status'; readonly code: number; readonly message: Option<string> }
+  /** The module needs more memory to start than the run's ceiling. */
+  | { readonly kind: 'OverMemory'; readonly message: string }
+  /** It was stopped because nothing more could be taken of what it wrote. */
+  | { readonly kind: 'OutputStopped' };
+
+/** The status of a command that was found and could not be run, as in the POSIX shell. */
+const CANNOT_RUN = 126;
+/** The status of a program that ended by breaking, as after `abort`. */
+const BROKE = 134;
+
+interface ToolStreams {
+  readonly argv: readonly string[];
+  readonly env: readonly (readonly [string, string])[];
+  readonly stdin: Uint8Array;
+  readonly stdout: (bytes: Uint8Array) => StreamAnswer;
+  readonly stderr: (bytes: Uint8Array) => StreamAnswer;
+}
+
+interface ToolClock {
+  readonly now: () => number;
+  readonly random: () => number;
 }
 
 type Wake = { readonly kind: 'Returned' } | { readonly kind: 'Deadline' } | { readonly kind: 'Killed' };
@@ -306,6 +341,8 @@ export class ProcessRunner {
   /** Indexer runs that a running program asked for. They take their turn inside that program's turn, one at a time. */
   private nested: Promise<void> = Promise.resolve();
   private readonly killedBeforeStart = new Set<string>();
+  /** WASI tools compiled so far, by memory ceiling and name: the ceiling is part of the compiled module. */
+  private readonly preparedTools = new Map<string, WasiProgram>();
 
   constructor(options: ProcessRunnerOptions) {
     this.options = options;
@@ -360,7 +397,157 @@ export class ProcessRunner {
         return program.language === 'TypeScript' ? this.indexTypeScript(request, program.files) : this.indexPython(request, program.files);
       case 'Plugin':
         return this.runPluginCall(request, program.module, program.tool, program.input);
+      case 'Wasi':
+        return this.runWasiProgram(request, program.tool, program.args, program.stdin);
     }
+  }
+
+  /**
+   * Runs one WASI tool to its end on this thread (D5). The tool sees the
+   * filesystem it is given and nothing else of the host. It cannot be
+   * interrupted: its only time limit is the host's hard kill (7.1). The clock
+   * and the random numbers come from the run's seed, so a replay sees the same.
+   */
+  private runTool(request: ExecRequest, binary: Uint8Array, run: ToolStreams, fs: SyncFs, clock: ToolClock): ToolOutcome {
+    const name = run.argv[0] ?? '';
+    const key = `${request.limits.memoryBytes}:${name}`;
+    let program = this.preparedTools.get(key);
+    if (program === undefined) {
+      const prepared = prepareWasi(binary, request.limits.memoryBytes);
+      if (!prepared.ok) {
+        const message = `${name}: ${describeWasiRefusal(prepared.error)}`;
+        return prepared.error.kind === 'MemoryOverLimit' ? { kind: 'OverMemory', message } : { kind: 'Status', code: CANNOT_RUN, message: some(message) };
+      }
+      program = prepared.value;
+      this.preparedTools.set(key, program);
+    }
+    const end = runWasi(program, {
+      args: run.argv,
+      env: run.env,
+      stdin: run.stdin,
+      stdout: run.stdout,
+      stderr: run.stderr,
+      fs,
+      writable: (path) => programMayWrite(request.access, path),
+      now: clock.now,
+      random: clock.random,
+    });
+    switch (end.kind) {
+      case 'Exited':
+        return { kind: 'Status', code: end.code, message: none };
+      case 'OutputStopped':
+        return { kind: 'OutputStopped' };
+      case 'Trapped':
+      case 'BadPointer':
+        return { kind: 'Status', code: BROKE, message: some(`${name}: ${describeWasiEnd(end)}`) };
+    }
+  }
+
+  /** The clock and random numbers of one run: the seed plus a counter, as for JavaScript (section 10). */
+  private seeded(request: ExecRequest): ToolClock {
+    let ticks = 0;
+    return { now: () => request.seed.time + ticks++, random: seededRandom(request.seed.random) };
+  }
+
+  /** A WASI tool run on its own, without the shell: the same tool, the same view of the files, the same limits. */
+  private runWasiProgram(request: ExecRequest, tool: string, args: readonly string[], stdin: string): ProcessDone {
+    const { options } = this;
+    const binary = options.wasiTools.get(tool);
+    if (binary === undefined) {
+      const known = [...options.wasiTools.keys()].sort();
+      const message = `${tool}: no such tool. ${known.length === 0 ? 'This host has no tools.' : `The tools are: ${known.join(', ')}.`}\n`;
+      return { end: { kind: 'Exited', code: 127 }, stdout: NO_OUTPUT, stderr: utf8Encode(message), value: none, changes: [] };
+    }
+    const view = tracking(guarded(options.fs.view(request.layer), request.access, options.sitePackages));
+    // One cap for both streams, as for every program. What passes it is dropped, and the tool is stopped at once.
+    const cap = request.limits.outputBytes;
+    let used = 0;
+    let exceeded = false;
+    const collect =
+      (chunks: Uint8Array[]) =>
+      (bytes: Uint8Array): StreamAnswer => {
+        const room = cap - used;
+        const taken = bytes.length > room ? bytes.slice(0, Math.max(0, room)) : bytes;
+        if (taken.length > 0) chunks.push(taken);
+        used += taken.length;
+        if (bytes.length <= room) return 'More';
+        exceeded = true;
+        return 'Stop';
+      };
+    const joined = (chunks: readonly Uint8Array[]): Uint8Array => {
+      const all = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+      let offset = 0;
+      for (const chunk of chunks) {
+        all.set(chunk, offset);
+        offset += chunk.length;
+      }
+      return all;
+    };
+    const out: Uint8Array[] = [];
+    const err: Uint8Array[] = [];
+    const outcome = this.runTool(
+      request,
+      binary,
+      { argv: [tool, ...args], env: [['PWD', request.cwd]], stdin: utf8Encode(stdin), stdout: collect(out), stderr: collect(err) },
+      view.fs,
+      this.seeded(request),
+    );
+    options.fs.commit();
+    const done = (end: ProcessEnd): ProcessDone => ({
+      end: exceeded ? { kind: 'LimitExceeded', limit: 'Output' } : end,
+      stdout: joined(out),
+      stderr: joined(err),
+      value: none,
+      changes: view.changes(),
+    });
+    switch (outcome.kind) {
+      case 'Status':
+        if (outcome.message.kind === 'Some') collect(err)(utf8Encode(`${outcome.message.value}\n`));
+        return done({ kind: 'Exited', code: outcome.code });
+      case 'OverMemory':
+        collect(err)(utf8Encode(`${outcome.message}\n`));
+        return done({ kind: 'LimitExceeded', limit: 'Memory' });
+      case 'OutputStopped':
+        return done({ kind: 'LimitExceeded', limit: 'Output' });
+    }
+  }
+
+  /** The WASI tools as commands of the shell (7.4): each runs on the shell's own view of the files. */
+  private shellTools(request: ExecRequest, fs: SyncFs): ReadonlyMap<string, ShellTool> {
+    const clock = this.seeded(request);
+    const tools = new Map<string, ShellTool>();
+    for (const [name, binary] of this.options.wasiTools) {
+      tools.set(name, (run) => {
+        // A pipe that is full or a file that cannot be written says so by throwing, which must not
+        // pass through the module's frames: the tool is stopped, and the throw goes on from here.
+        const thrown: { cause: Option<unknown> } = { cause: none };
+        const into =
+          (sink: Sink) =>
+          (bytes: Uint8Array): StreamAnswer => {
+            if (thrown.cause.kind === 'Some') return 'Stop';
+            try {
+              sink.write(bytes);
+            } catch (cause) {
+              thrown.cause = some(cause);
+              return 'Stop';
+            }
+            return run.outputFull() ? 'Stop' : 'More';
+          };
+        const outcome = this.runTool(request, binary, { argv: run.argv, env: run.env, stdin: run.stdin, stdout: into(run.out), stderr: into(run.err) }, fs, clock);
+        if (thrown.cause.kind === 'Some') throw thrown.cause.value;
+        switch (outcome.kind) {
+          case 'Status':
+            if (outcome.message.kind === 'Some') put(run.err, `${outcome.message.value}\n`);
+            return outcome.code;
+          case 'OverMemory':
+            put(run.err, `${outcome.message}\n`);
+            throw new LimitHit('Memory');
+          case 'OutputStopped':
+            throw new LimitHit('Output');
+        }
+      });
+    }
+    return tools;
   }
 
   /**
@@ -409,9 +596,10 @@ export class ProcessRunner {
   }
 
   /**
-   * The shell (T8) runs to its end on this thread: its commands are built in
-   * and synchronous, so a kill cannot reach it while it runs. Its own time
-   * limit, checked as it works, is what ends a long run.
+   * The shell (T8) runs to its end on this thread: its commands are
+   * synchronous, so a kill cannot reach it while it runs. Its own time limit,
+   * checked as its built-in commands work, is what ends a long run of those; a
+   * WASI tool it runs is ended only by the host's hard kill (7.1).
    */
   private runShellProgram(request: ExecRequest, command: string): ProcessDone {
     const { options } = this;
@@ -422,6 +610,7 @@ export class ProcessRunner {
       command,
       limits: { wallMs: request.limits.wallMs, memoryBytes: request.limits.memoryBytes, outputBytes: request.limits.outputBytes },
       now: options.now,
+      tools: this.shellTools(request, view.fs),
     });
     options.fs.commit();
     return { end: run.end, stdout: run.stdout, stderr: run.stderr, value: none, changes: view.changes() };

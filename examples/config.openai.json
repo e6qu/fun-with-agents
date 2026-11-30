@@ -21,6 +21,7 @@
         "run_code",
         "run_python",
         "shell",
+        "run_command",
         "install",
         "web_fetch",
         "spawn",
@@ -122,6 +123,7 @@
         "run_code",
         "run_python",
         "shell",
+        "run_command",
         "install",
         "todo"
       ],
@@ -350,7 +352,8 @@
         "facts_vocabulary",
         "run_code",
         "run_python",
-        "shell"
+        "shell",
+        "run_command"
       ],
       "paths": [
         {

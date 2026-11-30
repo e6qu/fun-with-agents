@@ -64,12 +64,10 @@ export class NodeWorkspace implements Workspace {
 
   /** Starts the realm and waits until it reports that it is contained and ready. */
   static async open(options: NodeWorkspaceOptions): Promise<Opened> {
-    const started = NodeWorkspace.spawn(options);
-    const workspace = new NodeWorkspace(
-      options,
-      started.then((ready) => ready.realm),
-    );
-    const ready = await started;
+    // Awaited before anything is built on it: a realm that refuses to start is this call's one
+    // failure, not also a second promise that nobody holds.
+    const ready = await NodeWorkspace.spawn(options);
+    const workspace = new NodeWorkspace(options, Promise.resolve(ready.realm));
     return { workspace, root: ready.root, database: ready.database };
   }
 
