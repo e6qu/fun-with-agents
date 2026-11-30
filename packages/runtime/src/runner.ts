@@ -41,6 +41,8 @@ export interface RunnerHost<E> {
   readonly perform: (actor: ActorId, effect: Effect) => Promise<void>;
   /** Called after events are committed, for clients following the conversation (A1, G4). */
   readonly committed: (actor: ActorId, events: readonly E[]) => void;
+  /** Called when an awaited effect passed its deadline unanswered (K4), so the work behind it can be abandoned. */
+  readonly expired: (actor: ActorId, effect: EffectId) => void;
   /** Called when the core faulted, with the message that reproduces it (K6, X5). */
   readonly faulted: (actor: ActorId, detail: string, lastCheckpointOrStart: number, message: string) => void;
   /** K7: how many times recovery may fail at one log position. */
@@ -56,6 +58,8 @@ export class ActorRunner<S, M, E> {
   private current: S;
   private pumping = false;
   private halted = false;
+  /** False until `start` has rebuilt the state: a message that arrives earlier waits in the mailbox. */
+  private started = false;
   private readonly open = new Map<string, () => void>();
 
   constructor(binding: ActorBinding<S, M, E>, host: RunnerHost<E>) {
@@ -87,11 +91,14 @@ export class ActorRunner<S, M, E> {
     if (attempts > this.host.crashLoopLimit + 1) {
       // K7: recovery has failed here too often. Stop the actor and say so.
       this.halted = true;
-      const events = this.binding.halt(this.safeRestore(), timers.now(), {
+      const restored = this.safeRestore();
+      const events = this.binding.halt(restored, timers.now(), {
         kind: 'RecoveryFailed',
         detail: `recovery failed ${attempts - 1} times at event ${at}`,
       });
-      this.append(events);
+      const after = this.folded(restored, events);
+      this.write(events);
+      this.current = after;
       this.host.committed(this.id, events);
       return;
     }
@@ -116,6 +123,7 @@ export class ActorRunner<S, M, E> {
       const resumed = this.binding.resumed(timers.now(), unanswered);
       store.enqueue(this.id, 'Interrupt', this.binding.messages.encode(resumed));
     });
+    this.started = true;
     for (const effect of redeliver) this.dispatch(effect);
     this.pump();
     // The log moved or nothing was waiting: this position recovered.
@@ -124,7 +132,20 @@ export class ActorRunner<S, M, E> {
 
   /** Commits a message to the mailbox, then wakes the actor (K3). */
   deliver(message: M): void {
+    this.post(message);
+    this.pump();
+  }
+
+  /**
+   * Commits a message to the mailbox without waking the actor. For a caller
+   * that commits something else in the same transaction (a sender's effect
+   * settled together with its delivery) and calls `wake` once that has committed.
+   */
+  post(message: M): void {
     this.host.store.enqueue(this.id, this.binding.priorityOf(message), this.binding.messages.encode(message));
+  }
+
+  wake(): void {
     this.pump();
   }
 
@@ -184,7 +205,8 @@ export class ActorRunner<S, M, E> {
     }
   }
 
-  private append(events: readonly E[]): void {
+  /** Writes events to the log. The caller advances `current` only once the write has committed. */
+  private write(events: readonly E[]): void {
     if (events.length === 0) return;
     this.host.store.appendEvents(
       this.id,
@@ -193,11 +215,14 @@ export class ActorRunner<S, M, E> {
         return { seq, at, kind, version: this.binding.eventVersion, body: this.binding.events.encode(event) };
       }),
     );
-    this.current = fold(this.binding.actor.apply, this.current, events);
+  }
+
+  private folded(state: S, events: readonly E[]): S {
+    return fold(this.binding.actor.apply, state, events);
   }
 
   private pump(): void {
-    if (this.pumping || this.halted) return;
+    if (!this.started || this.pumping || this.halted) return;
     this.pumping = true;
     const { store, timers } = this.host;
     try {
@@ -210,26 +235,32 @@ export class ActorRunner<S, M, E> {
           throw new Error(`mailbox of ${this.id}: message ${next.value.id} does not parse at ${parsed.error.path}`);
         }
         let decision;
+        let after: S;
         try {
           decision = this.binding.actor.step(this.current, parsed.value);
+          after = this.folded(this.current, decision.events);
         } catch (cause) {
           // K6: a fault in the pure core is not retried. Halt, report, and keep
           // the message that reproduces it.
           const detail = cause instanceof Error ? `${cause.message}` : 'the core threw a non-error value';
           this.halted = true;
           const events = this.binding.halt(this.current, timers.now(), { kind: 'CoreFault', detail });
+          const halted = this.folded(this.current, events);
           store.transaction(() => {
-            this.append(events);
+            this.write(events);
             store.dequeue(next.value.id);
           });
+          this.current = halted;
           this.host.committed(this.id, events);
           this.host.faulted(this.id, detail, 0, next.value.body);
           break;
         }
         const { events, effects } = decision;
         // D17: events and effects commit together, before any effect is performed.
+        // The state in memory follows the log: it advances only after the commit, so a
+        // failed commit leaves the runner where the log is.
         store.transaction(() => {
-          this.append(events);
+          this.write(events);
           const now = timers.now();
           for (const effect of effects) {
             store.putEffect(this.id, {
@@ -241,6 +272,7 @@ export class ActorRunner<S, M, E> {
           }
           store.dequeue(next.value.id);
         });
+        this.current = after;
         // Clients hear of events only once they are durable.
         this.host.committed(this.id, events);
         for (const effect of effects) this.dispatch(effect);
@@ -263,6 +295,7 @@ export class ActorRunner<S, M, E> {
           const failed = this.binding.effectFailed(timers.now(), effect.id, { kind: 'DeadlineExceeded' });
           store.enqueue(this.id, 'Next', this.binding.messages.encode(failed));
         });
+        this.host.expired(this.id, effect.id);
         this.pump();
       });
       this.open.set(effect.id, cancel);

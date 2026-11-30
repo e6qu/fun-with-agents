@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { parseJson } from '@fwa/codec';
 import { selfManifestCodec } from '@fwa/self';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
-import { log, open, readFile, settled, tempDirectory, toolResults } from './support.ts';
+import type { ModelProvider } from '@fwa/runtime';
+import { log, mainState, open, readFile, settled, tempDirectory, toolResults } from './support.ts';
 
 const config = exampleConfig(DEFAULT_EXAMPLE);
 
@@ -112,6 +113,58 @@ test('M2: code mode and Python run in the sandbox; calls from code go through th
     const nested = events.filter((event) => event.kind === 'tool_call' && event.ref.kind === 'Code');
     assert.equal(nested.length, 2, 'the two allowed calls were issued; the denied one never was');
     assert.equal(events.filter((event) => event.kind === 'policy_denied' && event.ref.kind === 'Code').length, 1);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('configuration: a deadline that could expire while a program is still within its own limit is refused', async () => {
+  const refused = async (change: (settings: { deadlines: { exec: number; workspaceOp: number }; processLimits: { wallMs: number }; processKillGraceMs: number }) => void): Promise<string> => {
+    const settings = JSON.parse(config);
+    change(settings);
+    const scripted = scriptedProvider('anthropic', []);
+    try {
+      const opened = await open(tempDirectory('config'), JSON.stringify(settings), scripted.provider);
+      await opened.workspace.terminate();
+    } catch (cause) {
+      return cause instanceof Error ? cause.message : 'not an error';
+    }
+    return 'accepted';
+  };
+  // A program may run for its time limit and is then given the grace before the host ends it.
+  assert.match(await refused((s) => (s.deadlines.exec = s.processLimits.wallMs + s.processKillGraceMs)), /deadlines\.exec \(122000 ms\) must be greater than processLimits\.wallMs \+ processKillGraceMs \(122000 ms\)/);
+  // A file operation can wait behind a running program for as long.
+  assert.match(await refused((s) => (s.deadlines.workspaceOp = 30_000)), /deadlines\.workspaceOp \(30000 ms\) must be greater than/);
+  assert.match(await refused((s) => delete (s as { processKillGraceMs?: number }).processKillGraceMs), /processKillGraceMs/);
+});
+
+test('a model call nobody waits for any more is abandoned: stopping the agent ends the request and it is not repeated', async () => {
+  let calls = 0;
+  let aborted = 0;
+  const hanging: ModelProvider = {
+    name: 'anthropic',
+    call: (_request, context) => {
+      calls++;
+      return new Promise((resolve) => {
+        context.signal.addEventListener('abort', () => {
+          aborted++;
+          // What an interrupted connection looks like: a failure that would otherwise be repeated.
+          resolve({ ok: false, error: { kind: 'ProviderError', status: 0, detail: 'the request was aborted', retried: 0 } });
+        });
+      });
+    },
+  };
+  const opened = await open(tempDirectory('abandon'), config, hanging);
+  try {
+    opened.session.send('Think for a long time.', 'Next');
+    while (calls === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+    opened.session.stop();
+    const state = await settled(opened);
+    assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'UserStopped' } });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.equal(aborted, 1, 'the request was ended');
+    assert.equal(calls, 1, 'and was not sent again');
+    assert.equal(mainState(opened).phase.kind, 'Stopped');
   } finally {
     await opened.workspace.terminate();
   }

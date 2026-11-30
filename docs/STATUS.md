@@ -52,6 +52,50 @@ edit.
 No run against a live model has been made from this repository yet: every test uses
 a scripted model or a fake network transport, so nothing here needed a key.
 
+## Review
+
+An independent review of the core and the runtime reported fifteen faults. Each is
+fixed and has a regression test (`packages/core/test/turns.test.ts`,
+`packages/host-node/test/runner.test.ts`, and additions to the realm, workspace and
+session tests):
+
+1. A stopped agent was restarted by its children's reports.
+2. Budget given to children was not counted against the parent, and was lost when
+   the parent stopped first.
+3. Input that arrived during the last model call of a turn was never shown to the
+   model.
+4. A session stopped by a loop check could not be continued.
+5. Acceptance checks and Python programs were not held to the agent's tool and path
+   rules.
+6. Two requests arriving after the workspace realm ended could start two realms.
+7. A program that waited behind another lost that time from its limit, and an effect
+   deadline could pass without the program being killed.
+8. An answer to a snapshot, rewind or fork lost in a crash left the layer changed
+   and the agent not knowing.
+9. After a failed commit the runner's state in memory was ahead of its log.
+10. A replayed program could be given results in a different order from its first
+    run.
+11. Mail could be delivered twice after a crash, and delivered effects came back in
+    key order, not the order they were committed.
+12. A tool call could start while a hook held the turn, and the after-egress hook ran
+    after the after-tool hook.
+13. Loop checks compared the offload note, not the result, and counted all polling
+    tools together.
+14. Output past the cap was not reported when the program ended normally.
+15. A model answer that arrived after its call was given up on was not counted, and
+    the abandoned request was left running.
+
+Known limits left in place:
+
+- The deadline for running a program counts from when it is asked for, not from when
+  it starts. A program queued behind long ones can be given up on by its deadline; it
+  is then killed, and the model is told the call timed out or that its outcome is
+  unknown.
+- Late model answers are priced at the agent's current model's rates.
+- When the crash-loop limit halts an actor whose log cannot be folded, the halting
+  event is numbered from an empty state, so writing it can fail. Start-up then ends
+  with that error and no recorded halt.
+
 ## Assumptions (design section 15)
 
 | # | Status | Evidence |
@@ -59,7 +103,7 @@ a scripted model or a fake network transport, so nothing here needed a key.
 | V1 | Not tested | Needs the Cloudflare host. |
 | V2 | Partly | QuickJS is 591 KB raw, 249 KB gzipped, with no WASI imports. CPU and memory on Cloudflare are not measured. |
 | V3 | Confirmed on Chromium only | SQLite 3.54 on OPFS (the pool-of-access-handles VFS) runs in a Worker inside a frame on a second origin, with no cross-origin isolation and no SharedArrayBuffer, and its data persists across page loads. With the sandbox origin's content security policy, `fetch` and WebSocket from the Worker are blocked, so the SQLite binary is fetched by the app and passed in. Firefox and Safari are not installed here and are untested. `packages/host-browser/spike/v3-opfs.ts`. |
-| V4 | Confirmed | Deno 2.9.6's built-in SQLite passes the same 41 workspace tests as Node's, run with `deno test -A --no-check packages/workspace-host/test/node.test.ts`. This is not yet part of CI. |
+| V4 | Confirmed | Deno 2.9.6's built-in SQLite passed the same workspace tests as Node's (41 at the time; a 42nd was added since and has not been re-run on Deno), run with `deno test -A --no-check packages/workspace-host/test/node.test.ts`. This is not yet part of CI. |
 | V5 | Confirmed on Node | 10,000 files, 50 MiB: grep over everything in about 0.4 s cold, page cache at its 8 MiB limit. Process RSS on Node is not bounded by the cache budget (SQLite and V8 allocate per read); to be re-checked on Cloudflare. `packages/workspace-host/bench/v5.ts`. |
 | V6 | Size confirmed, heap not measured | The whole agent side (runtime, tools, egress, both adapters with their SDKs) is 239 KiB gzipped, 24% of the 1 MB Worker budget; the core alone is 26 KiB, 18% of its 150 KB budget. `scripts/measure-bundles.ts`. Startup heap is not measured. |
 | V7 | Confirmed on Node | numpy imports from site-packages on the SQLite-backed filesystem in a fresh interpreter. |
@@ -124,6 +168,25 @@ V12 are only partly measured.
   dots: both vendors restrict tool names to letters, digits, underscores and hyphens.
 - **The purity checker** (`scripts/check-core.ts`) allows type assertions in exactly
   one file, the generic codec combinators.
+- **An executable acceptance check names the tool it runs with**, runs alone, and may
+  only read. A brief whose check needs a tool the child's role lacks is refused at
+  spawn.
+- **Tokens and spend given to a child are set aside** and count against the parent
+  until the child reports. Turns and wall time are narrowed at spawn but not set
+  aside, so a parent and its children can each use up to what the parent had left.
+- **A halted agent is reported for.** When the runner halts an agent for a core fault
+  or a failed recovery, the session cancels its children and tells its parent the
+  task failed, with the budget set aside for its children counted as used.
+- **Mail and directory records are delivered exactly once** by committing the
+  recipient's mailbox entry and the sender's outbox mark together. This relies on
+  every actor of a session sharing one store.
+- **Stores carry a layout version** (the session store and the workspace database are
+  both at 2). A store written by another version is refused by name; there is no
+  migration yet. The event wire shape is still version 1 and is not frozen before a
+  first release.
+- **A new required setting, `processKillGraceMs`**, and two start-up checks: the
+  deadlines for running a program and for a file operation must exceed the program
+  time limit plus that grace period.
 
 ## Not started
 

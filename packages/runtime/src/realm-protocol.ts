@@ -10,7 +10,8 @@ export type RealmRequestBody =
   | { readonly kind: 'Fs'; readonly request: FsRequest }
   /** `prelude` is the script that defines the program's `tools` object (section 10). */
   | { readonly kind: 'Exec'; readonly request: ExecRequest; readonly prelude: string }
-  | { readonly kind: 'HostReturn'; readonly execution: ExecutionId; readonly index: number; readonly result: HostCallResult }
+  /** `order` is the result's place among those returned to this run; the realm gives them to the program in that order (T6). */
+  | { readonly kind: 'HostReturn'; readonly execution: ExecutionId; readonly index: number; readonly order: number; readonly result: HostCallResult }
   | { readonly kind: 'Kill'; readonly execution: ExecutionId };
 
 export interface RealmRequest {
@@ -24,6 +25,8 @@ export type RealmMessageBody =
   /** Sent once, when the realm has opened its database and checked its own containment (S6). */
   | { readonly kind: 'Ready'; readonly root: LayerId; readonly database: 'Created' | 'Opened' }
   | { readonly kind: 'FsDone'; readonly reply: FsReply }
+  /** The program has started to run; until now it waited its turn. Its time limit counts from here. Not a final answer. */
+  | { readonly kind: 'Started' }
   /** A running program asks for a tool call. Not a final answer to its request. */
   | { readonly kind: 'HostCall'; readonly index: number; readonly tool: string; readonly args: Payload }
   | {
@@ -49,7 +52,7 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
   body: tagged<RealmRequestBody, 'kind'>('kind', {
     Fs: { request: wire.fsRequest },
     Exec: { request: wire.execRequest, prelude: string },
-    HostReturn: { execution: wire.effectId, index: integer, result: wire.hostCallResult },
+    HostReturn: { execution: wire.effectId, index: integer, order: integer, result: wire.hostCallResult },
     Kill: { execution: wire.effectId },
   }),
 });
@@ -59,6 +62,7 @@ export const realmMessage: Codec<RealmMessage> = fields<RealmMessage>({
   body: tagged<RealmMessageBody, 'kind'>('kind', {
     Ready: { root: wire.layerId, database: oneOf(['Created', 'Opened']) },
     FsDone: { reply: wire.fsReply },
+    Started: {},
     HostCall: { index: integer, tool: string, args: payload },
     ProcessDone: {
       end: wire.processEnd,

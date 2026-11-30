@@ -34,7 +34,14 @@ export type SlotStage =
   /** Its hooks allowed it; it runs as soon as ordering permits. */
   | { readonly kind: 'Cleared' }
   /** `nested` holds the calls a running program has made; it doubles as the replay journal (section 10). */
-  | { readonly kind: 'Running'; readonly effect: EffectId; readonly startedAt: Millis; readonly nested: readonly Slot[] }
+  | {
+      readonly kind: 'Running';
+      readonly effect: EffectId;
+      readonly startedAt: Millis;
+      readonly nested: readonly Slot[];
+      /** The indices of the nested calls in the order their results were returned to the program; a replay returns them in this order (T6). */
+      readonly returns: readonly number[];
+    }
   | { readonly kind: 'AfterHooks'; readonly gate: Gate; readonly outcome: SlotOutcome }
   | { readonly kind: 'Done'; readonly outcome: SlotOutcome };
 
@@ -92,12 +99,15 @@ export interface LoopState {
   readonly warned: readonly LoopPattern[];
   /** Recent content hashes per edited file, to see edits reverting. */
   readonly edits: readonly { readonly path: WorkspacePath; readonly hashes: readonly Sha256[] }[];
-  readonly polls: number;
+  /** Calls to polling tools this user turn, per tool; each tool has its own bound (26.2). */
+  readonly polls: readonly { readonly tool: string; readonly count: number }[];
   readonly failedBriefs: readonly Sha256[];
 }
 
 export type ChildStatus =
   | { readonly kind: 'Running' }
+  /** Cancellation was sent; its report, and with it what it used, is still to come. */
+  | { readonly kind: 'Cancelling' }
   | { readonly kind: 'Finished'; readonly succeeded: boolean }
   | { readonly kind: 'Cancelled' };
 
@@ -144,4 +154,9 @@ export interface AgentState {
   readonly lastReply: string;
   /** Whether this epoch's project instructions have been requested (C6). */
   readonly instructions: 'NotLoaded' | 'Loaded';
+  /**
+   * Input that arrived during a turn and that no model request has included
+   * yet (A2). A turn does not end, and a summary does not cut, while this is set.
+   */
+  readonly unseen: { readonly kind: 'None' } | { readonly kind: 'Since'; readonly seq: EventSeq };
 }

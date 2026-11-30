@@ -33,7 +33,12 @@ export interface GrepLimits {
   readonly maxLineLength: Count;
 }
 
-/** Filesystem requests. Every one names the layer it works on. */
+/**
+ * Filesystem requests. Every one names the layer it works on. The three that
+ * move an agent between layers carry an idempotency `key`: asked again under
+ * the same key, the workspace answers as it did the first time and does
+ * nothing more (O4), so a request whose answer was lost can simply be repeated.
+ */
 export type FsRequest =
   | { readonly kind: 'Read'; readonly layer: LayerId; readonly path: WorkspacePath; readonly range: ReadRange }
   | {
@@ -67,11 +72,11 @@ export type FsRequest =
   | { readonly kind: 'Remove'; readonly layer: LayerId; readonly path: WorkspacePath; readonly recursive: boolean }
   | { readonly kind: 'Move'; readonly layer: LayerId; readonly from: WorkspacePath; readonly to: WorkspacePath }
   /** Seals `layer` and opens a new writable layer on top of it. */
-  | { readonly kind: 'Snapshot'; readonly layer: LayerId; readonly label: string }
+  | { readonly kind: 'Snapshot'; readonly layer: LayerId; readonly label: string; readonly key: string }
   /** Drops `layer` and every layer above `to`, then opens a new writable layer on `to`. */
-  | { readonly kind: 'Rewind'; readonly layer: LayerId; readonly to: LayerId }
+  | { readonly kind: 'Rewind'; readonly layer: LayerId; readonly to: LayerId; readonly key: string }
   /** Opens a new writable layer on the sealed layer `base`. */
-  | { readonly kind: 'Fork'; readonly base: LayerId; readonly label: string }
+  | { readonly kind: 'Fork'; readonly base: LayerId; readonly label: string; readonly key: string }
   /** Changes in `layer` relative to its ancestor `against`. */
   | { readonly kind: 'Diff'; readonly layer: LayerId; readonly against: LayerId }
   /** Applies the changes of sealed layer `child` (relative to its fork point) to `into`. */
@@ -176,6 +181,14 @@ export interface ExecRequest {
   readonly limits: ProcessLimits;
   /** Seed for `Date` and `Math.random` inside the run, so a replay sees the same values. */
   readonly seed: { readonly time: Millis; readonly random: number };
+  /** The paths the program may see and change: its caller's own path rules, enforced on every file operation it makes (O1). */
+  readonly access: ProgramAccess;
+}
+
+/** Path prefixes a program may read and may write. A path under no prefix does not exist for it, or cannot be changed. */
+export interface ProgramAccess {
+  readonly readable: readonly WorkspacePath[];
+  readonly writable: readonly WorkspacePath[];
 }
 
 /**

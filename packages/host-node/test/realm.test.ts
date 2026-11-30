@@ -34,12 +34,14 @@ const lookup: ToolDescriptor = {
 const prelude = generatePrelude([lookup]);
 
 let execCounter = 0;
-function exec(layer: LayerId, program: ExecRequest['program'], limits: Partial<ExecRequest['limits']> = {}): ExecRequest {
+const EVERYTHING: ExecRequest['access'] = { readable: [path('/')], writable: [path('/workspace'), path('/.agent')] };
+function exec(layer: LayerId, program: ExecRequest['program'], limits: Partial<ExecRequest['limits']> = {}, access: ExecRequest['access'] = EVERYTHING): ExecRequest {
   return {
     execution: must(EffectId.parse(`main#${++execCounter}:exec`)),
     layer,
     cwd: path('/workspace'),
     program,
+    access,
     limits: { wallMs: count(20_000), memoryBytes: count(128 * 1024 * 1024), outputBytes: count(64 * 1024), hostCalls: count(50), ...limits },
     seed: { time: must(Millis.parse(1_700_000_000_000)), random: 42 },
   };
@@ -124,7 +126,7 @@ test('a tool call from code leaves the sandbox as a host call and its result ret
   const request = exec(root, { kind: 'JavaScript', code: 'const [a, b] = await Promise.all([tools.lookup({q:"one"}), tools.lookup({q:"two"})]); const found = await tools.search("look"); return { a, b, found: found.length };' });
   const result = await workspace.exec(request, (call) => {
     calls.push(call);
-    workspace.hostReturn(request.execution, call.index, { kind: 'Returned', content: textPayload(JSON.stringify({ answer: text(call.args.bytes) })) });
+    workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Returned', content: textPayload(JSON.stringify({ answer: text(call.args.bytes) })) });
   });
   assert.deepEqual(result.end, { kind: 'Exited', code: 0 });
   assert.deepEqual(calls.map((call) => [call.index, call.tool, text(call.args.bytes)]), [
@@ -141,6 +143,7 @@ test('a denied call returns a typed result the code can handle; a failed one thr
     workspace.hostReturn(
       request.execution,
       call.index,
+      call.index,
       call.index === 0 ? { kind: 'Denied', denial: { kind: 'ToolNotInManifest', tool: 'lookup' } } : { kind: 'Failed', content: textPayload('it broke') },
     );
   });
@@ -149,6 +152,36 @@ test('a denied call returns a typed result the code can handle; a failed one thr
   assert.equal(value.d.kind, 'Denied');
   assert.match(value.d.reason, /not in this host's manifest/);
   assert.equal(value.thrown, 'it broke');
+});
+
+test('T6: results reach a program in the order the agent recorded them, whatever order they arrive in', async () => {
+  // Which call a program makes next can depend on which result it was given first. The order is
+  // the agent's, so a replay after a crash makes the same calls in the same order.
+  const code =
+    'await Promise.all([tools.lookup({q:"slow"}).then(() => tools.lookup({q:"after-slow"})), tools.lookup({q:"fast"}).then(() => tools.lookup({q:"after-fast"}))]); return 1;';
+  const run = async (arrival: readonly number[]) => {
+    const request = exec(root, { kind: 'JavaScript', code });
+    const made: string[] = [];
+    const answer = (index: number, order: number) => workspace.hostReturn(request.execution, index, order, { kind: 'Returned', content: textPayload('"r"') });
+    const result = await workspace.exec(request, (call) => {
+      made.push(text(call.args.bytes));
+      // The agent recorded the fast call's result first: call 1 is result 0, call 0 is result 1.
+      if (call.index === 1) for (const index of arrival) answer(index, index === 1 ? 0 : 1);
+      if (call.index >= 2) answer(call.index, call.index);
+    });
+    assert.deepEqual(result.end, { kind: 'Exited', code: 0 }, text(result.stderr));
+    return made.slice(2);
+  };
+  const inOrder = await run([1, 0]);
+  const reversed = await run([0, 1]);
+  assert.deepEqual(inOrder, ['{"q":"after-fast"}', '{"q":"after-slow"}']);
+  assert.deepEqual(reversed, inOrder, 'the arrival order does not matter');
+});
+
+test('S7: output cut off at the limit is reported even when the program then ends normally', async () => {
+  const result = await workspace.exec(exec(root, { kind: 'JavaScript', code: 'console.log("x".repeat(5000)); return 1;' }, { outputBytes: count(1000) }), () => undefined);
+  assert.deepEqual(result.end, { kind: 'LimitExceeded', limit: 'Output' });
+  assert.equal(result.stdout.length, 1000);
 });
 
 test('S7: each limit ends the process with a reported end', async () => {
@@ -176,6 +209,47 @@ test('Python runs in Pyodide against the same database, and reports what it chan
   assert.equal(text(read.content.bytes), 'from python');
 });
 
+test('L1: a Python program sees and writes only the paths its agent may', async () => {
+  for (const directory of ['/workspace/pub', '/workspace/pub/out', '/workspace/private']) {
+    assert.equal((await fs({ kind: 'MakeDirectory', layer: root, path: path(directory) })).kind, 'DirectoryMade');
+  }
+  assert.equal((await fs({ kind: 'Write', layer: root, path: path('/workspace/pub/readme'), content: textPayload('public'), mode: 'Create' })).kind, 'Written');
+  assert.equal((await fs({ kind: 'Write', layer: root, path: path('/workspace/private/key'), content: textPayload('secret'), mode: 'Create' })).kind, 'Written');
+  const code = [
+    'import os',
+    'def attempt(run):',
+    '    try:',
+    '        return run()',
+    '    except OSError as error:',
+    '        return type(error).__name__',
+    'print(open("/workspace/pub/readme").read())',
+    'print(attempt(lambda: open("/workspace/private/key").read()))',
+    'print(attempt(lambda: open("/workspace/hello.txt").read()))',
+    'print(sorted(os.listdir("/workspace")))',
+    'print(attempt(lambda: open("/workspace/pub/readme", "w").write("x")))',
+    'print(attempt(lambda: open("/workspace/private/new", "w").write("x")))',
+    'print(attempt(lambda: os.remove("/workspace/pub/readme")))',
+    'print(open("/workspace/pub/out/result", "w").write("made"))',
+  ].join('\n');
+  const access = { readable: [path('/workspace/pub')], writable: [path('/workspace/pub/out')] };
+  const result = await workspace.exec(exec(root, { kind: 'Python', code }, {}, access), () => undefined);
+  assert.deepEqual(result.end, { kind: 'Exited', code: 0 }, text(result.stderr));
+  const lines = text(result.stdout).trim().split('\n');
+  assert.equal(lines[0], 'public');
+  assert.equal(lines[1], 'FileNotFoundError', 'a path outside what it may read does not exist for it');
+  assert.equal(lines[2], 'FileNotFoundError');
+  assert.equal(lines[3], "['pub']", 'a directory on the way lists only what leads somewhere readable');
+  assert.notEqual(lines[4], '1', 'a readable path outside its write scope cannot be written');
+  assert.match(lines[4] ?? '', /Error$/);
+  assert.match(lines[5] ?? '', /Error$/);
+  assert.match(lines[6] ?? '', /Error$/);
+  assert.equal(lines[7], '4');
+  assert.deepEqual(result.changes.map((change) => [change.kind, change.path]), [['Added', '/workspace/pub/out/result']]);
+  const untouched = await fs({ kind: 'Read', layer: root, path: path('/workspace/pub/readme'), range: { kind: 'Whole' } });
+  assert.ok(untouched.kind === 'ReadDone');
+  assert.equal(text(untouched.content.bytes), 'public');
+});
+
 test('7.1 and S4: a program that will not stop gets the realm killed; committed files survive and the next request works', async () => {
   // A Python sleep is not interruptible cooperatively; only the hard limit ends it.
   // The time limit is long enough for the interpreter to start and enter the sleep on a busy machine.
@@ -184,4 +258,37 @@ test('7.1 and S4: a program that will not stop gets the realm killed; committed 
   const read = await fs({ kind: 'Read', layer: root, path: path('/workspace/out.txt'), range: { kind: 'Whole' } });
   assert.ok(read.kind === 'ReadDone', 'a fresh realm reopened the same database');
   assert.equal(text(read.content.bytes), 'from python');
+});
+
+test('S7: a program that waits its turn has its whole time once it starts', async () => {
+  const other = tempDirectory('realm-queue');
+  const queued = await NodeWorkspace.open(workspaceOptions(other, prelude, { hardKillGraceMs: 100 }));
+  try {
+    // The first program uses three seconds. The second waits behind it for longer than its own limit and grace.
+    const first = queued.workspace.exec(exec(queued.root, { kind: 'JavaScript', code: 'for (;;) {}' }, { wallMs: count(3_000) }), () => undefined);
+    const second = queued.workspace.exec(exec(queued.root, { kind: 'JavaScript', code: 'let n = 0; for (let i = 0; i < 2e6; i++) n += i; return n;' }, { wallMs: count(1_500) }), () => undefined);
+    assert.deepEqual((await first).end, { kind: 'LimitExceeded', limit: 'Time' });
+    assert.deepEqual((await second).end, { kind: 'Exited', code: 0 }, 'it was not ended for the time it spent waiting');
+  } finally {
+    await queued.workspace.terminate();
+  }
+});
+
+test('requests made together after the realm ended are served by one new realm', async () => {
+  const other = tempDirectory('realm-restart');
+  const restarted = await NodeWorkspace.open(workspaceOptions(other, prelude));
+  const realms = (): number =>
+    spawnSync('ps', ['--ppid', String(process.pid), '-o', 'args='], { encoding: 'utf8' })
+      .stdout.split('\n')
+      .filter((line) => line.includes(other)).length;
+  try {
+    assert.equal(realms(), 1);
+    await restarted.workspace.terminate();
+    const stat = () => restarted.workspace.fs({ kind: 'Stat', layer: restarted.root, path: path('/') });
+    const replies = await Promise.all([stat(), stat(), stat()]);
+    assert.deepEqual(replies.map((reply) => reply.kind), ['Statted', 'Statted', 'Statted']);
+    assert.equal(realms(), 1, 'one realm, not one per waiting request');
+  } finally {
+    await restarted.workspace.terminate();
+  }
 });

@@ -187,7 +187,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
       workspaceMount: config.workingDirectory,
     },
     prelude: () => prelude,
-    hardKillGraceMs: 2_000,
+    hardKillGraceMs: config.processKillGraceMs,
     diagnostics: options.diagnostics,
   });
   if (opened.database === 'Created') {

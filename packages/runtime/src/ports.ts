@@ -147,7 +147,8 @@ export interface HostCallRequest {
 export interface Workspace {
   readonly fs: (request: FsRequest) => Promise<FsReply>;
   readonly exec: (request: ExecRequest, onHostCall: (call: HostCallRequest) => void) => Promise<ProcessResult>;
-  readonly hostReturn: (execution: ExecutionId, index: number, result: HostCallResult) => void;
+  /** `order` is the result's place among those returned to this run (T6). */
+  readonly hostReturn: (execution: ExecutionId, index: number, order: number, result: HostCallResult) => void;
   readonly kill: (execution: ExecutionId) => void;
 }
 

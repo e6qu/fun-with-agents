@@ -8,6 +8,7 @@ import { fields, integer, list, nonEmptyList, oneOf, optional, parseJsonSchema, 
 import type { FieldCodecs, FieldDocs } from '@fwa/codec';
 import { coreTool, describe } from './definition.ts';
 import type { CoreTool, ParseContext } from './definition.ts';
+import { runCode, runPython } from './exec-tools.ts';
 
 type ContextInput = { readonly kind: 'Note'; readonly text: string } | { readonly kind: 'File'; readonly path: string } | { readonly kind: 'PriorResult'; readonly text: string };
 type BoundariesInput = { readonly kind: 'ReadOnly' } | { readonly kind: 'WriteScope'; readonly paths: NonEmptyArray<string> };
@@ -106,7 +107,9 @@ function toBrief(input: SpawnInput, context: ParseContext): Result<Brief, string
   const acceptance = input.acceptance.map(
     (check): AcceptanceCheck =>
       check.kind === 'Executable'
-        ? { kind: 'Executable', name: check.name, program: check.language === 'Python' ? { kind: 'Python', code: check.code } : { kind: 'JavaScript', code: check.code } }
+        ? check.language === 'Python'
+          ? { kind: 'Executable', name: check.name, tool: runPython.descriptor.name, program: { kind: 'Python', code: check.code } }
+          : { kind: 'Executable', name: check.name, tool: runCode.descriptor.name, program: { kind: 'JavaScript', code: check.code } }
         : { kind: 'ModelJudged', name: check.name, criterion: check.criterion },
   );
   if (!isNonEmpty(acceptance)) return err('acceptance: expected at least one check');

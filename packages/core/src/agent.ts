@@ -5,8 +5,8 @@ import { ActorId, EffectId, ToolName, WorkspacePath } from './brand.ts';
 import type { Millis } from './brand.ts';
 import type { Brief } from './brief.ts';
 import type { Actor, Decision } from './actor.ts';
-import { allSlots, applyEvent, findSlot, initialState, seqOf, topSlots } from './agent-apply.ts';
-import { boundBeforeModelCall, boundOnStopDenials, boundOnToolCalls } from './bounds.ts';
+import { allSlots, applyEvent, execSlot, initialState, mailOpensTurn, seqOf, topSlots } from './agent-apply.ts';
+import { boundBeforeModelCall, boundOnPolls, boundOnStopDenials, boundOnToolCalls, remaining } from './bounds.ts';
 import type { BoundHit } from './bounds.ts';
 import { assistantText } from './context.ts';
 import type { AgentError, AgentEvent, AgentEventBody, Continuation, GateSite, ModelSwitch, StopReason, ToolOutcome } from './events.ts';
@@ -14,10 +14,10 @@ import { hooksAt, pointCanDeny } from './hooks.ts';
 import type { HookAnswer, HookEvent, HookRef, HookSubject } from './hooks.ts';
 import { judgeLoops } from './loops.ts';
 import type { AgentParameters, BoundName, LoopPattern } from './params.ts';
-import { hashText, payloadSize, textPayload } from './payload.ts';
+import { hashText, payloadHash, payloadSize, textPayload } from './payload.ts';
 import type { Payload } from './payload.ts';
-import { findRole } from './params.ts';
-import { authorize, invocationAccess, mayWrite } from './policy.ts';
+import { childParameters, findRole } from './params.ts';
+import { authorize, invocationAccess, mayWrite, programAccess } from './policy.ts';
 import type { Denial } from './policy-types.ts';
 import { callKey } from './protocol.ts';
 import type { AgentMessage, CallRef, Effect, EffectBody, EffectMode, HostCallResult, MailBody, Priority, Provenance, TaskOutcome } from './protocol.ts';
@@ -28,7 +28,7 @@ import { absurd, err, ok } from './result.ts';
 import type { Result } from './result.ts';
 import type { AgentState, Gate, Slot } from './state.ts';
 import type { FileOp, ToolInvocation, WaitTarget } from './tools.ts';
-import type { FileChange, FsReply, FsRequest } from './workspace.ts';
+import type { ExecRequest, FileChange, FsReply, FsRequest, Program, ProgramAccess } from './workspace.ts';
 
 /** The directory every agent may be given read access to for offloaded tool output (C4). */
 export const OFFLOAD_DIRECTORY = '/.agent/offload';
@@ -148,17 +148,17 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   function halt(tx: Tx, reason: StopReason, provenance: Provenance = { kind: 'Unverified' }): void {
     closeOpenSlots(tx, `the agent stopped (${reason.kind})`);
+    const running = tx.state.children.filter((child) => child.status.kind === 'Running');
     const stopped = emit(tx, { kind: 'stopped', reason });
     push(tx, effectId(stopped.seq, 'state'), 'Detached', {
       kind: 'RecordLink',
       record: { kind: 'State', id: self, state: reason.kind, at: tx.at },
     });
-    // MA3: cancellation propagates down the tree. An agent that stops for any reason but completion takes its children with it.
-    if (reason.kind !== 'Completed') {
-      tx.state.children.forEach((child, index) => {
-        if (child.status.kind === 'Running') {
-          push(tx, effectId(stopped.seq, `cancel${index}`), 'Detached', { kind: 'SendMail', to: child.id, body: { kind: 'Cancel' } });
-        }
+    // MA3: cancellation propagates down the tree. A root that completed still awaits its children's reports;
+    // every other agent that stops takes its running children with it, since nothing would act on what they report.
+    if (reason.kind !== 'Completed' || parameters.task.kind === 'Delegated') {
+      running.forEach((child, index) => {
+        push(tx, effectId(stopped.seq, `cancel${index}`), 'Detached', { kind: 'SendMail', to: child.id, body: { kind: 'Cancel' } });
       });
     }
     if (parameters.task.kind === 'Delegated') {
@@ -176,7 +176,16 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         to: parameters.task.parent,
         body: {
           kind: 'TaskResult',
-          result: { child: self, outcome, layer: tx.state.layer, base: parameters.layer, tokens: tx.state.counters.tokens, spend: tx.state.counters.spend },
+          // What is still set aside for children that have not reported is reported as used: the parent's
+          // reservation for this task covers the whole subtree, and nothing reports for them later (26.1).
+          result: {
+            child: self,
+            outcome,
+            layer: tx.state.layer,
+            base: parameters.layer,
+            tokens: tx.state.counters.tokens + tx.state.counters.reservedTokens,
+            spend: tx.state.counters.spend + tx.state.counters.reservedSpend,
+          },
         },
       });
     }
@@ -283,6 +292,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       hitBound(tx, bound.value);
       return;
     }
+    const polled = boundOnPolls(parameters, tx.state.loop.polls);
+    if (polled.kind === 'Some') {
+      hitBound(tx, polled.value);
+      return;
+    }
     const verdict = judgeLoops(tx.state.loop, parameters.loops);
     if (verdict.kind === 'Stop') {
       emit(tx, {
@@ -322,7 +336,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   function afterModel(tx: Tx): void {
     const slots = topSlots(tx.state);
     if (slots.length === 0) {
-      finishTurn(tx);
+      // Input that arrived while the model was answering has not been shown to it: the turn goes on (A2).
+      if (tx.state.unseen.kind === 'None') finishTurn(tx);
       return;
     }
     const bound = boundOnToolCalls(parameters, slots.length);
@@ -341,8 +356,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   function afterChain(invocation: ToolInvocation): readonly HookRef[] {
     const s = subject(invocation);
-    const chain = [...hooksAt(parameters.hooks, 'AfterToolCall', s)];
-    if (invocation.kind === 'Fetch') chain.push(...hooksAt(parameters.hooks, 'AfterEgress', s));
+    // The egress hooks run first: what they are told includes the response status, known only as the call ends.
+    const chain = invocation.kind === 'Fetch' ? [...hooksAt(parameters.hooks, 'AfterEgress', s)] : [];
+    chain.push(...hooksAt(parameters.hooks, 'AfterToolCall', s));
     return chain;
   }
 
@@ -363,12 +379,27 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     return { point: 'AfterToolCall', agent: self, role: role.name, invocation, outcome: outcome.kind };
   }
 
+  /** Returns a nested call's result to its program. Called after the result's event, which fixed its place in the order. */
+  /** What the tool-call hooks are told once the egress hooks of the same call have passed. */
+  function afterToolEvent(slot: Slot): HookEvent {
+    const succeeded = (slot.stage.kind === 'AfterHooks' || slot.stage.kind === 'Done') && slot.stage.outcome.kind === 'Succeeded';
+    return { point: 'AfterToolCall', agent: self, role: role.name, invocation: slot.invocation, outcome: succeeded ? 'Succeeded' : 'Failed' };
+  }
+
   function hostReturn(tx: Tx, ref: CallRef, seq: number, result: HostCallResult): void {
     if (ref.kind !== 'Code') return;
+    const exec = execSlot(tx.state, ref);
+    if (exec === undefined || exec.stage.kind !== 'Running') return; // the program is gone; there is nothing to return to
     push(tx, effectId(seq, 'ret'), 'Detached', {
       kind: 'WorkspaceOp',
-      op: { kind: 'HostReturn', execution: ref.execution, index: ref.index, result },
+      op: { kind: 'HostReturn', execution: ref.execution, index: ref.index, order: returnOrder(exec, ref.index), result },
     });
+  }
+
+  function returnOrder(exec: Slot, index: number): number {
+    const order = exec.stage.kind === 'Running' ? exec.stage.returns.indexOf(index) : -1;
+    if (order < 0) throw new Error(`nested call ${index} has a result but no place in the return order`);
+    return order;
   }
 
   /** Cuts a payload for a preview without splitting a UTF-8 sequence. */
@@ -404,7 +435,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       outcome = {
         kind: 'Succeeded',
         content: shown,
-        offload: { kind: 'Offloaded', path: path.value, bytes: payloadSize(content), hash: hashText(pathText) },
+        offload: { kind: 'Offloaded', path: path.value, bytes: payloadSize(content), hash: payloadHash(content) },
         changes,
       };
     } else {
@@ -423,8 +454,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     hostReturn(tx, slot.ref, seq, { kind: 'Denied', denial });
   }
 
-  function fsRequestFor(tx: Tx, op: FileOp): Result<FsRequest, Denial> {
-    const layer = tx.state.layer;
+  /** `key` is the id of the effect that carries the request: the idempotency key of the layer operations. */
+  function fsRequestFor(state: AgentState, op: FileOp, key: EffectId): Result<FsRequest, Denial> {
+    const layer = state.layer;
     switch (op.kind) {
       case 'Read':
         return ok({ kind: 'Read', layer, path: op.path, range: op.range });
@@ -447,16 +479,16 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'Move':
         return ok({ kind: 'Move', layer, from: op.from, to: op.to });
       case 'Snapshot':
-        return ok({ kind: 'Snapshot', layer, label: op.label });
+        return ok({ kind: 'Snapshot', layer, label: op.label, key });
       case 'Rewind':
-        return ok({ kind: 'Rewind', layer, to: op.to });
+        return ok({ kind: 'Rewind', layer, to: op.to, key });
       case 'DiffChild': {
-        const child = tx.state.children.find((record) => record.id === op.child);
+        const child = state.children.find((record) => record.id === op.child);
         if (child === undefined) return err({ kind: 'UnknownChild', child: op.child });
         return ok({ kind: 'Diff', layer: child.layer, against: child.base });
       }
       case 'MergeChild': {
-        const child = tx.state.children.find((record) => record.id === op.child);
+        const child = state.children.find((record) => record.id === op.child);
         if (child === undefined) return err({ kind: 'UnknownChild', child: op.child });
         return ok({ kind: 'Merge', child: child.layer, into: layer });
       }
@@ -477,12 +509,12 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         return;
       }
       case 'File': {
-        const request = fsRequestFor(tx, invocation.op);
+        const id = effectId(seq, 'fs');
+        const request = fsRequestFor(tx.state, invocation.op, id);
         if (!request.ok) {
           denySlot(tx, slot, request.error);
           return;
         }
-        const id = effectId(seq, 'fs');
         emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation });
         push(tx, id, 'Awaited', {
           kind: 'WorkspaceOp',
@@ -495,17 +527,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation });
         push(tx, id, 'Awaited', {
           kind: 'WorkspaceOp',
-          op: {
-            kind: 'Exec',
-            request: {
-              execution: id,
-              layer: tx.state.layer,
-              cwd: parameters.workingDirectory,
-              program: invocation.program,
-              limits: parameters.processLimits,
-              seed: { time: tx.at, random: seedOf(id) },
-            },
-          },
+          op: { kind: 'Exec', request: execRequest(tx.state, id, invocation.program, tx.at, programAccess(parameters)) },
         });
         return;
       }
@@ -542,6 +564,12 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
           denySlot(tx, slot, { kind: 'UnknownChild', child: invocation.to });
           return;
         }
+        const recipient = tx.state.children.find((child) => child.id === invocation.to);
+        if (recipient !== undefined && recipient.status.kind !== 'Running') {
+          // A task that has ended takes no more mail (MA5): follow-up work is a new task.
+          completeSlot(tx, slot, textPayload(`${invocation.to} has already ended and takes no more messages; spawn a new task for follow-up work`), false, [], 0);
+          return;
+        }
         const id = effectId(seq, 'mail');
         const body: MailBody = { kind: 'Text', text: invocation.text };
         const sent = emit(tx, { kind: 'mail_out', effect: id, to: invocation.to, body });
@@ -556,6 +584,10 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'Cancel': {
         if (!tx.state.children.some((child) => child.id === invocation.child)) {
           denySlot(tx, slot, { kind: 'UnknownChild', child: invocation.child });
+          return;
+        }
+        if (!tx.state.children.some((child) => child.id === invocation.child && child.status.kind === 'Running')) {
+          completeSlot(tx, slot, textPayload(`${invocation.child} is not running; there is nothing to cancel`), true, [], 0);
           return;
         }
         const id = effectId(seq, 'mail');
@@ -597,15 +629,26 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   }
 
   function waitOver(state: AgentState, target: WaitTarget): boolean {
-    const finished = (id: ActorId): boolean => state.children.some((child) => child.id === id && child.status.kind !== 'Running');
-    return target.kind === 'AnyChild' ? state.children.some((child) => child.status.kind !== 'Running') : target.children.every(finished);
+    // A child being cancelled has not reported yet; its report settles what it used.
+    const reported = (child: AgentState['children'][number]): boolean => child.status.kind === 'Finished' || child.status.kind === 'Cancelled';
+    const finished = (id: ActorId): boolean => state.children.some((child) => child.id === id && reported(child));
+    return target.kind === 'AnyChild' ? state.children.some(reported) : target.children.every(finished);
   }
 
   function describeChildren(state: AgentState): string {
     if (state.children.length === 0) return '(no children)';
     return state.children
       .map((child) => {
-        const status = child.status.kind === 'Running' ? 'running' : child.status.kind === 'Cancelled' ? 'cancelled' : child.status.succeeded ? 'finished' : 'failed';
+        const status =
+          child.status.kind === 'Running'
+            ? 'running'
+            : child.status.kind === 'Cancelling'
+              ? 'being cancelled'
+              : child.status.kind === 'Cancelled'
+                ? 'cancelled'
+                : child.status.succeeded
+                  ? 'finished'
+                  : 'failed';
         return `${child.id}: ${status}; its changes are in layer ${child.layer}`;
       })
       .join('\n');
@@ -615,18 +658,69 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     return parameters.task.kind === 'Delegated' ? parameters.task.depth : 0;
   }
 
-  /** What this agent may still give away: its own limits, less what it has used and already reserved. */
-  function budgetLeft(state: AgentState): { readonly tokens: number; readonly spend: number } {
-    const own = parameters.task.kind === 'Delegated' ? parameters.task.brief.budget : { tokens: parameters.bounds.tokensPerSession, spend: parameters.bounds.spendPerSession };
-    const tokens = Math.min(own.tokens, parameters.bounds.tokensPerSession) - state.counters.tokens - state.counters.reservedTokens;
-    const spend = Math.min(own.spend, parameters.bounds.spendPerSession) - state.counters.spend - state.counters.reservedSpend;
-    return { tokens, spend };
+  /**
+   * R3, L4: a brief may ask for no more than its writer has left. Tokens and
+   * spend are then reserved; model turns and wall time are only narrowed, so
+   * the sum over several children can exceed the parent's own remainder.
+   */
+  function fitsWhatIsLeft(tx: Tx, what: string, wanted: { readonly tokens: number; readonly spend: number; readonly wallMs: number; readonly modelTurns: number }): Result<true, Denial> {
+    const left = remaining(parameters, tx.state.counters, tx.at);
+    if (wanted.tokens > left.tokens || wanted.spend > left.spend) {
+      return err({ kind: 'WouldWidenAuthority', detail: `${what} asks for more budget than this agent has left (${Math.max(0, left.tokens)} tokens, ${Math.max(0, left.spend)} micro-dollars)` });
+    }
+    if (wanted.modelTurns > left.modelTurns) {
+      return err({ kind: 'WouldWidenAuthority', detail: `${what} asks for ${wanted.modelTurns} model turns; this agent has ${Math.max(0, left.modelTurns)} left` });
+    }
+    if (wanted.wallMs > left.wallMs) {
+      return err({ kind: 'WouldWidenAuthority', detail: `${what} asks for ${wanted.wallMs} ms of wall time; this agent has ${Math.max(0, left.wallMs)} ms left` });
+    }
+    return ok(true);
+  }
+
+  /**
+   * R3: a brief cannot give what its writer lacks. Its write scope must be
+   * writable by this agent, and each executable check must be a program this
+   * agent could run itself, with the executor it names.
+   */
+  function briefWithinAuthority(what: string, brief: Brief, ref: CallRef): Result<true, Denial> {
+    // What the child would hold (L4). Only its grants matter here, so its place and layer are this agent's.
+    const child = childParameters(parameters, parameters.self, brief, parameters.layer, 0);
+    if (!child.ok) return err({ kind: 'RoleNotInCatalogue', role: child.error.role });
+    if (brief.boundaries.kind === 'WriteScope') {
+      for (const path of brief.boundaries.paths) {
+        if (!mayWrite(parameters, path).ok) {
+          return err({ kind: 'WouldWidenAuthority', detail: `${what} has a write scope that includes ${path}, which this agent may not write` });
+        }
+      }
+    }
+    for (const check of brief.acceptance) {
+      if (check.kind !== 'Executable') continue;
+      // A check runs as the child and holds no grant the child lacks (and the child holds none this agent lacks).
+      const allowed = authorize(child.value, { kind: 'Exec', tool: check.tool, program: check.program }, ref);
+      if (!allowed.ok) {
+        return err({ kind: 'WouldWidenAuthority', detail: `${what} has the acceptance check "${check.name}", which runs with ${check.tool}; role "${brief.role.role}" may not use that tool here` });
+      }
+    }
+    return ok(true);
+  }
+
+  function execRequest(state: AgentState, id: EffectId, program: Program, time: Millis, access: ProgramAccess): ExecRequest {
+    return {
+      execution: id,
+      layer: state.layer,
+      cwd: parameters.workingDirectory,
+      program,
+      limits: parameters.processLimits,
+      seed: { time, random: seedOf(id) },
+      access,
+    };
   }
 
   /** Spawning (MA1, MA4): seal this agent's layer, fork the child's from it, then start the child. */
   function beginSpawn(tx: Tx, slot: Slot, brief: Brief): void {
-    if (findRole(parameters.catalogue, brief.role.role).kind === 'None') {
-      denySlot(tx, slot, { kind: 'RoleNotInCatalogue', role: brief.role.role });
+    const within = briefWithinAuthority('the brief', brief, slot.ref);
+    if (!within.ok) {
+      denySlot(tx, slot, within.error);
       return;
     }
     if (depthOf() + 1 > parameters.bounds.spawnDepth) {
@@ -637,27 +731,33 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       hitBound(tx, { bound: 'SpawnsPerAgent', limit: parameters.bounds.spawnsPerAgent, value: tx.state.counters.spawns + 1 });
       return;
     }
-    // R3, L4: a task's bounds and scope can only be tighter than what its parent has.
-    const left = budgetLeft(tx.state);
-    if (brief.budget.tokens > left.tokens || brief.budget.spend > left.spend) {
-      denySlot(tx, slot, { kind: 'WouldWidenAuthority', detail: `the brief asks for more budget than this agent has left (${Math.max(0, left.tokens)} tokens, ${Math.max(0, left.spend)} micro-dollars)` });
+    const fits = fitsWhatIsLeft(tx, 'the brief', { tokens: brief.budget.tokens, spend: brief.budget.spend, wallMs: brief.budget.wallMs, modelTurns: brief.stepCap });
+    if (!fits.ok) {
+      denySlot(tx, slot, fits.error);
       return;
-    }
-    if (brief.boundaries.kind === 'WriteScope') {
-      for (const path of brief.boundaries.paths) {
-        const allowed = mayWrite(parameters, path);
-        if (!allowed.ok) {
-          denySlot(tx, slot, { kind: 'WouldWidenAuthority', detail: `the brief's write scope includes ${path}, which this agent may not write` });
-          return;
-        }
-      }
     }
     const id = effectId(tx.state.seq, 'fs');
     emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation: slot.invocation });
-    push(tx, id, 'Awaited', {
-      kind: 'WorkspaceOp',
-      op: { kind: 'Fs', request: { kind: 'Snapshot', layer: tx.state.layer, label: `before spawning ${childIdFor(tx.state)}` }, render: 'ForModel' },
-    });
+    push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request: spawnSnapshot(tx.state, id), render: 'ForModel' } });
+  }
+
+  function spawnSnapshot(state: AgentState, key: EffectId): FsRequest {
+    return { kind: 'Snapshot', layer: state.layer, label: `before spawning ${childIdFor(state)}`, key };
+  }
+
+  function spawnFork(state: AgentState, key: EffectId): FsRequest {
+    return { kind: 'Fork', base: state.lastSealed, label: childIdFor(state), key };
+  }
+
+  function workflowSnapshot(state: AgentState, key: EffectId): FsRequest {
+    return { kind: 'Snapshot', layer: state.layer, label: `start of workflow ${workflowIdFor(state)}`, key };
+  }
+
+  /** The second step of a spawn is told apart from the first by its effect id, so a restart can repeat the right one. */
+  const FORK_TAG = 'fork';
+
+  function isForkStep(id: EffectId): boolean {
+    return id.endsWith(`:${FORK_TAG}`);
   }
 
   function childIdFor(state: AgentState): ActorId {
@@ -669,12 +769,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   function onSpawnStep(tx: Tx, slot: Slot, brief: Brief, reply: FsReply): void {
     if (reply.kind === 'Snapshotted') {
       emit(tx, { kind: 'layer_changed', layer: reply.opened, sealed: reply.sealed, cause: 'Snapshot' });
-      const id = effectId(tx.state.seq, 'fs');
+      const id = effectId(tx.state.seq, FORK_TAG);
       emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation: slot.invocation });
-      push(tx, id, 'Awaited', {
-        kind: 'WorkspaceOp',
-        op: { kind: 'Fs', request: { kind: 'Fork', base: reply.sealed, label: childIdFor(tx.state) }, render: 'ForModel' },
-      });
+      push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request: spawnFork(tx.state, id), render: 'ForModel' } });
       return;
     }
     if (reply.kind !== 'Forked') {
@@ -708,30 +805,25 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       hitBound(tx, { bound: 'SpawnsPerAgent', limit: parameters.bounds.spawnsPerAgent, value: tx.state.counters.spawns + 1 });
       return;
     }
-    const left = budgetLeft(tx.state);
-    if (workflow.budget.tokens > left.tokens || workflow.budget.spend > left.spend) {
-      denySlot(tx, slot, { kind: 'WouldWidenAuthority', detail: `the workflow asks for more budget than this agent has left (${Math.max(0, left.tokens)} tokens, ${Math.max(0, left.spend)} micro-dollars)` });
+    const fits = fitsWhatIsLeft(tx, 'the workflow', { tokens: workflow.budget.tokens, spend: workflow.budget.spend, wallMs: workflow.budget.wallMs, modelTurns: 0 });
+    if (!fits.ok) {
+      denySlot(tx, slot, fits.error);
       return;
     }
     for (const node of workflow.nodes) {
-      if (findRole(parameters.catalogue, node.brief.role.role).kind === 'None') {
-        denySlot(tx, slot, { kind: 'RoleNotInCatalogue', role: node.brief.role.role });
+      const what = `node "${node.id}"`;
+      const within = briefWithinAuthority(what, node.brief, slot.ref);
+      const nodeFits = within.ok
+        ? fitsWhatIsLeft(tx, what, { tokens: node.brief.budget.tokens, spend: node.brief.budget.spend, wallMs: node.brief.budget.wallMs, modelTurns: node.brief.stepCap })
+        : within;
+      if (!nodeFits.ok) {
+        denySlot(tx, slot, nodeFits.error);
         return;
-      }
-      if (node.brief.boundaries.kind !== 'WriteScope') continue;
-      for (const path of node.brief.boundaries.paths) {
-        if (!mayWrite(parameters, path).ok) {
-          denySlot(tx, slot, { kind: 'WouldWidenAuthority', detail: `node "${node.id}" has a write scope that includes ${path}, which this agent may not write` });
-          return;
-        }
       }
     }
     const id = effectId(tx.state.seq, 'fs');
     emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation: slot.invocation });
-    push(tx, id, 'Awaited', {
-      kind: 'WorkspaceOp',
-      op: { kind: 'Fs', request: { kind: 'Snapshot', layer: tx.state.layer, label: `start of workflow ${workflowIdFor(tx.state)}` }, render: 'ForModel' },
-    });
+    push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request: workflowSnapshot(tx.state, id), render: 'ForModel' } });
   }
 
   function workflowIdFor(state: AgentState): ActorId {
@@ -768,21 +860,32 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   /** MA12: a delegated task's executable acceptance checks run in the sandbox, against its layer, when it ends. */
   function beginChecks(tx: Tx): boolean {
     if (parameters.task.kind !== 'Delegated' || tx.state.completion === 'Verifying') return false;
-    const checks = parameters.task.brief.acceptance.flatMap((check, index) => (check.kind === 'Executable' ? [{ check, index }] : []));
-    if (checks.length === 0) return false;
-    for (const { check, index } of checks) {
+    return runNextCheck(tx);
+  }
+
+  /**
+   * Starts the next executable check that has not run. They run one at a time,
+   * and a check observes: it may read what the task may read and may write
+   * nothing, whether directly or through the tools it calls.
+   */
+  function runNextCheck(tx: Tx): boolean {
+    if (parameters.task.kind !== 'Delegated') return false;
+    const ran = new Set(topSlots(tx.state).flatMap((slot) => (slot.ref.kind === 'System' && slot.ref.purpose === 'AcceptanceCheck' ? [slot.ref.index] : [])));
+    const acceptance = parameters.task.brief.acceptance;
+    for (let index = 0; index < acceptance.length; index++) {
+      const check = acceptance[index];
+      if (check === undefined || check.kind !== 'Executable' || ran.has(index)) continue;
       const id = effectId(tx.state.seq, 'check');
       const ref: CallRef = { kind: 'System', purpose: 'AcceptanceCheck', index };
       emit(tx, { kind: 'tool_call', effect: id, ref, invocation: { kind: 'Exec', tool: SYSTEM_CHECK, program: check.program } });
-      push(tx, id, 'Awaited', {
-        kind: 'WorkspaceOp',
-        op: {
-          kind: 'Exec',
-          request: { execution: id, layer: tx.state.layer, cwd: parameters.workingDirectory, program: check.program, limits: parameters.processLimits, seed: { time: tx.at, random: seedOf(id) } },
-        },
-      });
+      push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Exec', request: execRequest(tx.state, id, check.program, tx.at, checkAccess()) } });
+      return true;
     }
-    return true;
+    return false;
+  }
+
+  function checkAccess(): ProgramAccess {
+    return { readable: programAccess(parameters).readable, writable: [] };
   }
 
   /** The checks have all ended: a failed check fails the task; passed ones make its result verified (MA13). */
@@ -797,8 +900,16 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       const name = check === undefined ? `check ${slot.ref.index}` : check.name;
       (slot.stage.outcome.kind === 'Succeeded' ? passed : failed).push(name);
     }
-    if (failed.length > 0) halt(tx, { kind: 'Failed', detail: `acceptance check failed: ${failed.join(', ')}` });
-    else halt(tx, { kind: 'Completed' }, { kind: 'Verified', checks: passed });
+    if (failed.length > 0) {
+      halt(tx, { kind: 'Failed', detail: `acceptance check failed: ${failed.join(', ')}` });
+      return;
+    }
+    if (tx.state.unseen.kind === 'Since') {
+      // Input arrived while the checks ran. The task is not over until the model has seen it; the checks run again then.
+      nextRound(tx, { compaction: 'Check' });
+      return;
+    }
+    halt(tx, { kind: 'Completed' }, { kind: 'Verified', checks: passed });
   }
 
   /** Starts a call: policy first, then its hooks, then the effect (8.4 step 2). */
@@ -842,6 +953,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   function schedule(tx: Tx): void {
     for (;;) {
+      // A hook holding the main line holds the calls too: those of a model answer wait for its hooks (H3).
+      if (tx.state.hold.kind === 'Held') return;
       if (tx.state.phase.kind !== 'AwaitingTools') return;
       let picked = nextStartable(tx.state.phase.slots);
       if (picked === undefined) {
@@ -866,8 +979,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   function advance(tx: Tx): void {
     schedule(tx);
     if (roundOpen(tx.state)) {
-      if (tx.state.completion === 'Verifying') concludeChecks(tx);
-      else nextRound(tx, { compaction: 'Check' });
+      if (tx.state.completion !== 'Verifying') nextRound(tx, { compaction: 'Check' });
+      else if (!runNextCheck(tx)) concludeChecks(tx);
     }
     schedule(tx);
   }
@@ -963,6 +1076,10 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       }
       case 'EffectFailed': {
         fail(tx, { kind: 'EffectFailed', effect: message.effect, failure: message.failure });
+        if (slot.invocation.kind === 'Exec') {
+          // Whatever happened to the answer, the program must not go on running unobserved.
+          push(tx, effectId(tx.state.seq, 'kill'), 'Detached', { kind: 'WorkspaceOp', op: { kind: 'Kill', execution: message.effect } });
+        }
         if (invocationAccess(parameters, slot.invocation) === 'ReadOnly') {
           const why = message.failure.kind === 'DeadlineExceeded' ? 'the call timed out' : `the call failed: ${message.failure.detail}`;
           completeSlot(tx, slot, textPayload(why), false, [], 0);
@@ -995,14 +1112,20 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         return;
       }
       if (logged.stage.kind === 'Done' || logged.stage.kind === 'AfterHooks') {
-        // Replay: the recorded result is returned and nothing is done again (T6).
+        // Replay: the recorded result is returned, in its recorded place, and nothing is done again (T6).
         push(tx, effectId(tx.state.seq, `replay${index}`), 'Detached', {
           kind: 'WorkspaceOp',
-          op: { kind: 'HostReturn', execution, index, result: journalResult(logged) },
+          op: { kind: 'HostReturn', execution, index, order: returnOrder(exec, index), result: journalResult(logged) },
         });
-        return;
       }
-      unexpected(tx, message, `host call ${index} is already in flight`);
+      // A recorded call still in flight needs nothing: its result is returned when it arrives.
+      return;
+    }
+    if (exec.ref.kind === 'System' && invocationAccess(parameters, invocation) !== 'ReadOnly') {
+      // An acceptance check observes the work; it does not change it.
+      emit(tx, { kind: 'host_call', execution, index, argHash, invocation });
+      const added = allSlots(tx.state).find((slot) => slot.ref.kind === 'Code' && slot.ref.execution === execution && slot.ref.index === index);
+      if (added !== undefined) denySlot(tx, added, { kind: 'WouldWidenAuthority', detail: `an acceptance check may only read; "${invocation.tool}" can change things` });
       return;
     }
     if (index >= parameters.processLimits.hostCalls) {
@@ -1085,6 +1208,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
           issueSummaryCall(tx, { kind: 'NoSwitch' });
           return;
         case 'Stop':
+          // Completion with input the model has not seen is not completion: the turn goes on (A2).
+          if (then.reason.kind === 'Completed' && tx.state.unseen.kind === 'Since') return;
           halt(tx, then.reason);
           return;
       }
@@ -1127,7 +1252,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     const [nextHook, ...rest] = gate.rest;
     if (nextHook === undefined) return;
     const id = effectId(tx.state.seq, 'hook');
-    const event = when === 'Before' ? beforeEvent(slot.invocation, nextHook) : eventAt(gate.event, nextHook, () => gate.event);
+    const event = when === 'Before' ? beforeEvent(slot.invocation, nextHook) : eventAt(gate.event, nextHook, () => afterToolEvent(slot));
     emit(tx, { kind: 'hook_call', effect: id, hook: nextHook, rest, site: { kind: 'Slot', ref: slot.ref, when }, event });
     push(tx, id, 'Awaited', { kind: 'RunHook', hook: nextHook.hook, event });
   }
@@ -1152,6 +1277,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   function resumable(state: AgentState): boolean {
     if (state.phase.kind === 'Idle') return true;
     if (state.phase.kind !== 'Stopped') return false;
+    // A delegated task that has stopped has sent its one result (MA5); more work is a new task.
+    if (parameters.task.kind === 'Delegated') return false;
     switch (state.phase.reason.kind) {
       case 'Completed':
       case 'UserStopped':
@@ -1171,7 +1298,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   function onModelResult(tx: Tx, message: Extract<AgentMessage, { kind: 'ModelResult' }>): void {
     const phase = tx.state.phase;
     if ((phase.kind !== 'AwaitingModel' && phase.kind !== 'Compacting') || phase.effect !== message.effect) {
-      fail(tx, { kind: 'LateAnswer', effect: message.effect, message: message.kind });
+      // K4: never a silent success. An answer that completed was paid for, so its usage is counted.
+      if (message.result.kind === 'Completed') fail(tx, { kind: 'LateModelAnswer', effect: message.effect, usage: message.result.message.usage });
+      else fail(tx, { kind: 'LateAnswer', effect: message.effect, message: message.kind });
       return;
     }
     for (const record of message.egress) emit(tx, { kind: 'egress_request', record });
@@ -1189,19 +1318,23 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         halt(tx, { kind: 'Failed', detail: 'compaction produced no summary' });
         return;
       }
-      const cut = tx.state.recentRounds[0];
-      const tailFrom = cut === undefined ? tx.state.seq : cut;
+      // Input no turn request has shown the model stays verbatim after the summary, wherever the cut would fall (A2).
+      const unseen = tx.state.unseen;
+      const cut = phase.switchTo.kind === 'SwitchTo' ? undefined : tx.state.recentRounds[0];
+      const kept = cut === undefined ? tx.state.seq : cut;
+      const tailFrom = unseen.kind === 'Since' && unseen.seq < kept ? unseen.seq : kept;
       emit(tx, { kind: 'compaction', summary, coversFrom: phase.fromSeq, contextTokens: tx.state.contextTokens });
       emit(tx, {
         kind: 'epoch_start',
         epoch: tx.state.epoch.index + 1,
         reason: phase.switchTo.kind === 'SwitchTo' ? 'ModelChanged' : 'Compaction',
         model: phase.switchTo.kind === 'SwitchTo' ? phase.switchTo.model : tx.state.model,
-        tailFrom: phase.switchTo.kind === 'SwitchTo' ? tx.state.seq : tailFrom,
+        tailFrom,
         summary,
         todo: tx.state.todo,
       });
-      if (phase.switchTo.kind === 'SwitchTo') halt(tx, { kind: 'Completed' });
+      // A model change between turns ends there, unless a message came in meanwhile: that message is the next turn.
+      if (phase.switchTo.kind === 'SwitchTo' && unseen.kind === 'None') halt(tx, { kind: 'Completed' });
       return;
     }
     const chain = hooksAt(parameters.hooks, 'AfterModelCall', subject(undefined));
@@ -1296,20 +1429,16 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       if (slot.invocation.kind === 'Exec' && slot.ref.kind !== 'Code') {
         // D37: a program run has one way to resume, replay. The same run is started again.
         emit(tx, { kind: 'process_killed', execution: id, detail: 'lost in a restart; the run is replayed from the log' });
-        push(tx, id, 'Awaited', {
-          kind: 'WorkspaceOp',
-          op: {
-            kind: 'Exec',
-            request: {
-              execution: id,
-              layer: state.layer,
-              cwd: parameters.workingDirectory,
-              program: slot.invocation.program,
-              limits: parameters.processLimits,
-              seed: { time: slot.stage.kind === 'Running' ? slot.stage.startedAt : tx.at, random: seedOf(id) },
-            },
-          },
-        });
+        const access = slot.ref.kind === 'System' ? checkAccess() : programAccess(parameters);
+        const startedAt = slot.stage.kind === 'Running' ? slot.stage.startedAt : tx.at;
+        push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Exec', request: execRequest(state, id, slot.invocation.program, startedAt, access) } });
+        continue;
+      }
+      // The operations that move the agent between layers are idempotent under their key (O4): the same
+      // request is sent again, and the workspace answers as it did, or does it now if it never did.
+      const repeated = layerRequest(state, slot, id);
+      if (repeated !== undefined) {
+        push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request: repeated, render: slot.ref.kind === 'Code' ? 'ForCode' : 'ForModel' } });
         continue;
       }
       emit(tx, { kind: 'tool_outcome_unknown', ref: slot.ref });
@@ -1322,6 +1451,17 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       for (const input of parameters.task.inputs) emit(tx, { kind: 'mail_in', from: parameters.task.parent, body: { kind: 'Input', input } });
       startTurn(tx, true);
     }
+  }
+
+  function layerRequest(state: AgentState, slot: Slot, id: EffectId): FsRequest | undefined {
+    const invocation = slot.invocation;
+    if (invocation.kind === 'Spawn') return isForkStep(id) ? spawnFork(state, id) : spawnSnapshot(state, id);
+    if (invocation.kind === 'SpawnWorkflow') return workflowSnapshot(state, id);
+    if (invocation.kind === 'File' && (invocation.op.kind === 'Snapshot' || invocation.op.kind === 'Rewind')) {
+      const request = fsRequestFor(state, invocation.op, id);
+      return request.ok ? request.value : undefined;
+    }
+    return undefined;
   }
 
   function seqOfModelCall(id: EffectId): ReturnType<typeof seqOf> {
@@ -1351,13 +1491,16 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
           if (state.phase.kind !== 'Stopped') halt(tx, { kind: 'Cancelled', by: message.from });
           break;
         }
-        if (!resumable(state) && (state.phase.kind === 'Idle' || state.phase.kind === 'Stopped')) {
-          unexpected(tx, message, 'this session has ended and cannot take mail');
+        const resting = state.phase.kind === 'Idle' || state.phase.kind === 'Stopped';
+        const opening = resting && mailOpensTurn(parameters, state);
+        const report = message.body.kind === 'TaskResult' || message.body.kind === 'WorkflowResult';
+        if (resting && !opening && !report) {
+          unexpected(tx, message, 'this agent has stopped and takes no more mail');
           break;
         }
+        // A child's report is always recorded, for what it used; it restarts only an agent that awaits it.
         const first = state.counters.userTurns === 0 && state.phase.kind === 'Idle';
-        const opening = state.phase.kind === 'Idle' || state.phase.kind === 'Stopped';
-        openConversation(tx);
+        if (opening) openConversation(tx);
         emit(tx, { kind: 'mail_in', from: message.from, body: message.body });
         settleWaits(tx);
         if (opening) startTurn(tx, first);

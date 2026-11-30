@@ -154,7 +154,7 @@ test('a delegated agent starts from its brief, works within its write scope, and
 });
 
 test('MA12, MA13: executable acceptance checks run when the task ends; passing makes the result verified, failing fails the task', () => {
-  const b = brief({ acceptance: [{ kind: 'Executable', name: 'tests-pass', program: { kind: 'Python', code: 'import sys; sys.exit(0)' } }] });
+  const b = brief({ acceptance: [{ kind: 'Executable', name: 'tests-pass', tool: descriptor('run_python').name, program: { kind: 'Python', code: 'import sys; sys.exit(0)' } }] });
   const run = (exitCode: number) => {
     const child = childParameters(params, actorId('main.1'), b, layer('C1'), 1);
     assert.ok(child.ok);

@@ -8,6 +8,9 @@ import { ActorId, none, some } from '@fwa/core';
 import type { Option, Priority } from '@fwa/core';
 import type { ActorRecord, SearchHit, Store, StoredEffect, StoredEvent, StoredMessage } from '@fwa/runtime';
 
+/** The layout below. A store with another version is refused. */
+const STORE_VERSION = 2;
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS events(
   actor TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL,
@@ -17,8 +20,8 @@ CREATE TABLE IF NOT EXISTS mailbox(
   id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, priority INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS mailbox_order ON mailbox(actor, priority, id);
 CREATE TABLE IF NOT EXISTS outbox(
-  actor TEXT NOT NULL, id TEXT NOT NULL, mode TEXT NOT NULL, deadline_at INTEGER NOT NULL,
-  settled INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(actor, id)) WITHOUT ROWID;
+  ord INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, id TEXT NOT NULL, mode TEXT NOT NULL,
+  deadline_at INTEGER NOT NULL, settled INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE(actor, id));
 CREATE TABLE IF NOT EXISTS actors(id TEXT PRIMARY KEY, kind TEXT NOT NULL, spec TEXT NOT NULL, created_at INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE VIRTUAL TABLE IF NOT EXISTS history USING fts5(body, actor UNINDEXED, seq UNINDEXED, kind UNINDEXED);
@@ -65,7 +68,15 @@ export function openSqliteStore(file: string): Store {
   if (file === ':memory:' || file === '') throw new Error('the store needs a file: there is no in-memory mode');
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
+  // A store written by another layout is not read: there is no guessing at what its tables mean.
+  const tables = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'").get();
+  const version = db.prepare('PRAGMA user_version').get();
+  const found = version === undefined ? 0 : int(version, 'user_version');
+  if (tables !== undefined && int(tables, 'n') > 0 && found !== STORE_VERSION) {
+    throw new Error(`the store at ${file} has layout version ${found}; this build reads version ${STORE_VERSION}`);
+  }
   db.exec(SCHEMA);
+  db.exec(`PRAGMA user_version = ${STORE_VERSION}`);
 
   const statements = new Map<string, StatementSync>();
   const prepare = (sql: string): StatementSync => {
@@ -157,7 +168,7 @@ export function openSqliteStore(file: string): Store {
     },
 
     pendingEffects: (actor) =>
-      prepare('SELECT id, mode, deadline_at, body FROM outbox WHERE actor = ? AND settled = 0 ORDER BY id')
+      prepare('SELECT id, mode, deadline_at, body FROM outbox WHERE actor = ? AND settled = 0 ORDER BY ord')
         .all(actor)
         .map((row): StoredEffect => {
           const mode = text(row, 'mode');

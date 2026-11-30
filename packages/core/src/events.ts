@@ -5,7 +5,7 @@ import type { ActorId, EffectId, EventSeq, ExecutionId, HookName, LayerId, Milli
 import type { BudgetShare } from './brief.ts';
 import type { EgressRecord } from './egress.ts';
 import type { HookAnswer, HookEvent, HookRef, StopKind } from './hooks.ts';
-import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef } from './model.ts';
+import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef, ModelUsage } from './model.ts';
 import type { BoundName, LoopPattern } from './params.ts';
 import type { Payload } from './payload.ts';
 import type { Denial } from './policy-types.ts';
@@ -50,7 +50,9 @@ export type AgentError =
   | { readonly kind: 'EffectFailed'; readonly effect: EffectId; readonly failure: EffectFailure }
   | { readonly kind: 'HookFailed'; readonly hook: HookName; readonly detail: string }
   | { readonly kind: 'ReplayMismatch'; readonly execution: ExecutionId; readonly index: number }
-  | { readonly kind: 'LateAnswer'; readonly effect: EffectId; readonly message: MessageKind };
+  | { readonly kind: 'LateAnswer'; readonly effect: EffectId; readonly message: MessageKind }
+  /** A model answered a call that was no longer awaited. What the answer cost still counts against the bounds (R1). */
+  | { readonly kind: 'LateModelAnswer'; readonly effect: EffectId; readonly usage: ModelUsage };
 
 export type ToolOutcome =
   | {

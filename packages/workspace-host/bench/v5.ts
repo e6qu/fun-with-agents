@@ -20,6 +20,13 @@ import { WorkspaceFs } from '../src/index.ts';
 import type { WorkspaceFsOptions } from '../src/index.ts';
 import { openNodeBlockStore } from '../src/node-store.ts';
 
+/** Each layer operation is asked under a key of its own; asked again under the same key it is answered as before. */
+let keyCount = 0;
+function nextKey(): string {
+  keyCount += 1;
+  return `key-${keyCount}`;
+}
+
 const MIB = 1024 * 1024;
 const CACHE_BYTES = 8 * MIB;
 const DIRECTORIES = 100;
@@ -197,7 +204,7 @@ function search(file: string, rootText: string): void {
   console.log('\nLayers (S5: cost follows the changes, not the workspace)');
   let top = root;
   timed('Snapshot', () => {
-    const reply = fs.handle({ kind: 'Snapshot', layer: root, label: 'bench' });
+    const reply = fs.handle({ kind: 'Snapshot', layer: root, label: 'bench', key: nextKey() });
     if (reply.kind === 'Snapshotted') top = reply.opened;
     return reply;
   }, (reply) => reply.kind);
@@ -220,7 +227,7 @@ function search(file: string, rootText: string): void {
   );
   timed('List / all levels through 2 layers', () => fs.handle({ kind: 'List', layer: top, path: path('/'), depth: count(99) }), listed);
   timed('Grep needle-\\d+ through 2 layers', () => grep(top, 'needle-\\d+', '', true, 1000), grepped);
-  timed('Rewind to the snapshot', () => fs.handle({ kind: 'Rewind', layer: top, to: root }), (reply) => reply.kind);
+  timed('Rewind to the snapshot', () => fs.handle({ kind: 'Rewind', layer: top, to: root, key: nextKey() }), (reply) => reply.kind);
 
   const stats = fs.cacheStats();
   const peak = process.resourceUsage().maxRSS * 1024;

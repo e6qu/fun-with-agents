@@ -9,6 +9,7 @@ import type { CallRef } from './protocol.ts';
 import { err, ok } from './result.ts';
 import type { Result } from './result.ts';
 import type { FileOp, ToolAccess, ToolInvocation } from './tools.ts';
+import type { ProgramAccess } from './workspace.ts';
 
 /** Mounts no role may write to, whatever its rules say (X2, section 10). */
 const READ_ONLY_MOUNTS: readonly string[] = ['/self', '/tools'];
@@ -164,14 +165,8 @@ export function authorize(parameters: AgentParameters, invocation: ToolInvocatio
       return ok(true);
     }
     case 'Exec':
-      // A program can write anywhere its layer allows, so a task that may not
-      // write, or may write only within a scope, may not run programs.
-      if (parameters.task.kind === 'Delegated' && parameters.task.brief.boundaries.kind === 'ReadOnly') {
-        const readOnlyRun = parameters.tools.find((descriptor) => descriptor.name === tool);
-        if (readOnlyRun === undefined || readOnlyRun.access !== 'ReadOnly') {
-          return err({ kind: 'WouldWidenAuthority', detail: `a read-only task may not run "${tool}"` });
-        }
-      }
+      // What a program may read and write is not decided here: it runs with
+      // `programAccess`, enforced on every file operation it makes.
       return ok(true);
     case 'Fetch':
     case 'Todo':
@@ -184,4 +179,38 @@ export function authorize(parameters: AgentParameters, invocation: ToolInvocatio
     case 'SpawnWorkflow':
       return ok(true);
   }
+}
+
+/**
+ * The paths a program started by this agent may read and write: the agent's
+ * own, no more. Readable is what its role's rules allow; writable is what they
+ * allow for writing, narrowed to the task's write scope (O1, MA11).
+ */
+export function programAccess(parameters: AgentParameters): ProgramAccess {
+  const rules = parameters.role.paths;
+  const readable: WorkspacePath[] = [];
+  for (const rule of rules) if (!readable.includes(rule.prefix)) readable.push(rule.prefix);
+  const own = rules.filter((rule) => rule.access === 'ReadWrite').map((rule) => rule.prefix);
+  if (parameters.task.kind === 'Root') return { readable, writable: own };
+  const boundaries = parameters.task.brief.boundaries;
+  if (boundaries.kind === 'ReadOnly') return { readable, writable: [] };
+  const writable: WorkspacePath[] = [];
+  for (const prefix of own) {
+    for (const scope of boundaries.paths) {
+      const narrower = WorkspacePath.within(scope, prefix) ? scope : WorkspacePath.within(prefix, scope) ? prefix : undefined;
+      if (narrower !== undefined && !writable.includes(narrower)) writable.push(narrower);
+    }
+  }
+  return { readable, writable };
+}
+
+/** How much of `path` a program with this access sees: all of it, only that it leads somewhere readable, or nothing. */
+export function programSees(access: ProgramAccess, path: WorkspacePath): 'Whole' | 'Ancestor' | 'Nothing' {
+  if (access.readable.some((prefix) => WorkspacePath.within(path, prefix))) return 'Whole';
+  if (access.readable.some((prefix) => WorkspacePath.within(prefix, path))) return 'Ancestor';
+  return 'Nothing';
+}
+
+export function programMayWrite(access: ProgramAccess, path: WorkspacePath): boolean {
+  return !onReadOnlyMount(path) && access.writable.some((prefix) => WorkspacePath.within(path, prefix));
 }

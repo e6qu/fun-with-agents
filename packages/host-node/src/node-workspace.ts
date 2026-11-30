@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { dirname } from 'node:path';
 import { none, some } from '@fwa/core';
-import type { ExecRequest, FsReply, FsRequest, LayerId } from '@fwa/core';
+import type { ExecRequest, FsReply, FsRequest, HostCallResult, LayerId } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { realmMessage, realmRequest } from '@fwa/runtime';
 import type { HostCallRequest, ProcessResult, RealmMessageBody, RealmRequestBody, Workspace } from '@fwa/runtime';
@@ -48,6 +48,7 @@ interface Waiting {
   readonly settle: (body: RealmMessageBody) => void;
   readonly fail: (cause: Error) => void;
   readonly hostCall: (call: HostCallRequest) => void;
+  readonly started: () => void;
 }
 
 interface Realm {
@@ -116,6 +117,10 @@ export class NodeWorkspace implements Workspace {
           waiting.hostCall({ index: body.index, tool: body.tool, args: body.args });
           return;
         }
+        if (body.kind === 'Started') {
+          waiting.started();
+          return;
+        }
         realm.waiting.delete(id);
         waiting.settle(body);
       }, () => undefined);
@@ -133,20 +138,21 @@ export class NodeWorkspace implements Workspace {
   }
 
   private async current(): Promise<Realm> {
-    let realm = await this.realm;
-    if (!realm.alive) {
-      // Recovery of the realm is reopening its database (23.1).
-      this.realm = NodeWorkspace.spawn(this.options).then((ready) => ready.realm);
-      realm = await this.realm;
+    for (;;) {
+      const pending = this.realm;
+      const realm = await pending;
+      if (realm.alive) return realm;
+      // Recovery of the realm is reopening its database (23.1). Several requests can find it dead at
+      // once: only the first starts a new one, and the rest wait for that one.
+      if (this.realm === pending) this.realm = NodeWorkspace.spawn(this.options).then((ready) => ready.realm);
     }
-    return realm;
   }
 
-  private async request(body: RealmRequestBody, hostCall: (call: HostCallRequest) => void): Promise<RealmMessageBody> {
+  private async request(body: RealmRequestBody, hostCall: (call: HostCallRequest) => void, started: (realm: Realm) => void = () => undefined): Promise<RealmMessageBody> {
     const realm = await this.current();
     const id = this.nextId++;
     return new Promise<RealmMessageBody>((resolve, reject) => {
-      realm.waiting.set(id, { settle: resolve, fail: reject, hostCall });
+      realm.waiting.set(id, { settle: resolve, fail: reject, hostCall, started: () => started(realm) });
       realm.child.stdin?.write(`${realmRequest.encode({ id, body })}\n`);
     });
   }
@@ -158,12 +164,16 @@ export class NodeWorkspace implements Workspace {
   }
 
   async exec(request: ExecRequest, onHostCall: (call: HostCallRequest) => void): Promise<ProcessResult> {
-    const realm = await this.current();
     const empty = new Uint8Array(0);
-    // The hard limit: kill the realm (7.1).
-    const timer = setTimeout(() => realm.child.kill('SIGKILL'), request.limits.wallMs + this.options.hardKillGraceMs);
+    // The hard limit: kill the realm (7.1). It counts from when the program starts to run, not from
+    // when it was asked for: programs run one at a time, and one that waits its turn is not running.
+    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+    const arm = (realm: Realm): void => {
+      if (timer !== undefined) return;
+      timer = setTimeout(() => realm.child.kill('SIGKILL'), request.limits.wallMs + this.options.hardKillGraceMs);
+    };
     try {
-      const reply = await this.request({ kind: 'Exec', request, prelude: this.options.prelude() }, onHostCall);
+      const reply = await this.request({ kind: 'Exec', request, prelude: this.options.prelude() }, onHostCall, arm);
       if (reply.kind === 'ProcessDone') {
         return {
           end: reply.end,
@@ -183,8 +193,8 @@ export class NodeWorkspace implements Workspace {
     }
   }
 
-  hostReturn(execution: ExecRequest['execution'], index: number, result: Parameters<Workspace['hostReturn']>[2]): void {
-    void this.request({ kind: 'HostReturn', execution, index, result }, () => undefined).catch(() => undefined);
+  hostReturn(execution: ExecRequest['execution'], index: number, order: number, result: HostCallResult): void {
+    void this.request({ kind: 'HostReturn', execution, index, order, result }, () => undefined).catch(() => undefined);
   }
 
   kill(execution: ExecRequest['execution']): void {
@@ -194,6 +204,11 @@ export class NodeWorkspace implements Workspace {
   /** Kills the realm process. There is no gentler way to stop it (K1). */
   async terminate(): Promise<void> {
     const realm = await this.realm.catch(() => undefined);
-    if (realm !== undefined && realm.alive) realm.child.kill('SIGKILL');
+    if (realm === undefined || !realm.alive) return;
+    // Resolves once the process has gone, so nothing sent afterwards can reach the one that is ending.
+    await new Promise<void>((resolve) => {
+      realm.child.once('exit', () => resolve());
+      realm.child.kill('SIGKILL');
+    });
   }
 }

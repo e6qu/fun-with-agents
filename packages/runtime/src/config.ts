@@ -82,6 +82,8 @@ export interface Config {
   readonly offloadBytes: Count;
   readonly offloadPreviewBytes: Count;
   readonly processLimits: ProcessLimits;
+  /** How long after a program's time limit the host waits before it ends the whole workspace process (S6). */
+  readonly processKillGraceMs: Count;
   readonly filesystem: { readonly pageCacheBytes: Count; readonly maxFileBytes: Count; readonly maxLayerDepth: Count };
   readonly workingDirectory: WorkspacePath;
   readonly projectInstructions: readonly WorkspacePath[];
@@ -207,6 +209,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   offloadBytes: wire.count,
   offloadPreviewBytes: wire.count,
   processLimits: wire.processLimits,
+  processKillGraceMs: wire.count,
   filesystem: fields({ pageCacheBytes: wire.count, maxFileBytes: wire.count, maxLayerDepth: wire.count }),
   workingDirectory: wire.workspacePath,
   projectInstructions: list(wire.workspacePath),
@@ -272,6 +275,15 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   if (config.compaction.mode === 'Handoff') problems.push('compaction.mode "Handoff" is not supported in this build');
   if (config.facts.maxPatterns < 1 || config.facts.maxDepth < 1 || config.facts.maxResults < 1) problems.push('facts: every limit must be at least 1');
   if (config.offloadPreviewBytes > config.offloadBytes) problems.push('offloadPreviewBytes may not exceed offloadBytes');
+  // A program is ended by its own limit, then by the host; only after both may its effect be given up on.
+  // A file operation can wait behind a running program for as long, so its deadline has the same floor.
+  const longestProgram = config.processLimits.wallMs + config.processKillGraceMs;
+  if (config.deadlines.exec <= longestProgram) {
+    problems.push(`deadlines.exec (${config.deadlines.exec} ms) must be greater than processLimits.wallMs + processKillGraceMs (${longestProgram} ms)`);
+  }
+  if (config.deadlines.workspaceOp <= longestProgram) {
+    problems.push(`deadlines.workspaceOp (${config.deadlines.workspaceOp} ms) must be greater than processLimits.wallMs + processKillGraceMs (${longestProgram} ms): a file operation can wait behind a running program`);
+  }
   return problems;
 }
 

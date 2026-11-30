@@ -402,7 +402,7 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
       id,
       mode: 'Awaited',
       deadlineMs: parameters.deadlines.workspaceOp,
-      body: { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Fork', base, label: `${self}.${node.id}` }, render: 'ForModel' } },
+      body: { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Fork', base, label: `${self}.${node.id}`, key: id }, render: 'ForModel' } },
     });
   }
 
@@ -488,7 +488,7 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
           if (node === undefined) continue;
           const base = layerOf(state, specOf(node.id).base);
           if (base === undefined) continue;
-          tx.effects.push({ id, mode: 'Awaited', deadlineMs: parameters.deadlines.workspaceOp, body: { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Fork', base, label: `${self}.${node.id}` }, render: 'ForModel' } } });
+          tx.effects.push({ id, mode: 'Awaited', deadlineMs: parameters.deadlines.workspaceOp, body: { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Fork', base, label: `${self}.${node.id}`, key: id }, render: 'ForModel' } } });
         }
         break;
       }

@@ -440,6 +440,10 @@ pure functions return the operations to execute; the shell executes them.
 - **Lookup** walks the layer chain from the top. A chain longer than the configured
   depth is squashed.
 - **Snapshot** seals the top layer and opens a new one. **Rewind** drops layers.
+  Snapshot, rewind and fork each carry the key of the effect that asked for them.
+  The store records its answer under that key in the same transaction as the
+  change, so the same request asked again after a crash is answered the same and
+  done once.
 - **Fork** for a subagent opens a new layer on the parent's sealed layer. **Merge**
   applies the child's diff. A conflict with the parent's changes fails the merge and is
   reported; nothing is merged partially.
@@ -475,6 +479,18 @@ Each limit has one mechanism. Hitting it ends the process and logs a typed error
 kill on Node and Deno, and the platform CPU limit on Cloudflare. A kill is reported as
 `process_killed`; because of S4 no file data is lost. WASI tools are not in the
 Cloudflare manifest in v1, because there the hard limit alone would be the only stop.
+
+The realm runs one program at a time, and a program asked for while another runs
+waits its turn. The realm says when a program starts, and both time limits count from
+that moment, so a program that waited still gets its whole time. The hard kill comes
+a configured grace period after the cooperative limit. A program whose output passed
+the cap is reported as such however it ended.
+
+A program reaches files only through a view narrowed to what its agent's rules allow:
+the readable and writable path prefixes travel with the request to run it, and the
+realm enforces them on every file operation the program makes (L1). The agent's
+rules are checked in the core for a tool call and in the realm for a program, and
+they are the same rules.
 
 ### 7.2 Python
 
@@ -542,8 +558,12 @@ Stream deltas are sent to clients but only final messages are persisted.
   `SendMail`, `SpawnAgent`, `RecordLink`, `SetTimer`. Each carries an idempotency key
   and a deadline (K4), and says whether an answer is awaited. An awaited effect is
   answered by a message, and one left unanswered is reported in `Resumed`. A detached
-  effect is complete once delivered; after a crash the imperative shell delivers it
-  again under the same key, and only a failure comes back.
+  effect is complete once delivered, and only a failure comes back. Mail and
+  directory records are delivered by putting the message in the recipient's mailbox
+  and marking the effect delivered in one transaction, so a crash neither loses one
+  nor delivers it twice. Any other detached effect left undelivered by a crash is
+  delivered again under the same key, in the order the effects were committed, and
+  before any new message is handled.
 - Both sets are closed. Every effect names the messages that may answer it, failure
   included. A message the current state does not expect is an error.
 
@@ -553,7 +573,9 @@ Stream deltas are sent to clients but only final messages are persisted.
    later). A message is in the mailbox only once it is committed (K3).
 2. Load state by folding the log.
 3. Call `step`.
-4. Commit the returned events and effects in one transaction (D17).
+4. Commit the returned events and effects in one transaction (D17). The state held
+   in memory moves forward only after the commit succeeds, so it is never ahead of
+   the log.
 5. Perform each effect through its port. Every outcome, success or failure, becomes a
    new message in the mailbox.
 
@@ -578,7 +600,14 @@ the effects that were committed but never answered. The core decides what happen
 each: a model call is re-issued with its original idempotency key, and any `tool_call`
 without a result gets `tool_outcome_unknown`, with the model told to verify state
 before continuing. Code-mode runs recover by
-replay (section 10). A log that cannot be folded is a fatal error for that session.
+replay (section 10). A snapshot, rewind or fork is asked again under its original
+key, and the workspace answers as it did the first time (6.2). A log that cannot be
+folded is a fatal error for that session.
+
+When an awaited effect's deadline passes, or its agent stops, the imperative shell
+abandons the work behind it: an open model request is aborted and is not retried. An
+answer that still arrives is recorded as late, and if it is a completed model answer
+its tokens and cost are counted, because they were spent.
 
 ## 9. Multi-agent, context and providers
 
@@ -588,6 +617,19 @@ replay (section 10). A log that cannot be folded is a fatal error for that sessi
   specified in section 20.
 - A child has its own log, context, mailbox and workspace layer. It inherits narrowed
   policy grants and an explicit share of the parent's token, turn and time budget.
+  Tokens and spend given to a child are set aside and count against the parent's own
+  bounds until the child reports what it used. Turns and wall time are narrowed, not
+  set aside: a child cannot be given more than its parent has left.
+- An agent that stops while its children run cancels them, and a delegated agent
+  reports the budget still set aside for them as used. A cancelled child stays
+  `Cancelling` until its report arrives, so what it used is counted.
+- Mail starts a turn only for an agent that has not started, or for a root agent
+  that completed its last turn. An agent stopped for any other reason stays stopped;
+  a child's report to it is recorded for its usage and nothing else, and other mail
+  is refused. Mail cannot be sent to a child that has ended.
+- Input that arrives while a model call is in flight has not been seen by the model.
+  A turn does not end, and a summary does not cut, until a model request has
+  included it.
 - Completion arrives in the parent's mailbox as a result summary plus a layer id to
   diff or merge.
 - Depth limit, spawn-rate limit and budgets are configured. Exceeding one ends the
@@ -640,8 +682,9 @@ stripping types). The code runs in QuickJS inside the workspace and sees a gener
   the model as an error result.
 - **Replay (T6):** the event log is the journal. Each call from code is a `tool_call`
   event tagged with the execution id, a sequence number and an argument hash. After any
-  restart the same code is re-run and logged calls return their recorded results. A
-  mismatch between the log and the re-run aborts the run with an error. `Date` and `Math.random` are seeded
+  restart the same code is re-run and logged calls return their recorded results, in
+  the order the log shows them returned the first time, whatever order they arrive in.
+  A mismatch between the log and the re-run aborts the run with an error. `Date` and `Math.random` are seeded
   per run.
 - **Concurrency:** read-only tools may be called in parallel from code. Mutating calls
   are applied one at a time in call order.
@@ -690,10 +733,14 @@ and out of the agent's reach.
   paths; hooks.
 - **Egress*:** rules; secret bindings, by id and never by value; the secret store;
   request, byte and spend budgets.
-- **Sandbox*:** executor limits; layer depth before squashing; sandbox origin
-  (browser); Python package manifest (Cloudflare).
+- **Sandbox*:** executor limits; the grace period between a program's time limit
+  and the hard kill; layer depth before squashing; sandbox origin (browser); Python
+  package manifest (Cloudflare).
 - **Run bounds*:** turns, tool calls, wall time, tokens, spend, spawn count and depth,
   stopping-hook denials; loop-check thresholds; effect deadlines; crash-loop limit.
+  The deadlines for running a program and for a file operation must each be longer
+  than the program time limit plus the kill grace period; a configuration where they
+  are not is refused at start.
 - **Context:** compaction mode and threshold; checkpoint interval; fact-graph queries
   added to context; fact query limits.
 - **Self-improvement:** mode; bug-report destination; evaluation run count,
@@ -1056,8 +1103,10 @@ the submission gate.
 | `test-runner` | economy | executors, read-only files | Running tests and reproductions, reporting results |
 
 - **Acceptance checks (MA12).** Run when the task ends. Executable checks run in the
-  sandbox against the task's layer. A model-judged check runs in a separate session on
-  a lead-tier model. A failed check fails the task.
+  sandbox against the task's layer, one at a time, and may read it but not write to
+  it. Each names the tool it runs with, and a brief whose check needs a tool the
+  child's role may not use is refused at spawn. A model-judged check runs in a
+  separate session on a lead-tier model. A failed check fails the task.
 - **Provenance (MA13).** A result is `Verified` (naming the checks that passed) or
   `Unverified`. Economy-tier results with no executable check are `Unverified`. The
   lead's context shows which is which, and facts asserted from an unverified result
@@ -1376,7 +1425,9 @@ the agent cannot change.
 
 The core counts from the event log and checks before each model call and each effect.
 At a bound it emits `limit_reached` and moves to `Stopped(LimitReached)`. A child that
-stops this way fails its task, and its parent is told.
+stops this way fails its task, and its parent is told. Tokens and spend set aside for
+children that have not reported count as used. A root session stopped by a per-turn
+bound or by a loop check takes the next user message as a new turn.
 
 ### 26.2 Loop checks (R4 to R6)
 
@@ -1396,7 +1447,10 @@ result hash) and tests:
   naming the pattern and the repeated calls. At the second, it stops the agent.
 - A warning is given once per pattern per user turn.
 - Results that legitimately repeat, such as polling a long task, are excluded by
-  declaring the tool as polling in its definition, with its own bound on polls.
+  declaring the tool as polling in its definition, with its own bound on polls. Each
+  polling tool is counted separately.
+- A result large enough to be offloaded to a file is fingerprinted by its whole
+  content, not by the note that replaces it.
 
 ### 26.3 Hooks (H1 to H7)
 

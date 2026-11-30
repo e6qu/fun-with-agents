@@ -23,6 +23,13 @@ import type { BlockStore } from './block-store.ts';
 import { WorkspaceFs } from './workspace-fs.ts';
 import type { WorkspaceFsOptions } from './workspace-fs.ts';
 
+/** Each layer operation is asked under a key of its own; asked again under the same key it is answered as before. */
+let keyCount = 0;
+function nextKey(): string {
+  keyCount += 1;
+  return `key-${keyCount}`;
+}
+
 export interface ConformanceStore {
   /** A connection to a new, empty database. */
   readonly store: BlockStore;
@@ -219,11 +226,11 @@ function listPaths(fs: WorkspaceFs, layer: LayerId, path: string, depth: number)
 }
 
 function snapshot(fs: WorkspaceFs, layer: LayerId, label: string): { readonly sealed: LayerId; readonly opened: LayerId } {
-  return expectReply(fs.handle({ kind: 'Snapshot', layer, label }), 'Snapshotted');
+  return expectReply(fs.handle({ kind: 'Snapshot', layer, label, key: nextKey() }), 'Snapshotted');
 }
 
 function fork(fs: WorkspaceFs, base: LayerId, label: string): LayerId {
-  return expectReply(fs.handle({ kind: 'Fork', base, label }), 'Forked').opened;
+  return expectReply(fs.handle({ kind: 'Fork', base, label, key: nextKey() }), 'Forked').opened;
 }
 
 function seal(fs: WorkspaceFs, layer: LayerId): void {
@@ -593,10 +600,10 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
       fs.handle({ kind: 'MakeDirectory', layer: ghost, path }),
       fs.handle({ kind: 'Remove', layer: ghost, path, recursive: true }),
       fs.handle({ kind: 'Move', layer: ghost, from: path, to: p('/b') }),
-      fs.handle({ kind: 'Snapshot', layer: ghost, label: 's' }),
-      fs.handle({ kind: 'Rewind', layer: ghost, to: root }),
-      fs.handle({ kind: 'Rewind', layer: root, to: ghost }),
-      fs.handle({ kind: 'Fork', base: ghost, label: 'f' }),
+      fs.handle({ kind: 'Snapshot', layer: ghost, label: 's', key: nextKey() }),
+      fs.handle({ kind: 'Rewind', layer: ghost, to: root, key: nextKey() }),
+      fs.handle({ kind: 'Rewind', layer: root, to: ghost, key: nextKey() }),
+      fs.handle({ kind: 'Fork', base: ghost, label: 'f', key: nextKey() }),
       fs.handle({ kind: 'Diff', layer: ghost, against: root }),
       fs.handle({ kind: 'Diff', layer: root, against: ghost }),
       fs.handle({ kind: 'Merge', child: ghost, into: root }),
@@ -622,7 +629,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
       fs.handle({ kind: 'MakeDirectory', layer: root, path: p('/e') }),
       fs.handle({ kind: 'Remove', layer: root, path: p('/a'), recursive: false }),
       fs.handle({ kind: 'Move', layer: root, from: p('/a'), to: p('/b') }),
-      fs.handle({ kind: 'Snapshot', layer: root, label: 's' }),
+      fs.handle({ kind: 'Snapshot', layer: root, label: 's', key: nextKey() }),
     ];
     for (const reply of replies) equal(expectError(reply, 'LayerSealed').layer, root, 'layer');
     const view = fs.view(root);
@@ -655,6 +662,32 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     equal(layers.map((layer) => [layer.id, layer.sealed, layer.label]), [[root, true, 'root'], [top, false, 'first']], 'layers');
   });
 
+  add('a layer operation asked for twice under one key is done once and answered the same', () => {
+    const { fs, root } = start(makeStore, ROOMY);
+    put(fs, root, '/a', 'one');
+    const first = expectReply(fs.handle({ kind: 'Snapshot', layer: root, label: 's', key: 'main#4:fs' }), 'Snapshotted');
+    put(fs, first.opened, '/a', 'two');
+    // The answer was lost and the request is sent again: the layer is not sealed a second time.
+    const again = expectReply(fs.handle({ kind: 'Snapshot', layer: root, label: 's', key: 'main#4:fs' }), 'Snapshotted');
+    equal(again, first, 'the same answer');
+    equal(fs.layers().length, 2, 'no further layer was opened');
+    equal(readText(fs, first.opened, '/a'), 'two', 'and what was written since is untouched');
+
+    const forked = expectReply(fs.handle({ kind: 'Fork', base: root, label: 'f', key: 'main#9:fork' }), 'Forked');
+    equal(expectReply(fs.handle({ kind: 'Fork', base: root, label: 'f', key: 'main#9:fork' }), 'Forked'), forked, 'a fork is answered the same');
+    equal(fs.layers().length, 3, 'one fork');
+
+    const taken = snapshot(fs, first.opened, 'later');
+    put(fs, taken.opened, '/b', 'x');
+    const rewound = expectReply(fs.handle({ kind: 'Rewind', layer: taken.opened, to: first.opened, key: 'main#20:fs' }), 'Rewound');
+    put(fs, rewound.opened, '/c', 'after');
+    equal(expectReply(fs.handle({ kind: 'Rewind', layer: taken.opened, to: first.opened, key: 'main#20:fs' }), 'Rewound'), rewound, 'a rewind is answered the same');
+    equal(readText(fs, rewound.opened, '/c'), 'after', 'and does not discard what followed it');
+    // A different key is a different request.
+    const other = expectReply(fs.handle({ kind: 'Fork', base: root, label: 'f', key: 'main#11:fork' }), 'Forked');
+    check(other.opened !== forked.opened, 'another key opens another layer');
+  });
+
   add('tombstones hide lower entries without touching them', () => {
     const { fs, root } = start(makeStore, ROOMY);
     mkdir(fs, root, '/d');
@@ -685,7 +718,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     const second = snapshot(fs, first, 'second').opened;
     put(fs, second, '/c', 'three');
     const before = chunkRows(store);
-    const rewound = expectReply(fs.handle({ kind: 'Rewind', layer: second, to: root }), 'Rewound');
+    const rewound = expectReply(fs.handle({ kind: 'Rewind', layer: second, to: root, key: nextKey() }), 'Rewound');
     equal(rewound.dropped, [second, first], 'dropped layers');
     const top = rewound.opened;
     equal(listPaths(fs, top, '/', 9), ['/a'], 'files after rewind');
@@ -704,20 +737,20 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     const first = snapshot(fs, root, 'first').opened;
     const second = snapshot(fs, first, 'second').opened;
     const side = fork(fs, first, 'side');
-    const notAncestor = expectError(fs.handle({ kind: 'Rewind', layer: second, to: side }), 'NotAnAncestor');
+    const notAncestor = expectError(fs.handle({ kind: 'Rewind', layer: second, to: side, key: nextKey() }), 'NotAnAncestor');
     equal([notAncestor.layer, notAncestor.of], [side, second], 'not an ancestor');
-    expectError(fs.handle({ kind: 'Rewind', layer: second, to: second }), 'NotAnAncestor');
-    equal(expectError(fs.handle({ kind: 'Rewind', layer: second, to: root }), 'LayerHasChildren').layer, first, 'a fork hangs off a dropped layer');
-    equal(expectError(fs.handle({ kind: 'Rewind', layer: first, to: root }), 'LayerHasChildren').layer, first, 'the layer has children');
+    expectError(fs.handle({ kind: 'Rewind', layer: second, to: second, key: nextKey() }), 'NotAnAncestor');
+    equal(expectError(fs.handle({ kind: 'Rewind', layer: second, to: root, key: nextKey() }), 'LayerHasChildren').layer, first, 'a fork hangs off a dropped layer');
+    equal(expectError(fs.handle({ kind: 'Rewind', layer: first, to: root, key: nextKey() }), 'LayerHasChildren').layer, first, 'the layer has children');
     equal(fs.layers().length, 4, 'failed rewinds dropped nothing');
-    const ok = expectReply(fs.handle({ kind: 'Rewind', layer: second, to: first }), 'Rewound');
+    const ok = expectReply(fs.handle({ kind: 'Rewind', layer: second, to: first, key: nextKey() }), 'Rewound');
     equal(ok.dropped, [second], 'rewinding to the direct parent');
   });
 
   add('Fork opens an isolated layer on a sealed one', () => {
     const { fs, root } = start(makeStore, ROOMY);
     put(fs, root, '/a', 'base');
-    equal(expectError(fs.handle({ kind: 'Fork', base: root, label: 'f' }), 'LayerNotSealed').layer, root, 'unsealed base');
+    equal(expectError(fs.handle({ kind: 'Fork', base: root, label: 'f', key: nextKey() }), 'LayerNotSealed').layer, root, 'unsealed base');
     seal(fs, root);
     const left = fork(fs, root, 'left');
     const right = fork(fs, root, 'right');
@@ -887,7 +920,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     equal(scalar(store, 'SELECT COUNT(*) FROM entries WHERE deleted = 1'), 0, 'tombstones squashed into the root are gone');
     equal(scalar(store, `SELECT COUNT(*) FROM entries WHERE path = '/counter'`), 3, 'one row per remaining layer');
     checkRefcounts(store);
-    const rewound = expectReply(fs.handle({ kind: 'Rewind', layer: top, to: older }), 'Rewound');
+    const rewound = expectReply(fs.handle({ kind: 'Rewind', layer: top, to: older, key: nextKey() }), 'Rewound');
     equal(readText(fs, rewound.opened, '/counter'), '4', 'rewinding to a squashed layer');
   });
 
@@ -915,7 +948,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     // Now every sealed layer on the main line is a fork point: nothing may be squashed.
     const other = fork(fs, third, 'other');
     put(fs, fourth, '/a', 'fourth');
-    const blocked = expectError(fs.handle({ kind: 'Snapshot', layer: fourth, label: 's5' }), 'LayerHasChildren');
+    const blocked = expectError(fs.handle({ kind: 'Snapshot', layer: fourth, label: 's5', key: nextKey() }), 'LayerHasChildren');
     equal(blocked.layer, first, 'a fork point blocks the squash');
     equal(readText(fs, fourth, '/a'), 'fourth', 'the refused snapshot changed nothing');
     put(fs, fourth, '/still-writable', 'yes');

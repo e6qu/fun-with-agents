@@ -215,9 +215,9 @@ export const fsRequest: Codec<FsRequest> = tagged<FsRequest, 'kind'>('kind', {
   MakeDirectory: { layer: layerId, path: workspacePath },
   Remove: { layer: layerId, path: workspacePath, recursive: boolean },
   Move: { layer: layerId, from: workspacePath, to: workspacePath },
-  Snapshot: { layer: layerId, label: string },
-  Rewind: { layer: layerId, to: layerId },
-  Fork: { base: layerId, label: string },
+  Snapshot: { layer: layerId, label: string, key: string },
+  Rewind: { layer: layerId, to: layerId, key: string },
+  Fork: { base: layerId, label: string, key: string },
   Diff: { layer: layerId, against: layerId },
   Merge: { child: layerId, into: layerId },
   Seal: { layer: layerId },
@@ -317,6 +317,7 @@ export const execRequest: Codec<ExecRequest> = fields<ExecRequest>({
   program,
   limits: processLimits,
   seed: fields({ time: millis, random: number }),
+  access: fields({ readable: list(workspacePath), writable: list(workspacePath) }),
 });
 
 // --- egress -------------------------------------------------------------------------
@@ -395,7 +396,7 @@ const boundaries: Codec<Boundaries> = tagged<Boundaries, 'kind'>('kind', {
 });
 
 const acceptanceCheck: Codec<AcceptanceCheck> = tagged<AcceptanceCheck, 'kind'>('kind', {
-  Executable: { name: string, program },
+  Executable: { name: string, tool: toolName, program },
   ModelJudged: { name: string, criterion: string },
 });
 
@@ -748,7 +749,7 @@ export const hostCallResult: Codec<HostCallResult> = tagged<HostCallResult, 'kin
 export const workspaceOpBody: Codec<WorkspaceOpBody> = tagged<WorkspaceOpBody, 'kind'>('kind', {
   Fs: { request: fsRequest, render: oneOf(['ForModel', 'ForCode']) },
   Exec: { request: execRequest },
-  HostReturn: { execution: effectId, index: integer, result: hostCallResult },
+  HostReturn: { execution: effectId, index: integer, order: integer, result: hostCallResult },
   Kill: { execution: effectId },
 });
 
@@ -848,6 +849,7 @@ const agentError: Codec<AgentError> = tagged<AgentError, 'kind'>('kind', {
   HookFailed: { hook: hookName, detail: string },
   ReplayMismatch: { execution: effectId, index: integer },
   LateAnswer: { effect: effectId, message: messageKind },
+  LateModelAnswer: { effect: effectId, usage: modelUsage },
 });
 
 const toolOutcome: Codec<ToolOutcome> = tagged<ToolOutcome, 'kind'>('kind', {
@@ -875,7 +877,7 @@ const slotStage: Codec<SlotStage> = tagged<SlotStage, 'kind'>('kind', {
   Queued: {},
   BeforeHooks: { gate },
   Cleared: {},
-  Running: { effect: effectId, startedAt: millis, nested: list(lazy(() => slot)) },
+  Running: { effect: effectId, startedAt: millis, nested: list(lazy(() => slot)), returns: list(integer) },
   AfterHooks: { gate, outcome: slotOutcome },
   Done: { outcome: slotOutcome },
 });
@@ -917,7 +919,7 @@ const loopState: Codec<LoopState> = fields<LoopState>({
   progressThisRound: boolean,
   warned: list(loopPattern),
   edits: list(fields({ path: workspacePath, hashes: list(sha256) })),
-  polls: integer,
+  polls: list(fields({ tool: string, count: integer })),
   failedBriefs: list(sha256),
 });
 
@@ -927,7 +929,7 @@ const childRecord: Codec<ChildRecord> = fields<ChildRecord>({
   base: layerId,
   briefHash: sha256,
   budget: budgetShare,
-  status: tagged<ChildRecord['status'], 'kind'>('kind', { Running: {}, Finished: { succeeded: boolean }, Cancelled: {} }),
+  status: tagged<ChildRecord['status'], 'kind'>('kind', { Running: {}, Cancelling: {}, Finished: { succeeded: boolean }, Cancelled: {} }),
 });
 
 const epoch: Codec<Epoch> = fields<Epoch>({
@@ -955,6 +957,7 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   completion: oneOf(['Open', 'Verifying']),
   lastReply: string,
   instructions: oneOf(['NotLoaded', 'Loaded']),
+  unseen: tagged<AgentState['unseen'], 'kind'>('kind', { None: {}, Since: { seq: eventSeq } }),
 });
 
 const base = { seq: eventSeq, at: millis };

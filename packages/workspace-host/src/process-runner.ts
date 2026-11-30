@@ -3,8 +3,8 @@
 // JavaScript runs in QuickJS (code mode, section 10); Python runs in a fresh
 // Pyodide interpreter (D11). A limit ends the process with a reported end.
 
-import { WorkspacePath, describeDenial, jsonPayload, none, some, utf8Decode, utf8Encode } from '@fwa/core';
-import type { EntryInfo, ExecRequest, ExecutionId, FileChange, HostCallResult, Option, Payload, ProcessEnd, Sha256, SyncFs } from '@fwa/core';
+import { WorkspacePath, describeDenial, jsonPayload, none, programMayWrite, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
+import type { EntryInfo, ExecRequest, ExecutionId, FileChange, HostCallResult, Option, Payload, ProcessEnd, ProgramAccess, Sha256, SyncFs, SyncFsResult } from '@fwa/core';
 import { runPython } from '@fwa/python';
 import type { PythonAssets } from '@fwa/python';
 import { QuickJs } from '@fwa/wasm-tools';
@@ -33,6 +33,8 @@ export interface ProcessRunnerOptions {
   readonly stripTypes: (code: string) => { readonly ok: true; readonly code: string } | { readonly ok: false; readonly message: string };
   readonly now: () => number;
   readonly after: (delayMs: number, fire: () => void) => () => void;
+  /** A program's turn has come and it starts to run; its time limit counts from now. */
+  readonly started: (execution: ExecutionId) => void;
   /** A running program asks for a tool call. */
   readonly hostCall: (execution: ExecutionId, index: number, tool: string, args: Payload) => void;
   /** The engine stack given to QuickJS programs. */
@@ -45,7 +47,10 @@ interface Running {
   readonly execution: ExecutionId;
   /** Host calls awaiting an answer: call index to the engine's call id. */
   readonly pending: Map<number, number>;
-  readonly returned: { readonly index: number; readonly result: HostCallResult }[];
+  /** Results not yet given to the program, by their place in the return order. */
+  readonly returned: Map<number, { readonly index: number; readonly result: HostCallResult }>;
+  /** The place in the return order the program is given next. Results are given one at a time, in order (T6). */
+  nextOrder: number;
   wake: (reason: Wake) => void;
   killed: boolean;
 }
@@ -199,6 +204,37 @@ function tracking(fs: SyncFs): { readonly fs: SyncFs; readonly changes: () => re
   return { fs: wrapped, changes };
 }
 
+/**
+ * Wraps a filesystem view so a program sees and changes only what its caller
+ * may (O1). A path it may not read does not exist for it; one it may not write
+ * is read-only. `alwaysReadable` is where installed packages live.
+ */
+function guarded(fs: SyncFs, access: ProgramAccess, alwaysReadable: WorkspacePath): SyncFs {
+  const sees = (path: WorkspacePath): 'Whole' | 'Ancestor' | 'Nothing' => (WorkspacePath.within(path, alwaysReadable) ? 'Whole' : programSees(access, path));
+  const absent = <T>(path: WorkspacePath): SyncFsResult<T> => ({ ok: false, error: { kind: 'NotFound', path } });
+  const writing = <T>(path: WorkspacePath, run: () => SyncFsResult<T>): SyncFsResult<T> =>
+    programMayWrite(access, path) ? run() : { ok: false, error: { kind: 'ReadOnlyMount', path } };
+  return {
+    stat: (path) => (sees(path) === 'Nothing' ? absent(path) : fs.stat(path)),
+    list: (path) => {
+      const seen = sees(path);
+      if (seen === 'Nothing') return absent(path);
+      const listed = fs.list(path);
+      if (!listed.ok || seen === 'Whole') return listed;
+      return { ok: true, value: listed.value.filter((entry) => sees(entry.path) !== 'Nothing') };
+    },
+    read: (path, offset, length) => (sees(path) === 'Whole' ? fs.read(path, offset, length) : absent(path)),
+    create: (path, mode) => writing(path, () => fs.create(path, mode)),
+    write: (path, offset, data) => writing(path, () => fs.write(path, offset, data)),
+    truncate: (path, size) => writing(path, () => fs.truncate(path, size)),
+    makeDirectory: (path, mode) => writing(path, () => fs.makeDirectory(path, mode)),
+    remove: (path) => writing(path, () => fs.remove(path)),
+    rename: (from, to) => writing(from, () => writing(to, () => fs.rename(from, to))),
+    setMode: (path, mode) => writing(path, () => fs.setMode(path, mode)),
+    commit: fs.commit,
+  };
+}
+
 const KILLED: ProcessEnd = { kind: 'Killed', detail: 'the run was stopped' };
 
 export class ProcessRunner {
@@ -221,10 +257,12 @@ export class ProcessRunner {
     return result;
   }
 
-  hostReturn(execution: ExecutionId, index: number, result: HostCallResult): void {
+  hostReturn(execution: ExecutionId, index: number, order: number, result: HostCallResult): void {
     const running = this.running;
     if (running === undefined || running.execution !== execution) return; // the run is gone; nothing waits for this
-    running.returned.push({ index, result });
+    // A result delivered twice is the same result: the first one stands.
+    if (order < running.nextOrder || running.returned.has(order)) return;
+    running.returned.set(order, { index, result });
     running.wake({ kind: 'Returned' });
   }
 
@@ -242,6 +280,7 @@ export class ProcessRunner {
     if (this.killedBeforeStart.delete(request.execution)) {
       return { end: KILLED, stdout: new Uint8Array(0), stderr: new Uint8Array(0), value: none, changes: [] };
     }
+    this.options.started(request.execution);
     const program = request.program;
     switch (program.kind) {
       case 'JavaScript':
@@ -271,7 +310,14 @@ export class ProcessRunner {
     };
     const stdout = new Output(limits.outputBytes, () => used, charge);
     const stderr = new Output(limits.outputBytes, () => used, charge);
-    const done = (end: ProcessEnd, value: Option<string>): ProcessDone => ({ end, stdout: stdout.bytes(), stderr: stderr.bytes(), value, changes: [] });
+    const done = (end: ProcessEnd, value: Option<string>): ProcessDone => ({
+      // Output past the cap was dropped: the run is reported as cut short, however it ended itself (S7).
+      end: end.kind === 'Exited' && (stdout.exceeded || stderr.exceeded) ? { kind: 'LimitExceeded', limit: 'Output' } : end,
+      stdout: stdout.bytes(),
+      stderr: stderr.bytes(),
+      value,
+      changes: [],
+    });
 
     const stripped = options.stripTypes(source);
     if (!stripped.ok) {
@@ -279,7 +325,7 @@ export class ProcessRunner {
       return done({ kind: 'Exited', code: 1 }, none);
     }
 
-    const running: Running = { execution: request.execution, pending: new Map(), returned: [], wake: () => undefined, killed: false };
+    const running: Running = { execution: request.execution, pending: new Map(), returned: new Map(), nextOrder: 0, wake: () => undefined, killed: false };
     this.running = running;
     let nextIndex = 0;
     let ticks = 0;
@@ -348,7 +394,8 @@ export class ProcessRunner {
           case 'Pending':
             break;
         }
-        if (running.returned.length === 0) {
+        const next = running.returned.get(running.nextOrder);
+        if (next === undefined) {
           if (running.pending.size === 0) {
             // Nothing is in flight and nothing can wake the program: it awaits a promise that never settles.
             stderr.write('Error: the program is waiting on a promise that can never settle\n');
@@ -364,14 +411,20 @@ export class ProcessRunner {
           running.wake = () => undefined;
           if (reason.kind === 'Killed') return done(KILLED, none);
           if (reason.kind === 'Deadline') return done({ kind: 'LimitExceeded', limit: 'Time' }, none);
+          continue;
         }
-        for (const { index, result } of running.returned.splice(0)) {
-          const callId = running.pending.get(index);
-          if (callId === undefined) continue;
-          running.pending.delete(index);
-          const settled = engine.settle(callId, settlementOf(result));
-          if (settled.kind === 'OutOfMemory') return done({ kind: 'LimitExceeded', limit: 'Memory' }, none);
+        // One result, then the program runs until it is idle again: the order of results is the only
+        // thing a replay has to reproduce, and it does, whatever order they arrive here in.
+        const callId = running.pending.get(next.index);
+        if (callId === undefined) {
+          stderr.write(`Error: a result arrived for call ${next.index}, which this run never made; the replay diverged from the recorded run\n`);
+          return done({ kind: 'Exited', code: 1 }, none);
         }
+        running.returned.delete(running.nextOrder);
+        running.nextOrder += 1;
+        running.pending.delete(next.index);
+        const settled = engine.settle(callId, settlementOf(next.result));
+        if (settled.kind === 'OutOfMemory') return done({ kind: 'LimitExceeded', limit: 'Memory' }, none);
       }
     } finally {
       engine.dispose();
@@ -385,7 +438,7 @@ export class ProcessRunner {
     if (options.python.kind === 'None') {
       return { end: { kind: 'Killed', detail: 'this host has no Python executor' }, stdout: empty, stderr: empty, value: none, changes: [] };
     }
-    const view = tracking(options.fs.view(request.layer));
+    const view = tracking(guarded(options.fs.view(request.layer), request.access, options.sitePackages));
     const cwd = request.cwd === options.workspaceMount || !request.cwd.startsWith(`${options.workspaceMount}/`) ? WorkspacePath.root : WorkspacePath.parse(request.cwd.slice(options.workspaceMount.length));
     const run = await runPython({
       assets: options.python.value,

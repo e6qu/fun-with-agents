@@ -17,7 +17,8 @@ export type Boundaries =
 
 /** An acceptance check says whether it is executable or model-judged (MA12). */
 export type AcceptanceCheck =
-  | { readonly kind: 'Executable'; readonly name: string; readonly program: Program }
+  /** `tool` is the executor the program runs with; whoever writes the brief must itself be allowed that tool. */
+  | { readonly kind: 'Executable'; readonly name: string; readonly tool: ToolName; readonly program: Program }
   | { readonly kind: 'ModelJudged'; readonly name: string; readonly criterion: string };
 
 export interface BudgetShare {

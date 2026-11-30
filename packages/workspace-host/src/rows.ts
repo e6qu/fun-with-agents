@@ -8,7 +8,7 @@ import type { StoredEntry } from '@fwa/workspace-core';
 
 import type { SqlRow } from './block-store.ts';
 
-export const SCHEMA_VERSION = '1';
+export const SCHEMA_VERSION = '2';
 
 /**
  * `layers.id` is the storage key that `entries.layer_id` refers to; the
@@ -49,6 +49,15 @@ export const SCHEMA: readonly string[] = [
      PRIMARY KEY (layer_id, path, seq)
    ) WITHOUT ROWID`,
   `CREATE TABLE chunks (hash TEXT PRIMARY KEY, data BLOB NOT NULL, refcount INTEGER NOT NULL)`,
+  // What was answered to each keyed layer operation, so that one asked again is answered the same and done once (O4).
+  // `dropped` holds layer ids separated by spaces.
+  `CREATE TABLE replies (
+     key TEXT PRIMARY KEY,
+     kind TEXT NOT NULL CHECK (kind IN ('Snapshotted', 'Rewound', 'Forked')),
+     sealed TEXT,
+     opened TEXT NOT NULL,
+     dropped TEXT NOT NULL
+   ) WITHOUT ROWID`,
 ];
 
 export const META: readonly (readonly [string, string])[] = [

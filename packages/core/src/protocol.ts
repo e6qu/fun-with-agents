@@ -174,8 +174,12 @@ export type HostCallResult =
 export type WorkspaceOpBody =
   | { readonly kind: 'Fs'; readonly request: FsRequest; readonly render: 'ForModel' | 'ForCode' }
   | { readonly kind: 'Exec'; readonly request: ExecRequest }
-  /** Returns a tool result to a running program. */
-  | { readonly kind: 'HostReturn'; readonly execution: ExecutionId; readonly index: number; readonly result: HostCallResult }
+  /**
+   * Returns a tool result to a running program. `order` counts the results
+   * returned to this run from zero; the program is given them in exactly that
+   * order, one at a time, so a replay takes the same path (T6).
+   */
+  | { readonly kind: 'HostReturn'; readonly execution: ExecutionId; readonly index: number; readonly order: number; readonly result: HostCallResult }
   | { readonly kind: 'Kill'; readonly execution: ExecutionId };
 
 export type EffectBody =

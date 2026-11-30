@@ -271,7 +271,7 @@ test('a message the current state does not expect is an error event, not a silen
   driver.user('go');
   const stale = driver.last('CallModel').id;
   driver.reply([text('done')]);
-  const out = driver.send({ kind: 'ModelResult', at: driver.at(), effect: stale, result: { kind: 'Completed', message: { parts: [text('again')], stop: { kind: 'EndTurn' }, usage: { input: tokens(1), output: tokens(1), cacheRead: tokens(0), cacheWrite: tokens(0) } } }, egress: [] });
+  const out = driver.send({ kind: 'ToolResult', at: driver.at(), effect: stale, outcome: { kind: 'Succeeded', content: textPayload('again') }, egress: [] });
   assert.deepEqual(out.events.map((e) => e.kind), ['error']);
   assert.equal(out.events[0]?.kind === 'error' && out.events[0].error.kind, 'LateAnswer');
   assert.equal(driver.state.phase.kind, 'Stopped');

@@ -151,6 +151,10 @@ async function main(): Promise<void> {
       const handle = setTimeout(fire, delayMs);
       return () => clearTimeout(handle);
     },
+    started: (execution) => {
+      const id = requestOf.get(execution);
+      if (id !== undefined) send(id, { kind: 'Started' });
+    },
     hostCall: (execution, index, tool, args) => {
       const id = requestOf.get(execution);
       if (id !== undefined) send(id, { kind: 'HostCall', index, tool, args });
@@ -187,7 +191,7 @@ async function main(): Promise<void> {
         return;
       }
       case 'HostReturn':
-        runner.hostReturn(body.execution, body.index, body.result);
+        runner.hostReturn(body.execution, body.index, body.order, body.result);
         send(request.id, { kind: 'Done' });
         return;
       case 'Kill':

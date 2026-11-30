@@ -514,7 +514,7 @@
     "runTool": 60000,
     "runHook": 2000,
     "egress": 60000,
-    "workspaceOp": 30000,
+    "workspaceOp": 150000,
     "exec": 180000,
     "delivery": 10000
   },
@@ -534,6 +534,7 @@
     "outputBytes": 200000,
     "hostCalls": 200
   },
+  "processKillGraceMs": 2000,
   "filesystem": {
     "pageCacheBytes": 8388608,
     "maxFileBytes": 67108864,

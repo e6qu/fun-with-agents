@@ -17,7 +17,7 @@ export const emptyLoopState: LoopState = {
   progressThisRound: false,
   warned: [],
   edits: [],
-  polls: 0,
+  polls: [],
   failedBriefs: [],
 };
 
@@ -27,7 +27,12 @@ function sameCall(a: Fingerprint, b: Fingerprint): boolean {
 
 /** Adds one finished call to the loop state. */
 export function recordCall(state: LoopState, checks: LoopChecks, fingerprint: Fingerprint, changed: boolean): LoopState {
-  if (fingerprint.polling) return { ...state, polls: state.polls + 1 };
+  if (fingerprint.polling) {
+    // A polling tool's results legitimately repeat: it is counted against its own bound, not the patterns.
+    const before = state.polls.find((entry) => entry.tool === fingerprint.tool);
+    const others = state.polls.filter((entry) => entry.tool !== fingerprint.tool);
+    return { ...state, progressThisRound: true, polls: [...others, { tool: fingerprint.tool, count: (before === undefined ? 0 : before.count) + 1 }] };
+  }
   const seenBefore = state.window.some((earlier) => sameCall(earlier, fingerprint));
   const window = [...state.window, fingerprint].slice(-checks.window);
   return { ...state, window, progressThisRound: state.progressThisRound || changed || !seenBefore };

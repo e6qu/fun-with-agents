@@ -17,6 +17,7 @@ import {
   none,
   OCTET_STREAM,
   ok,
+  LayerId,
   some,
   TEXT_PLAIN,
   WorkspacePath,
@@ -28,7 +29,6 @@ import type {
   FsReply,
   FsRequest,
   GrepMatch,
-  LayerId,
   Millis,
   Option,
   ReadRange,
@@ -296,10 +296,17 @@ export class WorkspaceFs {
     let reply: FsReply;
     try {
       reply = this.store.transaction<FsReply>(() => {
+        // A keyed operation asked again is answered as it was the first time, and not done again (O4).
+        const key = request.kind === 'Snapshot' || request.kind === 'Rewind' || request.kind === 'Fork' ? some(request.key) : none;
+        if (key.kind === 'Some') {
+          const before = this.repliedTo(key.value);
+          if (before.kind === 'Some') return { kind: 'Commit', value: before.value };
+        }
         const result = this.perform(request);
-        return result.ok
-          ? { kind: 'Commit', value: result.value }
-          : { kind: 'Rollback', value: { kind: 'FsFailed', error: result.error } };
+        if (!result.ok) return { kind: 'Rollback', value: { kind: 'FsFailed', error: result.error } };
+        // The answer is stored in the transaction that does the work: both happen or neither does.
+        if (key.kind === 'Some') this.remember(key.value, result.value);
+        return { kind: 'Commit', value: result.value };
       });
     } catch (cause) {
       this.chains.clear();
@@ -354,6 +361,46 @@ export class WorkspaceFs {
   }
 
   // ---------------------------------------------------------------- requests
+
+  private repliedTo(key: string): Option<FsReply> {
+    const row = this.sql('SELECT kind, sealed, opened, dropped FROM replies WHERE key = ?').get([key]);
+    if (row.kind === 'None') return none;
+    const layer = (text: string): LayerId => {
+      if (LayerId.is(text)) return text;
+      throw corrupt(`the stored reply to "${key}" names "${text}", which is not a layer id`);
+    };
+    const kind = textAt(row.value, 0);
+    const opened = layer(textAt(row.value, 2));
+    switch (kind) {
+      case 'Snapshotted':
+        return some({ kind: 'Snapshotted', sealed: layer(textAt(row.value, 1)), opened });
+      case 'Forked':
+        return some({ kind: 'Forked', opened });
+      case 'Rewound': {
+        const dropped = textAt(row.value, 3);
+        return some({ kind: 'Rewound', opened, dropped: dropped === '' ? [] : dropped.split(' ').map(layer) });
+      }
+      default:
+        throw corrupt(`the stored reply to "${key}" has kind "${kind}"`);
+    }
+  }
+
+  private remember(key: string, reply: FsReply): void {
+    const insert = this.sql('INSERT INTO replies (key, kind, sealed, opened, dropped) VALUES (?, ?, ?, ?, ?)');
+    switch (reply.kind) {
+      case 'Snapshotted':
+        insert.run([key, reply.kind, reply.sealed, reply.opened, '']);
+        return;
+      case 'Forked':
+        insert.run([key, reply.kind, null, reply.opened, '']);
+        return;
+      case 'Rewound':
+        insert.run([key, reply.kind, null, reply.opened, reply.dropped.join(' ')]);
+        return;
+      default:
+        throw new Error(`a keyed layer operation answered ${reply.kind}`);
+    }
+  }
 
   private perform(request: FsRequest): FsResult<FsReply> {
     switch (request.kind) {

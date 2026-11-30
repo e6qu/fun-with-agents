@@ -29,6 +29,7 @@ import type {
   Priority,
   Result,
   SessionId,
+  StopReason,
 } from '@fwa/core';
 import { conformsTo, parseJson, wire } from '@fwa/codec';
 import type { EgressProxy } from '@fwa/egress';
@@ -138,6 +139,7 @@ export class Session {
       committed: (_actor, events) => {
         for (const event of events) deps.notify({ kind: 'DirectoryEvent', event });
       },
+      expired: () => undefined,
       faulted: (actor, detail) => deps.notify({ kind: 'Fault', actor, detail }),
       crashLoopLimit: deps.config.crashLoopLimit,
     });
@@ -193,8 +195,12 @@ export class Session {
       timers: this.deps.timers,
       perform: (actor, effect) => this.perform(actor, effect),
       committed: (actor, events) => {
-        for (const event of events) this.deps.notify({ kind: 'Event', actor, event });
+        for (const event of events) {
+          this.deps.notify({ kind: 'Event', actor, event });
+          if (event.kind === 'stopped') this.afterStop(actor, event.reason);
+        }
       },
+      expired: (_actor, effect) => this.abandon(effect),
       faulted: (actor, detail, _from, message) => this.recordFault(actor, detail, message),
       crashLoopLimit: config.crashLoopLimit,
     });
@@ -238,6 +244,7 @@ export class Session {
         committed: (actor, events) => {
           for (const event of events) this.deps.notify({ kind: 'WorkflowEvent', actor, event });
         },
+        expired: () => undefined,
         faulted: (actor, detail) => this.deps.notify({ kind: 'Fault', actor, detail }),
         crashLoopLimit: config.crashLoopLimit,
       },
@@ -263,10 +270,10 @@ export class Session {
         this.spawn(actor, body);
         return;
       case 'SendMail':
-        this.route(actor, body.to, body.body);
+        this.route(actor, body.to, body.body, some(effect.id));
         return;
       case 'RecordLink':
-        this.directory.deliver({ kind: 'Record', at: timers.now(), record: body.record });
+        this.record(actor, effect.id, body.record);
         return;
       case 'CallModel':
       case 'RunTool':
@@ -304,20 +311,86 @@ export class Session {
     this.adopt(record).start();
   }
 
-  /** Delivers mail to an agent or a workflow, committing it to the recipient's mailbox (K3). */
-  private route(from: ActorId, to: ActorId, mail: MailBody): void {
+  /**
+   * Delivers mail to an agent or a workflow, committing it to the recipient's
+   * mailbox (K3). When the mail is a sender's effect, the effect is settled in
+   * the same transaction: after a crash it is either delivered and settled, or
+   * neither, so redelivery on recovery never delivers it twice.
+   */
+  private route(from: ActorId, to: ActorId, mail: MailBody, settles: Option<EffectId>): void {
+    const { store } = this.deps;
     const at = this.deps.timers.now();
     const workflow = this.workflows.get(to);
     if (workflow !== undefined) {
-      if (mail.kind === 'Cancel') workflow.runner.deliver({ kind: 'CancelRequested', at, by: from });
-      else if (mail.kind === 'TaskResult') workflow.runner.deliver({ kind: 'NodeReported', at, from, result: this.checked(from, mail.result) });
+      let message: WorkflowMessage;
+      if (mail.kind === 'Cancel') message = { kind: 'CancelRequested', at, by: from };
+      else if (mail.kind === 'TaskResult') message = { kind: 'NodeReported', at, from, result: this.checked(from, mail.result) };
       else throw new Error(`a workflow cannot be sent ${mail.kind}: nodes exchange data only along declared edges (MA8)`);
+      store.transaction(() => {
+        workflow.runner.post(message);
+        if (settles.kind === 'Some') store.settleEffect(from, settles.value);
+      });
+      workflow.runner.wake();
       return;
     }
     const recipient = this.agent(to).runner;
-    if (mail.kind === 'Cancel') recipient.deliver({ kind: 'CancelRequested', at, by: from });
-    else if (mail.kind === 'TaskResult') recipient.deliver({ kind: 'Mail', at, from, body: { kind: 'TaskResult', result: this.checked(from, mail.result) } });
-    else recipient.deliver({ kind: 'Mail', at, from, body: mail });
+    let message: AgentMessage;
+    if (mail.kind === 'Cancel') message = { kind: 'CancelRequested', at, by: from };
+    else if (mail.kind === 'TaskResult') message = { kind: 'Mail', at, from, body: { kind: 'TaskResult', result: this.checked(from, mail.result) } };
+    else message = { kind: 'Mail', at, from, body: mail };
+    store.transaction(() => {
+      recipient.post(message);
+      if (settles.kind === 'Some') store.settleEffect(from, settles.value);
+    });
+    recipient.wake();
+  }
+
+  /** Gives the directory a record, settling the sender's effect in the same transaction. */
+  private record(from: ActorId, effect: EffectId, record: Extract<Effect['body'], { kind: 'RecordLink' }>['record']): void {
+    const { store, timers } = this.deps;
+    store.transaction(() => {
+      this.directory.post({ kind: 'Record', at: timers.now(), record });
+      store.settleEffect(from, effect);
+    });
+    this.directory.wake();
+  }
+
+  /** Abandons the work behind an effect nobody waits for any more: an in-flight model call or request is aborted. */
+  private abandon(effect: EffectId): void {
+    const controller = this.aborts.get(effect);
+    if (controller === undefined) return;
+    this.aborts.delete(effect);
+    controller.abort();
+  }
+
+  /** A stopped agent's in-flight requests are abandoned. One the shell halted is also reported for, since it cannot report itself. */
+  private afterStop(actor: ActorId, reason: StopReason): void {
+    for (const [effect, controller] of [...this.aborts]) {
+      if (!effect.startsWith(`${actor}#`)) continue;
+      this.aborts.delete(effect);
+      controller.abort();
+    }
+    if (reason.kind !== 'CoreFault' && reason.kind !== 'RecoveryFailed') return;
+    const halted = this.agents.get(actor);
+    if (halted === undefined) return;
+    const state = halted.runner.state;
+    // Its children would otherwise run on with nobody to report to.
+    for (const child of state.children) {
+      if (child.status.kind === 'Running' || child.status.kind === 'Cancelling') this.route(actor, child.id, { kind: 'Cancel' }, none);
+    }
+    // Its parent is told on its behalf, so nothing waits on it forever. What it had set aside for children counts as used.
+    if (halted.parameters.task.kind === 'Delegated') {
+      const c = state.counters;
+      this.route(
+        actor,
+        halted.parameters.task.parent,
+        {
+          kind: 'TaskResult',
+          result: { child: actor, outcome: { kind: 'Failed', reason: `the agent was halted: ${reason.detail}` }, layer: state.layer, base: halted.parameters.layer, tokens: c.tokens + c.reservedTokens, spend: c.spend + c.reservedSpend },
+        },
+        none,
+      );
+    }
   }
 
   /** MA9: a result whose output does not parse to the shape its brief declared is a failure. */
@@ -343,15 +416,6 @@ export class Session {
     const known = store.getValue('bugs');
     store.setValue('bugs', `${known.kind === 'Some' ? `${known.value}\n` : ''}${bugRecordCodec.encode(record)}`);
     this.deps.notify({ kind: 'Fault', actor, detail });
-    // A faulted child cannot report for itself. Its parent is told on its behalf, so nothing waits on it forever.
-    const faulted = this.agents.get(actor);
-    if (faulted !== undefined && faulted.parameters.task.kind === 'Delegated') {
-      const state = faulted.runner.state;
-      this.route(actor, faulted.parameters.task.parent, {
-        kind: 'TaskResult',
-        result: { child: actor, outcome: { kind: 'Failed', reason: `the agent faulted: ${detail}` }, layer: state.layer, base: faulted.parameters.layer, tokens: state.counters.tokens, spend: state.counters.spend },
-      });
-    }
   }
 
   /** The bug records this session holds (18.1). */
@@ -446,6 +510,7 @@ export class Session {
     if (this.spans.length > TRACE_BUFFER) this.spans.shift();
   }
 
+  /** The signal that ends the request behind an effect when its deadline passes or its agent stops. */
   private signalFor(effect: EffectId): AbortSignal {
     const controller = new AbortController();
     this.aborts.set(effect, controller);
@@ -530,7 +595,7 @@ export class Session {
             return;
           }
           case 'HostReturn':
-            workspace.hostReturn(op.execution, op.index, op.result);
+            workspace.hostReturn(op.execution, op.index, op.order, op.result);
             return;
           case 'Kill':
             workspace.kill(op.execution);
@@ -540,11 +605,11 @@ export class Session {
       }
 
       case 'SendMail':
-        this.route(actor, body.to, body.body);
+        this.route(actor, body.to, body.body, some(effect.id));
         return;
 
       case 'RecordLink':
-        this.directory.deliver({ kind: 'Record', at: timers.now(), record: body.record });
+        this.record(actor, effect.id, body.record);
         return;
 
       case 'SetTimer': {
@@ -577,17 +642,18 @@ export class Session {
     if (provider === undefined) return { ok: false, error: { kind: 'UnsupportedCapability', capability: `provider ${body.model.provider}` } };
     const proxied = egress.fetchFor(parameters.role.name, { kind: 'Model', effect }, (record) => records.push(record));
     const parseContext = { workingDirectory: parameters.workingDirectory };
+    // One signal for the call and its repeats: once nobody waits for the answer, nothing more is sent.
+    const signal = this.signalFor(effect);
     let retried = 0;
     for (;;) {
       const started = timers.now();
       const result = await provider.call(request, {
         idempotencyKey: effect,
-        signal: this.signalFor(effect),
+        signal,
         fetch: proxied,
         parseToolCall: (name, args) => tools.parse(name, args, parseContext),
         onDelta: (text) => this.deps.notify({ kind: 'Delta', actor, text }),
       });
-      this.aborts.delete(effect);
       const attributes: (readonly [string, TelemetryValue])[] = [
         ['gen_ai.operation.name', 'chat'],
         ['gen_ai.system', body.model.provider],
@@ -598,13 +664,15 @@ export class Session {
         attributes.push(['gen_ai.usage.input_tokens', result.value.usage.input], ['gen_ai.usage.output_tokens', result.value.usage.output]);
         this.span('chat', started, attributes);
         egress.recordSpend(parameters.role.name, microUsd(usageCost(result.value.usage, body.model.pricing)));
+        this.aborts.delete(effect);
         return result;
       }
       attributes.push(['error.type', result.error.kind]);
       this.span('chat', started, attributes);
       // Principle 2: the identical request may be repeated a bounded number of
       // times under the same idempotency key. Nothing else is tried.
-      if (!retryable(result.error) || retried >= config.modelRetries) {
+      if (signal.aborted || !retryable(result.error) || retried >= config.modelRetries) {
+        this.aborts.delete(effect);
         return result.error.kind === 'ProviderError' ? { ok: false, error: { ...result.error, retried } } : result;
       }
       retried++;

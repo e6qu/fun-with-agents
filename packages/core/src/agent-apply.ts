@@ -15,7 +15,7 @@ import type { CallRef } from './protocol.ts';
 import { invocationHash } from './render.ts';
 import { isNonEmpty } from './result.ts';
 import type { NonEmptyArray } from './result.ts';
-import type { AgentState, Counters, Fingerprint, LoopState, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
+import type { AgentState, ChildRecord, Counters, Fingerprint, LoopState, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
 import type { ToolInvocation } from './tools.ts';
 import type { FileChange } from './workspace.ts';
 import type { Sha256 } from './brand.ts';
@@ -59,6 +59,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     completion: 'Open',
     lastReply: '',
     instructions: 'NotLoaded',
+    unseen: { kind: 'None' },
   };
 }
 
@@ -144,6 +145,46 @@ function atRest(phase: Phase): boolean {
   return phase.kind === 'Idle' || phase.kind === 'Stopped';
 }
 
+/**
+ * Whether mail arriving now opens a turn. It does for an agent that has not
+ * started, and for a root agent that completed its last turn: its children's
+ * reports are what it is waiting for. An agent stopped for any other reason
+ * stays stopped, and a delegated agent that has stopped is final: its one
+ * result has been sent (MA5).
+ */
+export function mailOpensTurn(parameters: AgentParameters, state: AgentState): boolean {
+  if (state.phase.kind === 'Idle') return true;
+  return state.phase.kind === 'Stopped' && state.phase.reason.kind === 'Completed' && parameters.task.kind === 'Root';
+}
+
+/** The running program a nested call belongs to. */
+export function execSlot(state: AgentState, ref: CallRef): Slot | undefined {
+  if (ref.kind !== 'Code') return undefined;
+  return topSlots(state).find((slot) => slot.stage.kind === 'Running' && slot.stage.effect === ref.execution);
+}
+
+/** Records that a nested call's result was returned to its program, in order (T6). */
+function recordReturn(phase: Phase, ref: CallRef): Phase {
+  if (ref.kind !== 'Code' || phase.kind !== 'AwaitingTools') return phase;
+  const index = ref.index;
+  const slots = phase.slots.map((slot) =>
+    slot.stage.kind === 'Running' && slot.stage.effect === ref.execution && !slot.stage.returns.includes(index)
+      ? { ...slot, stage: { ...slot.stage, returns: [...slot.stage.returns, index] } }
+      : slot,
+  );
+  return isNonEmpty(slots) ? { kind: 'AwaitingTools', slots } : phase;
+}
+
+function cancelling(children: readonly ChildRecord[], only: (child: ChildRecord) => boolean): readonly ChildRecord[] {
+  return children.map((child) => (child.status.kind === 'Running' && only(child) ? { ...child, status: { kind: 'Cancelling' } } : child));
+}
+
+const noneUnseen: AgentState['unseen'] = { kind: 'None' };
+
+function noteUnseen(state: AgentState, seq: EventSeq): AgentState['unseen'] {
+  return state.unseen.kind === 'None' ? { kind: 'Since', seq } : state.unseen;
+}
+
 // --- apply ------------------------------------------------------------------------
 
 export function applyEvent(parameters: AgentParameters, state: AgentState, event: AgentEvent): AgentState {
@@ -163,15 +204,27 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
   switch (event.kind) {
     case 'user_message': {
       if (atRest(state.phase)) {
+        // The user asks again: what was counted as a loop before does not hold against the new turn (R5).
         return {
           ...next,
           phase: { kind: 'Ready' },
           completion: 'Open',
+          unseen: noneUnseen,
           counters: startUserTurn(next.counters, event.at),
-          loop: { ...state.loop, warned: [], polls: 0, roundsWithoutProgress: 0, progressThisRound: true },
+          loop: { ...emptyLoopState, progressThisRound: true },
         };
       }
-      return event.priority === 'Interrupt' ? { ...next, steering: 'Interrupted' } : next;
+      if (state.phase.kind === 'Compacting' && state.phase.switchTo.kind === 'SwitchTo' && state.unseen.kind === 'None') {
+        // Sent while the summary for a model change is being written: it opens the next turn, under the new model.
+        return {
+          ...next,
+          unseen: { kind: 'Since', seq: event.seq },
+          counters: startUserTurn(next.counters, event.at),
+          loop: { ...emptyLoopState, progressThisRound: true },
+        };
+      }
+      const unseen = noteUnseen(state, event.seq);
+      return event.priority === 'Interrupt' ? { ...next, unseen, steering: 'Interrupted' } : { ...next, unseen };
     }
 
     case 'mail_in': {
@@ -184,12 +237,18 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
             ? { child: event.body.result.child, succeeded: event.body.result.outcome.kind === 'Succeeded', tokens: event.body.result.tokens, spend: event.body.result.spend }
             : { child: event.body.result.workflow, succeeded: event.body.result.succeeded, tokens: event.body.result.tokens, spend: event.body.result.spend };
         const succeeded = result.succeeded;
-        children = children.map((child) =>
-          child.id === result.child ? { ...child, status: { kind: 'Finished', succeeded } } : child,
-        );
+        // A child reports once. A second report, or one from a child already settled, changes nothing.
+        children = children.map((child) => {
+          if (child.id !== result.child) return child;
+          if (child.status.kind === 'Running') return { ...child, status: { kind: 'Finished', succeeded } };
+          if (child.status.kind === 'Cancelling') return { ...child, status: { kind: 'Cancelled' } };
+          return child;
+        });
         const record = state.children.find((child) => child.id === result.child);
-        if (!succeeded && record !== undefined) loop = { ...loop, failedBriefs: [...loop.failedBriefs, record.briefHash] };
-        if (record !== undefined && record.status.kind === 'Running') {
+        if (!succeeded && record !== undefined && record.status.kind === 'Running') {
+          loop = { ...loop, failedBriefs: [...loop.failedBriefs, record.briefHash] };
+        }
+        if (record !== undefined && (record.status.kind === 'Running' || record.status.kind === 'Cancelling')) {
           // The child reported back: its reservation is released and what it used is counted (26.1, subtree).
           settled = {
             ...settled,
@@ -201,21 +260,25 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         }
       }
       if (atRest(state.phase)) {
+        // A report to an agent that will not run again is still accounted for; it opens no turn.
+        if (!mailOpensTurn(parameters, state)) return { ...next, children, counters: settled, loop };
         return {
           ...next,
           children,
           phase: { kind: 'Ready' },
           completion: 'Open',
+          unseen: noneUnseen,
           counters: startUserTurn(settled, event.at),
-          loop: { ...loop, warned: [], polls: 0, roundsWithoutProgress: 0, progressThisRound: true },
+          loop: { ...loop, warned: [], polls: [], roundsWithoutProgress: 0, progressThisRound: true },
         };
       }
-      return { ...next, children, counters: settled, loop: { ...loop, progressThisRound: true } };
+      return { ...next, children, counters: settled, unseen: noteUnseen(state, event.seq), loop: { ...loop, progressThisRound: true } };
     }
 
     case 'model_call': {
       if (event.purpose === 'Summary') {
-        return { ...next, phase: { kind: 'Compacting', effect: event.effect, fromSeq: event.fromSeq, switchTo: event.switchTo } };
+        // What the summary may fold away is still unseen: only a turn request shows input to the model as it was sent.
+        return { ...next, completion: 'Open', phase: { kind: 'Compacting', effect: event.effect, fromSeq: event.fromSeq, switchTo: event.switchTo } };
       }
       const keep = parameters.compaction.keepRecentRounds;
       const recentRounds = keep === 0 ? [] : [...state.recentRounds, event.seq].slice(-keep);
@@ -223,6 +286,8 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         ...next,
         phase: { kind: 'AwaitingModel', effect: event.effect, fromSeq: event.fromSeq },
         steering: 'None',
+        unseen: noneUnseen,
+        completion: 'Open',
         recentRounds,
         loop: closeRound(state.loop),
       };
@@ -304,7 +369,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
 
     case 'tool_call': {
       const todo = event.invocation.kind === 'Todo' ? event.invocation.items : state.todo;
-      const running: SlotStage = { kind: 'Running', effect: event.effect, startedAt: event.at, nested: [] };
+      const running: SlotStage = { kind: 'Running', effect: event.effect, startedAt: event.at, nested: [], returns: [] };
       if (event.ref.kind === 'System') {
         const added: Slot = { ref: event.ref, invocation: event.invocation, stage: running };
         const existing = topSlots(state);
@@ -331,7 +396,10 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
           ? { kind: 'Succeeded', content: event.outcome.content }
           : { kind: 'Failed', content: event.outcome.content };
       const changes = event.outcome.kind === 'Succeeded' ? event.outcome.changes : [];
-      const print = fingerprint(parameters, slot.invocation, payloadHash(event.outcome.content), event.outcome.kind === 'Succeeded');
+      // An offloaded result is compared by the hash of all of it, not of the preview the model was shown.
+      const shown =
+        event.outcome.kind === 'Succeeded' && event.outcome.offload.kind === 'Offloaded' ? event.outcome.offload.hash : payloadHash(event.outcome.content);
+      const print = fingerprint(parameters, slot.invocation, shown, event.outcome.kind === 'Succeeded');
       const loop =
         event.ref.kind === 'System'
           ? state.loop
@@ -340,7 +408,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         ...next,
         loop,
         counters: { ...next.counters, filesChangedThisUserTurn: next.counters.filesChangedThisUserTurn + changes.length },
-        phase: setStage(state.phase, event.ref, { kind: 'Done', outcome }),
+        phase: recordReturn(setStage(state.phase, event.ref, { kind: 'Done', outcome }), event.ref),
       };
     }
 
@@ -351,7 +419,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       return {
         ...next,
         loop: recordCall(state.loop, parameters.loops, print, true),
-        phase: setStage(state.phase, event.ref, { kind: 'Done', outcome: { kind: 'OutcomeUnknown' } }),
+        phase: recordReturn(setStage(state.phase, event.ref, { kind: 'Done', outcome: { kind: 'OutcomeUnknown' } }), event.ref),
       };
     }
 
@@ -362,7 +430,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       return {
         ...next,
         loop: recordCall(state.loop, parameters.loops, print, false),
-        phase: setStage(state.phase, event.ref, { kind: 'Done', outcome: { kind: 'Denied', denial: event.denial } }),
+        phase: recordReturn(setStage(state.phase, event.ref, { kind: 'Done', outcome: { kind: 'Denied', denial: event.denial } }), event.ref),
       };
     }
 
@@ -404,14 +472,40 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     case 'layer_changed':
       return { ...next, layer: event.layer, lastSealed: event.sealed };
 
-    case 'stopped':
-      return { ...next, phase: { kind: 'Stopped', reason: event.reason }, hold: { kind: 'NoHold' }, steering: 'None', completion: 'Open' };
+    case 'stopped': {
+      // MA3: the agent takes its running children with it, unless it is a root that completed and awaits them.
+      const takesChildren = event.reason.kind !== 'Completed' || parameters.task.kind === 'Delegated';
+      return {
+        ...next,
+        phase: { kind: 'Stopped', reason: event.reason },
+        hold: { kind: 'NoHold' },
+        steering: 'None',
+        completion: 'Open',
+        unseen: noneUnseen,
+        children: takesChildren ? cancelling(state.children, () => true) : state.children,
+      };
+    }
+
+    case 'mail_out':
+      return event.body.kind === 'Cancel' ? { ...next, children: cancelling(state.children, (child) => child.id === event.to) } : next;
+
+    case 'error': {
+      if (event.error.kind !== 'LateModelAnswer') return next;
+      // The answer was discarded, but it was paid for (R1). Priced at the current model's rates.
+      const usage = event.error.usage;
+      return {
+        ...next,
+        counters: {
+          ...next.counters,
+          tokens: next.counters.tokens + usageTotal(usage),
+          spend: next.counters.spend + usageCost(usage, state.model.pricing),
+        },
+      };
+    }
 
     case 'egress_request':
     case 'limit_reached':
-    case 'mail_out':
     case 'process_killed':
-    case 'error':
       return next;
   }
 }

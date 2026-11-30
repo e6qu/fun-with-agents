@@ -21,8 +21,9 @@ export function boundBeforeModelCall(parameters: AgentParameters, counters: Coun
     { bound: 'ModelTurnsPerSession', limit: bounds.modelTurnsPerSession, value: counters.modelTurnsSession },
     { bound: 'WallTimePerUserTurn', limit: bounds.wallMsPerUserTurn, value: now - counters.userTurnStartedAt },
     { bound: 'WallTimePerSession', limit: bounds.wallMsPerSession, value: now - counters.sessionStartedAt },
-    { bound: 'TokensPerSession', limit: bounds.tokensPerSession, value: counters.tokens },
-    { bound: 'SpendPerSession', limit: bounds.spendPerSession, value: counters.spend },
+    // What is set aside for children that have not reported counts as used: the bound covers the subtree (26.1).
+    { bound: 'TokensPerSession', limit: bounds.tokensPerSession, value: counters.tokens + counters.reservedTokens },
+    { bound: 'SpendPerSession', limit: bounds.spendPerSession, value: counters.spend + counters.reservedSpend },
   ];
   for (const check of checks) {
     if (check.value >= check.limit) return some(check);
@@ -31,8 +32,8 @@ export function boundBeforeModelCall(parameters: AgentParameters, counters: Coun
     const brief = parameters.task.brief;
     const taskChecks: readonly BoundHit[] = [
       { bound: 'ModelTurnsPerSession', limit: brief.stepCap, value: counters.modelTurnsSession },
-      { bound: 'TokensPerSession', limit: brief.budget.tokens, value: counters.tokens },
-      { bound: 'SpendPerSession', limit: brief.budget.spend, value: counters.spend },
+      { bound: 'TokensPerSession', limit: brief.budget.tokens, value: counters.tokens + counters.reservedTokens },
+      { bound: 'SpendPerSession', limit: brief.budget.spend, value: counters.spend + counters.reservedSpend },
       { bound: 'WallTimePerSession', limit: brief.budget.wallMs, value: now - counters.sessionStartedAt },
     ];
     for (const check of taskChecks) {
@@ -40,6 +41,38 @@ export function boundBeforeModelCall(parameters: AgentParameters, counters: Coun
     }
   }
   return none;
+}
+
+/** A polling tool called more often in one user turn than its own declared bound allows (26.2). */
+export function boundOnPolls(parameters: AgentParameters, polls: readonly { readonly tool: string; readonly count: number }[]): Option<BoundHit> {
+  for (const entry of polls) {
+    const descriptor = parameters.tools.find((tool) => tool.name === entry.tool);
+    if (descriptor === undefined || descriptor.polling.kind !== 'Polling') continue;
+    if (entry.count > descriptor.polling.maxPolls) return some({ bound: 'Polls', limit: descriptor.polling.maxPolls, value: entry.count });
+  }
+  return none;
+}
+
+/** What a delegated task may still use of its own limits: the room a brief it writes must fit in (R3). */
+export interface Remaining {
+  readonly tokens: number;
+  readonly spend: number;
+  readonly modelTurns: number;
+  readonly wallMs: number;
+}
+
+export function remaining(parameters: AgentParameters, counters: Counters, now: Millis): Remaining {
+  const bounds = parameters.bounds;
+  const own =
+    parameters.task.kind === 'Delegated'
+      ? { tokens: parameters.task.brief.budget.tokens, spend: parameters.task.brief.budget.spend, modelTurns: parameters.task.brief.stepCap, wallMs: parameters.task.brief.budget.wallMs }
+      : { tokens: bounds.tokensPerSession, spend: bounds.spendPerSession, modelTurns: bounds.modelTurnsPerSession, wallMs: bounds.wallMsPerSession };
+  return {
+    tokens: Math.min(own.tokens, bounds.tokensPerSession) - counters.tokens - counters.reservedTokens,
+    spend: Math.min(own.spend, bounds.spendPerSession) - counters.spend - counters.reservedSpend,
+    modelTurns: Math.min(own.modelTurns, bounds.modelTurnsPerSession) - counters.modelTurnsSession,
+    wallMs: Math.min(own.wallMs, bounds.wallMsPerSession) - (now - counters.sessionStartedAt),
+  };
 }
 
 export function boundOnToolCalls(parameters: AgentParameters, calls: number): Option<BoundHit> {
