@@ -13,6 +13,7 @@
     "lint": "node scripts/check-core.ts",
     "test": "node --test --test-concurrency=4 \"packages/*/test/**/*.test.ts\" \"packages/*/test-node/**/*.test.ts\"",
     "test:deno": "deno test --no-check --no-prompt --no-remote --node-modules-dir=manual --allow-read --allow-write --allow-run --allow-env --deny-net packages/workspace-host/test packages/host-node/test packages/host-node/test-deno packages/evals/test",
+    "budgets": "node --no-warnings scripts/budgets.ts",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run test"
   },
   "devDependencies": {

@@ -1,0 +1,12 @@
+{
+  "startupHeap": {
+    "node": "v26.13.1",
+    "loadedBytes": 16011608,
+    "readyBytes": 19375512,
+    "tolerancePercent": 5
+  },
+  "referenceMachine": {
+    "description": "4 x Intel(R) Xeon(R) Processor @ 2.30GHz, linux x64",
+    "calibrationMs": 347.2
+  }
+}

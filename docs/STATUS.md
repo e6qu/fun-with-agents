@@ -63,6 +63,9 @@ On Node 26, from source:
   latest rounds kept and the history searchable, or a handoff to a plan file.
 - The session directory: every conversation and the links between them.
 - A command line: `node packages/host-node/src/cli.ts run|chat|log|serve`.
+- The budgets of design 3.8 as a check: `pnpm run budgets` measures what can be
+  measured today, fails when one is over its limit, and names the rest as not
+  measured with the reason. CI runs it on every push.
 - Server mode and the web client: `serve` runs a session behind the client protocol
   (21.4) over HTTP, with followed conversations as server-sent events and a bearer
   token on every request. The page it serves shows the conversation list as a tree,
@@ -375,6 +378,64 @@ alone.
 - **WASI tools are not on Cloudflare** (7.1, 7.3), and no browser host exists yet, so
   they run on Node and Deno only.
 - **Not WASI 0.2.** The host is preview 1 only, as D5 says for v1.
+- **What the budget check measures, and what it found** (`scripts/budgets.ts`, on Node
+  26.13.1, on a shared 4-core machine):
+
+  | Budget | Measured | Limit |
+  |---|---|---|
+  | Core bundle, browser | 41.5 KB gzipped | 150 KB |
+  | Agent Worker script | 268.7 KB gzipped | 1 MB |
+  | Filesystem page cache | 8 MiB, the setting in both shipped configurations | 8 MiB |
+  | Recovery, from start to ready, 10,000 events | 0.69 to 0.79 s over repeated runs | 1 s |
+  | Startup heap before first request | 18.48 MiB | baseline 18.48 MiB + 5% |
+  | Workspace code on Cloudflare | not measured: no Cloudflare host | 10 MB |
+  | Agent Durable Object steady heap | not measured: no Cloudflare host, and local workerd reports no isolate heap | 64 MB |
+  | Workspace isolate heap | not measured: the same | 112 MB |
+
+  Heap and recovery on Deno, and everything in a browser, are not measured either:
+  the measurements run on Node, and there is no browser host. No budget is exceeded.
+  Recovery is the closest to its limit.
+- **How the budget check reads 3.8 where 3.8 does not say.**
+  - Sizes that travel are decimal (150 KB is 150,000 bytes) and compressed means
+    gzip at its highest level. Memory is binary (8 MB is 8 MiB), as V5 measured it.
+  - The two bundles are stand-ins: no browser or Cloudflare host exists, so each is
+    what such a host would carry of the code that exists. The core bundle is the core
+    with its codecs. The agent bundle is everything on the agent side but a host
+    package; Node's SQLite module, which the fact store's wrapper names, is left
+    out, as a host would bring its own store. The sizes in the V6 row above are the
+    spike's, from before the code added since.
+  - The page cache budget is checked as the setting in the shipped configurations.
+    That the cache holds no more than its setting is a test of the workspace suite.
+    SQLite's own page cache for the workspace database is at SQLite's default (about
+    2 MiB) and is not part of the setting or of this check.
+  - "Start" in the recovery budget is the start of the agent's process, and "ready"
+    is the session open with every actor's state folded from its log. The session is
+    written by the scripted model through the real agent (10,642 events, 5,000 small
+    files) with the shipped configuration, two run bounds lifted, and the shipped
+    checkpoint interval. About a third of the measured time is Node loading the
+    agent's source, which is not bundled; the call that opens the session takes about
+    0.5 s, most of it waiting for the realm process to start.
+  - Startup heap is the heap in use in the agent's Node process with a new session
+    open and nothing asked of it, after a forced collection, the median of three
+    processes. The realm is another process and is not counted.
+- **Recovery time is scaled to a reference machine.** A budget in seconds means
+  seconds on some machine, and 3.8 names none. `scripts/budgets-baseline.json` names
+  one by how long a fixed piece of work takes on it (JSON, hashing and starting Node
+  processes, none of it this repository's code). Each run times that work where it
+  runs and scales its measurement by the ratio, and takes the best of nine for both,
+  since other load can only add time. So a slow or busy CI runner does not fail the
+  check, and a real regression is not hidden by a fast one. The reference machine is
+  the one this was written on (four cores of a 2.3 GHz Xeon, shared with other work);
+  the owner may want to name another. The cost is that the
+  check is as exact as the calibration: repeated runs on a machine shared with other
+  work differed by about a tenth. If the limit is ever approached, that spread is
+  what to look at first.
+- **The startup heap baseline is a committed file.** 3.8 gives no limit, only "regression
+  fails the build". The check fails when the heap is more than 5% above the baseline,
+  or when Node's major version is not the baseline's. A new baseline is recorded with
+  `node scripts/budgets.ts --record-heap-baseline` and is a reviewed change to
+  `scripts/budgets-baseline.json`; `--record-reference-machine` does the same for the
+  reference machine.
 
 ## Questions for the owner
 
@@ -404,5 +465,4 @@ came out of the Cloudflare spikes. No Cloudflare host is built until they are de
 ## Not started
 
 Browser, Cloudflare and wasmtime hosts; self-improvement
-in `report` and `propose` modes; the evaluation suite with graders and held-out tasks;
-bundle-size and heap budgets in CI.
+in `report` and `propose` modes; the evaluation suite with graders and held-out tasks.
