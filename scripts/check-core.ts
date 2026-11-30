@@ -23,6 +23,7 @@ const PURE_DIRECTORIES = [
   'packages/self/src',
   'packages/egress/src/pure',
   'packages/facts/src/pure',
+  'packages/tools/src/git/pure',
   'packages/ui-web/src/pure',
 ];
 
