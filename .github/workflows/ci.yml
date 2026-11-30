@@ -27,3 +27,23 @@ jobs:
         run: sha256sum --check quickjs.wasm.sha256
         working-directory: packages/wasm-tools/dist
       - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test
+
+  # The same host package on the second runtime (P3): the realm under Deno's
+  # permission model, the store, and the end-to-end sessions with the scripted model.
+  deno:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.9.6
+      # Deno uses the same node_modules directory; it installs nothing itself.
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch the wheels the Python tests install
+        run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
+      - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test:deno

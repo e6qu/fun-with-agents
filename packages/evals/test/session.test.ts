@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { parseJson } from '@fwa/codec';
 import { selfManifestCodec } from '@fwa/self';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
 import type { ModelProvider } from '@fwa/runtime';
-import { log, mainState, open, readFile, settled, tempDirectory, toolResults } from './support.ts';
+import { host, log, mainState, open, readFile, settled, tempDirectory, toolResults } from './support.ts';
 
 const config = exampleConfig(DEFAULT_EXAMPLE);
 
@@ -44,7 +45,10 @@ test('M1: the agent answers questions about its own build and state from /self',
     const first = toolResults(scripted.requests[1]!.items);
     const summary = JSON.parse(first[0]!.slice('Ok: '.length));
     assert.equal(summary.identity.name, 'fun-with-agents');
-    assert.equal(summary.identity.host, 'node');
+    assert.equal(summary.identity.host, host.name);
+    // The commit is read through the runtime's own way of starting a program; it must agree with asking directly.
+    const asked = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' });
+    assert.equal(summary.identity.commit, asked.status === 0 ? asked.stdout.trim() : 'unversioned');
     assert.deepEqual(summary.executors.map((executor: { name: string }) => executor.name), ['quickjs', 'pyodide']);
     assert.ok(summary.tools.includes('read_file'));
     assert.equal(summary.full, '/self/manifest.json');

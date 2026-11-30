@@ -1,0 +1,155 @@
+// The Deno runtime (P3): the realm is a child process under Deno's permission
+// model (7.3, section 11), and the agent itself can run under it too.
+
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { none, some } from '@fwa/core';
+import type { Config } from '@fwa/runtime';
+import { deno } from './deno-api.ts';
+import type { RuntimeHost } from './runtime-host.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * The hosts Deno fetches code from without being asked to allow it. A process
+ * with no network permission can still import a module from any of them, which
+ * is a request to that host. Denied by name, so the realm can see that they are.
+ */
+export const DENO_IMPORT_HOSTS: readonly string[] = [
+  'deno.land:443',
+  'jsr.io:443',
+  'esm.sh:443',
+  'raw.esm.sh:443',
+  'cdn.jsdelivr.net:443',
+  'raw.githubusercontent.com:443',
+  'gist.githubusercontent.com:443',
+];
+
+/** Deno separates the entries of a permission list with commas and has no way to write one inside an entry. */
+function listed(paths: readonly string[]): string {
+  for (const path of paths) {
+    if (path.includes(',')) throw new Error(`Deno cannot be given a permission for a path that contains a comma: ${path}`);
+  }
+  return paths.join(',');
+}
+
+/**
+ * Where the realm's runtime keeps its own files: compiled code, and what
+ * `localStorage` and the Cache API hold, which need no permission. One per
+ * workspace, so nothing a realm stores is seen by another workspace's realm,
+ * and beside the database directory, not inside it: the realm may write
+ * anywhere in that directory, and it must not be able to rewrite the compiled
+ * code the runtime will load next time.
+ */
+export function realmRuntimeDirectory(database: string): string {
+  return `${dirname(database)}.runtime`;
+}
+
+/**
+ * Module loading that needs the network is off for every Deno process this
+ * package starts. Both flags are needed: `--deny-import` with no host list
+ * leaves the hosts above allowed, and `--no-remote` alone is not something the
+ * realm can see from inside. Packages come only from the `node_modules`
+ * directory already on disk, stated here and not left to what Deno infers from
+ * the files it finds: a `npm:` specifier that is not there fails without a
+ * request, where otherwise Deno would ask the registry for it.
+ */
+export const NO_REMOTE_CODE: readonly string[] = ['--no-remote', '--node-modules-dir=manual', `--deny-import=${DENO_IMPORT_HOSTS.join(',')}`];
+
+export function denoHost(): RuntimeHost {
+  return {
+    name: 'deno',
+    binary: deno().execPath(),
+    realmModule: resolve(here, 'realm-deno.ts'),
+    // Nothing is allowed but reading the executors' files and the database directory, and writing
+    // the database directory. Deno reads the realm's own modules itself, outside the permission model,
+    // so the code is not readable by what runs in the realm. Each denial is stated, not left to the
+    // absence of a grant: a stated denial cannot be lifted later and the realm can see it (S6).
+    confinement: (realm) => {
+      const directory = dirname(realm.database);
+      const binaries = [
+        realm.quickjsWasm,
+        ...(realm.python.kind === 'Pyodide' ? [realm.python.wasm, realm.python.stdlib, realm.python.lock] : []),
+        // The TypeScript indexer's compiler is read as text and run inside QuickJS (22.7).
+        ...(realm.typescript.kind === 'Compiler' ? [realm.typescript.source] : []),
+      ];
+      return [
+        'run',
+        '--no-prompt',
+        ...NO_REMOTE_CODE,
+        '--deny-net',
+        '--deny-run',
+        '--deny-ffi',
+        '--deny-env',
+        '--deny-sys',
+        `--allow-read=${listed([directory, ...binaries])}`,
+        `--allow-write=${listed([directory])}`,
+      ];
+    },
+    // No secret, and nothing inherited. The realm cannot read even these two: its environment is denied to it.
+    environment: (realm) => ({ DENO_DIR: realmRuntimeDirectory(realm.database), DENO_NO_UPDATE_CHECK: '1' }),
+    // Deno's own way of starting a program: it hands the environment on without this process
+    // having to be allowed to read it, which Node's interface on Deno cannot do.
+    commit: (repository) => {
+      const command = new (deno().Command)('git', { args: ['rev-parse', 'HEAD'], cwd: repository, stdin: 'null', stdout: 'piped', stderr: 'null' });
+      try {
+        const output = command.outputSync();
+        return output.success ? some(new TextDecoder().decode(output.stdout).trim()) : none;
+      } catch (cause) {
+        // No such program is the same as no checkout. A refusal by the permission model is a
+        // fault in how the agent was started, and is not hidden.
+        if (cause instanceof Error && cause.name === 'NotFound') return none;
+        throw cause;
+      }
+    },
+  };
+}
+
+/** What the agent's own process needs on Deno. Everything else stays denied. */
+export interface DenoAgentAccess {
+  /** The repository: the agent reads its own source, its documents and the executors' binaries from it. */
+  readonly repository: string;
+  readonly configFile: string;
+  /** The session directory: the event store, the project memory and the workspace database. */
+  readonly sessionDirectory: string;
+  /** The hosts the egress rules name. The proxy's transport is the only code that connects (E1), and only over HTTPS. */
+  readonly egressHosts: readonly string[];
+  /** The environment variables the configuration names as holding secrets (24.4). */
+  readonly secretVariables: readonly string[];
+}
+
+/**
+ * What a configuration lets the agent reach. A request the egress rules would
+ * refuse cannot leave the process either: the hosts in the rules are the only
+ * ones the runtime will connect to.
+ */
+export function denoAgentAccess(config: Config, configFile: string, sessionDirectory: string): DenoAgentAccess {
+  return {
+    repository: resolve(here, '../../..'),
+    configFile: resolve(configFile),
+    sessionDirectory: resolve(sessionDirectory),
+    egressHosts: [...new Set(config.egress.rules.map((rule) => String(rule.host)))],
+    secretVariables: [...new Set(config.secrets.names.map((entry) => entry.variable))],
+  };
+}
+
+/**
+ * The narrowest permissions the agent's own process runs with on Deno, for
+ * `deno run <these> cli-deno.ts ...`. They limit what the agent's code can do
+ * by mistake, not what it could do on purpose: a process that may start the
+ * runtime's binary can start it with any permission. The realm, which holds
+ * the model's code, cannot start anything.
+ */
+export function denoAgentPermissions(access: DenoAgentAccess): readonly string[] {
+  return [
+    '--no-prompt',
+    ...NO_REMOTE_CODE,
+    `--allow-read=${listed([access.repository, access.configFile, access.sessionDirectory])}`,
+    `--allow-write=${listed([access.sessionDirectory])}`,
+    // The realm is this same binary; `git` gives the commit in the agent's identity (section 16).
+    `--allow-run=${listed([deno().execPath(), 'git'])}`,
+    // `NODE_V8_COVERAGE` is read by Deno's own code each time a child process is started.
+    `--allow-env=${listed([...access.secretVariables, 'NODE_V8_COVERAGE'])}`,
+    ...(access.egressHosts.length === 0 ? [] : [`--allow-net=${listed(access.egressHosts.map((host) => `${host}:443`))}`]),
+  ];
+}

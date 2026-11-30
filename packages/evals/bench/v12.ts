@@ -28,7 +28,7 @@ import { join } from 'node:path';
 import { Count, ExecutionId, Millis, WorkspacePath, none, textPayload, utf8Decode } from '@fwa/core';
 import type { ContextItem, IndexedLanguage, LayerId, ProcessLimits } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
-import { openNodeSession, silentTelemetry } from '@fwa/host-node';
+import { nodeHost, openNodeSession, silentTelemetry } from '@fwa/host-node';
 import type { NodeSession } from '@fwa/host-node';
 
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
@@ -314,6 +314,7 @@ async function measure(language: IndexedLanguage, generate: (i: number) => Gener
   const selection = { indexer: language, files: { kind: 'Glob', base: '/workspace/project', pattern } };
   const script = scriptedProvider('anthropic', [reply(call('i1', 'facts_index', selection)), reply(say('Indexed.')), reply(call('i2', 'facts_index', selection)), reply(say('Nothing new.'))]);
   const opened = await openNodeSession({
+    host: nodeHost(),
     directory,
     session: 'v12',
     configText: exampleConfig(DEFAULT_EXAMPLE),

@@ -1,0 +1,86 @@
+// The command line on Deno (P3): started with the narrowest permissions the
+// agent's own process runs with. Run by Deno only.
+//
+// No test reaches the network, so `run` and `chat` are started here with every
+// permission the launcher would give except the hosts to connect to. The model
+// call is then refused by the runtime itself, which is also what must happen to
+// any connection the configuration does not name.
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { parseConfig } from '@fwa/runtime';
+import { DENO_IMPORT_HOSTS, denoAgentAccess, denoAgentPermissions, denoHost, nodeToolRegistry } from '../src/index.ts';
+import { repoRoot, tempDirectory } from '../test/support.ts';
+
+const host = denoHost();
+const cli = fileURLToPath(new URL('../src/cli-deno.ts', import.meta.url));
+const launcher = fileURLToPath(new URL('../src/deno-launch.ts', import.meta.url));
+const configFile = join(repoRoot, 'examples/config.claude.json');
+// Not a key: nothing is ever sent. The variable must exist for the egress proxy to read.
+const environment = { ANTHROPIC_API_KEY: 'sk-test-not-a-key', NO_COLOR: '1' };
+
+function access(sessionDirectory: string): ReturnType<typeof denoAgentAccess> {
+  const config = parseConfig(readFileSync(configFile, 'utf8'), nodeToolRegistry().descriptors);
+  assert.ok(config.ok);
+  return denoAgentAccess(config.value, configFile, sessionDirectory);
+}
+
+/** Starts the command line as the launcher does, but with no host to connect to. */
+function offline(sessionDirectory: string, args: readonly string[], input: string): { readonly status: number | null; readonly stdout: string; readonly stderr: string } {
+  const permissions = denoAgentPermissions({ ...access(sessionDirectory), egressHosts: [] });
+  return spawnSync(host.binary, ['run', ...permissions, cli, ...args, '--config', configFile, '--dir', sessionDirectory], { env: environment, input, encoding: 'utf8', timeout: 60_000 });
+}
+
+test('the agent on Deno is given only its files, its secrets\' variables, its egress hosts and the two programs it starts', () => {
+  const directory = join(tempDirectory('flags'), 'session');
+  assert.deepEqual(denoAgentPermissions(access(directory)), [
+    '--no-prompt',
+    '--no-remote',
+    '--node-modules-dir=manual',
+    `--deny-import=${DENO_IMPORT_HOSTS.join(',')}`,
+    `--allow-read=${repoRoot},${configFile},${directory}`,
+    `--allow-write=${directory}`,
+    `--allow-run=${host.binary},git`,
+    '--allow-env=ANTHROPIC_API_KEY,NODE_V8_COVERAGE',
+    '--allow-net=api.anthropic.com:443,cdn.jsdelivr.net:443',
+  ]);
+});
+
+test('run, chat and log work on Deno with the agent\'s permissions, and a host that was not granted cannot be reached', () => {
+  const directory = join(tempDirectory('cli'), 'session');
+  const ran = offline(directory, ['run', 'Say hello.'], '');
+  // The session opened, the realm started and the turn got as far as the model call: the only thing missing is the network.
+  assert.match(ran.stderr, /! stopped: Failed \(the model call was not answered\)/);
+  assert.equal(ran.status, 1, ran.stderr);
+  assert.ok(existsSync(join(directory, 'workspace', 'workspace.sqlite')), 'the realm created the workspace database');
+
+  const logged = offline(directory, ['log'], '');
+  assert.equal(logged.status, 0, logged.stderr);
+  const kinds = logged.stdout.split('\n').filter((line) => line !== '').map((line) => line.split('\t')[1]);
+  assert.equal(kinds[0], 'user_message');
+  assert.ok(kinds.includes('model_call'));
+  assert.equal(kinds.at(-1), 'stopped');
+
+  // Both lines arrive before the first turn is over; each still gets its turn, and the end of input ends the chat.
+  const chatted = offline(join(tempDirectory('chat'), 'session'), ['chat'], 'Say hello.\nAnd again.\n');
+  assert.equal(chatted.stderr.split('! stopped: Failed (the model call was not answered)').length - 1, 2, chatted.stderr);
+  assert.equal(chatted.status, 0, chatted.stderr);
+});
+
+test('the launcher works out the permissions from the configuration and starts the command line with them', () => {
+  const directory = join(tempDirectory('launch'), 'session');
+  // The launcher itself needs only to read the configuration and to start the runtime.
+  const own = ['run', '--no-prompt', `--allow-read=${configFile}`, `--allow-run=${host.binary}`, launcher];
+  const logged = spawnSync(host.binary, [...own, 'log', '--config', configFile, '--dir', directory], { env: environment, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(logged.status, 0, logged.stderr);
+  assert.equal(logged.stdout, '');
+  assert.ok(existsSync(join(directory, 'session.sqlite')), 'the session was opened where the command line said');
+
+  const unusable = spawnSync(host.binary, [...own, 'log', '--dir', directory], { env: environment, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(unusable.status, 2);
+  assert.match(unusable.stderr, /^usage:/);
+});

@@ -20,7 +20,8 @@ of truth; [docs/STATUS.md](docs/STATUS.md) says which parts are implemented.
 | `tools`, `ext` | Built-in tools; the hook runner |
 | `provider-anthropic`, `provider-openai` | The two model adapters, each on its vendor's official SDK |
 | `python`, `wasm-tools` | Pyodide with a SQLite-backed filesystem; QuickJS built from source |
-| `host-node` | The Node host: store, confined sandbox process, command line, HTTP server |
+| `host-node` | The Node and Deno host: store, confined sandbox process, command line, HTTP server |
+| `host-cloudflare` | Spikes for the Cloudflare assumptions, run in local workerd. No host yet |
 | `ui-web` | The web client: a fold from events to what is shown, the graph layout, and the page |
 | `host-browser` | So far only the storage spike for assumption V3 |
 | `evals` | The scripted model and the end-to-end tests |
@@ -54,7 +55,14 @@ ANTHROPIC_API_KEY=... node packages/host-node/src/cli.ts run --config examples/c
 configuration names the environment variable each secret is read from; only the
 egress proxy reads it.
 
-`serve` runs the session behind an HTTP server and the web client:
+On Deno, a launcher works out the permissions from the configuration and starts the
+same command line with them:
+
+```bash
+deno run --no-prompt --allow-read=examples/config.claude.json --allow-run="$(command -v deno)" packages/host-node/src/deno-launch.ts run --config examples/config.claude.json --dir ./session "Add a test for parseDate"
+```
+
+`serve` runs the session behind an HTTP server and the web client (Node only):
 
 ```bash
 FWA_TOKEN=$(openssl rand -hex 24) ANTHROPIC_API_KEY=... node packages/host-node/src/cli.ts serve --config examples/config.claude.json --dir ./session --listen 127.0.0.1:8080 --token-env FWA_TOKEN --follow-queue 10000

@@ -11,6 +11,7 @@
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { openNodeSession, silentTelemetry } from '@fwa/host-node';
+import { hostUnderTest } from '@fwa/host-node/testing';
 import { MAIN_AGENT } from '@fwa/runtime';
 import { scriptedProvider, scriptedProviderByAgent } from './scripted.ts';
 import type { ScriptedReply } from './scripted.ts';
@@ -37,6 +38,7 @@ function reached(label: string): void {
 }
 
 const opened = await openNodeSession({
+  host: hostUnderTest(),
   directory,
   session: 'test',
   configText: readFileSync(configFile, 'utf8'),

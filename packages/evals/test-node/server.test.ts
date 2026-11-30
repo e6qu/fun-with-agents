@@ -8,11 +8,12 @@ import { client, parseJson, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { ClientService, DIRECTORY, MAIN_AGENT, NoticeFanout, clientHttpHandler } from '@fwa/runtime';
 import type { ModelProvider } from '@fwa/runtime';
+import { hostUnderTest } from '@fwa/host-node/testing';
 import { openNodeSession, silentTelemetry, startServer, webClientAssets } from '@fwa/host-node';
 import type { NodeSession, RunningServer } from '@fwa/host-node';
 import { EMPTY_GRAPH, emptyView, foldEvents, foldGraph, layoutGraph, sseFeed } from '@fwa/ui-web';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider, scriptedProviderByAgent } from '../src/index.ts';
-import { offline, settled, tempDirectory } from './support.ts';
+import { offline, settled, tempDirectory } from '../test/support.ts';
 
 const TOKEN = 'a-token-for-tests-that-is-long-enough-0123456789';
 const config = exampleConfig(DEFAULT_EXAMPLE);
@@ -29,6 +30,7 @@ interface Served {
 async function serve(name: string, provider: ModelProvider, followQueueLimit = 10_000): Promise<Served> {
   const fanout = new NoticeFanout();
   const opened = await openNodeSession({
+    host: hostUnderTest(),
     directory: tempDirectory(name),
     session: 'test',
     configText: config,

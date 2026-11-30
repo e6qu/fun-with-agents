@@ -134,34 +134,36 @@ Known limits left in place:
 
 | # | Status | Evidence |
 |---|---|---|
-| V1 | Not tested | Needs the Cloudflare host. |
-| V2 | Partly | QuickJS is 591 KB raw, 249 KB gzipped, with no WASI imports. CPU and memory on Cloudflare are not measured. |
+| V1 | Confirmed in local workerd, with a finding that needs the owner | The workspace conformance suite passes (38 of 38) against a block store on `ctx.storage.sql` inside a Durable Object, every call made with no `await`, in workerd 1.20261129.1. There is no commit call: statements become durable whenever the object waits. After a kill, a write followed by a wait was kept and a write after which the object never yielded was lost. The block store's rule, "a crash before `commit` loses everything since the last one", therefore holds only for code that does not wait between its first statement and `commit`, and the process runner waits. See "Questions for the owner". Replication, latency and size limits cannot be seen locally. `packages/host-cloudflare/spike/v1-do-sqlite.ts`. |
+| V2 | Size confirmed; CPU and memory measured locally only | QuickJS programs read and write files through synchronous host calls on a Durable Object's SQLite, as an ordinary object and as a facet loaded with `globalOutbound: null`, which was refused `fetch` and sockets. The workspace Worker and `quickjs.wasm` together are 274 KB gzipped, 2.6% of 10 MB. 200 files of 64 KiB took 0.6 to 0.9 s; the engine's wasm memory stayed under 7 MiB. Local workerd enforces no CPU, memory or size limit, so the platform's accounting is not tested. `packages/host-cloudflare/spike/v2-quickjs-fs.ts`. |
 | V3 | Confirmed on Chromium only | SQLite 3.54 on OPFS (the pool-of-access-handles VFS) runs in a Worker inside a frame on a second origin, with no cross-origin isolation and no SharedArrayBuffer, and its data persists across page loads. With the sandbox origin's content security policy, `fetch` and WebSocket from the Worker are blocked, so the SQLite binary is fetched by the app and passed in. Firefox and Safari are not installed here and are untested. `packages/host-browser/spike/v3-opfs.ts`. |
-| V4 | Confirmed | Deno 2.9.6's built-in SQLite passed the same workspace tests as Node's (41 at the time; a 42nd was added since and has not been re-run on Deno), run with `deno test -A --no-check packages/workspace-host/test/node.test.ts`. This is not yet part of CI. |
+| V4 | Confirmed | Deno 2.9.6's built-in SQLite passes the same 42 workspace tests as Node's. They run in the `deno` CI job. |
 | V5 | Confirmed on Node | 10,000 files, 50 MiB: grep over everything in about 0.4 s cold, page cache at its 8 MiB limit. Process RSS on Node is not bounded by the cache budget (SQLite and V8 allocate per read); to be re-checked on Cloudflare. `packages/workspace-host/bench/v5.ts`. |
 | V6 | Size confirmed, heap not measured | The whole agent side (runtime, tools, egress, both adapters with their SDKs) is 239 KiB gzipped, 24% of the 1 MB Worker budget; the core alone is 26 KiB, 18% of its 150 KB budget. `scripts/measure-bundles.ts`. Startup heap is not measured. |
 | V7 | Confirmed on Node | numpy imports from site-packages on the SQLite-backed filesystem in a fresh interpreter. |
 | V8 | Confirmed, cooperative only | Deadline through the interpreter's interrupt check and a ceiling on wasm memory growth, both from the same thread. Long C-level calls (`time.sleep`, large numpy operations) are not interrupted; the hard kill covers them, as 7.1 expects. Memory outside the wasm heap is not covered by the ceiling. |
-| V9 | **False on Node 24, true on Node 25 and later, true on Deno 2.9** | Node 24's permission model does not deny network access. The owner chose Node 26 as the minimum; P3 was changed. Deno without network, run, FFI and environment permissions denies all of them and files outside the granted directory. Deno still lets the process start worker threads; a worker has no more permissions than its parent. |
-| V10 | Not tested | Needs the Cloudflare host. Pyodide with numpy is about 8.9 MiB compressed against the 10 MB budget. |
+| V9 | **False on Node 24, true on Node 25 and later, true on Deno 2.9 with stated denials** | Node 24's permission model does not deny network access. The owner chose Node 26 as the minimum; P3 was changed. On Deno, withholding a permission is not enough: imports from Deno's default hosts work without network permission, a bare `--deny-import` has no effect, and `localStorage` and the Cache API need no permission. The realm is started with each denial stated and the import hosts named, and checks itself at start (S6). Deno still lets the process start worker threads; a worker has no more permissions than its parent. |
+| V10 | Holds in local workerd only under conditions this repository does not meet | The interpreter starts from a precompiled module in a Durable Object and in a facet with no outbound network, and runs programs through this repository's `runPython`, but only with the Worker loaded without Node compatibility, a stand-in global `location`, and a way to build the interpreter's assets from an already compiled module, which `loadPythonAssets` does not have. numpy imports only when its 13 libraries are modules of the Worker, registered before the program runs and linked against the interpreter alone; the process runner has no such step. Gzipped: 6.66 MB for the interpreter, standard library and QuickJS, 8.23 MB with numpy's libraries, against 10 MB. The 128 MB and startup limits are not enforced locally and are untested. See "Questions for the owner". `packages/host-cloudflare/spike/v10-*.ts`. |
 | V11 | Half | Type-checking the core inside QuickJS works: 6 to 8 s and about 107 MiB of wasm memory for 27 files. Running the core tests inside the sandbox is not done. That memory is tight for Cloudflare. |
 | V12 | Confirmed on Node | 1,000 generated files through the real path (`packages/evals/bench/v12.ts`): the TypeScript indexer takes 13.4 s alone and 17.6 s as a whole `facts_index` call; the Python indexer 4.6 s and 8.6 s. Both are inside the example configuration's limits (120 s for a program, 60 s for a tool call). About 1.8 KB of database for each fact. Not measured on any other host. |
 | V13 | Confirmed | Both SDKs take an injected `fetch` and a placeholder key. Neither sends an idempotency key by itself; the adapters add the header. Whether Anthropic's API deduplicates on it is not verified. |
 
-M0's exit criterion is "every assumption confirmed". It is not met: V1 and V10
-need the Cloudflare host, V3 is confirmed on one browser of three, V6 and V11 are
-only partly measured, and V12 is measured on Node alone.
+M0's exit criterion is "every assumption confirmed". It is not met: V1, V2 and V10
+are tested in local workerd only, which enforces none of the platform's limits, and
+V1 and V10 each came with a finding the owner has to decide on; V3 is confirmed on
+one browser of three; V6 and V11 are only partly measured; V12 is measured on Node
+alone.
 
 ## Milestones
 
 | # | State |
 |---|---|
-| M0 | Repo and CI workflow in place. Spikes done for V2, V3 (Chromium), V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow has not run yet: GitHub has kept every run queued. |
+| M0 | Repo and CI workflow in place. Spikes done for V1, V2 and V10 (local workerd), V3 (Chromium), V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow has not run yet: GitHub has kept every run queued. |
 | M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Not done: the browser host, the relay, the evaluation harness beyond the tests, a run against live models. |
 | M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. Not done: WASI tools, wheels that are shared libraries (so scipy cannot be installed). |
 | M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), the fact graph with its tools, vocabulary and map view, the two code indexers behind `facts_index`, and the system graph (F8) work on Node. Not done: prompt-cache measurements, and the with/without-facts cost comparison. |
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: the cost comparison against a single-agent baseline (MA16), and a judge on a real model. |
-| M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. Not done: the Cloudflare and Deno hosts, so "the same task passes on every host" is not shown; a WebSocket transport; the file tree and an interactive terminal in the web client. |
+| M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). Not done: the Cloudflare host, so "the same task passes on every host" is shown for Node and Deno only; `serve` on Deno; a WebSocket transport; the file tree and an interactive terminal in the web client. |
 | M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
 | M7 to M8 | Not started. |
 
@@ -250,6 +252,17 @@ only partly measured, and V12 is measured on Node alone.
   A subagent's notes are in its own layer and reach the parent only by a merge.
 - **Injected query results are not in the agent's log.** A request can be rebuilt
   from the log except for them; they are whatever the fact store held at that call.
+- **One package, two runtimes, chosen by the entry point.** `host-node` has a
+  `RuntimeHost` for Node and one for Deno. `cli.ts` and `cli-deno.ts` each pass theirs
+  in, and nothing below an entry point asks which runtime it is on. Tests are the
+  exception: `testing.ts` asks, and only tests import it.
+- **The Deno agent process is not the boundary.** It is given `--allow-run` for Deno
+  itself and `git`, so its own permissions guard against mistakes, not against a
+  hostile agent process. The realm is the boundary, as on Node.
+- **`serve` is a Node command.** The Deno launcher grants no permission to listen.
+- **Three tests outside the Deno job fail on Deno** for reasons in the tests, not the
+  code: two wheel tests expect a decompression stream to hand data over in pieces,
+  and one QuickJS test bounds memory that Deno collects later than Node.
 - **The web client has no file tree and no terminal of its own.** Section 5's package
   table lists both. Edits are shown as diffs and program runs as terminal blocks,
   from the conversation's events; nothing in the client protocol reads the workspace.
@@ -285,8 +298,33 @@ only partly measured, and V12 is measured on Node alone.
   deadlines for running a program and for a file operation must exceed the program
   time limit plus that grace period.
 
+## Questions for the owner
+
+The design says work on an assumption stops when it does not hold as written. These
+came out of the Cloudflare spikes. No Cloudflare host is built until they are decided.
+
+1. **Durable Object storage has no commit (V1).** Section 6.2 says a commit happens at every
+   tool return, at process exit and before any host call leaves the sandbox, and S4
+   that a kill loses no committed data. On a Durable Object a statement is durable
+   as soon as the object waits, so a kill in the middle of a program can keep part
+   of what it wrote since the last commit. Either the Cloudflare block store writes
+   through its own journal so that a restart can discard what was not committed, or
+   the commit rule is weakened for that host to "nothing committed is lost".
+2. **Compiled Python packages on Cloudflare need a second loading path (V10).** The
+   libraries must be modules of the Worker, fixed at deploy time, registered with
+   the interpreter before a program runs and linked against the interpreter alone.
+   That is a new step in the process runner and a second way to build the
+   interpreter's assets, used on one host only. A library that takes the address of
+   a function implemented in JavaScript would not load at all; numpy's do not.
+3. **The interpreter on Cloudflare needs the Worker loaded without Node
+   compatibility and a global `location`.** The second is a stand-in the loader
+   never reads through. Whether the agent side can also run without Node
+   compatibility is not checked.
+4. **The 128 MB and startup limits cannot be tested without the platform.** The
+   interpreter alone holds 30 MiB at start and 43 MiB after importing numpy.
+
 ## Not started
 
-Browser, Deno, Cloudflare and wasmtime hosts; self-improvement
+Browser, Cloudflare and wasmtime hosts; self-improvement
 in `report` and `propose` modes; the evaluation suite with graders and held-out tasks;
 bundle-size and heap budgets in CI.
