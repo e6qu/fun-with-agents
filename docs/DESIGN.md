@@ -576,6 +576,51 @@ it on (T8); a role that lists `shell` while it is off is a start-up error.
   programs; its time limit is what ends a long run.
 - **Paths:** the same narrowed view as any program (L1).
 
+### 7.5 Git over HTTPS
+
+Two tools, `git_fetch` and `git_push`, written in TypeScript with no git binary and
+no git library: a library would open its own connections and read the machine's git
+configuration and credential helpers, around the egress proxy (section 24). Like
+`install` (7.2), each has two sides.
+
+- **Agent side.** It speaks git's smart HTTP protocol with the egress proxy's fetch
+  for the calling role: version 2 (`ls-refs`, `fetch`) to fetch, `git-receive-pack`
+  to push. A remote is `https://host/path`. One that carries a user name, a password
+  or a token is refused when it is parsed; the proxy attaches the credential (24.3).
+  The client follows no redirect and accepts no older protocol in place of the one it
+  asked for. One answer, and one pack sent, is at most `git.maxPackBytes`.
+- **Workspace side.** The realm checks the pack and writes the tree of the one
+  commit into a directory that must not exist yet: no history and no `.git`. A
+  symbolic link is written as a file that holds its target, and a submodule is left
+  as an empty directory; the result lists both. For a push the realm builds one
+  commit from what the directory holds now, on top of the commit it came from, with
+  the configured `git.identity` and the time of the tool call.
+- **A fetched pack is hostile input.** Its checksum, every object's id, every size
+  before anything is inflated to it, the depth of delta chains and every name in
+  every tree are checked, and the whole tree is planned before the first file is
+  written. A name that is `.git` in any letter case, `.`, `..`, empty, or that holds
+  a slash fails the fetch. Each failure is typed, and none leaves part of a
+  directory.
+- **What a commit id proves.** Git names objects by SHA-1, and this code computes it
+  to interoperate. The files written are the ones the remote named. That is not
+  proof against a remote that prepared two contents with one name.
+- **No forced push.** The ref update carries the id the branch is expected to have,
+  and a branch is updated only when it does not exist or is exactly at the commit
+  the directory came from. Anything else is a typed failure. There is no option.
+- **Crash-only (section 23).** A fetch is one filesystem transaction: after a kill
+  the directory is absent or complete. Before a pack is sent, the commit it carries
+  is recorded in the layer; a push repeated after a kill or a lost answer finds the
+  branch at that commit and reports success without sending anything.
+- **Where a directory came from** is recorded under `/.agent/git` of the same layer,
+  keyed by the directory's path, not inside the directory, where it would be part
+  of the next commit. A directory that is moved is no longer known.
+- **What the egress rules can express.** A rule sees the method and the path. Both
+  tools start with `GET /owner/repo.git/info/refs`; a fetch then posts to
+  `/owner/repo.git/git-upload-pack` and a push to `/owner/repo.git/git-receive-pack`.
+  Rules can allow fetching a repository and deny pushing to it. They cannot protect
+  one branch of a repository, because the branch is in the request body. That
+  protection has to be set on the hosting service, or in the scope of the token.
+
 ## 8. Agent core and its imperative shell
 
 ### 8.1 Events
