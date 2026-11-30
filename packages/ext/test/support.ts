@@ -1,11 +1,11 @@
 // Shared fixtures for the extension tests. No network: the egress proxy's
 // transport is an in-process fetch.
 
-import { ActorId, CallId, Count, EffectId, EventSeq, HostName, LayerId, MicroUsd, Millis, RoleName, SecretId, ToolName, ToolSource, utf8Decode } from '@fwa/core';
-import type { AgentParameters, EgressParameters, EgressRecord, HttpsUrl, Option, Result } from '@fwa/core';
+import { ActorId, CallId, Count, EffectId, EventSeq, HostName, LayerId, MicroUsd, Millis, RoleName, SecretId, ToolName, ToolSource, WorkspacePath, octetPayload, utf8Decode, utf8Encode } from '@fwa/core';
+import type { AgentParameters, EgressParameters, EgressRecord, EntryInfo, ExecRequest, HttpsUrl, Option, Result } from '@fwa/core';
 import { createEgressProxy, fetchTransport, parseHttpsUrl } from '@fwa/egress';
 import type { EgressProxy, EgressUsageSnapshot } from '@fwa/egress';
-import type { McpServerConfig } from '@fwa/runtime';
+import type { McpServerConfig, ProcessResult, Workspace } from '@fwa/runtime';
 import type { CallContext } from '@fwa/tools';
 
 export function must<T, E>(result: Result<T, E>): T {
@@ -114,4 +114,64 @@ export function text(bytes: Uint8Array): string {
   const decoded = utf8Decode(bytes);
   if (decoded.kind !== 'Text') throw new Error('not UTF-8');
   return decoded.text;
+}
+
+// --- a workspace in memory ----------------------------------------------------------------
+
+export const path = (value: string): WorkspacePath => must(WorkspacePath.parse(value));
+
+export interface FakeWorkspace {
+  /** Path to content. Directories are implied by the files beneath them. */
+  readonly files: Map<string, string | Uint8Array>;
+  readonly fs: Workspace['fs'];
+  readonly exec: Workspace['exec'];
+  readonly kill: Workspace['kill'];
+  /** Every program that was started, in order. */
+  readonly started: ExecRequest[];
+  readonly killed: string[];
+  /** What the next program ends with. */
+  result: ProcessResult | Promise<ProcessResult>;
+}
+
+export const returned = (json: string): ProcessResult => ({ end: { kind: 'Exited', code: 0 }, stdout: new Uint8Array(0), stderr: new Uint8Array(0), value: { kind: 'Some', value: json }, changes: [] });
+
+/** Reads and lists from a map; programs do not run, they end with `result`. */
+export function fakeWorkspace(initial: { readonly [path: string]: string | Uint8Array }): FakeWorkspace {
+  const files = new Map<string, string | Uint8Array>(Object.entries(initial));
+  const info = (entry: string, kind: EntryInfo['kind'], size: number): EntryInfo => ({ path: path(entry), kind, size, mode: 0o644, mtime: must(Millis.parse(0)), content: { kind: 'NoContent' } });
+  const workspace: FakeWorkspace = {
+    files,
+    started: [],
+    killed: [],
+    result: returned('{}'),
+    fs: (request) => {
+      if (request.kind === 'Read') {
+        const content = files.get(request.path);
+        if (content === undefined) return Promise.resolve({ kind: 'FsFailed', error: { kind: 'NotFound', path: request.path } });
+        const bytes = typeof content === 'string' ? utf8Encode(content) : content;
+        return Promise.resolve({ kind: 'ReadDone', info: info(request.path, 'File', bytes.length), content: octetPayload(bytes), coverage: { kind: 'Whole' } });
+      }
+      if (request.kind === 'List') {
+        const prefix = `${request.path}/`;
+        const children = new Map<string, EntryInfo['kind']>();
+        for (const file of files.keys()) {
+          if (!file.startsWith(prefix)) continue;
+          const rest = file.slice(prefix.length);
+          const cut = rest.indexOf('/');
+          children.set(prefix + (cut === -1 ? rest : rest.slice(0, cut)), cut === -1 ? 'File' : 'Directory');
+        }
+        if (children.size === 0) return Promise.resolve({ kind: 'FsFailed', error: { kind: 'NotFound', path: request.path } });
+        return Promise.resolve({ kind: 'Listed', entries: [...children.entries()].sort().map(([entry, kind]) => info(entry, kind, 0)) });
+      }
+      throw new Error(`the fake workspace does not do ${request.kind}`);
+    },
+    exec: (request) => {
+      workspace.started.push(request);
+      return Promise.resolve(workspace.result);
+    },
+    kill: (execution) => {
+      workspace.killed.push(execution);
+    },
+  };
+  return workspace;
 }
