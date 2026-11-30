@@ -176,6 +176,14 @@ async function fetchCatalogue(server: McpServerConfig, deps: CatalogueDeps): Pro
   }
 }
 
+/** The requests already made to fetch a server's list, as stored: none for a session that has not fetched it yet. */
+export function storedRecords(server: McpServerConfig, store: Pick<Store, 'getValue'>): Result<readonly EgressRecord[], CatalogueError> {
+  const stored = store.getValue(catalogueKey(server));
+  if (stored.kind === 'None') return ok([]);
+  const parsed = parseJson(storedCatalogueCodec, stored.value);
+  return parsed.ok ? ok(parsed.value.records) : err({ kind: 'StoredUnreadable', server: server.name, error: parsed.error });
+}
+
 /**
  * A server's tool list: the stored one when it is for this URL and holds
  * every configured tool, otherwise fetched now and stored. A configuration

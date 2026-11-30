@@ -166,7 +166,7 @@ export function exampleConfig(options: ExampleOptions): string {
       },
       selfImprovement: { mode: 'off' },
       extensions: {
-        mcp: { servers: [], maxDescriptionBytes: 4_000 },
+        mcp: { servers: [], maxDescriptionBytes: 4_000, maxListPages: 20 },
         skills: { roots: ['/workspace/skills', '/memory/skills'] },
         plugins: { wallMs: 10_000, memoryBytes: 67_108_864, outputBytes: 200_000 },
       },

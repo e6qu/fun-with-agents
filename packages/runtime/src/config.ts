@@ -90,6 +90,8 @@ export interface ExtensionsConfig {
     readonly servers: readonly McpServerConfig[];
     /** A tool whose description is longer is rejected: the text goes into every request that offers the tool. */
     readonly maxDescriptionBytes: Count;
+    /** A server's tool list comes in pages; one that has not ended after this many is refused. */
+    readonly maxListPages: Count;
   };
   /** Directories whose sub-directories are skills, listed for the model at the start of every epoch (D21). */
   readonly skills: { readonly roots: readonly WorkspacePath[] };
@@ -253,7 +255,7 @@ const mcpServer: Codec<McpServerConfig> = fields<McpServerConfig>({
 });
 
 const extensions: Codec<ExtensionsConfig> = fields<ExtensionsConfig>({
-  mcp: fields({ servers: list(mcpServer), maxDescriptionBytes: wire.count }),
+  mcp: fields({ servers: list(mcpServer), maxDescriptionBytes: wire.count, maxListPages: wire.count }),
   skills: fields({ roots: list(wire.workspacePath) }),
   plugins: fields({ wallMs: wire.count, memoryBytes: wire.count, outputBytes: wire.count }),
 });
@@ -323,6 +325,7 @@ function checkExtensions(config: Config, manifest: readonly ToolDescriptor[]): r
       remotes.add(tool.remote);
     }
   }
+  if (mcp.maxListPages < 1) problems.push('extensions.mcp.maxListPages must be at least 1');
   if (plugins.wallMs < 1 || plugins.memoryBytes < 1 || plugins.outputBytes < 1) problems.push('extensions.plugins: every limit must be at least 1');
   // A plugin call is ended by the host's hard kill and nothing sooner (7.1); only then may its effect be given up on.
   const longestCall = plugins.wallMs + config.processKillGraceMs;
