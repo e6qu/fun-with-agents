@@ -127,6 +127,19 @@ async function main(): Promise<void> {
     python = some(assets.value);
   }
 
+  // The compiler's source is some megabytes and most sessions never index: it is read when first asked for.
+  let compilerSource: Option<string> = none;
+  const typescript = options.typescript;
+  const typescriptCompiler: Option<() => string> =
+    typescript.kind === 'NoTypeScript'
+      ? none
+      : some(() => {
+          if (compilerSource.kind === 'Some') return compilerSource.value;
+          const source = readFileSync(typescript.source, 'utf8');
+          compilerSource = some(source);
+          return source;
+        });
+
   /** The request each running program belongs to, so its host calls carry that request's id. */
   const requestOf = new Map<string, number>();
   const runner = new ProcessRunner({
@@ -135,6 +148,7 @@ async function main(): Promise<void> {
     python,
     sitePackages: sitePackages.value,
     workspaceMount: workspaceMount.value,
+    typescriptCompiler,
     stripTypes: (code) => {
       // A program is the body of an async function, so `return` and `await` are legal at its top level.
       // It is wrapped to be parsed as one, and stripping keeps every character's position, so the wrapper is cut off again.

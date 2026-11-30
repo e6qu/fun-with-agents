@@ -14,13 +14,13 @@ import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egre
 import { createHookRunner } from '@fwa/ext';
 import { PYODIDE_PINS } from '@fwa/python';
 import { parsePyodideLock } from '@fwa/python/install';
-import { Session, configCodec, createWheelInstaller, describeConfigError, parseConfig, recordedUsage } from '@fwa/runtime';
+import { DIRECTORY, Session, configCodec, createWheelInstaller, describeConfigError, parseConfig, recordedUsage, systemGraphs } from '@fwa/runtime';
 import type { Config, ModelProvider, SessionNotice, Telemetry } from '@fwa/runtime';
 import { buildManifest, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { SourceFile } from '@fwa/self';
 import { PositiveInt, ProjectMemory, openNodeSqlStore } from '@fwa/facts';
-import { agentTools, createRegistry, delegationTools, execTools, factsTools, fileTools, installTools, memoryTools } from '@fwa/tools';
-import type { FactsHost, InstallHost, ToolHost, ToolRegistry } from '@fwa/tools';
+import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, installTools, memoryTools } from '@fwa/tools';
+import type { IndexHost, InstallHost, ToolHost, ToolRegistry } from '@fwa/tools';
 import { compileQuickJs, quickJsVersion, quickJsWasmSha256 } from '@fwa/wasm-tools';
 import { NodeWorkspace } from './node-workspace.ts';
 import { nodeTimers } from './ports.ts';
@@ -30,8 +30,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../..');
 
 /** The Node host's manifest (P7): every tool this build can run. The shell is not among them. */
-export function nodeToolRegistry(): ToolRegistry<ToolHost & FactsHost & InstallHost> {
-  return createRegistry<ToolHost & FactsHost & InstallHost>([...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, ...installTools, ...memoryTools]);
+export function nodeToolRegistry(): ToolRegistry<ToolHost & IndexHost & InstallHost> {
+  return createRegistry<ToolHost & IndexHost & InstallHost>([...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, factsIndexTool, ...installTools, ...memoryTools]);
 }
 
 /** Tools a program cannot call: those that start programs, and those that start or steer other agents. */
@@ -177,6 +177,8 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
   const require = createRequire(join(repoRoot, 'packages/python/package.json'));
   const pyodide = dirname(require.resolve('pyodide/package.json'));
   const quickjsPath = join(repoRoot, 'packages/wasm-tools/dist/quickjs.wasm');
+  // The TypeScript indexer parses with the compiler this repository is itself checked with (22.7).
+  const typescriptSource = createRequire(join(repoRoot, 'package.json')).resolve('typescript/lib/typescript.js');
 
   const opened = await NodeWorkspace.open({
     node: process.execPath,
@@ -190,6 +192,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
       stackBytes: 256 * 1024,
       quickjsWasm: quickjsPath,
       python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },
+      typescript: { kind: 'Compiler', source: typescriptSource },
       sitePackages: SITE_PACKAGES,
       workspaceMount: config.workingDirectory,
     },
@@ -231,7 +234,14 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
       maxResults: positive(config.facts.maxResults, 'facts.maxResults'),
     },
     scanChunk: positive(256, 'scan chunk'),
-    systemGraphs: [],
+    // F8: what the session records about itself is read through the same tools, and never written through them.
+    systemGraphs: systemGraphs({
+      store,
+      directory: DIRECTORY,
+      manifest,
+      openedAt: nodeTimers.now(),
+      workflowDeadlines: { workspaceOp: config.deadlines.workspaceOp, delivery: config.deadlines.delivery },
+    }),
   });
   if (!facts.ok) throw new Error(`the project memory could not be opened: ${facts.error.kind}`);
 

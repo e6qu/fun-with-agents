@@ -8,3 +8,4 @@ export * from './actor-spec.ts';
 export * from './install.ts';
 export * from './client.ts';
 export * from './client-http.ts';
+export * from './system-graphs.ts';

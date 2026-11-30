@@ -1340,7 +1340,9 @@ A fact is a subject, a predicate and an object, plus:
   with `facts.register`, which is an event.
 - Seed vocabulary: `part_of`, `depends_on`, `imports`, `defines`, `calls`,
   `references`, `tests`, `supersedes`, `caused_by`, `blocks`, `decided_in`,
-  `relates_to`, `labelled`.
+  `relates_to`, `labelled`, `indexed_by`.
+- The predicates of the system graph (22.6) are reserved: they cannot be registered,
+  asserted or retracted.
 - Using an unregistered predicate, or one with the wrong node kinds, is a parse error
   returned to the caller.
 
@@ -1390,7 +1392,8 @@ not separate data.
 - **Across compaction and agents (F6).** A subagent or workflow node can return facts
   as its output. Facts from an economy-tier role stay `asserted` until verified.
 - **System graph (F8).** Conversation links, workflow graphs, the self-manifest and
-  bug records are presented as read-only facts through the same tools.
+  bug records are presented as read-only facts through the same tools. They are
+  computed from the logs and records they describe and are not stored again.
 
 ### 22.7 Code indexers (F9, D34, D35)
 
@@ -1403,6 +1406,11 @@ not separate data.
   indexer's version, and the file content hash.
 - A file with new content has a new hash and is indexed again. Facts for the old hash
   stay, attached to the old content.
+- `indexed_by` records which indexer version read which content. A file that the same
+  version has read is not read again.
+- An indexer run is a program: it has the caller's path rules for reading, may write
+  nothing, has no tools and no network, and ends at the process limits. The tool call
+  around it ends at the tool deadline.
 
 ### 22.8 Storage and trust (D31, D32)
 

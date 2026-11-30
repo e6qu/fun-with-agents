@@ -146,6 +146,14 @@ const SEED: readonly Predicate[] = [
   seed('decided_in', 'The subject decision was made in the object conversation or event.', ['Decision'], ['Conversation', 'Event'], 'OneToOne'),
   seed('relates_to', 'The subject and the object are connected in a way no other predicate states.', THINGS, THINGS, 'Many'),
   seed('labelled', 'The object literal is the label of the subject. A node has one label at a time.', THINGS, ['Literal'], 'OneToOne'),
+  // Not in the list of 22.3: the code indexers' own record of what they have read (22.7, D34).
+  seed(
+    'indexed_by',
+    'The subject file was read by the object, a code indexer named with its version. The fact holds for the content that was read.',
+    ['File'],
+    ['Concept'],
+    'Many',
+  ),
 ];
 
 function seedVocabularyOf(predicates: readonly Predicate[]): Vocabulary {

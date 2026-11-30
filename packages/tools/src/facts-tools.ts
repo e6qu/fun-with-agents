@@ -3,7 +3,7 @@
 // in one is ever treated as an instruction (O2, F10).
 
 import { jsonPayload, textPayload } from '@fwa/core';
-import type { ActorId, EventSeq, Millis, Result, ToolRunOutcome } from '@fwa/core';
+import type { ActorId, EventSeq, Millis, Result, Sha256, ToolRunOutcome, WorkspacePath } from '@fwa/core';
 import type { Codec } from '@fwa/codec';
 import {
   assertInputCodec,
@@ -33,6 +33,8 @@ import type {
   AssertInput,
   AssertOutput,
   FactError,
+  IndexedFacts,
+  Indexer,
   MapInput,
   MapOutput,
   NeighboursInput,
@@ -76,13 +78,17 @@ export interface FactsPort {
   readonly map: (input: MapInput) => Result<MapOutput, FactError>;
   readonly search: (input: SearchInput) => SearchOutput;
   readonly vocabulary: () => VocabularyOutput;
+  /** Adds the facts a code indexer derived from one file content (22.7). */
+  readonly assertIndexed: (input: IndexedFacts, caller: FactsCaller) => Result<AssertOutput, FactError>;
+  /** Whether this version of the indexer has already read this content of this file (D34). */
+  readonly indexed: (which: Indexer, path: WorkspacePath, hash: Sha256) => boolean;
 }
 
 export interface FactsHost {
   readonly facts: FactsPort;
 }
 
-function caller(call: CallContext): FactsCaller {
+export function factsCaller(call: CallContext): FactsCaller {
   // The call reached this tool, so policy allowed it for the role: that is the write permission (22.8).
   return { agent: call.agent, conversation: call.agent, event: call.seq, at: call.at, write: 'CanWrite' };
 }
@@ -97,22 +103,22 @@ export const factsTools: readonly AgentTool<FactsHost>[] = [
   agentTool<AssertInput, FactsHost>(
     describe('facts_assert', 'Mutating', 'Record facts as triples (subject, predicate, object) in the project memory, which outlives this conversation and is shared by every agent on the project. Each comes back as Added or AlreadyKnown. Predicates must be registered; see facts_vocabulary.'),
     assertInputCodec,
-    async (input, host, call) => answer(host.facts.assert(input, caller(call)), assertOutputCodec),
+    async (input, host, call) => answer(host.facts.assert(input, factsCaller(call)), assertOutputCodec),
   ),
   agentTool<RetractInput, FactsHost>(
     describe('facts_retract', 'Mutating', 'Retract a fact, with a reason. Facts are never deleted; the retraction is recorded.'),
     retractInputCodec,
-    async (input, host, call) => answer(host.facts.retract(input, caller(call)), retractOutputCodec),
+    async (input, host, call) => answer(host.facts.retract(input, factsCaller(call)), retractOutputCodec),
   ),
   agentTool<VerifyInput, FactsHost>(
     describe('facts_verify', 'Mutating', 'Mark a fact verified, citing the event that is the evidence.'),
     verifyInputCodec,
-    async (input, host, call) => answer(host.facts.verify(input, caller(call)), verifyOutputCodec),
+    async (input, host, call) => answer(host.facts.verify(input, factsCaller(call)), verifyOutputCodec),
   ),
   agentTool<RegisterInput, FactsHost>(
     describe('facts_register', 'Mutating', 'Add a predicate to the vocabulary: its name, what it means, and which kinds of node it may connect.'),
     registerInputCodec,
-    async (input, host, call) => answer(host.facts.register(input, caller(call)), registerOutputCodec),
+    async (input, host, call) => answer(host.facts.register(input, factsCaller(call)), registerOutputCodec),
   ),
   agentTool<QueryInput, FactsHost>(
     describe('facts_query', 'ReadOnly', `Match triple patterns with variables (text starting with "?") against the project memory. Results page with a cursor.${UNTRUSTED}`),

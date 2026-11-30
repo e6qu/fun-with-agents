@@ -36,6 +36,14 @@ On Node 26, from source:
 - The fact graph: the `facts_*` tools over the project-memory store, from direct calls
   and from code mode, surviving the session. Queries named in configuration are run
   for every turn request and their results follow the conversation.
+- The code indexers (22.7): `facts_index` runs the TypeScript compiler in QuickJS, or
+  Python's own parser in Pyodide, over files the role may read, as a program in the
+  sandbox. What comes back is parsed before any of it becomes a fact. A file whose
+  content was already read by the same indexer version is not read again.
+- The system graph (F8): conversation links, workflow graphs, the self-manifest and
+  bug records are answered as read-only facts by the same query tools, computed from
+  the logs each time they have changed and stored nowhere else. The project memory
+  refuses a write that names one of their predicates.
 - Memory and compaction: a memory directory whose index is read at the start of
   every epoch, with tools to keep notes in it; compaction to a summary with the
   latest rounds kept and the history searchable, or a handoff to a plan file.
@@ -130,12 +138,12 @@ Known limits left in place:
 | V9 | **False on Node 24, true on Node 25 and later, true on Deno 2.9** | Node 24's permission model does not deny network access. The owner chose Node 26 as the minimum; P3 was changed. Deno without network, run, FFI and environment permissions denies all of them and files outside the granted directory. Deno still lets the process start worker threads; a worker has no more permissions than its parent. |
 | V10 | Not tested | Needs the Cloudflare host. Pyodide with numpy is about 8.9 MiB compressed against the 10 MB budget. |
 | V11 | Half | Type-checking the core inside QuickJS works: 6 to 8 s and about 107 MiB of wasm memory for 27 files. Running the core tests inside the sandbox is not done. That memory is tight for Cloudflare. |
-| V12 | Measured | Parsing 1,000 TypeScript files in QuickJS takes 30 to 40 s in 60 MiB. Whether that is "inside the executor limits" depends on the configured time limit. The Python indexer is not measured. |
+| V12 | Confirmed on Node | 1,000 generated files through the real path (`packages/evals/bench/v12.ts`): the TypeScript indexer takes 13.4 s alone and 17.6 s as a whole `facts_index` call; the Python indexer 4.6 s and 8.6 s. Both are inside the example configuration's limits (120 s for a program, 60 s for a tool call). About 1.8 KB of database for each fact. Not measured on any other host. |
 | V13 | Confirmed | Both SDKs take an injected `fetch` and a placeholder key. Neither sends an idempotency key by itself; the adapters add the header. Whether Anthropic's API deduplicates on it is not verified. |
 
 M0's exit criterion is "every assumption confirmed". It is not met: V1 and V10
-need the Cloudflare host, V3 is confirmed on one browser of three, and V6, V11 and
-V12 are only partly measured.
+need the Cloudflare host, V3 is confirmed on one browser of three, V6 and V11 are
+only partly measured, and V12 is measured on Node alone.
 
 ## Milestones
 
@@ -144,7 +152,7 @@ V12 are only partly measured.
 | M0 | Repo and CI workflow in place. Spikes done for V2, V3 (Chromium), V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow has not run yet: GitHub has kept every run queued. |
 | M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Not done: the browser host, the relay, the evaluation harness beyond the tests, a run against live models. |
 | M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. Not done: WASI tools, wheels that are shared libraries (so scipy cannot be installed). |
-| M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), and the fact graph with its tools, vocabulary and map view work on Node. Not done: the two code indexers and `facts_index`, the system graph (F8), prompt-cache measurements, and the with/without-facts cost comparison. |
+| M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), the fact graph with its tools, vocabulary and map view, the two code indexers behind `facts_index`, and the system graph (F8) work on Node. Not done: prompt-cache measurements, and the with/without-facts cost comparison. |
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: the cost comparison against a single-agent baseline (MA16), and a judge on a real model. |
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. Not done: the Cloudflare and Deno hosts, so "the same task passes on every host" is not shown; a WebSocket transport; the file tree and an interactive terminal in the web client. |
 | M6 to M8 | Not started. |
@@ -245,6 +253,13 @@ V12 are only partly measured.
   not in the configuration file, which describes the agent and not where it is served.
 - **Type removal for the web client uses `node:module`'s `stripTypeScriptTypes`**,
   which Node 26 marks experimental and warns about once at start.
+- **An indexing call is bounded by two settings.** The indexer is a program under
+  the process limits, and `facts_index` is a tool call under `deadlines.runTool`,
+  which also covers reading the files' hashes and writing the facts. The smaller of
+  the two ends the call. A call whose deadline has passed records nothing.
+- **A predicate the design's seed list does not name: `indexed_by`.** It records that
+  a file's content was read by an indexer version, so that a file with nothing in it
+  to report is still known to have been read.
 - **A new required setting, `processKillGraceMs`**, and two start-up checks: the
   deadlines for running a program and for a file operation must exceed the program
   time limit plus that grace period.
@@ -252,6 +267,6 @@ V12 are only partly measured.
 ## Not started
 
 Browser, Deno, Cloudflare and wasmtime hosts; MCP, skills and wasm tool
-plugins; the code indexers; self-improvement
+plugins; self-improvement
 in `report` and `propose` modes; the evaluation suite with graders and held-out tasks;
 bundle-size and heap budgets in CI.

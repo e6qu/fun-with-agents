@@ -85,6 +85,8 @@ function describeProgram(program: Program): string {
       return `Python:\n${program.code}`;
     case 'Shell':
       return `shell: ${program.command}`;
+    case 'Index':
+      return `${program.language} indexer over:\n${program.files.join('\n')}`;
   }
 }
 

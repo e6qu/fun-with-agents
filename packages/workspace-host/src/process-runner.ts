@@ -2,9 +2,15 @@
 // at a time, each under a time limit, a memory ceiling and an output cap (S7).
 // JavaScript runs in QuickJS (code mode, section 10); Python runs in a fresh
 // Pyodide interpreter (D11). A limit ends the process with a reported end.
+// The code indexers are fixed programs of the host that run in the same two
+// executors (22.7, D35).
 
-import { WorkspacePath, describeDenial, jsonPayload, none, programMayWrite, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
+import { Millis, WorkspacePath, describeDenial, jsonPayload, none, programMayWrite, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
 import type { EntryInfo, ExecRequest, ExecutionId, FileChange, HostCallResult, Option, Payload, ProcessEnd, ProgramAccess, Sha256, SyncFs, SyncFsResult } from '@fwa/core';
+import { parseJson, string } from '@fwa/codec';
+import { PYTHON_INDEXER_PROGRAM, TYPESCRIPT_INDEXER_PROGRAM } from '@fwa/facts/indexers';
+import { indexReportCodec } from '@fwa/facts/pure';
+import type { FileReading, FileReport } from '@fwa/facts/pure';
 import { runPython } from '@fwa/python';
 import type { PythonAssets } from '@fwa/python';
 import { QuickJs } from '@fwa/wasm-tools';
@@ -40,6 +46,12 @@ export interface ProcessRunnerOptions {
   readonly hostCall: (execution: ExecutionId, index: number, tool: string, args: Payload) => void;
   /** The engine stack given to QuickJS programs. */
   readonly stackBytes: number;
+  /**
+   * Reads the source of the TypeScript compiler, which the TypeScript indexer
+   * parses with (22.7). The realm has no network, so its host hands it over.
+   * Absent on a host without that indexer; asking for it there is an error (P7).
+   */
+  readonly typescriptCompiler: Option<() => string>;
 }
 
 type Wake = { readonly kind: 'Returned' } | { readonly kind: 'Deadline' } | { readonly kind: 'Killed' };
@@ -238,11 +250,61 @@ function guarded(fs: SyncFs, access: ProgramAccess, alwaysReadable: WorkspacePat
 
 const KILLED: ProcessEnd = { kind: 'Killed', detail: 'the run was stopped' };
 
+const NO_OUTPUT = new Uint8Array(0);
+
+function settled(run: Promise<unknown>): Promise<void> {
+  return run.then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
+/**
+ * A tree with nothing in it that cannot be written to. An indexer's
+ * interpreter is given this in place of the workspace: the program is handed
+ * the text of each file and needs no file of its own.
+ */
+function emptyTree(): SyncFs {
+  const mtime = Millis.parse(0);
+  if (!mtime.ok) throw new Error('zero is not a time');
+  const root: EntryInfo = { path: WorkspacePath.root, kind: 'Directory', size: 0, mode: 0o555, mtime: mtime.value, content: { kind: 'NoContent' } };
+  const absent = <T>(path: WorkspacePath): SyncFsResult<T> => ({ ok: false, error: { kind: 'NotFound', path } });
+  const readOnly = <T>(path: WorkspacePath): SyncFsResult<T> => ({ ok: false, error: { kind: 'ReadOnlyMount', path } });
+  return {
+    stat: (path) => (path === WorkspacePath.root ? { ok: true, value: root } : absent(path)),
+    list: (path) => (path === WorkspacePath.root ? { ok: true, value: [] } : absent(path)),
+    read: absent,
+    create: readOnly,
+    write: readOnly,
+    truncate: readOnly,
+    makeDirectory: readOnly,
+    remove: readOnly,
+    rename: readOnly,
+    setMode: readOnly,
+    commit: () => undefined,
+  };
+}
+
+/** One file as an indexer is given it: its text, and the hash of the content that text is. */
+type IndexerSource = { readonly kind: 'Source'; readonly hash: Sha256; readonly text: string } | Exclude<FileReading, { readonly kind: 'Read' | 'IndexerFailed' }>;
+
+function sourceFor(fs: SyncFs, path: WorkspacePath): IndexerSource {
+  const info = fs.stat(path);
+  if (!info.ok) return { kind: 'NotReadable' };
+  if (info.value.content.kind !== 'FileContent') return { kind: 'NotAFile' };
+  const bytes = fs.read(path, 0, info.value.size);
+  if (!bytes.ok) return { kind: 'NotReadable' };
+  const decoded = utf8Decode(bytes.value);
+  return decoded.kind === 'Text' ? { kind: 'Source', hash: info.value.content.hash, text: decoded.text } : { kind: 'NotText' };
+}
+
 export class ProcessRunner {
   private readonly options: ProcessRunnerOptions;
   /** One process runs at a time per workspace (section 7); the rest wait their turn here. */
   private queue: Promise<void> = Promise.resolve();
   private running: Running | undefined = undefined;
+  /** Indexer runs that a running program asked for. They take their turn inside that program's turn, one at a time. */
+  private nested: Promise<void> = Promise.resolve();
   private readonly killedBeforeStart = new Set<string>();
 
   constructor(options: ProcessRunnerOptions) {
@@ -250,11 +312,15 @@ export class ProcessRunner {
   }
 
   run(request: ExecRequest, prelude: string): Promise<ProcessDone> {
-    const result = this.queue.then(() => this.start(request, prelude));
-    this.queue = result.then(
-      () => undefined,
-      () => undefined,
-    );
+    const program = request.program;
+    if (program.kind === 'Index' && program.within.kind === 'Some' && this.running?.execution === program.within.value) {
+      // The running program waits for this answer, so a place behind it in the queue would never come (22.7).
+      const inside = this.nested.then(() => this.start(request, prelude));
+      this.nested = settled(inside);
+      return inside;
+    }
+    const result = this.queue.then(() => this.nested).then(() => this.start(request, prelude));
+    this.queue = settled(result);
     return result;
   }
 
@@ -290,6 +356,8 @@ export class ProcessRunner {
         return this.runPythonProgram(request, program.code);
       case 'Shell':
         return this.runShellProgram(request, program.command);
+      case 'Index':
+        return program.language === 'TypeScript' ? this.indexTypeScript(request, program.files) : this.indexPython(request, program.files);
     }
   }
 
@@ -310,6 +378,126 @@ export class ProcessRunner {
     });
     options.fs.commit();
     return { end: run.end, stdout: run.stdout, stderr: run.stderr, value: none, changes: view.changes() };
+  }
+
+  /** An indexer reads what its caller may read and writes nothing (O1). */
+  private indexerView(request: ExecRequest): SyncFs {
+    return guarded(this.options.fs.view(request.layer), { readable: request.access.readable, writable: [] }, this.options.sitePackages);
+  }
+
+  /**
+   * The TypeScript indexer (22.7): the compiler is loaded into a fresh engine,
+   * then the indexer program, which is called once for each file. The engine
+   * has no host calls; the files are read here and handed in as text.
+   */
+  private indexTypeScript(request: ExecRequest, files: readonly WorkspacePath[]): ProcessDone {
+    const { options } = this;
+    const ended = (end: ProcessEnd, value: Option<string>): ProcessDone => ({ end, stdout: NO_OUTPUT, stderr: NO_OUTPUT, value, changes: [] });
+    if (options.typescriptCompiler.kind === 'None') return ended({ kind: 'Killed', detail: 'this host has no TypeScript indexer' }, none);
+    const fs = this.indexerView(request);
+    const deadline = options.now() + request.limits.wallMs;
+    const engine = QuickJs.instantiate(
+      options.quickjs,
+      { memoryBytes: request.limits.memoryBytes, stackBytes: options.stackBytes },
+      {
+        shouldInterrupt: () => (options.now() > deadline ? 'Interrupt' : 'Continue'),
+        callSync: () => ({ kind: 'Threw', message: 'the indexer has no host calls' }),
+        callAsync: () => undefined,
+        log: () => undefined,
+        nowMs: () => request.seed.time,
+        random: () => 0,
+      },
+    );
+    const stopped = (kind: 'Interrupted' | 'OutOfMemory'): ProcessDone => ended({ kind: 'LimitExceeded', limit: kind === 'OutOfMemory' ? 'Memory' : 'Time' }, none);
+    try {
+      const compiler = engine.evalScript(`${options.typescriptCompiler.value()}\n;void 0;`, 'typescript.js');
+      if (compiler.kind === 'Interrupted' || compiler.kind === 'OutOfMemory') return stopped(compiler.kind);
+      if (compiler.kind !== 'Returned') return ended({ kind: 'Killed', detail: 'the TypeScript compiler did not load in the sandbox' }, none);
+      const loaded = engine.evalScript(TYPESCRIPT_INDEXER_PROGRAM, 'indexer.js');
+      if (loaded.kind === 'Interrupted' || loaded.kind === 'OutOfMemory') return stopped(loaded.kind);
+      const version = loaded.kind === 'Returned' && loaded.value.kind === 'Json' ? parseJson(string, loaded.value.json) : undefined;
+      if (version === undefined || !version.ok) return ended({ kind: 'Killed', detail: 'the TypeScript indexer did not start' }, none);
+
+      const reports: FileReport[] = [];
+      for (const path of files) {
+        const source = sourceFor(fs, path);
+        if (source.kind !== 'Source') {
+          reports.push({ path, reading: source });
+          continue;
+        }
+        const outcome = engine.evalScript(`__fwaIndex(${JSON.stringify(path)},${JSON.stringify(source.text)})`, 'file.js');
+        switch (outcome.kind) {
+          case 'Interrupted':
+          case 'OutOfMemory':
+            return stopped(outcome.kind);
+          case 'Returned':
+            reports.push({
+              path,
+              reading: outcome.value.kind === 'Json' ? { kind: 'Read', hash: source.hash, output: outcome.value.json } : { kind: 'IndexerFailed', detail: 'the indexer returned nothing' },
+            });
+            break;
+          case 'Threw':
+            reports.push({ path, reading: { kind: 'IndexerFailed', detail: `${outcome.error.name}: ${outcome.error.message}` } });
+            break;
+          case 'StackOverflow':
+            // The engine's stack is spent; nothing more can be asked of it.
+            return ended({ kind: 'Killed', detail: `the indexer ran out of stack on ${path}` }, none);
+        }
+      }
+      return ended({ kind: 'Exited', code: 0 }, some(indexReportCodec.encode({ version: version.value, files: reports })));
+    } finally {
+      engine.dispose();
+    }
+  }
+
+  /**
+   * The Python indexer (22.7): the indexer program runs in a fresh interpreter
+   * and asks for one file after another through its host call, handing back
+   * what it found in the one before. The files are read here.
+   */
+  private async indexPython(request: ExecRequest, files: readonly WorkspacePath[]): Promise<ProcessDone> {
+    const { options } = this;
+    const ended = (end: ProcessEnd, stderr: Uint8Array, value: Option<string>): ProcessDone => ({ end, stdout: NO_OUTPUT, stderr, value, changes: [] });
+    if (options.python.kind === 'None') return ended({ kind: 'Killed', detail: 'this host has no Python executor' }, NO_OUTPUT, none);
+    const fs = this.indexerView(request);
+    const reports: FileReport[] = [];
+    let version: Option<string> = none;
+    /** The file the program is reading now: its answer is the next thing it says. */
+    let reading: Option<{ readonly path: WorkspacePath; readonly hash: Sha256 }> = none;
+    let next = 0;
+    const hostCall = (message: string): string => {
+      if (version.kind === 'None') version = some(message);
+      else if (reading.kind === 'Some') reports.push({ path: reading.value.path, reading: { kind: 'Read', hash: reading.value.hash, output: message } });
+      reading = none;
+      for (;;) {
+        const path = files[next];
+        if (path === undefined) return '';
+        next += 1;
+        const source = sourceFor(fs, path);
+        if (source.kind === 'Source') {
+          reading = some({ path, hash: source.hash });
+          return JSON.stringify({ path, text: source.text });
+        }
+        reports.push({ path, reading: source });
+      }
+    };
+    const run = await runPython({
+      assets: options.python.value,
+      workspace: emptyTree(),
+      sitePackages: emptyTree(),
+      code: PYTHON_INDEXER_PROGRAM,
+      cwd: WorkspacePath.root,
+      limits: { wallMs: request.limits.wallMs, memoryBytes: request.limits.memoryBytes, outputBytes: request.limits.outputBytes },
+      nowMs: options.now,
+      hostCall: some(hostCall),
+    });
+    if (run.end.kind === 'LimitExceeded') return ended(run.end, run.stderr, none);
+    if (run.end.kind === 'Crashed') return ended({ kind: 'Killed', detail: `the interpreter failed: ${run.end.detail}` }, run.stderr, none);
+    if (run.end.code !== 0) return ended(run.end, run.stderr, none);
+    if (version.kind === 'None' || reports.length !== files.length) {
+      return ended({ kind: 'Killed', detail: 'the Python indexer ended before it had read every file' }, run.stderr, none);
+    }
+    return ended(run.end, run.stderr, some(indexReportCodec.encode({ version: version.value, files: reports })));
   }
 
   private async runJavaScript(request: ExecRequest, source: string, prelude: string): Promise<ProcessDone> {
@@ -461,6 +649,7 @@ export class ProcessRunner {
       cwd: typeof cwd === 'string' ? cwd : cwd.ok ? cwd.value : WorkspacePath.root,
       limits: { wallMs: request.limits.wallMs, memoryBytes: request.limits.memoryBytes, outputBytes: request.limits.outputBytes },
       nowMs: options.now,
+      hostCall: none,
     });
     options.fs.commit();
     const end: ProcessEnd =

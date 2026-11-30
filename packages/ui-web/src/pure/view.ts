@@ -134,6 +134,8 @@ export function describeInvocation(invocation: ToolInvocation): { readonly title
           return { title: 'Run Python', detail: { kind: 'Terminal', language: 'Python', source: program.code } };
         case 'Shell':
           return { title: 'Run a shell command', detail: { kind: 'Terminal', language: 'Shell', source: program.command } };
+        case 'Index':
+          return { title: `Index ${program.files.length} ${program.language} files`, detail: plain(program.files.join('\n')) };
       }
       break;
     }

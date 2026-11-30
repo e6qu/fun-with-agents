@@ -4,7 +4,7 @@
 // into the tool's input type and nowhere else (19.2).
 
 import { ToolName, ToolSource, unknownShape } from '@fwa/core';
-import type { ActorId, CallRef, EventSeq, LayerId, MemorySetting, Millis, Payload, Result, RoleName, ToolDescriptor, ToolInvocation, ToolRunOutcome, WorkspacePath } from '@fwa/core';
+import type { ActorId, CallRef, EffectId, EventSeq, LayerId, MemorySetting, Millis, Payload, Result, RoleName, ToolDescriptor, ToolInvocation, ToolRunOutcome, WorkspacePath } from '@fwa/core';
 import { parseJsonBytes } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
 
@@ -26,6 +26,8 @@ export interface CallContext {
   readonly seq: EventSeq;
   /** The egress proxy's fetch for this call (E1): the only way a tool reaches the network. What it does is recorded with the call's result. */
   readonly fetch: typeof globalThis.fetch;
+  /** The effect this call runs as: no other call has it. */
+  readonly effect: EffectId;
 }
 
 /** A tool the core interprets: its parsed input becomes a typed invocation. */

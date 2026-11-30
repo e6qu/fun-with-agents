@@ -51,6 +51,12 @@ export interface PythonRunOptions {
   readonly limits: PythonLimits;
   /** The clock the deadline is measured on, in milliseconds. */
   readonly nowMs: () => number;
+  /**
+   * A synchronous call out of the interpreter, for a program the host wrote
+   * itself (22.7, D35): the program sees it as `__fwa_host__`, gives it text
+   * and gets text back. A program from a model has none. It must not throw.
+   */
+  readonly hostCall: Option<(message: string) => string>;
 }
 
 export type PythonEnd =
@@ -124,14 +130,17 @@ const PROGRAM_NAME = '<python>';
  * ended, before anything is reported, so that reporting is not interrupted.
  */
 const DRIVER = `
-def __fwa_run(source, directory, leave):
+def __fwa_run(source, directory, leave, host):
     import linecache, os, sys, traceback
     status = 0
+    scope = {"__name__": "__main__"}
+    if host is not None:
+        scope["__fwa_host__"] = host
     try:
         try:
             os.chdir(directory)
             linecache.cache[${JSON.stringify(PROGRAM_NAME)}] = (len(source), None, source.splitlines(True), ${JSON.stringify(PROGRAM_NAME)})
-            exec(compile(source, ${JSON.stringify(PROGRAM_NAME)}, "exec"), {"__name__": "__main__"})
+            exec(compile(source, ${JSON.stringify(PROGRAM_NAME)}, "exec"), scope)
         finally:
             leave()
     except SystemExit as exit:
@@ -155,7 +164,12 @@ def __fwa_run(source, directory, leave):
 __fwa_run
 `;
 
-type Driver = (source: string, directory: string, leave: () => void) => unknown;
+/**
+ * `host` is the program's host call, or `undefined`, which Python sees as
+ * `None`. Not `null`: that arrives in Python as a value of its own which is
+ * not `None`.
+ */
+type Driver = (source: string, directory: string, leave: () => void, host: ((message: string) => string) | undefined) => unknown;
 
 function isDriver(value: unknown): value is Driver {
   return typeof value === 'function';
@@ -467,9 +481,14 @@ function runProgram(options: PythonRunOptions, interpreter: Interpreter, output:
     const driver: unknown = interpreter.runPython(DRIVER);
     if (!isDriver(driver)) throw new Error('the driver did not evaluate to a function');
     running = true;
-    const status: unknown = driver(options.code, pythonDirectory(options.cwd), () => {
-      running = false;
-    });
+    const status: unknown = driver(
+      options.code,
+      pythonDirectory(options.cwd),
+      () => {
+        running = false;
+      },
+      options.hostCall.kind === 'Some' ? options.hostCall.value : undefined,
+    );
     if (typeof status !== 'number') throw new Error('the driver did not return an exit status');
     return { kind: 'Exited', code: status };
   } catch (thrown) {

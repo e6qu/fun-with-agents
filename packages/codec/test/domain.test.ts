@@ -86,3 +86,17 @@ test('a brief missing any part does not parse (MA11)', () => {
   assert.equal(wire.brief.read({ ...complete, context: [] }, '$').ok, false, 'curated context may not be empty');
   assert.equal(wire.brief.read({ ...complete, acceptance: [] }, '$').ok, false, 'every task has acceptance checks');
 });
+
+test('an indexer run is a program: its language, its files and the program it runs inside (22.7, D35)', () => {
+  for (const within of ['', ',"within":"main:7:code"']) {
+    const json = `{"kind":"Index","language":"Python","files":["/src/a.py","/src/b.py"]${within}}`;
+    const parsed = parseJson(wire.program, json);
+    assert.ok(parsed.ok);
+    assert.ok(parsed.value.kind === 'Index');
+    assert.equal(parsed.value.within.kind, within === '' ? 'None' : 'Some');
+    assert.equal(wire.program.encode(parsed.value), json);
+  }
+  assert.ok(!parseJson(wire.program, '{"kind":"Index","language":"Ruby","files":[],"within":null}').ok);
+  assert.ok(!parseJson(wire.program, '{"kind":"Index","language":"Python","files":["src/a.py"],"within":null}').ok);
+  assert.ok(!parseJson(wire.program, '{"kind":"Index","language":"Python","files":[],"within":"not an id"}').ok);
+});

@@ -7,7 +7,7 @@
 // without it fails to open, loudly, rather than searching some other way.
 
 import { absurd, err, EventSeq, none, ok, some } from '@fwa/core';
-import type { ActorId, Millis, NonEmptyArray, Option, Result } from '@fwa/core';
+import type { ActorId, Millis, NonEmptyArray, Option, Result, Sha256, WorkspacePath } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import type { PositiveInt, PredicateName, SystemGraphName } from './pure/brands.ts';
 import { factCodec, factEventCodec, predicateCodec } from './pure/codecs.ts';
@@ -16,6 +16,8 @@ import type { Command, Reply, Stamp } from './pure/decide.ts';
 import { projectEvent } from './pure/events.ts';
 import type { FactEvent, LogFault } from './pure/events.ts';
 import { isRetracted, isSuperseded } from './pure/fact.ts';
+import { alreadyIndexed } from './pure/indexing.ts';
+import type { Indexer } from './pure/indexing.ts';
 import type { Fact, FactError, FactScope } from './pure/fact.ts';
 import { mergeFactIndexes, nodeSearchWords } from './pure/fact-index.ts';
 import type { FactIndex, PredicateFilter, SearchTerms } from './pure/fact-index.ts';
@@ -346,6 +348,11 @@ export class ProjectMemory {
     if (!reply.ok) return reply;
     if (reply.value.kind === 'Asserted') return ok({ results: reply.value.outcomes });
     throw new Error(`fact store: an assertion was answered with ${reply.value.kind}`);
+  }
+
+  /** Whether this version of the indexer has already read this content of this file (22.7, D34). */
+  indexed(which: Indexer, path: WorkspacePath, hash: Sha256): boolean {
+    return alreadyIndexed(this.#own, which, path, hash);
   }
 
   /** `facts.retract`: records that a fact no longer stands, and why. The fact stays (F4). */

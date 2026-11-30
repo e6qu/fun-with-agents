@@ -86,6 +86,7 @@ for (let i = 0; i < REPEATS; i++) {
     cwd: workspacePath('/'),
     limits: { wallMs: count(120_000), memoryBytes: count(512 * MIB), outputBytes: count(MIB) },
     nowMs: () => performance.now(),
+    hostCall: { kind: 'None' },
   });
   if (result.end.kind !== 'Exited' || result.end.code !== 0) throw new Error(`${JSON.stringify(result.end)}\n${text(result.stderr)}`);
   starts.push(result.usage.startMs);

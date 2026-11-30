@@ -4,7 +4,7 @@
 
 import type { Count, ExecutionId, LayerId, Millis, Sha256, WorkspacePath } from './brand.ts';
 import type { Payload } from './payload.ts';
-import type { NonEmptyArray } from './result.ts';
+import type { NonEmptyArray, Option } from './result.ts';
 
 export type EntryKind = 'File' | 'Directory';
 
@@ -147,10 +147,20 @@ export type FsReply =
 
 // Processes (design section 7).
 
+/** The languages a code indexer reads (22.7). Each is parsed by its own parser, inside the sandbox (D35). */
+export type IndexedLanguage = 'TypeScript' | 'Python';
+
 export type Program =
   | { readonly kind: 'JavaScript'; readonly code: string }
   | { readonly kind: 'Python'; readonly code: string }
-  | { readonly kind: 'Shell'; readonly command: string };
+  | { readonly kind: 'Shell'; readonly command: string }
+  /**
+   * A code indexer (22.7, D35): a fixed program of the host, not text from a
+   * model. It reads `files` and returns what it found in them. `within` names
+   * the running program that asked for it, if one did: that program waits for
+   * the answer, so the indexer takes its turn inside that program's turn.
+   */
+  | { readonly kind: 'Index'; readonly language: IndexedLanguage; readonly files: readonly WorkspacePath[]; readonly within: Option<ExecutionId> };
 
 export interface ProcessLimits {
   readonly wallMs: Count;
