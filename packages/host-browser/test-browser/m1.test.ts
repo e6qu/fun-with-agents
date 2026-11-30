@@ -170,3 +170,25 @@ test("M1 on the browser, K1: the agent's Worker fails in the middle of a tool ca
   await page.locator('#items', { hasText: 'Recovered after the failure.' }).waitFor({ timeout: 30_000 });
   assert.ok(host.console.some((line) => line.includes('started again')), 'the page says that it started the agent again');
 });
+
+test('7.3 on the browser: a second tab does not get the session, says why, and takes nothing from the first', { timeout: 240_000 }, async () => {
+  const second = await host.context.newPage();
+  try {
+    await second.goto(`${host.app}/`);
+    // The first tab's Worker holds the database files. The second waits a bounded time for them, and then refuses.
+    await second.locator('#gate', { hasText: 'Another tab may have the session open' }).waitFor({ timeout: 60_000 });
+    assert.equal(await second.locator('#app').isHidden(), true);
+  } finally {
+    await second.close();
+  }
+  // A failed open must leave the files alone: the first tab's session is whole, and goes on.
+  const first = await requestCount();
+  await send(page, JSON.stringify([reply(call('z1', 'read_file', { path: 'before-failure.txt' }), call('z2', 'read_file', { path: 'notes.txt' })), reply(say('Still here.'))]));
+  const log = await settled(page, 6);
+  assert.deepEqual(stops(log).slice(5), ['Completed']);
+  assert.deepEqual(await toolResults(page, first + 1), ['Ok: two', 'Ok: hello world']);
+  // And after a reload, which opens the files anew, everything written since the start is there.
+  await page.reload();
+  await shown(page, host.console);
+  assert.equal(stops(await settled(page, 6)).length, 6);
+});
