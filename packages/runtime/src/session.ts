@@ -2,8 +2,14 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, absurd, assembleRequest, childParameters, directoryActor, haltEvents, invocationHash, makeAgent, none, some, textPayload, usageCost } from '@fwa/core';
+import { ActorId, absurd, assembleRequest, childParameters, directoryActor, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, none, some, textPayload, usageCost } from '@fwa/core';
 import type {
+  MailBody,
+  TaskResult,
+  WorkflowEvent,
+  WorkflowMessage,
+  WorkflowParameters,
+  WorkflowState,
   AgentEvent,
   AgentMessage,
   AgentParameters,
@@ -24,7 +30,7 @@ import type {
   Result,
   SessionId,
 } from '@fwa/core';
-import { parseJson, wire } from '@fwa/codec';
+import { conformsTo, parseJson, wire } from '@fwa/codec';
 import type { EgressProxy } from '@fwa/egress';
 import { bugRecordCodec, coreFaultRecord } from '@fwa/self';
 import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
@@ -39,6 +45,7 @@ import type { ActorBinding } from './runner.ts';
 export type SessionNotice =
   | { readonly kind: 'Event'; readonly actor: ActorId; readonly event: AgentEvent }
   | { readonly kind: 'DirectoryEvent'; readonly event: DirectoryEvent }
+  | { readonly kind: 'WorkflowEvent'; readonly actor: ActorId; readonly event: WorkflowEvent }
   /** Streamed model text. Shown to clients, never persisted (8.1). */
   | { readonly kind: 'Delta'; readonly actor: ActorId; readonly text: string }
   | { readonly kind: 'Fault'; readonly actor: ActorId; readonly detail: string };
@@ -111,6 +118,7 @@ function retryable(failure: ModelFailure): boolean {
 export class Session {
   private readonly deps: SessionDeps;
   private readonly agents = new Map<string, { readonly runner: ActorRunner<AgentState, AgentMessage, AgentEvent>; readonly parameters: AgentParameters }>();
+  private readonly workflows = new Map<string, { readonly runner: ActorRunner<WorkflowState, WorkflowMessage, WorkflowEvent>; readonly parameters: WorkflowParameters }>();
   private readonly directory: ActorRunner<DirectoryState, DirectoryMessage, DirectoryEvent>;
   private readonly spans: Span[] = [];
   private readonly aborts = new Map<string, AbortController>();
@@ -144,9 +152,10 @@ export class Session {
       store.putActor({ id: MAIN_AGENT, kind: 'Agent', spec: actorSpec.encode({ kind: 'Root', layer: this.deps.initialLayer }), createdAt: this.deps.timers.now() });
     }
     // Parents are created before their children, so every child finds its parent's parameters.
-    const created: ActorRunner<AgentState, AgentMessage, AgentEvent>[] = [];
+    const created: { start(): void }[] = [];
     for (const record of store.listActors()) {
       if (record.kind === 'Agent') created.push(this.adopt(record));
+      else if (record.kind === 'Workflow') created.push(this.adoptWorkflow(record));
     }
     for (const runner of created) runner.start();
   }
@@ -171,7 +180,11 @@ export class Session {
       });
     } else {
       // L4: a child's parameters are the intersection of its parent's and its brief's.
-      const narrowed = childParameters(this.agent(spec.value.parent).parameters, record.id, spec.value.brief, spec.value.layer, spec.value.depth);
+      if (spec.value.kind !== 'Child') throw new Error(`actor "${record.id}" is stored as an agent but its spec is a ${spec.value.kind}`);
+      // A workflow holds no grants of its own: its nodes are narrowed from the agent that spawned it (20.2).
+      const workflow = this.workflows.get(spec.value.parent);
+      const granting = workflow === undefined ? spec.value.parent : workflow.parameters.spawner;
+      const narrowed = childParameters(this.agent(granting).parameters, record.id, spec.value.brief, spec.value.layer, spec.value.depth, spec.value.parent, spec.value.inputs);
       if (!narrowed.ok) throw new Error(`actor "${record.id}": role "${narrowed.error.role}" is not in the role catalogue`);
       parameters = narrowed.value;
     }
@@ -187,6 +200,134 @@ export class Session {
     });
     this.agents.set(record.id, { runner, parameters });
     return runner;
+  }
+
+  /** Builds the runner for a stored workflow (D25): a pure actor with its own log. */
+  private adoptWorkflow(record: ActorRecord): ActorRunner<WorkflowState, WorkflowMessage, WorkflowEvent> {
+    const { store, config, timers } = this.deps;
+    const spec = parseJson(actorSpec, record.spec);
+    if (!spec.ok) throw new Error(`actor "${record.id}": its stored spec does not parse at ${spec.error.path}`);
+    if (spec.value.kind !== 'Workflow') throw new Error(`actor "${record.id}" is stored as a workflow but its spec is a ${spec.value.kind}`);
+    const parameters: WorkflowParameters = {
+      self: record.id,
+      spawner: spec.value.spawner,
+      workflow: spec.value.workflow,
+      start: spec.value.start,
+      depth: spec.value.depth,
+      deadlines: { workspaceOp: config.deadlines.workspaceOp, delivery: config.deadlines.delivery },
+    };
+    const runner = new ActorRunner<WorkflowState, WorkflowMessage, WorkflowEvent>(
+      {
+        id: record.id,
+        actor: makeWorkflow(parameters),
+        messages: wire.workflowMessage,
+        events: wire.workflowEvent,
+        eventVersion: wire.EVENT_SCHEMA_VERSION,
+        eventUpgrades: wire.EVENT_UPGRADES,
+        describe: (event) => ({ seq: event.seq, at: event.at, kind: event.kind }),
+        checkpointKind: none,
+        priorityOf: (message) => (message.kind === 'CancelRequested' || message.kind === 'Resumed' ? 'Interrupt' : 'Next'),
+        resumed: (at, unanswered) => ({ kind: 'Resumed', at, unanswered }),
+        effectFailed: (at, effect, failure) => ({ kind: 'EffectFailed', at, effect, failure }),
+        halt: () => [],
+      },
+      {
+        store,
+        timers,
+        perform: (actor, effect) => this.performForWorkflow(actor, effect),
+        committed: (actor, events) => {
+          for (const event of events) this.deps.notify({ kind: 'WorkflowEvent', actor, event });
+        },
+        faulted: (actor, detail) => this.deps.notify({ kind: 'Fault', actor, detail }),
+        crashLoopLimit: config.crashLoopLimit,
+      },
+    );
+    this.workflows.set(record.id, { runner, parameters });
+    return runner;
+  }
+
+  /** A workflow's effects: forking node layers, starting node agents, mail, and directory records. */
+  private async performForWorkflow(actor: ActorId, effect: Effect): Promise<void> {
+    const found = this.workflows.get(actor);
+    if (found === undefined) throw new Error(`there is no workflow "${actor}" in this session`);
+    const { timers, workspace } = this.deps;
+    const body = effect.body;
+    switch (body.kind) {
+      case 'WorkspaceOp': {
+        if (body.op.kind !== 'Fs') throw new Error('a workflow asks the workspace only to fork layers');
+        const reply = await workspace.fs(body.op.request);
+        found.runner.answer(effect.id, { kind: 'LayerForked', at: timers.now(), effect: effect.id, reply }, true);
+        return;
+      }
+      case 'SpawnAgent':
+        this.spawn(actor, body);
+        return;
+      case 'SendMail':
+        this.route(actor, body.to, body.body);
+        return;
+      case 'RecordLink':
+        this.directory.deliver({ kind: 'Record', at: timers.now(), record: body.record });
+        return;
+      case 'CallModel':
+      case 'RunTool':
+      case 'RunHook':
+      case 'Egress':
+      case 'SetTimer':
+        // D25: a workflow makes no model calls and runs no tools.
+        throw new Error(`a workflow cannot ask for a ${body.kind} effect`);
+    }
+  }
+
+  /** Creates and starts the actor a `SpawnAgent` effect names. Delivery is at least once: an existing actor is left alone. */
+  private spawn(parent: ActorId, body: Extract<Effect['body'], { kind: 'SpawnAgent' }>): void {
+    if (this.agents.has(body.child) || this.workflows.has(body.child)) return;
+    const createdAt = this.deps.timers.now();
+    if (body.what.kind === 'Workflow') {
+      const record: ActorRecord = {
+        id: body.child,
+        kind: 'Workflow',
+        spec: actorSpec.encode({ kind: 'Workflow', spawner: parent, workflow: body.what.workflow, start: body.layer, depth: body.depth }),
+        createdAt,
+      };
+      this.deps.store.putActor(record);
+      this.adoptWorkflow(record).start();
+      return;
+    }
+    const record: ActorRecord = {
+      id: body.child,
+      kind: 'Agent',
+      spec: actorSpec.encode({ kind: 'Child', parent, brief: body.what.brief, layer: body.layer, depth: body.depth, inputs: body.what.inputs }),
+      createdAt,
+    };
+    this.deps.store.putActor(record);
+    // Starting is recovering (K2): the child's first message is `Resumed`, and it begins from its brief.
+    this.adopt(record).start();
+  }
+
+  /** Delivers mail to an agent or a workflow, committing it to the recipient's mailbox (K3). */
+  private route(from: ActorId, to: ActorId, mail: MailBody): void {
+    const at = this.deps.timers.now();
+    const workflow = this.workflows.get(to);
+    if (workflow !== undefined) {
+      if (mail.kind === 'Cancel') workflow.runner.deliver({ kind: 'CancelRequested', at, by: from });
+      else if (mail.kind === 'TaskResult') workflow.runner.deliver({ kind: 'NodeReported', at, from, result: this.checked(from, mail.result) });
+      else throw new Error(`a workflow cannot be sent ${mail.kind}: nodes exchange data only along declared edges (MA8)`);
+      return;
+    }
+    const recipient = this.agent(to).runner;
+    if (mail.kind === 'Cancel') recipient.deliver({ kind: 'CancelRequested', at, by: from });
+    else if (mail.kind === 'TaskResult') recipient.deliver({ kind: 'Mail', at, from, body: { kind: 'TaskResult', result: this.checked(from, mail.result) } });
+    else recipient.deliver({ kind: 'Mail', at, from, body: mail });
+  }
+
+  /** MA9: a result whose output does not parse to the shape its brief declared is a failure. */
+  private checked(from: ActorId, result: TaskResult): TaskResult {
+    const sender = this.agents.get(from);
+    if (sender === undefined || sender.parameters.task.kind !== 'Delegated' || result.outcome.kind !== 'Succeeded') return result;
+    const decoded = utf8Decode(result.outcome.output.bytes);
+    const conforming = decoded.kind === 'Text' ? conformsTo(sender.parameters.task.brief.output, decoded.text) : conformsTo(sender.parameters.task.brief.output, '');
+    if (conforming.ok) return result;
+    return { ...result, outcome: { kind: 'Failed', reason: `its output does not have the declared shape: at ${conforming.error.path}, expected ${conforming.error.expected}, found ${conforming.error.found}` } };
   }
 
   /** Every agent of the session, in creation order. */
@@ -206,14 +347,9 @@ export class Session {
     const faulted = this.agents.get(actor);
     if (faulted !== undefined && faulted.parameters.task.kind === 'Delegated') {
       const state = faulted.runner.state;
-      this.agent(faulted.parameters.task.parent).runner.deliver({
-        kind: 'Mail',
-        at: timers.now(),
-        from: actor,
-        body: {
-          kind: 'TaskResult',
-          result: { child: actor, outcome: { kind: 'Failed', reason: `the agent faulted: ${detail}` }, layer: state.layer, base: faulted.parameters.layer, tokens: state.counters.tokens, spend: state.counters.spend },
-        },
+      this.route(actor, faulted.parameters.task.parent, {
+        kind: 'TaskResult',
+        result: { child: actor, outcome: { kind: 'Failed', reason: `the agent faulted: ${detail}` }, layer: state.layer, base: faulted.parameters.layer, tokens: state.counters.tokens, spend: state.counters.spend },
       });
     }
   }
@@ -236,6 +372,13 @@ export class Session {
 
   stateOf(actor: ActorId): AgentState {
     return this.agent(actor).runner.state;
+  }
+
+  /** A workflow's own record: its node states (G1, 21.1). */
+  workflowState(actor: ActorId): WorkflowState {
+    const found = this.workflows.get(actor);
+    if (found === undefined) throw new Error(`there is no workflow "${actor}" in this session`);
+    return found.runner.state;
   }
 
   directoryState(): DirectoryState {
@@ -396,12 +539,9 @@ export class Session {
         return;
       }
 
-      case 'SendMail': {
-        const recipient = this.agent(body.to).runner;
-        if (body.body.kind === 'Cancel') recipient.deliver({ kind: 'CancelRequested', at: timers.now(), by: actor });
-        else recipient.deliver({ kind: 'Mail', at: timers.now(), from: actor, body: body.body });
+      case 'SendMail':
+        this.route(actor, body.to, body.body);
         return;
-      }
 
       case 'RecordLink':
         this.directory.deliver({ kind: 'Record', at: timers.now(), record: body.record });
@@ -413,20 +553,9 @@ export class Session {
         return;
       }
 
-      case 'SpawnAgent': {
-        // Delivery is at least once: a child that already exists is not created again.
-        if (this.agents.has(body.child)) return;
-        const record: ActorRecord = {
-          id: body.child,
-          kind: 'Agent',
-          spec: actorSpec.encode({ kind: 'Child', parent: actor, brief: body.brief, layer: body.layer, depth: body.depth }),
-          createdAt: timers.now(),
-        };
-        this.deps.store.putActor(record);
-        // Starting is recovering (K2): the child's first message is `Resumed`, and it begins from its brief.
-        this.adopt(record).start();
+      case 'SpawnAgent':
+        this.spawn(actor, body);
         return;
-      }
 
       default:
         absurd(body);

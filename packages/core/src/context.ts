@@ -167,6 +167,19 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
             }
             break;
           }
+          case 'Input':
+            items.push({ kind: 'Data', label: `Input "${event.body.input.name}" from ${event.body.input.from}`, content: event.body.input.content });
+            break;
+          case 'WorkflowResult': {
+            const result = event.body.result;
+            const states = result.nodes.map((node) => `${node.node}: ${node.state}${node.detail === '' ? '' : ` (${node.detail})`}${node.layer.kind === 'Layer' ? `, layer ${node.layer.id}` : ''}`);
+            items.push({ kind: 'Note', text: `Workflow ${result.workflow} ${result.succeeded ? 'finished' : 'failed'}. Nodes:\n${states.join('\n')}` });
+            for (const output of result.results) {
+              const provenance = output.provenance.kind === 'Verified' ? `verified by: ${output.provenance.checks.join(', ')}` : 'UNVERIFIED: no executable check passed; verify before relying on it';
+              items.push({ kind: 'Data', label: `Result of node ${output.node} of ${result.workflow} (${provenance})`, content: output.output });
+            }
+            break;
+          }
           case 'Cancel':
             break;
         }

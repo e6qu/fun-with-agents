@@ -21,6 +21,9 @@ On Node 26, from source:
   the background in a forked layer of the workspace, with narrowed tools and paths
   and a share of the budget, and reports by mail. Wait, send, cancel, list, diff and
   merge. Executable acceptance checks run in the sandbox and make a result verified.
+- Workflows: a validated graph of role-based subagents run by a pure workflow actor,
+  with data on declared edges, a concurrency limit, retries, declared failure
+  handling, and one result back to the spawning agent.
 - The fact graph: the `facts_*` tools over the project-memory store, from direct calls
   and from code mode, surviving the session.
 - The session directory: every conversation and the links between them.
@@ -78,7 +81,7 @@ and V10 need hosts that do not exist yet.
 | M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Not done: the browser host, the relay, the evaluation harness beyond the tests, a run against live models. |
 | M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. Not done: the shell and its command language, WASI tools, the host-side package `install` tool (its pure parts exist in `python`), numpy through the agent end to end. |
 | M3 | Compaction, offload, and the fact graph with its tools, vocabulary and map view work on Node. Not done: the two code indexers and `facts_index`, configured injection of fact queries into context (F7), the system graph (F8), memory tools, handoff mode, prompt-cache measurements, and the with/without-facts cost comparison. |
-| M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes and executable acceptance checks work on Node, end to end with a scripted model. Not done: workflows (the DAG actor), model-judged checks (such results come back unverified), checking a result against its declared output shape (MA9), and the cost comparison against a single-agent baseline (MA16). |
+| M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Not done: model-judged checks (such results come back unverified), a kill test at every node boundary of a workflow, and the cost comparison against a single-agent baseline (MA16). |
 | M5 to M8 | Not started. |
 
 ## Where the implementation departs from the design, or decided something it left open
@@ -104,6 +107,10 @@ and V10 need hosts that do not exist yet.
   denied, and the parent continues.
 - **A delegated agent's stopping hooks do not run when it has executable acceptance
   checks**: the checks decide. The hook's `acceptance` input is always empty.
+- **A workflow's budget must cover every node's share times its retries plus one**,
+  so a retry can never exceed what was set aside.
+- **A retried workflow node runs as a new agent** (`<node>-r1`), with a fresh layer and
+  conversation, so the failed attempt stays viewable.
 - **A program cannot spawn, steer or merge agents.** Those tools are refused from code.
 - **Session-start hooks cannot deny.** They may add context; a failure stops the agent.
 - **Messages sent with priority `Later`** wait in the mailbox until no turn is open.
@@ -120,6 +127,6 @@ and V10 need hosts that do not exist yet.
 ## Not started
 
 Browser, Deno, Cloudflare and wasmtime hosts; the web UI; MCP, skills and wasm tool
-plugins; workflows; the code indexers; self-improvement
+plugins; the code indexers; self-improvement
 in `report` and `propose` modes; the evaluation suite with graders and held-out tasks;
 bundle-size and heap budgets in CI.

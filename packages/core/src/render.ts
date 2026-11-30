@@ -181,6 +181,8 @@ export function invocationHash(invocation: ToolInvocation): Sha256 {
       return hashText(`Todo|${invocation.items.map((item) => `${item.status}:${hashText(item.text)}`).join(',')}`);
     case 'Spawn':
       return hashText(`Spawn|${briefHash(invocation.brief)}`);
+    case 'SpawnWorkflow':
+      return hashText(`SpawnWorkflow|${invocation.workflow.nodes.map((node) => `${node.id}:${briefHash(node.brief)}`).join(',')}|${invocation.workflow.edges.map((edge) => `${edge.from}>${edge.to}.${edge.input}`).join(',')}`);
     case 'Send':
       return hashText(`Send|${invocation.to}|${hashText(invocation.text)}`);
     case 'Wait':

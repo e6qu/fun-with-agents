@@ -28,6 +28,7 @@ export const ALL_TOOLS = [
   'run_python',
   'web_fetch',
   'spawn',
+  'spawn_workflow',
   'send',
   'wait',
   'cancel',

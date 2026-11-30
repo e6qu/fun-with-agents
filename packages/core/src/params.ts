@@ -6,6 +6,7 @@ import type { ActorId, Count, LayerId, MicroUsd, RoleName, SessionId, TokenCount
 import type { Brief } from './brief.ts';
 import type { HookDefinition } from './hooks.ts';
 import type { ModelRef } from './model.ts';
+import type { TaskInput } from './protocol.ts';
 import type { ToolDescriptor, ToolSourceStyle } from './tools.ts';
 import type { ProcessLimits } from './workspace.ts';
 import { WorkspacePath as WorkspacePathBrand } from './brand.ts';
@@ -112,7 +113,7 @@ export interface Identity {
 
 export type Task =
   | { readonly kind: 'Root' }
-  | { readonly kind: 'Delegated'; readonly parent: ActorId; readonly brief: Brief; readonly depth: number };
+  | { readonly kind: 'Delegated'; readonly parent: ActorId; readonly brief: Brief; readonly depth: number; readonly inputs: readonly TaskInput[] };
 
 export interface AgentParameters {
   readonly identity: Identity;
@@ -179,7 +180,16 @@ export type ChildParametersError = { readonly kind: 'RoleNotInCatalogue'; readon
  * Its tools and paths are those of its catalogue role that its parent also
  * holds; nothing here can widen anything for anyone.
  */
-export function childParameters(parent: AgentParameters, child: ActorId, brief: Brief, layer: LayerId, depth: number): Result<AgentParameters, ChildParametersError> {
+export function childParameters(
+  parent: AgentParameters,
+  child: ActorId,
+  brief: Brief,
+  layer: LayerId,
+  depth: number,
+  /** Who the child reports to: its parent, or the workflow it is a node of. */
+  reportTo: ActorId = parent.self,
+  inputs: readonly TaskInput[] = [],
+): Result<AgentParameters, ChildParametersError> {
   const role = findRole(parent.catalogue, brief.role.role);
   if (role.kind === 'None') return err({ kind: 'RoleNotInCatalogue', role: brief.role.role });
   const narrowed: RoleDefinition = {
@@ -191,5 +201,5 @@ export function childParameters(parent: AgentParameters, child: ActorId, brief: 
     // MA16: which model serves a role is configuration alone.
     model: role.value.model,
   };
-  return ok({ ...parent, self: child, task: { kind: 'Delegated', parent: parent.self, brief, depth }, role: narrowed, layer });
+  return ok({ ...parent, self: child, task: { kind: 'Delegated', parent: reportTo, brief, depth, inputs }, role: narrowed, layer });
 }

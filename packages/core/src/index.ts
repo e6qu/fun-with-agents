@@ -24,3 +24,4 @@ export * from './actor.ts';
 export * from './agent-apply.ts';
 export * from './agent.ts';
 export * from './directory.ts';
+export * from './workflow.ts';

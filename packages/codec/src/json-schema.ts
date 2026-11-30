@@ -134,3 +134,58 @@ function readSchema(input: unknown, path: string, depth: number): Result<TypeSha
       return ok({ kind: 'Unknown' });
   }
 }
+
+/**
+ * Checks JSON text against a shape (MA9: an output that does not parse to its
+ * declared shape fails the node). A `String` shape accepts any text as it is.
+ */
+export function conformsTo(shape: TypeShape, text: string): Result<true, ParseError> {
+  if (shape.kind === 'String' || shape.kind === 'Unknown') return ok(true);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return err({ path: '$', expected: 'JSON text', found: text.length > 60 ? `${text.slice(0, 60)}…` : text });
+  }
+  return conforms(shape, raw, '$');
+}
+
+function conforms(shape: TypeShape, value: unknown, path: string): Result<true, ParseError> {
+  switch (shape.kind) {
+    case 'Unknown':
+      return ok(true);
+    case 'String':
+      return typeof value === 'string' ? ok(true) : err(parseError(path, 'text', value));
+    case 'Number':
+      return typeof value === 'number' ? ok(true) : err(parseError(path, 'a number', value));
+    case 'Boolean':
+      return typeof value === 'boolean' ? ok(true) : err(parseError(path, 'true or false', value));
+    case 'Literal':
+      return value === shape.value ? ok(true) : err(parseError(path, `"${shape.value}"`, value));
+    case 'List': {
+      if (!Array.isArray(value)) return err(parseError(path, 'a list', value));
+      for (let i = 0; i < value.length; i++) {
+        const item = conforms(shape.item, value[i], `${path}[${i}]`);
+        if (!item.ok) return item;
+      }
+      return ok(true);
+    }
+    case 'Fields': {
+      if (!isRecord(value)) return err(parseError(path, 'a structure', value));
+      for (const field of shape.fields) {
+        const present = value[field.name];
+        if (present === undefined || present === null) {
+          if (field.presence === 'Required') return err(parseError(`${path}.${field.name}`, 'a value', undefined));
+          continue;
+        }
+        const checked = conforms(field.shape, present, `${path}.${field.name}`);
+        if (!checked.ok) return checked;
+      }
+      return ok(true);
+    }
+    case 'Union': {
+      for (const option of shape.options) if (conforms(option, value, path).ok) return ok(true);
+      return err(parseError(path, 'one of the declared alternatives', value));
+    }
+  }
+}

@@ -178,9 +178,12 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       let children = state.children;
       let loop = state.loop;
       let settled = next.counters;
-      if (event.body.kind === 'TaskResult') {
-        const result = event.body.result;
-        const succeeded = result.outcome.kind === 'Succeeded';
+      if (event.body.kind === 'TaskResult' || event.body.kind === 'WorkflowResult') {
+        const result =
+          event.body.kind === 'TaskResult'
+            ? { child: event.body.result.child, succeeded: event.body.result.outcome.kind === 'Succeeded', tokens: event.body.result.tokens, spend: event.body.result.spend }
+            : { child: event.body.result.workflow, succeeded: event.body.result.succeeded, tokens: event.body.result.tokens, spend: event.body.result.spend };
+        const succeeded = result.succeeded;
         children = children.map((child) =>
           child.id === result.child ? { ...child, status: { kind: 'Finished', succeeded } } : child,
         );

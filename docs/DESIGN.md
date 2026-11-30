@@ -521,8 +521,8 @@ Every decision the core makes is an event, so that `apply` decides nothing: a
 requested model call is `model_call`, a requested hook is `hook_call`, a tool call a
 running program asks for is `host_call`, and a snapshot or rewind that moves the agent
 to another layer is `layer_changed`. A workflow actor has its own events:
-`workflow_started`, `node_started`, `node_succeeded`, `node_failed`, `node_skipped`,
-`node_cancelled`, `workflow_finished`. The project-memory actor has
+`workflow_started`, `node_preparing`, `node_started`, `node_succeeded`, `node_failed`,
+`node_skipped`, `node_cancelled`, `workflow_finished`. The project-memory actor has
 `fact_asserted`, `fact_verified`, `fact_superseded`, `fact_retracted` and
 `predicate_registered`. The directory actor has `conversation_recorded` and
 `link_recorded`.
@@ -992,6 +992,7 @@ state:
 |---|---|
 | `Blocked` | Waiting for upstream nodes; holds the set still outstanding |
 | `Ready` | All inputs present; waiting for a concurrency slot |
+| `Preparing` | Its workspace layer is being forked from its base |
 | `Running` | Holds the node agent's id |
 | `Succeeded` | Holds the output payload and the sealed layer id |
 | `Failed` | Holds the typed error |

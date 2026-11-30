@@ -126,6 +126,7 @@ export type AgentEventBody =
   | {
       readonly kind: 'spawn';
       readonly child: ActorId;
+      readonly what: 'Agent' | 'Workflow';
       readonly role: RoleName;
       readonly briefHash: Sha256;
       readonly layer: LayerId;

@@ -34,7 +34,7 @@ export function nodeToolRegistry(): ToolRegistry<ToolHost & FactsHost> {
 }
 
 /** Tools a program cannot call: those that start programs, and those that start or steer other agents. */
-const EXEC_TOOLS = ['run_code', 'run_python', 'shell', 'spawn', 'send', 'wait', 'cancel', 'list_agents', 'diff_child', 'merge_child'];
+const EXEC_TOOLS = ['run_code', 'run_python', 'shell', 'spawn', 'spawn_workflow', 'send', 'wait', 'cancel', 'list_agents', 'diff_child', 'merge_child'];
 
 export interface NodeSessionOptions {
   /** Where the session lives: its event store and its workspace database. Created if absent. */

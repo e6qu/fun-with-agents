@@ -21,7 +21,9 @@ import { authorize, invocationAccess, mayWrite } from './policy.ts';
 import type { Denial } from './policy-types.ts';
 import { callKey } from './protocol.ts';
 import type { AgentMessage, CallRef, Effect, EffectBody, EffectMode, HostCallResult, MailBody, Priority, Provenance, TaskOutcome } from './protocol.ts';
-import { briefHash, describeFsError, renderBrief } from './render.ts';
+import { briefHash, describeFsError, invocationHash, renderBrief } from './render.ts';
+import { RoleName } from './brand.ts';
+import type { Workflow } from './workflow.ts';
 import { absurd, err, ok } from './result.ts';
 import type { Result } from './result.ts';
 import type { AgentState, Gate, Slot } from './state.ts';
@@ -532,6 +534,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'Spawn':
         beginSpawn(tx, slot, invocation.brief);
         return;
+      case 'SpawnWorkflow':
+        beginSpawnWorkflow(tx, slot, invocation.workflow);
+        return;
       case 'Send': {
         if (!knows(tx.state, invocation.to)) {
           denySlot(tx, slot, { kind: 'UnknownChild', child: invocation.to });
@@ -678,8 +683,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
     const child = childIdFor(tx.state);
     const base = tx.state.lastSealed;
-    const spawned = emit(tx, { kind: 'spawn', child, role: brief.role.role, briefHash: briefHash(brief), layer: reply.opened, base, budget: brief.budget });
-    push(tx, effectId(spawned.seq, 'spawn'), 'Detached', { kind: 'SpawnAgent', child, brief, layer: reply.opened, depth: depthOf() + 1 });
+    const spawned = emit(tx, { kind: 'spawn', child, what: 'Agent', role: brief.role.role, briefHash: briefHash(brief), layer: reply.opened, base, budget: brief.budget });
+    push(tx, effectId(spawned.seq, 'spawn'), 'Detached', { kind: 'SpawnAgent', child, layer: reply.opened, depth: depthOf() + 1, what: { kind: 'Agent', brief, inputs: [] } });
     // G3: the event that creates a conversation and the effects that record its links commit together.
     push(tx, effectId(spawned.seq, 'link0'), 'Detached', {
       kind: 'RecordLink',
@@ -690,6 +695,65 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       record: { kind: 'Link', link: 'workspace_base', source: child, target: self, event: { actor: self, seq: spawned.seq }, detail: base },
     });
     completeSlot(tx, slot, textPayload(`spawned ${child} as "${brief.role.role}". It runs in the background in its own layer; its result arrives as mail. Use wait to block until it reports.`), true, [], 0);
+  }
+
+  /** Spawning a workflow (MA6): seal this agent's layer as the workflow's starting snapshot, then start the workflow actor. */
+  function beginSpawnWorkflow(tx: Tx, slot: Slot, workflow: Workflow): void {
+    // Nesting counts against the depth limit (20.5): the workflow is one level, its nodes another.
+    if (depthOf() + 2 > parameters.bounds.spawnDepth) {
+      hitBound(tx, { bound: 'SpawnDepth', limit: parameters.bounds.spawnDepth, value: depthOf() + 2 });
+      return;
+    }
+    if (tx.state.counters.spawns >= parameters.bounds.spawnsPerAgent) {
+      hitBound(tx, { bound: 'SpawnsPerAgent', limit: parameters.bounds.spawnsPerAgent, value: tx.state.counters.spawns + 1 });
+      return;
+    }
+    const left = budgetLeft(tx.state);
+    if (workflow.budget.tokens > left.tokens || workflow.budget.spend > left.spend) {
+      denySlot(tx, slot, { kind: 'WouldWidenAuthority', detail: `the workflow asks for more budget than this agent has left (${Math.max(0, left.tokens)} tokens, ${Math.max(0, left.spend)} micro-dollars)` });
+      return;
+    }
+    for (const node of workflow.nodes) {
+      if (findRole(parameters.catalogue, node.brief.role.role).kind === 'None') {
+        denySlot(tx, slot, { kind: 'RoleNotInCatalogue', role: node.brief.role.role });
+        return;
+      }
+      if (node.brief.boundaries.kind !== 'WriteScope') continue;
+      for (const path of node.brief.boundaries.paths) {
+        if (!mayWrite(parameters, path).ok) {
+          denySlot(tx, slot, { kind: 'WouldWidenAuthority', detail: `node "${node.id}" has a write scope that includes ${path}, which this agent may not write` });
+          return;
+        }
+      }
+    }
+    const id = effectId(tx.state.seq, 'fs');
+    emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation: slot.invocation });
+    push(tx, id, 'Awaited', {
+      kind: 'WorkspaceOp',
+      op: { kind: 'Fs', request: { kind: 'Snapshot', layer: tx.state.layer, label: `start of workflow ${workflowIdFor(tx.state)}` }, render: 'ForModel' },
+    });
+  }
+
+  function workflowIdFor(state: AgentState): ActorId {
+    const text = `${self}.w${state.counters.spawns + 1}`;
+    if (ActorId.is(text)) return text;
+    throw new Error(`cannot form a workflow id from "${text}"`);
+  }
+
+  function onWorkflowSnapshot(tx: Tx, slot: Slot, workflow: Workflow, reply: FsReply): void {
+    if (reply.kind !== 'Snapshotted') {
+      completeSlot(tx, slot, textPayload(`the workspace could not take the workflow's starting snapshot (${reply.kind})`), false, [], 0);
+      return;
+    }
+    const child = workflowIdFor(tx.state);
+    emit(tx, { kind: 'layer_changed', layer: reply.opened, sealed: reply.sealed, cause: 'Snapshot' });
+    const spawned = emit(tx, { kind: 'spawn', child, what: 'Workflow', role: WORKFLOW_ROLE, briefHash: invocationHash(slot.invocation), layer: reply.sealed, base: reply.sealed, budget: workflow.budget });
+    push(tx, effectId(spawned.seq, 'spawn'), 'Detached', { kind: 'SpawnAgent', child, layer: reply.sealed, depth: depthOf() + 1, what: { kind: 'Workflow', workflow } });
+    push(tx, effectId(spawned.seq, 'link0'), 'Detached', {
+      kind: 'RecordLink',
+      record: { kind: 'Link', link: 'spawned', source: self, target: child, event: { actor: self, seq: spawned.seq }, detail: 'workflow' },
+    });
+    completeSlot(tx, slot, textPayload(`spawned workflow ${child} with ${workflow.nodes.length} nodes. It runs in the background; its one result arrives as mail. Use wait to block until it reports.`), true, [], 0);
   }
 
   /** Answers every wait whose children have now reported. */
@@ -847,6 +911,10 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
             }
             if (slot.invocation.kind === 'Spawn') {
               onSpawnStep(tx, slot, slot.invocation.brief, body.reply);
+              return;
+            }
+            if (slot.invocation.kind === 'SpawnWorkflow') {
+              onWorkflowSnapshot(tx, slot, slot.invocation.workflow, body.reply);
               return;
             }
             if (body.reply.kind === 'Snapshotted') {
@@ -1250,6 +1318,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       // A delegated agent's first input is its brief.
       openConversation(tx);
       emit(tx, { kind: 'user_message', text: renderBrief(parameters.task.brief), priority: 'Next' });
+      // Its named inputs arrive with the brief, before its first step (20.4).
+      for (const input of parameters.task.inputs) emit(tx, { kind: 'mail_in', from: parameters.task.parent, body: { kind: 'Input', input } });
       startTurn(tx, true);
     }
   }
@@ -1393,6 +1463,14 @@ function seedOf(id: EffectId): number {
 
 const SYSTEM_READ = toolName('read_file');
 const SYSTEM_CHECK = toolName('acceptance_check');
+
+function roleNamed(name: string): RoleName {
+  if (RoleName.is(name)) return name;
+  throw new Error(`not a role name: ${name}`);
+}
+
+/** What a spawn event records as the role of a workflow, which has none of its own. */
+const WORKFLOW_ROLE = roleNamed('workflow');
 
 function toolName(name: string): ToolName {
   if (ToolName.is(name)) return name;

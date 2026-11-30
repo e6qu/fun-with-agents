@@ -2,9 +2,10 @@
 // all of them. `spawn` takes a brief (MA11, 20.7): every part is required, so a
 // brief missing one does not parse.
 
-import { ActorId, Count, MicroUsd, RoleName, TokenCount, ToolName, WorkspacePath, err, isNonEmpty, ok } from '@fwa/core';
-import type { AcceptanceCheck, Boundaries, Brief, BriefContext, NonEmptyArray, Option, Result, TypeShape } from '@fwa/core';
+import { ActorId, Count, MicroUsd, NodeId, RoleName, TokenCount, ToolName, WorkspacePath, describeWorkflowError, err, isNonEmpty, ok, parseWorkflow, textPayload } from '@fwa/core';
+import type { AcceptanceCheck, Boundaries, Brief, BriefContext, NonEmptyArray, Option, Result, SuppliedInput, TypeShape, WorkflowEdge, WorkflowNode } from '@fwa/core';
 import { fields, integer, list, nonEmptyList, oneOf, optional, parseJsonSchema, string, tagged } from '@fwa/codec';
+import type { FieldCodecs, FieldDocs } from '@fwa/codec';
 import { coreTool, describe } from './definition.ts';
 import type { CoreTool, ParseContext } from './definition.ts';
 
@@ -28,8 +29,7 @@ interface SpawnInput {
   readonly extra_instructions: Option<string>;
 }
 
-const spawnInput = fields<SpawnInput>(
-  {
+const briefCodecs: FieldCodecs<SpawnInput> = {
     role: string,
     objective: string,
     context: nonEmptyList(tagged<ContextInput, 'kind'>('kind', { Note: { text: string }, File: { path: string }, PriorResult: { text: string } })),
@@ -45,8 +45,9 @@ const spawnInput = fields<SpawnInput>(
     budget: fields({ tokens: integer, spend_micro_usd: integer, wall_ms: integer }),
     without_tools: optional(list(string)),
     extra_instructions: optional(string),
-  },
-  {
+};
+
+const briefDocs: FieldDocs<SpawnInput> = {
     role: 'A role from the role catalogue.',
     objective: 'What the task is, completely: the agent that receives it knows nothing else.',
     context: 'The specific facts, files and prior results the task needs. Not your whole conversation, and not nothing.',
@@ -57,8 +58,9 @@ const spawnInput = fields<SpawnInput>(
     budget: 'The share of your own budget given to the task.',
     without_tools: 'Tools of the role to withhold from this task.',
     extra_instructions: 'Instructions added to the role\'s own for this task.',
-  },
-);
+};
+
+const spawnInput = fields<SpawnInput>(briefCodecs, briefDocs);
 
 function path(context: ParseContext, input: string): Result<WorkspacePath, string> {
   const resolved = WorkspacePath.resolve(context.workingDirectory, input);
@@ -217,4 +219,115 @@ const mergeChild = coreTool<ChildInput>(
   },
 );
 
-export const delegationTools: readonly CoreTool[] = [spawn, send, wait, cancel, listAgents, diffChild, mergeChild];
+interface NodeInput extends SpawnInput {
+  readonly id: string;
+  readonly inputs: Option<readonly string[]>;
+  readonly base: Option<string>;
+  readonly retries: Option<number>;
+}
+
+interface WorkflowInput {
+  readonly nodes: NonEmptyArray<NodeInput>;
+  readonly edges: readonly { readonly from: string; readonly to: string; readonly input: string }[];
+  readonly inputs: readonly { readonly node: string; readonly input: string; readonly text: string }[];
+  readonly results: NonEmptyArray<string>;
+  readonly on_failure: 'cancel_running' | 'finish_running';
+  readonly concurrency: number;
+  readonly budget: { readonly tokens: number; readonly spend_micro_usd: number; readonly wall_ms: number };
+}
+
+const nodeInput = fields<NodeInput>(
+  { ...briefCodecs, id: string, inputs: optional(list(string)), base: optional(string), retries: optional(integer) },
+  {
+    ...briefDocs,
+    id: 'A name for the node, unique in the workflow.',
+    inputs: 'The named inputs this node needs. Each must be fed by exactly one edge or one supplied input.',
+    base: 'The node whose files this node starts from. Omit to start from the workspace as it is now.',
+    retries: 'How many times the identical node may be run again if it fails. 0 when omitted.',
+  },
+);
+
+const workflowInput = fields<WorkflowInput>(
+  {
+    nodes: nonEmptyList(nodeInput),
+    edges: list(fields({ from: string, to: string, input: string })),
+    inputs: list(fields({ node: string, input: string, text: string })),
+    results: nonEmptyList(string),
+    on_failure: oneOf(['cancel_running', 'finish_running']),
+    concurrency: integer,
+    budget: fields({ tokens: integer, spend_micro_usd: integer, wall_ms: integer }),
+  },
+  {
+    nodes: 'The steps. Each is a task for one agent, given by a brief.',
+    edges: 'Data flow: the output of `from` becomes the named input of `to`. The graph must have no cycles.',
+    inputs: 'Text you supply to named inputs of nodes.',
+    results: 'The nodes whose outputs you want back.',
+    on_failure: 'What happens to nodes still running when one fails.',
+    concurrency: 'How many nodes may run at once.',
+    budget: 'The workflow\'s share of your budget. The nodes\' shares together may not exceed it.',
+  },
+);
+
+function nodeNamed(text: string, what: string): Result<NodeId, string> {
+  const parsed = NodeId.parse(text);
+  return parsed.ok ? ok(parsed.value) : err(`${what}: "${text}" is not a node id (${parsed.error.expected})`);
+}
+
+const spawnWorkflow = coreTool<WorkflowInput>(
+  describe(
+    'spawn_workflow',
+    'Mutating',
+    'Run a job as a workflow: several agents with roles, as a graph with no cycles, where each node\'s output flows to the nodes that declare it as an input. Nodes with no path between them run in parallel and must not share a write scope. The graph is fixed once spawned. You get one result back, as mail.',
+  ),
+  workflowInput,
+  (input, context, tool) => {
+    const nodes: WorkflowNode[] = [];
+    for (const entry of input.nodes) {
+      const id = nodeNamed(entry.id, 'nodes.id');
+      if (!id.ok) return id;
+      const brief = toBrief(entry, context);
+      if (!brief.ok) return err(`node "${entry.id}": ${brief.error}`);
+      let base: WorkflowNode['base'] = { kind: 'Start' };
+      if (entry.base.kind === 'Some') {
+        const from = nodeNamed(entry.base.value, 'nodes.base');
+        if (!from.ok) return from;
+        base = { kind: 'Node', node: from.value };
+      }
+      const retries = Count.parse(entry.retries.kind === 'Some' ? entry.retries.value : 0);
+      if (!retries.ok) return err(`node "${entry.id}": retries must be a non-negative integer`);
+      nodes.push({ id: id.value, brief: brief.value, inputs: entry.inputs.kind === 'Some' ? entry.inputs.value : [], base, retries: retries.value });
+    }
+    if (!isNonEmpty(nodes)) return err('nodes: expected at least one');
+    const edges: WorkflowEdge[] = [];
+    for (const edge of input.edges) {
+      const from = nodeNamed(edge.from, 'edges.from');
+      if (!from.ok) return from;
+      const to = nodeNamed(edge.to, 'edges.to');
+      if (!to.ok) return to;
+      edges.push({ from: from.value, to: to.value, input: edge.input });
+    }
+    const inputs: SuppliedInput[] = [];
+    for (const supplied of input.inputs) {
+      const node = nodeNamed(supplied.node, 'inputs.node');
+      if (!node.ok) return node;
+      inputs.push({ node: node.value, input: supplied.input, content: textPayload(supplied.text) });
+    }
+    const results: NodeId[] = [];
+    for (const name of input.results) {
+      const node = nodeNamed(name, 'results');
+      if (!node.ok) return node;
+      results.push(node.value);
+    }
+    if (!isNonEmpty(results)) return err('results: expected at least one');
+    const concurrency = Count.parse(input.concurrency);
+    const tokens = TokenCount.parse(input.budget.tokens);
+    const spend = MicroUsd.parse(input.budget.spend_micro_usd);
+    const wallMs = Count.parse(input.budget.wall_ms);
+    if (!concurrency.ok || !tokens.ok || !spend.ok || !wallMs.ok) return err('concurrency and budget: expected non-negative integers');
+    // MA7: a specification that is not a valid graph is a parse error, returned to the agent that wrote it.
+    const workflow = parseWorkflow({ nodes, edges, inputs, results, onFailure: input.on_failure, concurrency: concurrency.value, budget: { tokens: tokens.value, spend: spend.value, wallMs: wallMs.value } });
+    return workflow.ok ? ok({ kind: 'SpawnWorkflow', tool, workflow: workflow.value }) : err(`not a valid workflow: ${describeWorkflowError(workflow.error)}`);
+  },
+);
+
+export const delegationTools: readonly CoreTool[] = [spawn, spawnWorkflow, send, wait, cancel, listAgents, diffChild, mergeChild];

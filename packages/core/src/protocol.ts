@@ -10,6 +10,7 @@ import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef } from './mo
 import type { Payload } from './payload.ts';
 import type { Denial } from './policy-types.ts';
 import type { ToolInvocation } from './tools.ts';
+import type { Workflow, WorkflowResult } from './workflow.ts';
 import type { ExecRequest, FileChange, FsReply, FsRequest, ProcessEnd } from './workspace.ts';
 
 /** Mailbox priority (8.3): interrupt, next, later. */
@@ -51,11 +52,27 @@ export interface TaskResult {
   readonly spend: number;
 }
 
+/** A payload a delegated task is given as a named input (20.4). Opaque: it is routed, not read. */
+export interface TaskInput {
+  readonly name: string;
+  /** Who produced it: the spawning agent, or an upstream workflow node. */
+  readonly from: string;
+  readonly content: Payload;
+}
+
+/** What a `SpawnAgent` effect starts: an agent with a brief, or a workflow. */
+export type SpawnSubject =
+  | { readonly kind: 'Agent'; readonly brief: Brief; readonly inputs: readonly TaskInput[] }
+  | { readonly kind: 'Workflow'; readonly workflow: Workflow };
+
 export type MailBody =
   | { readonly kind: 'Text'; readonly text: string }
   /** Delivered to the recipient as `CancelRequested` (MA3). */
   | { readonly kind: 'Cancel' }
-  | { readonly kind: 'TaskResult'; readonly result: TaskResult };
+  | { readonly kind: 'TaskResult'; readonly result: TaskResult }
+  /** A named input, delivered to a delegated agent before its first step. */
+  | { readonly kind: 'Input'; readonly input: TaskInput }
+  | { readonly kind: 'WorkflowResult'; readonly result: WorkflowResult };
 
 export type LinkKind =
   | 'spawned'
@@ -175,7 +192,7 @@ export type EffectBody =
   | { readonly kind: 'Egress'; readonly request: EgressRequest }
   | { readonly kind: 'WorkspaceOp'; readonly op: WorkspaceOpBody }
   | { readonly kind: 'SendMail'; readonly to: ActorId; readonly body: MailBody }
-  | { readonly kind: 'SpawnAgent'; readonly child: ActorId; readonly brief: Brief; readonly layer: LayerId; readonly depth: number }
+  | { readonly kind: 'SpawnAgent'; readonly child: ActorId; readonly layer: LayerId; readonly depth: number; readonly what: SpawnSubject }
   | { readonly kind: 'RecordLink'; readonly record: DirectoryRecord }
   | { readonly kind: 'SetTimer'; readonly at: Millis };
 

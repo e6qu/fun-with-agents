@@ -5,6 +5,9 @@
 
 import {
   ActorId,
+  NodeId,
+  describeWorkflowError,
+  parseWorkflow,
   CallId,
   Count,
   EffectId,
@@ -27,6 +30,20 @@ import {
   WorkspacePath,
 } from '@fwa/core';
 import type {
+  NodeProgress,
+  NodeState,
+  SpawnSubject,
+  SuppliedInput,
+  TaskInput,
+  Workflow,
+  WorkflowEdge,
+  WorkflowEvent,
+  WorkflowMessage,
+  WorkflowNode,
+  WorkflowResult,
+  WorkflowResultNode,
+  WorkflowSpec,
+  WorkflowState,
   AcceptanceCheck,
   AgentError,
   AgentEvent,
@@ -127,6 +144,7 @@ import {
   tagged,
 } from './codec.ts';
 import type { Codec } from './codec.ts';
+import { parseError } from './codec.ts';
 
 // --- branded values -----------------------------------------------------------
 
@@ -396,6 +414,45 @@ export const brief: Codec<Brief> = fields<Brief>({
   budget: budgetShare,
 });
 
+// --- workflows -------------------------------------------------------------------------------
+
+export const nodeId = brandedText(NodeId);
+
+const workflowNode: Codec<WorkflowNode> = fields<WorkflowNode>({
+  id: nodeId,
+  brief,
+  inputs: list(string),
+  base: tagged<WorkflowNode['base'], 'kind'>('kind', { Start: {}, Node: { node: nodeId } }),
+  retries: count,
+});
+
+const workflowEdge: Codec<WorkflowEdge> = fields<WorkflowEdge>({ from: nodeId, to: nodeId, input: string });
+const suppliedInput: Codec<SuppliedInput> = fields<SuppliedInput>({ node: nodeId, input: string, content: payload });
+
+const workflowSpec: Codec<WorkflowSpec> = fields<WorkflowSpec>({
+  nodes: nonEmptyList(workflowNode),
+  edges: list(workflowEdge),
+  inputs: list(suppliedInput),
+  results: nonEmptyList(nodeId),
+  onFailure: oneOf(['cancel_running', 'finish_running']),
+  concurrency: count,
+  budget: budgetShare,
+});
+
+/** MA7: a workflow that is not a valid graph does not parse. */
+export const workflow: Codec<Workflow> = {
+  shape: workflowSpec.shape,
+  read: (input, path) => {
+    const spec = workflowSpec.read(input, path);
+    if (!spec.ok) return spec;
+    const checked = parseWorkflow(spec.value);
+    return checked.ok ? checked : { ok: false, error: parseError(path, 'a valid workflow graph', describeWorkflowError(checked.error)) };
+  },
+  encode: (value) => workflowSpec.encode(value),
+};
+
+const taskInput: Codec<TaskInput> = fields<TaskInput>({ name: string, from: string, content: payload });
+
 // --- tools -------------------------------------------------------------------------------
 
 const fileOp: Codec<FileOp> = tagged<FileOp, 'kind'>('kind', {
@@ -428,6 +485,7 @@ export const toolInvocation: Codec<ToolInvocation> = tagged<ToolInvocation, 'kin
   Fetch: { tool: toolName, method: httpMethod, url: httpsUrl, headers: list(httpHeader), body: requestBody },
   Todo: { tool: toolName, items: list(todoItem) },
   Spawn: { tool: toolName, brief },
+  SpawnWorkflow: { tool: toolName, workflow },
   Send: { tool: toolName, to: actorId, text: string },
   Wait: { tool: toolName, target: waitTarget },
   Cancel: { tool: toolName, child: actorId },
@@ -594,10 +652,28 @@ const taskResult: Codec<TaskResult> = fields<TaskResult>({
   spend: integer,
 });
 
+const workflowResultNode: Codec<WorkflowResultNode> = fields<WorkflowResultNode>({
+  node: nodeId,
+  state: oneOf(['Succeeded', 'Failed', 'Skipped', 'Cancelled']),
+  detail: string,
+  layer: tagged<WorkflowResultNode['layer'], 'kind'>('kind', { NoLayer: {}, Layer: { id: layerId } }),
+});
+
+const workflowResult: Codec<WorkflowResult> = fields<WorkflowResult>({
+  workflow: actorId,
+  succeeded: boolean,
+  results: list(fields({ node: nodeId, output: payload, provenance })),
+  nodes: list(workflowResultNode),
+  tokens: integer,
+  spend: integer,
+});
+
 export const mailBody: Codec<MailBody> = tagged<MailBody, 'kind'>('kind', {
   Text: { text: string },
   Cancel: {},
   TaskResult: { result: taskResult },
+  Input: { input: taskInput },
+  WorkflowResult: { result: workflowResult },
 });
 
 export const linkKind = oneOf([
@@ -685,7 +761,12 @@ const effectBody: Codec<EffectBody> = tagged<EffectBody, 'kind'>('kind', {
   Egress: { request: egressRequest },
   WorkspaceOp: { op: workspaceOpBody },
   SendMail: { to: actorId, body: mailBody },
-  SpawnAgent: { child: actorId, brief, layer: layerId, depth: integer },
+  SpawnAgent: {
+    child: actorId,
+    layer: layerId,
+    depth: integer,
+    what: tagged<SpawnSubject, 'kind'>('kind', { Agent: { brief, inputs: list(taskInput) }, Workflow: { workflow } }),
+  },
   RecordLink: { record: directoryRecord },
   SetTimer: { at: millis },
 });
@@ -902,7 +983,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
     summary: string,
     todo: list(todoItem),
   },
-  spawn: { ...base, child: actorId, role: roleName, briefHash: sha256, layer: layerId, base: layerId, budget: budgetShare },
+  spawn: { ...base, child: actorId, what: oneOf(['Agent', 'Workflow']), role: roleName, briefHash: sha256, layer: layerId, base: layerId, budget: budgetShare },
   mail_in: { ...base, from: actorId, body: mailBody },
   mail_out: { ...base, effect: effectId, to: actorId, body: mailBody },
   layer_changed: { ...base, layer: layerId, sealed: layerId, cause: oneOf(['Snapshot', 'Rewind']) },
@@ -949,5 +1030,49 @@ export const directoryEvent: Codec<DirectoryEvent> = tagged<DirectoryEvent, 'kin
 export const directoryMessage: Codec<DirectoryMessage> = tagged<DirectoryMessage, 'kind'>('kind', {
   Record: { at: millis, record: directoryRecord },
   Resumed: { at: millis, unanswered: list(effectId) },
+  EffectFailed: { at: millis, effect: effectId, failure: effectFailure },
+});
+
+// --- the workflow actor ---------------------------------------------------------------------------------
+
+export { taskInput, taskResult };
+
+const nodeState: Codec<NodeState> = tagged<NodeState, 'kind'>('kind', {
+  Blocked: { waiting: nonEmptyList(nodeId) },
+  Ready: {},
+  Preparing: { effect: effectId },
+  Running: { agent: actorId, layer: layerId },
+  Succeeded: { output: payload, layer: layerId, provenance },
+  Failed: { reason: string },
+  Skipped: {},
+  Cancelled: {},
+});
+
+const nodeProgress: Codec<NodeProgress> = fields<NodeProgress>({ id: nodeId, state: nodeState, attempts: integer });
+
+export const workflowState: Codec<WorkflowState> = fields<WorkflowState>({
+  seq: eventSeq,
+  status: oneOf(['NotStarted', 'Running', 'Finished']),
+  nodes: list(nodeProgress),
+  tokens: integer,
+  spend: integer,
+});
+
+export const workflowEvent: Codec<WorkflowEvent> = tagged<WorkflowEvent, 'kind'>('kind', {
+  workflow_started: { ...base },
+  node_preparing: { ...base, node: nodeId, effect: effectId },
+  node_started: { ...base, node: nodeId, agent: actorId, layer: layerId },
+  node_succeeded: { ...base, node: nodeId, output: payload, layer: layerId, provenance, tokens: integer, spend: integer },
+  node_failed: { ...base, node: nodeId, reason: string, final: boolean, tokens: integer, spend: integer },
+  node_skipped: { ...base, node: nodeId },
+  node_cancelled: { ...base, node: nodeId },
+  workflow_finished: { ...base, succeeded: boolean },
+});
+
+export const workflowMessage: Codec<WorkflowMessage> = tagged<WorkflowMessage, 'kind'>('kind', {
+  Resumed: { at: millis, unanswered: list(effectId) },
+  NodeReported: { at: millis, from: actorId, result: taskResult },
+  LayerForked: { at: millis, effect: effectId, reply: fsReply },
+  CancelRequested: { at: millis, by: actorId },
   EffectFailed: { at: millis, effect: effectId, failure: effectFailure },
 });

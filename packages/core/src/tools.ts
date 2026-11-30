@@ -9,6 +9,7 @@ import type { NonEmptyArray } from './result.ts';
 import type { TypeShape } from './shape.ts';
 import type { EditOccurrence, GrepLimits, Program, ReadRange, WriteMode } from './workspace.ts';
 import type { Brief } from './brief.ts';
+import type { Workflow } from './workflow.ts';
 
 export type ToolAccess = 'ReadOnly' | 'Mutating';
 
@@ -93,6 +94,7 @@ export type ToolInvocation =
     }
   | { readonly kind: 'Todo'; readonly tool: ToolName; readonly items: readonly TodoItem[] }
   | { readonly kind: 'Spawn'; readonly tool: ToolName; readonly brief: Brief }
+  | { readonly kind: 'SpawnWorkflow'; readonly tool: ToolName; readonly workflow: Workflow }
   | { readonly kind: 'Send'; readonly tool: ToolName; readonly to: ActorId; readonly text: string }
   | { readonly kind: 'Wait'; readonly tool: ToolName; readonly target: WaitTarget }
   | { readonly kind: 'Cancel'; readonly tool: ToolName; readonly child: ActorId }
