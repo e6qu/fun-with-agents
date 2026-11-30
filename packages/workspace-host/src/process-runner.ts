@@ -1,0 +1,404 @@
+// The process runner (section 7): runs programs on the workspace thread, one
+// at a time, each under a time limit, a memory ceiling and an output cap (S7).
+// JavaScript runs in QuickJS (code mode, section 10); Python runs in a fresh
+// Pyodide interpreter (D11). A limit ends the process with a reported end.
+
+import { WorkspacePath, describeDenial, jsonPayload, none, some, utf8Decode, utf8Encode } from '@fwa/core';
+import type { EntryInfo, ExecRequest, ExecutionId, FileChange, HostCallResult, Option, Payload, ProcessEnd, Sha256, SyncFs } from '@fwa/core';
+import { runPython } from '@fwa/python';
+import type { PythonAssets } from '@fwa/python';
+import { QuickJs } from '@fwa/wasm-tools';
+import type { HostCallSettlement, WasmModule } from '@fwa/wasm-tools';
+import { subtreeFs } from '@fwa/workspace-core';
+import type { WorkspaceFs } from './workspace-fs.ts';
+
+export interface ProcessDone {
+  readonly end: ProcessEnd;
+  readonly stdout: Uint8Array;
+  readonly stderr: Uint8Array;
+  readonly value: Option<string>;
+  readonly changes: readonly FileChange[];
+}
+
+export interface ProcessRunnerOptions {
+  readonly fs: WorkspaceFs;
+  readonly quickjs: WasmModule;
+  /** Absent on a host whose manifest has no Python executor; asking for Python there is an error (P7). */
+  readonly python: Option<PythonAssets>;
+  /** Where installed Python packages live, inside every layer. */
+  readonly sitePackages: WorkspacePath;
+  /** The directory a Python program sees as `/workspace`. */
+  readonly workspaceMount: WorkspacePath;
+  /** Removes TypeScript type annotations; a host provides its own (section 10). */
+  readonly stripTypes: (code: string) => { readonly ok: true; readonly code: string } | { readonly ok: false; readonly message: string };
+  readonly now: () => number;
+  readonly after: (delayMs: number, fire: () => void) => () => void;
+  /** A running program asks for a tool call. */
+  readonly hostCall: (execution: ExecutionId, index: number, tool: string, args: Payload) => void;
+  /** The engine stack given to QuickJS programs. */
+  readonly stackBytes: number;
+}
+
+type Wake = { readonly kind: 'Returned' } | { readonly kind: 'Deadline' } | { readonly kind: 'Killed' };
+
+interface Running {
+  readonly execution: ExecutionId;
+  /** Host calls awaiting an answer: call index to the engine's call id. */
+  readonly pending: Map<number, number>;
+  readonly returned: { readonly index: number; readonly result: HostCallResult }[];
+  wake: (reason: Wake) => void;
+  killed: boolean;
+}
+
+class Output {
+  private readonly chunks: Uint8Array[] = [];
+  private size = 0;
+  exceeded = false;
+  private readonly cap: number;
+  private readonly used: () => number;
+  private readonly charge: (bytes: number) => boolean;
+
+  constructor(cap: number, used: () => number, charge: (bytes: number) => boolean) {
+    this.cap = cap;
+    this.used = used;
+    this.charge = charge;
+  }
+
+  write(text: string): void {
+    const bytes = utf8Encode(text);
+    const room = this.cap - this.used();
+    if (bytes.length > room) {
+      this.exceeded = true;
+      if (room > 0) {
+        this.chunks.push(bytes.slice(0, room));
+        this.size += room;
+        this.charge(room);
+      }
+      return;
+    }
+    this.chunks.push(bytes);
+    this.size += bytes.length;
+    this.charge(bytes.length);
+  }
+
+  bytes(): Uint8Array {
+    const out = new Uint8Array(this.size);
+    let offset = 0;
+    for (const chunk of this.chunks) {
+      out.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return out;
+  }
+}
+
+/** A small deterministic generator, so a replayed run sees the same `Math.random` (section 10). */
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function textOf(payload: Payload): string {
+  const decoded = utf8Decode(payload.bytes);
+  return decoded.kind === 'Text' ? decoded.text : `[${payload.bytes.length} bytes of binary data]`;
+}
+
+function settlementOf(result: HostCallResult): HostCallSettlement {
+  switch (result.kind) {
+    case 'Returned':
+      return { kind: 'Resolve', json: textOf(result.content) };
+    case 'Failed':
+      return { kind: 'Reject', message: textOf(result.content) };
+    case 'Denied':
+      // A denial is a typed result the program can handle, not an exception (section 10).
+      return { kind: 'Resolve', json: JSON.stringify({ kind: 'Denied', reason: describeDenial(result.denial) }) };
+    case 'OutcomeUnknown':
+      return { kind: 'Reject', message: 'outcome unknown: the call was interrupted before its result was recorded; verify the current state' };
+  }
+}
+
+interface Touched {
+  readonly before: { readonly kind: 'Absent' } | { readonly kind: 'File'; readonly hash: Option<Sha256> } | { readonly kind: 'Directory' };
+}
+
+function hashOf(info: EntryInfo): Option<Sha256> {
+  return info.content.kind === 'FileContent' ? some(info.content.hash) : none;
+}
+
+/** Wraps a filesystem view so the paths a program changed can be reported when it ends. */
+function tracking(fs: SyncFs): { readonly fs: SyncFs; readonly changes: () => readonly FileChange[] } {
+  const touched = new Map<WorkspacePath, Touched>();
+  const note = (path: WorkspacePath): void => {
+    if (touched.has(path)) return;
+    const info = fs.stat(path);
+    touched.set(path, {
+      before: !info.ok ? { kind: 'Absent' } : info.value.kind === 'Directory' ? { kind: 'Directory' } : { kind: 'File', hash: hashOf(info.value) },
+    });
+  };
+  const wrapped: SyncFs = {
+    stat: fs.stat,
+    list: fs.list,
+    read: fs.read,
+    setMode: fs.setMode,
+    commit: fs.commit,
+    create: (path, mode) => {
+      note(path);
+      return fs.create(path, mode);
+    },
+    write: (path, offset, data) => {
+      note(path);
+      return fs.write(path, offset, data);
+    },
+    truncate: (path, size) => {
+      note(path);
+      return fs.truncate(path, size);
+    },
+    makeDirectory: (path, mode) => {
+      note(path);
+      return fs.makeDirectory(path, mode);
+    },
+    remove: (path) => {
+      note(path);
+      return fs.remove(path);
+    },
+    rename: (from, to) => {
+      note(from);
+      note(to);
+      return fs.rename(from, to);
+    },
+  };
+  const changes = (): readonly FileChange[] => {
+    const out: FileChange[] = [];
+    for (const [path, { before }] of touched) {
+      const after = fs.stat(path);
+      if (!after.ok) {
+        if (before.kind === 'File' && before.hash.kind === 'Some') out.push({ kind: 'Removed', path, before: before.hash.value });
+        else if (before.kind === 'Directory') out.push({ kind: 'DirectoryRemoved', path });
+        continue;
+      }
+      if (after.value.kind === 'Directory') {
+        if (before.kind !== 'Directory') out.push({ kind: 'DirectoryAdded', path });
+        continue;
+      }
+      const hash = hashOf(after.value);
+      if (hash.kind === 'None') continue;
+      if (before.kind === 'File' && before.hash.kind === 'Some') {
+        if (before.hash.value !== hash.value) out.push({ kind: 'Modified', path, before: before.hash.value, after: hash.value });
+      } else {
+        out.push({ kind: 'Added', path, hash: hash.value });
+      }
+    }
+    return out;
+  };
+  return { fs: wrapped, changes };
+}
+
+const KILLED: ProcessEnd = { kind: 'Killed', detail: 'the run was stopped' };
+
+export class ProcessRunner {
+  private readonly options: ProcessRunnerOptions;
+  /** One process runs at a time per workspace (section 7); the rest wait their turn here. */
+  private queue: Promise<void> = Promise.resolve();
+  private running: Running | undefined = undefined;
+  private readonly killedBeforeStart = new Set<string>();
+
+  constructor(options: ProcessRunnerOptions) {
+    this.options = options;
+  }
+
+  run(request: ExecRequest, prelude: string): Promise<ProcessDone> {
+    const result = this.queue.then(() => this.start(request, prelude));
+    this.queue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  hostReturn(execution: ExecutionId, index: number, result: HostCallResult): void {
+    const running = this.running;
+    if (running === undefined || running.execution !== execution) return; // the run is gone; nothing waits for this
+    running.returned.push({ index, result });
+    running.wake({ kind: 'Returned' });
+  }
+
+  kill(execution: ExecutionId): void {
+    const running = this.running;
+    if (running !== undefined && running.execution === execution) {
+      running.killed = true;
+      running.wake({ kind: 'Killed' });
+    } else {
+      this.killedBeforeStart.add(execution);
+    }
+  }
+
+  private async start(request: ExecRequest, prelude: string): Promise<ProcessDone> {
+    if (this.killedBeforeStart.delete(request.execution)) {
+      return { end: KILLED, stdout: new Uint8Array(0), stderr: new Uint8Array(0), value: none, changes: [] };
+    }
+    const program = request.program;
+    switch (program.kind) {
+      case 'JavaScript':
+        return this.runJavaScript(request, program.code, prelude);
+      case 'Python':
+        return this.runPythonProgram(request, program.code);
+      case 'Shell':
+        // P7: an executor that is not in the manifest is an error, never a substitute.
+        return {
+          end: { kind: 'Killed', detail: 'this host has no shell executor' },
+          stdout: new Uint8Array(0),
+          stderr: new Uint8Array(0),
+          value: none,
+          changes: [],
+        };
+    }
+  }
+
+  private async runJavaScript(request: ExecRequest, source: string, prelude: string): Promise<ProcessDone> {
+    const { options } = this;
+    const limits = request.limits;
+    const deadline = options.now() + limits.wallMs;
+    let used = 0;
+    const charge = (bytes: number): boolean => {
+      used += bytes;
+      return true;
+    };
+    const stdout = new Output(limits.outputBytes, () => used, charge);
+    const stderr = new Output(limits.outputBytes, () => used, charge);
+    const done = (end: ProcessEnd, value: Option<string>): ProcessDone => ({ end, stdout: stdout.bytes(), stderr: stderr.bytes(), value, changes: [] });
+
+    const stripped = options.stripTypes(source);
+    if (!stripped.ok) {
+      stderr.write(`SyntaxError: ${stripped.message}\n`);
+      return done({ kind: 'Exited', code: 1 }, none);
+    }
+
+    const running: Running = { execution: request.execution, pending: new Map(), returned: [], wake: () => undefined, killed: false };
+    this.running = running;
+    let nextIndex = 0;
+    let ticks = 0;
+    const random = seededRandom(request.seed.random);
+
+    const engine = QuickJs.instantiate(
+      options.quickjs,
+      { memoryBytes: limits.memoryBytes, stackBytes: options.stackBytes },
+      {
+        shouldInterrupt: () => (running.killed || stdout.exceeded || stderr.exceeded || options.now() > deadline ? 'Interrupt' : 'Continue'),
+        callSync: () => ({ kind: 'Threw', message: 'synchronous host calls are not available' }),
+        callAsync: (callId, name, argsJson) => {
+          const index = nextIndex++;
+          running.pending.set(index, callId);
+          options.hostCall(request.execution, index, name, jsonPayload(argsJson));
+        },
+        log: (level, text) => (level === 'warn' || level === 'error' ? stderr : stdout).write(`${text}\n`),
+        // Time inside a run is the seed plus a counter: a replay sees the same clock (section 10).
+        nowMs: () => request.seed.time + ticks++,
+        random,
+      },
+    );
+
+    const aborted = (kind: 'Interrupted' | 'OutOfMemory' | 'StackOverflow'): ProcessDone => {
+      if (kind === 'OutOfMemory') return done({ kind: 'LimitExceeded', limit: 'Memory' }, none);
+      if (kind === 'StackOverflow') {
+        stderr.write('InternalError: stack overflow\n');
+        return done({ kind: 'Exited', code: 1 }, none);
+      }
+      if (running.killed) return done(KILLED, none);
+      if (stdout.exceeded || stderr.exceeded) return done({ kind: 'LimitExceeded', limit: 'Output' }, none);
+      return done({ kind: 'LimitExceeded', limit: 'Time' }, none);
+    };
+
+    try {
+      const prepared = engine.evalScript(prelude, 'tools.js');
+      if (prepared.kind !== 'Returned') {
+        if (prepared.kind === 'Threw') throw new Error(`the tools prelude failed: ${prepared.error.message}`);
+        return aborted(prepared.kind);
+      }
+      const started = engine.startAsyncMain(stripped.code, 'program.js');
+      if (started.kind === 'Threw') {
+        stderr.write(`${started.error.name}: ${started.error.message}\n${started.error.stack}`);
+        return done({ kind: 'Exited', code: 1 }, none);
+      }
+      if (started.kind !== 'Started') return aborted(started.kind);
+
+      for (;;) {
+        const jobs = engine.runJobs();
+        if (jobs.kind === 'Threw') {
+          stderr.write(`${jobs.error.name}: ${jobs.error.message}\n${jobs.error.stack}`);
+          return done({ kind: 'Exited', code: 1 }, none);
+        }
+        if (jobs.kind !== 'Idle') return aborted(jobs.kind);
+        const state = engine.mainState();
+        switch (state.kind) {
+          case 'Fulfilled':
+            return done({ kind: 'Exited', code: 0 }, state.value.kind === 'Json' ? some(state.value.json) : none);
+          case 'Rejected':
+            stderr.write(`${state.error.name}: ${state.error.message}\n${state.error.stack}`);
+            return done({ kind: 'Exited', code: 1 }, none);
+          case 'Interrupted':
+          case 'OutOfMemory':
+          case 'StackOverflow':
+            return aborted(state.kind);
+          case 'Pending':
+            break;
+        }
+        if (running.returned.length === 0) {
+          if (running.pending.size === 0) {
+            // Nothing is in flight and nothing can wake the program: it awaits a promise that never settles.
+            stderr.write('Error: the program is waiting on a promise that can never settle\n');
+            return done({ kind: 'Exited', code: 1 }, none);
+          }
+          const reason = await new Promise<Wake>((resolve) => {
+            const cancel = options.after(Math.max(0, deadline - options.now()), () => resolve({ kind: 'Deadline' }));
+            running.wake = (why) => {
+              cancel();
+              resolve(why);
+            };
+          });
+          running.wake = () => undefined;
+          if (reason.kind === 'Killed') return done(KILLED, none);
+          if (reason.kind === 'Deadline') return done({ kind: 'LimitExceeded', limit: 'Time' }, none);
+        }
+        for (const { index, result } of running.returned.splice(0)) {
+          const callId = running.pending.get(index);
+          if (callId === undefined) continue;
+          running.pending.delete(index);
+          const settled = engine.settle(callId, settlementOf(result));
+          if (settled.kind === 'OutOfMemory') return done({ kind: 'LimitExceeded', limit: 'Memory' }, none);
+        }
+      }
+    } finally {
+      engine.dispose();
+      this.running = undefined;
+    }
+  }
+
+  private async runPythonProgram(request: ExecRequest, code: string): Promise<ProcessDone> {
+    const { options } = this;
+    const empty = new Uint8Array(0);
+    if (options.python.kind === 'None') {
+      return { end: { kind: 'Killed', detail: 'this host has no Python executor' }, stdout: empty, stderr: empty, value: none, changes: [] };
+    }
+    const view = tracking(options.fs.view(request.layer));
+    const cwd = request.cwd === options.workspaceMount || !request.cwd.startsWith(`${options.workspaceMount}/`) ? WorkspacePath.root : WorkspacePath.parse(request.cwd.slice(options.workspaceMount.length));
+    const run = await runPython({
+      assets: options.python.value,
+      workspace: subtreeFs(view.fs, options.workspaceMount),
+      sitePackages: subtreeFs(view.fs, options.sitePackages),
+      code,
+      cwd: typeof cwd === 'string' ? cwd : cwd.ok ? cwd.value : WorkspacePath.root,
+      limits: { wallMs: request.limits.wallMs, memoryBytes: request.limits.memoryBytes, outputBytes: request.limits.outputBytes },
+      nowMs: options.now,
+    });
+    options.fs.commit();
+    const end: ProcessEnd =
+      run.end.kind === 'Crashed' ? { kind: 'Killed', detail: `the interpreter failed: ${run.end.detail}` } : run.end.kind === 'Exited' ? { kind: 'Exited', code: run.end.code } : { kind: 'LimitExceeded', limit: run.end.limit };
+    return { end, stdout: run.stdout, stderr: run.stderr, value: none, changes: view.changes() };
+  }
+}

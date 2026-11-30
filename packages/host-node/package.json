@@ -3,8 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "bin": { "fwa": "./src/cli.ts" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "fwa": "./src/cli.ts"
+  },
   "dependencies": {
     "@fwa/core": "workspace:*",
     "@fwa/codec": "workspace:*",
@@ -12,6 +16,10 @@
     "@fwa/tools": "workspace:*",
     "@fwa/runtime": "workspace:*",
     "@fwa/workspace-host": "workspace:*",
-    "@fwa/wasm-tools": "workspace:*"
+    "@fwa/wasm-tools": "workspace:*",
+    "@fwa/python": "workspace:*",
+    "@fwa/codemode": "workspace:*",
+    "@fwa/provider-anthropic": "workspace:*",
+    "@fwa/provider-openai": "workspace:*"
   }
 }

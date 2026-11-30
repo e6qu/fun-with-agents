@@ -6,3 +6,4 @@ export * from './glob.ts';
 export * from './grep.ts';
 export * from './edit.ts';
 export * from './lines.ts';
+export * from './subtree.ts';

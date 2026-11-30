@@ -24,6 +24,12 @@ importers:
         specifier: workspace:*
         version: link:../core
 
+  packages/codemode:
+    dependencies:
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/core: {}
 
   packages/egress:
@@ -49,12 +55,24 @@ importers:
       '@fwa/codec':
         specifier: workspace:*
         version: link:../codec
+      '@fwa/codemode':
+        specifier: workspace:*
+        version: link:../codemode
       '@fwa/core':
         specifier: workspace:*
         version: link:../core
       '@fwa/egress':
         specifier: workspace:*
         version: link:../egress
+      '@fwa/provider-anthropic':
+        specifier: workspace:*
+        version: link:../provider-anthropic
+      '@fwa/provider-openai':
+        specifier: workspace:*
+        version: link:../provider-openai
+      '@fwa/python':
+        specifier: workspace:*
+        version: link:../python
       '@fwa/runtime':
         specifier: workspace:*
         version: link:../runtime
@@ -160,6 +178,15 @@ importers:
       '@fwa/core':
         specifier: workspace:*
         version: link:../core
+      '@fwa/python':
+        specifier: workspace:*
+        version: link:../python
+      '@fwa/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@fwa/wasm-tools':
+        specifier: workspace:*
+        version: link:../wasm-tools
       '@fwa/workspace-core':
         specifier: workspace:*
         version: link:../workspace-core

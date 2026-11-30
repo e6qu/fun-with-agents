@@ -1,0 +1,199 @@
+// The Workspace port on Node: the agent's side of the channel to the realm
+// process. It starts the realm confined (section 11), speaks newline-delimited
+// JSON with it, and parses every message it receives as untrusted input.
+//
+// The hard time limit is here (7.1): a program that outlives its limit by the
+// grace period gets the whole realm killed. Nothing committed is lost (S4);
+// the next request starts a fresh realm on the same database.
+
+import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { dirname } from 'node:path';
+import { createInterface } from 'node:readline';
+import { none, some } from '@fwa/core';
+import type { ExecRequest, FsReply, FsRequest, LayerId } from '@fwa/core';
+import { parseJson } from '@fwa/codec';
+import { realmMessage, realmRequest } from '@fwa/runtime';
+import type { HostCallRequest, ProcessResult, RealmMessageBody, RealmRequestBody, Workspace } from '@fwa/runtime';
+import { realmOptions } from './realm-options.ts';
+import type { RealmOptions } from './realm-options.ts';
+
+export interface NodeWorkspaceOptions {
+  /** The Node binary to run the realm with. */
+  readonly node: string;
+  /** The realm's entry module. */
+  readonly realmModule: string;
+  /** Directories the realm may read: its own code and the executor binaries. */
+  readonly readable: readonly string[];
+  readonly realm: RealmOptions;
+  /** Returns the script that defines a program's `tools` object (section 10). */
+  readonly prelude: () => string;
+  /** How long past its time limit a program may run before the realm is killed. */
+  readonly hardKillGraceMs: number;
+  /** Diagnostics the realm writes to its standard error. */
+  readonly diagnostics: (text: string) => void;
+}
+
+/**
+ * The flags that confine the realm (section 11): the permission model with
+ * read access to the realm's code and write access to its database directory
+ * only. Network, child processes, workers, native addons and WASI stay denied.
+ */
+export function confinement(options: Pick<NodeWorkspaceOptions, 'readable' | 'realm'>): readonly string[] {
+  const directory = dirname(options.realm.database);
+  return ['--permission', ...options.readable.map((path) => `--allow-fs-read=${path}`), `--allow-fs-read=${directory}`, `--allow-fs-write=${directory}`, '--no-warnings'];
+}
+
+interface Waiting {
+  readonly settle: (body: RealmMessageBody) => void;
+  readonly fail: (cause: Error) => void;
+  readonly hostCall: (call: HostCallRequest) => void;
+}
+
+interface Realm {
+  readonly child: ChildProcess;
+  readonly waiting: Map<number, Waiting>;
+  alive: boolean;
+}
+
+export interface Opened {
+  readonly workspace: NodeWorkspace;
+  readonly root: LayerId;
+  readonly database: 'Created' | 'Opened';
+}
+
+export class NodeWorkspace implements Workspace {
+  private readonly options: NodeWorkspaceOptions;
+  private realm: Promise<Realm>;
+  private nextId = 1;
+
+  private constructor(options: NodeWorkspaceOptions, realm: Promise<Realm>) {
+    this.options = options;
+    this.realm = realm;
+  }
+
+  /** Starts the realm and waits until it reports that it is contained and ready. */
+  static async open(options: NodeWorkspaceOptions): Promise<Opened> {
+    const started = NodeWorkspace.spawn(options);
+    const workspace = new NodeWorkspace(
+      options,
+      started.then((ready) => ready.realm),
+    );
+    const ready = await started;
+    return { workspace, root: ready.root, database: ready.database };
+  }
+
+  private static spawn(options: NodeWorkspaceOptions): Promise<{ readonly realm: Realm; readonly root: LayerId; readonly database: 'Created' | 'Opened' }> {
+    return new Promise((resolve, reject) => {
+      const args = [...confinement(options), options.realmModule, realmOptions.encode(options.realm)];
+      // An empty environment: no secret can be inherited (section 11).
+      const child = spawn(options.node, args, { env: {}, stdio: ['pipe', 'pipe', 'pipe'] });
+      const realm: Realm = { child, waiting: new Map(), alive: true };
+      let ready = false;
+
+      child.stderr?.on('data', (chunk: Buffer) => options.diagnostics(chunk.toString('utf8')));
+      const lines = createInterface({ input: child.stdout ?? process.stdin, crlfDelay: Infinity });
+      lines.on('line', (line) => {
+        const message = parseJson(realmMessage, line);
+        if (!message.ok) {
+          options.diagnostics(`realm sent something that does not parse at ${message.error.path}\n`);
+          return;
+        }
+        const { id, body } = message.value;
+        if (id === 0) {
+          if (body.kind === 'Ready' && !ready) {
+            ready = true;
+            resolve({ realm, root: body.root, database: body.database });
+          } else if (body.kind === 'Fault') {
+            if (!ready) reject(new Error(`the workspace realm refused to start: ${body.detail}`));
+            else options.diagnostics(`realm fault: ${body.detail}\n`);
+          }
+          return;
+        }
+        const waiting = realm.waiting.get(id);
+        if (waiting === undefined) return;
+        if (body.kind === 'HostCall') {
+          waiting.hostCall({ index: body.index, tool: body.tool, args: body.args });
+          return;
+        }
+        realm.waiting.delete(id);
+        waiting.settle(body);
+      });
+      child.on('exit', (code, signal) => {
+        realm.alive = false;
+        const cause = new Error(`the workspace realm ended (${signal ?? `exit code ${code}`})`);
+        if (!ready) reject(cause);
+        for (const waiting of realm.waiting.values()) waiting.fail(cause);
+        realm.waiting.clear();
+      });
+      child.on('error', (cause) => {
+        if (!ready) reject(cause);
+      });
+    });
+  }
+
+  private async current(): Promise<Realm> {
+    let realm = await this.realm;
+    if (!realm.alive) {
+      // Recovery of the realm is reopening its database (23.1).
+      this.realm = NodeWorkspace.spawn(this.options).then((ready) => ready.realm);
+      realm = await this.realm;
+    }
+    return realm;
+  }
+
+  private async request(body: RealmRequestBody, hostCall: (call: HostCallRequest) => void): Promise<RealmMessageBody> {
+    const realm = await this.current();
+    const id = this.nextId++;
+    return new Promise<RealmMessageBody>((resolve, reject) => {
+      realm.waiting.set(id, { settle: resolve, fail: reject, hostCall });
+      realm.child.stdin?.write(`${realmRequest.encode({ id, body })}\n`);
+    });
+  }
+
+  async fs(request: FsRequest): Promise<FsReply> {
+    const reply = await this.request({ kind: 'Fs', request }, () => undefined);
+    if (reply.kind === 'FsDone') return reply.reply;
+    throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
+  }
+
+  async exec(request: ExecRequest, onHostCall: (call: HostCallRequest) => void): Promise<ProcessResult> {
+    const realm = await this.current();
+    const empty = new Uint8Array(0);
+    // The hard limit: kill the realm (7.1).
+    const timer = setTimeout(() => realm.child.kill('SIGKILL'), request.limits.wallMs + this.options.hardKillGraceMs);
+    try {
+      const reply = await this.request({ kind: 'Exec', request, prelude: this.options.prelude() }, onHostCall);
+      if (reply.kind === 'ProcessDone') {
+        return {
+          end: reply.end,
+          stdout: reply.stdout.bytes,
+          stderr: reply.stderr.bytes,
+          value: reply.value.kind === 'Returned' ? some(reply.value.json) : none,
+          changes: reply.changes,
+        };
+      }
+      const detail = reply.kind === 'Fault' ? reply.detail : `unexpected reply ${reply.kind}`;
+      return { end: { kind: 'Killed', detail }, stdout: empty, stderr: empty, value: none, changes: [] };
+    } catch (cause) {
+      // The realm died under the program: a kill, reported as one. No file data is lost.
+      return { end: { kind: 'Killed', detail: cause instanceof Error ? cause.message : 'the workspace realm ended' }, stdout: empty, stderr: empty, value: none, changes: [] };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  hostReturn(execution: ExecRequest['execution'], index: number, result: Parameters<Workspace['hostReturn']>[2]): void {
+    void this.request({ kind: 'HostReturn', execution, index, result }, () => undefined).catch(() => undefined);
+  }
+
+  kill(execution: ExecRequest['execution']): void {
+    void this.request({ kind: 'Kill', execution }, () => undefined).catch(() => undefined);
+  }
+
+  /** Kills the realm process. There is no gentler way to stop it (K1). */
+  async terminate(): Promise<void> {
+    const realm = await this.realm.catch(() => undefined);
+    if (realm !== undefined && realm.alive) realm.child.kill('SIGKILL');
+  }
+}

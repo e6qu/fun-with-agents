@@ -1,0 +1,38 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import type { NodeWorkspaceOptions } from '../src/index.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+export const repoRoot = resolve(here, '../../..');
+const require = createRequire(join(repoRoot, 'packages/python/package.json'));
+const pyodide = dirname(require.resolve('pyodide/package.json'));
+
+export function tempDirectory(name: string): string {
+  return mkdtempSync(join(tmpdir(), `fwa-${name}-`));
+}
+
+export function workspaceOptions(directory: string, prelude: string, overrides: Partial<NodeWorkspaceOptions> = {}): NodeWorkspaceOptions {
+  return {
+    node: process.execPath,
+    realmModule: join(repoRoot, 'packages/host-node/src/realm-main.ts'),
+    readable: [repoRoot],
+    realm: {
+      database: join(directory, 'workspace.sqlite'),
+      pageCacheBytes: 8 * 1024 * 1024,
+      maxFileBytes: 64 * 1024 * 1024,
+      maxLayerDepth: 16,
+      stackBytes: 256 * 1024,
+      quickjsWasm: join(repoRoot, 'packages/wasm-tools/dist/quickjs.wasm'),
+      python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },
+      sitePackages: '/.agent/site-packages',
+      workspaceMount: '/workspace',
+    },
+    prelude: () => prelude,
+    hardKillGraceMs: 2_000,
+    diagnostics: (text) => process.stderr.write(text),
+    ...overrides,
+  };
+}
