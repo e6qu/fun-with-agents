@@ -523,6 +523,39 @@ they are the same rules.
 | Transport | `postMessage` | Process channel, WebSocket | RPC, hibernating WebSocket |
 | Wakeups | Timers while open | Timers | Alarms |
 
+### 7.4 The shell
+
+The shell is one more executor on the workspace thread, written in TypeScript. It has
+no native binaries: every command is built in. It is on only when configuration turns
+it on (T8); a role that lists `shell` while it is off is a start-up error.
+
+- **Command language:** words with single and double quotes and backslash escapes;
+  `$NAME`, `${NAME}`, `$?` and `$(command)`; `NAME=value` before a command or alone;
+  pipelines; `&&`, `||`, `;`, new lines and `!`; comments; the redirections `<`, `>`,
+  `>>`, `2>`, `2>>`, `2>&1` and `>&2`; here-documents (`<<WORD`, `<<-WORD`, a quoted
+  word for a literal body) and here-strings. An unquoted value splits at white
+  space; an unquoted pattern matches file names and stays as written when nothing
+  matches.
+- **Not in the language:** loops, conditions, functions, subshells and groups,
+  background jobs, backquotes, arithmetic, the `${NAME:-...}` forms, positional
+  parameters and other file descriptors. Each is refused by name with a pointer to
+  `run_code` and `run_python`; none is run as something else (principle 1).
+- **Commands:** `cat`, `ls`, `pwd`, `cd`, `mkdir`, `rm`, `rmdir`, `mv`, `cp`, `touch`,
+  `tee`, `echo`, `printf`, `head`, `tail`, `wc`, `grep`, `find`, `sort`, `uniq`,
+  `cut`, `tr`, `sed`, `xargs`, `seq`, `test` and `[`, `true`, `false`, `export`,
+  `unset`, `env`, `basename`, `dirname`, `which`, `type`, `command -v`, `exit` and
+  `help`. Each is a familiar subset of its POSIX namesake. An option a command does
+  not have is an error, never ignored. Regular expressions are JavaScript's.
+- **Files:** a command reads a file a piece at a time and a redirection writes
+  straight to the file, so a file is never held whole unless the command needs all
+  of it (`sort`, `sed`, `tail`), and then the memory ceiling bounds it. What passes
+  between two commands of a pipeline is held, within the same ceiling.
+- **Limits:** the same three as any program. A run past its time limit, its memory
+  ceiling or its output cap ends as such. The shell runs to its end on the
+  workspace thread without waiting on anything, so a kill takes effect only between
+  programs; its time limit is what ends a long run.
+- **Paths:** the same narrowed view as any program (L1).
+
 ## 8. Agent core and its imperative shell
 
 ### 8.1 Events

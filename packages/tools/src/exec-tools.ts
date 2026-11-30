@@ -38,7 +38,7 @@ interface ShellInput {
 }
 
 export const shell = coreTool<ShellInput>(
-  describe('shell', 'Mutating', 'Run a command line in the sandbox shell. Built-in commands only; there are no native binaries.'),
+  describe('shell', 'Mutating', 'Run a command line in the sandbox shell: built-in commands only (cat, ls, grep, find, sed, sort, head, wc and the like; `help` lists them), with pipes, redirections, && and ||, variables and $(...). There are no loops, no conditions and no native binaries: use run_code or run_python for those.'),
   fields<ShellInput>({ command: string }),
   (input, _context, tool) => ok({ kind: 'Exec', tool, program: { kind: 'Shell', command: input.command } }),
 );

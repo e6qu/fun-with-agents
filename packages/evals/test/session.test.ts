@@ -118,6 +118,32 @@ test('M2: code mode and Python run in the sandbox; calls from code go through th
   }
 });
 
+test('M2: the shell runs built-in commands in the sandbox under the same path rules, and can be switched off', async () => {
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('s1', 'shell', { command: 'mkdir -p src && printf "alpha\\nbeta\\nalpha\\n" > src/words.txt && sort src/words.txt | uniq -c | sort -rn | head -n 1' })),
+    reply(call('s2', 'shell', { command: 'echo no > /self/x; echo "status $?"; git status' })),
+    reply(say('Done.')),
+  ]);
+  const opened = await open(tempDirectory('shell'), config, scripted.provider);
+  try {
+    opened.session.send('Count the words.', 'Next');
+    await settled(opened);
+    assert.equal(toolResults(scripted.requests[1]!.items)[0], 'Ok: stdout:\n      2 alpha\n');
+    assert.equal(await readFile(opened, '/workspace/src/words.txt'), 'alpha\nbeta\nalpha\n');
+    const second = toolResults(scripted.requests[2]!.items)[1]!;
+    assert.match(second, /status 1/, '/self cannot be written from the shell either');
+    assert.match(second, /exit code 127/);
+    assert.match(second, /git: .*not.*command/i);
+  } finally {
+    await opened.workspace.terminate();
+  }
+
+  // Switched off, no role may list it: the configuration is refused at start (section 12).
+  const settings = JSON.parse(config);
+  settings.shell = 'off';
+  await assert.rejects(open(tempDirectory('shell-off'), JSON.stringify(settings), scriptedProvider('anthropic', []).provider), /names tool "shell", but shell is "off"/);
+});
+
 test('configuration: a deadline that could expire while a program is still within its own limit is refused', async () => {
   const refused = async (change: (settings: { deadlines: { exec: number; workspaceOp: number }; processLimits: { wallMs: number }; processKillGraceMs: number }) => void): Promise<string> => {
     const settings = JSON.parse(config);

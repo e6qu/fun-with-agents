@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { describeShellSyntaxError, hasGlobCharacters, parseShell } from '../src/index.ts';
+import type { Script, ShellSyntaxError } from '../src/index.ts';
+
+function script(text: string): Script {
+  const parsed = parseShell(text);
+  if (!parsed.ok) throw new Error(`"${text}" did not parse: ${describeShellSyntaxError(parsed.error)}`);
+  return parsed.value;
+}
+
+function refusal(text: string): ShellSyntaxError {
+  const parsed = parseShell(text);
+  if (parsed.ok) throw new Error(`"${text}" parsed, and should not have`);
+  return parsed.error;
+}
+
+test('T8: words, quotes and variables keep their kinds', () => {
+  const parsed = script(`echo plain 'single $x' "double $x" $x \${y} $?`);
+  const command = parsed.steps[0]?.pipeline.commands[0];
+  assert.ok(command !== undefined);
+  assert.deepEqual(
+    command.words.map((word) => word.parts.map((part) => part.kind)),
+    [['Bare'], ['Bare'], ['Literal'], ['Literal', 'Variable'], ['Variable'], ['Variable'], ['Status']],
+  );
+  const quoted = command.words[3]?.parts[1];
+  const bare = command.words[4]?.parts[0];
+  assert.ok(quoted?.kind === 'Variable' && quoted.quoted && quoted.name === 'x');
+  assert.ok(bare?.kind === 'Variable' && !bare.quoted);
+});
+
+test('T8: pipelines, connectors, negation and assignments', () => {
+  const parsed = script('A=1 B=two cmd | next && ! third || fourth; fifth\nsixth # a comment');
+  assert.deepEqual(
+    parsed.steps.map((step) => [step.connector, step.pipeline.negated, step.pipeline.commands.length]),
+    [
+      ['Then', false, 2],
+      ['And', true, 1],
+      ['Or', false, 1],
+      ['Then', false, 1],
+      ['Then', false, 1],
+    ],
+  );
+  const first = parsed.steps[0]?.pipeline.commands[0];
+  assert.deepEqual(first?.assignments.map((assignment) => assignment.name), ['A', 'B']);
+  assert.equal(parsed.steps[4]?.pipeline.commands[0]?.words.length, 1, 'the comment is not a word');
+});
+
+test('T8: redirections', () => {
+  const command = script('cmd < in > out 2>> log 2>&1 >&2 <<< "text"').steps[0]?.pipeline.commands[0];
+  assert.ok(command !== undefined);
+  assert.deepEqual(
+    command.redirects.map((redirect) => (redirect.kind === 'Out' ? `${redirect.stream}:${redirect.mode}` : redirect.kind)),
+    ['In', 'Stdout:Truncate', 'Stderr:Append', 'ErrToOut', 'OutToErr', 'Text'],
+  );
+});
+
+test('T8: a here-document is the lines up to its word, and the rest of the line still parses', () => {
+  const parsed = script('cat <<END | wc -l\none $x\ntwo\nEND\necho after');
+  assert.equal(parsed.steps.length, 2);
+  const cat = parsed.steps[0]?.pipeline.commands[0];
+  assert.equal(parsed.steps[0]?.pipeline.commands.length, 2);
+  const body = cat?.redirects[0];
+  assert.ok(body?.kind === 'Text');
+  assert.ok(body.text.parts.some((part) => part.kind === 'Variable'), 'an unquoted word leaves variables live');
+
+  const literal = script("cat <<'END'\n$x stays\nEND").steps[0]?.pipeline.commands[0]?.redirects[0];
+  assert.ok(literal?.kind === 'Text');
+  assert.ok(literal.text.parts.every((part) => part.kind === 'Literal'), 'a quoted word makes the body literal');
+
+  assert.equal(refusal('cat <<END\nnever closed').kind, 'Syntax');
+});
+
+test('T8: command substitution nests', () => {
+  const command = script('echo "$(cat $(echo name))" $(pwd)').steps[0]?.pipeline.commands[0];
+  const inner = command?.words[1]?.parts[0];
+  assert.ok(inner?.kind === 'Substitution' && inner.quoted);
+  const nested = inner.script.steps[0]?.pipeline.commands[0]?.words[1]?.parts[0];
+  assert.ok(nested?.kind === 'Substitution' && !nested.quoted);
+});
+
+test('principle 1: what the language does not have is refused by name, never run as something else', () => {
+  const cases: readonly (readonly [string, RegExp])[] = [
+    ['if true; then echo x; fi', /if/],
+    ['for f in *; do echo $f; done', /for/],
+    ['while true; do :; done', /while/],
+    ['sleep 1 &', /background/],
+    ['echo `pwd`', /backquote/i],
+    ['(cd x; ls)', /subshell|group|\(/i],
+    ['{ ls; }', /group|\{/i],
+    ['echo $((1 + 2))', /arithmetic/i],
+    ['echo ${x:-fallback}', /\$\{/],
+    ['echo $1', /parameter/i],
+    ['cmd 3> file', /descriptor|3/i],
+    ['f() { ls; }', /function|\(/i],
+  ];
+  for (const [text, hint] of cases) {
+    const error = refusal(text);
+    assert.equal(error.kind, 'Unsupported', `${text}: ${describeShellSyntaxError(error)}`);
+    assert.match(describeShellSyntaxError(error), hint, text);
+  }
+});
+
+test('a syntax fault says where', () => {
+  for (const text of ['echo "open', "echo 'open", 'echo $(open', 'ls |', '| ls', 'ls &&', 'cat <']) {
+    const error = refusal(text);
+    assert.equal(error.kind, 'Syntax', `${text}: ${describeShellSyntaxError(error)}`);
+    assert.ok(error.at >= 0 && error.at <= text.length);
+  }
+});
+
+test('an empty line and a comment are an empty script', () => {
+  assert.equal(script('').steps.length, 0);
+  assert.equal(script('  # nothing here\n\n').steps.length, 0);
+});
+
+test('file-name patterns are recognised by their characters', () => {
+  assert.ok(hasGlobCharacters('*.ts'));
+  assert.ok(hasGlobCharacters('a?c'));
+  assert.ok(hasGlobCharacters('[ab]'));
+  assert.ok(!hasGlobCharacters('plain.ts'));
+});

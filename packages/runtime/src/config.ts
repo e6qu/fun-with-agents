@@ -67,6 +67,8 @@ export interface Config {
   readonly rootRole: RoleName;
   /** Calling style per tool source (T2). */
   readonly sources: readonly ToolSourceStyle[];
+  /** Whether the `shell` tool may be given to any role (T8). A sandbox parameter. */
+  readonly shell: 'on' | 'off';
   readonly hooks: readonly HookConfig[];
   readonly egress: EgressParameters;
   readonly secrets: { readonly store: 'Environment'; readonly names: readonly SecretSource[] };
@@ -196,6 +198,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   roles: nonEmptyList(roleDefinition),
   rootRole: wire.roleName,
   sources: list(fields<ToolSourceStyle>({ source: wire.toolSource, style: oneOf(['Direct', 'CodeMode']) })),
+  shell: oneOf(['on', 'off']),
   hooks: list(hookConfig),
   egress: egressParameters,
   secrets: fields({ store: oneOf(['Environment']), names: list(fields<SecretSource>({ id: wire.secretId, variable: string })) }),
@@ -243,6 +246,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
       if (!manifest.some((descriptor) => descriptor.name === tool)) {
         problems.push(`role "${role.name}" names tool "${tool}", which is not in this host's manifest`);
       }
+      if (tool === 'shell' && config.shell === 'off') problems.push(`role "${role.name}" names tool "shell", but shell is "off"`);
     }
   }
   for (const descriptor of manifest) {

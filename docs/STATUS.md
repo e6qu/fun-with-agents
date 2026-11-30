@@ -13,6 +13,9 @@ On Node 26, from source:
 - The workspace in a confined child process: the SQLite filesystem with layers,
   QuickJS for code mode, Pyodide for Python, time, memory and output limits, and the
   hard kill.
+- The shell: a command language with pipes, redirections, here-documents, variables
+  and command substitution, and about forty built-in commands, all working on the
+  SQLite filesystem under the caller's path rules and the program limits.
 - The egress proxy in front of all traffic, model calls included, attaching secrets
   by destination and redacting them from responses.
 - Claude and OpenAI through their official SDKs.
@@ -124,7 +127,7 @@ V12 are only partly measured.
 |---|---|
 | M0 | Repo and CI workflow in place. Spikes done for V2, V3 (Chromium), V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow has not run yet: GitHub has kept every run queued. |
 | M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Not done: the browser host, the relay, the evaluation harness beyond the tests, a run against live models. |
-| M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. Not done: the shell and its command language, WASI tools, the host-side package `install` tool (its pure parts exist in `python`), numpy through the agent end to end. |
+| M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language work on Node. Not done: WASI tools, the host-side package `install` tool (its pure parts exist in `python`), numpy through the agent end to end. |
 | M3 | Compaction, offload, and the fact graph with its tools, vocabulary and map view work on Node. Not done: the two code indexers and `facts_index`, configured injection of fact queries into context (F7), the system graph (F8), memory tools, handoff mode, prompt-cache measurements, and the with/without-facts cost comparison. |
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Not done: model-judged checks (such results come back unverified), a kill test at every node boundary of a workflow, and the cost comparison against a single-agent baseline (MA16). |
 | M5 to M8 | Not started. |

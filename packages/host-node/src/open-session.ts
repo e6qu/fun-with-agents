@@ -30,7 +30,7 @@ const repoRoot = resolve(here, '../../..');
 
 /** The Node host's manifest (P7): every tool this build can run. The shell is not among them. */
 export function nodeToolRegistry(): ToolRegistry<ToolHost & FactsHost> {
-  return createRegistry<ToolHost & FactsHost>([...fileTools, ...execTools.filter((tool) => tool.descriptor.name !== 'shell'), ...delegationTools, ...agentTools, ...factsTools]);
+  return createRegistry<ToolHost & FactsHost>([...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools]);
 }
 
 /** Tools a program cannot call: those that start programs, and those that start or steer other agents. */

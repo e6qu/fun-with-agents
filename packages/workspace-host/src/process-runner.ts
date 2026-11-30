@@ -10,6 +10,7 @@ import type { PythonAssets } from '@fwa/python';
 import { QuickJs } from '@fwa/wasm-tools';
 import type { HostCallSettlement, WasmModule } from '@fwa/wasm-tools';
 import { subtreeFs } from '@fwa/workspace-core';
+import { runShell } from './shell.ts';
 import type { WorkspaceFs } from './workspace-fs.ts';
 
 export interface ProcessDone {
@@ -288,15 +289,27 @@ export class ProcessRunner {
       case 'Python':
         return this.runPythonProgram(request, program.code);
       case 'Shell':
-        // P7: an executor that is not in the manifest is an error, never a substitute.
-        return {
-          end: { kind: 'Killed', detail: 'this host has no shell executor' },
-          stdout: new Uint8Array(0),
-          stderr: new Uint8Array(0),
-          value: none,
-          changes: [],
-        };
+        return this.runShellProgram(request, program.command);
     }
+  }
+
+  /**
+   * The shell (T8) runs to its end on this thread: its commands are built in
+   * and synchronous, so a kill cannot reach it while it runs. Its own time
+   * limit, checked as it works, is what ends a long run.
+   */
+  private runShellProgram(request: ExecRequest, command: string): ProcessDone {
+    const { options } = this;
+    const view = tracking(guarded(options.fs.view(request.layer), request.access, options.sitePackages));
+    const run = runShell({
+      fs: view.fs,
+      cwd: request.cwd,
+      command,
+      limits: { wallMs: request.limits.wallMs, memoryBytes: request.limits.memoryBytes, outputBytes: request.limits.outputBytes },
+      now: options.now,
+    });
+    options.fs.commit();
+    return { end: run.end, stdout: run.stdout, stderr: run.stderr, value: none, changes: view.changes() };
   }
 
   private async runJavaScript(request: ExecRequest, source: string, prelude: string): Promise<ProcessDone> {

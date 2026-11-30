@@ -20,6 +20,7 @@
         "todo",
         "run_code",
         "run_python",
+        "shell",
         "web_fetch",
         "spawn",
         "spawn_workflow",
@@ -105,6 +106,7 @@
         "move",
         "run_code",
         "run_python",
+        "shell",
         "todo"
       ],
       "paths": [
@@ -315,7 +317,8 @@
         "facts_search",
         "facts_vocabulary",
         "run_code",
-        "run_python"
+        "run_python",
+        "shell"
       ],
       "paths": [
         {
@@ -360,6 +363,7 @@
       "style": "Direct"
     }
   ],
+  "shell": "on",
   "hooks": [],
   "egress": {
     "rules": [

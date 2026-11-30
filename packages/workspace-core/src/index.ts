@@ -7,3 +7,4 @@ export * from './grep.ts';
 export * from './edit.ts';
 export * from './lines.ts';
 export * from './subtree.ts';
+export * from './shell-syntax.ts';
