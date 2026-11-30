@@ -4,6 +4,7 @@
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { startAgent } from '../../src/web/agent.ts';
-import { installHooks } from './hooks.ts';
+import { installHooks, noteAnswers } from './hooks.ts';
 
+noteAnswers();
 startAgent({ providers: [anthropicProvider(), openaiProvider()], opened: installHooks([]) });
