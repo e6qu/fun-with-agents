@@ -62,6 +62,9 @@ export function nodeHost(): RuntimeHost {
         '--permission',
         ...[...code, ...binaries, directory].map((path) => `--allow-fs-read=${path}`),
         `--allow-fs-write=${directory}`,
+        // No eval and no Function from text: Pyodide hands Python real JavaScript objects, whose
+        // constructors reach Function. Without code generation that route plants nothing (H1).
+        '--disallow-code-generation-from-strings',
         '--no-warnings',
       ];
     },
