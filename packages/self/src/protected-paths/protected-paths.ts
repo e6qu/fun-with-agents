@@ -56,6 +56,10 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: '**/held-out/**', covers: 'held-out tasks', agent: 'Refused' },
   { pattern: '**/heldout/**', covers: 'held-out tasks', agent: 'Refused' },
   { pattern: '**/eval-results/**', covers: 'evaluation results', agent: 'Refused' },
+  // How a proposal's evidence is asked for and read (17.3): the evaluators the command line builds. An agent that
+  // could change these could change what its next change is judged by.
+  { pattern: 'packages/runtime/src/evaluation/**', covers: 'evaluation harness and graders', agent: 'Refused' },
+  { pattern: 'packages/host-node/src/evaluation/**', covers: 'evaluation harness and graders', agent: 'Refused' },
   // CI configuration and the scripts CI runs.
   { pattern: '.github/**', covers: 'CI configuration', agent: 'Refused' },
   { pattern: 'scripts/**', covers: 'CI configuration', agent: 'Refused' },

@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { hashText, none, some } from '@fwa/core';
 import type { ModelRequest } from '@fwa/core';
 import type { EvaluationOutcome, ReviewAspect } from '@fwa/self';
+import type { Config, EvaluationPort } from '@fwa/runtime';
+import { parseSessionConfig } from '@fwa/host-node/assemble';
 import { wire } from '@fwa/codec';
 import { DEFAULT_EXAMPLE, EXAMPLE_REPOSITORY, REVIEWER_ROLES, TEST_SECRETS, call, exampleConfig, reply, say, scriptedEvaluation, scriptedProviderByAgent } from '../src/index.ts';
 import type { ScriptedEvaluation, ScriptedReply } from '../src/index.ts';
@@ -32,13 +34,17 @@ export type Scripts = {
   readonly 'main.4': ScriptedReply[];
 };
 
-export interface Proposing {
+/** A session in `propose` mode, whatever its evidence comes from. */
+export interface ProposalSession {
   readonly opened: Opened;
   readonly scripts: Scripts;
   readonly host: FakeRepositoryHost;
-  readonly evaluation: ScriptedEvaluation;
   readonly requestsOf: (agent: string) => readonly ModelRequest[];
   readonly everyRequest: () => string;
+}
+
+export interface Proposing extends ProposalSession {
+  readonly evaluation: ScriptedEvaluation;
 }
 
 /** A session in `propose` mode. The scripts start empty and are filled turn by turn, as the test learns ids from the results. */
@@ -51,8 +57,27 @@ export async function proposing(name: string, outcome: (base: string, commit: st
   return { opened, scripts, host, evaluation, requestsOf: scripted.requestsOf, everyRequest: () => JSON.stringify(scripted.requests) };
 }
 
+/**
+ * A session in `propose` mode with `configText`, whose evidence comes from the
+ * port `evaluation` makes of the parsed configuration, and whose network is
+ * what `network` makes of the repository host's stand-in.
+ */
+export async function proposingWith(
+  name: string,
+  configText: string,
+  network: (host: FakeRepositoryHost) => typeof fetch,
+  evaluation: (config: Config) => EvaluationPort,
+): Promise<ProposalSession> {
+  const scripts: Scripts = { main: [], 'main.1': [], 'main.2': [], 'main.3': [], 'main.4': [] };
+  const scripted = scriptedProviderByAgent('anthropic', scripts);
+  const host = fakeRepositoryHost({ ...EXAMPLE_REPOSITORY, token: TEST_SECRETS.FWA_REPOSITORY_TOKEN, stateFile: none, applied: () => undefined });
+  const port = evaluation(parseSessionConfig(configText));
+  const opened = await openEvaluated(tempDirectory(name), configText, scripted.provider, network(host), TEST_SECRETS, some(port));
+  return { opened, scripts, host, requestsOf: scripted.requestsOf, everyRequest: () => JSON.stringify(scripted.requests) };
+}
+
 /** Sends a user message and waits for the main agent to finish the turn. */
-export async function turn(session: Proposing, prompt: string, replies: readonly ScriptedReply[]): Promise<void> {
+export async function turn(session: ProposalSession, prompt: string, replies: readonly ScriptedReply[]): Promise<void> {
   session.scripts.main.push(...replies);
   session.opened.session.send(prompt, 'Next');
   // The agent is stopped from the turn before; wait until this message is in the log.
@@ -66,21 +91,21 @@ export async function turn(session: Proposing, prompt: string, replies: readonly
 }
 
 /** What the main agent was told its tool calls returned, in order. */
-export function told(session: Proposing): string[] {
+export function told(session: ProposalSession): string[] {
   const requests = session.requestsOf('main');
   const last = requests[requests.length - 1];
   return last === undefined ? [] : toolResults(last.items);
 }
 
 /** The sequence number of the result of the main agent's call `id`. */
-export function resultSeq(session: Proposing, id: string): number {
+export function resultSeq(session: ProposalSession, id: string): number {
   const found = log(session.opened).find((event) => event.kind === 'tool_result' && event.ref.kind === 'Model' && event.ref.call === id);
   if (found === undefined) throw new Error(`no result of call ${id}`);
   return found.seq;
 }
 
 /** Turn 1: the agent meets a fault in its own behaviour and records it, with the sequence from its log. */
-export async function recordTheBug(session: Proposing): Promise<string> {
+export async function recordTheBug(session: ProposalSession): Promise<string> {
   await turn(session, 'Look for a fault in yourself and record it.', [
     reply(call('b1', 'read_file', { path: 'missing.txt' })),
     reply(
@@ -102,7 +127,7 @@ export async function recordTheBug(session: Proposing): Promise<string> {
 }
 
 /** Turn 2: the checkout, the regression case first, then the change, and a run in the sandbox. */
-export async function prepareTheChange(session: Proposing, record: string, source: string): Promise<{ readonly proposal: string; readonly root: string }> {
+export async function prepareTheChange(session: ProposalSession, record: string, source: string): Promise<{ readonly proposal: string; readonly root: string }> {
   const proposal = `${record}.1`;
   const root = `/proposals/${proposal}`;
   await turn(session, 'Propose a fix for it.', [

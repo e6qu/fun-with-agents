@@ -1,7 +1,7 @@
 // Tools that run programs in the sandbox, and the web fetch tool. The core
 // turns each into a workspace or egress effect.
 
-import { err, ok, textPayload } from '@fwa/core';
+import { WorkspacePath, err, ok, textPayload } from '@fwa/core';
 import type { HttpHeader, HttpMethod, Option, Result, ToolInvocation } from '@fwa/core';
 import { fields, list, oneOf, optional, string } from '@fwa/codec';
 import { parseHttpsUrl } from '@fwa/egress';
@@ -68,6 +68,40 @@ export const runCommand = coreTool<CommandInput>(
     ok({ kind: 'Exec', tool, program: { kind: 'Wasi', tool: input.command, args: input.args, stdin: input.stdin.kind === 'Some' ? input.stdin.value : '' } }),
 );
 
+interface TestsInput {
+  readonly root: string;
+  readonly files: readonly string[];
+}
+
+/**
+ * The repository's tests in the sandbox (18.3 step 5, V11): test files written
+ * for `node:test`, run in the JavaScript engine with the TypeScript compiler,
+ * reading only. What a test may import is what the engine has.
+ */
+export const runTests = coreTool<TestsInput>(
+  describe(
+    'run_tests',
+    'Mutating',
+    'Run TypeScript test files written for node:test and node:assert in the sandbox, as the repository\'s own tests are. `root` is a checkout of the repository: an import of @fwa/<name> is read from root/packages/<name>/src/index.ts. A test may import relative paths, @fwa/<name>, node:test and node:assert (or node:assert/strict), and nothing else; it has no timers, files, network or processes, so the tests of the pure packages run and those of the shell do not. Reports each test as ok or FAIL with its message, and each file that could not be loaded with why. The run fails unless every test passed. It reads, and writes nothing.',
+  ),
+  fields<TestsInput>(
+    { root: string, files: list(string) },
+    { root: 'The checkout whose packages the tests import, such as /proposals/<proposal>.', files: 'The test files to run, such as <root>/packages/core/test/agent.test.ts.' },
+  ),
+  (input, context, tool) => {
+    const root = WorkspacePath.resolve(context.workingDirectory, input.root);
+    if (!root.ok) return err(`root "${input.root}": expected ${root.error.expected}`);
+    const files: WorkspacePath[] = [];
+    for (const file of input.files) {
+      const resolved = WorkspacePath.resolve(context.workingDirectory, file);
+      if (!resolved.ok) return err(`path "${file}": expected ${resolved.error.expected}`);
+      files.push(resolved.value);
+    }
+    if (files.length === 0) return err('name at least one test file');
+    return ok({ kind: 'Exec', tool, program: { kind: 'Tests', root: root.value, files } });
+  },
+);
+
 interface FetchInput {
   readonly url: string;
   readonly method: Option<HttpMethod>;
@@ -104,4 +138,4 @@ export const webFetch = coreTool<FetchInput>(
   },
 );
 
-export const execTools: readonly CoreTool[] = [runCode, runPython, shell, runCommand, webFetch];
+export const execTools: readonly CoreTool[] = [runCode, runPython, shell, runCommand, runTests, webFetch];

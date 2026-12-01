@@ -9,4 +9,5 @@ export * from './grade-session.ts';
 export * from './live.ts';
 export * from './regression.ts';
 export * from './run.ts';
+export * from './proposal.ts';
 export * from './cli.ts';

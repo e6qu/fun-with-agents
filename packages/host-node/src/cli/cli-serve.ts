@@ -35,6 +35,8 @@ export async function serve(runtime: RuntimeHost, line: CommandLine): Promise<nu
   const fanout = new NoticeFanout();
   const opened = await openForCommandLine(
     runtime,
+    // `serve` is a Node command, so a `Local` evaluator's harness runs on this same binary.
+    { kind: 'Node', binary: process.execPath },
     line.config,
     line.directory,
     (notice) => {

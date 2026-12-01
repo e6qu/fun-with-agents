@@ -1,5 +1,5 @@
 // The evaluation commands on Node.
-// usage: node packages/evals/protected/harness/cli-node.ts <run | compare | report | summary> <options>
+// usage: node packages/evals/protected/harness/cli-node.ts <run | compare | report | summary | verdict | proposal> <options>
 
 import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';

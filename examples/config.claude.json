@@ -22,6 +22,7 @@
         "run_python",
         "shell",
         "run_command",
+        "run_tests",
         "install",
         "git_fetch",
         "git_push",
@@ -126,6 +127,7 @@
         "run_python",
         "shell",
         "run_command",
+        "run_tests",
         "install",
         "todo"
       ],
@@ -355,7 +357,8 @@
         "run_code",
         "run_python",
         "shell",
-        "run_command"
+        "run_command",
+        "run_tests"
       ],
       "paths": [
         {

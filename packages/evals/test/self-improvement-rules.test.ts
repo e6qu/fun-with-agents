@@ -244,13 +244,19 @@ function code(text: string): string {
 }
 
 test('X7, X9: the self-improvement modules hold no request that merges, approves or moves a branch, start no program, and change no setting', () => {
-  const modules = [...sourcesOf('runtime/src/improve'), ...sourcesOf('self/src')];
-  assert.ok(modules.length >= 15);
+  const modules = [...sourcesOf('runtime/src/improve'), ...sourcesOf('runtime/src/evaluation'), ...sourcesOf('self/src')];
+  assert.ok(modules.length >= 16);
+  // 17.3: starting the evaluation workflow is the one dispatch, named where the requests are listed and where it is sent.
+  assert.deepEqual(
+    modules.filter(({ text }) => /\/dispatches\b/.test(code(text))).map(({ file }) => file),
+    ['runtime/src/evaluation/github-actions.ts', 'self/src/proposal/repository-rules.ts'],
+  );
   for (const { file, text } of modules) {
     const body = code(text);
-    // The only methods sent are GET and POST; the paths are the seven of `repositoryRequests`.
+    // The only methods sent are GET and POST; the paths are those of `repositoryRequests`.
     assert.doesNotMatch(body, /['"`](PUT|PATCH|DELETE)['"`]/, `${file} names a method that changes what exists`);
-    assert.doesNotMatch(body, /\/(merge|merges|reviews|update-branch|contents|dispatches|protection)\b/, `${file} names a path that merges, approves or writes to a branch`);
+    assert.doesNotMatch(body, /\/(merge|merges|reviews|update-branch|contents|protection)\b/, `${file} names a path that merges, approves or writes to a branch`);
+    assert.doesNotMatch(body.replaceAll('/actions/workflows/${settings.workflow}', '').replaceAll('/actions/workflows/${evaluator.workflow}', ''), /\/workflows\/[^$]/, `${file} names a workflow other than the configured one`);
     assert.doesNotMatch(body, /graphql/i, file);
     // No git binary and no other program (18.3): nothing here can start a process or open a connection of its own.
     assert.doesNotMatch(body, /node:child_process|node:net|node:http|node:fs|Deno\.|\bfetch\(/, `${file} reaches outside the ports it is given`);

@@ -168,6 +168,13 @@ export type Program =
    */
   | { readonly kind: 'Plugin'; readonly module: WorkspacePath; readonly tool: string; readonly input: string }
   /**
+   * Test files written for `node:test`, run in the JavaScript engine by a
+   * fixed program of the host (18.3 step 5, V11). `root` is the checkout whose
+   * `packages/<name>/src` an `@fwa/<name>` import is read from. The program
+   * reads; it writes nothing.
+   */
+  | { readonly kind: 'Tests'; readonly root: WorkspacePath; readonly files: readonly WorkspacePath[] }
+  /**
    * One run of a WASI tool (D5, 7.4): `tool` names a binary of the host, never
    * a file in the workspace. `args` are its arguments after its name, and
    * `stdin` is what it reads as standard input. The shell runs the same tools

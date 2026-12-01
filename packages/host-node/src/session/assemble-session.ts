@@ -60,6 +60,7 @@ const EXEC_TOOLS = [
   'run_python',
   'shell',
   'run_command',
+  'run_tests',
   'install',
   'git_fetch',
   'git_push',

@@ -17,5 +17,6 @@ if (process.argv[2] === 'relay') {
     },
   );
 } else {
-  runCli(nodeHost(), { kind: 'Serves', usage: `${SERVE_USAGE}\n\n${RELAY_USAGE}`, serve });
+  // A `Local` evaluator's harness is a Node program: it runs on this same binary.
+  runCli(nodeHost(), { kind: 'Serves', usage: `${SERVE_USAGE}\n\n${RELAY_USAGE}`, serve }, { kind: 'Node', binary: process.execPath });
 }

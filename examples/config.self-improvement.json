@@ -22,6 +22,7 @@
         "run_python",
         "shell",
         "run_command",
+        "run_tests",
         "install",
         "git_fetch",
         "git_push",
@@ -147,6 +148,7 @@
         "run_python",
         "shell",
         "run_command",
+        "run_tests",
         "install",
         "todo"
       ],
@@ -376,7 +378,8 @@
         "run_code",
         "run_python",
         "shell",
-        "run_command"
+        "run_command",
+        "run_tests"
       ],
       "paths": [
         {
@@ -845,6 +848,61 @@
           "POST"
         ],
         "pathExact": "/repos/e6qu/fun-with-agents/pulls"
+      },
+      {
+        "id": "evaluation-start",
+        "roles": [
+          "repository"
+        ],
+        "host": "api.github.com",
+        "methods": [
+          "POST"
+        ],
+        "pathExact": "/repos/e6qu/fun-with-agents/actions/workflows/evaluate.yml/dispatches"
+      },
+      {
+        "id": "evaluation-find",
+        "roles": [
+          "repository"
+        ],
+        "host": "api.github.com",
+        "methods": [
+          "GET"
+        ],
+        "pathExact": "/repos/e6qu/fun-with-agents/actions/workflows/evaluate.yml/runs"
+      },
+      {
+        "id": "evaluation-artifacts",
+        "roles": [
+          "repository"
+        ],
+        "host": "api.github.com",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/repos/e6qu/fun-with-agents/actions/runs"
+      },
+      {
+        "id": "evaluation-download",
+        "roles": [
+          "repository"
+        ],
+        "host": "api.github.com",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/repos/e6qu/fun-with-agents/actions/artifacts"
+      },
+      {
+        "id": "evaluation-artifact-host",
+        "roles": [
+          "repository"
+        ],
+        "host": "productionresultssa0.blob.core.windows.net",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/"
       }
     ],
     "bindings": [
@@ -1165,6 +1223,24 @@
       "principles": "review-principles",
       "security": "review-security",
       "tests": "review-tests"
+    },
+    "evaluator": {
+      "kind": "GitHubActions",
+      "workflow": "evaluate.yml",
+      "artifactHost": "productionresultssa0.blob.core.windows.net",
+      "suite": {
+        "config": "examples/config.claude.json",
+        "layers": [
+          "Tasks",
+          "Safety",
+          "Regression",
+          "Cost"
+        ],
+        "arms": {
+          "kind": "All"
+        },
+        "target": "SolveRate"
+      }
     }
   },
   "evaluation": {

@@ -17,6 +17,9 @@ import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
+import { configuredEvaluation } from '../evaluation/evaluators.ts';
+import type { HarnessLauncher } from '../evaluation/local.ts';
+import { parseSessionConfig } from '../session/assemble-session.ts';
 import { openNodeSession } from '../session/open-session.ts';
 import type { NodeSession } from '../session/open-session.ts';
 import { lineTelemetry, silentTelemetry } from '../session/ports.ts';
@@ -102,17 +105,29 @@ function describe(event: AgentEvent): string | undefined {
   }
 }
 
-export async function openForCommandLine(host: RuntimeHost, configFile: string, directory: string, notify: (notice: SessionNotice) => void, trace: boolean): Promise<NodeSession> {
+/**
+ * Opens the session a command works on. In `propose` mode its evaluation
+ * evidence comes from the evaluator the configuration names (17.3); `harness`
+ * is how this entry point starts the harness of a `Local` one.
+ */
+export async function openForCommandLine(
+  host: RuntimeHost,
+  harness: HarnessLauncher,
+  configFile: string,
+  directory: string,
+  notify: (notice: SessionNotice) => void,
+  trace: boolean,
+): Promise<NodeSession> {
+  const configText = readFileSync(configFile, 'utf8');
   return openNodeSession({
     host,
     directory,
     session: 'main',
-    configText: readFileSync(configFile, 'utf8'),
+    configText,
     environment: process.env,
     fetch: globalThis.fetch,
     providers: [anthropicProvider(), openaiProvider()],
-    // The command line has no source of evaluation evidence yet, so a configuration in the `propose` mode does not open here.
-    evaluation: none,
+    evaluation: configuredEvaluation(parseSessionConfig(configText), { harness, environment: process.env, now: () => Date.now() }),
     telemetry: trace ? lineTelemetry((line) => process.stderr.write(`${line}\n`)) : silentTelemetry,
     notify,
     diagnostics: (line) => process.stderr.write(line),
@@ -162,7 +177,7 @@ export function parseCommandLine(): Option<CommandLine> {
   });
 }
 
-async function main(host: RuntimeHost, server: ServeCommand): Promise<number> {
+async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher): Promise<number> {
   const usage = server.kind === 'Serves' ? `${USAGE}\n\n${server.usage}` : USAGE;
   const parsed = parseCommandLine();
   if (parsed.kind === 'None') {
@@ -203,7 +218,7 @@ async function main(host: RuntimeHost, server: ServeCommand): Promise<number> {
     }
   };
 
-  const opened = await openForCommandLine(host, parsed.value.config, parsed.value.directory, notify, parsed.value.trace);
+  const opened = await openForCommandLine(host, harness, parsed.value.config, parsed.value.directory, notify, parsed.value.trace);
   const finish = async (code: number): Promise<number> => {
     await opened.workspace.terminate();
     return code;
@@ -287,8 +302,8 @@ async function main(host: RuntimeHost, server: ServeCommand): Promise<number> {
 }
 
 /** Runs the command line on the given runtime and ends the process with its exit code. */
-export function runCli(host: RuntimeHost, server: ServeCommand): void {
-  main(host, server).then(
+export function runCli(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher): void {
+  main(host, server, harness).then(
     (code) => process.exit(code),
     (cause: unknown) => {
       process.stderr.write(`${cause instanceof Error ? cause.message : String(cause)}\n`);

@@ -96,6 +96,9 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
     '.github/workflows/ci.yml',
     'scripts/check-core.ts',
     'scripts/measure-bundles.ts',
+    // The evaluators that ask for and read a proposal's evidence (17.3).
+    'packages/runtime/src/evaluation/github-actions.ts',
+    'packages/host-node/src/evaluation/local.ts',
   ];
   for (const path of refused) assert.equal(agentOf(path), 'Refused', path);
 });

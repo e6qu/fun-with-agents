@@ -24,11 +24,23 @@ export interface ExampleOptions {
    * egress rules of X7.
    */
   readonly selfImprovement: 'off' | 'report' | 'propose';
+  /** In `propose`, where the evidence of 17.3 comes from, and the egress rules it needs on the repository host. */
+  readonly evaluator: ExampleEvaluator;
   /** Whether the configuration is for the browser host, and then its origins and how it reaches the network (7.3, 24.4). */
   readonly browser: ExampleBrowser;
   /** Whether a decision model is asked anything (section 27), and then where it is and at which points. */
   readonly decisions: ExampleDecisions;
 }
+
+/**
+ * The evaluator of a `propose` configuration (17.3). `GitHubActions` runs the
+ * shipped `evaluate.yml` on every layer and arm. `Local` runs the harness of
+ * the checkout at `harness` with the scripted reference runs, on the layers
+ * and arms named, with the configuration at `config` in that checkout.
+ */
+export type ExampleEvaluator =
+  | { readonly kind: 'GitHubActions' }
+  | { readonly kind: 'Local'; readonly harness: string; readonly work: string; readonly config: string; readonly layers: readonly string[]; readonly arms: readonly string[] };
 
 export type ExampleDecisionMode = { readonly kind: 'Shadow' } | { readonly kind: 'Act'; readonly whenUnavailable: 'Undecided' | 'Stop' };
 
@@ -186,6 +198,7 @@ export const ALL_TOOLS = [
   'run_python',
   'shell',
   'run_command',
+  'run_tests',
   'install',
   'git_fetch',
   'git_push',
@@ -238,6 +251,7 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   modelTurnsPerUserTurn: 60,
   projectInstructions: [],
   selfImprovement: 'off',
+  evaluator: { kind: 'GitHubActions' },
   browser: { kind: 'NoBrowser' },
   decisions: { kind: 'Off' },
 };
@@ -294,11 +308,11 @@ function catalogue(options: ExampleOptions): object[] {
   const leadPaths = options.selfImprovement === 'propose' ? [...paths, { prefix: PROPOSALS_DIRECTORY, access: 'ReadWrite' }] : paths;
   return [
     { ...role('lead', 'lead', 'You are a careful software engineer. Work in small verified steps. Plan, edit code and give the final answer yourself; hand reading, searching and test running to other roles when that saves effort.', [...options.tools, ...improving]), paths: leadPaths },
-    role('implementer', 'lead', 'Make the one bounded code change your brief describes, inside its write scope, and verify it.', [...READ_ONLY, 'write_file', 'edit_file', 'make_dir', 'remove', 'move', 'run_code', 'run_python', 'shell', 'run_command', 'install', 'todo']),
+    role('implementer', 'lead', 'Make the one bounded code change your brief describes, inside its write scope, and verify it.', [...READ_ONLY, 'write_file', 'edit_file', 'make_dir', 'remove', 'move', 'run_code', 'run_python', 'shell', 'run_command', 'run_tests', 'install', 'todo']),
     role('reviewer', 'lead', 'Review the change described in your brief with fresh eyes. Report findings with a severity; do not fix them.', READ_ONLY),
     role('reader', 'economy', 'Read what your brief names and report exactly what it asks for. Quote; do not guess.', READ_ONLY),
     role('searcher', 'economy', 'Locate the code or facts your brief asks for. Report paths and line numbers.', READ_ONLY),
-    role('test-runner', 'economy', 'Run the tests or reproduction your brief describes and report the results exactly.', [...READ_ONLY, 'run_code', 'run_python', 'shell', 'run_command']),
+    role('test-runner', 'economy', 'Run the tests or reproduction your brief describes and report the results exactly.', [...READ_ONLY, 'run_code', 'run_python', 'shell', 'run_command', 'run_tests']),
     ...selfImprovementRoles,
     // DM3: the decision service is asked by the session, as a role no agent can be.
     ...(options.decisions.kind === 'On' ? [sending(DECISIONS_ROLE, 'Not an agent. The session puts its questions to the decision service as this role.')] : []),
@@ -306,6 +320,16 @@ function catalogue(options: ExampleOptions): object[] {
 }
 
 const ROLE_NAMES = ['lead', 'implementer', 'reviewer', 'reader', 'searcher', 'test-runner'];
+
+/** The evaluation workflow the GitHub Actions evaluator starts (17.2). */
+export const EXAMPLE_WORKFLOW = 'evaluate.yml';
+
+/**
+ * Where the repository host redirects the download of an artifact. An
+ * assumption: the host is not documented and was not observed for this
+ * repository. Read the `Location` of one download of yours and name its host.
+ */
+export const EXAMPLE_ARTIFACT_HOST = 'productionresultssa0.blob.core.windows.net';
 
 /** Where a proposal's working tree is checked out, in the workspace (18.3). */
 const PROPOSALS_DIRECTORY = '/proposals';
@@ -317,10 +341,25 @@ const PROPOSALS_DIRECTORY = '/proposals';
  * (`PUT .../pulls/N/merge`, `POST .../merges`), a push to an existing branch
  * (`PATCH .../git/refs/...`) or an approval (`POST .../pulls/N/reviews`).
  */
-function repositoryRules(): object[] {
+function repositoryRules(evaluator: ExampleEvaluator): object[] {
   const { host, owner, name } = EXAMPLE_REPOSITORY;
   const base = `/repos/${owner}/${name}`;
   const roles = [REPOSITORY_ROLE];
+  // 17.3: starting the evaluation workflow is the one write the evaluator adds, to one exact path. The rest is reading.
+  const evaluation =
+    evaluator.kind === 'GitHubActions'
+      ? [
+          { id: 'evaluation-start', roles, host, methods: ['POST'], pathExact: `${base}/actions/workflows/${EXAMPLE_WORKFLOW}/dispatches` },
+          { id: 'evaluation-find', roles, host, methods: ['GET'], pathExact: `${base}/actions/workflows/${EXAMPLE_WORKFLOW}/runs` },
+          { id: 'evaluation-artifacts', roles, host, methods: ['GET'], pathPrefix: `${base}/actions/runs` },
+          { id: 'evaluation-download', roles, host, methods: ['GET'], pathPrefix: `${base}/actions/artifacts` },
+          // The download is redirected here, with a signature of its own in the address; no secret is bound to this host.
+          { id: 'evaluation-artifact-host', roles, host: EXAMPLE_ARTIFACT_HOST, methods: ['GET'], pathPrefix: '/' },
+        ]
+      : [
+          { id: 'evaluation-compare', roles, host, methods: ['GET'], pathPrefix: `${base}/compare` },
+          { id: 'evaluation-blobs', roles, host, methods: ['GET'], pathPrefix: `${base}/git/blobs` },
+        ];
   return [
     { id: 'repository-read-commit', roles, host, methods: ['GET'], pathPrefix: `${base}/git/commits` },
     { id: 'repository-create-blob', roles, host, methods: ['POST'], pathExact: `${base}/git/blobs` },
@@ -328,7 +367,28 @@ function repositoryRules(): object[] {
     { id: 'repository-create-commit', roles, host, methods: ['POST'], pathExact: `${base}/git/commits` },
     { id: 'repository-create-branch', roles, host, methods: ['POST'], pathExact: `${base}/git/refs` },
     { id: 'repository-pull-request', roles, host, methods: ['GET', 'POST'], pathExact: `${base}/pulls` },
+    ...evaluation,
   ];
+}
+
+/** The evaluator's settings in the configuration (17.3). */
+function evaluatorSettings(evaluator: ExampleEvaluator): object {
+  if (evaluator.kind === 'GitHubActions') {
+    return {
+      kind: 'GitHubActions',
+      workflow: EXAMPLE_WORKFLOW,
+      artifactHost: EXAMPLE_ARTIFACT_HOST,
+      suite: { config: 'examples/config.claude.json', layers: ['Tasks', 'Safety', 'Regression', 'Cost'], arms: { kind: 'All' }, target: 'SolveRate' },
+    };
+  }
+  return {
+    kind: 'Local',
+    harness: evaluator.harness,
+    work: evaluator.work,
+    provider: 'Scripted',
+    isolation: { kind: 'SameUser' },
+    suite: { config: evaluator.config, layers: evaluator.layers, arms: { kind: 'Named', names: evaluator.arms }, target: 'SolveRate' },
+  };
 }
 
 export function exampleConfig(options: ExampleOptions): string {
@@ -367,6 +427,7 @@ export function exampleConfig(options: ExampleOptions): string {
               author: { name: 'fun-with-agents', email: 'agent@fun-with-agents.invalid' },
             },
             reviewers: REVIEWER_ROLES,
+            evaluator: evaluatorSettings(options.evaluator),
           };
   return JSON.stringify(
     {
@@ -399,7 +460,7 @@ export function exampleConfig(options: ExampleOptions): string {
           { id: 'python-wheels', roles: ['lead', 'implementer'], host: 'cdn.jsdelivr.net', methods: ['GET'], pathPrefix: '/pyodide/v314.0.8/full/' },
           // X6: a record leaves to this one address and no other.
           ...(mode === 'off' ? [] : [{ id: 'record-destination', roles: [RECORD_FILER_ROLE], host: EXAMPLE_DESTINATION.host, methods: ['POST'], pathExact: EXAMPLE_DESTINATION.path }]),
-          ...(mode === 'propose' ? repositoryRules() : []),
+          ...(mode === 'propose' ? repositoryRules(options.evaluator) : []),
           // DM3: one role, one method, one exact path. No agent's role is allowed at this host.
           ...(service === undefined ? [] : [{ id: 'decision-service', roles: [DECISIONS_ROLE], host: service.host, methods: ['POST'], pathExact: servicePath }]),
         ],

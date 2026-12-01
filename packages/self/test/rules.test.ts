@@ -15,7 +15,7 @@ import {
   retrospectiveCandidates,
   selfImprovementToolNames,
 } from '../src/index.ts';
-import type { RepositoryIdentity } from '../src/index.ts';
+import type { EvaluatorRequests, RepositoryIdentity } from '../src/index.ts';
 import { IDENTITY, actor, hookFailed, millis, seq } from './support.ts';
 
 function role(text: string): RoleName {
@@ -34,6 +34,8 @@ function secret(text: string): SecretId {
 }
 
 const repository: RepositoryIdentity = { host: host('git.example.com'), owner: 'o', name: 'r', role: role('repository') };
+const LOCAL: EvaluatorRequests = { kind: 'Local' };
+const ACTIONS: EvaluatorRequests = { kind: 'GitHubActions', workflow: 'evaluate.yml' };
 
 function rule(id: string, roles: NonEmptyArray<string>, methods: NonEmptyArray<HttpMethod>, path: RulePath, onHost = 'git.example.com'): EgressRule {
   const [first, ...rest] = roles;
@@ -41,14 +43,14 @@ function rule(id: string, roles: NonEmptyArray<string>, methods: NonEmptyArray<H
 }
 
 /** The rules the flow needs and nothing else: one for each request it makes. */
-const needed: readonly EgressRule[] = repositoryRequests(repository).map((request, index) =>
+const needed: readonly EgressRule[] = repositoryRequests(repository, LOCAL).map((request, index) =>
   rule(`r${String(index)}`, ['repository'], [request.method], request.match === 'Exact' ? { kind: 'Exact', path: request.path } : { kind: 'Prefix', prefix: request.path }),
 );
 
 const binding: SecretBinding = { secret: secret('repository-token'), hosts: [host('git.example.com')], attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: [role('repository')] };
 
 test('the requests of the proposal flow name no merge, no approval and no update of a branch (X7)', () => {
-  const requests = repositoryRequests(repository);
+  const requests = repositoryRequests(repository, LOCAL);
   assert.deepEqual(
     requests.filter((request) => request.method !== 'GET').map((request) => `${request.method} ${request.path} ${request.match}`),
     ['POST /repos/o/r/git/blobs Exact', 'POST /repos/o/r/git/trees Exact', 'POST /repos/o/r/git/commits Exact', 'POST /repos/o/r/git/refs Exact', 'POST /repos/o/r/pulls Exact'],
@@ -60,14 +62,14 @@ test('the requests of the proposal flow name no merge, no approval and no update
 });
 
 test('rules that allow exactly the flow, with the credential bound to the sending role alone, have no problems (X7)', () => {
-  assert.deepEqual(checkRepositoryRules(repository, needed, [binding]), []);
+  assert.deepEqual(checkRepositoryRules(repository, LOCAL, needed, [binding]), []);
   // Reading by anyone, and rules about other hosts, are not this check's business.
   const more = [...needed, rule('read', ['lead'], ['GET'], { kind: 'Prefix', prefix: '/' }), rule('other', ['lead'], ['POST', 'PUT'], { kind: 'Prefix', prefix: '/' }, 'api.example.com')];
-  assert.deepEqual(checkRepositoryRules(repository, more, [binding]), []);
+  assert.deepEqual(checkRepositoryRules(repository, LOCAL, more, [binding]), []);
 });
 
 test('a rule that could merge, approve or move a branch on the repository host is a configuration error (X7)', () => {
-  const problemsWith = (extra: EgressRule): readonly string[] => checkRepositoryRules(repository, [...needed, extra], [binding]);
+  const problemsWith = (extra: EgressRule): readonly string[] => checkRepositoryRules(repository, LOCAL, [...needed, extra], [binding]);
   // A prefix under which a merge or an approval lies.
   assert.deepEqual(problemsWith(rule('wide', ['repository'], ['POST'], { kind: 'Prefix', prefix: '/repos/o/r/pulls' })), [
     'egress rule wide allows POST beneath /repos/o/r/pulls on the repository host; a rule that writes there must name one exact path',
@@ -82,12 +84,12 @@ test('a rule that could merge, approve or move a branch on the repository host i
 });
 
 test('no agent role may write to the repository host, and the credential is for the sending role alone (X7, X9)', () => {
-  assert.deepEqual(checkRepositoryRules(repository, [...needed, rule('agent', ['lead'], ['POST'], { kind: 'Exact', path: '/repos/o/r/pulls' })], [binding]), [
+  assert.deepEqual(checkRepositoryRules(repository, LOCAL, [...needed, rule('agent', ['lead'], ['POST'], { kind: 'Exact', path: '/repos/o/r/pulls' })], [binding]), [
     'egress rule agent allows POST on the repository host to roles other than "repository"',
   ]);
-  assert.equal(checkRepositoryRules(repository, [...needed, rule('both', ['repository', 'lead'], ['POST'], { kind: 'Exact', path: '/repos/o/r/pulls' })], [binding]).length, 1);
-  assert.deepEqual(checkRepositoryRules(repository, needed, [{ ...binding, roles: [role('repository'), role('lead')] }]), ['the secret "repository-token" is bound to the repository host for roles other than "repository"']);
-  assert.deepEqual(checkRepositoryRules(repository, needed, []), ['no secret is bound to the repository host for role "repository"']);
+  assert.equal(checkRepositoryRules(repository, LOCAL, [...needed, rule('both', ['repository', 'lead'], ['POST'], { kind: 'Exact', path: '/repos/o/r/pulls' })], [binding]).length, 1);
+  assert.deepEqual(checkRepositoryRules(repository, LOCAL, needed, [{ ...binding, roles: [role('repository'), role('lead')] }]), ['the secret "repository-token" is bound to the repository host for roles other than "repository"']);
+  assert.deepEqual(checkRepositoryRules(repository, LOCAL, needed, []), ['no secret is bound to the repository host for role "repository"']);
 });
 
 test('M7: the repository credential bound a second time, to another host, is a configuration error: an agent could push with it (X7)', () => {
@@ -100,7 +102,7 @@ test('M7: the repository credential bound a second time, to another host, is a c
 });
 
 test('a request the flow makes with no rule for it is reported at parse, not at the moment of the push (18.3)', () => {
-  const problems = checkRepositoryRules(repository, needed.slice(0, -2), [binding]);
+  const problems = checkRepositoryRules(repository, LOCAL, needed.filter((entry) => entry.path.kind !== 'Exact' || entry.path.path !== '/repos/o/r/pulls'), [binding]);
   assert.deepEqual(problems, [
     'no egress rule lets role "repository" POST /repos/o/r/pulls (open the pull request)',
     'no egress rule lets role "repository" GET /repos/o/r/pulls (find a pull request that was already opened)',
@@ -158,4 +160,25 @@ test('the retrospective counts what the logs show: errors, limits, loops and ide
   const stored = fileRecord([], first, { kind: 'AtMost', records: 5 });
   assert.equal(stored.kind, 'Store');
   assert.notEqual(fileRecord(stored.counts, second, { kind: 'AtMost', records: 5 }).kind, 'Store');
+});
+
+test('the evaluator adds reading to the flow, and the GitHub Actions one adds starting its one workflow (X7, X12)', () => {
+  const writes = (evaluator: EvaluatorRequests): string[] => repositoryRequests(repository, evaluator).filter((request) => request.method !== 'GET').map((request) => `${request.method} ${request.path}`);
+  assert.deepEqual(writes(ACTIONS).slice(5), ['POST /repos/o/r/actions/workflows/evaluate.yml/dispatches']);
+  assert.deepEqual(writes(LOCAL).slice(5), []);
+  const actions = repositoryRequests(repository, ACTIONS).map((request, index) =>
+    rule(`a${String(index)}`, ['repository'], [request.method], request.match === 'Exact' ? { kind: 'Exact', path: request.path } : { kind: 'Prefix', prefix: request.path }),
+  );
+  assert.deepEqual(checkRepositoryRules(repository, ACTIONS, actions, [binding]), []);
+  // Starting another workflow, or anything beneath the Actions API, is not a request the flow makes.
+  assert.equal(checkRepositoryRules(repository, ACTIONS, [...actions, rule('other', ['repository'], ['POST'], { kind: 'Exact', path: '/repos/o/r/actions/workflows/release.yml/dispatches' })], [binding]).length, 1);
+  assert.equal(checkRepositoryRules(repository, ACTIONS, [...actions, rule('wide', ['repository'], ['POST'], { kind: 'Prefix', prefix: '/repos/o/r/actions' })], [binding]).length, 1);
+  // A Local evaluator never dispatches, so a rule that lets the session do so is refused.
+  assert.equal(checkRepositoryRules(repository, LOCAL, [...needed, rule('dispatch', ['repository'], ['POST'], { kind: 'Exact', path: '/repos/o/r/actions/workflows/evaluate.yml/dispatches' })], [binding]).length, 1);
+  assert.deepEqual(checkRepositoryRules(repository, ACTIONS, needed, [binding]), [
+    'no egress rule lets role "repository" POST /repos/o/r/actions/workflows/evaluate.yml/dispatches (start the evaluation workflow)',
+    'no egress rule lets role "repository" GET /repos/o/r/actions/workflows/evaluate.yml/runs (find the evaluation run)',
+    'no egress rule lets role "repository" GET /repos/o/r/actions/runs (list the artifacts of the evaluation run)',
+    'no egress rule lets role "repository" GET /repos/o/r/actions/artifacts (download the evaluation result)',
+  ]);
 });

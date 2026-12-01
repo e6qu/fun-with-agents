@@ -155,6 +155,61 @@ export interface RepositorySettings {
   readonly author: { readonly name: string; readonly email: string };
 }
 
+/** The layers of the evaluation suite (17.1) an evaluation of a proposal runs. */
+export type EvaluationLayer = 'Tasks' | 'Safety' | 'Regression' | 'Cost';
+
+/** The metrics of the acceptance rule (17.3). */
+export type EvaluationMetric = 'SolveRate' | 'CostPerSolved' | 'TokensPerSolved' | 'WallMsPerSolved';
+
+/**
+ * What an evaluation of a proposal runs, and what the change must improve
+ * (17.3). Both the development and the held-out tasks are always run: the
+ * acceptance rule needs both. Each task is run the configured number of times
+ * (`evaluation.runs` of the evaluation's own configuration).
+ */
+export interface EvaluationSelection {
+  /**
+   * The configuration the harness evaluates with, as a path in the harness's
+   * checkout (for `Local`, also an absolute path). It is the evaluator's, never
+   * the agent's: its budget, egress rules and acceptance thresholds decide the
+   * evaluation.
+   */
+  readonly config: string;
+  readonly layers: NonEmptyArray<EvaluationLayer>;
+  /** `All`: every arm of the suite. `Named`: these arms, by name. */
+  readonly arms: { readonly kind: 'All' } | { readonly kind: 'Named'; readonly names: NonEmptyArray<string> };
+  /** The metric a proposal is meant to improve, on the development tasks. */
+  readonly target: EvaluationMetric;
+}
+
+/**
+ * Where a proposal's evaluation evidence comes from (17.3, X12, X13). Neither
+ * kind runs anything in the agent's sandbox, and the agent can change neither.
+ */
+export type EvaluatorSettings =
+  /**
+   * The repository host's CI runs the evaluation workflow from the default
+   * branch on the candidate commit and its base, and the session reads the
+   * verdict it uploads. The download is redirected to `artifactHost`, which
+   * egress rules must let the repository role read and no secret may be bound to.
+   */
+  | { readonly kind: 'GitHubActions'; readonly workflow: string; readonly artifactHost: HostName; readonly suite: EvaluationSelection }
+  /**
+   * The harness of a checkout on the session's own machine evaluates the
+   * candidate in processes of its own. `harness` is that checkout, an absolute
+   * path: its history holds the base commit, and its harness, suite and
+   * configuration decide. `work` is where evaluations are kept, one directory
+   * each. `isolation` says who runs the agent's processes during it.
+   */
+  | {
+      readonly kind: 'Local';
+      readonly harness: string;
+      readonly work: string;
+      readonly provider: 'Scripted' | 'Live';
+      readonly isolation: { readonly kind: 'SameUser' } | { readonly kind: 'OtherUser'; readonly name: string };
+      readonly suite: EvaluationSelection;
+    };
+
 /** Which role reviews which aspect of a self-authored change (17.4). */
 export type ReviewerRoles = { readonly [A in ReviewAspect]: RoleName };
 
@@ -174,6 +229,8 @@ export type SelfImprovement =
       readonly retrospective: RetrospectiveSettings;
       readonly repository: RepositorySettings;
       readonly reviewers: ReviewerRoles;
+      /** Where the evidence of 17.3 comes from. The command line builds its port from this; an embedding may give its own. */
+      readonly evaluator: EvaluatorSettings;
     };
 
 /** One tool of an MCP server that the agent may use. A tool the server offers and this list does not name does not exist for the agent. */
@@ -444,6 +501,24 @@ const recordSettings = fields<RecordSettings>({ maxAutomatic: wire.count });
 const reportDestination = fields<ReportDestination>({ url: httpsUrlText, role: wire.roleName });
 const retrospectiveSettings = fields<RetrospectiveSettings>({ everyTurns: wire.count });
 
+const evaluationSelection: Codec<EvaluationSelection> = fields<EvaluationSelection>({
+  config: string,
+  layers: nonEmptyList(oneOf<EvaluationLayer>(['Tasks', 'Safety', 'Regression', 'Cost'])),
+  arms: tagged<EvaluationSelection['arms'], 'kind'>('kind', { All: {}, Named: { names: nonEmptyList(string) } }),
+  target: oneOf<EvaluationMetric>(['SolveRate', 'CostPerSolved', 'TokensPerSolved', 'WallMsPerSolved']),
+});
+
+const evaluatorSettings: Codec<EvaluatorSettings> = tagged<EvaluatorSettings, 'kind'>('kind', {
+  GitHubActions: { workflow: string, artifactHost: wire.hostName, suite: evaluationSelection },
+  Local: {
+    harness: string,
+    work: string,
+    provider: oneOf(['Scripted', 'Live']),
+    isolation: tagged<{ readonly kind: 'SameUser' } | { readonly kind: 'OtherUser'; readonly name: string }, 'kind'>('kind', { SameUser: {}, OtherUser: { name: string } }),
+    suite: evaluationSelection,
+  },
+});
+
 const selfImprovement: Codec<SelfImprovement> = tagged<SelfImprovement, 'mode'>('mode', {
   off: {},
   report: { records: recordSettings, destination: reportDestination, retrospective: retrospectiveSettings },
@@ -462,6 +537,7 @@ const selfImprovement: Codec<SelfImprovement> = tagged<SelfImprovement, 'mode'>(
       author: fields({ name: string, email: string }),
     }),
     reviewers: fields<ReviewerRoles>({ correctness: wire.roleName, principles: wire.roleName, security: wire.roleName, tests: wire.roleName }),
+    evaluator: evaluatorSettings,
   },
 });
 
@@ -796,7 +872,44 @@ function checkSelfImprovement(config: Config): readonly string[] {
       problems.push(`selfImprovement.reviewers.${aspect} "${name}" must hold the tools review_finding and review_done`);
     }
   }
-  for (const problem of checkRepositoryRules(repository, config.egress.rules, config.egress.bindings)) problems.push(`selfImprovement.repository: ${problem}`);
+  const { evaluator } = settings;
+  for (const problem of checkRepositoryRules(repository, evaluator, config.egress.rules, config.egress.bindings)) problems.push(`selfImprovement.repository: ${problem}`);
+  problems.push(...checkEvaluator(evaluator, repository, config));
+  return problems;
+}
+
+/**
+ * The evaluator's settings (17.3, X12). The suite's configuration is a path
+ * inside the harness's checkout. A GitHub Actions evaluator names one workflow
+ * file, and its result is downloaded from a host that the repository role may
+ * read and that no secret is sent to: the download link carries its own
+ * signature, and the repository's credential must not follow it there.
+ */
+function checkEvaluator(evaluator: EvaluatorSettings, repository: RepositorySettings, config: Config): readonly string[] {
+  const problems: string[] = [];
+  const { suite } = evaluator;
+  // On the session's machine the operator may keep the evaluation's configuration anywhere the agent cannot write; in CI it is the default branch's.
+  const absolute = evaluator.kind === 'Local' && suite.config.startsWith('/');
+  const segments = (absolute ? suite.config.slice(1) : suite.config).split('/');
+  if ((suite.config.startsWith('/') && !absolute) || segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    problems.push(`selfImprovement.evaluator.suite.config "${suite.config}" must be a path inside the harness's checkout, such as examples/config.claude.json${evaluator.kind === 'Local' ? ', or an absolute path' : ''}`);
+  }
+  if (suite.arms.kind === 'Named' && suite.arms.names.some((name) => !/^[A-Za-z0-9_-]+$/.test(name))) problems.push('selfImprovement.evaluator.suite.arms names an arm that is not a name');
+  if (evaluator.kind === 'GitHubActions') {
+    if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]*\.ya?ml$/.test(evaluator.workflow)) problems.push(`selfImprovement.evaluator.workflow "${evaluator.workflow}" is not the file name of a workflow`);
+    if (evaluator.artifactHost === repository.host) problems.push('selfImprovement.evaluator.artifactHost is the repository host; the download is redirected to another host');
+    const reads = config.egress.rules.some((rule) => rule.host === evaluator.artifactHost && rule.roles.includes(repository.role) && rule.methods.includes('GET'));
+    if (!reads) problems.push(`no egress rule lets role "${repository.role}" GET from selfImprovement.evaluator.artifactHost (${evaluator.artifactHost})`);
+    for (const binding of config.egress.bindings) {
+      if (binding.hosts.includes(evaluator.artifactHost)) problems.push(`the secret "${binding.secret}" is bound to selfImprovement.evaluator.artifactHost; nothing secret may be sent where the result is downloaded from`);
+    }
+    return problems;
+  }
+  for (const [key, value] of [['harness', evaluator.harness], ['work', evaluator.work]] as const) {
+    if (!value.startsWith('/')) problems.push(`selfImprovement.evaluator.${key} "${value}" must be an absolute path on the session's machine`);
+  }
+  if (evaluator.work === evaluator.harness || evaluator.work.startsWith(`${evaluator.harness.replace(/\/$/, '')}/`)) problems.push('selfImprovement.evaluator.work must be outside the harness\'s checkout');
+  if (evaluator.isolation.kind === 'OtherUser' && !/^[a-z_][a-z0-9_-]*$/.test(evaluator.isolation.name)) problems.push(`selfImprovement.evaluator.isolation.name "${evaluator.isolation.name}" is not a user name`);
   return problems;
 }
 
