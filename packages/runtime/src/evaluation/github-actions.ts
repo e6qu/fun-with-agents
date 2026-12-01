@@ -17,7 +17,7 @@ import type { HttpMethod, Option, Result } from '@fwa/core';
 import { fields, integer, list, optional, parseJson, string, boolean } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { describeDenial } from '@fwa/egress';
-import { extractZipEntry, readZipDirectory } from '@fwa/python';
+import { extractZipEntry, readZipDirectory } from '@fwa/python/install';
 import { evaluationVerdictCodec } from '@fwa/self';
 import type { EvaluationOutcome, EvaluationSummary } from '@fwa/self';
 import type { EvaluatorSettings, RepositorySettings } from '../config/config.ts';
