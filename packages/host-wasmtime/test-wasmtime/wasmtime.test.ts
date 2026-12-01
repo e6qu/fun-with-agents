@@ -46,15 +46,18 @@ test('P5: the realm component imports its database and WASI, and no network; onl
   assert.ok(!agent.some((name) => name.startsWith('wasi:sockets')));
 });
 
-test('P5: programs have no executor in the component and say so; the typed file tools and the shell built-ins work', { timeout: 900_000 }, async () => {
+test('P5: programs have no executor in the component and say so; the shell built-ins work; the egress proxy decides inside the agent', { timeout: 900_000 }, async () => {
   const directory = tempDirectory('exec');
-  const run = await session(directory, writeConfig(directory, config), [
+  const withWeb = JSON.parse(config);
+  withWeb.egress.rules.push({ id: 'web', roles: ['lead'], host: 'example.com', methods: ['GET'], pathPrefix: '/' });
+  const run = await session(directory, writeConfig(directory, JSON.stringify(withWeb)), [
     script(
       [
         { call: 'c1', tool: 'run_code', args: { code: 'return 1 + 1;' } },
         { call: 'c2', tool: 'run_python', args: { code: 'print(1)' } },
         { call: 'c3', tool: 'shell', args: { command: 'echo made > made.txt && cat made.txt' } },
         { call: 'c4', tool: 'run_command', args: { command: 'awk', args: ['BEGIN { print 1 }'] } },
+        { call: 'c5', tool: 'web_fetch', args: { url: 'https://example.com/' } },
       ],
       [{ say: 'Noted.' }],
     ),
@@ -66,6 +69,14 @@ test('P5: programs have no executor in the component and say so; the typed file 
   assert.match(results[1] ?? '', /this host has no Python executor/);
   assert.match(results[2] ?? '', /made/);
   assert.match(results[3] ?? '', /no such tool|This host has no tools/);
+  // The proxy in the agent component asks the host for the secrets it scans responses for. None was passed
+  // to this run (no --secret), so it refuses the request before anything reaches wasi:http, and says so (E6, E8).
+  const denied = run.events.filter((event) => event.kind === 'policy_denied').map((event) => JSON.stringify(event['denial']));
+  assert.deepEqual(denied, ['{"kind":"Egress","denial":{"kind":"SecretUnavailable","secret":"model-key"}}']);
+  const records = run.events.filter((event) => event.kind === 'egress_request').map((event) => JSON.stringify(event['record']));
+  assert.equal(records.length, 1);
+  assert.match(records[0] ?? '', /"rule":\{"kind":"Matched","id":"web"\}/);
+  assert.match(records[0] ?? '', /"disposition":\{"kind":"Denied","denial":\{"kind":"SecretUnavailable","secret":"model-key"\}\}/);
 });
 
 test('P5: a configuration with a program hook does not open where the agent has no QuickJS', { timeout: 900_000 }, async () => {

@@ -335,6 +335,8 @@ def run_session(arguments):
 
     store = wasmtime.Store(shared)
     store.set_wasi(wasi_config())
+    # The agent alone has outbound HTTP; its egress proxy is the only code in it that holds the way out.
+    store.set_wasi_http()
     instance = timings.measure('agent.instantiate', lambda: linker.instantiate(store, agent_component))
     opening = record(**{'session': arguments.session, 'config': config_text, 'self-bundle': self_bundle, 'pyodide-lock': pyodide_lock})
     out = sys.stdout
