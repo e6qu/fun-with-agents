@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, Count, ExecutionId, JUDGE_QUESTION, absurd, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, none, programAccess, some, stopExchange, textPayload, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   InjectedData,
   MailBody,
@@ -31,7 +31,6 @@ import type {
   JudgeFile,
   IndexedLanguage,
   LayerId,
-  Millis,
   ModelFailure,
   ModelRequest,
   Option,
@@ -698,7 +697,7 @@ export class Session {
     const zero = this.deps.timers.now();
     return {
       id: parameters.self,
-      actor: makeAgent(parameters, zeroMillis(zero)),
+      actor: makeAgent(parameters, zero),
       messages: wire.agentMessage,
       events: wire.agentEvent,
       eventVersion: wire.EVENT_SCHEMA_VERSION,
@@ -1106,12 +1105,28 @@ export class Session {
       this.span('chat', started, attributes);
       // Principle 2: the identical request may be repeated a bounded number of
       // times under the same idempotency key. Nothing else is tried.
+      const failure: Result<AssistantMessage, ModelFailure> = result.error.kind === 'ProviderError' ? { ok: false, error: { ...result.error, retried } } : result;
       if (signal.aborted || !retryable(result.error) || retried >= config.modelRetries) {
         this.aborts.delete(effect);
-        return result.error.kind === 'ProviderError' ? { ok: false, error: { ...result.error, retried } } : result;
+        return failure;
       }
       retried++;
-      await new Promise<void>((resolve) => timers.after(500 * 2 ** (retried - 1), resolve));
+      // Once nobody waits for the answer, the wait ends and the request is not repeated.
+      await new Promise<void>((resolve) => {
+        const cancel = timers.after(500 * 2 ** (retried - 1), resolve);
+        signal.addEventListener(
+          'abort',
+          () => {
+            cancel();
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      if (signal.aborted) {
+        this.aborts.delete(effect);
+        return failure;
+      }
     }
   }
 
@@ -1175,11 +1190,16 @@ export class Session {
       selfState: (agent) => wire.agentState.encode(this.agent(agent).runner.state),
       selfEvents: (agent, fromSeq, limit, kind: Option<string>) => {
         const lines: string[] = [];
-        for (const stored of store.readEvents(agent, fromSeq, Number.MAX_SAFE_INTEGER)) {
-          if (kind.kind === 'Some' && stored.kind !== kind.value) continue;
-          // A checkpoint repeats the whole state; it is named, not shown.
-          lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : stored.body);
-          if (lines.length >= limit) break;
+        // Read a page at a time, so that the first few lines of a long log do not load all of it.
+        for (let from = fromSeq; lines.length < limit; from += EVENT_PAGE) {
+          const page = store.readEvents(agent, from, from + EVENT_PAGE - 1);
+          for (const stored of page) {
+            if (kind.kind === 'Some' && stored.kind !== kind.value) continue;
+            // A checkpoint repeats the whole state; it is named, not shown.
+            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : stored.body);
+            if (lines.length >= limit) break;
+          }
+          if (page.length < EVENT_PAGE) break;
         }
         return lines.join('\n');
       },
@@ -1201,11 +1221,8 @@ export class Session {
   }
 }
 
-function zeroMillis(now: Millis): Millis {
-  return now;
-}
-
-import { EventSeq, MicroUsd } from '@fwa/core';
+/** How many events `self_events` reads from the store at a time. */
+const EVENT_PAGE = 256;
 
 function microUsd(value: number): MicroUsd {
   if (MicroUsd.is(value)) return value;

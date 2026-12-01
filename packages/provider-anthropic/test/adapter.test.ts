@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Count, EffectId, MicroUsd, ModelName, ToolName, textPayload, utf8Decode } from '@fwa/core';
+import { CallId, Count, EffectId, MicroUsd, ModelName, TokenCount, ToolName, textPayload, utf8Decode } from '@fwa/core';
 import type { ModelRequest, Payload, ToolInvocation } from '@fwa/core';
 import { fields, string } from '@fwa/codec';
 import { PLACEHOLDER_KEY, anthropicProvider } from '../src/index.ts';
@@ -44,7 +44,6 @@ const request: ModelRequest = {
   ],
 };
 
-import { CallId, TokenCount } from '@fwa/core';
 function callId(text: string) {
   return CallId.parse(text);
 }
