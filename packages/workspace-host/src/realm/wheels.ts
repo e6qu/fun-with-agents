@@ -5,7 +5,7 @@
 
 import { WorkspacePath, describeFsError, hashBytes } from '@fwa/core';
 import type { LayerId, Sha256, SyncFs } from '@fwa/core';
-import { SHARED_LIBRARY_DIRECTORY, WHEEL_MARKER_DIRECTORY, installWheel, isWheelFileName, wheelPaths } from '@fwa/python/install';
+import { SHARED_LIBRARY_DIRECTORY, WHEEL_MARKER_DIRECTORY, installWheel, isWheelFileName, wheelLeftovers, wheelPaths } from '@fwa/python/install';
 import type { WheelInstallError, WheelTarget, WheelUnpackReply } from '@fwa/python/install';
 import { subtreeFs } from '@fwa/workspace-core';
 import type { WorkspaceFs } from '../fs/workspace-fs.ts';
@@ -36,10 +36,11 @@ function describe(error: WheelInstallError): string {
  * install can be taken out again. It commits nothing: the caller commits once,
  * when the wheel's record is written.
  *
- * With `overwrite`, a file that is already there is emptied and written again:
- * it is what an interrupted install of this same wheel left.
+ * A file in `leftovers` that is already there is emptied and written again: it
+ * is what an interrupted install of this same wheel left. Any other file that
+ * is already there is another package's, and creating it fails.
  */
-function remembering(fs: SyncFs, overwrite: boolean): { readonly fs: SyncFs; readonly created: WorkspacePath[] } {
+function remembering(fs: SyncFs, leftovers: ReadonlySet<WorkspacePath>): { readonly fs: SyncFs; readonly created: WorkspacePath[] } {
   const created: WorkspacePath[] = [];
   return {
     created,
@@ -52,7 +53,7 @@ function remembering(fs: SyncFs, overwrite: boolean): { readonly fs: SyncFs; rea
           created.push(path);
           return made;
         }
-        if (!overwrite || made.error.kind !== 'AlreadyExists') return made;
+        if (made.error.kind !== 'AlreadyExists' || !leftovers.has(path)) return made;
         const emptied = fs.truncate(path, 0);
         if (!emptied.ok) return made;
         created.push(path);
@@ -76,14 +77,21 @@ function sharedLibraries(): WorkspacePath {
 /** Inside `site-packages`: the directory shared libraries are unpacked into. */
 export const SHARED_LIBRARIES: WorkspacePath = sharedLibraries();
 
+/** A path inside the directory of shared libraries, as `site-packages` names it. */
+function siteLibraryPath(path: WorkspacePath): WorkspacePath {
+  const text = `${SHARED_LIBRARIES}${path}`;
+  if (WorkspacePath.is(text)) return text;
+  throw new Error(`a shared library's path is not a path: ${text}`);
+}
+
 /**
  * Takes out what a failed install wrote, and says what it could not. `created`
  * is what this attempt made. After an interrupted attempt the layer may also
- * hold what that one made, which only the wheel's own paths name (`earlier`):
- * of those, a directory that still holds something is not this wheel's alone,
- * and stays.
+ * hold what that one made (`earlier`): the files found to be its leftovers,
+ * and directories, which only the wheel's own paths name. Of those, a
+ * directory that still holds something is not this wheel's alone, and stays.
  */
-function clear(site: SyncFs, created: readonly WorkspacePath[], earlier: { readonly into: SyncFs; readonly wheel: Uint8Array } | undefined): string[] {
+function clear(site: SyncFs, created: readonly WorkspacePath[], earlier: { readonly into: SyncFs; readonly wheel: Uint8Array; readonly own: readonly WorkspacePath[] } | undefined): string[] {
   const problems: string[] = [];
   const take = (fs: SyncFs, path: WorkspacePath, shared: boolean): void => {
     const removed = fs.remove(path);
@@ -94,7 +102,7 @@ function clear(site: SyncFs, created: readonly WorkspacePath[], earlier: { reado
   if (earlier !== undefined) {
     const paths = wheelPaths(earlier.wheel);
     if (!paths.ok) return [...problems, `the wheel's list of files cannot be read (${paths.error.kind})`];
-    for (const path of paths.value.files) take(earlier.into, path, false);
+    for (const path of earlier.own) take(earlier.into, path, false);
     for (const path of paths.value.directories) take(earlier.into, path, true);
   }
   return problems;
@@ -118,8 +126,10 @@ function recordPath(name: string): WorkspacePath | undefined {
  * Two records make this safe to interrupt. `<wheel>.partial` is written before
  * the wheel's first file and `<wheel>` replaces it after the last. A crash in
  * between leaves the first one, and the next install of the same wheel then
- * writes over what it finds. Without it, a file that is already there belongs
- * to something else, and the install fails rather than write over it.
+ * writes over the files it finds that hold the start of its own content. Any
+ * other file already at one of its paths, and without that record any file at
+ * all, belongs to something else: the install fails rather than write over it,
+ * and leaves it as it is.
  */
 export async function unpackWheel(fs: WorkspaceFs, sitePackages: WorkspacePath, request: WheelUnpack): Promise<WheelUnpackReply> {
   const named = isWheelFileName(request.fileName);
@@ -134,11 +144,21 @@ export async function unpackWheel(fs: WorkspaceFs, sitePackages: WorkspacePath, 
   if (found !== request.sha256) return { kind: 'InstallFailed', detail: `the wheel's hash is ${found}, and the lock file says ${request.sha256}` };
 
   const interrupted = site.stat(pending).ok;
-  const target = remembering(site, interrupted);
+  const shared = request.target === 'DynamicLibraries';
+  const into = shared ? subtreeFs(site, SHARED_LIBRARIES) : site;
+  // What an interrupted install of this wheel left is told apart from another package's files before anything is written.
+  let own: readonly WorkspacePath[] = [];
+  let foreign: readonly WorkspacePath[] = [];
+  if (interrupted) {
+    const leftovers = await wheelLeftovers(request.wheel, into);
+    if (!leftovers.ok) return { kind: 'InstallFailed', detail: describe(leftovers.error) };
+    own = leftovers.value.own;
+    foreign = leftovers.value.foreign;
+  }
+  const target = remembering(site, new Set(own.map((path) => (shared ? siteLibraryPath(path) : path))));
   const fail = (detail: string): WheelUnpackReply => {
-    const into = request.target === 'DynamicLibraries' ? subtreeFs(site, SHARED_LIBRARIES) : site;
-    const problems = clear(site, target.created, interrupted ? { into, wheel: request.wheel } : undefined);
-    if (interrupted && request.target === 'DynamicLibraries') {
+    const problems = clear(site, target.created, interrupted ? { into, wheel: request.wheel, own } : undefined);
+    if (interrupted && shared) {
       const emptied = site.remove(SHARED_LIBRARIES);
       if (!emptied.ok && emptied.error.kind !== 'NotFound' && emptied.error.kind !== 'DirectoryNotEmpty') problems.push(describeFsError(emptied.error));
     }
@@ -151,20 +171,25 @@ export async function unpackWheel(fs: WorkspaceFs, sitePackages: WorkspacePath, 
     if (problems.length === 0) return { kind: 'InstallFailed', detail };
     return { kind: 'InstallFailed', detail: `${detail}; and what it wrote could not all be taken out: ${problems.join('; ')}` };
   };
+  const [clash] = foreign;
+  if (clash !== undefined) {
+    const where = shared ? siteLibraryPath(clash) : clash;
+    return fail(`${sitePackages}${where} is already there and is not part of this wheel; it belongs to another package`);
+  }
   if (!interrupted) {
     const directory = site.makeDirectory(WorkspacePath.parent(pending), 0o755);
     if (!directory.ok && directory.error.kind !== 'AlreadyExists') return fail(describeFsError(directory.error));
     const begun = site.create(pending, 0o644);
     if (!begun.ok) return fail(describeFsError(begun.error));
   }
-  let into = target.fs;
-  if (request.target === 'DynamicLibraries') {
+  let unpackInto = target.fs;
+  if (shared) {
     // Made through the remembering view, so a failed first library takes the directory away again.
     const made = target.fs.makeDirectory(SHARED_LIBRARIES, 0o755);
     if (!made.ok && made.error.kind !== 'AlreadyExists') return fail(describeFsError(made.error));
-    into = subtreeFs(target.fs, SHARED_LIBRARIES);
+    unpackInto = subtreeFs(target.fs, SHARED_LIBRARIES);
   }
-  const installed = await installWheel({ wheel: request.wheel, sha256: request.sha256, target: into });
+  const installed = await installWheel({ wheel: request.wheel, sha256: request.sha256, target: unpackInto });
   if (!installed.ok) return fail(describe(installed.error));
   const recorded = site.rename(pending, marker);
   if (!recorded.ok) return fail(describeFsError(recorded.error));
