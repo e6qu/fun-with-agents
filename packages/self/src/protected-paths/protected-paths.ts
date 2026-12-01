@@ -32,6 +32,8 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/host-node/src/hosts/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/host-node/src/cli/deno-launch.ts', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/host-browser/**', covers: 'containment', agent: 'NeedsOwner' },
+  // The Cloudflare host: the facet's containment and its check (S6), the journal behind S4, the egress Worker.
+  { pattern: 'packages/host-cloudflare/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/runtime/src/realm/realm-protocol.ts', covers: 'containment', agent: 'NeedsOwner' },
   // Sandbox parameters and bounds.
   { pattern: 'packages/core/src/domain/params.ts', covers: 'sandbox parameters', agent: 'NeedsOwner' },

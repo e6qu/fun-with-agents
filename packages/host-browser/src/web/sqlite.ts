@@ -14,6 +14,7 @@ import type { Database, PreparedStatement, Sqlite3Static } from '@sqlite.org/sql
 import { hashBytes, none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import type { SqlStore } from '@fwa/facts';
+import { sqliteTransactions } from '@fwa/runtime';
 import type { SqlConnection } from '@fwa/runtime';
 import type { BlockStore, SqlRow, SqlValue, Statement, TransactionEnd } from '@fwa/workspace-host';
 import { SQLITE_WASM } from '../messages.ts';
@@ -138,13 +139,13 @@ function cell(value: unknown): Bound {
 export function storeConnection(db: Database): SqlConnection {
   db.exec('PRAGMA foreign_keys = ON;');
   const prepare = statements(db);
-  return {
+  const base: Pick<SqlConnection, 'exec' | 'all'> = {
     exec: (sql) => {
       db.exec(sql);
     },
-    run: (sql, params) => runStatement(prepare(sql), params),
     all: (sql, params) => rowsByName(prepare(sql), params),
   };
+  return { ...base, run: (sql, params) => runStatement(prepare(sql), params), ...sqliteTransactions(base) };
 }
 
 /** The SQL store the project memory runs on. */

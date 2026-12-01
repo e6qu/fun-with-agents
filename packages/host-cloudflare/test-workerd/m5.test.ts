@@ -1,0 +1,246 @@
+// M5 on the Cloudflare host (design 14: "same task passes on every host"),
+// in local workerd: the agent object runs the same session as Node, Deno and
+// the browser, its workspace is a facet loaded with no outbound network, the
+// egress Worker is the only way out, and clients speak the protocol of 21.4
+// over a WebSocket the object accepts for hibernation. The tasks are the ones
+// the other hosts pass: edit files, code mode, the shell, Python and its
+// tests, numpy, an egress denial, and a kill in the middle of a tool call.
+//
+// The model is scripted. The internet is a server of this file that knows the
+// wheel server's two wheels; nothing leaves the machine. Local workerd does
+// not enforce the platform's limits (V2, V10): what is shown is behaviour,
+// not fit.
+
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { call, reply, say } from '@fwa/evals';
+import { NUMPY_WHEEL, SLOW_URL, SessionClient, WHEEL_BASE, startHost, stops } from './support/host.ts';
+import type { Host, LoggedEvent } from './support/host.ts';
+
+let host: Host;
+let client: SessionClient;
+
+before(async () => {
+  host = await startHost('m5', 'scripted');
+  client = await SessionClient.connect(host.origin(), 'm5');
+});
+
+after(async () => {
+  client?.close();
+  await host?.close();
+});
+
+/** The events from the last user message whose text is `text` onwards. */
+function since(log: readonly LoggedEvent[], text: string): LoggedEvent[] {
+  return log.slice(log.findLastIndex((event) => event.kind === 'user_message' && event['text'] === text));
+}
+
+/** Waits until the agent has stopped after the user message `text`, and returns the events from that message on. */
+async function settledAfter(text: string, timeoutMs: number): Promise<LoggedEvent[]> {
+  const log = await client.logWhen('the turn to end', (events) => since(events, text).some((event) => event.kind === 'stopped'), timeoutMs).catch((cause: unknown) => {
+    throw new Error(`${cause instanceof Error ? cause.message : String(cause)}\n${host.errors().slice(-3000)}`);
+  });
+  return since(log, text);
+}
+
+/** Sends a script and waits for the turn it starts to end. */
+async function run(script: readonly object[], timeoutMs = 120_000): Promise<LoggedEvent[]> {
+  const text = JSON.stringify(script);
+  await client.send(text);
+  const log = await settledAfter(text, timeoutMs);
+  assert.equal(stops(log).at(-1), 'Completed');
+  return log;
+}
+
+const ref = (event: LoggedEvent): { readonly kind: string; readonly call?: string; readonly index?: number } => event['ref'] as { kind: string; call?: string; index?: number };
+
+/** What the model was told a call of its own came to: the outcome's kind and its text. */
+function result(log: readonly LoggedEvent[], callId: string): string {
+  const event = log.findLast((entry) => entry.kind === 'tool_result' && ref(entry).kind === 'Model' && ref(entry).call === callId);
+  if (event === undefined) throw new Error(`no result for ${callId}: ${log.map((entry) => JSON.stringify(entry).slice(0, 200)).join('\n')}`);
+  const outcome = event['outcome'] as { kind: string; content: { text: string } };
+  return `${outcome.kind}: ${outcome.content.text}`;
+}
+
+test('M5 on Cloudflare: the agent edits files, and calls from code go through the same policy path (T3)', { timeout: 180_000 }, async () => {
+  // TypeScript: the realm removes the types before QuickJS runs it, with the type remover built in as a module.
+  const program = [
+    'const add = (a: number, b: number): number => a + b;',
+    'await tools.write_file({ path: "data.json", content: JSON.stringify({ n: [1, 2, 3] }) });',
+    'const denied = await tools.write_file({ path: "/self/x", content: "no" });',
+    'const listing = await tools.list_dir({ path: "." });',
+    'return { sum: add(2, 3), denied: denied.kind, entries: listing.entries.map((e: { path: string }) => e.path) };',
+  ].join('\n');
+  const log = await run([
+    reply(call('f1', 'write_file', { path: 'notes.txt', content: 'alpha\nbeta\n' })),
+    reply(call('f2', 'edit_file', { path: 'notes.txt', old_text: 'beta', new_text: 'gamma' })),
+    reply(call('f3', 'read_file', { path: 'notes.txt' })),
+    reply(call('j1', 'run_code', { code: program })),
+    reply(call('j2', 'shell', { command: 'mkdir -p src && printf "alpha\\nbeta\\nalpha\\n" > src/words.txt && sort src/words.txt | uniq -c | sort -rn | head -n 1' })),
+    reply(call('j3', 'run_command', { command: 'awk', args: ['1'] })),
+    reply(say('Done.')),
+  ]);
+  assert.equal(result(log, 'f3'), 'Succeeded: alpha\ngamma\n');
+  assert.match(result(log, 'j1'), /^Succeeded: .*"sum":5,"denied":"Denied","entries":\["\/workspace\/data.json","\/workspace\/notes.txt"\]/s);
+  assert.match(result(log, 'j2'), /^Succeeded: .*2 alpha/s);
+  // P7: WASI tools are not in this host's manifest (7.1), so the tool that runs them is not one of its tools.
+  assert.match(result(log, 'j3'), /^Failed: .*run_command/s);
+  assert.equal(log.filter((event) => event.kind === 'tool_call' && ref(event).kind === 'Code').length, 2, 'the allowed calls from code were issued; the denied one never was');
+  assert.equal(log.filter((event) => event.kind === 'policy_denied' && ref(event).kind === 'Code').length, 1);
+});
+
+test('M5 on Cloudflare: the agent writes, runs and tests Python in the facet, on the workspace in its SQLite', { timeout: 180_000 }, async () => {
+  const tests = [
+    'import sys, unittest',
+    'sys.path.insert(0, "/workspace")',
+    'import calc',
+    'class CalcTest(unittest.TestCase):',
+    '    def test_mean(self):',
+    '        self.assertEqual(calc.mean([1, 2, 3]), 2)',
+    '    def test_empty(self):',
+    '        with self.assertRaises(ValueError):',
+    '            calc.mean([])',
+    'result = unittest.TextTestRunner(stream=sys.stdout, verbosity=0).run(unittest.defaultTestLoader.loadTestsFromTestCase(CalcTest))',
+    'print("tests", result.testsRun, "ok", result.wasSuccessful())',
+    'open("/workspace/report.txt", "w").write(sys.version.split()[0])',
+  ].join('\n');
+  const log = await run([
+    reply(call('p1', 'write_file', { path: 'calc.py', content: 'def mean(values):\n    if not values:\n        raise ValueError("no values")\n    return sum(values) / len(values)\n' })),
+    reply(call('p2', 'run_python', { code: tests })),
+    reply(call('p3', 'read_file', { path: 'report.txt' })),
+    reply(say('Done.')),
+  ]);
+  assert.match(result(log, 'p2'), /tests 2 ok True\n$/);
+  assert.equal(result(log, 'p3'), 'Succeeded: 3.14.2', 'a file the Python program wrote is in the workspace');
+});
+
+test('M5, S10, V10 on Cloudflare: numpy, built into the deployment, is installed through the egress Worker and used; a compiled package not built in is refused', { timeout: 300_000 }, async () => {
+  const log = await run(
+    [
+      reply(call('i1', 'install', { packages: ['numpy'] })),
+      reply(call('i2', 'run_python', { code: 'import numpy\nimport numpy.linalg, numpy.fft\nprint(numpy.arange(10).sum(), numpy.linalg.det(numpy.eye(3)), numpy.fft.fft(numpy.ones(4)).real.tolist())' })),
+      reply(call('i3', 'install', { packages: ['NumPy'] })),
+      reply(call('i4', 'install', { packages: ['pyyaml'] })),
+      reply(say('Done.')),
+    ],
+    240_000,
+  );
+  assert.match(result(log, 'i1'), /numpy 2\.4\.6: installed/);
+  assert.equal(result(log, 'i2'), 'Succeeded: stdout:\n45 1.0 [4.0, 0.0, 0.0, 0.0]\n');
+  assert.match(result(log, 'i3'), /numpy 2\.4\.6: already installed/);
+  assert.match(result(log, 'i4'), /^Failed: .*package_not_bundled: pyyaml is a compiled package.*numpy 2\.4\.6/s);
+  assert.deepEqual(host.upstream.asked, [`GET ${WHEEL_BASE}${NUMPY_WHEEL}`], 'one download, from the egress Worker; nothing was fetched for the refused package');
+  // The egress Worker decided and sent the request; its record is an event of the agent's own log (E8).
+  const records = log.filter((event) => event.kind === 'egress_request').map((event) => event['record'] as { rule: unknown; host: string });
+  assert.deepEqual(
+    records.map((record) => [record.host, record.rule]),
+    [['cdn.jsdelivr.net', { kind: 'Matched', id: 'python-wheels' }]],
+  );
+});
+
+test('24.4 on Cloudflare: a request the rules do not allow is denied by the egress Worker, and the denial is an event of the agent', { timeout: 180_000 }, async () => {
+  const before = host.upstream.asked.length;
+  const log = await run([reply(call('d1', 'web_fetch', { url: 'https://example.org/anything' })), reply(say('It was denied.'))]);
+  const denied = log.find((event) => event.kind === 'policy_denied' && ref(event).call === 'd1')?.['denial'] as { kind: string; denial: { kind: string } };
+  assert.deepEqual([denied.kind, denied.denial.kind], ['Egress', 'NoRule']);
+  assert.equal(host.upstream.asked.length, before, 'nothing was sent');
+  const record = log.filter((event) => event.kind === 'egress_request').at(-1)?.['record'] as { host: string; rule: unknown; disposition: { kind: string } };
+  assert.equal(record.host, 'example.org');
+  assert.deepEqual(record.rule, { kind: 'NoRule' });
+  assert.equal(record.disposition.kind, 'Denied');
+});
+
+test('21.4, A4 on Cloudflare: a client follows the main conversation live over the WebSocket, as fast as it gives credit', { timeout: 180_000 }, async () => {
+  const main = await client.main();
+  const end = (await client.log()).length;
+  // Credit for the stored events from `end` (none), `CaughtUp`, and the few events of one short turn, and no more.
+  const follow = await client.follow(main, end, 6);
+  const text = JSON.stringify([reply(call('l1', 'write_file', { path: 'live.txt', content: 'live' })), reply(say('Written.'))]);
+  await client.send(text);
+  await settledAfter(text, 60_000);
+  const frames = follow.received.map((received) => (received.kind === 'Frame' ? (JSON.parse(received.frame) as { kind: string; event?: { event: { kind: string; seq: number } } }) : undefined));
+  assert.equal(frames[0]?.kind, 'CaughtUp');
+  const events = frames.slice(1).map((frame) => frame?.event?.event);
+  assert.equal(events[0]?.kind, 'user_message', 'the first event followed is the message sent');
+  assert.deepEqual(
+    events.map((event) => event?.seq),
+    events.map((_, index) => end + index),
+    'every event once, in order, from where the client asked',
+  );
+  assert.ok(follow.received.length <= 6, 'no frame beyond the credit given');
+  client.post({ kind: 'Credit', follow: follow.id, frames: 100 });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const all = follow.received.map((received) => (received.kind === 'Frame' ? (JSON.parse(received.frame) as { kind: string; event?: { event: { kind: string } } }) : undefined));
+  assert.ok(all.some((frame) => frame?.event?.event.kind === 'stopped'), 'with more credit, the rest of the turn arrives');
+  client.post({ kind: 'Unfollow', follow: follow.id });
+});
+
+test('section 11 on Cloudflare: a Python program reaches no network and no process, by its library or by reaching into JavaScript', { timeout: 180_000 }, async () => {
+  const program = `
+import json
+out = {}
+def attempt(name, run):
+    try:
+        out[name] = "REACHED " + repr(run())[:80]
+    except BaseException as error:
+        out[name] = type(error).__name__ + ": " + str(error)[:160]
+def js_global():
+    from js import fetch
+    return fetch
+def run_js():
+    from pyodide.code import run_js
+    return run_js("typeof fetch")
+def function_constructor():
+    import pyodide_js
+    return pyodide_js.constructor.constructor("return typeof fetch")()
+def urllib_request():
+    import urllib.request
+    return urllib.request.urlopen("https://example.org/", timeout=2).read()
+def subprocess_run():
+    import subprocess
+    return subprocess.run(["echo", "hi"], capture_output=True).stdout
+attempt("js_global", js_global)
+attempt("run_js", run_js)
+attempt("function_constructor", function_constructor)
+attempt("urllib_request", urllib_request)
+attempt("subprocess_run", subprocess_run)
+print(json.dumps(out))
+`;
+  const log = await run([reply(call('e1', 'run_python', { code: program })), reply(say('Nothing was reached.'))]);
+  const text = result(log, 'e1');
+  assert.match(text, /^Succeeded: stdout:\n/);
+  const out = JSON.parse(text.slice('Succeeded: stdout:\n'.length)) as Record<string, string>;
+  for (const [name, outcome] of Object.entries(out)) assert.doesNotMatch(outcome, /^REACHED/, `${name}: ${outcome}`);
+  // The module of JavaScript globals Python is given is empty (hygiene, 7.2); turning text into code is refused by the platform.
+  assert.match(out['js_global'] ?? '', /^ImportError: /);
+  assert.match(out['function_constructor'] ?? '', /Code generation from strings disallowed|EvalError/);
+});
+
+test('M5, T6, K1 on Cloudflare: a program waiting on a tool call when the whole runtime was killed resumes by replay, without repeating applied effects', { timeout: 300_000 }, async () => {
+  // The program waits on a request the stand-in for the internet holds open. A program that computes does not
+  // serve here: in local workerd the facet and its agent object share one thread, so the object answers nothing
+  // until the program waits (see STATUS).
+  const program = [
+    'await tools.write_file({ path: "first.txt", content: "one" });',
+    // A call that was in flight at the kill resumes as "outcome unknown" (O4): the program is told so and goes on.
+    `const fetched = await tools.web_fetch({ url: ${JSON.stringify(SLOW_URL)} }).then(() => "answered", (error) => error.message);`,
+    'const seen = await tools.list_dir({ path: "." });',
+    'await tools.write_file({ path: "second.txt", content: "first.txt seen: " + seen.entries.some((e) => e.path.endsWith("/first.txt")) });',
+    'return "finished; the request: " + fetched;',
+  ].join('\n');
+  const text = JSON.stringify([reply(call('t1', 'run_code', { code: program })), reply(call('t2', 'read_file', { path: 'second.txt' })), reply(say('All done.'))]);
+  await client.send(text);
+  const code = (index: number) => (event: LoggedEvent): boolean => ref(event).kind === 'Code' && ref(event).index === index;
+  await client.logWhen('the program to wait on its request', (log) => since(log, text).some((event) => event.kind === 'tool_result' && code(0)(event)) && since(log, text).some((event) => event.kind === 'tool_call' && code(1)(event)), 120_000);
+  client.close();
+  await host.kill();
+  await host.restart();
+  // Connecting reaches the object, and a new instance opens the session from its log (K2).
+  client = await SessionClient.connect(host.origin(), 'm5');
+  const log = await settledAfter(text, 240_000);
+  assert.equal(stops(log).at(-1), 'Completed');
+  assert.equal(log.filter((event) => event.kind === 'tool_call' && code(0)(event)).length, 1, 'the first write was applied once and not repeated on replay');
+  assert.ok(log.some((event) => event.kind === 'process_killed'), 'the lost process is on record');
+  assert.match(result(log, 't1'), /^Succeeded: returned: "finished; the request: outcome unknown/);
+  assert.equal(result(log, 't2'), 'Succeeded: first.txt seen: true');
+});

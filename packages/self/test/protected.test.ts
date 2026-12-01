@@ -50,6 +50,10 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
     'packages/host-node/src/cli/deno-launch.ts',
     'packages/host-browser/src/web/realm-worker.ts',
     'packages/host-browser/src/node/dev-server.ts',
+    'packages/host-cloudflare/src/workspace/workspace-worker.ts',
+    'packages/host-cloudflare/src/agent/facet-realm.ts',
+    'packages/host-cloudflare/src/egress/egress-worker.ts',
+    'packages/host-cloudflare/src/store/journal-store.ts',
     'packages/wasm-tools/src/quickjs/quickjs.ts',
     'packages/python/src/index.ts',
     // sandbox parameters

@@ -5,7 +5,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import type { StatementSync } from 'node:sqlite';
-import { sqlStore } from '@fwa/runtime';
+import { sqlStore, sqliteTransactions } from '@fwa/runtime';
 import type { SqlConnection, Store } from '@fwa/runtime';
 
 export function openSqliteStore(file: string): Store {
@@ -21,12 +21,16 @@ export function openSqliteStore(file: string): Store {
     }
     return statement;
   };
+  const base = {
+    exec: (sql: string) => db.exec(sql),
+    all: (sql: string, params: Parameters<SqlConnection['all']>[1]) => prepare(sql).all(...params),
+  };
   const connection: SqlConnection = {
-    exec: (sql) => db.exec(sql),
+    ...base,
     run: (sql, params) => {
       prepare(sql).run(...params);
     },
-    all: (sql, params) => prepare(sql).all(...params),
+    ...sqliteTransactions(base),
   };
   return sqlStore(connection, file);
 }

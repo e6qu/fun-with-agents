@@ -37,6 +37,7 @@ import { ENTRIES, buildBrowserHost } from '../packages/host-browser/src/node/bui
 import { nodeToolRegistry } from '../packages/host-node/src/index.ts';
 import { describeConfigError, parseConfig } from '../packages/runtime/src/index.ts';
 import { AGENT_BUNDLE, CORE_BUNDLE, measureBundle } from './measure-bundles.ts';
+import { measureCloudflareHost } from '../packages/host-cloudflare/src/bundle/measure.ts';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const probe = join(repository, 'scripts/budget-probe.ts');
@@ -180,7 +181,7 @@ function notMeasured(budget: string, limit: string, reason: string): Line {
 
 async function bundleLines(): Promise<Line[]> {
   const core = await measureBundle(CORE_BUNDLE);
-  const agent = await measureBundle(AGENT_BUNDLE);
+  const cloudflare = await measureCloudflareHost(process.env['FWA_PYODIDE_WHEEL_CACHE'] ?? '/opt/toolchains/pyodide-cache/v314.0.8');
   // The browser host's scripts are measured as its server builds and serves them: not minified.
   const browser = await buildBrowserHost(ENTRIES);
   const browserAgent = gzipSync(browser.agent, { level: 9 }).length;
@@ -193,8 +194,13 @@ async function bundleLines(): Promise<Line[]> {
       `The script the browser host's server builds for the agent's Worker; ${kb(browser.agent.length)} as served, which is not minified and not compressed by that server.`,
       `The realm Worker's script is ${kb(browserRealm)} gzipped, ${kb(browser.realm.length)} as served; 3.8 has no budget for it outside Cloudflare.`,
     ]),
-    measuredLine('Agent Worker script, as a Cloudflare host would carry it (gzipped)', agent.gzippedBytes, AGENT_BUNDLE.budgetBytes, kb, [
-      `${AGENT_BUNDLE.name}; ${kb(agent.minifiedBytes)} minified. No Cloudflare host exists yet: this is the bundle such a host would carry of the code that exists.`,
+    measuredLine('Agent Worker script, Cloudflare host (gzipped)', cloudflare.agentScript.gzipped, AGENT_BUNDLE.budgetBytes, kb, [
+      `The agent's Worker's script as the Cloudflare host builds it, with the vendors' SDKs, minified: ${kb(cloudflare.agentScript.bytes)}.`,
+      `The same Worker also carries what the build is made of for /self (${kb(cloudflare.self.gzipped)} gzipped) and the workspace Worker it loads as its facet: ${kb(cloudflare.agentWorkerGzipped)} gzipped in all, each module compressed on its own. The platform's limit on a Worker's size is not a budget of 3.8 and is not checked here.`,
+    ]),
+    measuredLine('Workspace code on Cloudflare (gzipped)', cloudflare.workspaceGzipped, 10_000_000, kb, [
+      `The workspace Worker's script and its binaries, each compressed on its own: ${cloudflare.workspace.map((module) => `${module.name} ${kb(module.gzipped)}`).join(', ')}. Declared packages: ${cloudflare.pythonPackages.join(', ')}.`,
+      'Measured on the built files. Local workerd does not check a size limit, so how the platform counts it is not seen here.',
     ]),
   ];
 }
@@ -283,9 +289,8 @@ function heapLine(baseline: Baseline['startupHeap'], heap: { loadedBytes: number
 }
 
 function unmeasuredLines(): Line[] {
-  const noCloudflare = 'There is no Cloudflare host. Local workerd, which the spikes ran in, neither reports nor enforces an isolate heap.';
+  const noCloudflare = 'Local workerd, where the Cloudflare host runs in its tests, neither reports nor enforces an isolate heap. It is measured once the host is deployed to an account (owner\'s decision of 2026-12-01).';
   return [
-    notMeasured('Workspace code on Cloudflare (compressed)', '10 MB', 'There is no Cloudflare host, so there is no workspace Worker to bundle. The spikes measured parts of it once (V2, V10 in docs/STATUS.md).'),
     notMeasured('Agent Durable Object steady heap', '64 MB', noCloudflare),
     notMeasured('Workspace isolate heap, including the running process', '112 MB', noCloudflare),
     notMeasured('Startup heap and recovery on the Deno host', 'as on Node', 'The measurements above are made on Node. The Deno host runs the same code; its heap and its recovery time are not measured.'),

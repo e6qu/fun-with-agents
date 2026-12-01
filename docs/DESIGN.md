@@ -470,6 +470,17 @@ pure functions return the operations to execute; the shell executes them.
 - **Writes are transactional.** A commit happens at every tool return, at process exit,
   and before any host call leaves the sandbox.
 - **Everything is in SQLite.** A file too large for the store's limits fails to write.
+- **On Cloudflare the store keeps a journal** (owner's decision of 2026-12-01, V1). A
+  Durable Object has no call that commits: its statements become durable whenever
+  it waits, committed or not. So that S4 holds there as written, every change to a
+  workspace table is recorded, by triggers in the same statement, as how to undo
+  it: an inserted row is deleted by its key, a deleted row is copied to a shadow
+  table and back, an updated row has the columns that changed set back, and a
+  table the store made is dropped. `commit` empties the journal in one statement.
+  Opening the store undoes whatever the journal holds, newest first, before
+  anything reads, so a kill loses nothing committed and keeps nothing that was
+  not. The agent hears of a commit only after the platform has made it durable,
+  since a Durable Object's messages wait for its writes.
 
 ## 7. Executors
 
@@ -590,6 +601,19 @@ they are the same rules.
   run time, so compiled packages must be declared in the build manifest and are bundled
   precompiled. Installing an undeclared compiled package there fails with
   `package_not_bundled`.
+- **The second loading path, on Cloudflare** (owner's decision of 2026-12-01, V10).
+  The set of compiled packages is part of the deployment: the build is given their
+  names, checks each wheel against the lock file, and makes each of its shared
+  libraries a module of the Worker, which the platform compiles at load. Before a
+  program runs, the libraries of every built-in package whose wheel is installed in
+  the calling layer are loaded from those modules and registered with the
+  interpreter under the paths Python will ask for, linked against the interpreter
+  alone; Python then never reads their files. A library that takes the address of a
+  function the interpreter does not have as WebAssembly would need code compiled at
+  run time, and the build refuses it. The rest of a package (its Python files) is
+  installed by `install` as on every host, and a compiled package that is not built
+  in is refused before anything is downloaded. The shipped build has numpy. This path
+  is separate from shared-library loading on the other hosts.
 - **Each run is a fresh interpreter** (D11). Startup cost is paid every run.
 
 ### 7.3 Host profiles
@@ -644,6 +668,44 @@ The browser profile, as built:
 - **Serving.** Each origin is a fixed set of files with the headers of section 11.
   `fwa-browser serve` builds them in memory and serves the two origins at two
   addresses; one address for both is refused, in development too.
+
+The Cloudflare profile, as built (in local workerd only; nothing is deployed):
+
+- **One Durable Object per session**, which runs the same `Session` as every host,
+  assembled by the same function. Its own SQLite holds the event log and, under a
+  prefix, the project memory's tables (see STATUS for the departure from 22.8).
+  Timers are kept in memory and the object's alarm is set to the earliest, so an
+  object that was evicted is started again, and starting is recovery.
+- **The workspace realm is a facet of the agent object.** The agent's Worker carries
+  the workspace Worker as modules and hands them to the Worker loader with
+  `globalOutbound: null` and no bindings; its `Workspace` class runs as a facet with
+  a database of its own. The channel is one WebSocket the facet answers, carrying
+  the realm protocol of every host. The realm refuses to start unless it has no
+  bindings and the platform itself refuses it the network (S6). The hard kill is
+  aborting the facet.
+- **No Node compatibility, and a stand-in `location`** (owner's decision of
+  2026-12-01). The workspace Worker is loaded without Node's interfaces, which the
+  interpreter's loader would otherwise take it for Node by, and with a global
+  `location` that the loader resolves its own files against and reads nothing
+  through. The agent's Worker also runs without Node compatibility, the vendors'
+  SDKs included.
+- **Binaries are modules of the Worker.** QuickJS, the interpreter, the type remover
+  (amaro's WebAssembly, taken out of its source by the build) and the compiled
+  libraries of the built-in packages are compiled by the platform at load; each is
+  checked against its pin by the build, since the Worker has no bytes to hash.
+  WASI tools and the TypeScript indexer are not in this host's manifest: `run_command`
+  is not one of its tools, and the compiler's source would not fit in the workspace's
+  budget beside the interpreter.
+- **The egress Worker** is the relay's code served to one caller, the agent object, by
+  service binding. It holds the secrets as its bindings; the agent's Worker has none.
+- **Clients** speak the protocol of 21.4 over WebSockets the agent object accepts for
+  hibernation, one call or answer per message, with the browser host's encodings. The
+  follows a socket had are written in its attachment, and an instance that did not
+  serve them tells the client they ended, so it follows again (A4).
+- **The platform's limits** (128 MB per isolate, CPU time, startup time, script size)
+  are built against local workerd, which enforces none of them, and are unverified
+  until the host is deployed to an account the owner provides (owner's decision of
+  2026-12-01).
 
 ### 7.4 The shell
 
@@ -1025,8 +1087,9 @@ and out of the agent's reach.
 - **Egress*:** rules; secret bindings, by id and never by value; the secret store;
   request, byte and spend budgets.
 - **Sandbox*:** executor limits; the grace period between a program's time limit
-  and the hard kill; layer depth before squashing; sandbox origin (browser); Python
-  package manifest (Cloudflare).
+  and the hard kill; layer depth before squashing; sandbox origin (browser). The
+  Python package manifest of Cloudflare is not a setting: it is part of the
+  deployment, given to the build (7.2, owner's decision of 2026-12-01).
 - **Run bounds*:** turns, tool calls, wall time, tokens, spend, spawn count and depth,
   stopping-hook denials; loop-check thresholds; effect deadlines; crash-loop limit.
   The deadlines for running a program and for a file operation must each be longer
@@ -1096,7 +1159,7 @@ If any is false, work stops and the design is revised with the owner.
 
 | # | Assumption |
 |---|---|
-| V1 | Durable Object SQLite is synchronous and usable from sandboxed file calls. |
+| V1 | Durable Object SQLite is synchronous and usable from sandboxed file calls. Decided 2026-12-01: it has no commit, so the store on it keeps a journal and a restart undoes what was not committed (6.2); S4 holds as written on every host. |
 | V2 | QuickJS plus the filesystem fits the Cloudflare size, CPU and memory budgets. |
 | V3 | SQLite on OPFS works in a Worker on a sibling sandbox origin, persistently, in Chrome, Firefox and Safari, without cross-origin isolation. |
 | V4 | Deno's built-in SQLite passes the same conformance suite as Node's. |
@@ -1105,7 +1168,7 @@ If any is false, work stops and the design is revised with the owner.
 | V7 | Pyodide accepts a custom synchronous filesystem backend for `/workspace` and `site-packages`, and imports numpy from it. |
 | V8 | Pyodide can be given a deadline and a memory ceiling from its own thread, without SharedArrayBuffer. |
 | V9 | Node's and Deno's permission models can confine the workspace process as section 11 requires. |
-| V10 | On Cloudflare, a Durable Object facet with outbound disabled can run Pyodide and declared compiled packages from precompiled modules, within 10 MB, 128 MB and the startup limit. |
+| V10 | On Cloudflare, a Durable Object facet with outbound disabled can run Pyodide and declared compiled packages from precompiled modules, within 10 MB, 128 MB and the startup limit. Decided 2026-12-01: compiled packages load by a second path, as modules of the Worker fixed at deploy time (7.2); the workspace Worker runs without Node compatibility, with a stand-in `location` (7.3); the 128 MB and startup limits are built against local workerd and stay unverified until the host is deployed to an account the owner provides. |
 | V11 | The agent can type-check its core and run the core tests inside its own sandbox, within the executor limits. |
 | V12 | The two code indexers can index a 1,000-file project inside the executor limits on every host. |
 | V13 | Both vendor SDKs accept an injected `fetch` and a placeholder key, so model calls can go through the egress proxy. |

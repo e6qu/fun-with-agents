@@ -12,8 +12,8 @@ import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egre
 import { openNodeSqlStore } from '@fwa/facts/node';
 import type { Config, EvaluationPort, ModelProvider, Session, SessionNotice, SessionToolHost, Telemetry } from '@fwa/runtime';
 import type { ToolRegistry } from '@fwa/tools';
-import { wasiToolPins } from '@fwa/wasm-tools';
-import { SITE_PACKAGES, assembleSession, hostToolRegistry, parseSessionConfig } from './assemble-session.ts';
+import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
+import { RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, hostToolRegistry, parseSessionConfig } from './assemble-session.ts';
 import { NodeWorkspace } from '../realm/node-workspace.ts';
 import { nodeTimers } from './ports.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
@@ -85,7 +85,8 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
         transport: fetchTransport(options.fetch),
         initialUsage,
       }),
-    quickjsWasm: readFileSync(quickjsPath),
+    profile: RUN_TIME_PROFILE,
+    quickjs: await compileQuickJs(readFileSync(quickjsPath)),
     pyodideLock: readFileSync(join(pyodide, 'pyodide-lock.json'), 'utf8'),
     openWorkspace: (prelude) =>
       NodeWorkspace.open({

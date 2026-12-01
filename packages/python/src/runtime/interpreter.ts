@@ -20,9 +20,10 @@
 import { loadPyodide, version as loaderVersion } from 'pyodide';
 import type { PyodideConfig } from 'pyodide';
 import createPyodideModule from 'pyodide/pyodide.asm.mjs';
-import { concatBytes, utf8Encode } from '@fwa/core';
-import type { Option, ProcessLimits, SyncFs, WorkspacePath } from '@fwa/core';
-import type { PythonAssets } from './assets.ts';
+import { WorkspacePath, concatBytes, utf8Encode } from '@fwa/core';
+import type { Option, ProcessLimits, SyncFs } from '@fwa/core';
+import { WHEEL_MARKER_DIRECTORY } from '../install/unpack-reply.ts';
+import type { BundledLibrary, PythonAssets } from './assets.ts';
 import { PYODIDE_PINS } from './pins.ts';
 import { createLibraries, gateLibraryOpens, gateWholeFileReads } from './libraries.ts';
 import type { Libraries } from './libraries.ts';
@@ -263,6 +264,42 @@ interface Started {
   readonly libraries: Libraries;
 }
 
+type LoadLibrary = (module: unknown, flags: { readonly loadAsync: false; readonly nodelete: true; readonly allowUndefined: true }, name: string, scope: object) => unknown;
+
+function isLoadLibrary(value: unknown): value is LoadLibrary {
+  return typeof value === 'function';
+}
+
+/**
+ * Loads, from their compiled modules, the libraries of the packages built
+ * into the host whose wheels are installed in this layer (7.2, V10), and
+ * registers each under the path Python's import asks the dynamic loader for.
+ * Python then finds it loaded and never reads the file. Each is linked against
+ * the interpreter alone (the glue's `allowUndefined`): linked as Python's own
+ * loading links, the glue would also bind every symbol still open anywhere,
+ * wrapping some for the function table by compiling a module at run time,
+ * which such a host refuses. A library that takes the address of a function
+ * written in JavaScript cannot be built in this way; the build checks for it.
+ */
+function registerBundledLibraries(glue: object, libraries: readonly BundledLibrary[], sitePackages: SyncFs): Option<string> {
+  if (libraries.length === 0) return { kind: 'None' };
+  const load: unknown = Reflect.get(glue, 'loadWebAssemblyModule');
+  const preloaded: unknown = Reflect.get(glue, 'preloadedWasm');
+  if (!isLoadLibrary(load) || typeof preloaded !== 'object' || preloaded === null) return { kind: 'Some', value: 'the interpreter has no way to register a compiled library' };
+  for (const library of libraries) {
+    const marker = WorkspacePath.parse(`/${WHEEL_MARKER_DIRECTORY}/${library.wheel}`);
+    if (!marker.ok) return { kind: 'Some', value: `${library.wheel} cannot be a file name` };
+    if (!sitePackages.stat(marker.value).ok) continue;
+    const path = `${PYODIDE_PINS.sitePackages}/${library.path}`;
+    try {
+      Reflect.set(preloaded, path, load(library.module, { loadAsync: false, nodelete: true, allowUndefined: true }, path, {}));
+    } catch (cause) {
+      return { kind: 'Some', value: `the compiled library ${library.path} could not be loaded: ${describe(cause)}` };
+    }
+  }
+  return { kind: 'None' };
+}
+
 type StartFailure =
   | { readonly kind: 'MemoryCeiling' }
   | { readonly kind: 'Failed'; readonly detail: string; readonly memory: Option<WasmMemory> };
@@ -296,6 +333,7 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
     },
     () => watch.hit('Memory'),
   );
+  const glue = createSlot<object>();
   let rejectInstantiation: (cause: unknown) => void = () => undefined;
   const instantiationFailed = new Promise<never>((_resolve, reject) => {
     rejectInstantiation = reject;
@@ -375,6 +413,7 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
     const allocate: unknown = Reflect.get(module, 'mmapAlloc');
     if (!isAllocator(allocate)) throw new Error('the interpreter does not expose mmapAlloc');
     heap.set({ allocate, bytes: () => module.HEAPU8 });
+    glue.set(module);
   };
 
   const createModule: CreateModule = (settings) => {
@@ -455,6 +494,13 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
     return { ok: false, error: { kind: 'Failed', detail: 'the interpreter filesystem is not the expected Emscripten FS', memory: exported } };
   }
   gateWholeFileReads(emscripten.value, interpreter.FS, libraries);
+  const module = glue.get();
+  if (module.kind === 'None') return { ok: false, error: { kind: 'Failed', detail: 'the interpreter started without its glue', memory: exported } };
+  const registered = registerBundledLibraries(module.value, assets.libraries, options.sitePackages);
+  if (registered.kind === 'Some') {
+    if (watch.stop().kind === 'Some') return { ok: false, error: { kind: 'MemoryCeiling' } };
+    return { ok: false, error: { kind: 'Failed', detail: registered.value, memory: exported } };
+  }
   return { ok: true, value: { interpreter, memory: exported.value, libraries } };
 }
 

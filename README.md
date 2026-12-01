@@ -21,7 +21,7 @@ of truth; [docs/STATUS.md](docs/STATUS.md) says which parts are implemented.
 | `provider-anthropic`, `provider-openai` | The two model adapters, each on its vendor's official SDK |
 | `python`, `wasm-tools` | Pyodide with a SQLite-backed filesystem; QuickJS and the WASI tools (`awk`, `sqlite3`) built from source, and the WASI host they run on |
 | `host-node` | The Node and Deno host: store, confined sandbox process, command line, HTTP and WebSocket server |
-| `host-cloudflare` | Spikes for the Cloudflare assumptions, run in local workerd. No host yet |
+| `host-cloudflare` | The Cloudflare host: an agent Durable Object per session, the workspace as its facet with no network, the egress Worker; built and tested in local workerd, deployed nowhere. Also the spikes for its assumptions |
 | `ui-web` | The web client: a fold from events to what is shown, the graph layout, and the page |
 | `host-browser` | The browser host: the agent in a Worker on the app origin, the sandbox on a second origin, and the server that builds and serves both |
 | `evals` | The scripted model, the end-to-end tests, and the evaluation suite with its harness (`protected/`) |
@@ -40,6 +40,7 @@ Inside a package, `src/` holds `index.ts` and one directory per concern:
 | `workspace-host` | `fs`, `shell`, `realm` |
 | `host-node` | `cli`, `session`, `realm`, `hosts`, `server`, `websocket`, `testing`, `evaluation` |
 | `host-browser` | `node` (the server and the build), `web` (what runs in the browser) |
+| `host-cloudflare` | `agent` (the agent object), `workspace` (the facet), `egress` (the egress Worker), `store` (the journaled block store, the object's databases), `platform` (the platform's shapes), `bundle` (the build and local workerd) |
 | `egress` | `pure`, `proxy`, `relay` |
 | `ext` | `extensions`, `hooks`, `mcp` |
 | `self` | `manifest`, `protected-paths`, `proposal`, `review` |

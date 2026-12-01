@@ -17,6 +17,37 @@ export interface SqlConnection {
   exec(sql: string): void;
   run(sql: string, params: readonly SqlStoreValue[]): void;
   all(sql: string, params: readonly SqlStoreValue[]): readonly { readonly [column: string]: unknown }[];
+  /**
+   * Runs `work` as one transaction: committed when it returns, undone when it
+   * throws. Not re-entrant. A host whose database takes no `BEGIN` (a
+   * Durable Object's) has its own way.
+   */
+  transaction<T>(work: () => T): T;
+  /** The layout version this database records for the store; 0 when it records none. */
+  layoutVersion(): number;
+  setLayoutVersion(version: number): void;
+}
+
+/** Transactions and the layout version for a SQLite connection that takes `BEGIN` and `PRAGMA user_version`, as Node's and the browser's do. */
+export function sqliteTransactions(db: Pick<SqlConnection, 'exec' | 'all'>): Pick<SqlConnection, 'transaction' | 'layoutVersion' | 'setLayoutVersion'> {
+  return {
+    transaction: <T>(work: () => T): T => {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const result = work();
+        db.exec('COMMIT');
+        return result;
+      } catch (cause) {
+        db.exec('ROLLBACK');
+        throw cause;
+      }
+    },
+    layoutVersion: () => {
+      const row = db.all('PRAGMA user_version', [])[0];
+      return row === undefined ? 0 : int(row, 'user_version');
+    },
+    setLayoutVersion: (version) => db.exec(`PRAGMA user_version = ${version}`),
+  };
 }
 
 /** The layout below. A store with another version is refused. */
@@ -83,13 +114,12 @@ export function sqlStore(db: SqlConnection, name: string): Store {
   const first = (sql: string, params: readonly SqlStoreValue[]): Row | undefined => db.all(sql, params)[0];
   // A store written by another layout is not read: there is no guessing at what its tables mean.
   const tables = first("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'", []);
-  const version = first('PRAGMA user_version', []);
-  const found = version === undefined ? 0 : int(version, 'user_version');
+  const found = db.layoutVersion();
   if (tables !== undefined && int(tables, 'n') > 0 && found !== STORE_VERSION) {
     throw new Error(`the store at ${name} has layout version ${found}; this build reads version ${STORE_VERSION}`);
   }
   db.exec(SCHEMA);
-  db.exec(`PRAGMA user_version = ${STORE_VERSION}`);
+  db.setLayoutVersion(STORE_VERSION);
 
   let depth = 0;
   const transaction = <T>(work: () => T): T => {
@@ -101,15 +131,9 @@ export function sqlStore(db: SqlConnection, name: string): Store {
         depth--;
       }
     }
-    db.exec('BEGIN IMMEDIATE');
     depth = 1;
     try {
-      const result = work();
-      db.exec('COMMIT');
-      return result;
-    } catch (cause) {
-      db.exec('ROLLBACK');
-      throw cause;
+      return db.transaction(work);
     } finally {
       depth = 0;
     }
