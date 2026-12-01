@@ -326,7 +326,7 @@ the agent uses one. These requirements were added at the owner's request.
 | D12 | Code mode is JavaScript in QuickJS. Core file tools are direct calls. | QuickJS is a true wasm boundary and is on every host. |
 | D13 | Providers are Claude and OpenAI through their official SDKs, behind a thin normalisation layer in this codebase. | First-party code only between the agent and the vendor. |
 | D14 | One workspace thread per workspace, shared by all its layers. | Follows from D3 and D4. |
-| D15 | Agents that share a workspace share one trust domain. Layers protect against accidents, not against hostile code. | All layers live in one database in one realm. |
+| D15 | Agents that share a workspace share one trust domain, their tool grants included: whether agents share a sandbox is the user's choice. Layers and per-role grants protect against accidents, not against hostile code in the same sandbox. | All layers live in one database in one realm, and a program in the realm can affect later programs there (owner's decision, 2026-12-01). |
 | D16 | Functional core, imperative shell. The core is `step(state, message) -> {events, effects}` and `apply(state, event) -> state`. The imperative shell is the host packages. | Decisions are testable without a host or mocks, replay is exact, and the same core serves every host. |
 | D17 | Events and effects are committed in one transaction before any effect is performed. | A crash between deciding and doing can never lose or silently repeat an effect. |
 | D18 | Self-improvement means pull requests merged by a human. There is no automatic mode. | A system that rewrites itself can game its own objective; a human gate and an outside evaluator are the controls that hold. |
@@ -1064,7 +1064,9 @@ stripping types). The code runs in QuickJS inside the workspace and sees a gener
   directories came from, offloaded output). A program that could write
   `site-packages` could leave code that every later Python program in the layer
   runs at start, and S10 keeps installing to the host-side tool.
-- Agents sharing a workspace share a trust domain (D15).
+- Agents sharing a workspace share a trust domain, tool grants included (D15). The
+  realm still allows no code generation from text, so a program cannot leave code
+  behind for later ones; values it writes onto shared objects can persist.
 - Subagents and plugins can never hold more policy grants than their parent.
 - Model access from the browser is configured as either `relay` or `local-key`. There
   is no default.

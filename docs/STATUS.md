@@ -308,8 +308,10 @@ regression test that failed before the fix:
 
 Open, for the owner (details and what each would take are in the review):
 
-- A program that leaves Pyodide leaves code in the realm process, which then speaks
-  for every later program there, other agents' included (H1).
+- H1 is closed in part and the rest is accepted: the Node realm now allows no code
+  generation from text, so a program cannot leave code behind; values a Python program
+  writes onto the realm's shared objects can still persist. The owner decided that
+  agents sharing a sandbox share one trust domain, tool grants included (D15).
 - The protected-path list does not cover the code that applies the policy, such as
   `packages/core/src/agent/agent.ts`, which a test asserts is ordinary source (M6).
 - Egress hooks run only for `web_fetch` (M7).

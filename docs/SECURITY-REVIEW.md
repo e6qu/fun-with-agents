@@ -31,7 +31,7 @@ token, an operator's configuration, a person who merges), the finding says so.
 Severity is for the threat above. "Fixed" means a regression test that failed
 before the change and passes after it; each commit message names the attack.
 
-### H1. A program that leaves Pyodide speaks for every later program in the realm (high, open)
+### H1. A program that leaves Pyodide speaks for every later program in the realm (high; closed in part, the rest accepted by the owner)
 
 **The attack.** Python in the Node realm reaches JavaScript through the constructor
 of any JavaScript object: `from pyodide.ffi import to_js; run =
@@ -61,6 +61,19 @@ decision for the owner. Until then, D15 should say plainly that sharing a worksp
 shares tool grants too. The browser realm is served without `'unsafe-eval'`, so the
 `Function` route is closed there; whether Pyodide's foreign-function interface
 offers another way to the Worker's globals was not tried.
+
+**What was done (2026-12-01).** The Node realm now starts with
+`--disallow-code-generation-from-strings`, as the browser realm's policy already
+does, so the `Function` route makes nothing and a program can no longer leave code
+in the realm (`host-node/test/realm-python-escape.test.ts`, which fails without the
+flag). Python, compiled libraries, JavaScript and TypeScript all still run. A second
+probe showed what remains: a Python program can still write values onto the realm's
+shared prototypes, and they persist into later programs (in the probe, breaking the
+next Python program). The owner decided that this is by design: whether agents share
+a sandbox is the user's choice, and agents that share one, subagents included, share
+one trust domain, their tool grants included (D15, as now worded). A user who wants
+agents kept apart from each other's code runs them in separate sessions, each with
+its own sandbox.
 
 ### M1. A program could call tools its `tools` object does not offer (medium, fixed)
 
