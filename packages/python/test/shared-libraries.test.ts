@@ -128,3 +128,30 @@ test('7.1: a library the memory ceiling has no room for is not loaded, and the r
   assert.equal(text(loaded.stdout), 'numpy\n14.0\n');
   assert.ok(loaded.usage.memoryBytes + loaded.usage.libraryBytes <= roomy, JSON.stringify(loaded.usage));
 });
+
+test('7.1: a heap request in the part of a page the libraries leave is refused as the memory limit, not granted short (V8)', async (t) => {
+  const ceiling = 96 * MIB;
+  // The program moves the end of its heap to an address of the test's
+  // choosing through `sbrk`, so the request lands where the test puts it.
+  const growTo = (address: number): string =>
+    [
+      'import ctypes, numpy',
+      'libc = ctypes.CDLL(None)',
+      'libc.sbrk.restype = ctypes.c_void_p',
+      'libc.sbrk.argtypes = [ctypes.c_ssize_t]',
+      `grown = libc.sbrk(${address} - libc.sbrk(0)) if ${address} else None`,
+      '# What sbrk returns when it was refused: (void *) -1.',
+      `if grown is not None and grown != (1 << 32) - 1: ctypes.memset(${address} - 8, 1, 8)`,
+    ].join('\n');
+  const measured = await run({ ...emptyTrees(t), sitePackages: installed().sitePackages, memoryBytes: ceiling, code: growTo(0) });
+  assert.deepEqual(measured.end, { kind: 'Exited', code: 0 }, text(measured.stderr));
+  const room = ceiling - measured.usage.libraryBytes;
+  assert.ok(room % 65536 > 64, `numpy's libraries leave ${room % 65536} bytes past the last whole page: too few for this test`);
+
+  // Under the ceiling counted in bytes, over it counted in the whole pages the memory grows by.
+  const result = await run({ ...emptyTrees(t), sitePackages: installed().sitePackages, memoryBytes: ceiling, code: growTo(room - 64) });
+  // Granted short, the write at the top of the heap traps and the run is `Crashed`.
+  assert.deepEqual(result.end, { kind: 'LimitExceeded', limit: 'Memory' }, text(result.stderr));
+  assert.equal(result.usage.libraryBytes, measured.usage.libraryBytes);
+  assert.ok(result.usage.memoryBytes + result.usage.libraryBytes <= ceiling, JSON.stringify(result.usage));
+});
