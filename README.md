@@ -24,6 +24,7 @@ of truth; [docs/STATUS.md](docs/STATUS.md) says which parts are implemented.
 | `host-cloudflare` | The Cloudflare host: an agent Durable Object per session, the workspace as its facet with no network, the egress Worker; built and tested in local workerd, deployed nowhere. Also the spikes for its assumptions |
 | `ui-web` | The web client: a fold from events to what is shown, the graph layout, and the page |
 | `host-browser` | The browser host: the agent in a Worker on the app origin, the sandbox on a second origin, and the server that builds and serves both |
+| `host-wasmtime` | The wasmtime host (stretch, P5): the agent and the realm built as two WebAssembly components, a WIT world for what each imports, and a Python host that runs them on SQLite |
 | `evals` | The scripted model, the end-to-end tests, and the evaluation suite with its harness (`protected/`) |
 
 The pure packages may not do I/O, read the clock, or use type assertions;
@@ -41,6 +42,7 @@ Inside a package, `src/` holds `index.ts` and one directory per concern:
 | `host-node` | `cli`, `session`, `realm`, `hosts`, `server`, `websocket`, `testing`, `evaluation` |
 | `host-browser` | `node` (the server and the build), `web` (what runs in the browser) |
 | `host-cloudflare` | `agent` (the agent object), `workspace` (the facet), `egress` (the egress Worker), `store` (the journaled block store, the object's databases), `platform` (the platform's shapes), `bundle` (the build and local workerd) |
+| `host-wasmtime` | `guest` (what runs inside the components), `components` (the build); and `host/` beside `src/` for the Python host, `wit/` for the world |
 | `egress` | `pure`, `proxy`, `relay` |
 | `ext` | `extensions`, `hooks`, `mcp` |
 | `self` | `manifest`, `protected-paths`, `proposal`, `review` |
@@ -93,6 +95,18 @@ judge, which is how thresholds are fitted before a point is switched to act:
 
 ```bash
 node packages/host-node/src/cli/cli.ts decisions --config examples/config.decisions.json --dir ./session
+```
+
+On wasmtime (a stretch, design P5), the agent and its workspace realm are built as
+two WebAssembly components and run by a Python host. Programs do not run there (the
+engine inside the components has no WebAssembly); the file tools and the shell's
+built-in commands do:
+
+```bash
+npm ci --ignore-scripts --prefix packages/host-wasmtime/toolchain
+pip install --require-hashes -r packages/host-wasmtime/host/requirements.txt
+node packages/host-wasmtime/src/components/cli.ts ./wasmtime-out
+ANTHROPIC_API_KEY=... python3 packages/host-wasmtime/host/host.py session --build ./wasmtime-out --dir ./session --config examples/config.claude.json --session main --secret ANTHROPIC_API_KEY --send "List the files here."
 ```
 
 `serve` runs the session behind an HTTP and WebSocket server and the web client, on

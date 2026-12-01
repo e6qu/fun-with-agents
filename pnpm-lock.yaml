@@ -269,6 +269,43 @@ importers:
         specifier: workspace:*
         version: link:../workspace-host
 
+  packages/host-wasmtime:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../core
+      '@fwa/egress':
+        specifier: workspace:*
+        version: link:../egress
+      '@fwa/facts':
+        specifier: workspace:*
+        version: link:../facts
+      '@fwa/host-browser':
+        specifier: workspace:*
+        version: link:../host-browser
+      '@fwa/host-node':
+        specifier: workspace:*
+        version: link:../host-node
+      '@fwa/provider-anthropic':
+        specifier: workspace:*
+        version: link:../provider-anthropic
+      '@fwa/provider-openai':
+        specifier: workspace:*
+        version: link:../provider-openai
+      '@fwa/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@fwa/workspace-host':
+        specifier: workspace:*
+        version: link:../workspace-host
+    devDependencies:
+      '@fwa/evals':
+        specifier: workspace:*
+        version: link:../evals
+
   packages/provider-anthropic:
     dependencies:
       '@anthropic-ai/sdk':

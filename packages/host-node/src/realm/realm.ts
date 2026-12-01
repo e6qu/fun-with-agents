@@ -132,7 +132,7 @@ async function main(runtime: RealmRuntime): Promise<void> {
 
   const receive = serveRealm({
     fs,
-    quickjs,
+    quickjs: some(quickjs),
     python,
     sitePackages: sitePackages.value,
     workspaceMount: workspaceMount.value,

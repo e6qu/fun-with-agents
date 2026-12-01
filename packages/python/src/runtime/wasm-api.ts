@@ -41,4 +41,18 @@ function readGlobal(): WasmApi {
   throw new Error('this host has no WebAssembly');
 }
 
-export const wasm: WasmApi = readGlobal();
+let found: WasmApi | undefined;
+
+/** Read when first used, not when this file loads: see the same function in `@fwa/wasm-tools`. */
+function api(): WasmApi {
+  if (found === undefined) found = readGlobal();
+  return found;
+}
+
+export const wasm: WasmApi = {
+  compile: (bytes) => api().compile(bytes),
+  instantiate: (module, imports) => api().instantiate(module, imports),
+  get Memory() {
+    return api().Memory;
+  },
+};

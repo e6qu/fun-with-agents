@@ -34,7 +34,8 @@ export interface ProcessDone {
 
 export interface ProcessRunnerOptions {
   readonly fs: WorkspaceFs;
-  readonly quickjs: WasmModule;
+  /** Absent on a host that cannot run WebAssembly in the realm (a component under wasmtime); asking for JavaScript there is an error. */
+  readonly quickjs: Option<WasmModule>;
   /** Absent on a host whose manifest has no Python executor; asking for Python there is an error (P7). */
   readonly python: Option<PythonAssets>;
   /** Where installed Python packages live, inside every layer. */
@@ -433,12 +434,14 @@ export class ProcessRunner {
       changes: [],
     });
     if (options.typescriptCompiler.kind === 'None') return done({ kind: 'Killed', detail: 'this host has no TypeScript compiler to run tests with' }, none);
+    if (options.quickjs.kind === 'None') return done({ kind: 'Killed', detail: 'this host has no JavaScript executor' }, none);
+    const quickjs = options.quickjs.value;
     const fs = this.indexerView(request);
     const running: Running = { execution: request.execution, pending: new Map(), returned: new Map(), nextOrder: 0, wake: () => undefined, killed: false };
     this.running = running;
     let reads = 0;
     const engine = QuickJs.instantiate(
-      options.quickjs,
+      quickjs,
       { memoryBytes: limits.memoryBytes, stackBytes: options.stackBytes },
       {
         shouldInterrupt: () => (running.killed || stdout.exceeded || stderr.exceeded || options.now() > deadline ? 'Interrupt' : 'Continue'),
@@ -741,10 +744,11 @@ export class ProcessRunner {
     const { options } = this;
     const ended = (end: ProcessEnd, value: Option<string>): ProcessDone => ({ end, stdout: NO_OUTPUT, stderr: NO_OUTPUT, value, changes: [] });
     if (options.typescriptCompiler.kind === 'None') return ended({ kind: 'Killed', detail: 'this host has no TypeScript indexer' }, none);
+    if (options.quickjs.kind === 'None') return ended({ kind: 'Killed', detail: 'this host has no JavaScript executor' }, none);
     const fs = this.indexerView(request);
     const deadline = options.now() + request.limits.wallMs;
     const engine = QuickJs.instantiate(
-      options.quickjs,
+      options.quickjs.value,
       { memoryBytes: request.limits.memoryBytes, stackBytes: options.stackBytes },
       {
         shouldInterrupt: () => (options.now() > deadline ? 'Interrupt' : 'Continue'),
@@ -850,6 +854,8 @@ export class ProcessRunner {
 
   private async runJavaScript(request: ExecRequest, source: string, prelude: string): Promise<ProcessDone> {
     const { options } = this;
+    if (options.quickjs.kind === 'None') return { end: { kind: 'Killed', detail: 'this host has no JavaScript executor' }, stdout: NO_OUTPUT, stderr: NO_OUTPUT, value: none, changes: [] };
+    const quickjs = options.quickjs.value;
     const limits = request.limits;
     const deadline = options.now() + limits.wallMs;
     let used = 0;
@@ -881,7 +887,7 @@ export class ProcessRunner {
     const random = seededRandom(request.seed.random);
 
     const engine = QuickJs.instantiate(
-      options.quickjs,
+      quickjs,
       { memoryBytes: limits.memoryBytes, stackBytes: options.stackBytes },
       {
         shouldInterrupt: () => (running.killed || stdout.exceeded || stderr.exceeded || options.now() > deadline ? 'Interrupt' : 'Continue'),

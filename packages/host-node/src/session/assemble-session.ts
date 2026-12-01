@@ -15,7 +15,7 @@ import { PositiveInt, ProjectMemory } from '@fwa/facts';
 import type { SqlStore } from '@fwa/facts';
 import { PYODIDE_PINS, parsePyodideLock } from '@fwa/python/install';
 import { DIRECTORY, Session, configCodec, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedUsage, systemGraphs, systemOneDecisions } from '@fwa/runtime';
-import type { CompiledPackages, Config, EvaluationPort, ModelProvider, OpenedRealm, RealmClient, SessionNotice, SessionToolHost, Store, Telemetry, Timers } from '@fwa/runtime';
+import type { CompiledPackages, Config, EvaluationPort, Hooks, ModelProvider, OpenedRealm, RealmClient, SessionNotice, SessionToolHost, Store, Telemetry, Timers } from '@fwa/runtime';
 import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { DocumentFile, SourceFile } from '@fwa/self';
 import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, gitTools, installTools, memoryTools, toolSearch } from '@fwa/tools';
@@ -119,8 +119,12 @@ export interface AssembleOptions {
   readonly egress: (initialUsage: EgressUsageSnapshot) => EgressProxy;
   /** What this host runs of the build (P7). */
   readonly profile: HostProfile;
-  /** QuickJS, compiled, for the hook runner. The realm is given its own copy by the host. */
-  readonly quickjs: WasmModule;
+  /**
+   * QuickJS, compiled, for the hook runner. The realm is given its own copy by
+   * the host. None where the agent cannot run WebAssembly (a component under
+   * wasmtime): a configuration with a program hook does not open there.
+   */
+  readonly quickjs: Option<WasmModule>;
   /** The interpreter's lock file, the same one the realm loads. */
   readonly pyodideLock: string;
   /** Starts the confined workspace realm. `prelude` returns the script that defines a program's `tools` object. */
@@ -212,6 +216,11 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
   const { config, store, timers } = options;
   const session = SessionId.parse(options.session);
   if (!session.ok) throw new Error(`session name: expected ${session.error.expected}`);
+  // A decision hook has no program: the session asks the decision service for it (27.4).
+  const programHooks = config.hooks.flatMap((hook) => (hook.kind === 'Program' ? [{ name: hook.name, source: hook.source }] : []));
+  if (options.quickjs.kind === 'None' && programHooks.length > 0) {
+    throw new Error(`this host cannot run program hooks (it has no QuickJS beside the agent), and the configuration has ${programHooks.map((hook) => hook.name).join(', ')}`);
+  }
   const identity = options.self.identity;
 
   // The requests that fetched the MCP tool lists were made before any agent existed, so they are
@@ -261,14 +270,18 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
     throw cause;
   }
 
-  const hooks = createHookRunner({
-    quickjs: options.quickjs,
-    // A decision hook has no program: the session asks the decision service for it (27.4).
-    hooks: config.hooks.flatMap((hook) => (hook.kind === 'Program' ? [{ name: hook.name, source: hook.source }] : [])),
-    memoryBytes: 16 * 1024 * 1024,
-    stackBytes: 256 * 1024,
-    now: () => Date.now(),
-  });
+  const hooks: Hooks =
+    options.quickjs.kind === 'Some'
+      ? createHookRunner({
+          quickjs: options.quickjs.value,
+          // A decision hook has no program: the session asks the decision service for it (27.4).
+          hooks: programHooks,
+          memoryBytes: 16 * 1024 * 1024,
+          stackBytes: 256 * 1024,
+          now: () => Date.now(),
+        })
+      : // There are no program hooks (checked above), so nothing names one; this answers as the runner does for an unknown name.
+        { run: async (hook) => ({ kind: 'Threw', message: `there is no hook named "${hook}"` }) };
 
   // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
   const positive = (value: number, what: string): PositiveInt => {

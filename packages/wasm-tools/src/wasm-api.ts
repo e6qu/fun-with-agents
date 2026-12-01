@@ -64,7 +64,33 @@ function readGlobal(): WasmApi {
   throw new Error('this host has no WebAssembly');
 }
 
-export const wasm: WasmApi = readGlobal();
+let found: WasmApi | undefined;
+
+/**
+ * The global is read when a module is first compiled or run, not when this
+ * file loads: a host without WebAssembly (a component under wasmtime) can load
+ * code that names it, and fails loudly only if it tries to run a module.
+ */
+function api(): WasmApi {
+  if (found === undefined) found = readGlobal();
+  return found;
+}
+
+export const wasm: WasmApi = {
+  compile: (bytes) => api().compile(bytes),
+  get Module() {
+    return api().Module;
+  },
+  get Instance() {
+    return api().Instance;
+  },
+  get Memory() {
+    return api().Memory;
+  },
+  get RuntimeError() {
+    return api().RuntimeError;
+  },
+};
 
 /**
  * Accepts a value obtained outside TypeScript's view (for example a `.wasm`

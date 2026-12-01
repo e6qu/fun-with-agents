@@ -110,6 +110,15 @@ On Node 26, from source:
   solved (19 of 19 on Node 26, about a minute), in a CI job on every push. The
   tokens and costs of those runs are the scripts' numbers, not measurements of a
   model. See `packages/evals/protected/README.md`.
+- The wasmtime host (P5, stretch): the agent and the workspace realm built from the
+  same TypeScript into two WebAssembly components (ComponentizeJS 0.24, which embeds
+  SpiderMonkey), and run by a Python host on wasmtime 51 (`packages/host-wasmtime`).
+  The WIT world gives the agent its event log and project memory (`sql`), the realm
+  through the host (`realm`), named secrets and wasi:http; it gives the realm its
+  workspace database and WASI without wasi:http. A scripted session edits a file, and
+  a second process reopens it and reads the file back; the workspace conformance
+  suite passes inside a component on the host's SQLite (38 of 38). Programs do not
+  run there: see the departures. `pnpm run test:wasmtime`, in its own CI job.
 - Records about the agent itself (18.1): bugs and improvement candidates, each field
   with its origin, stored in the session. The agent makes them with tools, a user
   with `POST /v2/records` or `cli.ts record`, and the session makes them from
@@ -289,6 +298,22 @@ owner decided the findings of V1 and V10 on 2026-12-01); V3 is confirmed on
 one browser of three; V6 and V11 are only partly measured; V12 is measured on Node
 alone.
 
+P5 (the wasmtime build) is a stretch and not one of these assumptions. What was
+found: the session loop, the tools, the egress proxy, the realm and the workspace
+filesystem run as components under wasmtime, with the workspace provided through
+the host. The engine the components are built on has no WebAssembly API, so no
+executor runs inside them (QuickJS, Pyodide, the WASI tools, wasm plugins, program
+hooks); it has no `Intl`, no `String.prototype.normalize` and no Unicode property
+escapes, so the fact graph cannot index or search the words of a label. Measured on
+this machine (four cores shared with other work, so the larger numbers are under
+load): the shipped agent component is 35.9 MB (2.9 MB of bundled JavaScript), the
+realm 17.3 MB (0.6 MB); compiling each with Cranelift takes 5 s alone and up to 24 s
+under load, and the compiled form is cached beside the component, after which
+loading takes under 0.05 s and instantiating under 0.03 s; opening a new session takes
+43 s (84 s under load), most of it writing and hashing `/self` in an interpreter
+without a JIT; reopening takes 8 to 10 s; a turn of three scripted model calls and
+three file tools takes 0.1 to 0.3 s. Details under the departures.
+
 ## Milestones
 
 | # | State |
@@ -300,11 +325,60 @@ alone.
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: a judge on a real model. The cost comparison against a single-agent baseline (MA16) exists as three arms of the evaluation suite (single agent, delegation, workflow) and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. Its terminal and file tree are in the suite: a Playwright test drives the served page in Chromium against a real server and a scripted session, with every call over the WebSocket and no console errors (`packages/evals/test-browser/web-client.test.ts`, in `pnpm run test:browser`). The client protocol is also served over a WebSocket, with the same follow semantics, tested against a real server (`packages/evals/test/server-channel.test.ts`). The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). `serve` runs on Deno too, started by the launcher, and the server's tests run on both runtimes. The Cloudflare host runs in local workerd: its end-to-end tests with the scripted model pass there (`pnpm run test:cloudflare`: files, code mode, the shell, Python and its tests, numpy installed and used, a compiled package refused, an egress denial, containment, a live follow over the WebSocket, the runtime killed while a program waits on a tool call, and the shipped entry's SDK call through the egress Worker), and its size budgets are measured. It is deployed nowhere, so the platform's memory, CPU and startup limits are unverified, and the agent object's heap is not measured. Not done: a deployment, so "the same task passes on every host" is shown for Node, Deno and local workerd only; a way for a user to run a command (the design has none: the terminal is a view). |
 | M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
-| M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. Not done: the wasmtime build. The security review is done (`docs/SECURITY-REVIEW.md`): five findings fixed with regression tests, three left open for the owner (a realm reused after Python escaped it, protected paths that miss the code applying the policy, egress hooks that see only `web_fetch`). |
+| M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. The wasmtime build exists as a spike that holds (P5): the agent and the realm run as components under wasmtime, a scripted session edits a file and is reopened, and the workspace conformance suite passes there (38 of 38); programs do not run there, and the fact graph's word index does not. The security review is done (`docs/SECURITY-REVIEW.md`): five findings fixed with regression tests, three left open for the owner (a realm reused after Python escaped it, protected paths that miss the code applying the policy, egress hooks that see only `web_fetch`). The exit criterion, "conformance suite passes on every target", is met on wasmtime for the workspace suite only. |
 | M8 | Records, the three modes, the proposal flow, self-review and the protected-path check work on Node, and the flow's tests also pass on Deno, with the scripted model and a stand-in for the repository host under the real egress proxy. The exit criterion is a test with those stand-ins: given a seeded fault, the session records it with the sequence from its log and opens a pull request that four separate reviewers reviewed; a seeded change to the evaluator ends the proposal. The command line builds the evaluation port from the required setting `selfImprovement.evaluator`, so a `propose` configuration opens there: `GitHubActions` starts `evaluate.yml`, which now compares the candidate with its base and uploads the verdict, and is tested against a stand-in for the Actions API under the real egress proxy; `Local` runs this checkout's harness on the pushed commit in a process of its own, and is tested end to end with the scripted model and the repository host's stand-in. `run_tests` runs test files written for `node:test` in the sandbox's JavaScript engine; a proposal's regression case and the checked-out core run there, and the pure packages' own suites pass there (219 of 220 tests, measured with the bench script). Not done: a run with a live model, so no model has found a fault, written a fix or reviewed one; a call to a real repository host or to GitHub Actions, so `evaluate.yml` has still never run; the repository's suites are not in `/self`, so the agent cannot run them on its checkout. |
 
 ## Where the implementation departs from the design, or decided something it left open
 
+- **The wasmtime host (P5) is two components, not one, and runs no programs.**
+  Decided here, where the design left it open:
+  - The package is `host-wasmtime`, not `host-wasi` as the table in 5.1 names it.
+  - The agent and the realm are separate components, each in a wasmtime store of its
+    own, so the realm keeps what section 5 gives it: no network, no secrets, its own
+    database only. Its component is built without the engine's HTTP support and
+    imports no wasi:http; the host links WASI for it without wasi:http and gives
+    neither component a directory, an environment variable or a socket. The host
+    carries the realm protocol's lines between them; "the workspace provided by the
+    host through a WIT import" is that channel, backed by the realm component on the
+    workspace database. The databases are opened by name, and each component may
+    open only its own (the agent `session.sqlite` and `facts.sqlite`, the realm
+    `workspace.sqlite`).
+  - The engine's own `fetch`, over wasi:http, is taken by the egress proxy's
+    transport when the agent component loads, and the global is replaced by one that
+    refuses. Timers are the engine's, on wasi:clocks; secrets come from a `secrets`
+    import that answers only for variables named on the host's command line.
+  - The host is Python on wasmtime's bindings (51.0.0, one wheel pinned by hash in
+    `host/requirements.txt`), not Rust: SQLite is in Python's standard library and
+    the host needs no long compile. A Rust host would give typed bindings; nothing
+    found here needs one.
+  - The engine (SpiderMonkey compiled to WebAssembly, interpreted) has no
+    WebAssembly API, so the realm is opened with no QuickJS, no Python, no WASI tools
+    and no TypeScript indexer, and says so per program (`this host has no JavaScript
+    executor`); the agent has no QuickJS for program hooks, and a configuration with
+    one does not open. Running them would take the host running the executors'
+    modules itself, with the filesystem calls coming back through the component,
+    which is not built. The shell's built-in commands, git, the typed file tools and
+    the mounts work. Pyodide's loader throws while it loads on an engine it does not
+    recognise, so the build replaces it with a module that says there is no Python
+    interpreter; nothing reaches it.
+  - The engine has no `Intl`, `String.prototype.normalize` or Unicode property
+    escapes, and the fact graph's word index needs all three: asserting a fact about
+    a concept or a literal, or searching by text, fails on this host. The pattern is
+    now made when called, so the rest of the code loads. Making it work needs an
+    engine built with ICU, or the fact index classifying letters itself.
+  - The ahead-of-time compiler ComponentizeJS ships (NightMonkey) was tried and was
+    killed for lack of memory on this machine after two minutes; weval downloads its
+    binary from GitHub releases, which are not reachable here. So the components are
+    interpreted, which is why a new session takes about 40 s to open.
+  - ComponentizeJS and its engine are some hundreds of megabytes; they are installed
+    on their own in `packages/host-wasmtime/toolchain` from an npm lock file, not as
+    a dependency of the workspace. The esbuild bundle is taken as for a browser.
+  - Not verified: an answered request through wasi:http (direct connections are
+    refused here, so a request the proxy sent ended as a transport failure); a kill
+    of the host in the middle of a tool call (a second process reopening a finished
+    session is tested); a model through the vendors' SDKs in the component (the
+    shipped build opens a session; no model was called); memory use; the Store,
+    egress and other ports' conformance suites (not in this branch).
 - **Decision models are a design revision made at the owner's request** (3.16, D48,
   section 27). Not verified: no request has been made to the hosted service or to an
   open server, so the wire format is the vendor's documentation as read on
@@ -1095,5 +1169,5 @@ alone.
 
 ## Not started
 
-A deployment of the Cloudflare host to an account, and the wasmtime host; an evaluation run on a real model; heap and recovery
-budgets on the Deno and browser hosts.
+A deployment of the Cloudflare host to an account; programs on the wasmtime host; an
+evaluation run on a real model; heap and recovery budgets on the Deno and browser hosts.

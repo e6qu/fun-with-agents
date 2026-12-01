@@ -707,6 +707,32 @@ The Cloudflare profile, as built (in local workerd only; nothing is deployed):
   until the host is deployed to an account the owner provides (owner's decision of
   2026-12-01).
 
+The wasmtime profile (P5, a stretch), as built:
+
+- **Two components.** The agent and the workspace realm are each built from the same
+  TypeScript into a WebAssembly component (ComponentizeJS, which embeds SpiderMonkey)
+  and run in a wasmtime store of their own. The worlds are in
+  `packages/host-wasmtime/wit/world.wit`. The agent runs the same `Session`, assembled
+  by the same function; the realm runs the same realm code.
+- **The workspace through the host.** The agent imports `realm`: the host starts a
+  realm component and carries the realm protocol's lines to it and back, so the
+  channel of section 5 is a WIT import. Each component imports `sql`, SQLite files
+  the host keeps, and may open only its own: the agent its event log and project
+  memory, the realm its workspace. The schema and the batching are those of every
+  other host.
+- **The network.** Only the agent's world has wasi:http, and the egress proxy's
+  transport is the only code in it that holds it. The realm is built without HTTP
+  and imports none. Neither is given a directory, an environment variable or a
+  socket. Secrets come from a `secrets` import that answers only for the variables
+  the host was told to pass.
+- **Executors.** The engine inside the components has no WebAssembly API, so no
+  executor runs there: programs end as killed with the reason, and a program hook
+  stops the opening. The typed file tools, the shell's built-in commands and git
+  work.
+- **The host** is a Python program on wasmtime's bindings
+  (`packages/host-wasmtime/host/host.py`). It compiles each component once and keeps
+  the compiled form beside it.
+
 ### 7.4 The shell
 
 The shell is one more executor on the workspace thread, written in TypeScript. It has

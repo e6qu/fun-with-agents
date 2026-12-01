@@ -11,7 +11,7 @@
 // message or alarm that reaches a new instance opens the session from its log.
 
 import { DurableObject } from 'cloudflare:workers';
-import { none } from '@fwa/core';
+import { none, some } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { relayEgressProxy } from '@fwa/egress';
 import { selfBundle } from '@fwa/host-browser/messages';
@@ -153,7 +153,7 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
         facts,
         egress: (initialUsage) => relayEgressProxy({ relay: EGRESS_ORIGIN, token: () => env.EGRESS_TOKEN, fetch: egressFetch, parameters: config.egress, initialUsage }),
         profile: CLOUDFLARE_PROFILE,
-        quickjs: wasmModuleFrom(deployment.quickjs),
+        quickjs: some(wasmModuleFrom(deployment.quickjs)),
         pyodideLock: lock,
         openWorkspace: (prelude): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, diagnostics }),
         timers,

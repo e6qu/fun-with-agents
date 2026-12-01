@@ -158,7 +158,7 @@ export class Workspace extends DurableObject {
     const send = (id: number, body: RealmMessageBody): void => channel.send(realmMessage.encode({ id, body }));
     const receive = serveRealm({
       fs,
-      quickjs: wasmModuleFrom(modules.quickjs),
+      quickjs: some(wasmModuleFrom(modules.quickjs)),
       python: some(assets.value),
       // WASI tools are not in this host's manifest (7.1): the hard limit would be their only stop.
       wasiTools: new Map(),
