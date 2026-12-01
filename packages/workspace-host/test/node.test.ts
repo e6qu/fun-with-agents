@@ -199,6 +199,8 @@ test('a rewind of a shared working tree restores it under its own id although an
   assert.equal(rewound.reply.opened, tree, 'the tree keeps its id');
   assert.deepEqual([...rewound.undone.paths].sort(), ['/later.txt', '/latest.txt']);
   assert.equal(rewound.undone.total, 2);
+  // Asked again under its key (O4), as after a reply that was lost: answered the same, with what it changed back.
+  assert.deepEqual(fs.handleShared({ kind: 'Rewind', layer: tree, to: first.sealed, key: 's1-b' }), rewound);
   assert.ok(exists(tree, '/kept.txt'));
   assert.ok(!exists(tree, '/later.txt') && !exists(tree, '/latest.txt'), 'the tree is as it was at the first snapshot');
   // The fork, and the snapshot it is built on, are still there.

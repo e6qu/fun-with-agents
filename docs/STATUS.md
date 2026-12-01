@@ -617,8 +617,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 - **Mail and directory records are delivered exactly once** by committing the
   recipient's mailbox entry and the sender's outbox mark together. This relies on
   every actor of a session sharing one store.
-- **Stores carry a layout version** (the session store and the workspace database are
-  both at 2). A store written by another version is refused by name; there is no
+- **Stores carry a layout version** (the session store is at 2, the workspace database
+  at 3: it keeps what a rewind of a shared working tree changed back with its reply). A store written by another version is refused by name; there is no
   migration yet. The event wire shape is still version 1 and is not frozen before a
   first release.
 - **A new required setting, `acceptanceJudge`**: the lead-tier role whose model
