@@ -1156,11 +1156,10 @@ export class Session {
         fs: (request) => this.deps.workspace.fs(request),
         index: (call, language, files) => this.runIndexer(call, language, files),
       },
+      // G7: an agent reads only its own conversation.
       searchHistory: (agent, query, limit) =>
         store
-          .search(query, limit * 4)
-          .filter((hit) => hit.actor === agent) // G7: an agent reads only its own conversation
-          .slice(0, limit)
+          .search(query, limit, agent)
           .map((hit) => ({ conversation: hit.actor, seq: hit.seq, kind: hit.kind, excerpt: hit.excerpt })),
       selfManifest: () => this.deps.manifest,
       selfConfig: () => publicConfigJson(config),
