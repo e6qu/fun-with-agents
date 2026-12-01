@@ -26,12 +26,28 @@ export interface PythonAssetBytes {
   readonly lock: Uint8Array;
 }
 
+/**
+ * A compiled library of a package that is built into the host (7.2: on
+ * Cloudflare, compiled packages are declared at build time). It is loaded
+ * from its module, not from the file the package's wheel put in
+ * `site-packages`, and only for a layer where that wheel is installed.
+ */
+export interface BundledLibrary {
+  /** The wheel it came from, as the lock file names it. */
+  readonly wheel: string;
+  /** Where the wheel puts it, inside `site-packages`. */
+  readonly path: string;
+  readonly module: WasmModule;
+}
+
 interface CheckedAssets {
   /** The interpreter, compiled once. Each run instantiates it afresh. */
   readonly module: WasmModule;
   readonly stdlib: Uint8Array;
   readonly lockText: string;
   readonly lock: PyodideLock;
+  /** None on a host that loads compiled packages from their files. */
+  readonly libraries: readonly BundledLibrary[];
 }
 
 export type PythonAssets = Brand<CheckedAssets, 'PythonAssets'>;
@@ -97,7 +113,41 @@ export async function loadPythonAssets(bytes: PythonAssetBytes): Promise<Result<
   }
 
   // The standard library is copied for the same reason: every run reads it.
-  const assets: CheckedAssets = { module, stdlib: new Uint8Array(bytes.stdlib), lockText: lockText.text, lock: lock.value };
+  const assets: CheckedAssets = { module, stdlib: new Uint8Array(bytes.stdlib), lockText: lockText.text, lock: lock.value, libraries: [] };
+  if (!arePinned(assets, found)) throw new Error('unreachable: the hashes were compared above');
+  return ok(assets);
+}
+
+/** The interpreter as a host that cannot compile WebAssembly at run time has it (Cloudflare, V10). */
+export interface CompiledPythonAssets {
+  /**
+   * `pyodide.asm.wasm`, compiled by the platform when the Worker was loaded.
+   * There are no bytes here to hash: the build checked them against the pin
+   * before it made them a module of the Worker, and the deployment is what
+   * holds the check.
+   */
+  readonly module: WasmModule;
+  /** The hash the build found for the interpreter's bytes. It must be the pinned one. */
+  readonly wasmSha256: Sha256;
+  readonly stdlib: Uint8Array;
+  readonly lock: Uint8Array;
+  readonly libraries: readonly BundledLibrary[];
+}
+
+/**
+ * The second way to `PythonAssets`, for a host whose platform compiled the
+ * interpreter and the packages' libraries at load. The standard library and
+ * the lock file are checked here as `loadPythonAssets` checks them.
+ */
+export function adoptCompiledPythonAssets(compiled: CompiledPythonAssets): Result<PythonAssets, PythonAssetError> {
+  const found: Hashes = { wasm: compiled.wasmSha256, stdlib: hashBytes(compiled.stdlib), lock: hashBytes(compiled.lock) };
+  const matched = firstMismatch(found);
+  if (!matched.ok) return matched;
+  const lockText = utf8Decode(compiled.lock);
+  if (lockText.kind === 'NotUtf8') return err({ kind: 'LockMalformed', error: parseError('$', 'UTF-8 text', `an invalid byte at offset ${lockText.offset}`) });
+  const lock = parsePyodideLock(lockText.text);
+  if (!lock.ok) return err({ kind: 'LockMalformed', error: lock.error });
+  const assets: CheckedAssets = { module: compiled.module, stdlib: compiled.stdlib, lockText: lockText.text, lock: lock.value, libraries: compiled.libraries };
   if (!arePinned(assets, found)) throw new Error('unreachable: the hashes were compared above');
   return ok(assets);
 }

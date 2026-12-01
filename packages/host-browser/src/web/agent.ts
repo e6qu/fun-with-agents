@@ -14,10 +14,10 @@ import { parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { createEgressProxy, fetchTransport, relayEgressProxy } from '@fwa/egress';
 import type { EgressProxy, EgressUsageSnapshot, Transport } from '@fwa/egress';
-import { SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
+import { RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import { ClientService, NoticeFanout, RealmClient, sqlStore } from '@fwa/runtime';
 import type { Config, ModelProvider, OpenedRealm, Session, StartRealm, Telemetry, Timers } from '@fwa/runtime';
-import { wasiToolPins } from '@fwa/wasm-tools';
+import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
 import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPath } from '../messages.ts';
 import type { FromAgent, RealmInit, ToAgent } from '../messages.ts';
 import { serveClient } from './client-serve.ts';
@@ -240,7 +240,8 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     store,
     facts,
     egress: egressFor(config, browser, relayToken),
-    quickjsWasm,
+    profile: RUN_TIME_PROFILE,
+    quickjs: await compileQuickJs(quickjsWasm),
     pyodideLock,
     openWorkspace: (prelude): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, diagnostics }),
     timers,

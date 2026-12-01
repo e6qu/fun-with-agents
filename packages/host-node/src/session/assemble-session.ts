@@ -15,12 +15,13 @@ import { PositiveInt, ProjectMemory } from '@fwa/facts';
 import type { SqlStore } from '@fwa/facts';
 import { PYODIDE_PINS, parsePyodideLock } from '@fwa/python/install';
 import { DIRECTORY, Session, configCodec, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedUsage, systemGraphs, systemOneDecisions } from '@fwa/runtime';
-import type { Config, EvaluationPort, ModelProvider, OpenedRealm, RealmClient, SessionNotice, SessionToolHost, Store, Telemetry, Timers } from '@fwa/runtime';
+import type { CompiledPackages, Config, EvaluationPort, ModelProvider, OpenedRealm, RealmClient, SessionNotice, SessionToolHost, Store, Telemetry, Timers } from '@fwa/runtime';
 import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { DocumentFile, SourceFile } from '@fwa/self';
 import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, gitTools, installTools, memoryTools, toolSearch } from '@fwa/tools';
 import type { BuiltinTool, ToolRegistry } from '@fwa/tools';
-import { compileQuickJs, quickJsVersion, quickJsWasmSha256, wasiToolPins } from '@fwa/wasm-tools';
+import { quickJsVersion, quickJsWasmSha256, wasiToolPins } from '@fwa/wasm-tools';
+import type { WasmModule } from '@fwa/wasm-tools';
 import { settleBuildMounts } from './self-mount.ts';
 
 /** This build's own tools, apart from the search over the whole manifest. */
@@ -28,12 +29,27 @@ function ownTools(): readonly BuiltinTool<SessionToolHost>[] {
   return [...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, factsIndexTool, ...installTools, ...gitTools, ...memoryTools, ...skillTools, ...pluginTools, ...improveTools];
 }
 
+/** What a host can run of this build, beyond what every host runs (P7). */
+export interface HostProfile {
+  /** Whether the host runs WASI tools (D5). Without them, `run_command` is not one of its tools. */
+  readonly wasiTools: 'Run' | 'NotOnThisHost';
+  readonly compiledPython: CompiledPackages;
+}
+
+/** Node, Deno and the browser: WASI tools, and compiled Python packages installed at run time. */
+export const RUN_TIME_PROFILE: HostProfile = { wasiTools: 'Run', compiledPython: { kind: 'AtRunTime' } };
+
+/** The tools of this build a host with this profile cannot run. */
+function withheld(profile: HostProfile): readonly string[] {
+  return profile.wasiTools === 'Run' ? [] : ['run_command'];
+}
+
 /**
  * The host's manifest (P7): every tool this build can run by itself. The
  * tools of MCP servers are added per session, from its configuration (A5).
  */
-export function hostToolRegistry(): ToolRegistry<SessionToolHost> {
-  return sessionRegistry([], SELF_IMPROVEMENT_TOOL_NAMES);
+export function hostToolRegistry(profile: HostProfile = RUN_TIME_PROFILE): ToolRegistry<SessionToolHost> {
+  return sessionRegistry([], SELF_IMPROVEMENT_TOOL_NAMES, profile);
 }
 
 /**
@@ -42,8 +58,10 @@ export function hostToolRegistry(): ToolRegistry<SessionToolHost> {
  * those its mode provides and no others (X10): in `off`, none exists for any
  * role, in the registry, the manifest, the stubs or the search.
  */
-function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[], selfImprovement: readonly string[]): ToolRegistry<SessionToolHost> {
-  const own = ownTools().filter((tool) => !SELF_IMPROVEMENT_TOOL_NAMES.includes(tool.descriptor.name) || selfImprovement.includes(tool.descriptor.name));
+function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[], selfImprovement: readonly string[], profile: HostProfile): ToolRegistry<SessionToolHost> {
+  const own = ownTools()
+    .filter((tool) => !SELF_IMPROVEMENT_TOOL_NAMES.includes(tool.descriptor.name) || selfImprovement.includes(tool.descriptor.name))
+    .filter((tool) => !withheld(profile).includes(tool.descriptor.name));
   const tools: BuiltinTool<SessionToolHost>[] = [...own, ...remote];
   return createRegistry<SessionToolHost>([...tools, toolSearch(tools.map((tool) => tool.descriptor))]);
 }
@@ -98,8 +116,10 @@ export interface AssembleOptions {
   readonly facts: SqlStore;
   /** Makes the egress proxy, given what the session had already used of its budgets (E9). */
   readonly egress: (initialUsage: EgressUsageSnapshot) => EgressProxy;
-  /** The QuickJS binary, for the hook runner. The realm is given its own copy by the host. */
-  readonly quickjsWasm: Uint8Array;
+  /** What this host runs of the build (P7). */
+  readonly profile: HostProfile;
+  /** QuickJS, compiled, for the hook runner. The realm is given its own copy by the host. */
+  readonly quickjs: WasmModule;
   /** The interpreter's lock file, the same one the realm loads. */
   readonly pyodideLock: string;
   /** Starts the confined workspace realm. `prelude` returns the script that defines a program's `tools` object. */
@@ -125,8 +145,8 @@ export interface AssembledSession {
 }
 
 /** Parses the configuration against this build's tools. A configuration that does not parse stops the start (19.2). */
-export function parseSessionConfig(configText: string): Config {
-  const parsed = parseConfig(configText, hostToolRegistry().descriptors);
+export function parseSessionConfig(configText: string, profile: HostProfile = RUN_TIME_PROFILE): Config {
+  const parsed = parseConfig(configText, hostToolRegistry(profile).descriptors);
   if (!parsed.ok) throw new Error(describeConfigError(parsed.error));
   return parsed.value;
 }
@@ -202,7 +222,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
   });
   // A reopened session continues against the budgets it had already used (E9).
   const egress = options.egress(withCatalogueUsage(recordedUsage(store, config), listed));
-  const tools = sessionRegistry(mcpTools(await remoteTools(config, store, egress, identity), { name: identity.name, version: identity.version }), selfImprovementToolNames(config.selfImprovement.mode));
+  const tools = sessionRegistry(mcpTools(await remoteTools(config, store, egress, identity), { name: identity.name, version: identity.version }), selfImprovementToolNames(config.selfImprovement.mode), options.profile);
 
   const documents: DocumentFile[] = [{ name: 'DESIGN.md', text: options.self.design }];
   const manifest = buildManifest({
@@ -212,10 +232,11 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
       { name: 'quickjs', version: quickJsVersion, sha256: quickJsWasmSha256 },
       { name: 'pyodide', version: PYODIDE_PINS.version, sha256: PYODIDE_PINS.wasm },
       // The WASI tools (D5): each binary is part of what this build runs, so each is in its identity.
-      ...wasiToolPins.map((tool) => ({ name: tool.name, version: tool.version, sha256: tool.sha256 })),
+      ...(options.profile.wasiTools === 'Run' ? wasiToolPins.map((tool) => ({ name: tool.name, version: tool.version, sha256: tool.sha256 })) : []),
     ],
     tools: tools.descriptors,
-    pythonPackages: [],
+    // The compiled packages a deployment was built with are part of it (7.2); elsewhere they are installed at run time.
+    pythonPackages: options.profile.compiledPython.kind === 'Bundled' ? options.profile.compiledPython.wheels.map((wheel) => `${wheel.name} ${wheel.version}`) : [],
     configShape: configCodec.shape,
     documents,
     sources: [...options.self.sources],
@@ -240,7 +261,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
   }
 
   const hooks = createHookRunner({
-    quickjs: await compileQuickJs(options.quickjsWasm),
+    quickjs: options.quickjs,
     // A decision hook has no program: the session asks the decision service for it (27.4).
     hooks: config.hooks.flatMap((hook) => (hook.kind === 'Program' ? [{ name: hook.name, source: hook.source }] : [])),
     memoryBytes: 16 * 1024 * 1024,
@@ -276,7 +297,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
   if (!lock.ok) throw new Error(`the interpreter's lock file does not parse at ${lock.error.path}`);
   const sitePackages = WorkspacePath.parse(SITE_PACKAGES);
   if (!sitePackages.ok) throw new Error('the site-packages directory is not a workspace path');
-  const packagesPort = createWheelInstaller({ lock: lock.value, baseUrl: config.pythonWheels.baseUrl, workspace: opened.workspace, sitePackages: sitePackages.value });
+  const packagesPort = createWheelInstaller({ lock: lock.value, compiled: options.profile.compiledPython, baseUrl: config.pythonWheels.baseUrl, workspace: opened.workspace, sitePackages: sitePackages.value });
 
   const running = new Session({
     config,

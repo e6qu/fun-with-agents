@@ -10,8 +10,28 @@ import { WHEEL_MARKER_DIRECTORY, resolveWheels } from '@fwa/python/install';
 import type { PyodideLock, WheelPin } from '@fwa/python/install';
 import type { InstalledPackage, PackageInstaller, Workspace } from '../ports/ports.ts';
 
+/** A compiled package built into a deployment, as the lock file names its wheel (7.2). */
+export interface BundledWheel {
+  readonly name: string;
+  readonly version: string;
+  readonly fileName: string;
+}
+
+/**
+ * Where a host gets compiled Python packages from (7.2): installed at run
+ * time like any other, or, where the platform compiles nothing at run time
+ * (Cloudflare), only the ones built into the deployment.
+ */
+export type CompiledPackages = { readonly kind: 'AtRunTime' } | { readonly kind: 'Bundled'; readonly wheels: readonly BundledWheel[] };
+
+/** Whether a wheel holds compiled code: its platform tag is not `any`. */
+export function isCompiledWheel(fileName: string): boolean {
+  return !fileName.endsWith('-any.whl');
+}
+
 export interface WheelInstallerOptions {
   readonly lock: PyodideLock;
+  readonly compiled: CompiledPackages;
   /** Where the lock file's wheels are served from; a wheel's address is this followed by its file name. */
   readonly baseUrl: string;
   readonly workspace: Workspace;
@@ -62,6 +82,14 @@ export function createWheelInstaller(options: WheelInstallerOptions): PackageIns
     // Refused before anything is downloaded: a package is installed whole or not at all.
     const library = wheels.value.find((pin) => pin.target === 'DynamicLibraries');
     if (library !== undefined) return err(`${library.name} is a shared library, and this build cannot load shared libraries; packages that need it cannot be installed`);
+    const compiled = options.compiled;
+    if (compiled.kind === 'Bundled') {
+      const missing = wheels.value.find((pin) => isCompiledWheel(pin.fileName) && !compiled.wheels.some((wheel) => wheel.fileName === pin.fileName));
+      if (missing !== undefined) {
+        const built = compiled.wheels.length === 0 ? 'none' : compiled.wheels.map((wheel) => `${wheel.name} ${wheel.version}`).join(', ');
+        return err(`package_not_bundled: ${missing.name} is a compiled package, and on this host a compiled package must be built into the deployment, which it was not (it has: ${built})`);
+      }
+    }
 
     const reports: InstalledPackage[] = [];
     for (const pin of wheels.value) {

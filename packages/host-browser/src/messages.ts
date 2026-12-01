@@ -99,7 +99,7 @@ export type ClientCall =
   | { readonly kind: 'Credit'; readonly follow: number; readonly frames: number }
   | { readonly kind: 'Unfollow'; readonly follow: number };
 
-const clientCall: Codec<ClientCall> = tagged<ClientCall, 'kind'>('kind', {
+export const clientCall: Codec<ClientCall> = tagged<ClientCall, 'kind'>('kind', {
   Session: {},
   Graph: {},
   Page: { conversation: string, from: integer, limit: integer },
@@ -137,7 +137,7 @@ export type ClientReply =
   /** The follow is over. `error` is a `client.clientError`, or empty when the page ended it. */
   | { readonly kind: 'FollowEnded'; readonly error: string };
 
-const clientReply: Codec<ClientReply> = tagged<ClientReply, 'kind'>('kind', {
+export const clientReply: Codec<ClientReply> = tagged<ClientReply, 'kind'>('kind', {
   Ok: { body: string },
   Refused: { error: string },
   Frame: { frame: string },

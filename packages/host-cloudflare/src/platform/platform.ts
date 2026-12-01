@@ -87,6 +87,22 @@ export interface ObjectNamespace {
   readonly get: (id: unknown) => Fetcher;
 }
 
+/** A new pair of connected WebSockets: `client` goes in the answer to an upgrade, `server` stays. */
+export function webSocketPair(): { readonly client: unknown; readonly server: PlatformWebSocket } {
+  const Pair: unknown = Reflect.get(globalThis, 'WebSocketPair');
+  if (typeof Pair !== 'function') throw new Error('this runtime has no WebSocketPair');
+  const pair: unknown = Reflect.construct(Pair, []);
+  const client: unknown = Reflect.get(Object(pair), 0);
+  const server: unknown = Reflect.get(Object(pair), 1);
+  return { client, server: server as PlatformWebSocket };
+}
+
+/** The answer to an upgrade request that hands over `client`. */
+export function upgraded(client: unknown): Response {
+  const init: ResponseInit & { readonly webSocket: unknown } = { status: 101, webSocket: client };
+  return new Response(null, init);
+}
+
 /** Reads a `WebSocket` a `Response` carries, which only this platform has. */
 export function responseSocket(response: Response): PlatformWebSocket | undefined {
   const socket: unknown = Reflect.get(response, 'webSocket');

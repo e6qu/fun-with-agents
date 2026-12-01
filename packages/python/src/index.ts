@@ -1,8 +1,8 @@
 // @fwa/python: the Python executor (design 7.2). Pyodide, pinned by version and
 // hash, run synchronously on the workspace thread against a `SyncFs`.
 
-export { loadPythonAssets } from './runtime/assets.ts';
-export type { PythonAssetBytes, PythonAssetError, PythonAssetName, PythonAssets } from './runtime/assets.ts';
+export { adoptCompiledPythonAssets, loadPythonAssets } from './runtime/assets.ts';
+export type { BundledLibrary, CompiledPythonAssets, PythonAssetBytes, PythonAssetError, PythonAssetName, PythonAssets } from './runtime/assets.ts';
 
 export { runPython, WORKSPACE_MOUNT } from './runtime/interpreter.ts';
 export type {
