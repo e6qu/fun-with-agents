@@ -14,6 +14,7 @@
     "test": "node scripts/with-temp.ts node --test --test-concurrency=4 \"packages/*/test/**/*.test.ts\" \"packages/*/test-node/**/*.test.ts\"",
     "test:deno": "node scripts/with-temp.ts deno test --no-check --no-prompt --no-remote --node-modules-dir=manual --allow-read --allow-write --allow-run --allow-env --deny-net packages/workspace-host/test packages/host-node/test packages/host-node/test-deno packages/evals/test",
     "test:browser": "node scripts/with-temp.ts node --test --test-concurrency=1 \"packages/host-browser/test-browser/*.test.ts\"",
+    "test:cloudflare": "node scripts/with-temp.ts node --test --test-concurrency=1 \"packages/host-cloudflare/test-workerd/*.test.ts\"",
     "budgets": "node scripts/with-temp.ts node --no-warnings scripts/budgets.ts",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run test"
   },
