@@ -4,8 +4,9 @@
 // measurement to enforce the two that are budgets.
 //
 // Each bundle here is a part of the code bundled alone, not a host's real
-// artefact: no Cloudflare host exists yet, and the browser host's own scripts
-// are built by `packages/host-browser/src/node/build.ts` and measured by
+// artefact: the browser host's scripts are built by
+// `packages/host-browser/src/node/build.ts`, the Cloudflare host's by
+// `packages/host-cloudflare/src/bundle/measure.ts`, and both are measured by
 // `scripts/budgets.ts`.
 
 import { fileURLToPath } from 'node:url';
@@ -37,14 +38,6 @@ const targets: readonly BundleTarget[] = [
   AGENT_BUNDLE,
 ];
 
-/**
- * Modules of the runtime the bundle names but does not hold. The fact store's
- * SQLite wrapper (`packages/facts/src/sql.ts`) is exported beside the pure
- * fact code and imports Node's SQLite; a browser or Worker host would bring
- * its own store in its place. The wrapper's own code is counted.
- */
-const PLATFORM_MODULES: readonly string[] = ['node:sqlite'];
-
 const repository = fileURLToPath(new URL('..', import.meta.url));
 
 /** Bundles an entry point as a browser or a Worker would load it, and measures it minified and gzipped at the highest level. */
@@ -52,7 +45,7 @@ export async function measureBundle(target: BundleTarget): Promise<BundleSize> {
   const result = await build({
     absWorkingDir: repository,
     stdin: { contents: target.entries.map((entry, index) => `export * as entry${index} from './${entry}';`).join('\n'), resolveDir: repository, loader: 'ts' },
-    external: [...PLATFORM_MODULES],
+    // Nothing is external: a `node:` module reachable from these entries fails the build, as it would in a browser.
     bundle: true,
     write: false,
     minify: true,
