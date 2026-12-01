@@ -1,0 +1,60 @@
+// Requests no URL can be made of, sent to the session's server over a raw
+// socket (design 21.4, A2): the server answers 400 without a token and keeps
+// serving. A target or Host that `new URL` refuses, or a method that `Request`
+// refuses, once threw inside node:http's listener and ended the process.
+
+import assert from 'node:assert/strict';
+import { connect } from 'node:net';
+import { test } from 'node:test';
+import { startServer } from '../src/server/server.ts';
+
+/** Sends `head` as written and gives everything the server answers before it closes, or within five quiet seconds. */
+async function exchange(port: number, head: string): Promise<string> {
+  const socket = connect(port, '127.0.0.1');
+  const chunks: Buffer[] = [];
+  socket.on('data', (chunk: Buffer) => chunks.push(chunk));
+  // A server whose listener threw never answers: end the exchange instead of waiting for ever.
+  socket.setTimeout(5000, () => socket.destroy());
+  await new Promise<void>((resolve, reject) => {
+    socket.once('connect', () => socket.write(head));
+    socket.once('close', () => resolve());
+    socket.once('error', reject);
+  });
+  return Buffer.concat(chunks).toString('latin1');
+}
+
+const upgrade = 'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n';
+
+test('21.4: a request whose target, Host or method makes no URL or Request is answered 400 and the server keeps serving (A2)', async () => {
+  const lines: string[] = [];
+  const server = await startServer({
+    host: '127.0.0.1',
+    port: 0,
+    api: () => Promise.resolve(new Response('unexpected\n', { status: 500 })),
+    channel: () => {
+      throw new Error('no channel is opened by these requests');
+    },
+    assets: new Map([['/', { contentType: 'text/plain; charset=utf-8', body: new TextEncoder().encode('page\n'), headers: [] }]]),
+    diagnostics: (line) => lines.push(line),
+  });
+  try {
+    const bad = [
+      'GET / HTTP/1.1\r\nHost: a b\r\nConnection: close\r\n\r\n',
+      'GET //[ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n',
+      'TRACE / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n',
+      `GET //[ HTTP/1.1\r\nHost: 127.0.0.1\r\n${upgrade}\r\n`,
+    ];
+    for (const head of bad) {
+      const answer = await exchange(server.port, head);
+      assert.match(answer, /^HTTP\/1\.1 400 /, `${JSON.stringify(head)} was answered ${JSON.stringify(answer)}`);
+    }
+    // Still serving.
+    const page = await fetch(`http://127.0.0.1:${server.port}/`);
+    assert.equal(page.status, 200);
+    assert.equal(await page.text(), 'page\n');
+    // A refused request is the client's mistake, not the server's: nothing is written to diagnostics.
+    assert.deepEqual(lines, []);
+  } finally {
+    await server.close();
+  }
+});

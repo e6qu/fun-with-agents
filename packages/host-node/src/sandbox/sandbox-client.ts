@@ -12,6 +12,7 @@ import { parseJson } from '@fwa/codec';
 import { realmMessage } from '@fwa/runtime';
 import type { Config, StartRealm } from '@fwa/runtime';
 import { onLines } from '../realm/lines.ts';
+import { sandboxNameProblem } from './pure/sandbox-rules.ts';
 import type { SandboxSettings } from './pure/sandbox-rules.ts';
 import { REALM_LINE, SANDBOX_LINE, SANDBOX_PROTOCOL, fromSandbox, sandboxPaths, startAdvice, toSandbox } from './sandbox-protocol.ts';
 import type { FromSandbox, ToSandbox } from './sandbox-protocol.ts';
@@ -90,6 +91,9 @@ function frame(value: ToSandbox): string {
 /** Starts a link to the realm of a named sandbox, through its socket. */
 export function sandboxRealmStarter(options: SandboxLinkOptions): StartRealm {
   const { sandbox } = options;
+  // Embedding code names the sandbox too: a name that is not one would reach outside the directory of sandboxes.
+  const problem = sandboxNameProblem(sandbox.name);
+  if (problem.kind === 'Some') throw new Error(problem.value);
   const paths = sandboxPaths(sandbox.sandboxes, sandbox.name);
   return (events) => {
     let over = false;

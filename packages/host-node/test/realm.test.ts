@@ -4,6 +4,8 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { truncateSync } from 'node:fs';
+import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { Count, EffectId, Millis, ToolName, ToolSource, WorkspacePath, textPayload, utf8Decode } from '@fwa/core';
 import type { ExecRequest, FsRequest, LayerId, ToolDescriptor } from '@fwa/core';
@@ -280,5 +282,28 @@ test('K1: telling an ended realm to kill a program, or a result for one, starts 
     assert.equal(realms(), 0, 'a realm that has ended runs no program to tell');
   } finally {
     await ended.workspace.terminate();
+  }
+});
+
+test('the realm opens a workspace database larger than one read can hold, without reading it whole (the filesystem is never held in memory)', async () => {
+  const other = tempDirectory('realm-large');
+  const first = await NodeWorkspace.open(workspaceOptions(other, prelude));
+  try {
+    assert.equal((await first.workspace.fs({ kind: 'MakeDirectory', layer: first.root, path: path('/workspace') })).kind, 'DirectoryMade');
+    const written = await first.workspace.fs({ kind: 'Write', layer: first.root, path: path('/workspace/kept.txt'), content: textPayload('kept'), mode: 'Create' });
+    assert.equal(written.kind, 'Written');
+  } finally {
+    await first.workspace.terminate();
+  }
+  // Past 2 GiB, where reading the file whole throws. Sparse, so it costs no disk; SQLite takes its size from the header.
+  truncateSync(join(other, 'workspace.sqlite'), 2 ** 31 + 4096);
+  const reopened = await NodeWorkspace.open(workspaceOptions(other, prelude));
+  try {
+    assert.equal(reopened.database, 'Opened');
+    const read = await reopened.workspace.fs({ kind: 'Read', layer: reopened.root, path: path('/workspace/kept.txt'), range: { kind: 'Whole' } });
+    assert.ok(read.kind === 'ReadDone');
+    assert.equal(text(read.content.bytes), 'kept');
+  } finally {
+    await reopened.workspace.terminate();
   }
 });

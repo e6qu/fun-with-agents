@@ -8,7 +8,7 @@
 // containment check above all, comes in as a `RealmRuntime` from the entry
 // module the realm was started with: `realm-node.ts` or `realm-deno.ts`.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import process from 'node:process';
 import { LayerId, Millis, none, sha256Hex, some } from '@fwa/core';
@@ -63,7 +63,8 @@ async function main(runtime: RealmRuntime): Promise<void> {
   const workspaceMount = wire.workspacePath.read(options.workspaceMount, 'workspaceMount');
   if (!sitePackages.ok || !workspaceMount.ok) refuse('options: the mount paths are not workspace paths');
 
-  const existed = existsSync(options.database) && readFileSync(options.database).length > 0;
+  // Its size, not its bytes: the database may be larger than memory, or than one read can hold.
+  const existed = existsSync(options.database) && statSync(options.database).size > 0;
   let counter = 0;
   const fsOptions = {
     store: openNodeBlockStore(options.database),

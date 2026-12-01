@@ -792,8 +792,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   heartbeat older than a minute) three times at most. It refuses a candidate that
   changes more than `packages/*/src` and one regression case, so the candidate's
   lockfile and package settings are the base's when it is installed. Its evaluation
-  configuration may be an absolute path. The Deno command line cannot start the
-  harness, a Node program, and says so.
+  configuration may be an absolute path. The Deno command line, `serve` included,
+  cannot start the harness, a Node program, and says so.
 - **`evaluate.yml` changed (a protected path).** It takes two new required inputs,
   `base` (a commit, or `none`) and `target` (a metric, or `none`), runs the unchanged
   agent at `base` before the candidate, applies the acceptance rule with the new

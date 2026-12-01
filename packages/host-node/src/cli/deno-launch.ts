@@ -3,7 +3,7 @@
 // variables that hold its secrets) and on where the session lives, so they are
 // worked out here and not typed by hand:
 //
-//   deno run --no-prompt --allow-read=<file> --allow-run=<path of deno> packages/host-node/src/cli/deno-launch.ts run|chat|log|serve --config <file> --dir <session directory> ...
+//   deno run --no-prompt --allow-read=<file> --allow-run=<path of deno> packages/host-node/src/cli/deno-launch.ts run|chat|log|serve|record|records|decisions --config <file> --dir <session directory> ...
 //
 // This process needs only to read the configuration file and to start the
 // runtime's own binary, as the permissions above say. It does nothing else: it
@@ -24,6 +24,7 @@ import { USAGE, parseCommandLine } from './cli-main.ts';
 import { deno } from '../hosts/deno-api.ts';
 import { denoAgentAccess, denoAgentPermissions, denoSandboxCommandPermissions } from '../hosts/deno-host.ts';
 import { sandboxPaths } from '../sandbox/sandbox-paths.ts';
+import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 import { nodeToolRegistry } from '../session/open-session.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -40,7 +41,8 @@ function sandboxPermissions(): readonly string[] {
   if (values.sandboxes === undefined) return ['--no-prompt'];
   const sandboxes = resolve(values.sandboxes);
   const names = command === 'list' ? (existsSync(sandboxes) ? readdirSync(sandboxes) : []) : name === undefined ? [] : [name];
-  const sockets = names.filter((entry) => !entry.includes('/') && !entry.includes(',')).map((entry) => sandboxPaths(sandboxes, entry).socket);
+  // Only names of sandboxes: anything else in the directory, or a name that would reach out of it, is granted nothing.
+  const sockets = names.filter((entry) => sandboxNameProblem(entry).kind === 'None').map((entry) => sandboxPaths(sandboxes, entry).socket);
   return denoSandboxCommandPermissions(resolve(here, '../../../..'), sandboxes, values.config === undefined ? none : some(resolve(values.config)), sockets);
 }
 

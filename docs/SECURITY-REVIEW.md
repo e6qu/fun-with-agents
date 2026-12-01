@@ -283,7 +283,10 @@ fitted; this is the reason to keep doing so.
 - **The client server.** Every request needs the bearer token, compared by digest;
   no cookies and no cross-origin headers; the page's policy allows scripts from the
   server and the import map's hash only; the web client writes no HTML from data
-  (no `innerHTML` or similar in `ui-web` or `host-browser`).
+  (no `innerHTML` or similar in `ui-web` or `host-browser`). Not tried then, and found
+  since (2026-12-01): a request target, `Host` or method that no URL or `Request` can be
+  made of (`//[`, `a b`, `TRACE`) threw inside node:http's listener and ended the
+  process, with no token; it is answered 400 now (`host-node/test/server-targets.test.ts`).
 - **The browser's two origins.** The sandbox origin's responses carry
   `connect-src 'none'`; the realm's script is served with `script-src
   'wasm-unsafe-eval'; worker-src 'none'`; the frame listens only to its parent on the

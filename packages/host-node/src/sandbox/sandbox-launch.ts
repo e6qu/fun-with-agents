@@ -80,7 +80,11 @@ export async function startSandbox(host: RuntimeHost, sandbox: NamedSandbox, how
       child.kill('SIGKILL');
       throw new Error(`the realm of sandbox "${sandbox.name}" could not start. The end of ${paths.log}:\n${tail()}`);
     }
-    if (Date.now() - started > START_DEADLINE_MS) throw new Error(`the process of sandbox "${sandbox.name}" did not answer within ${START_DEADLINE_MS} ms; see ${paths.log}`);
+    if (Date.now() - started > START_DEADLINE_MS) {
+      // Not left running: a process that answers later would hold the sandbox that this start says has failed.
+      child.kill('SIGKILL');
+      throw new Error(`the process of sandbox "${sandbox.name}" did not answer within ${START_DEADLINE_MS} ms; see ${paths.log}`);
+    }
     await new Promise((done) => setTimeout(done, 100));
   }
 }

@@ -54,7 +54,9 @@ export function startRealmProcess(host: RuntimeHost, realm: RealmOptions, events
     ended = true;
     events.ended(detail);
   };
-  child.on('exit', (code, signal) => end(signal ?? `exit code ${code}`));
+  // 'close', not 'exit': the output may still hold lines when the process has exited, and the last of them can
+  // be why it ended (a Fault). 'close' comes once the output has been read to its end.
+  child.on('close', (code, signal) => end(signal ?? `exit code ${code}`));
   // The process could not be started at all.
   child.on('error', (cause) => end(cause.message));
   // A realm that has ended takes no more input; a write to its closed pipe is not an error of the starter's.

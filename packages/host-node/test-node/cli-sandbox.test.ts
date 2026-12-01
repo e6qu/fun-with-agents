@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -60,4 +61,16 @@ test('a named sandbox is made, listed, stopped and started from the command line
   } finally {
     fwa(['sandbox', 'stop', 'cli', ...where]);
   }
+});
+
+test('section 28: `sandbox list` passes over what in the directory is not a sandbox, and --sandbox takes only a sandbox\'s name', () => {
+  const sandboxes = join(tempDirectory('cli-sandbox-stray'), 'sandboxes');
+  for (const stray of ['lost+found', '.git']) mkdirSync(join(sandboxes, stray), { recursive: true });
+  const listed = fwa(['sandbox', 'list', '--sandboxes', sandboxes]);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.equal(listed.stdout, '');
+
+  const outside = fwa(['log', '--config', CONFIG, '--dir', join(tempDirectory('cli-sandbox-outside'), 'session'), '--sandbox', '../x', '--sandboxes', sandboxes]);
+  assert.equal(outside.status, 2, outside.stderr);
+  assert.match(outside.stderr, /A sandbox's name is 1 to 64 letters/);
 });
