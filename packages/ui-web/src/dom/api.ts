@@ -7,6 +7,9 @@ import { client, parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { sseFeed } from '../pure/sse.ts';
 
+/** The HTTP routes are under the protocol's version. */
+const PREFIX = `/v${client.CLIENT_PROTOCOL_VERSION}/`;
+
 /** A request the server refused, or an answer that is not what the protocol says. */
 export class ApiError extends Error {
   readonly refusal: client.ClientError['kind'] | 'Protocol';
@@ -62,7 +65,7 @@ export class Api implements ClientApi {
   }
 
   async session(): Promise<client.SessionInfo> {
-    const info = await this.read('/v1/session', client.sessionInfo);
+    const info = await this.read(`${PREFIX}session`, client.sessionInfo);
     if (info.protocol !== client.CLIENT_PROTOCOL_VERSION) {
       throw new ApiError('Protocol', `the server speaks client protocol ${info.protocol} and this page speaks ${client.CLIENT_PROTOCOL_VERSION}; reload the page`);
     }
@@ -70,25 +73,25 @@ export class Api implements ClientApi {
   }
 
   graph(): Promise<DirectoryState> {
-    return this.read('/v1/graph', client.graph);
+    return this.read(`${PREFIX}graph`, client.graph);
   }
 
   page(conversation: ActorId, from: number, limit: number): Promise<client.EventPage> {
-    return this.read(`/v1/conversations/${encodeURIComponent(conversation)}/events?from=${from}&limit=${limit}`, client.eventPage);
+    return this.read(`${PREFIX}conversations/${encodeURIComponent(conversation)}/events?from=${from}&limit=${limit}`, client.eventPage);
   }
 
   async send(text: string, priority: Priority): Promise<void> {
-    await this.request('/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json' }, body: client.sendRequest.encode({ text, priority }) });
+    await this.request(`${PREFIX}messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: client.sendRequest.encode({ text, priority }) });
   }
 
   async stop(): Promise<void> {
-    await this.request('/v1/stop', { method: 'POST' });
+    await this.request(`${PREFIX}stop`, { method: 'POST' });
   }
 
   async follow(conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> {
     let response: Response;
     try {
-      response = await this.request(`/v1/conversations/${encodeURIComponent(conversation)}/follow?from=${from}`, { method: 'GET', signal });
+      response = await this.request(`${PREFIX}conversations/${encodeURIComponent(conversation)}/follow?from=${from}`, { method: 'GET', signal });
     } catch (cause) {
       if (signal.aborted) return { kind: 'Aborted' };
       if (cause instanceof ApiError) throw cause;

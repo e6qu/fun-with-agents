@@ -18,3 +18,4 @@ export * from './improve/service.ts';
 export * from './improve/tools.ts';
 export * from './store/sql-store.ts';
 export * from './realm/realm-client.ts';
+export * from './client/client-channel.ts';

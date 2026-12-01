@@ -1,23 +1,26 @@
-// `fwa serve`: the session behind the client protocol over HTTP, with the web
-// client (21.4). Only an entry point whose runtime can serve passes this to
-// the command line.
+// `fwa serve`: the session behind the client protocol over HTTP and a
+// WebSocket, with the web client (21.4). Both entry points, Node's and Deno's,
+// pass this to the command line.
 
 import process from 'node:process';
-import { ClientService, NoticeFanout, clientHttpHandler } from '@fwa/runtime';
+import { ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler } from '@fwa/runtime';
 import { openForCommandLine } from './cli-main.ts';
 import type { CommandLine } from './cli-main.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import { startServer } from '../server/server.ts';
 import { webClientAssets } from '../server/ui-assets.ts';
 
+/** How long a WebSocket client has to present the token. A fixed part of the protocol's service, not a setting. */
+const HELLO_DEADLINE_MS = 10_000;
+
 export const SERVE_USAGE = `also:
   fwa serve --config <file> --dir <session directory> --listen <host>:<port>
             --token-env <variable> --follow-queue <frames>
 
-\`serve\` runs the session behind the client protocol and the web client: the
-token every client must present is read from the environment variable named,
-and --follow-queue is how many frames may wait for one slow client before it
-is made to reattach.`;
+\`serve\` runs the session behind the client protocol, over HTTP and over a
+WebSocket at /v2/channel, and the web client: the token every client must
+present is read from the environment variable named, and --follow-queue is
+how many frames may wait for one slow client before it is made to reattach.`;
 
 /** Serves until the process is told to end, and returns the exit code. */
 export async function serve(runtime: RuntimeHost, line: CommandLine): Promise<number> {
@@ -48,6 +51,7 @@ export async function serve(runtime: RuntimeHost, line: CommandLine): Promise<nu
     host,
     port,
     api: await clientHttpHandler(service, token),
+    channel: await clientChannelHandler(service, token, { helloDeadlineMs: HELLO_DEADLINE_MS, diagnostics: (text) => process.stderr.write(text) }),
     assets: webClientAssets(),
     diagnostics: (text) => process.stderr.write(text),
   });

@@ -1,8 +1,10 @@
 // The client protocol (design 21.4, A2, A4, G4): what a client of a session
 // reads and sends, on whatever transport the host offers. A client is given
 // the list of conversations, the graph of links between them, any range of
-// one conversation, one conversation live, and the graph live; it sends user
-// messages and a stop request. Nothing here names a transport.
+// one conversation, one conversation live, the graph live, and the files of
+// an agent's workspace to read; it sends user messages and a stop request.
+// Nothing here names a transport: the calls and replies of a message channel
+// (a WebSocket) are shapes like the rest, and HTTP maps them onto paths.
 
 import type {
   ActorId,
@@ -12,10 +14,12 @@ import type {
   DirectoryState,
   EventSeq,
   Identity,
+  Option,
   Priority,
   WorkflowEvent,
+  WorkspacePath,
 } from '@fwa/core';
-import { boolean, fields, integer, list, oneOf, string, tagged } from './codec.ts';
+import { boolean, bytes, fields, integer, list, oneOf, optional, string, tagged } from './codec.ts';
 import type { Codec } from './codec.ts';
 import {
   actorId,
@@ -25,10 +29,18 @@ import {
   directoryState,
   priority,
   workflowEvent,
+  workspacePath,
 } from './domain.ts';
 
-/** Raised when a frame or a body changes shape. A client refuses a server of another version. */
-export const CLIENT_PROTOCOL_VERSION = 1;
+/**
+ * Raised when a frame or a body changes shape, or a request is added. A client
+ * refuses a server of another version.
+ *
+ *   1  sessions, conversations, the graph, pages, follows, messages, stop, records
+ *   2  adds the workspace's files (`WorkspaceListing`, `FilePiece`) and the
+ *      calls and replies of a message channel (`ChannelCall`, `ChannelReply`)
+ */
+export const CLIENT_PROTOCOL_VERSION = 2;
 
 /** The most events one page holds. A client asks for no more. */
 export const MAX_PAGE_EVENTS = 500;
@@ -167,4 +179,144 @@ export const clientError: Codec<ClientError> = tagged<ClientError, 'kind'>('kind
   NotFound: { detail: string },
   BadRequest: { detail: string },
   TooSlow: { detail: string },
+});
+
+// --- the workspace of an agent, read-only (version 2) ----------------------------------------------
+
+/** The most entries one listing holds. A directory with more is listed in part, and says so. */
+export const MAX_LISTING_ENTRIES = 2000;
+
+/** The most bytes one piece of a file holds. A client reads a larger file piece by piece. */
+export const MAX_FILE_PIECE = 64 * 1024;
+
+/** One entry of a directory in an agent's workspace. */
+export interface WorkspaceEntry {
+  readonly path: WorkspacePath;
+  readonly kind: 'File' | 'Directory';
+  /** Bytes for a file, zero for a directory. */
+  readonly size: number;
+}
+
+/**
+ * One directory of the layer an agent works in, as it is when read. Nothing
+ * announces a change: a client reads again to see one.
+ */
+export interface WorkspaceListing {
+  readonly conversation: ActorId;
+  readonly path: WorkspacePath;
+  /** In path order. */
+  readonly entries: readonly WorkspaceEntry[];
+  /** False when the directory has more than `MAX_LISTING_ENTRIES` entries and only the first are here. */
+  readonly complete: boolean;
+}
+
+const workspaceEntry: Codec<WorkspaceEntry> = fields<WorkspaceEntry>({ path: workspacePath, kind: oneOf(['File', 'Directory']), size: integer });
+
+export const workspaceListing: Codec<WorkspaceListing> = fields<WorkspaceListing>({
+  conversation: actorId,
+  path: workspacePath,
+  entries: list(workspaceEntry),
+  complete: boolean,
+});
+
+/** Bytes of one file from `offset`. `size` is the whole file's; the piece ends the file when `offset + bytes.length` reaches it. */
+export interface FilePiece {
+  readonly conversation: ActorId;
+  readonly path: WorkspacePath;
+  readonly size: number;
+  readonly offset: number;
+  readonly bytes: Uint8Array;
+}
+
+export const filePiece: Codec<FilePiece> = fields<FilePiece>({ conversation: actorId, path: workspacePath, size: integer, offset: integer, bytes });
+
+// --- a message channel (version 2) -----------------------------------------------------------------
+
+/**
+ * What a client sends over a message channel, one call per message. The first
+ * message is `Hello` with the token, and nothing else is read before it: a
+ * token is never in an address or a cookie. Every other call carries an `id`
+ * the client chose, and everything sent back about it names that id. A follow
+ * is ended by `Unfollow` with the id the `Follow` had.
+ */
+export type ChannelCall =
+  | { readonly kind: 'Hello'; readonly token: string }
+  | { readonly kind: 'Session'; readonly id: number }
+  | { readonly kind: 'Conversations'; readonly id: number }
+  | { readonly kind: 'Graph'; readonly id: number }
+  | { readonly kind: 'Page'; readonly id: number; readonly conversation: string; readonly from: number; readonly limit: number }
+  | { readonly kind: 'Follow'; readonly id: number; readonly conversation: string; readonly from: number }
+  | { readonly kind: 'Unfollow'; readonly id: number }
+  | { readonly kind: 'Send'; readonly id: number; readonly request: SendRequest }
+  | { readonly kind: 'Stop'; readonly id: number }
+  | { readonly kind: 'Records'; readonly id: number }
+  | { readonly kind: 'Record'; readonly id: number; readonly request: RecordRequest }
+  | { readonly kind: 'Files'; readonly id: number; readonly conversation: string; readonly path: string }
+  | { readonly kind: 'File'; readonly id: number; readonly conversation: string; readonly path: string; readonly offset: number; readonly length: number };
+
+export const channelCall: Codec<ChannelCall> = tagged<ChannelCall, 'kind'>('kind', {
+  Hello: { token: string },
+  Session: { id: integer },
+  Conversations: { id: integer },
+  Graph: { id: integer },
+  Page: { id: integer, conversation: string, from: integer, limit: integer },
+  Follow: { id: integer, conversation: string, from: integer },
+  Unfollow: { id: integer },
+  Send: { id: integer, request: sendRequest },
+  Stop: { id: integer },
+  Records: { id: integer },
+  Record: { id: integer, request: recordRequest },
+  Files: { id: integer, conversation: string, path: string },
+  File: { id: integer, conversation: string, path: string, offset: integer, length: integer },
+});
+
+/** The answer to one call, of the kind the call asked for. */
+export type ChannelAnswer =
+  | { readonly kind: 'Session'; readonly info: SessionInfo }
+  | { readonly kind: 'Conversations'; readonly list: ConversationList }
+  | { readonly kind: 'Graph'; readonly graph: DirectoryState }
+  | { readonly kind: 'Page'; readonly page: EventPage }
+  /** The follow has begun; its frames follow. */
+  | { readonly kind: 'Following' }
+  | { readonly kind: 'Sent' }
+  | { readonly kind: 'Stopping' }
+  | { readonly kind: 'Records'; readonly list: RecordList }
+  | { readonly kind: 'Recorded'; readonly receipt: RecordReceipt }
+  | { readonly kind: 'Files'; readonly listing: WorkspaceListing }
+  | { readonly kind: 'File'; readonly piece: FilePiece };
+
+const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>('kind', {
+  Session: { info: sessionInfo },
+  Conversations: { list: conversationList },
+  Graph: { graph: directoryState },
+  Page: { page: eventPage },
+  Following: {},
+  Sent: {},
+  Stopping: {},
+  Records: { list: recordList },
+  Recorded: { receipt: recordReceipt },
+  Files: { listing: workspaceListing },
+  File: { piece: filePiece },
+});
+
+/**
+ * What a server sends over a message channel. `Welcome` answers `Hello`; a
+ * refused `Hello` is `Refused` with id 0, and the channel is then closed.
+ * `Frame` and `Ended` belong to the follow whose call had that id: a follow
+ * ends once, with the reason when the server ended it (a slow follower is
+ * `TooSlow`) and with none when the client did.
+ */
+export type ChannelReply =
+  | { readonly kind: 'Welcome'; readonly info: SessionInfo }
+  | { readonly kind: 'Answer'; readonly id: number; readonly answer: ChannelAnswer }
+  | { readonly kind: 'Refused'; readonly id: number; readonly error: ClientError }
+  | { readonly kind: 'Frame'; readonly id: number; readonly frame: Frame }
+  | { readonly kind: 'Ended'; readonly id: number; readonly error: Option<ClientError> };
+
+export const channelReply: Codec<ChannelReply> = tagged<ChannelReply, 'kind'>('kind', {
+  Welcome: { info: sessionInfo },
+  Answer: { id: integer, answer: channelAnswer },
+  Refused: { id: integer, error: clientError },
+  Frame: { id: integer, frame },
+  Ended: { id: integer, error: optional(clientError) },
 });

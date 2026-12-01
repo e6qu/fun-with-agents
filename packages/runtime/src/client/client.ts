@@ -1,14 +1,14 @@
 // The client side of a session on no particular transport (design 21.4, A2,
-// A4, G4): the conversation list, the graph, ranges of a conversation, and a
-// conversation followed live. A host puts HTTP, a WebSocket or a function call
-// in front of it.
+// A4, G4): the conversation list, the graph, ranges of a conversation, a
+// conversation followed live, and an agent's files read. A host puts HTTP, a
+// WebSocket or a function call in front of it.
 //
 // A follower is given events read from the store, never the notice itself: a
 // notice only says how far the log now reaches. Whatever order notices arrive
 // in, a follower sees every event once, in sequence.
 
-import { ActorId, err, ok } from '@fwa/core';
-import type { DirectoryState, Result } from '@fwa/core';
+import { ActorId, WorkspacePath, describeFsError, err, ok } from '@fwa/core';
+import type { DirectoryState, FsReply, Result } from '@fwa/core';
 import { client } from '@fwa/codec';
 import { DIRECTORY, MAIN_AGENT } from '../session/session.ts';
 import type { Session, SessionNotice } from '../session/session.ts';
@@ -57,6 +57,15 @@ type Queued =
 
 function conversationOf(notice: SessionNotice): ActorId {
   return notice.kind === 'DirectoryEvent' ? DIRECTORY : notice.actor;
+}
+
+/** A listing or a read the workspace refused, as a client is told it. Any other answer is a fault. */
+function refusedRead(reply: FsReply): Result<never, client.ClientError> {
+  if (reply.kind !== 'FsFailed') throw new Error(`the workspace answered a read-only request with ${reply.kind}`);
+  const error = reply.error;
+  // The agent moved to another layer while this was asked: asking again reads the new one.
+  if (error.kind === 'NotFound' || error.kind === 'LayerNotFound') return err({ kind: 'NotFound', detail: describeFsError(error) });
+  return err({ kind: 'BadRequest', detail: describeFsError(error) });
 }
 
 export class ClientService {
@@ -209,6 +218,48 @@ export class ClientService {
       },
       close: () => end({ kind: 'Ended', error: { kind: 'None' } }),
     });
+  }
+
+  /** The agent whose conversation `conversation` is, and a path in its workspace. */
+  private inWorkspace(conversation: string, path: string): Result<{ readonly agent: ActorId; readonly path: WorkspacePath }, client.ClientError> {
+    const actor = this.known(conversation);
+    if (!actor.ok) return actor;
+    const kind = this.session.conversationKind(actor.value);
+    if (kind.kind === 'Some' && kind.value !== 'Agent') {
+      return err({ kind: 'BadRequest', detail: `"${conversation}" is ${kind.value === 'Workflow' ? 'a workflow' : 'the session directory'}, which has no workspace of its own` });
+    }
+    const parsed = WorkspacePath.parse(path);
+    if (!parsed.ok) return err({ kind: 'BadRequest', detail: `"path" must be an absolute, normalised path in the workspace, such as /workspace` });
+    return ok({ agent: actor.value, path: parsed.value });
+  }
+
+  /** One directory of the layer the agent of `conversation` works in now. Read-only. */
+  async files(conversation: string, path: string): Promise<Result<client.WorkspaceListing, client.ClientError>> {
+    const target = this.inWorkspace(conversation, path);
+    if (!target.ok) return target;
+    const reply = await this.session.viewWorkspace(target.value.agent, { kind: 'List', path: target.value.path });
+    if (reply.kind !== 'Listed') return refusedRead(reply);
+    const entries = [...reply.entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    return ok({
+      conversation: target.value.agent,
+      path: target.value.path,
+      entries: entries.slice(0, client.MAX_LISTING_ENTRIES).map((entry) => ({ path: entry.path, kind: entry.kind, size: entry.size })),
+      complete: entries.length <= client.MAX_LISTING_ENTRIES,
+    });
+  }
+
+  /** Up to `length` bytes of one file from `offset`, in the layer the agent of `conversation` works in now. Read-only. */
+  async file(conversation: string, path: string, offset: number, length: number): Promise<Result<client.FilePiece, client.ClientError>> {
+    const target = this.inWorkspace(conversation, path);
+    if (!target.ok) return target;
+    if (!Number.isSafeInteger(offset) || offset < 0) return err({ kind: 'BadRequest', detail: '"offset" must be a whole number, 0 or more' });
+    if (!Number.isSafeInteger(length) || length < 1 || length > client.MAX_FILE_PIECE) {
+      return err({ kind: 'BadRequest', detail: `"length" must be a whole number from 1 to ${client.MAX_FILE_PIECE}` });
+    }
+    const reply = await this.session.viewWorkspace(target.value.agent, { kind: 'Read', path: target.value.path, offset, length });
+    if (reply.kind !== 'ReadDone') return refusedRead(reply);
+    if (reply.content.bytes.length > length) throw new Error(`the workspace answered a read of ${length} bytes with ${reply.content.bytes.length}`);
+    return ok({ conversation: target.value.agent, path: target.value.path, size: reply.info.size, offset, bytes: reply.content.bytes });
   }
 
   send(request: client.SendRequest): Result<null, client.ClientError> {
