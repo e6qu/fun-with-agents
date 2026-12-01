@@ -11,8 +11,13 @@
 // written in its attachment, and a new instance that hears from the socket
 // first tells it each of them has ended. The client follows again from the
 // last event it has (A4).
+//
+// The first message is `{"kind":"Hello","token":"<token>"}`, as on the Node
+// server's channel (21.4): nothing else is read before it, the token is never
+// in the address, and a socket that presents the wrong one is closed. Whether
+// a socket presented it is in its attachment too, so it outlives the instance.
 
-import { fields, integer, list, parseJson, string } from '@fwa/codec';
+import { boolean, fields, integer, list, literal, parseJson, string } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { clientCall, clientReply } from '@fwa/host-browser/messages';
 import type { ClientCall, ClientReply } from '@fwa/host-browser/messages';
@@ -33,16 +38,30 @@ export interface SocketReply {
 export const socketCall: Codec<SocketCall> = fields<SocketCall>({ id: integer, call: clientCall });
 export const socketReply: Codec<SocketReply> = fields<SocketReply>({ id: integer, reply: clientReply });
 
-/** What a socket's attachment holds: the session it was opened for, and the follows open on it. */
+/** The first message a client sends: the token the agent's Worker was deployed with. */
+export interface SocketHello {
+  readonly kind: 'Hello';
+  readonly token: string;
+}
+
+export const socketHello: Codec<SocketHello> = fields<SocketHello>({ kind: literal('Hello'), token: string });
+
+/** What a socket's attachment holds: the session it was opened for, whether it presented the token, and the follows open on it. */
 interface Attachment {
   readonly session: string;
+  readonly admitted: boolean;
   readonly follows: readonly number[];
 }
 
-const attachment: Codec<Attachment> = fields<Attachment>({ session: string, follows: list(integer) });
+const attachment: Codec<Attachment> = fields<Attachment>({ session: string, admitted: boolean, follows: list(integer) });
 
 export function attach(socket: PlatformWebSocket, session: string): void {
-  socket.serializeAttachment(attachment.encode({ session, follows: [] }));
+  socket.serializeAttachment(attachment.encode({ session, admitted: false, follows: [] }));
+}
+
+/** Records that the socket presented the token. */
+export function admit(socket: PlatformWebSocket, session: string): void {
+  socket.serializeAttachment(attachment.encode({ session, admitted: true, follows: [] }));
 }
 
 export function attachmentOf(socket: PlatformWebSocket): Attachment | undefined {
@@ -60,7 +79,8 @@ export function serveSocket(socket: PlatformWebSocket, service: ClientService, d
   for (const id of attachmentOf(socket)?.follows ?? []) send(id, { kind: 'FollowEnded', error: '' });
   const follows = new Set<number>();
   const asked = new Set<number>();
-  const save = (): void => socket.serializeAttachment(attachment.encode({ session, follows: [...follows] }));
+  // Only a socket that presented the token is served.
+  const save = (): void => socket.serializeAttachment(attachment.encode({ session, admitted: true, follows: [...follows] }));
   save();
   const call = serveClient(service, (id, reply) => {
     if (asked.has(id) && reply.kind !== 'Frame') {

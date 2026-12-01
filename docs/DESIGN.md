@@ -1992,7 +1992,17 @@ conversations they cite.
   client too slow is ended with the reason and may follow again on the same
   connection. The server sends no pings and closes no idle connection; it answers
   a ping. The framing (RFC 6455) is written here, with no extension and no
-  subprotocol agreed, text messages only, and messages of at most 1 MiB.
+  subprotocol agreed, text messages only, and messages of at most 1 MiB, in at
+  most 64 frames. A ping is not answered while more than 64 KiB waits to be
+  sent to that client.
+- **On Cloudflare** the agent object's WebSocket carries the browser host's
+  encodings, and the same rules hold: the first message is `Hello` with the
+  token, a binding of the agent's Worker (`CLIENT_TOKEN`) compared by digest;
+  a socket that sends anything else first is closed with 1008; the session is
+  not opened for a socket until it has presented the token; and an upgrade from
+  another origin is refused with 403. Whether a socket presented the token is
+  in its attachment, so it outlives the instance. There is no deadline for the
+  `Hello`: the object has one alarm, for its timers.
 - **The terminal is a view.** It shows the conversation's program runs from its
   events: what was run, the output, and whether it exited with 0 (any other ending
   is in the first line of the output, as the model was shown it). A run's output is

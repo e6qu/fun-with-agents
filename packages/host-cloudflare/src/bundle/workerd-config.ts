@@ -14,6 +14,8 @@ export interface LocalRun {
   readonly configText: string;
   /** The token the egress Worker asks of the agent object. */
   readonly egressToken: string;
+  /** The token every client presents to the agent's Worker (21.4). */
+  readonly clientToken: string;
   /** Secret values for the egress Worker, by the variable names the configuration binds. */
   readonly secrets: { readonly [variable: string]: string };
   readonly maxRequestBytes: number;
@@ -62,6 +64,7 @@ const agent :Workerd.Worker = (
     (name = "LOADER", workerLoader = ()),
     (name = "EGRESS", service = "egress"),
     (name = "EGRESS_TOKEN", text = ${capnpText(run.egressToken)}),
+    (name = "CLIENT_TOKEN", text = ${capnpText(run.clientToken)}),
     (name = "CONFIG", text = ${capnpText(run.configText)}),
   ],
 );

@@ -35,6 +35,8 @@ export function cloudflareConfig(): string {
 }
 
 const EGRESS_TOKEN = 'a-token-for-the-egress-worker-of-these-tests-only';
+/** The token clients present to the agent's Worker, as their first message. */
+export const CLIENT_TOKEN = 'a-client-token-for-these-tests-only-0123456789';
 export const KEY = 'sk-test-not-a-real-key';
 
 export interface Upstream {
@@ -144,6 +146,7 @@ async function startOn(scratch: { readonly path: string; readonly remove: () => 
     agentFlags: ['no_nodejs_compat'],
     configText: cloudflareConfig(),
     egressToken: EGRESS_TOKEN,
+    clientToken: CLIENT_TOKEN,
     secrets: { ANTHROPIC_API_KEY: KEY, OPENAI_API_KEY: KEY },
     maxRequestBytes: 4_000_000,
     maxConcurrent: 8,
@@ -173,6 +176,16 @@ async function startOn(scratch: { readonly path: string; readonly remove: () => 
 /** One event of the main conversation, as the protocol's wire encoding has it. */
 export type LoggedEvent = { readonly kind: string; readonly seq: number } & { readonly [field: string]: unknown };
 
+/** A WebSocket to a session, open and with nothing sent on it. */
+export async function openSocket(origin: string, session: string): Promise<WebSocket> {
+  const socket = new WebSocket(`${origin.replace(/^http/, 'ws')}/sessions/${session}/connect`);
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener('open', () => resolve());
+    socket.addEventListener('error', () => reject(new Error(`could not connect to the session ${session}`)));
+  });
+  return socket;
+}
+
 /** A client of one session, over the WebSocket the agent object accepts. */
 export class SessionClient {
   private readonly socket: WebSocket;
@@ -197,12 +210,10 @@ export class SessionClient {
     });
   }
 
-  static async connect(origin: string, session: string): Promise<SessionClient> {
-    const socket = new WebSocket(`${origin.replace(/^http/, 'ws')}/sessions/${session}/connect`);
-    await new Promise<void>((resolve, reject) => {
-      socket.addEventListener('open', () => resolve());
-      socket.addEventListener('error', () => reject(new Error(`could not connect to the session ${session}`)));
-    });
+  /** Connects, and presents the token as the first message (21.4). */
+  static async connect(origin: string, session: string, token = CLIENT_TOKEN): Promise<SessionClient> {
+    const socket = await openSocket(origin, session);
+    socket.send(JSON.stringify({ kind: 'Hello', token }));
     return new SessionClient(socket);
   }
 
