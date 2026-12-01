@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { INITIAL_READ_STATE, closeFrame, pongFrame, readFrames, textFrame } from '../src/websocket/pure/frames.ts';
+import { INITIAL_READ_STATE, MAX_FRAGMENTS, closeFrame, pongFrame, readFrames, textFrame } from '../src/websocket/pure/frames.ts';
 import type { Incoming } from '../src/websocket/pure/frames.ts';
 
 const LIMIT = 1024 * 1024;
@@ -125,4 +125,25 @@ test('21.4: the server writes unmasked frames with the shortest length form, and
   assert.equal(closing[0], 0x88);
   assert.equal(closing[1], 2 + 122, 'cut at a character boundary within 123 bytes');
   assert.deepEqual([...closing.subarray(2, 4)], [0x03, 0xf0]);
+});
+
+test('21.4: a message in more fragments than the server takes ends the connection at once, however small the fragments (second review, W1)', () => {
+  // Zero-length continuation frames cost six bytes each on the wire and add nothing
+  // to the size the limit counts. Before the limit on fragments, 80 000 of them
+  // (480 KB, sent before Hello) held the event loop for over 20 seconds, since each
+  // fragment copied the list of those before it.
+  const empty = clientFrame(0x0, new Uint8Array(0), { fin: false });
+  const many = new Uint8Array(empty.length * 20_000);
+  for (let index = 0; index < 20_000; index += 1) many.set(empty, index * empty.length);
+  const started = performance.now();
+  const incoming = readAll(concat(clientFrame(0x1, text('{'), { fin: false }), many));
+  const elapsed = performance.now() - started;
+  const last = incoming.at(-1);
+  assert.ok(last?.kind === 'Fail' && last.code === 1008, `read ${JSON.stringify(last)}`);
+  assert.ok(elapsed < 200, `reading took ${elapsed} ms`);
+  // Up to the limit, fragments are read as one message; one more fails.
+  const parts = [clientFrame(0x1, text('a'), { fin: false })];
+  for (let index = 1; index < MAX_FRAGMENTS - 1; index += 1) parts.push(clientFrame(0x0, text('b'), { fin: false }));
+  assert.deepEqual(readAll(concat(...parts, clientFrame(0x0, text('c')))), [{ kind: 'Message', text: `a${'b'.repeat(MAX_FRAGMENTS - 2)}c` }]);
+  assert.equal(readAll(concat(...parts, clientFrame(0x0, text('b'), { fin: false }), clientFrame(0x0, text('c')))).at(-1)?.kind, 'Fail');
 });

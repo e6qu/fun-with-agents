@@ -13,6 +13,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
 import { CLOSE_NORMAL, INITIAL_READ_STATE, closeFrame, pongFrame, readFrames, textFrame } from './pure/frames.ts';
 import type { ReadState } from './pure/frames.ts';
+import { ByteInbox } from './pure/inbox.ts';
 
 const ACCEPT_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
@@ -21,6 +22,14 @@ const CLOSE_WAIT_MS = 5000;
 
 /** How long a connection is idle before TCP starts checking that the peer is still there. */
 const TCP_KEEPALIVE_MS = 60_000;
+
+/**
+ * While the server holds more than this for a client, unsent, a ping is not
+ * answered (RFC 6455, 5.5.3 lets a pong answer only the latest ping). A client
+ * that sends pings and reads nothing would otherwise make the server hold
+ * every answer, before it has presented the token as well as after.
+ */
+const PONG_BACKLOG_BYTES = 64 * 1024;
 
 /** One open connection, as the code that serves it holds it. */
 export interface WebSocketConnection {
@@ -99,7 +108,7 @@ export function acceptWebSocket(request: IncomingMessage, socket: Socket, head: 
   socket.setKeepAlive(true, TCP_KEEPALIVE_MS);
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
 
-  let pending: Uint8Array = new Uint8Array(0);
+  const inbox = new ByteInbox();
   let state: ReadState = INITIAL_READ_STATE;
   // Set once a close frame has been sent: nothing more is sent after it.
   let closing = false;
@@ -145,10 +154,9 @@ export function acceptWebSocket(request: IncomingMessage, socket: Socket, head: 
 
   const feed = (chunk: Uint8Array): void => {
     if (closing) return;
-    const joined = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
-    const progress = readFrames(joined, state, options.maxMessageBytes);
+    const progress = readFrames(inbox.append(chunk), state, options.maxMessageBytes);
     state = progress.state;
-    pending = joined.subarray(progress.consumed);
+    inbox.consume(progress.consumed);
     for (const incoming of progress.incoming) {
       if (closing) return;
       switch (incoming.kind) {
@@ -156,7 +164,7 @@ export function acceptWebSocket(request: IncomingMessage, socket: Socket, head: 
           handlers.message(incoming.text);
           break;
         case 'Ping':
-          write(pongFrame(incoming.payload));
+          if (socket.writableLength <= PONG_BACKLOG_BYTES) write(pongFrame(incoming.payload));
           break;
         case 'Pong':
           break;
