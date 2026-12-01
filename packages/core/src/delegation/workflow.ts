@@ -548,7 +548,8 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
             });
           break;
         }
-        const retry = node.attempts <= specOf(node.id).retries;
+        // Once the workflow has failed (MA10), a node finishing under finish_running is not run again.
+        const retry = node.attempts <= specOf(node.id).retries && !state.nodes.some((other) => other.state.kind === 'Failed');
         emit(tx, { kind: 'node_failed', node: node.id, reason: result.outcome.reason, final: !retry, tokens: result.tokens, spend: result.spend });
         // MA15: the retry repeats the identical node on the same model. After that it has failed.
         if (!retry) onFailure(tx, node.id);
@@ -578,8 +579,8 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
     skipDownstream(tx, failed);
     if (workflow.onFailure === 'cancel_running') cancelRunning(tx);
     else {
-      // Nodes not yet started will not start; those running finish.
-      for (const node of tx.state.nodes) if (node.state.kind === 'Ready' || node.state.kind === 'Blocked') emit(tx, { kind: 'node_cancelled', node: node.id });
+      // Nodes not yet started (one whose fork is still outstanding included) will not start; those running finish.
+      for (const node of tx.state.nodes) if (node.state.kind === 'Ready' || node.state.kind === 'Blocked' || node.state.kind === 'Preparing') emit(tx, { kind: 'node_cancelled', node: node.id });
     }
   }
 

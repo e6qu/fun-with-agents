@@ -219,6 +219,31 @@ test('MA10: a node failure fails the workflow; running nodes are cancelled or fi
   assert.equal(finishing.state.status, 'Finished');
 });
 
+test('MA10: under finish_running a node that fails after the workflow has failed is not retried', () => {
+  const spec = threeStage({ onFailure: 'finish_running' });
+  const nodes = spec.nodes.map((each) => (each.id === 'build-b' ? { ...each, retries: count(1) } : each));
+  const [first, ...rest] = nodes;
+  const run = new Run({ ...spec, nodes: [first!, ...rest] });
+  run.forkAll(run.start());
+  run.forkAll(run.report('main.w1.plan', 'ok'));
+  run.report('main.w1.build-a', 'fail');
+  const out = run.report('main.w1.build-b', 'fail');
+  assert.ok(!out.some((e) => e.body.kind === 'WorkspaceOp'), 'no new fork after the workflow failed');
+  assert.equal(run.states(), 'plan:Succeeded build-a:Failed build-b:Failed check:Skipped');
+  assert.equal(run.state.status, 'Finished');
+
+  // A node whose layer is still being forked has not started, so it does not start.
+  const preparing = new Run(threeStage({ onFailure: 'finish_running' }));
+  preparing.forkAll(preparing.start());
+  const forks = preparing.report('main.w1.plan', 'ok');
+  const isForkOf = (effect: Effect, label: string): boolean => effect.body.kind === 'WorkspaceOp' && effect.body.op.kind === 'Fs' && effect.body.op.request.kind === 'Fork' && effect.body.op.request.label === label;
+  preparing.forkAll(forks.filter((effect) => isForkOf(effect, 'main.w1.build-a')));
+  preparing.report('main.w1.build-a', 'fail');
+  assert.equal(preparing.states(), 'plan:Succeeded build-a:Failed build-b:Cancelled check:Skipped');
+  assert.deepEqual(preparing.forkAll(forks.filter((effect) => isForkOf(effect, 'main.w1.build-b'))), [], 'the late fork reply starts nothing');
+  assert.equal(preparing.state.status, 'Finished');
+});
+
 test('MA15: a retry repeats the identical node; after that it has failed', () => {
   const spec = threeStage();
   const [plan, ...rest] = spec.nodes;
