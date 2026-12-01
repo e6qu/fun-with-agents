@@ -304,9 +304,6 @@ Known limits left in place:
   is then killed, and the model is told the call timed out or that its outcome is
   unknown.
 - Late model answers are priced at the agent's current model's rates.
-- When the crash-loop limit halts an actor whose log cannot be folded, the halting
-  event is numbered from an empty state, so writing it can fail. Start-up then ends
-  with that error and no recorded halt.
 
 The security review (M7) is in `docs/SECURITY-REVIEW.md`. Fixed, each with a
 regression test that failed before the fix:
