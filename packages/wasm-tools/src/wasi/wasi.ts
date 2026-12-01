@@ -944,14 +944,8 @@ export function runWasi(program: WasiProgram, run: WasiRun): WasiEnd {
       const source = fs.stat(from.value);
       if (!source.ok) return errnoOf(source.error);
       if (from.value === to.value) return E.SUCCESS;
-      // As POSIX has it, renaming onto an existing file replaces it, and onto an empty directory likewise.
-      const target = fs.stat(to.value);
-      if (target.ok) {
-        if (source.value.kind === 'File' && target.value.kind === 'Directory') return E.ISDIR;
-        if (source.value.kind === 'Directory' && target.value.kind === 'File') return E.NOTDIR;
-        const removed = fs.remove(to.value);
-        if (!removed.ok) return errnoOf(removed.error);
-      }
+      // The view's rename replaces a file, or an empty directory, at the target in the same step, as POSIX has
+      // it, and fails without changing anything (onto a directory from a file: ISDIR, the reverse: NOTDIR).
       const renamed = fs.rename(from.value, to.value);
       return renamed.ok ? E.SUCCESS : errnoOf(renamed.error);
     },
