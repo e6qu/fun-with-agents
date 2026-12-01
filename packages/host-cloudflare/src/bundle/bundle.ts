@@ -20,12 +20,12 @@ export async function bundleWorker(options: BundleOptions): Promise<Uint8Array> 
     write: false,
     minify: options.minify,
     format: 'esm',
-    platform: 'neutral',
+    // As a browser has it: packages name in their `browser` field the parts that stand in for Node's (the Claude SDK does).
+    platform: 'browser',
     target: 'es2023',
     logLevel: 'silent',
     legalComments: 'none',
     conditions: ['workerd', 'worker', 'browser'],
-    mainFields: ['module', 'main'],
     plugins: [...options.plugins],
     // `node:*` stays as written: the interpreter's loader names Node's modules in branches it takes only on Node.
     external: [...options.external, 'cloudflare:*', 'node:*'],

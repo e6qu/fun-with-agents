@@ -21,13 +21,13 @@ let host: Host;
 let client: SessionClient;
 
 before(async () => {
-  host = await startHost('m5');
+  host = await startHost('m5', 'scripted');
   client = await SessionClient.connect(host.origin(), 'm5');
 });
 
 after(async () => {
-  client.close();
-  await host.close();
+  client?.close();
+  await host?.close();
 });
 
 /** The events from the last user message whose text is `text` onwards. */
@@ -148,6 +148,31 @@ test('24.4 on Cloudflare: a request the rules do not allow is denied by the egre
   assert.equal(record.host, 'example.org');
   assert.deepEqual(record.rule, { kind: 'NoRule' });
   assert.equal(record.disposition.kind, 'Denied');
+});
+
+test('21.4, A4 on Cloudflare: a client follows the main conversation live over the WebSocket, as fast as it gives credit', { timeout: 180_000 }, async () => {
+  const main = await client.main();
+  const end = (await client.log()).length;
+  // Credit for the stored events from `end` (none), `CaughtUp`, and the few events of one short turn, and no more.
+  const follow = await client.follow(main, end, 6);
+  const text = JSON.stringify([reply(call('l1', 'write_file', { path: 'live.txt', content: 'live' })), reply(say('Written.'))]);
+  await client.send(text);
+  await settledAfter(text, 60_000);
+  const frames = follow.received.map((received) => (received.kind === 'Frame' ? (JSON.parse(received.frame) as { kind: string; event?: { event: { kind: string; seq: number } } }) : undefined));
+  assert.equal(frames[0]?.kind, 'CaughtUp');
+  const events = frames.slice(1).map((frame) => frame?.event?.event);
+  assert.equal(events[0]?.kind, 'user_message', 'the first event followed is the message sent');
+  assert.deepEqual(
+    events.map((event) => event?.seq),
+    events.map((_, index) => end + index),
+    'every event once, in order, from where the client asked',
+  );
+  assert.ok(follow.received.length <= 6, 'no frame beyond the credit given');
+  client.post({ kind: 'Credit', follow: follow.id, frames: 100 });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const all = follow.received.map((received) => (received.kind === 'Frame' ? (JSON.parse(received.frame) as { kind: string; event?: { event: { kind: string } } }) : undefined));
+  assert.ok(all.some((frame) => frame?.event?.event.kind === 'stopped'), 'with more credit, the rest of the turn arrives');
+  client.post({ kind: 'Unfollow', follow: follow.id });
 });
 
 test('section 11 on Cloudflare: a Python program reaches no network and no process, by its library or by reaching into JavaScript', { timeout: 180_000 }, async () => {

@@ -35,11 +35,13 @@ export function cloudflareConfig(): string {
 }
 
 const EGRESS_TOKEN = 'a-token-for-the-egress-worker-of-these-tests-only';
-const KEY = 'sk-test-not-a-real-key';
+export const KEY = 'sk-test-not-a-real-key';
 
 export interface Upstream {
   /** Every request that reached the stand-in for the internet, as method and address. */
   readonly asked: string[];
+  /** The credential headers of every request to a model vendor's API. */
+  readonly credentials: string[];
   readonly address: string;
   readonly close: () => Promise<void>;
 }
@@ -54,10 +56,18 @@ export const SLOW_URL = `${WHEEL_BASE}slow.txt`;
 /** A server on this machine in place of the internet. It knows the wheel server and nothing else. */
 async function startUpstream(): Promise<Upstream> {
   const asked: string[] = [];
+  const credentials: string[] = [];
   let slowAsked = 0;
   const server: Server = createServer((request: IncomingMessage, response: ServerResponse) => {
     const url = `https://${request.headers.host ?? ''}${request.url ?? ''}`;
     asked.push(`${request.method ?? ''} ${url}`);
+    if (url.startsWith('https://api.anthropic.com/')) {
+      // A vendor's API that refuses the key: enough to see that a model call left through the egress Worker, and with what.
+      credentials.push(`authorization: ${String(request.headers['authorization'])}; x-api-key: ${String(request.headers['x-api-key'])}`);
+      response.writeHead(401, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'the stand-in refuses every key' } }));
+      return;
+    }
     if (url === SLOW_URL) {
       slowAsked += 1;
       if (slowAsked > 1) response.end('the slow answer');
@@ -78,6 +88,7 @@ async function startUpstream(): Promise<Upstream> {
   const port = (server.address() as AddressInfo).port;
   return {
     asked,
+    credentials,
     address: `127.0.0.1:${port}`,
     close: () =>
       new Promise((resolve) => {
@@ -100,13 +111,26 @@ export interface Host {
   readonly close: () => Promise<void>;
 }
 
-export async function startHost(name: string): Promise<Host> {
+/** The scripted model (O6), or the shipped entry with the vendors' SDKs. */
+export type AgentEntry = 'scripted' | 'sdk';
+
+export async function startHost(name: string, agent: AgentEntry): Promise<Host> {
   const scratch = scratchDirectory(`cloudflare-${name}`);
   const upstream = await startUpstream();
+  try {
+    return await startOn(scratch, upstream, agent);
+  } catch (cause) {
+    await upstream.close();
+    scratch.remove();
+    throw cause;
+  }
+}
+
+async function startOn(scratch: { readonly path: string; readonly remove: () => void }, upstream: Upstream, agent: AgentEntry): Promise<Host> {
   const out = join(scratch.path, 'host');
   const built = await buildHost({
     out,
-    agentEntry: fileURLToPath(new URL('../workers/scripted-agent.ts', import.meta.url)),
+    agentEntry: fileURLToPath(agent === 'scripted' ? new URL('../workers/scripted-agent.ts', import.meta.url) : new URL('../../src/agent/agent-entry.ts', import.meta.url)),
     agentFlags: ['no_nodejs_compat'],
     pythonPackages: ['numpy'],
     wheels: CACHE,
@@ -153,12 +177,19 @@ export type LoggedEvent = { readonly kind: string; readonly seq: number } & { re
 export class SessionClient {
   private readonly socket: WebSocket;
   private readonly waiting = new Map<number, (reply: ClientReply) => void>();
+  /** What each follow has received after its first answer: frames, and its end. */
+  private readonly followed = new Map<number, ClientReply[]>();
   private nextId = 1;
 
   private constructor(socket: WebSocket) {
     this.socket = socket;
     socket.addEventListener('message', (event) => {
       const message = JSON.parse(String(event.data)) as { id: number; reply: ClientReply };
+      const received = this.followed.get(message.id);
+      if (received !== undefined && (message.reply.kind === 'Frame' || message.reply.kind === 'FollowEnded')) {
+        received.push(message.reply);
+        return;
+      }
       const resolve = this.waiting.get(message.id);
       if (resolve === undefined) return;
       this.waiting.delete(message.id);
@@ -183,10 +214,29 @@ export class SessionClient {
     });
   }
 
+  /** Sends a call that is not answered: credit for a follow, or its end. */
+  post(call: ClientCall): void {
+    this.socket.send(JSON.stringify({ id: this.nextId++, call }));
+  }
+
   private async ok(call: ClientCall): Promise<string> {
     const reply = await this.call(call);
     if (reply.kind !== 'Ok') throw new Error(`${call.kind} was answered ${JSON.stringify(reply)}`);
     return reply.body;
+  }
+
+  /** Follows a conversation from `from`. What arrives is in the list returned, as it arrives. */
+  async follow(conversation: string, from: number, credit: number): Promise<{ readonly id: number; readonly received: ClientReply[] }> {
+    const id = this.nextId;
+    const received: ClientReply[] = [];
+    this.followed.set(id, received);
+    const answer = await this.call({ kind: 'Follow', conversation, from, credit });
+    if (answer.kind !== 'Ok') throw new Error(`the follow was answered ${JSON.stringify(answer)}`);
+    return { id, received };
+  }
+
+  async main(): Promise<string> {
+    return (JSON.parse(await this.ok({ kind: 'Session' })) as { main: string }).main;
   }
 
   async send(text: string): Promise<void> {

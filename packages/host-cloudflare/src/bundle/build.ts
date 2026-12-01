@@ -15,6 +15,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { hashBytes, ok } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { selfBundle } from '@fwa/host-browser/messages';
@@ -29,6 +30,9 @@ import { readLinkage } from './wasm-sections.ts';
 import { compatibilityDate } from './workerd.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
+
+/** The compiled Python packages the shipped host is built with (owner's decision of 2026-12-01: numpy must work). */
+export const SHIPPED_PYTHON_PACKAGES: readonly string[] = ['numpy'];
 
 /** The workspace Worker runs without Node's interfaces (owner's decision of 2026-12-01; V10). */
 export const WORKSPACE_FLAGS: readonly string[] = ['no_nodejs_compat'];
@@ -127,16 +131,12 @@ async function packageLibraries(names: readonly string[], wheels: string, lockTe
 }
 
 export async function buildHost(options: BuildOptions): Promise<BuiltHost> {
-  const { gzipSync } = await import('node:zlib');
   mkdirSync(options.out, { recursive: true });
-  const written = new Map<string, WorkerModule>();
   const write = (name: string, kind: WorkerModule['kind'], bytes: Uint8Array | string): WorkerModule => {
     const data = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
     const file = name.replace(/[^A-Za-z0-9._-]/g, '_');
     writeFileSync(join(options.out, file), data);
-    const module = { name, kind, file, bytes: data.length, gzipped: gzipSync(data, { level: 9 }).length };
-    written.set(name, module);
-    return module;
+    return { name, kind, file, bytes: data.length, gzipped: gzipSync(data, { level: 9 }).length };
   };
 
   // The binaries, each checked against its pin.

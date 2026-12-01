@@ -53,6 +53,23 @@ jobs:
         run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
       - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test:deno
 
+  # The Cloudflare host (7.3) in local workerd, the open-source runtime of the
+  # platform, which the pinned workerd package brings: the journaled store and S4,
+  # and the end-to-end sessions with the scripted model. Nothing is deployed.
+  cloudflare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch the wheels the build of the host and its tests use
+        run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
+      - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test:cloudflare
+
   # The evaluation suite (design 17.1) with its scripted reference runs, on
   # every push: it shows that the tasks, the graders and the runner work. The
   # tokens and costs it prints are those of the scripts, not measurements of a
