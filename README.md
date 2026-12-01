@@ -20,7 +20,7 @@ of truth; [docs/STATUS.md](docs/STATUS.md) says which parts are implemented.
 | `tools`, `ext` | Built-in tools; the hook runner |
 | `provider-anthropic`, `provider-openai` | The two model adapters, each on its vendor's official SDK |
 | `python`, `wasm-tools` | Pyodide with a SQLite-backed filesystem; QuickJS and the WASI tools (`awk`, `sqlite3`) built from source, and the WASI host they run on |
-| `host-node` | The Node and Deno host: store, confined sandbox process, command line, HTTP server |
+| `host-node` | The Node and Deno host: store, confined sandbox process, command line, HTTP and WebSocket server |
 | `host-cloudflare` | Spikes for the Cloudflare assumptions, run in local workerd. No host yet |
 | `ui-web` | The web client: a fold from events to what is shown, the graph layout, and the page |
 | `host-browser` | The browser host: the agent in a Worker on the app origin, the sandbox on a second origin, and the server that builds and serves both |
@@ -38,7 +38,7 @@ Inside a package, `src/` holds `index.ts` and one directory per concern:
 | `tools` | `registry`, `workspace`, `agents`, `facts`, `git` |
 | `workspace-core` | `paths`, `content`, `layers`, `shell` |
 | `workspace-host` | `fs`, `shell`, `realm` |
-| `host-node` | `cli`, `session`, `realm`, `hosts`, `server`, `testing` |
+| `host-node` | `cli`, `session`, `realm`, `hosts`, `server`, `websocket`, `testing` |
 | `host-browser` | `node` (the server and the build), `web` (what runs in the browser) |
 | `egress` | `pure`, `proxy`, `relay` |
 | `ext` | `extensions`, `hooks`, `mcp` |
@@ -93,10 +93,12 @@ judge, which is how thresholds are fitted before a point is switched to act:
 node packages/host-node/src/cli/cli.ts decisions --config examples/config.decisions.json --dir ./session
 ```
 
-`serve` runs the session behind an HTTP server and the web client (Node only):
+`serve` runs the session behind an HTTP and WebSocket server and the web client, on
+Node or, through the launcher, on Deno:
 
 ```bash
 FWA_TOKEN=$(openssl rand -hex 24) ANTHROPIC_API_KEY=... node packages/host-node/src/cli/cli.ts serve --config examples/config.claude.json --dir ./session --listen 127.0.0.1:8080 --token-env FWA_TOKEN --follow-queue 10000
+FWA_TOKEN=... ANTHROPIC_API_KEY=... deno run --no-prompt --allow-read=examples/config.claude.json --allow-run="$(command -v deno)" packages/host-node/src/cli/deno-launch.ts serve --config examples/config.claude.json --dir ./session --listen 127.0.0.1:8080 --token-env FWA_TOKEN --follow-queue 10000
 ```
 
 Open `http://127.0.0.1:8080/` and give the page the token, or open

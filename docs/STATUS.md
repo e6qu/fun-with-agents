@@ -75,12 +75,16 @@ On Node 26, from source:
 - The budgets of design 3.8 as a check: `pnpm run budgets` measures what can be
   measured today, fails when one is over its limit, and names the rest as not
   measured with the reason. CI runs it on every push.
-- Server mode and the web client: `serve` runs a session behind the client protocol
-  (21.4) over HTTP, with followed conversations as server-sent events and a bearer
-  token on every request. The page it serves shows the conversation list as a tree,
-  the graph with its links, and any conversation live: messages, streamed text, tool
-  cards with edits as diffs and program runs as terminal blocks, the todo list, and
-  a workflow's nodes. A client detaches and reattaches by sequence number.
+- Server mode and the web client, on Node and on Deno: `serve` runs a session behind
+  the client protocol (21.4, version 2) over HTTP, with followed conversations as
+  server-sent events and a bearer token on every request, and over a WebSocket at
+  `/v2/channel`, with the token as the first message. The page it serves uses the
+  WebSocket and shows the conversation list as a tree, the graph with its links, and
+  any conversation live: messages, streamed text, tool cards with edits as diffs and
+  program runs as terminal blocks, the todo list, and a workflow's nodes; a Terminal
+  tab with the conversation's program runs in order; and a Files tab with the
+  workspace of the open conversation's agent as a tree, whose files open read-only.
+  A client detaches and reattaches by sequence number.
 - The evaluation suite (17.1 to 17.3, 22.9): thirteen tasks (nine development, four
   held-out) and one regression case, each run in a fresh session in a process of its
   own and graded by file checks, programs run in the finished workspace, predicates
@@ -94,9 +98,9 @@ On Node 26, from source:
   model. See `packages/evals/protected/README.md`.
 - Records about the agent itself (18.1): bugs and improvement candidates, each field
   with its origin, stored in the session. The agent makes them with tools, a user
-  with `POST /v1/records` or `cli.ts record`, and the session makes them from
+  with `POST /v2/records` or `cli.ts record`, and the session makes them from
   `error` and `process_killed` events and from evaluation failures handed to it.
-  `GET /v1/records` and `cli.ts records` list them.
+  `GET /v2/records` and `cli.ts records` list them.
 - Self-improvement modes (18.2): `off`, `report` and `propose` as one setting. In
   `report` a record is filed to the configured destination through the egress proxy,
   redacted. `examples/config.self-improvement.json` is the `propose` example.
@@ -254,7 +258,7 @@ alone.
 | M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. In the browser (Chromium) the same executors run in the realm's Worker: the agent writes, runs and tests JavaScript (TypeScript included) and Python, installs numpy from the real wheel through the relay and uses it, a program that was running when the page was reloaded resumes by replay without repeating its effects, and the containment tests pass. WASI tools work on Node, on Deno and in the browser (Chromium): the host, `awk` and `sqlite3`, from the shell and through `run_command`, under the path rules and the limits of 7.1, with the hard kill as their only time limit. Not done: wheels that are shared libraries (so scipy cannot be installed). |
 | M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), the fact graph with its tools, vocabulary and map view, the two code indexers behind `facts_index`, and the system graph (F8) work on Node. Not done: prompt-cache measurements. The with/without-facts cost comparison exists as two arms of the evaluation suite and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: a judge on a real model. The cost comparison against a single-agent baseline (MA16) exists as three arms of the evaluation suite (single agent, delegation, workflow) and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
-| M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). Not done: the Cloudflare host, so "the same task passes on every host" is shown for Node and Deno only; `serve` on Deno; a WebSocket transport; the file tree and an interactive terminal in the web client. |
+| M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. Its terminal and file tree are in the suite: a Playwright test drives the served page in Chromium against a real server and a scripted session, with every call over the WebSocket and no console errors (`packages/evals/test-browser/web-client.test.ts`, in `pnpm run test:browser`). The client protocol is also served over a WebSocket, with the same follow semantics, tested against a real server (`packages/evals/test/server-channel.test.ts`). The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). `serve` runs on Deno too, started by the launcher, and the server's tests run on both runtimes. Not done: the Cloudflare host, so "the same task passes on every host" is shown for Node and Deno only; a way for a user to run a command (the design has none: the terminal is a view). |
 | M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
 | M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. Not done: the wasmtime build, the security review. |
 | M8 | Records, the three modes, the proposal flow, self-review and the protected-path check work on Node, and the flow's tests also pass on Deno, with the scripted model and a stand-in for the repository host under the real egress proxy. The exit criterion is a test with those stand-ins: given a seeded fault, the session records it with the sequence from its log and opens a pull request that four separate reviewers reviewed; a seeded change to the evaluator ends the proposal. Not done: a run with a live model, so no model has found a fault, written a fix or reviewed one; a call to a real repository host; the evaluation port is given by the embedding and the command line gives none, so a `propose` configuration does not open from the command line; running the repository's test suites in the sandbox. |
@@ -436,7 +440,13 @@ alone.
 - **The Deno agent process is not the boundary.** It is given `--allow-run` for Deno
   itself and `git`, so its own permissions guard against mistakes, not against a
   hostile agent process. The realm is the boundary, as on Node.
-- **`serve` is a Node command.** The Deno launcher grants no permission to listen.
+- **`serve` on Deno is given two more permissions than the other commands**: the one
+  address it was told to listen on (`--allow-net=<host>:<port>`, which on Deno also
+  covers connecting to it) and the variable named by `--token-env`. The launcher
+  passes SIGINT and SIGTERM on to the command line it started, so that stopping the
+  launcher stops the server. The Deno test job may use the loopback interface
+  (`--allow-net=127.0.0.1` in place of `--deny-net`), so that the server's tests run
+  there; the realm's own denials are unchanged and still tested.
 - **Egress rules can name one exact path** (`pathExact` in place of `pathPrefix`).
   Section 24.2 and E2 describe prefixes only. A prefix rule that lets a pull request
   be opened also lets it be merged and approved, since those paths lie beneath it, so
@@ -497,12 +507,37 @@ alone.
 - **Three tests outside the Deno job fail on Deno** for reasons in the tests, not the
   code: two wheel tests expect a decompression stream to hand data over in pieces,
   and one QuickJS test bounds memory that Deno collects later than Node.
-- **The web client has no file tree and no terminal of its own.** Section 5's package
-  table lists both. Edits are shown as diffs and program runs as terminal blocks,
-  from the conversation's events; nothing in the client protocol reads the workspace.
-- **The client protocol is served over HTTP with server-sent events only.** No
-  WebSocket, and no keep-alive frames: an idle stream that something in between
-  closes is followed again by the client from its last event.
+- **The terminal is a view; a user cannot run a command.** The brief asked for a way
+  to run a shell command from the client under the agent's policy, but the design
+  gives none: the core's messages (8.2) are closed and have no user-issued tool call,
+  and A2 gives a user messages only. A user who wants a command run asks the agent.
+- **A run's output appears when the run ends.** The realm reports a program's output
+  once, with its exit, and the log holds it once, in the tool result. Nothing streams
+  program output, so the terminal shows a run as running until then. The log records
+  whether a run exited with 0; any other ending (another code, a limit, a kill) is
+  the first line of the output as the model was shown it, and the terminal shows it
+  as recorded rather than parse it.
+- **The file tree is read, not followed.** It lists the layer the agent works in when
+  asked (when the tab is opened, and with Refresh), a directory at a time; nothing
+  announces a change. A read waits behind a program the realm is running, since the
+  realm answers one request at a time. Reads are not policy-checked and not logged:
+  policy governs what the agent may do, and the holder of the session's token is
+  the session's user, who can already message and stop the agent. `/self`, `/tools`
+  and `/memory` are listed with the workspace, as the agent sees them.
+- **The client protocol is version 2, and the HTTP routes moved from `/v1/` to
+  `/v2/`.** The path names the protocol's version, so a client of version 1 is
+  answered 404 rather than given shapes it does not know.
+- **The WebSocket is written here** (RFC 6455, server side, in `packages/host-node/src/websocket`;
+  the framing rules are pure and checked by `check-core.ts`), with no dependency. The
+  tests' clients are the runtime's own `WebSocket` and a hand-written socket client for
+  what a browser never sends. No extension (compression) and no subprotocol is
+  agreed; the protocol has text messages only, of at most 1 MiB. The server sends no
+  pings and has no idle timeout: a test leaves a channel idle for six seconds, longer
+  than node:http keeps an idle connection, and it stays open and silent. TCP
+  keep-alive is on, so a peer that vanished is found by the operating system.
+- **The page a server sends uses the WebSocket only.** The HTTP client (`Api` in
+  `packages/ui-web/src/dom/api.ts`) stays, with the new requests, for clients that
+  cannot open a WebSocket; the page does not fall back to it.
 - **The server's settings are command-line options, all required**: the address, the
   environment variable that holds the token, and the follower queue limit. They are
   not in the configuration file, which describes the agent and not where it is served.

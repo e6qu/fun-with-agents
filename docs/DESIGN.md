@@ -1370,8 +1370,8 @@ Decided here:
   of core faults, and records made by the agent or a user, are not limited.
 - **When.** Automatic records are made in `report` and `propose` only, after the
   event is committed. A kill between the event and the record loses that record; the
-  event is still in the log. A user's record (client protocol: `POST /v1/records`,
-  `GET /v1/records`; command line: `record`, `records`) and a record of an evaluation
+  event is still in the log. A user's record (client protocol: `POST /v2/records`,
+  `GET /v2/records`; command line: `record`, `records`) and a record of an evaluation
   failure are kept in every mode, because keeping one sends nothing anywhere.
 - **Records and the model.** The agent reads records only through a tool whose
   result begins by saying that what follows is data.
@@ -1783,13 +1783,16 @@ the event that created it.
 ### 21.4 Viewing (G4)
 
 The client protocol provides, for a session: list conversations; read the graph; read
-any range of one conversation; follow one conversation live; follow the graph live.
-The web UI shows the conversation list, the graph, and any conversation opened from
-either. Bug records and pull requests link back to the conversations they cite.
+any range of one conversation; follow one conversation live; follow the graph live;
+read the files of an agent's workspace. The web UI shows the conversation list, the
+graph, and any conversation opened from either, with its program runs as a terminal
+and its agent's files as a tree. Bug records and pull requests link back to the
+conversations they cite.
 
 - **One protocol, no transport in it.** The protocol's shapes and codecs are in
-  `codec` (`client`), version 1. A client that is given another version refuses it.
-  The service behind it is in `runtime` and is the same on every host.
+  `codec` (`client`), version 2. A client that is given another version refuses it.
+  The service behind it is in `runtime` and is the same on every host. Version 2
+  added the workspace's files and the calls and replies of a message channel.
 - **A conversation is followed by sequence number.** The client names the first
   event it does not have. It is sent every stored event from there, a `CaughtUp`
   frame, and then each event as it is committed. Detaching is closing the stream;
@@ -1804,16 +1807,42 @@ either. Bug records and pull requests link back to the conversations they cite.
 - **A slow client is ended, not buffered for.** The number of frames that may wait
   for one follower is a setting of the server. A follower further behind is ended
   with the reason, and follows again from where it was.
-- **Over HTTP** the protocol is `GET /v1/session`, `/v1/conversations`, `/v1/graph`,
-  `/v1/conversations/<id>/events?from=&limit=`, `/v1/conversations/<id>/follow?from=`
-  (server-sent events), and `POST /v1/messages` and `/v1/stop`. Every request
-  carries a bearer token, compared by digest in constant time. There are no cookies
-  and no cross-origin headers. The server does not terminate TLS: off the loopback
+- **An agent's files, read-only.** A client lists one directory of the layer an
+  agent works in at that moment (at most 2000 entries, marked when there are more)
+  and reads a file in pieces of at most 64 KiB, with the file's size. The service
+  can make only these two requests of the workspace, so nothing a client asks
+  writes, and nothing is recorded in the agent's log. Nothing announces a change to
+  the files: a client reads again. A workflow and the directory have no workspace.
+- **Over HTTP** the protocol is `GET /v2/session`, `/v2/conversations`, `/v2/graph`,
+  `/v2/conversations/<id>/events?from=&limit=`, `/v2/conversations/<id>/follow?from=`
+  (server-sent events), `/v2/conversations/<id>/files?path=`,
+  `/v2/conversations/<id>/file?path=&offset=&length=`, and `POST /v2/messages` and
+  `/v2/stop`. The path names the protocol's version. Every request carries a
+  bearer token, compared by digest in constant time. There are no cookies and no
+  cross-origin headers. The server does not terminate TLS: off the loopback
   interface it belongs behind something that does.
+- **Over a WebSocket** at `/v2/channel`, served beside the HTTP routes on Node and
+  Deno, each message is one call or one reply (`ChannelCall`, `ChannelReply`). The
+  first message is `Hello` with the token, compared as over HTTP; nothing else is
+  read before it, a client that does not send it within ten seconds is
+  disconnected, and the token is never in the address, a subprotocol or a cookie.
+  Every call carries an id the client chose, and its answer, its refusal and, for a
+  follow, its frames and its end name that id. A follow has the semantics above:
+  frames are taken from the service only as fast as the socket takes them, and a
+  client too slow is ended with the reason and may follow again on the same
+  connection. The server sends no pings and closes no idle connection; it answers
+  a ping. The framing (RFC 6455) is written here, with no extension and no
+  subprotocol agreed, text messages only, and messages of at most 1 MiB.
+- **The terminal is a view.** It shows the conversation's program runs from its
+  events: what was run, the output, and whether it exited with 0 (any other ending
+  is in the first line of the output, as the model was shown it). A run's output is
+  in the log once, when the run ends. A user cannot run a command through the
+  client: the core's messages (8.2) have none for it, and a user who wants one run
+  asks the agent.
 - **The web client is the repository's own source.** The server sends the client's
   modules, and the pure packages they import, with their types removed and nothing
   else changed: the browser parses events with the codecs the server encoded them
-  with. What it shows is a fold over the events of the open conversation, so a
+  with. The page a server sends uses the WebSocket for every call. What it shows is a fold over the events of the open conversation, so a
   reloaded tab shows what the tab before it showed (A3). The page's content security
   policy allows scripts and styles from the server alone.
 
