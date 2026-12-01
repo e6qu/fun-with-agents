@@ -1,5 +1,6 @@
 export * from './scripted/scripted.ts';
 export * from './fixtures/config.ts';
+export * from './fixtures/budget-session.ts';
 export * from './drivers/driver-request.ts';
 // The evaluation suite's types, codecs and pure decisions (17.1 to 17.3): task
 // and result records, graders' decisions, the arms report and the acceptance

@@ -1,46 +1,30 @@
 // One measurement of `scripts/budgets.ts`, in a process of its own so that
 // what it measures is not mixed with what the parent has loaded. The parent
-// starts this file once per measurement and reads one line of JSON from it.
+// starts this file once per measurement, on Node or on Deno, and reads one
+// line of JSON from it. The first argument names the runtime it was started
+// on, which is the host the session is opened with; nothing here asks.
 //
-//   build <directory> <events>     a session whose main log has at least <events> events
-//   recover <directory> <events>   open that session again; how long until it is ready
-//   heap                           the heap of an agent with a new session, before its first request
+//   <node|deno> build <directory> <events>     a session whose main log has at least <events> events
+//   <node|deno> recover <directory> <events>   open that session again; how long until it is ready
+//   <node|deno> heap <directory>               the heap of an agent with a new session in <directory>, before its first request
 
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import process from 'node:process';
 import { none } from '../packages/core/src/index.ts';
-import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../packages/evals/src/index.ts';
-import type { ScriptedReply } from '../packages/evals/src/index.ts';
-import { nodeHost, openNodeSession, silentTelemetry } from '../packages/host-node/src/index.ts';
-import type { NodeSession } from '../packages/host-node/src/index.ts';
+import { BUDGET_NOTES_REQUEST, budgetNotesScript, budgetSessionConfig, scriptedProvider } from '../packages/evals/src/index.ts';
+import { denoHost, nodeHost, openNodeSession, silentTelemetry } from '../packages/host-node/src/index.ts';
+import type { NodeSession, RuntimeHost } from '../packages/host-node/src/index.ts';
 import { MAIN_AGENT } from '../packages/runtime/src/index.ts';
 import type { ModelProvider } from '../packages/runtime/src/index.ts';
 
-/** Tool calls in one scripted model turn. The example configuration's bound. */
-const CALLS_PER_TURN = 20;
+const NO_BROWSER = { kind: 'NoBrowser' } as const;
 
 const offline: typeof fetch = async () => {
   throw new Error('a budget measurement must not reach the network');
 };
 
-/**
- * The shipped example configuration, with the two run bounds lifted that a
- * session of ten thousand events in one user turn would otherwise stop at.
- * Nothing that recovery reads is changed: the checkpoint interval is the
- * shipped one.
- */
-function measuredConfig(events: number): string {
-  const settings: { bounds: { modelTurnsPerSession: number; modelTurnsPerUserTurn: number } } = JSON.parse(exampleConfig(DEFAULT_EXAMPLE));
-  settings.bounds.modelTurnsPerSession = turnsFor(events) + 10;
-  settings.bounds.modelTurnsPerUserTurn = turnsFor(events) + 10;
-  return JSON.stringify(settings);
-}
-
-function open(directory: string, configText: string, provider: ModelProvider): Promise<NodeSession> {
+function open(host: RuntimeHost, directory: string, configText: string, provider: ModelProvider): Promise<NodeSession> {
   return openNodeSession({
-    host: nodeHost(),
+    host,
     directory,
     session: 'budget',
     configText,
@@ -66,27 +50,12 @@ async function stopped(opened: NodeSession, timeoutMs: number): Promise<void> {
   }
 }
 
-/** Model turns enough for `events` events: a turn of twenty tool calls writes a little over forty. */
-function turnsFor(events: number): number {
-  return Math.ceil(events / (2 * CALLS_PER_TURN)) + 2;
-}
-
-async function build(directory: string, events: number): Promise<object> {
-  const turns = turnsFor(events);
-  const script: ScriptedReply[] = [];
-  for (let turn = 0; turn < turns; turn++) {
-    const calls = [];
-    for (let index = 0; index < CALLS_PER_TURN; index++) {
-      const n = turn * CALLS_PER_TURN + index;
-      calls.push(call(`c${n}`, 'write_file', { path: `note-${n}.txt`, content: `note ${n}\n` }));
-    }
-    script.push(reply(...calls));
-  }
-  script.push(reply(say('Done.')));
+async function build(host: RuntimeHost, directory: string, events: number): Promise<object> {
+  const script = budgetNotesScript(events);
   const started = Date.now();
-  const opened = await open(directory, measuredConfig(events), scriptedProvider('anthropic', script).provider);
+  const opened = await open(host, directory, budgetSessionConfig(events, NO_BROWSER), scriptedProvider('anthropic', script).provider);
   try {
-    opened.session.send('Write the notes.', 'Next');
+    opened.session.send(BUDGET_NOTES_REQUEST, 'Next');
     await stopped(opened, 600_000);
     const phase = opened.session.stateOf(MAIN_AGENT).phase;
     const written = eventCount(opened);
@@ -98,10 +67,10 @@ async function build(directory: string, events: number): Promise<object> {
   }
 }
 
-async function recover(directory: string, events: number): Promise<object> {
-  // `performance.now()` counts from the start of this process.
+async function recover(host: RuntimeHost, directory: string, events: number): Promise<object> {
+  // `performance.now()` counts from the start of this process, on both runtimes.
   const started = performance.now();
-  const opened = await open(directory, measuredConfig(events), scriptedProvider('anthropic', []).provider);
+  const opened = await open(host, directory, budgetSessionConfig(events, NO_BROWSER), scriptedProvider('anthropic', []).provider);
   const readyMs = performance.now() - started;
   try {
     const state = opened.session.stateOf(MAIN_AGENT);
@@ -119,9 +88,9 @@ async function recover(directory: string, events: number): Promise<object> {
   }
 }
 
-async function heap(): Promise<object> {
+async function heap(host: RuntimeHost, directory: string): Promise<object> {
   const collect: unknown = Reflect.get(globalThis, 'gc');
-  if (typeof collect !== 'function') throw new Error('the heap measurement needs node --expose-gc');
+  if (typeof collect !== 'function') throw new Error('the heap measurement needs the collector exposed: node --expose-gc, or deno run --v8-flags=--expose-gc');
   const settle = async (): Promise<number> => {
     // Twice, with a turn of the event loop between: what the first collection frees can free more.
     collect();
@@ -130,23 +99,25 @@ async function heap(): Promise<object> {
     return process.memoryUsage().heapUsed;
   };
   const loaded = await settle();
-  const directory = mkdtempSync(join(tmpdir(), 'fwa-budget-heap-'));
-  const opened = await open(directory, measuredConfig(0), scriptedProvider('anthropic', []).provider);
+  const opened = await open(host, directory, budgetSessionConfig(0, NO_BROWSER), scriptedProvider('anthropic', []).provider);
   try {
     const ready = await settle();
-    return { loadedHeapBytes: loaded, readyHeapBytes: ready, node: process.version };
+    const version = host.name === 'deno' ? `deno ${String(Reflect.get(process.versions, 'deno'))}` : process.version;
+    return { loadedHeapBytes: loaded, readyHeapBytes: ready, runtime: version };
   } finally {
     await opened.workspace.terminate();
-    rmSync(directory, { recursive: true, force: true });
   }
 }
 
 async function main(): Promise<object> {
-  const [mode, directory, count] = process.argv.slice(2);
-  if (mode === 'build' && directory !== undefined && count !== undefined) return build(directory, Number(count));
-  if (mode === 'recover' && directory !== undefined && count !== undefined) return recover(directory, Number(count));
-  if (mode === 'heap') return heap();
-  throw new Error('usage: budget-probe.ts build <directory> <events> | recover <directory> <events> | heap');
+  const [runtime, mode, directory, count] = process.argv.slice(2);
+  const host = runtime === 'node' ? nodeHost() : runtime === 'deno' ? denoHost() : undefined;
+  if (host !== undefined && directory !== undefined) {
+    if (mode === 'build' && count !== undefined) return build(host, directory, Number(count));
+    if (mode === 'recover' && count !== undefined) return recover(host, directory, Number(count));
+    if (mode === 'heap') return heap(host, directory);
+  }
+  throw new Error('usage: budget-probe.ts <node|deno> build <directory> <events> | <node|deno> recover <directory> <events> | <node|deno> heap <directory>');
 }
 
 process.stdout.write(`${JSON.stringify(await main())}\n`);
