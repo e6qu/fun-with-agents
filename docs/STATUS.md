@@ -235,7 +235,7 @@ Known limits left in place:
 | V8 | Confirmed, cooperative only | Deadline through the interpreter's interrupt check and a ceiling on wasm memory growth, both from the same thread. Long C-level calls (`time.sleep`, large numpy operations) are not interrupted; the hard kill covers them, as 7.1 expects. Memory outside the wasm heap is not covered by the ceiling. |
 | V9 | **False on Node 24, true on Node 25 and later, true on Deno 2.9 with stated denials** | Node 24's permission model does not deny network access. The owner chose Node 26 as the minimum; P3 was changed. On Deno, withholding a permission is not enough: imports from Deno's default hosts work without network permission, a bare `--deny-import` has no effect, and `localStorage` and the Cache API need no permission. The realm is started with each denial stated and the import hosts named, and checks itself at start (S6). Deno still lets the process start worker threads; a worker has no more permissions than its parent. |
 | V10 | Holds in local workerd only under conditions this repository does not meet | The interpreter starts from a precompiled module in a Durable Object and in a facet with no outbound network, and runs programs through this repository's `runPython`, but only with the Worker loaded without Node compatibility, a stand-in global `location`, and a way to build the interpreter's assets from an already compiled module, which `loadPythonAssets` does not have. numpy imports only when its 13 libraries are modules of the Worker, registered before the program runs and linked against the interpreter alone; the process runner has no such step. Gzipped: 6.66 MB for the interpreter, standard library and QuickJS, 8.23 MB with numpy's libraries, against 10 MB. The 128 MB and startup limits are not enforced locally and are untested. See "Questions for the owner". `packages/host-cloudflare/spike/v10-*.ts`. |
-| V11 | Half | Type-checking the core inside QuickJS works: 6 to 8 s and about 107 MiB of wasm memory for 27 files. Running the core tests inside the sandbox is not done. That memory is tight for Cloudflare. |
+| V11 | Half | Type-checking the core inside QuickJS works: 6 to 8 s and about 107 MiB of wasm memory for 27 files. The core's tests run inside QuickJS with the sandbox's test runner: 87 of 87 in about 11 s and 62 MiB of wasm memory, compiler loading included (`packages/wasm-tools/bench/tests-in-quickjs.ts`, on Node, on a busy machine). The agent cannot yet run them on its own checkout: `/self` holds no tests. That memory is tight for Cloudflare. |
 | V12 | Confirmed on Node | 1,000 generated files through the real path (`packages/evals/bench/v12.ts`): the TypeScript indexer takes 13.4 s alone and 17.6 s as a whole `facts_index` call; the Python indexer 4.6 s and 8.6 s. Both are inside the example configuration's limits (120 s for a program, 60 s for a tool call). About 1.8 KB of database for each fact. Not measured on any other host. |
 | V13 | Confirmed | Both SDKs take an injected `fetch` and a placeholder key. Neither sends an idempotency key by itself; the adapters add the header. Whether Anthropic's API deduplicates on it is not verified. Both also run in a browser's Worker; OpenAI's refuses to start there unless told to (see the departures). |
 
@@ -257,7 +257,7 @@ alone.
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). Not done: the Cloudflare host, so "the same task passes on every host" is shown for Node and Deno only; `serve` on Deno; a WebSocket transport; the file tree and an interactive terminal in the web client. |
 | M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
 | M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. Not done: the wasmtime build, the security review. |
-| M8 | Records, the three modes, the proposal flow, self-review and the protected-path check work on Node, and the flow's tests also pass on Deno, with the scripted model and a stand-in for the repository host under the real egress proxy. The exit criterion is a test with those stand-ins: given a seeded fault, the session records it with the sequence from its log and opens a pull request that four separate reviewers reviewed; a seeded change to the evaluator ends the proposal. Not done: a run with a live model, so no model has found a fault, written a fix or reviewed one; a call to a real repository host; the evaluation port is given by the embedding and the command line gives none, so a `propose` configuration does not open from the command line; running the repository's test suites in the sandbox. |
+| M8 | Records, the three modes, the proposal flow, self-review and the protected-path check work on Node, and the flow's tests also pass on Deno, with the scripted model and a stand-in for the repository host under the real egress proxy. The exit criterion is a test with those stand-ins: given a seeded fault, the session records it with the sequence from its log and opens a pull request that four separate reviewers reviewed; a seeded change to the evaluator ends the proposal. The command line builds the evaluation port from the required setting `selfImprovement.evaluator`, so a `propose` configuration opens there: `GitHubActions` starts `evaluate.yml`, which now compares the candidate with its base and uploads the verdict, and is tested against a stand-in for the Actions API under the real egress proxy; `Local` runs this checkout's harness on the pushed commit in a process of its own, and is tested end to end with the scripted model and the repository host's stand-in. `run_tests` runs test files written for `node:test` in the sandbox's JavaScript engine; a proposal's regression case and the checked-out core run there, and the pure packages' own suites pass there (219 of 220 tests, measured with the bench script). Not done: a run with a live model, so no model has found a fault, written a fix or reviewed one; a call to a real repository host or to GitHub Actions, so `evaluate.yml` has still never run; the repository's suites are not in `/self`, so the agent cannot run them on its checkout. |
 
 ## Where the implementation departs from the design, or decided something it left open
 
@@ -462,9 +462,25 @@ alone.
 - **The code cannot change after its commit is planned.** A blocking finding is
   therefore withdrawn by a reviewer of that aspect or the proposal is abandoned and
   another begun. The design does not say how a finding is resolved.
-- **Step 5's sandbox tests are not run.** The manifest lists no executor for the
-  repository's test suites. The step records that, or records program results the
-  agent cites.
+- **Step 5's tests run in the sandbox through `run_tests`, and only the pure ones.**
+  A new program kind, `Tests`, loads the TypeScript compiler into the JavaScript
+  engine, as the TypeScript indexer does, and runs a fixed test runner there. It reads
+  each module a test imports through one synchronous host call with the caller's path
+  rules, turns it into CommonJS with `transpileModule`, and provides `node:test`
+  (`test`, `describe`, `skip`, `todo`; no hooks and no subtests), `node:assert`
+  and UTF-8 `TextEncoder` and `TextDecoder`. A test may import relative paths,
+  `@fwa/<name>` (the main entry only, from the checkout it names) and those modules.
+  Measured with the bench script over this checkout: core 87 of 87, codec 11 of 11,
+  workspace-core 59 of 60 (one test uses `Buffer`), codemode 3 of 3, self 55 of 55,
+  ui-web 4 of 4. The egress and facts suites reach for `Request`, `AbortController`,
+  `Buffer`, `node:fs` and `node:sqlite`, and do not run. The design says the step runs
+  the core tests; the session does not run them by itself: the agent runs
+  `run_tests` and cites the result, or cites nothing and the step records that.
+- **The repository's suites are not in `/self`.** 17.2 builds `/self` from the
+  packages' `src` directories only, and a test checks it, so a proposal's checkout
+  holds no test but its regression case. Running the pure packages' suites against a
+  change needs their `test` directories in `/self` and in the manifest: about 470 KB
+  and 46 files. That is left to the owner.
 - **The retrospective is mechanical.** It finds errors, stops at a bound, loop
   warnings and repeated identical calls in the logs, and records the last three as
   improvement candidates. The design says "the agent reviews"; a tool gives the
@@ -484,8 +500,50 @@ alone.
   every pull request touching a protected path fails the check.
 - **New required settings**: `selfImprovement` is now a union by `mode`, with
   `records.maxAutomatic`, `destination`, `retrospective.everyTurns` and, in
-  `propose`, `repository` and `reviewers`. Embedding code passes `evaluation` when it
-  opens a session: a port, or none. A `propose` session does not start without one.
+  `propose`, `repository`, `reviewers` and `evaluator`. Embedding code passes
+  `evaluation` when it opens a session: a port, or none. A `propose` session does not
+  start without one. The command line passes the port `selfImprovement.evaluator`
+  names; a test passes a scripted one.
+- **Two evaluators, `GitHubActions` and `Local` (17.3, X12).** `GitHubActions`
+  dispatches `evaluate.yml` on the default branch, never on the candidate's branch:
+  a dispatch on that branch would run the candidate's copy of the workflow and the
+  harness, and the job refuses any branch but the default one. It finds the run by
+  its title (`run-name`, which names both commits), so asking again after a kill
+  starts nothing new once the run is listed; a kill in the moment between the
+  dispatch and the listing can start a second run. Only the first hundred runs are
+  looked at. A failure to reach the host leaves the evidence pending; a refusal as
+  configured, or a verdict about other commits, fails it. `Local` runs the harness of
+  a configured checkout on the session's machine with the new harness command
+  `proposal`, keeps each evaluation in a directory of its own under the configured
+  work directory, and restarts a harness that stopped without a verdict (its
+  heartbeat older than a minute) three times at most. It refuses a candidate that
+  changes more than `packages/*/src` and one regression case, so the candidate's
+  lockfile and package settings are the base's when it is installed. Its evaluation
+  configuration may be an absolute path. The Deno command line cannot start the
+  harness, a Node program, and says so.
+- **`evaluate.yml` changed (a protected path).** It takes two new required inputs,
+  `base` (a commit, or `none`) and `target` (a metric, or `none`), runs the unchanged
+  agent at `base` before the candidate, applies the acceptance rule with the new
+  harness command `verdict`, uploads `verdict.json` and both logs, and titles each
+  run with both commits. Without it a proposal could not be compared with its base
+  in CI. A test holds the workflow and the evaluator to the same names and inputs.
+- **The verdict's reasons name no held-out task.** A reason about too few runs of a
+  held-out task, or about the two sides running different tasks, keeps its numbers
+  and drops the names (X12). Each summary gives the four metrics on each set.
+- **The evaluators' code is refused to the agent.** `packages/runtime/src/evaluation`
+  and `packages/host-node/src/evaluation` are new `Refused` entries of the protected
+  paths list (18.4), with a test.
+- **A paid evaluation per pushed proposal.** With `GitHubActions` each pushed
+  proposal starts one live evaluation of two agents. The workflow runs one at a time;
+  nothing limits how many the agent asks for but its own bounds and the key's
+  spending limit.
+- **Not verified for the evaluators.** GitHub Actions was never called: the stand-in
+  answers as the REST documentation describes, and how soon a dispatched run is
+  listed, whether its `display_title` is the `run-name`, and which host an artifact
+  download is redirected to were not observed. The example's artifact host,
+  `productionresultssa0.blob.core.windows.net`, is an assumption to be checked
+  against one real download. `Local` with `OtherUser` isolation and with a live
+  provider was not run; it was run with `SameUser` and the scripted reference runs.
 - **Not verified for self-improvement.** No real repository host was called: the
   stand-in answers as the GitHub REST documentation describes, and what the real
   host does with `base_tree`, a repeated reference (422) or the listing of pull

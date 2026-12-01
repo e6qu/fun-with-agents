@@ -34,11 +34,11 @@ Inside a package, `src/` holds `index.ts` and one directory per concern:
 | Package | Directories of `src/` |
 |---|---|
 | `core` | `base` (brands, results, hashes, shapes), `agent` (events, state, `step`, `apply`, context), `control` (policy, bounds, loop checks, hooks), `delegation` (briefs, the judge, workflows, the directory), `domain` (types of the workspace, egress, tools, parameters) |
-| `runtime` | `session`, `client`, `realm`, `config`, `ports`, `store`, `improve` |
+| `runtime` | `session`, `client`, `realm`, `config`, `ports`, `store`, `improve`, `evaluation` |
 | `tools` | `registry`, `workspace`, `agents`, `facts`, `git` |
 | `workspace-core` | `paths`, `content`, `layers`, `shell` |
 | `workspace-host` | `fs`, `shell`, `realm` |
-| `host-node` | `cli`, `session`, `realm`, `hosts`, `server`, `testing` |
+| `host-node` | `cli`, `session`, `realm`, `hosts`, `server`, `testing`, `evaluation` |
 | `host-browser` | `node` (the server and the build), `web` (what runs in the browser) |
 | `egress` | `pure`, `proxy`, `relay` |
 | `ext` | `extensions`, `hooks`, `mcp` |

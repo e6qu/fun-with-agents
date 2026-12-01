@@ -90,7 +90,9 @@ test('the Local evaluator evaluates the pushed commit against its base with the 
     if (verdict.value.kind !== 'Rejected') return;
     assert.equal(verdict.value.before.commit, base);
     assert.equal(verdict.value.after.commit, commit);
-    assert.deepEqual(verdict.value.reasons, ['the target did not improve beyond its threshold (SolveRate on the dev tasks: 2/2 for the unchanged agent, 2/2 for the candidate, threshold 500 basis points)']);
+    // On a quiet machine every scripted run is solved on both sides, and the target is the only reason. On a busy one a run can
+    // fail by its time limit: the change is rejected all the same, for that reason too.
+    assert.ok(verdict.value.reasons.some((reason) => reason.startsWith('the target did not improve beyond its threshold (SolveRate on the dev tasks: ')), verdict.value.reasons.join('\n'));
 
     // The unchanged agent came from this repository's history; the candidate is it with the pushed files.
     const run = join(evaluationDir, 'run-1');

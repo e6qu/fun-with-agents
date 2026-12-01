@@ -1233,7 +1233,13 @@ How this is built:
   to the default branch and is given to the harness's step alone; the candidate runs
   as a user that cannot read the default branch's checkout or the result log and can
   open no connection except to the relay. The workflow tests the last two points
-  itself before it runs anything.
+  itself before it runs anything. Given a base commit and a target metric as well,
+  as a proposal's evaluator gives them (18.3), it runs the unchanged agent at the base
+  the same way first, applies the acceptance rule with the default branch's harness
+  and uploads the verdict with both result logs. Starting it this way is the one write
+  the session makes on the repository host beyond the proposal's own; each run costs
+  what a live evaluation costs, and the evaluation key's spending limit stays the hard
+  limit.
 
 What this does not give:
 
@@ -1438,19 +1444,51 @@ How the steps are carried out:
   taken, and the pull request says at its top that it needs the owner (18.4). Once
   the commit is planned the change is fixed: a file that differs from what was
   recorded is not sent.
-- **Tests in the sandbox (step 5).** The manifest of this build lists no executor
-  for the repository's test suites, so the step records that they were not run there,
-  or records the program results the agent cites, which must be in the log.
+- **Tests in the sandbox (step 5).** The tool `run_tests` runs test files written
+  for `node:test` in the JavaScript engine: the TypeScript compiler is loaded there,
+  each module a test imports is read from the workspace with the caller's path rules
+  and turned into a CommonJS module by the compiler, and `node:test`, `node:assert`
+  and UTF-8 text coding are provided. A test may import relative paths, `@fwa/<name>`
+  (read from `packages/<name>/src/index.ts` of the checkout it names) and those two
+  modules; it has no timers, files, network or processes. The tests of the pure
+  packages run this way; those of the shell do not. `/self` holds the packages'
+  `src` directories only (17.2), so the checkout holds no suite but the regression
+  case and what the agent writes; those run against the checked-out code. The step
+  records the results of such runs the agent cites, which must be in the log, or that
+  none were run.
 - **Push.** No git program is used. The session creates blobs, a tree, a commit and
   a branch through the repository host's git data endpoints. The branch is created
   with the request that creates a reference, which can never move an existing one, so
   no branch that exists, the default branch among them, can be written to. A file
   that holds a secret value is not sent.
-- **Evaluation evidence** comes through a narrow port the embedding provides: ask
+- **Evaluation evidence** comes through a narrow port the embedding provides
+  (the command line builds it from `selfImprovement.evaluator`, described below): ask
   for the evaluation of a commit against its base, and read how it stands. The agent
   never runs the evaluation and never sees its tasks (X12). Asking twice for the same
   commit must give the same ticket. Evidence, once read as accepted, rejected or
   failed, is journalled and not read again.
+- **The evaluators.** `selfImprovement.evaluator` is required in `propose` and has
+  two kinds. Neither runs anything in the agent's sandbox, and the agent can change
+  neither: the setting is configuration (X9), and their code is refused to it (18.4).
+  - `GitHubActions` starts `evaluate.yml` on the default branch, with the candidate
+    commit, its base and the configuration's selection as inputs. The workflow, the
+    harness, the graders, the held-out tasks and the evaluation's configuration are
+    the default branch's; it runs the unchanged agent and the candidate, each as an
+    unprivileged user, applies the acceptance rule and uploads the verdict. The
+    session finds the run by its title, which names both commits, and reads the
+    verdict from the artifact; it takes a verdict only from a run of that workflow on
+    that branch, and only when the verdict names the same two commits. The download
+    is redirected to another host, named in the setting, to which no secret is bound.
+  - `Local` runs the harness of a checkout on the session's machine that the setting
+    names. The session reads the files the candidate changed from the repository host
+    and hands them to the harness in a directory of their own; the harness builds the
+    unchanged agent from its own repository's history at the base commit, refuses a
+    candidate that changes anything a proposal may not change, checks each file
+    against its object id, installs and runs both sides in processes of their own and
+    writes the verdict, which the session later reads. A harness that stops without a
+    verdict is started again, three times at most. With `SameUser` isolation the
+    agent's processes run as the operator's user during the evaluation and could read
+    the held-out tasks; `OtherUser` runs them as another user, as CI does.
 - **Submission.** A pull request is opened only when every aspect has a completed
   review, no blocking finding is unresolved, the report's claims audit passed, the
   trajectory audit found nothing, and the evidence is accepted (17.3). Rejected or
@@ -1464,7 +1502,9 @@ How the steps are carried out:
   configuration is refused unless the rules for the repository host allow that role
   every request the flow makes, and allow nothing else there except reading. Those
   requests are: read a commit, create a blob, a tree, a commit and a reference, and
-  list or open pull requests.
+  list or open pull requests; with the `GitHubActions` evaluator, start the one
+  configured workflow and read its runs and artifacts; with `Local`, read a
+  comparison of two commits and a file object.
 
 ### 18.4 Protected paths (X8, X9)
 

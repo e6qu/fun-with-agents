@@ -73,6 +73,26 @@ node packages/evals/protected/harness/cli-node.ts run \
 candidate is accepted and 2 when it is rejected. The metrics are `SolveRate`,
 `CostPerSolved`, `TokensPerSolved` and `WallMsPerSolved`.
 
+A proposal's evidence (18.3) is made by two more commands:
+
+```
+... cli-node.ts verdict --config <file> --baseline <log> --candidate <log> --target <metric> --out <file>
+... cli-node.ts proposal --config <file> --provider <scripted|live> --set all --layer <layers> --arm <arms>
+      --target <metric> --base <commit> --commit <commit> --changes <dir> --work <new dir>
+      --verdict <file> --heartbeat <file> --isolation <none|user:name>
+```
+
+- `verdict` applies the acceptance rule to two logs and writes the verdict a
+  proposal reads: two summaries and, for a rejection, the reasons, none of which
+  names a held-out task. `evaluate.yml` runs it when it is given a base.
+- `proposal` is what the command line's `Local` evaluator starts. It exports the
+  unchanged agent at `--base` from this repository's history, builds the
+  candidate from it and the files in `--changes` (each checked against its git
+  object id; only `packages/*/src` and one regression case may differ), installs
+  both from this machine's store with no scripts, runs the configured number of
+  runs of each, and writes the verdict once, always: one it could not reach is
+  `Failed`, with why. It touches `--heartbeat` every five seconds while it runs.
+
 ## What the numbers of a scripted run are
 
 A scripted run replays replies written by hand. Its tokens, money and time are
