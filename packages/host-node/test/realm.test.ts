@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { after, test } from 'node:test';
-import { Count, EffectId, Millis, ToolName, ToolSource, WorkspacePath, textPayload, utf8Decode } from '@fwa/core';
+import { Count, EffectId, Millis, ToolName, ToolSource, WorkspacePath, jsonPayload, textPayload, utf8Decode } from '@fwa/core';
 import type { ExecRequest, FsRequest, LayerId, ToolDescriptor } from '@fwa/core';
 import { generatePrelude } from '@fwa/codemode';
 import type { HostCallRequest } from '@fwa/runtime';
@@ -86,7 +86,7 @@ test('a tool call from code leaves the sandbox as a host call and its result ret
   const request = exec(root, { kind: 'JavaScript', code: 'const [a, b] = await Promise.all([tools.lookup({q:"one"}), tools.lookup({q:"two"})]); const found = await tools.search("look"); return { a, b, found: found.length };' });
   const result = await workspace.exec(request, (call) => {
     calls.push(call);
-    workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Returned', content: textPayload(JSON.stringify({ answer: text(call.args.bytes) })) });
+    workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Returned', content: jsonPayload(JSON.stringify({ answer: text(call.args.bytes) })) });
   });
   assert.deepEqual(result.end, { kind: 'Exited', code: 0 });
   assert.deepEqual(calls.map((call) => [call.index, call.tool, text(call.args.bytes)]), [
@@ -122,7 +122,7 @@ test('T6: results reach a program in the order the agent recorded them, whatever
   const run = async (arrival: readonly number[]) => {
     const request = exec(root, { kind: 'JavaScript', code });
     const made: string[] = [];
-    const answer = (index: number, order: number) => workspace.hostReturn(request.execution, index, order, { kind: 'Returned', content: textPayload('"r"') });
+    const answer = (index: number, order: number) => workspace.hostReturn(request.execution, index, order, { kind: 'Returned', content: jsonPayload('"r"') });
     const result = await workspace.exec(request, (call) => {
       made.push(text(call.args.bytes));
       // The agent recorded the fast call's result first: call 1 is result 0, call 0 is result 1.
@@ -275,7 +275,7 @@ test('K1: telling an ended realm to kill a program, or a result for one, starts 
     assert.equal(realms(), 0);
     const execution = must(EffectId.parse(`main#${++execCounter}:exec`));
     ended.workspace.kill(execution);
-    ended.workspace.hostReturn(execution, 0, 0, { kind: 'Returned', content: textPayload('"r"') });
+    ended.workspace.hostReturn(execution, 0, 0, { kind: 'Returned', content: jsonPayload('"r"') });
     await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal(realms(), 0, 'a realm that has ended runs no program to tell');
   } finally {

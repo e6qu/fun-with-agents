@@ -6,9 +6,10 @@
 // executors (22.7, D35). WASI tools (D5) are binaries of the host, run by name
 // from the shell or as a program of their own.
 
-import { Millis, WorkspacePath, describeDenial, jsonPayload, none, programMayWrite, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
+import { APPLICATION_JSON, Millis, WorkspacePath, describeDenial, jsonPayload, none, programMayWrite, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
 import type { EntryInfo, ExecRequest, ExecutionId, FileChange, HostCallResult, Option, Payload, ProcessEnd, ProgramAccess, Sha256, SyncFs, SyncFsResult } from '@fwa/core';
 import { parseJson, string, list } from '@fwa/codec';
+import { encodeHostReturn } from '@fwa/codemode';
 import { testReportCodec, writeTestReport } from './test-report.ts';
 import { PYTHON_INDEXER_PROGRAM, TYPESCRIPT_INDEXER_PROGRAM } from '@fwa/facts/indexers';
 import { indexReportCodec } from '@fwa/facts/pure';
@@ -166,15 +167,23 @@ function textOf(payload: Payload): string {
   return decoded.kind === 'Text' ? decoded.text : `[${payload.bytes.length} bytes of binary data]`;
 }
 
+/** A result's media type says whether the program gets a JSON value or text; nothing is guessed from the bytes. */
+function returnedOf(content: Payload): HostCallSettlement {
+  if (content.mediaType !== APPLICATION_JSON) return { kind: 'Resolve', text: encodeHostReturn({ kind: 'Text', text: textOf(content) }) };
+  const decoded = utf8Decode(content.bytes);
+  if (decoded.kind === 'NotUtf8') return { kind: 'Reject', message: `the tool returned ${content.bytes.length} bytes labelled JSON that are not UTF-8 text` };
+  return { kind: 'Resolve', text: encodeHostReturn({ kind: 'Json', json: decoded.text }) };
+}
+
 function settlementOf(result: HostCallResult): HostCallSettlement {
   switch (result.kind) {
     case 'Returned':
-      return { kind: 'Resolve', json: textOf(result.content) };
+      return returnedOf(result.content);
     case 'Failed':
       return { kind: 'Reject', message: textOf(result.content) };
     case 'Denied':
       // A denial is a typed result the program can handle, not an exception (section 10).
-      return { kind: 'Resolve', json: JSON.stringify({ kind: 'Denied', reason: describeDenial(result.denial) }) };
+      return { kind: 'Resolve', text: encodeHostReturn({ kind: 'Json', json: JSON.stringify({ kind: 'Denied', reason: describeDenial(result.denial) }) }) };
     case 'OutcomeUnknown':
       return { kind: 'Reject', message: 'outcome unknown: the call was interrupted before its result was recorded; verify the current state' };
   }

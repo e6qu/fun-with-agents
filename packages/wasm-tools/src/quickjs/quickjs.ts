@@ -130,7 +130,8 @@ export type MainState =
 export type JobsOutcome = { readonly kind: 'Idle' } | Threw | Aborted;
 
 export type HostCallSettlement =
-  | { readonly kind: 'Resolve'; readonly json: string }
+  /** `text` is the string the guest's promise resolves with; what it means is between the host and the guest's code. */
+  | { readonly kind: 'Resolve'; readonly text: string }
   | { readonly kind: 'Reject'; readonly message: string };
 
 /** `OutOfMemory`: the guest promise could not be settled within the memory limit. */
@@ -508,7 +509,7 @@ export class QuickJs {
    */
   settle(callId: number, settlement: HostCallSettlement): SettleOutcome {
     if (!Number.isInteger(callId)) throw new Error(`settle: callId must be an integer, got ${callId}`);
-    const [kind, text] = settlement.kind === 'Resolve' ? [0, settlement.json] : [1, settlement.message];
+    const [kind, text] = settlement.kind === 'Resolve' ? [0, settlement.text] : [1, settlement.message];
     const status = this.#guard(
       'settle',
       (engine) => {
