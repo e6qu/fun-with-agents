@@ -4,10 +4,12 @@
 //   - no clock, no randomness, no host globals;
 //   - no `any`, no type assertions, no non-null assertions, no `object`,
 //     no index signatures used as domain data;
-//   - no JSON outside the codec package.
+//   - no JSON outside the boundary files: the codec package, and files named
+//     `codec.ts` or `codecs.ts` in a pure directory (they may also use index
+//     signatures, to inspect untyped input).
 // Run with: node scripts/check-core.ts
 
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -70,13 +72,7 @@ interface Finding {
 
 function walk(directory: string): string[] {
   const out: string[] = [];
-  let entries: string[];
-  try {
-    entries = readdirSync(directory);
-  } catch {
-    return out;
-  }
-  for (const entry of entries) {
+  for (const entry of readdirSync(directory)) {
     const full = join(directory, entry);
     if (statSync(full).isDirectory()) out.push(...walk(full));
     else if (full.endsWith('.ts')) out.push(full);
@@ -84,9 +80,8 @@ function walk(directory: string): string[] {
   return out;
 }
 
-function check(file: string): Finding[] {
+function check(file: string, source: ts.SourceFile, checker: ts.TypeChecker): Finding[] {
   const name = relative(root, file);
-  const source = ts.createSourceFile(name, readFileSync(file, 'utf8'), ts.ScriptTarget.ES2023, true);
   const findings: Finding[] = [];
   const add = (node: ts.Node, rule: string): void => {
     const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
@@ -95,18 +90,31 @@ function check(file: string): Finding[] {
   const boundary = BOUNDARY(name);
   const pureDirectory = PURE_DIRECTORIES.find((directory) => name.startsWith(`${directory}/`)) ?? '';
 
+  const checkImport = (node: ts.Node, target: string): void => {
+    if (target.startsWith('.')) {
+      const resolved = relative(root, resolve(dirname(file), target));
+      if (!resolved.startsWith(`${pureDirectory}/`)) add(node, 'import leaves the pure directory');
+    } else if (!PURE_PACKAGES.has(target)) {
+      add(node, `import of "${target}" from a pure package`);
+    }
+  };
+
+  /** True when the identifier resolves to a declaration in this file (a parameter or local called `self`, say), in its own scope. */
+  const isDeclared = (node: ts.Identifier): boolean => {
+    const parent = node.parent;
+    const symbol = ts.isShorthandPropertyAssignment(parent) && parent.name === node ? checker.getShorthandAssignmentValueSymbol(parent) : checker.getSymbolAtLocation(node);
+    return symbol?.declarations?.some((declaration) => declaration.getSourceFile() === source) === true;
+  };
+
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const specifier = node.moduleSpecifier;
-      if (specifier !== undefined && ts.isStringLiteral(specifier)) {
-        const target = specifier.text;
-        if (target.startsWith('.')) {
-          const resolved = relative(root, resolve(dirname(file), target));
-          if (!resolved.startsWith(`${pureDirectory}/`)) add(node, 'import leaves the pure directory');
-        } else if (!PURE_PACKAGES.has(target)) {
-          add(node, `import of "${target}" from a pure package`);
-        }
-      }
+      if (specifier !== undefined && ts.isStringLiteral(specifier)) checkImport(node, specifier.text);
+    }
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const specifier = node.arguments[0];
+      if (specifier !== undefined && ts.isStringLiteralLike(specifier)) checkImport(node, specifier.text);
+      else add(node, 'dynamic import of a computed module name');
     }
     if (ts.isAwaitExpression(node)) add(node, 'await');
     if (ts.canHaveModifiers(node) && ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) add(node, 'async function');
@@ -141,35 +149,36 @@ function check(file: string): Finding[] {
     ts.forEachChild(node, visit);
   };
 
-  /** True when the identifier names something declared in this file (a parameter or local called `self`, say). */
-  const declared = new Set<string>();
-  const collect = (node: ts.Node): void => {
-    if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isFunctionDeclaration(node) || ts.isBindingElement(node)) && node.name !== undefined && ts.isIdentifier(node.name)) {
-      declared.add(node.name.text);
-    }
-    ts.forEachChild(node, collect);
-  };
-  collect(source);
-  const isDeclared = (node: ts.Identifier): boolean => declared.has(node.text);
-
   visit(source);
   return findings;
 }
 
-const findings: Finding[] = [];
-let files = 0;
+const files: string[] = [];
 for (const directory of PURE_DIRECTORIES) {
-  for (const file of walk(join(root, directory))) {
-    files++;
-    findings.push(...check(file));
-  }
+  // A listed directory that has moved would otherwise go unchecked without a word.
+  if (!existsSync(join(root, directory))) throw new Error(`pure directory not found: ${directory}`);
+  files.push(...walk(join(root, directory)));
+}
+
+// The type checker resolves each name in its own scope, so a local `process` in one function
+// does not hide a use of the host's `process` elsewhere in the file.
+const config = ts.readConfigFile(join(root, 'tsconfig.json'), (path) => readFileSync(path, 'utf8'));
+if (config.error !== undefined) throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, '\n'));
+const program = ts.createProgram(files, ts.parseJsonConfigFileContent(config.config, ts.sys, root).options);
+const checker = program.getTypeChecker();
+
+const findings: Finding[] = [];
+for (const file of files) {
+  const source = program.getSourceFile(file);
+  if (source === undefined) throw new Error(`the type checker did not load ${relative(root, file)}`);
+  findings.push(...check(file, source, checker));
 }
 
 for (const finding of findings) {
   console.error(`${finding.file}:${finding.line}: ${finding.rule}: ${finding.text}`);
 }
 if (findings.length > 0) {
-  console.error(`\n${findings.length} violation(s) of the pure-package rules in ${files} files.`);
+  console.error(`\n${findings.length} violation(s) of the pure-package rules in ${files.length} files.`);
   process.exit(1);
 }
-console.log(`pure-package rules: ${files} files, no violations.`);
+console.log(`pure-package rules: ${files.length} files, no violations.`);
