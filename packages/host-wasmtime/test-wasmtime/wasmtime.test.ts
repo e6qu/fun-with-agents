@@ -68,7 +68,8 @@ test('P5: programs have no executor in the component and say so; the shell built
   assert.match(results[0] ?? '', /this host has no JavaScript executor/);
   assert.match(results[1] ?? '', /this host has no Python executor/);
   assert.match(results[2] ?? '', /made/);
-  assert.match(results[3] ?? '', /no such tool|This host has no tools/);
+  // The host's profile has no WASI tools, so `run_command` is not one of its tools at all (P7), as on Cloudflare.
+  assert.match(results[3] ?? '', /there is no tool named "run_command"/);
   // The proxy in the agent component asks the host for the secrets it scans responses for. None was passed
   // to this run (no --secret), so it refuses the request before anything reaches wasi:http, and says so (E6, E8).
   const denied = run.events.filter((event) => event.kind === 'policy_denied').map((event) => JSON.stringify(event['denial']));
