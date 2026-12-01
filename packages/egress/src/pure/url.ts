@@ -159,3 +159,14 @@ export function parseHttpsUrl(text: string): Result<HttpsUrl, EgressDenial> {
 export function formatHttpsUrl(url: HttpsUrl): string {
   return `https://${url.host}${url.path}${url.query === '' ? '' : `?${url.query}`}`;
 }
+
+/**
+ * True when `url` is what `parseHttpsUrl` makes of its own text. A URL that
+ * arrives as parts (the relay's call, a stored event) can hold a path with dot
+ * segments, or a path or query that reads differently once joined; the rules
+ * would be judged on one path and the transport would send another.
+ */
+export function isNormalHttpsUrl(url: HttpsUrl): boolean {
+  const again = parseHttpsUrl(formatHttpsUrl(url));
+  return again.ok && again.value.host === url.host && again.value.path === url.path && again.value.query === url.query;
+}

@@ -30,6 +30,7 @@ import type {
   Result,
   RoleDefinition,
   RoleName,
+  RulePath,
   RunBounds,
   Scope,
   SecretAttachment,
@@ -52,7 +53,7 @@ import { SELF_IMPROVEMENT_TOOL_NAMES, checkRepositoryRules, selfImprovementToolN
 import type { ReviewAspect } from '@fwa/self';
 import { fields, list, nonEmptyList, oneOf, parseJson, refine, string, tagged, wire } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
-import { checkEgressParameters, describeDenial, describeParameterProblem, parseHttpsUrl } from '@fwa/egress';
+import { checkEgressParameters, describeDenial, describeParameterProblem, parseHttpsUrl, pathAllowed, pathWithinPrefix } from '@fwa/egress';
 import { checkDecisions, decideFirstCodec, decisionsCodec, hookConfigCodec } from './decisions-config.ts';
 import type { DecideFirst, DecisionsConfig, HookConfig } from './decisions-config.ts';
 
@@ -607,6 +608,47 @@ function checkExtensions(config: Config, manifest: readonly ToolDescriptor[]): r
   return problems;
 }
 
+/** True when every path `inner` allows, `outer` allows too. */
+function pathCovers(outer: RulePath, inner: RulePath): boolean {
+  if (inner.kind === 'Exact') return pathAllowed(inner.path, outer);
+  return outer.kind === 'Prefix' && pathWithinPrefix(inner.prefix, outer.prefix);
+}
+
+/**
+ * L4 and section 11: a child holds no grant its parent lacks. Its tools and
+ * paths are its catalogue role's narrowed to its parent's (`childParameters`),
+ * but its requests leave as its catalogue role, under that role's egress rules
+ * and with that role's secrets. So a role that a role able to spawn may start
+ * with a tool may be allowed no request, and carry no secret, that the
+ * spawning role is not. A role that would start with no tool is not held to
+ * this: it sends nothing but its model calls, which go to its configured model.
+ */
+function checkDelegatedEgress(config: Config): readonly string[] {
+  const problems: string[] = [];
+  const spawners = config.roles.filter((role) => role.tools.some((tool) => tool === 'spawn' || tool === 'spawn_workflow'));
+  for (const parent of spawners) {
+    for (const child of config.roles) {
+      if (child.name === parent.name || !child.tools.some((tool) => parent.tools.includes(tool))) continue;
+      for (const rule of config.egress.rules) {
+        if (!rule.roles.includes(child.name)) continue;
+        for (const method of rule.methods) {
+          const covered = config.egress.rules.some((other) => other.roles.includes(parent.name) && other.host === rule.host && other.methods.includes(method) && pathCovers(other.path, rule.path));
+          if (!covered) problems.push(`egress rule "${rule.id}" allows role "${child.name}" ${method} at ${rule.host}, which role "${parent.name}" may not send and may start "${child.name}" with tools (L4)`);
+        }
+      }
+      for (const binding of config.egress.bindings) {
+        if (!binding.roles.includes(child.name)) continue;
+        for (const host of binding.hosts) {
+          if (!config.egress.bindings.some((other) => other.secret === binding.secret && other.hosts.includes(host) && other.roles.includes(parent.name))) {
+            problems.push(`secret "${binding.secret}" is bound to ${host} for role "${child.name}" and not for role "${parent.name}", which may start "${child.name}" with tools (L4)`);
+          }
+        }
+      }
+    }
+  }
+  return problems;
+}
+
 /**
  * Checks that cannot be expressed by the shape alone. `manifest` is the host's
  * own tool list (P7); the tools of MCP servers are named by the configuration itself.
@@ -657,6 +699,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
       problems.push(`egress binding names secret "${binding.secret}", which the secret store does not list`);
     }
   }
+  problems.push(...checkDelegatedEgress(config));
   problems.push(...checkSelfImprovement(config));
   problems.push(...checkDecisions(config));
   const hookNames = new Set<string>();

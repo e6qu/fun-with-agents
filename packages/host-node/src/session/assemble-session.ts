@@ -292,6 +292,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
     egress,
     providers: options.providers,
     tools,
+    callableFromCode: callable.map((descriptor) => descriptor.name),
     packages: packagesPort,
     facts: facts.value,
     manifest: summariseManifest(manifest),

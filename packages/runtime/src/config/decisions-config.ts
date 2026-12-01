@@ -184,6 +184,14 @@ function checkService(config: Config, service: DecisionService): readonly string
     if (binding.roles.includes(service.role)) bound = true;
   }
   if (!bound) problems.push(`no secret is bound to decisions.service.role "${service.role}" at ${endpoint.host}: the service's key is attached by the egress proxy or not at all`);
+  // The key is the service's alone: a second binding of the same secret, to any host or role, would carry it elsewhere.
+  const keys = config.egress.bindings.filter((binding) => binding.hosts.includes(endpoint.host)).map((binding) => binding.secret);
+  for (const binding of config.egress.bindings) {
+    if (!keys.includes(binding.secret)) continue;
+    // A binding at the service's host itself is held to the service's role above.
+    const elsewhere = binding.hosts.filter((host) => host !== endpoint.host);
+    if (elsewhere.length > 0) problems.push(`secret "${binding.secret}" is the decision service's key and is also bound to ${elsewhere.join(', ')}; it may be bound to ${endpoint.host} alone`);
+  }
   return problems;
 }
 

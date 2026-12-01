@@ -91,6 +91,15 @@ export function checkRepositoryRules(repository: RepositoryIdentity, rules: read
       problems.push(`the secret "${binding.secret}" is bound to the repository host for roles other than "${repository.role}"`);
     }
   }
+  // The credential is the repository role's alone: bound a second time, to another host such as the git
+  // host, or for another role, it would let an agent push with it, to the default branch among others.
+  const credentials = bindings.filter((binding) => binding.hosts.includes(repository.host)).map((binding) => binding.secret);
+  for (const binding of bindings) {
+    if (!credentials.includes(binding.secret)) continue;
+    // A binding at the repository host itself is held to its role above.
+    const elsewhere = binding.hosts.filter((host) => host !== repository.host);
+    if (elsewhere.length > 0) problems.push(`the secret "${binding.secret}" is the repository host's credential and is also bound to ${elsewhere.join(', ')}`);
+  }
   if (!bindings.some((binding) => binding.hosts.includes(repository.host) && binding.roles.includes(repository.role))) {
     problems.push(`no secret is bound to the repository host for role "${repository.role}"`);
   }

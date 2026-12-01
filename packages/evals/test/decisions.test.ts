@@ -361,6 +361,11 @@ test('DM1, DM3: a configuration that contradicts itself, or lets anything but th
       const hook = (c['hooks'] as Editable[])[0]!;
       hook['points'] = ['AfterToolCall'];
     }, /at AfterToolCall a "yes" can only be "AddContext"/],
+    // M7: the key bound a second time, for an agent's role at another host, would be attached to that agent's requests.
+    ['the service\'s key bound again elsewhere', (c) => {
+      const key = egressOf(c).bindings.find((binding) => (binding['hosts'] as string[]).includes(HOST))!;
+      egressOf(c).bindings.push({ ...key, hosts: ['api.anthropic.com.example'], roles: ['lead'] });
+    }, /is the decision service's key and is also bound to api\.anthropic\.com\.example/],
   ];
   for (const [name, change, problem] of refusals) {
     await assert.rejects(open(tempDirectory('decision-config'), edited(change), scriptedProvider('anthropic', []).provider, standIn(() => ({ kind: 'Yes', probability: 0.5 })).fetch, ENVIRONMENT), problem, name);

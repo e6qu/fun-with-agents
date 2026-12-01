@@ -2,26 +2,68 @@
 // model (7.3, section 11).
 
 import { execFileSync } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { none, some } from '@fwa/core';
 import type { RuntimeHost } from './runtime-host.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
-/** Node's permission model also governs loading modules, so the realm must be able to read its own code. */
 const codeRoot = resolve(here, '../../../..');
 
+/** The workspace package this one is, and those it depends on, as `@fwa/<name>`. */
+function dependencies(name: string): readonly string[] {
+  const manifest: unknown = JSON.parse(readFileSync(join(codeRoot, 'packages', name, 'package.json'), 'utf8'));
+  if (typeof manifest !== 'object' || manifest === null || Reflect.get(manifest, 'name') !== `@fwa/${name}`) {
+    throw new Error(`packages/${name}/package.json is not the package @fwa/${name}`);
+  }
+  const listed: unknown = Reflect.get(manifest, 'dependencies');
+  if (typeof listed !== 'object' || listed === null) return [];
+  return Object.keys(listed).flatMap((dependency) => (dependency.startsWith('@fwa/') ? [dependency.slice('@fwa/'.length)] : []));
+}
+
+/**
+ * Node's permission model also governs loading modules, so the realm must be
+ * able to read its own code: this package and the workspace packages it
+ * depends on, and the installed third-party modules. Nothing else of the
+ * repository: a program that leaves Pyodide (D10) reads what the realm may,
+ * and the evaluation's graders and held-out tasks (D19), the history and the
+ * documents are not for it.
+ */
+function realmCode(): readonly string[] {
+  const seen = new Set<string>();
+  const visit = (name: string): void => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    for (const next of dependencies(name)) visit(next);
+  };
+  visit('host-node');
+  return [...[...seen].sort().map((name) => join(codeRoot, 'packages', name)), join(codeRoot, 'node_modules')];
+}
+
 export function nodeHost(): RuntimeHost {
+  const code = realmCode();
   return {
     name: 'node',
     binary: process.execPath,
     realmModule: resolve(here, '../realm/realm-node.ts'),
-    // The permission model with read access to the realm's code and write access to its database
-    // directory only. Network, child processes, workers, native addons and WASI stay denied.
+    // The permission model with read access to the realm's code and binaries and write access to its
+    // database directory only. Network, child processes, workers, native addons and WASI stay denied.
     confinement: (realm) => {
       const directory = dirname(realm.database);
-      return ['--permission', `--allow-fs-read=${codeRoot}`, `--allow-fs-read=${directory}`, `--allow-fs-write=${directory}`, '--no-warnings'];
+      const binaries = [
+        realm.quickjsWasm,
+        ...realm.wasiTools.map((tool) => tool.wasm),
+        ...(realm.python.kind === 'Pyodide' ? [realm.python.wasm, realm.python.stdlib, realm.python.lock] : []),
+        ...(realm.typescript.kind === 'Compiler' ? [realm.typescript.source] : []),
+      ];
+      return [
+        '--permission',
+        ...[...code, ...binaries, directory].map((path) => `--allow-fs-read=${path}`),
+        `--allow-fs-write=${directory}`,
+        '--no-warnings',
+      ];
     },
     // An empty environment: no secret can be inherited.
     environment: () => ({}),
