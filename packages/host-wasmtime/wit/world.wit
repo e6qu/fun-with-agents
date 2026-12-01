@@ -25,7 +25,8 @@ interface sql {
     values: list<list<value>>,
   }
 
-  /// A handle for the database called `name`; the same name gives the same handle.
+  /// Opens the database called `name`. Each call opens a connection of its own
+  /// and returns a new handle, even for a name opened before.
   open: func(name: string) -> result<u32, string>;
   /// Runs statements that take no parameters and return nothing.
   exec: func(db: u32, statements: string) -> result<_, string>;

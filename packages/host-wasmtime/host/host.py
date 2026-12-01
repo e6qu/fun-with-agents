@@ -16,7 +16,8 @@ same settings as on Node (write-ahead log, full synchronisation). There is no
 in-memory mode.
 
 Python and its `wasmtime` bindings were chosen over a Rust host because the
-bindings are one pinned wheel (`requirements.txt`, with hashes) and SQLite is
+bindings are one pinned package (`requirements.txt`, a hash for each of its
+six platform wheels) and SQLite is
 in Python's standard library: the host builds in seconds, where wasmtime as a
 Rust library is a long compile on every machine that builds it.
 
@@ -35,6 +36,7 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 import time
 
 import wasmtime
@@ -50,6 +52,8 @@ CONFORMANCE = 'fwa:host/conformance@0.1.0'
 AGENT_DATABASES = {'session.sqlite', 'facts.sqlite'}
 REALM_DATABASES = {'workspace.sqlite'}
 CASE_DATABASE = re.compile(r'^case-[0-9]+\.sqlite$')
+# Pragmas that name a directory for SQLite's files (see refuse_other_files).
+FILE_PRAGMAS = {'temp_store_directory', 'data_store_directory'}
 
 
 class Timings:
@@ -88,9 +92,18 @@ def load_component(engine, path, timings, name):
     if os.path.exists(cached):
         return timings.measure(f'{name}.load', lambda: cm.Component.deserialize_file(engine, cached))
     component = timings.measure(f'{name}.compile', lambda: cm.Component(engine, data))
-    with open(cached + '.partial', 'wb') as file:
-        file.write(component.serialize())
-    os.replace(cached + '.partial', cached)
+    # A file of its own for each process, put in place in one step: two hosts that compile the same
+    # component at once each write whole bytes, and a reader never sees a part of them.
+    handle, partial = tempfile.mkstemp(dir=os.path.dirname(cached), prefix=os.path.basename(cached) + '.', suffix='.partial')
+    try:
+        with os.fdopen(handle, 'wb') as file:
+            file.write(component.serialize())
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(partial, cached)
+    except BaseException:
+        os.unlink(partial)
+        raise
     return component
 
 
@@ -101,16 +114,20 @@ def record(**fields):
     return value
 
 
-def refuse_other_files(action, *_):
+def refuse_other_files(action, argument, *_):
     """SQLite's authorizer for every connection a component holds.
 
     A component runs whole statements, and `ATTACH` (or `VACUUM INTO`, which
     attaches its target) opens any file the host's user can, by any path: a
     realm could read and write the agent's event log, or create files outside
     the session's directory. The names `open` allows are the boundary only
-    while no statement can name another file.
+    while no statement can name another file. The pragmas that set where
+    temporary and data files go do so for the whole process, every other
+    connection included, so they are refused too.
     """
     if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_PRAGMA and isinstance(argument, str) and argument.lower() in FILE_PRAGMAS:
         return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK
 
