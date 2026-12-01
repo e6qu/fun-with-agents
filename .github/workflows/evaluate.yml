@@ -174,15 +174,7 @@ jobs:
           sudo chown "$USER": "$WORK"
           mkdir -m 700 "$WORK/results"
 
-      # The candidate's lockfile and settings are its own, so the install is done by its user, in its directory,
-      # running none of its scripts and none of its hooks.
-      - name: Install the candidate's dependencies as that user
-        run: |
-          sudo -u "$CANDIDATE_USER" -H env PATH="$PATH" pnpm --dir "$CANDIDATE_HOME" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
-          if [ -d "$BASE_HOME" ]; then
-            sudo -u "$CANDIDATE_USER" -H env PATH="$PATH" pnpm --dir "$BASE_HOME" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
-          fi
-
+      # Closed before anything runs as that user: the install below still has the network.
       - name: Close the default branch's checkout to that user
         run: |
           chmod -R go-rwx base
@@ -191,6 +183,16 @@ jobs:
           fi
           if sudo -u "$CANDIDATE_USER" ls "$WORK/results" > /dev/null 2>&1; then
             echo "the candidate's user can read the result log's directory"; exit 1
+          fi
+
+      # The candidate's lockfile and settings are its own, so the install is done by its user, in its directory,
+      # running none of its scripts and none of its hooks. Nor its choice of package manager: pnpm otherwise runs
+      # the version the candidate's package.json names, downloaded for the purpose.
+      - name: Install the candidate's dependencies as that user
+        run: |
+          sudo -u "$CANDIDATE_USER" -H env PATH="$PATH" pnpm --dir "$CANDIDATE_HOME" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --config.manage-package-manager-versions=false
+          if [ -d "$BASE_HOME" ]; then
+            sudo -u "$CANDIDATE_USER" -H env PATH="$PATH" pnpm --dir "$BASE_HOME" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --config.manage-package-manager-versions=false
           fi
 
       # After this the candidate's user can open TCP connections to 127.0.0.1, where the relay listens, and nothing
