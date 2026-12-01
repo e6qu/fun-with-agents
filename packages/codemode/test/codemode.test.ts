@@ -44,3 +44,8 @@ test('the prelude is valid JavaScript and survives awkward descriptions', () => 
   // Parses as a script; evaluating it needs the host-call primitive, which only the sandbox has.
   assert.doesNotThrow(() => new Function(prelude));
 });
+
+test('T4: a tool named like a discovery function is refused, so it cannot hide tools.search or tools.describe', () => {
+  assert.throws(() => generatePrelude([descriptor('read_file'), descriptor('search')]), /"search".*tools\.search/);
+  assert.throws(() => generatePrelude([descriptor('describe')]), /"describe".*tools\.describe/);
+});

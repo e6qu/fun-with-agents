@@ -85,10 +85,8 @@ export function generateStubs(descriptors: readonly ToolDescriptor[]): readonly 
   return descriptors.map((descriptor) => ({ path: stubPath(descriptor), text: generateStub(descriptor) }));
 }
 
-/** Tools a program can never call: a program does not start programs (section 10, limits). */
-export function callableFromCode(descriptor: ToolDescriptor, execTools: readonly string[]): boolean {
-  return !execTools.includes(descriptor.name);
-}
+/** The discovery functions on `tools` (T4). A tool with one of these names would replace it. */
+const DISCOVERY = ['search', 'describe'];
 
 /**
  * JavaScript evaluated before a program runs. It defines `tools`: one async
@@ -97,6 +95,9 @@ export function callableFromCode(descriptor: ToolDescriptor, execTools: readonly
  * sandbox on the tool's behalf.
  */
 export function generatePrelude(descriptors: readonly ToolDescriptor[]): string {
+  for (const descriptor of descriptors) {
+    if (DISCOVERY.includes(descriptor.name)) throw new Error(`a tool may not be named "${descriptor.name}": in code mode that name is tools.${descriptor.name}, the discovery function (T4)`);
+  }
   const index = descriptors.map(
     (descriptor) => `{name:${quote(descriptor.name)},source:${quote(descriptor.source)},description:${quote(descriptor.description)},stub:${quote(generateStub(descriptor))}}`,
   );
