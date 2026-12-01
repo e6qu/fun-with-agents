@@ -137,6 +137,17 @@ function install(checkout: string): void {
   run(`installing the dependencies of ${checkout}`, 'pnpm', ['install', '--offline', '--frozen-lockfile', '--ignore-scripts', '--ignore-pnpmfile', '--reporter=silent'], checkout);
 }
 
+/**
+ * The environment the agent's processes are given in a proposal's evaluation,
+ * scripted or live: `PATH` and nothing else. The `Local` evaluator starts this
+ * harness with the environment of the session that asked, which on Node holds
+ * every secret of the session (24.4), the repository's credential among them;
+ * the candidate's driver is a file a proposal may change.
+ */
+export function agentEnvironment(harness: { readonly [name: string]: string | undefined }): DriverEnvironment {
+  return { kind: 'Only', variables: { PATH: harness['PATH'] ?? '' } };
+}
+
 export interface ProposalEvaluation {
   readonly command: CommandHost;
   readonly configFile: string;
@@ -179,7 +190,7 @@ export async function evaluateProposal(options: ProposalEvaluation): Promise<Eva
     if (options.agentUser.kind === 'OtherUser') chmodSync(checkout, 0o755);
   }
 
-  const driverEnvironment: DriverEnvironment = options.provider === 'live' ? { kind: 'Only', variables: { PATH: command.environment['PATH'] ?? '' } } : { kind: 'Inherit' };
+  const driverEnvironment = agentEnvironment(command.environment);
   const harnessCommit = command.revision(command.repository);
   const logs = { base: join(options.work, 'results-base.jsonl'), candidate: join(options.work, 'results-candidate.jsonl') };
   const sides = [
