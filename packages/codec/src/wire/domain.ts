@@ -467,7 +467,8 @@ export const workflow: Codec<Workflow> = {
     const spec = workflowSpec.read(input, path);
     if (!spec.ok) return spec;
     const checked = parseWorkflow(spec.value);
-    return checked.ok ? checked : { ok: false, error: parseError(path, 'a valid workflow graph', describeWorkflowError(checked.error)) };
+    // The reason is our own sentence, not input to quote, so it is given whole.
+    return checked.ok ? checked : { ok: false, error: { path, expected: 'a valid workflow graph', found: describeWorkflowError(checked.error) } };
   },
   encode: (value) => workflowSpec.encode(value),
 };
