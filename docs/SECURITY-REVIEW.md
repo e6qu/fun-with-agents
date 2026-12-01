@@ -287,5 +287,20 @@ be reviewed again once merged:
 
 ## Checks run
 
-See the commit messages and `STATUS.md` (M7 row) for what was run on this branch
-and its results.
+On this branch, with the machine shared with five other workers (load average
+about 24 to 29 on four cores):
+
+- `pnpm -s typecheck`: clean. `node scripts/check-core.ts`: 107 files, no violations.
+- `pnpm run test`: 910 tests. The first run found one real failure, an MCP test
+  whose configuration the L4 check (M5) now refuses; the test's lead no longer holds
+  the spawn tools. The second run had 907 of 910: three timing failures in
+  `host-node/test/realm.test.ts` (a realm killed under load) and
+  `evals/test-node/server.test.ts` (a connection reset). Re-run alone, the realm
+  file passed and the server file passed 5 of 5.
+- `pnpm run test:deno`: 277 passed, 0 failed.
+- `pnpm run test:browser`: 26 of 27; the failure was the kill test in `m1.test.ts`
+  (the program after the kill found the realm still ending), and the file passed 6
+  of 6 when run again.
+- The scripted evaluation: 19 of 19 solved.
+- `pnpm run budgets`: the first run exceeded the recovery budget under load; the
+  second was within every limit (recovery 699 ms of 1000).
