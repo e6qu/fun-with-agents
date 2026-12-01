@@ -90,6 +90,15 @@ test('no agent role may write to the repository host, and the credential is for 
   assert.deepEqual(checkRepositoryRules(repository, needed, []), ['no secret is bound to the repository host for role "repository"']);
 });
 
+test('M7: the repository credential bound a second time, to another host, is a configuration error: an agent could push with it (X7)', () => {
+  const gitHost = { ...binding, hosts: [host('github.example.com')], roles: [role('lead')] };
+  assert.deepEqual(checkRepositoryRules(repository, needed, [binding, gitHost]), ['the secret "repository-token" is the repository host\'s credential and is also bound to github.example.com']);
+  const both = { ...binding, hosts: [host('git.example.com'), host('github.example.com')] };
+  assert.deepEqual(checkRepositoryRules(repository, needed, [both]), ['the secret "repository-token" is the repository host\'s credential and is also bound to github.example.com']);
+  // Another secret at another host is no concern of the repository's.
+  assert.deepEqual(checkRepositoryRules(repository, needed, [binding, { ...gitHost, secret: secret('other-token') }]), []);
+});
+
 test('a request the flow makes with no rule for it is reported at parse, not at the moment of the push (18.3)', () => {
   const problems = checkRepositoryRules(repository, needed.slice(0, -2), [binding]);
   assert.deepEqual(problems, [
