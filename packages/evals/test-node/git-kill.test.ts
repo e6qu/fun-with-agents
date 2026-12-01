@@ -10,7 +10,6 @@
 // through an unpack runs on both (packages/workspace-host/test/git.test.ts).
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +18,7 @@ import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } fr
 import type { ScriptedReply } from '../src/index.ts';
 import { gitText, git, remote, repository } from '../../tools/test/support/git-remote.ts';
 import type { Repository } from '../../tools/test/support/git-remote.ts';
-import { log, open, readFile, settled, tempDirectory, toolResults } from '../test/support.ts';
+import { log, open, readFile, settled, tempDirectory, toolResults, untilKilled } from '../test/support.ts';
 
 const driver = fileURLToPath(new URL('./git-kill-driver.ts', import.meta.url));
 const HOST = 'git.fixture.example';
@@ -49,11 +48,10 @@ function project(): { repo: Repository; tip: string } {
 }
 
 /** Runs the session in another process until it kills itself after the remote served the request `dieAt` names. */
-function runUntilKilled(directory: string, config: string, script: readonly ScriptedReply[], repo: Repository, dieAt: string): void {
+async function runUntilKilled(directory: string, config: string, script: readonly ScriptedReply[], repo: Repository, dieAt: string): Promise<void> {
   const optionsFile = join(directory, 'driver-options.json');
   writeFileSync(optionsFile, JSON.stringify({ directory, config, script, host: HOST, path: REPO, bare: repo.bare, authorization: AUTHORIZATION, environment: ENVIRONMENT, dieAt }));
-  const result = spawnSync(process.execPath, ['--no-warnings', driver, optionsFile], { encoding: 'utf8', timeout: 60_000 });
-  assert.equal(result.signal, 'SIGKILL', `the driver should die by SIGKILL at ${dieAt}; stderr: ${result.stderr}`);
+  await untilKilled({ command: process.execPath, args: ['--no-warnings', driver, optionsFile] }, dieAt, 60_000);
 }
 
 test('24.1 and K1: the agent is killed after the remote accepted its push; recovered, it pushes again and there is still one commit', async () => {
@@ -68,7 +66,7 @@ test('24.1 and K1: the agent is killed after the remote accepted its push; recov
     reply(say('Pushed.')),
   ];
   const directory = tempDirectory('git-kill-push');
-  runUntilKilled(directory, config, script, repo, 'git-receive-pack');
+  await runUntilKilled(directory, config, script, repo, 'git-receive-pack');
 
   // The remote has the commit; the agent never heard so.
   const pushed = gitText(repo.bare, ['rev-parse', 'refs/heads/agent/change']);
@@ -106,7 +104,7 @@ test('24.1 and K1: the agent is killed with a fetched pack in hand; recovered, t
     reply(say('Fetched.')),
   ];
   const directory = tempDirectory('git-kill-fetch');
-  runUntilKilled(directory, config, script, repo, 'git-upload-pack:fetch');
+  await runUntilKilled(directory, config, script, repo, 'git-upload-pack:fetch');
 
   const server = remote({ host: HOST, repositories: { [REPO]: repo.bare }, authorization: AUTHORIZATION });
   const scripted = scriptedProvider('anthropic', script);

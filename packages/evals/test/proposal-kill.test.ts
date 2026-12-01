@@ -8,7 +8,6 @@
 // unknown", and after a step that did complete it must change nothing.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +18,7 @@ import { agentProcess } from '@fwa/host-node/testing';
 import { EXAMPLE_REPOSITORY, TEST_SECRETS, acceptedEvidence, call, reply, say, scriptedEvaluation, scriptedProviderByAgent } from '../src/index.ts';
 import { fakeRepositoryHost, readHostState } from '../src/fixtures/repository-host.ts';
 import type { ScriptedReply } from '../src/index.ts';
-import { openEvaluated, settled, tempDirectory, toolResults } from './support.ts';
+import { openEvaluated, settled, tempDirectory, toolResults, untilKilled } from './support.ts';
 import { ASPECTS, BASE, REGRESSION, SOURCE, changed, claim, config, proposing, resultSeq, reviewBrief, told, turn } from './proposal-support.ts';
 
 const driver = fileURLToPath(new URL('../src/drivers/proposal-driver.ts', import.meta.url));
@@ -82,22 +81,7 @@ function runUntilKilled(directory: string, script: object, dieAt: string, stateF
   const scriptFile = join(directory, 'script.json');
   writeFileSync(configFile, config);
   writeFileSync(scriptFile, JSON.stringify(script));
-  const started = agentProcess(driver, [directory, configFile, scriptFile, PROMPT, dieAt, stateFile], directory, configFile);
-  return new Promise((resolve, reject) => {
-    const child = spawn(started.command, started.args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = '';
-    let errors = '';
-    child.stdout.on('data', (chunk: Uint8Array) => (output += new TextDecoder().decode(chunk)));
-    child.stderr.on('data', (chunk: Uint8Array) => (errors += new TextDecoder().decode(chunk)));
-    const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
-    child.on('error', reject);
-    child.on('close', (_code, signal) => {
-      clearTimeout(timer);
-      const reached = output.split('\n').filter((line) => line !== '');
-      if (signal !== 'SIGKILL' || reached[reached.length - 1] !== dieAt) reject(new Error(`the driver should die by SIGKILL at ${dieAt}; it reached ${reached.slice(-3).join(', ')}; stderr: ${errors}`));
-      else resolve(reached);
-    });
-  });
+  return untilKilled(agentProcess(driver, [directory, configFile, scriptFile, PROMPT, dieAt, stateFile], directory, configFile), dieAt, 120_000);
 }
 
 interface AfterKill {

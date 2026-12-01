@@ -20,8 +20,7 @@ import { callKey, some } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
 import { EXAMPLE_REPOSITORY } from '../fixtures/config.ts';
 import { fakeRepositoryHost } from '../fixtures/repository-host.ts';
-import { scriptedProviderByAgent } from '../scripted/scripted.ts';
-import type { ScriptedReply } from '../scripted/scripted.ts';
+import { isScriptsByAgent, scriptedProviderByAgent } from '../scripted/scripted.ts';
 import { acceptedEvidence, scriptedEvaluation } from '../scripted/scripted-evaluation.ts';
 import { TEST_SECRETS } from '../fixtures/test-secrets.ts';
 
@@ -30,12 +29,6 @@ if (directory === undefined || configFile === undefined || scriptFile === undefi
   throw new Error('usage: proposal-driver <directory> <config file> <script file> <prompt> <die-at> <host state file>');
 }
 
-function isScript(value: unknown): value is ScriptedReply[] {
-  return Array.isArray(value);
-}
-function isScriptsByAgent(value: unknown): value is { readonly [agent: string]: ScriptedReply[] } {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.values(value).every(isScript);
-}
 const script: unknown = JSON.parse(readFileSync(scriptFile, 'utf8'));
 if (!isScriptsByAgent(script)) throw new Error('the script file does not hold lists of replies by agent');
 

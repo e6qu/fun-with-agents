@@ -6,7 +6,6 @@
 // and in-process stand-ins for the network.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +16,7 @@ import { anthropicProvider } from '@fwa/provider-anthropic';
 import { ALL_TOOLS, DEFAULT_EXAMPLE, EXTENSION_TOOLS, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
 import { git, gitText, remote, repository } from '../../tools/test/support/git-remote.ts';
 import { DEFAULT_MCP, ISSUE_TOOLS, fakeMcp } from '../../ext/test/fake-mcp.ts';
-import { log, open, settled, tempDirectory, toolResults } from './support.ts';
+import { log, open, settled, tempDirectory, toolResults, untilKilled } from './support.ts';
 
 const COMPLETED = { kind: 'Stopped', reason: { kind: 'Completed' } };
 const MODEL_KEY = 'sk-ant-test-4f9c2e7a1b8d';
@@ -243,15 +242,12 @@ test('M7, A8: a BeforeEgress hook on the model host stops a model call, and the 
 const driver = fileURLToPath(new URL('../src/drivers/crash-driver.ts', import.meta.url));
 
 /** Runs the session in another process until it kills itself at `dieAt`. Returns the events it committed. */
-function runUntilKilled(directory: string, config: string, dieAt: string): string[] {
+function runUntilKilled(directory: string, config: string, dieAt: string): Promise<string[]> {
   const configFile = join(directory, 'config.json');
   const scriptFile = join(directory, 'script.json');
   writeFileSync(configFile, config);
   writeFileSync(scriptFile, '[]');
-  const started = agentProcess(driver, [directory, configFile, scriptFile, 'Say hello.', dieAt, 'fetching-model'], directory, configFile);
-  const result = spawnSync(started.command, started.args, { encoding: 'utf8', timeout: 60_000 });
-  assert.equal(result.signal, 'SIGKILL', `the driver should die by SIGKILL at ${dieAt}; stderr: ${result.stderr}`);
-  return result.stdout.split('\n').filter((line) => line !== '');
+  return untilKilled(agentProcess(driver, [directory, configFile, scriptFile, 'Say hello.', dieAt, 'fetching-model'], directory, configFile), dieAt, 60_000);
 }
 
 test('M7, K1: a verdict committed before a kill is in the log, and the model call asked again on recovery takes it: the hook is not asked twice', async () => {
@@ -260,7 +256,7 @@ test('M7, K1: a verdict committed before a kill is in the log, and the model cal
   const config = JSON.stringify(withHooks(JSON.parse(exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory' })), [hook]));
   const directory = tempDirectory('hook-kill');
   // Killed the instant the verdict is committed: the model request was never sent.
-  const before = runUntilKilled(directory, config, 'egress_hook');
+  const before = await runUntilKilled(directory, config, 'egress_hook');
   assert.deepEqual(before, ['user_message', 'model_call', 'egress_hook']);
 
   const network = modelNetwork();

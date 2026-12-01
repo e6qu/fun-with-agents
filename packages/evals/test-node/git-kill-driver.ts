@@ -42,6 +42,7 @@ const server = remote({
     const isFetch = request.url.endsWith('/git-upload-pack') && new TextDecoder().decode(request.body).includes('command=fetch');
     const reached = request.url.endsWith('/git-receive-pack') ? 'git-receive-pack' : isFetch ? 'git-upload-pack:fetch' : '';
     // The remote has done what was asked. Die here, before the agent hears of it.
+    if (reached !== '') process.stdout.write(`${reached}\n`);
     if (reached === options.dieAt) process.kill(process.pid, 'SIGKILL');
   },
 });
