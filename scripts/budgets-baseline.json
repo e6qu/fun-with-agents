@@ -1,8 +1,8 @@
 {
   "startupHeap": {
     "node": "v26.13.1",
-    "loadedBytes": 16011608,
-    "readyBytes": 19375512,
+    "loadedBytes": 17138176,
+    "readyBytes": 20678992,
     "tolerancePercent": 5
   },
   "referenceMachine": {
