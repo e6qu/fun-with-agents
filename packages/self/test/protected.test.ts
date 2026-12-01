@@ -58,6 +58,10 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
     // hooks
     'packages/core/src/control/hooks.ts',
     'packages/ext/src/hooks/hooks.ts',
+    'packages/core/src/control/decisions.ts',
+    'packages/core/src/control/decision-state.ts',
+    'packages/runtime/src/decisions/systemone.ts',
+    'packages/runtime/src/config/decisions-config.ts',
     // egress
     'packages/egress/src/pure/rules.ts',
     'packages/core/src/domain/egress.ts',

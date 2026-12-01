@@ -13,7 +13,6 @@ import type { AgentEvent, DecisionRecord, ModelRequest } from '@fwa/core';
 import {
   DEFAULT_EXAMPLE,
   HOSTED_DECISION_SERVICE,
-  TEST_SECRETS,
   call,
   exampleConfig,
   exampleDecisionHooks,
@@ -24,12 +23,14 @@ import {
   scriptedProviderByAgent,
 } from '../src/index.ts';
 import type { ExampleDecideFirst, ExampleDecisionHook, ExampleDecisionMode, ExampleDecisionService, FakeDecisionService, StandInAnswer } from '../src/index.ts';
-import { log, mainState, open, settled, tempDirectory, toolResults } from './support.ts';
+import { log, mainState, open, settled, tempDirectory, text, toolResults } from './support.ts';
 import type { Opened } from './support.ts';
 
 const HOST = 'decisions.test';
-const KEY = TEST_SECRETS.FWA_DECISIONS_KEY;
-const ENVIRONMENT = { FWA_DECISIONS_KEY: KEY };
+// Defined here and not in a source file: `/self` holds the sources, and a key written there would be found in the workspace.
+const KEY = 'sk-decisions-test-91d0c4e7';
+// Every configured secret must be readable: the proxy takes each of them out of every answer (E7).
+const ENVIRONMENT = { FWA_DECISIONS_KEY: KEY, ANTHROPIC_API_KEY: 'sk-ant-test-decisions-0e3b' };
 const ACT: ExampleDecisionMode = { kind: 'Act', whenUnavailable: 'Undecided' };
 const SHADOW: ExampleDecisionMode = { kind: 'Shadow' };
 
@@ -159,13 +160,13 @@ test('DM4: a screen after a tool that brings in outside text adds its notice to 
     // Only the screened tool was asked about, and the service was shown what it returned.
     const sent = service.requests();
     assert.equal(sent.length, 1);
-    assert.match(sent[0]!.state, /^tool: read_file\noutcome: Ok\nresult:\n/);
+    assert.match(sent[0]!.state, /^tool: read_file\noutcome: Succeeded\nresult:\n/);
     assert.ok(sent[0]!.state.includes(page));
     // The notice follows the result in the model's next request; the result itself is unchanged.
     const notice = chosen[0]!.onYes.kind === 'AddContext' ? chosen[0]!.onYes.text : '';
     const next = JSON.stringify(scripted.requests[2]!.items);
     assert.ok(next.includes(notice), 'the notice is in the context');
-    assert.ok(next.includes(page), 'the result is shown as it was');
+    assert.ok(toolResults(scripted.requests[2]!.items).some((result) => result.includes(page)), 'the result is shown as it was');
   } finally {
     await opened.workspace.terminate();
   }
@@ -247,7 +248,8 @@ test('DM7: a judged check the decision model settles is not put to the judge mod
   assert.deepEqual(run.records[0]!.outcome, { kind: 'Decided', answer: 'Yes', yes: 0.97 });
   const state = run.sent.requests()[0]!.state;
   assert.ok(state.includes('greet has a docstring') && state.includes(GREET), 'it was shown what the judge would have been shown');
-  assert.ok(JSON.stringify(run.events).includes('decided by the decision model, not the judge'), 'the check result says who decided');
+  const results = run.events.flatMap((event) => (event.kind === 'tool_result' ? [text(event.outcome.content.bytes)] : []));
+  assert.ok(results.some((result) => result.includes('decided by the decision model, not the judge')), 'the check result says who decided');
 });
 
 test('DM7: an undecided answer goes to the judge model exactly as without a decision model', async () => {

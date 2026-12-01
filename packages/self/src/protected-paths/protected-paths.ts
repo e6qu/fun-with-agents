@@ -39,6 +39,10 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   // Hooks.
   { pattern: 'packages/core/src/control/hooks.ts', covers: 'hooks', agent: 'NeedsOwner' },
   { pattern: 'packages/ext/src/hooks/hooks.ts', covers: 'hooks', agent: 'NeedsOwner' },
+  // Decision hooks are hooks (27.4): what an answer may do, when it is acted on, and what the service is shown.
+  { pattern: 'packages/core/src/control/decisions.ts', covers: 'hooks', agent: 'NeedsOwner' },
+  { pattern: 'packages/core/src/control/decision-state.ts', covers: 'hooks', agent: 'NeedsOwner' },
+  { pattern: 'packages/runtime/src/decisions/**', covers: 'hooks', agent: 'NeedsOwner' },
   // Egress.
   { pattern: 'packages/egress/**', covers: 'egress', agent: 'NeedsOwner' },
   { pattern: 'packages/core/src/domain/egress.ts', covers: 'egress', agent: 'NeedsOwner' },
@@ -60,6 +64,7 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   // Budgets: the targets are in packages/self (above); the measuring script is in scripts (above).
   // The configuration schema and the examples generated from it.
   { pattern: 'packages/runtime/src/config/config.ts', covers: 'configuration schema', agent: 'NeedsOwner' },
+  { pattern: 'packages/runtime/src/config/decisions-config.ts', covers: 'configuration schema', agent: 'NeedsOwner' },
   { pattern: 'examples/**', covers: 'configuration schema', agent: 'NeedsOwner' },
   // The dependency allowlist and lockfiles.
   { pattern: 'package.json', covers: 'dependencies', agent: 'NeedsOwner' },

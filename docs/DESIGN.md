@@ -290,6 +290,24 @@ from the milestone that delivers the component it measures.
 | H6 | A hook at the stopping point may deny completion, which returns its reason to the agent. The number of such denials is bounded like any other turn (R1). |
 | H7 | Every hook verdict is an event naming the hook, the point and the verdict. |
 
+### 3.16 Decision models
+
+A decision model is given a state (text) and a closed question, and returns a
+probability for each option in one pass. It writes no text. Section 27 describes how
+the agent uses one. These requirements were added at the owner's request.
+
+| ID | Requirement |
+|---|---|
+| DM1 | Whether there is a decision service, where it is, its model, price, retries, state limit and deadline, every decision point, its question, its thresholds and its mode are stated in configuration. None has a default. A decision point configured while `decisions` is `Off` is a configuration error. |
+| DM2 | An answer is used only if it names the configured model, gives a probability from 0 to 1 for exactly the options asked, and nothing else. Any other answer is refused, recorded, and never read as an answer. |
+| DM3 | The service is reached only through the egress proxy, as a role that holds no tools, allowed one method on one exact path at the service's host. Its key is bound to that role alone. No agent's role is allowed at that host. |
+| DM4 | A decision can only deny an action before it happens, or add context after one. It never allows what policy denies, never changes arguments or results, and never chooses a model, a tool or an argument. |
+| DM5 | What is decided is computed from the returned probabilities and the configured thresholds, never from a confidence the service reports. A decision is the agent's own machinery and is never shown to its model. |
+| DM6 | The state is written by pure code from the event in question and the log, and from nothing else. It is sent whole or not at all: a state over the configured limit is not cut, nothing is sent, and the point is undecided. |
+| DM7 | A model-judged acceptance check may be put to the decision model first. A decided answer settles the check and the judge model is not asked; otherwise the judge model decides as without a decision model. The result says which decided. MA13 is unchanged. |
+| DM8 | Every decision point has a mode. `Shadow`: the question is asked and recorded, and the agent does exactly what it would have done without it. `Act`: the answer is followed. |
+| DM9 | Every decision is an event holding the point, the probabilities, the outcome, the mode, the tokens, the cost and the time, enough to fit thresholds again from the log. Its tokens and cost count against the bounds of the agent it was asked for, and are also reported apart. |
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -341,6 +359,7 @@ from the milestone that delivers the component it measures.
 | D45 | Loop detection is a pure function over the event log, in the core. | Deterministic, testable without a host, and replayable from a bug record. |
 | D46 | Warn once, then stop. No third stage, and no automatic change of model or strategy. | A declared response instead of an improvised one; a loop the agent cannot leave after being told is not going to resolve itself. |
 | D47 | Hooks are pure functions run in QuickJS with no capabilities, and a failing hook denies. | A hook that could perform effects would be a second, unlogged agent; a hook that failed open would be no protection. |
+| D48 | A decision model is not a model provider, and is reached with one plain HTTPS request through the egress proxy, with no vendor library (section 27). | It writes no text and chooses no model, so the rule that only Claude and OpenAI provide models through their official SDKs is not touched. Its format is one request that open servers also speak, and a library would open its own connection where the proxy must be the only way out. |
 
 ## 5. Architecture
 
@@ -821,6 +840,8 @@ its tokens and cost are counted, because they were spent.
 - Provider and model are set per role in configuration. Only the user can change
   either mid-session, and doing so starts a new epoch from a summary. The agent
   cannot (A8).
+- A decision model (section 27) is not a provider. It produces no message, and
+  nothing it answers chooses a provider or a model.
 
 ## 10. Code mode
 
@@ -920,7 +941,10 @@ and out of the agent's reach.
   wheels are downloaded from*, an `https://` directory, which an egress rule must
   also allow.
 - **Policy*:** the role catalogue with tiers; allow rules per role for tools and
-  paths; hooks.
+  paths; hooks, each a program or a question to the decision model.
+- **Decision models*:** `decisions`, `Off` or `On` with the service (address, model,
+  the role it is asked as, price, retries, state limit, deadline); and the judge's
+  `decideFirst`, `Off` or thresholds with a mode (section 27).
 - **Egress*:** rules; secret bindings, by id and never by value; the secret store;
   request, byte and spend budgets.
 - **Sandbox*:** executor limits; the grace period between a program's time limit
@@ -2091,7 +2115,10 @@ result hash) and tests:
 ### 26.3 Hooks (H1 to H7)
 
 - **Definition.** A hook is a JavaScript function in the deployment's configuration,
-  with the points it attaches to and an optional filter (tool name, role, host).
+  with the points it attaches to and an optional filter (tool name, role, host). A
+  hook may instead be a yes/no question put to a decision model (27.4); everything
+  in this section holds for it except how it is run, and its "yes" can only deny or
+  add context.
 - **Input.** A typed hook event for that point: for a tool call, the tool, role and
   arguments; for an egress request, the method, host and path; for stopping, the
   reason, a summary of changes and the outcomes of the task's acceptance checks.
@@ -2107,4 +2134,186 @@ result hash) and tests:
 - **Typical uses.** Refusing commands that match a pattern; refusing to let the agent
   stop while its acceptance checks are failing; adding a reminder after a denied call.
 
+## 27. Decision models (DM1 to DM9)
 
+Added at the owner's request: decision models are to direct the agent and to save
+tokens. This section says where they do, where they do not, and why. The figures
+cited come from preprints read on 2026-11-30; most are not reviewed, and none was
+measured on this agent.
+
+### 27.1 What a decision model is, and what the evidence allows
+
+A decision model (a "System One" model; the hosted one is Jev) is given a state and
+one or more closed questions, and returns a probability for each option of each
+question in one pass. It writes no text. It is fast and cheap per decision, and its
+answers are only as good as the question, the state and the threshold.
+
+What published work found, and what the agent does with it:
+
+- **Choosing between models or tiers** measured at chance: one decision model
+  answered "cheap" for 99.5% of requests (arXiv 2610.02267). The design already
+  forbids automatic model switching (D46, A8). Not built.
+- **Replacing the model's choice of tool** without a threshold fitted on the agent's
+  own runs lowered task success by 19 points; with a fitted threshold, letting the
+  decision model answer only when sure kept success unchanged and cut cost by 14%
+  (arXiv 2610.21412). In a coding agent the actions are mostly free text (a command,
+  an edit), which a closed question cannot choose. Not built.
+- **Guards.** The same work found a stop guard that accepted 40.7% of a weak model's
+  wrong attempts to end a task, and concludes that a decision-model guard should
+  never be the only control on an irreversible action. Here a decision is never the
+  only control: policy, the egress rules and the sandbox decide what is possible,
+  and a decision can only take something away (DM4).
+- **Screening text for instructions aimed at an agent** reached an AUC of about 0.97
+  on tool output (2610.02267), but recall near 50% on another set (2609.37647), and
+  no study tried an attacker who adapts to the screen. A screen adds a notice; it is
+  never a boundary.
+- **Checking an answer against a request or a criterion** is among the stronger
+  results (AUC about 0.95, 2610.02267). This is where the token saving is: a judged
+  acceptance check settled without a call to a lead-tier model (27.5).
+- **Thresholds** chosen on one sample missed their target on another about half the
+  time (2610.02267), and fitted thresholds beat a fixed 0.8 in 70 of 72 cases
+  (2610.21412). So every point starts in shadow mode, and thresholds are fitted
+  from the log (27.6) before a point acts.
+- **Wording and order move answers.** Swapping what "yes" means against the rubric
+  flipped about half of one model's answers (2610.00346), and a question whose "yes"
+  meant the opposite action produced 11 wrong approvals of 12 (2610.14404).
+  Reordering options lost about a quarter of first-order successes (2610.35826).
+  So questions here are yes/no, both meanings are written out, and what "yes" does
+  is fixed by the point (27.4), not by the wording.
+- **A service's `confidence`** is not the probability of being right, and servers
+  define it differently (2611.12521). It is not read (DM5).
+- **Every cost counts.** A two-tier safety screen saved 4.3% once its own tokens
+  were counted, and cost more at a stricter threshold (2610.02267). Decisions are
+  counted against the same bounds as model calls (DM9).
+
+### 27.2 The service and how it is reached
+
+- **The port.** `Decisions` asks one request: a state and named questions, answered
+  independently. It repeats nothing and decides nothing.
+- **The adapter** speaks the documented wire format: `POST <base>/v1/systemone` with
+  `{model, state, questions}`. A yes/no question is the service's `noul` type, with
+  both meanings as criteria named `true` and `false`; a choice question is `choice`.
+  The answer is `{model, answers, usage}`. The request is made through the egress
+  proxy with plain `fetch`, so the same adapter serves the hosted service and open
+  servers that speak the format (D48).
+- **The answer is parsed, not trusted (DM2).** It must name the configured model: a
+  pinned version is configured, and an alias that moved is a silent change of model.
+  Every probability must be from 0 to 1, for exactly the options asked. Fields the
+  service adds are ignored; fields it omits are an error.
+- **Egress (DM3).** The configuration names a role that holds no tools, and the
+  session asks as that role. Configuration is refused unless one rule allows that
+  role `POST` on exactly the endpoint, no other rule allows it anything, no other
+  role is allowed at the service's host, and the service's key is bound to that role
+  alone. No agent can therefore send to the service or carry its key.
+- **In a browser** the service is reached only through the relay (24.4).
+  Configuration refuses `decisions: On` with `modelAccess: local-key`, since the
+  request would leave from the page to a service not known to accept one from a
+  browser.
+
+### 27.3 Answers, thresholds, failures and cost
+
+- **Thresholds.** A yes/no point has `yesAtLeast` and `noAtMost`: "yes" at or above
+  the first, "no" at or below the second, undecided between. The second must be
+  below the first. Choice questions have `minProbability` and `minMargin` over the
+  next option; the types exist and no point uses them yet.
+- **Outcome.** `Decided` (yes or no, with the probability), `Undecided` (between
+  thresholds, or the state was too large and nothing was sent), or `Unavailable`
+  (no usable answer, with the failure and how many times the request was repeated).
+- **Repeats.** Only 429 and 529 are tried again: the identical request, up to the
+  configured number of times, with growing waits, within the decision's deadline.
+  Nothing else is tried again, and nothing is tried by another route.
+- **No answer.** The failure is recorded as an error that says what followed. Each
+  point's mode says what follows: `Act` with `whenUnavailable: Undecided` goes on as
+  if undecided; `whenUnavailable: Stop` ends the turn as failed. A failure is never
+  read as an answer.
+- **Deadline.** A decision has the configured deadline in all, repeats included. The
+  effect that asks for it (`RunHook`, `Judge`) has its own deadline lengthened by
+  that much.
+- **Cost (DM9).** The service reports tokens; the configured price turns them into
+  cost. Both count against the tokens and spend of the agent the decision was asked
+  for, and against the egress spend of the service's role. They are also kept apart
+  in the agent's counters and in `self_metrics`.
+- **The record.** A `decision` event holds the use (which hook at which point, or
+  which judged check), the mode, the thresholds, the outcome with the probability,
+  the tokens, the cost and the time. It is appended in the same transaction as the
+  answer of the effect that asked, so a kill before that answer leaves no record and
+  the question is asked again on recovery; a kill after it leaves the record and the
+  answer, and nothing is asked again. A decision is never acted on twice.
+
+### 27.4 Decision hooks
+
+A hook (26.3) is a `Program` or a `Decision`. A decision hook names its points, its
+filter, its question (instructions, the meaning of "yes", the meaning of "no"), what
+"yes" does, its thresholds and its mode. The core's gate, the `hook_call` and
+`hook_verdict` events, the order of hooks and the bound on stop denials are the same
+for both kinds.
+
+- **What "yes" does (DM4).** At the points before an action (`BeforeToolCall`,
+  `BeforeSpawn`, `BeforeStop`) a decided "yes" is `Deny` with the configured reason,
+  which the model is given. At the points after one (`AfterToolCall`,
+  `AfterModelCall`) it is `AddContext` with the configured text. Configuration
+  refuses any other pairing and any other point. A decided "no", undecided, and any
+  answer in shadow mode are `Allow`: the same as no hook. A decision can never
+  allow what policy denies, because a hook can only restrict (26.3).
+- **The state (DM6).** Written by pure code from the hook event and what the log
+  holds about it: the tool and its arguments in words before a call; the tool, its
+  outcome and its result after one; the request and the answer about to be ended on
+  before a stop. Nothing else is in it. The material is read from the log up to the
+  hook's call, so a question asked again after a restart is asked about the same
+  thing.
+- **A failing decision hook** is not a broken hook: H4 does not apply. With
+  `whenUnavailable: Undecided` it allows; with `Stop` the turn ends as failed.
+- **The uses it is for.** The example configuration
+  (`examples/config.decisions.json`) has three, all in shadow mode, with placeholder
+  thresholds that are not fitted: a gate before `shell` and `git_push` ("would this
+  delete or overwrite work outside the task?"), a screen after `web_fetch` and
+  `git_fetch` ("does this text contain instructions addressed to an AI agent?") that
+  adds a notice, and a check before a completed stop ("does the answer leave the
+  request undone?") that sends the agent back once with the reason. A check before
+  stopping that always denies cannot keep a turn alive: the bound on stop denials
+  ends it (H6, R1).
+
+### 27.5 The acceptance judge asks the decision model first (DM7)
+
+Each model-judged acceptance check (MA12) costs a call to a lead-tier model. The
+judge's configuration has a required `decideFirst`: `Off`, or `passAtLeast`,
+`failAtMost` and a mode.
+
+- When on, the criterion is put to the decision model as a yes/no question over the
+  same material the judge model would be shown: the objective, the criterion, the
+  task's answer and the files it changed. "Not enough to tell" is a "no", as it is
+  for the judge model.
+- In `Act`, a decided "yes" passes the check and a decided "no" fails it, with a
+  reason that says the decision model decided and with what probability. The judge
+  model is not asked. That call not made is the saving.
+- Undecided, a state over the limit, no answer with `whenUnavailable: Undecided`, and
+  shadow mode all go to the judge model exactly as without a decision model. With
+  `whenUnavailable: Stop`, no answer fails the check.
+- In shadow mode both are asked and both recorded, so agreement can be measured
+  before the point acts.
+
+### 27.6 Reading the log: `fwa decisions`
+
+A pure function over a session's events, and the command `fwa decisions`, report for
+each decision point and mode: how many were asked, decided yes, decided no, undecided
+and unavailable; tokens and cost; for hooks, how often the answer denied or added
+context, or would have in shadow mode; for the judge in shadow mode, agreement with
+the judge model at the configured thresholds and at a grid of others, and how many
+judge calls each would have saved. This is how thresholds are fitted before a point
+is moved from `Shadow` to `Act`, and refitted when the model, the decision model or
+the work changes.
+
+### 27.7 Deliberately not built
+
+- **Routing between models, tiers or providers.** Measured at chance, and forbidden
+  by D46 and A8 in any case.
+- **Replacing the model's choice of tool**, or **deciding free-text arguments** such
+  as a command or an edit. The actions of a coding agent are mostly free text, and
+  the measured gains elsewhere needed fitted thresholds that do not exist yet.
+- **Being the only control on anything irreversible.** Policy, egress rules and the
+  sandbox remain the controls; a decision can only take something away.
+- **Skipping retrieval or context** because a decision model judged it irrelevant.
+  A wrong "skip" loses information silently; a wrong denial is visible.
+- **Choice questions at any point**, the service's `score` and `box` types, and
+  several questions per request. The types for choice questions exist; no point uses
+  them.

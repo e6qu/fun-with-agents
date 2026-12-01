@@ -82,6 +82,17 @@ same command line with them:
 deno run --no-prompt --allow-read=examples/config.claude.json --allow-run="$(command -v deno)" packages/host-node/src/cli/deno-launch.ts run --config examples/config.claude.json --dir ./session "Add a test for parseDate"
 ```
 
+A decision model (section 27 of the design) can screen tool calls, tool output and
+stops, and settle judged acceptance checks without a call to the judge model.
+`examples/config.decisions.json` configures the hosted service with every decision
+point in shadow mode, so answers are recorded and nothing changes; `decisions`
+reports what was asked, decided and spent, and how shadow answers compare with the
+judge, which is how thresholds are fitted before a point is switched to act:
+
+```bash
+node packages/host-node/src/cli/cli.ts decisions --config examples/config.decisions.json --dir ./session
+```
+
 `serve` runs the session behind an HTTP server and the web client (Node only):
 
 ```bash

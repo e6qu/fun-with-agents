@@ -761,7 +761,7 @@
     "kind": "On",
     "service": {
       "baseUrl": "https://api.typesafe.ai",
-      "model": "jev-1",
+      "model": "jev-1.14.0",
       "role": "decisions",
       "pricing": {
         "inputPerMillion": 42000,

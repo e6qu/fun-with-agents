@@ -64,14 +64,15 @@ export type ExampleDecisions =
 export const DECISIONS_ROLE = 'decisions';
 
 /**
- * The hosted decision service, as its documentation describes it. Nothing here
- * was checked against the service: the model name is a placeholder, and an
- * answer that names another model is refused (27.2). The price is the
+ * The hosted decision service, as its documentation describes it (read on
+ * 2026-11-30). Nothing here was checked against the service. The model is a
+ * pinned version, not an alias such as `jev-latest`: an alias can move, and an
+ * answer that names another model than the one asked for is refused (27.2). The price is the
  * documented 0.042 USD for a million input tokens; output is not charged.
  */
 export const HOSTED_DECISION_SERVICE: ExampleDecisionService = {
   baseUrl: 'https://api.typesafe.ai',
-  model: 'jev-1',
+  model: 'jev-1.14.0',
   inputPerMillion: 42_000,
   retries: 2,
   maxStateBytes: 48_000,
