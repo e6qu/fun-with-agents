@@ -18,10 +18,25 @@ function path(text: string): WorkspacePath {
   throw new Error(`not a path: ${text}`);
 }
 
-function wheelBytes(): Uint8Array {
-  const file = join(CACHE, WHEEL);
-  if (!existsSync(file)) throw new Error(`The wheel cache is missing ${WHEEL}. Fetch it with: bash scripts/fetch-test-wheels.sh`);
+function wheelBytes(name = WHEEL): Uint8Array {
+  const file = join(CACHE, name);
+  if (!existsSync(file)) throw new Error(`The wheel cache is missing ${name}. Fetch it with: bash scripts/fetch-test-wheels.sh`);
   return new Uint8Array(readFileSync(file));
+}
+
+/** Writes `replacement` over every occurrence of `name` in `bytes`, which must be as long, and says how many there were. */
+function rename(bytes: Uint8Array, name: string, replacement: string): number {
+  const from = new TextEncoder().encode(name);
+  const to = new TextEncoder().encode(replacement);
+  assert.equal(to.length, from.length);
+  let replaced = 0;
+  for (let at = 0; at + from.length <= bytes.length; at++) {
+    if (from.every((byte, index) => bytes[at + index] === byte)) {
+      bytes.set(to, at);
+      replaced += 1;
+    }
+  }
+  return replaced;
 }
 
 const { workspace, root } = await NodeWorkspace.open(workspaceOptions(tempDirectory('wheels'), ''));
@@ -33,24 +48,14 @@ async function exists(name: string): Promise<boolean> {
 
 test('a wheel that cannot be unpacked whole leaves nothing behind', async () => {
   // The same archive with its last entry's name made to climb out of the target: the hash given matches, so only the unpacking can refuse it.
-  const absent = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256: hashBytes(wheelBytes()), wheel: wheelBytes() });
+  const absent = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256: hashBytes(wheelBytes()), target: 'SitePackages', wheel: wheelBytes() });
   assert.deepEqual(absent, { kind: 'InstallFailed', detail: `${SITE} does not exist in this layer` });
   for (const directory of ['/.agent', SITE]) assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(directory) })).kind, 'DirectoryMade');
 
   const wheel = wheelBytes();
-  const name = new TextEncoder().encode('numpy-2.4.6.dist-info/RECORD');
-  const padded = new TextEncoder().encode('../../../../../../../.RECORD');
-  assert.equal(padded.length, name.length);
-  let replaced = 0;
-  for (let at = 0; at + name.length <= wheel.length; at++) {
-    if (name.every((byte, index) => wheel[at + index] === byte)) {
-      wheel.set(padded, at);
-      replaced += 1;
-    }
-  }
-  assert.equal(replaced, 2, 'the entry name stands in its local header and in the directory');
+  assert.equal(rename(wheel, 'numpy-2.4.6.dist-info/RECORD', '../../../../../../../.RECORD'), 2, 'the entry name stands in its local header and in the directory');
   const other = 'other-1.0-py3-none-any.whl';
-  const reply = await workspace.installWheel({ layer: root, fileName: other, sha256: hashBytes(wheel), wheel });
+  const reply = await workspace.installWheel({ layer: root, fileName: other, sha256: hashBytes(wheel), target: 'SitePackages', wheel });
   assert.equal(reply.kind, 'InstallFailed');
   assert.match(reply.kind === 'InstallFailed' ? reply.detail : '', /unsafe name/);
   assert.equal(await exists(`${SITE}/.installed-wheels/${other}`), false);
@@ -64,20 +69,20 @@ test('S10: a wheel is checked, unpacked, recorded, and not unpacked twice', asyn
 
   const wrong = Sha256.parse('0'.repeat(64));
   assert.ok(wrong.ok);
-  const refused = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256: wrong.value, wheel });
+  const refused = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256: wrong.value, target: 'SitePackages', wheel });
   assert.equal(refused.kind, 'InstallFailed');
   assert.match(refused.kind === 'InstallFailed' ? refused.detail : '', /hash is [0-9a-f]{64}, and the lock file says 0{64}/);
   assert.equal(await exists(`${SITE}/numpy`), false, 'nothing is written before the hash is checked');
 
-  for (const name of ['../escape.whl', 'a/b.whl', 'numpy.zip', '']) {
-    const bad = await workspace.installWheel({ layer: root, fileName: name, sha256, wheel });
+  for (const name of ['../escape.whl', 'a/b.whl', 'numpy.tar.gz', '']) {
+    const bad = await workspace.installWheel({ layer: root, fileName: name, sha256, target: 'SitePackages', wheel });
     assert.deepEqual(bad, { kind: 'InstallFailed', detail: `not a wheel file name: ${name}` });
   }
 
   // A file that is already there, with no sign that an install of this wheel was interrupted, is someone else's.
   assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(`${SITE}/numpy`) })).kind, 'DirectoryMade');
   assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/numpy/__init__.py`), content: textPayload('half a file'), mode: 'Create' })).kind, 'Written');
-  const clash = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256, wheel });
+  const clash = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256, target: 'SitePackages', wheel });
   assert.equal(clash.kind, 'InstallFailed');
   assert.match(clash.kind === 'InstallFailed' ? clash.detail : '', /numpy\/__init__\.py/);
   assert.equal(await exists(`${SITE}/numpy/__init__.py`), true, 'it is left alone');
@@ -86,7 +91,7 @@ test('S10: a wheel is checked, unpacked, recorded, and not unpacked twice', asyn
   // The same file, with the record an interrupted install leaves: this wheel's own leftover, written over.
   assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/.installed-wheels/${WHEEL}.partial`), content: textPayload(''), mode: 'Create' })).kind, 'Written');
 
-  const installed = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256, wheel });
+  const installed = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256, target: 'SitePackages', wheel });
   assert.equal(installed.kind, 'Installed');
   assert.ok(installed.kind === 'Installed' && installed.files > 400 && installed.bytes > 5_000_000, JSON.stringify(installed));
   const init = await workspace.fs({ kind: 'Read', layer: root, path: path(`${SITE}/numpy/__init__.py`), range: { kind: 'Whole' } });
@@ -96,6 +101,27 @@ test('S10: a wheel is checked, unpacked, recorded, and not unpacked twice', asyn
   assert.equal(await exists(`${SITE}/.installed-wheels/${WHEEL}`), true);
   assert.equal(await exists(`${SITE}/.installed-wheels/${WHEEL}.partial`), false);
 
-  assert.deepEqual(await workspace.installWheel({ layer: root, fileName: WHEEL, sha256, wheel }), { kind: 'AlreadyInstalled' });
+  assert.deepEqual(await workspace.installWheel({ layer: root, fileName: WHEEL, sha256, target: 'SitePackages', wheel }), { kind: 'AlreadyInstalled' });
 });
 
+
+const LIBRARY = 'libopenblas-0.3.31.zip';
+
+test('S10: a shared library is unpacked into its own directory inside site-packages; a failed first one leaves no directory', async () => {
+  const bad = wheelBytes(LIBRARY);
+  assert.equal(rename(bad, 'libopenblas.so', '../libopenb.so'), 2);
+  const failed = await workspace.installWheel({ layer: root, fileName: LIBRARY, sha256: hashBytes(bad), target: 'DynamicLibraries', wheel: bad });
+  assert.equal(failed.kind, 'InstallFailed');
+  assert.match(failed.kind === 'InstallFailed' ? failed.detail : '', /unsafe name: \.\.\/libopenb\.so/);
+  assert.equal(await exists(`${SITE}/.shared-libraries`), false);
+  assert.equal(await exists(`${SITE}/.installed-wheels/${LIBRARY}.partial`), false);
+
+  const library = wheelBytes(LIBRARY);
+  const sha256 = hashBytes(library);
+  const installed = await workspace.installWheel({ layer: root, fileName: LIBRARY, sha256, target: 'DynamicLibraries', wheel: library });
+  assert.deepEqual(installed, { kind: 'Installed', files: 1, bytes: 6_467_956 });
+  assert.equal(await exists(`${SITE}/.shared-libraries/libopenblas.so`), true);
+  assert.equal(await exists(`${SITE}/libopenblas.so`), false, 'not among the packages');
+  assert.equal(await exists(`${SITE}/.installed-wheels/${LIBRARY}`), true, 'recorded where every wheel is');
+  assert.deepEqual(await workspace.installWheel({ layer: root, fileName: LIBRARY, sha256, target: 'DynamicLibraries', wheel: library }), { kind: 'AlreadyInstalled' });
+});

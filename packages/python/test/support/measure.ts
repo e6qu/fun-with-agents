@@ -82,6 +82,7 @@ for (let i = 0; i < REPEATS; i++) {
     assets,
     workspace,
     sitePackages: site.fs,
+    sharedLibraries: { kind: 'None' },
     code,
     cwd: workspacePath('/'),
     limits: { wallMs: count(120_000), memoryBytes: count(512 * MIB), outputBytes: count(MIB) },

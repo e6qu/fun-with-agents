@@ -5,8 +5,8 @@
 
 import { WorkspacePath, describeFsError, hashBytes } from '@fwa/core';
 import type { LayerId, Sha256, SyncFs } from '@fwa/core';
-import { WHEEL_MARKER_DIRECTORY, installWheel, isWheelFileName } from '@fwa/python/install';
-import type { WheelInstallError, WheelUnpackReply } from '@fwa/python/install';
+import { SHARED_LIBRARY_DIRECTORY, WHEEL_MARKER_DIRECTORY, installWheel, isWheelFileName } from '@fwa/python/install';
+import type { WheelInstallError, WheelTarget, WheelUnpackReply } from '@fwa/python/install';
 import { subtreeFs } from '@fwa/workspace-core';
 import type { WorkspaceFs } from '../fs/workspace-fs.ts';
 
@@ -14,6 +14,7 @@ export interface WheelUnpack {
   readonly layer: LayerId;
   readonly fileName: string;
   readonly sha256: Sha256;
+  readonly target: WheelTarget;
   readonly wheel: Uint8Array;
 }
 
@@ -66,14 +67,27 @@ function remembering(fs: SyncFs, overwrite: boolean): { readonly fs: SyncFs; rea
   };
 }
 
+function sharedLibraries(): WorkspacePath {
+  const text = `/${SHARED_LIBRARY_DIRECTORY}`;
+  if (WorkspacePath.is(text)) return text;
+  throw new Error(`the directory of shared libraries is not a path: ${text}`);
+}
+
+/** Inside `site-packages`: the directory shared libraries are unpacked into. */
+export const SHARED_LIBRARIES: WorkspacePath = sharedLibraries();
+
 function recordPath(name: string): WorkspacePath | undefined {
   const text = `/${WHEEL_MARKER_DIRECTORY}/${name}`;
   return WorkspacePath.is(text) ? text : undefined;
 }
 
 /**
- * Unpacks a wheel into `sitePackages` of one layer and commits. A failure
- * removes what was written, so the layer never holds part of a package.
+ * Unpacks a wheel into `sitePackages` of one layer, or into the directory of
+ * shared libraries inside it, and commits. A failure removes what was written,
+ * so the layer never holds part of a package.
+ *
+ * Both targets keep their records in the same place, so a wheel is installed
+ * or not whatever its target.
  *
  * Two records make this safe to interrupt. `<wheel>.partial` is written before
  * the wheel's first file and `<wheel>` replaces it after the last. A crash in
@@ -107,7 +121,14 @@ export async function unpackWheel(fs: WorkspaceFs, sitePackages: WorkspacePath, 
     const begun = site.create(pending, 0o644);
     if (!begun.ok) return fail(describeFsError(begun.error));
   }
-  const installed = await installWheel({ wheel: request.wheel, sha256: request.sha256, target: target.fs });
+  let into = target.fs;
+  if (request.target === 'DynamicLibraries') {
+    // Made through the remembering view, so a failed first library takes the directory away again.
+    const made = target.fs.makeDirectory(SHARED_LIBRARIES, 0o755);
+    if (!made.ok && made.error.kind !== 'AlreadyExists') return fail(describeFsError(made.error));
+    into = subtreeFs(target.fs, SHARED_LIBRARIES);
+  }
+  const installed = await installWheel({ wheel: request.wheel, sha256: request.sha256, target: into });
   if (!installed.ok) return fail(describe(installed.error));
   const recorded = site.rename(pending, marker);
   if (!recorded.ok) return fail(describeFsError(recorded.error));

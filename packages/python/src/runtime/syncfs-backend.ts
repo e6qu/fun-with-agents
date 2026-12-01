@@ -102,6 +102,7 @@ export interface EmscriptenFs {
   readonly mkdirTree: (path: string) => void;
   readonly mount: (type: EmscriptenBackend, options: NoMountOptions, mountPoint: string) => EmscriptenNode;
   readonly readdir: (path: string) => readonly string[];
+  readonly stat: (path: string) => { readonly mode: number; readonly size: number };
   /** Like `stat`, but a symbolic link is reported as itself. */
   readonly lstat: (path: string) => { readonly mode: number };
   readonly chmod: (path: string, mode: number) => void;
@@ -115,6 +116,7 @@ const FS_FUNCTIONS = [
   'mkdirTree',
   'mount',
   'readdir',
+  'stat',
   'lstat',
   'chmod',
 ] as const;

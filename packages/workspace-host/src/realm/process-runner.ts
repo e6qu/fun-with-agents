@@ -22,6 +22,7 @@ import { LimitHit, put, runShell } from '../shell/shell.ts';
 import { TEST_RUNNER_PROGRAM } from './test-runner.ts';
 import type { ShellTool, Sink } from '../shell/shell.ts';
 import type { WorkspaceFs } from '../fs/workspace-fs.ts';
+import { SHARED_LIBRARIES } from './wheels.ts';
 
 export interface ProcessDone {
   readonly end: ProcessEnd;
@@ -831,6 +832,7 @@ export class ProcessRunner {
       assets: options.python.value,
       workspace: emptyTree(),
       sitePackages: emptyTree(),
+      sharedLibraries: none,
       code: PYTHON_INDEXER_PROGRAM,
       cwd: WorkspacePath.root,
       limits: { wallMs: request.limits.wallMs, memoryBytes: request.limits.memoryBytes, outputBytes: request.limits.outputBytes },
@@ -986,11 +988,15 @@ export class ProcessRunner {
       return { end: { kind: 'Killed', detail: 'this host has no Python executor' }, stdout: empty, stderr: empty, value: none, changes: [] };
     }
     const view = tracking(guarded(options.fs.view(request.layer), request.access, options.sitePackages));
+    const sitePackages = subtreeFs(view.fs, options.sitePackages);
+    // Shown to the interpreter only once a shared library is installed: a mount needs its directory to exist.
+    const libraries = sitePackages.stat(SHARED_LIBRARIES);
     const cwd = request.cwd === options.workspaceMount || !request.cwd.startsWith(`${options.workspaceMount}/`) ? WorkspacePath.root : WorkspacePath.parse(request.cwd.slice(options.workspaceMount.length));
     const run = await runPython({
       assets: options.python.value,
       workspace: subtreeFs(view.fs, options.workspaceMount),
-      sitePackages: subtreeFs(view.fs, options.sitePackages),
+      sitePackages,
+      sharedLibraries: libraries.ok && libraries.value.kind === 'Directory' ? some(subtreeFs(sitePackages, SHARED_LIBRARIES)) : none,
       code,
       cwd: typeof cwd === 'string' ? cwd : cwd.ok ? cwd.value : WorkspacePath.root,
       limits: { wallMs: request.limits.wallMs, memoryBytes: request.limits.memoryBytes, outputBytes: request.limits.outputBytes },

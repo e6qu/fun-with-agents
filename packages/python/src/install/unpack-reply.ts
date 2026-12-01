@@ -16,7 +16,20 @@ export type WheelUnpackReply =
  */
 export const WHEEL_MARKER_DIRECTORY = '.installed-wheels';
 
-/** A wheel's file name is one path segment and nothing else. */
+/**
+ * Inside `site-packages`: where the wheels that are shared libraries for other
+ * packages (`WheelTarget` `DynamicLibraries`) are unpacked. The interpreter
+ * shows this directory where Pyodide's dynamic linker looks for a library by
+ * name (`PYODIDE_PINS.sharedLibraries`). It is inside `site-packages` so that
+ * it is in every layer a package is, and readable by every program, as
+ * installed packages are.
+ */
+export const SHARED_LIBRARY_DIRECTORY = '.shared-libraries';
+
+/**
+ * A wheel's file name is one path segment and nothing else. The release ships
+ * packages as `.whl` and shared libraries as `.zip`; both are zip archives.
+ */
 export function isWheelFileName(name: string): boolean {
-  return /^[A-Za-z0-9][A-Za-z0-9._+-]*\.whl$/.test(name) && !name.includes('..');
+  return /^[A-Za-z0-9][A-Za-z0-9._+-]*\.(whl|zip)$/.test(name) && !name.includes('..');
 }

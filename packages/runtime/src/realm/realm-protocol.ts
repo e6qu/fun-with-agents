@@ -3,7 +3,7 @@
 // codecs before anything looks at it (19.2).
 
 import type { ExecRequest, ExecutionId, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256, WorkspacePath } from '@fwa/core';
-import type { WheelUnpackReply } from '@fwa/python/install';
+import type { WheelTarget, WheelUnpackReply } from '@fwa/python/install';
 import { gitReplyCodec, gitRequestCodec } from '@fwa/tools/git';
 import type { GitReply, GitRequest } from '@fwa/tools/git';
 import { fields, integer, list, oneOf, payload, string, tagged, wire } from '@fwa/codec';
@@ -35,8 +35,8 @@ export type RealmRequestBody =
   /** `order` is the result's place among those returned to this run; the realm gives them to the program in that order (T6). */
   | { readonly kind: 'HostReturn'; readonly execution: ExecutionId; readonly index: number; readonly order: number; readonly result: HostCallResult }
   | { readonly kind: 'Kill'; readonly execution: ExecutionId }
-  /** Unpack a downloaded wheel into the layer's `site-packages` (S10). */
-  | { readonly kind: 'InstallWheel'; readonly layer: LayerId; readonly fileName: string; readonly sha256: Sha256; readonly wheel: Payload }
+  /** Unpack a downloaded wheel into the layer's `site-packages`, or into its directory of shared libraries (S10). */
+  | { readonly kind: 'InstallWheel'; readonly layer: LayerId; readonly fileName: string; readonly sha256: Sha256; readonly target: WheelTarget; readonly wheel: Payload }
   /** The file side of the git tools: unpack a fetched pack, or build the commit a push sends (24.1). */
   | { readonly kind: 'Git'; readonly request: GitRequest }
   /**
@@ -96,7 +96,7 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
     Exec: { request: wire.execRequest, prelude: string },
     HostReturn: { execution: wire.effectId, index: integer, order: integer, result: wire.hostCallResult },
     Kill: { execution: wire.effectId },
-    InstallWheel: { layer: wire.layerId, fileName: string, sha256: wire.sha256, wheel: payload },
+    InstallWheel: { layer: wire.layerId, fileName: string, sha256: wire.sha256, target: oneOf(['SitePackages', 'DynamicLibraries']), wheel: payload },
     Git: { request: gitRequestCodec },
     StageMounts: { mounts: list(fields<MountPlan>({ path: wire.workspacePath, directories: list(wire.workspacePath) })) },
     StageFiles: { pieces: list(fields<MountPiece>({ path: wire.workspacePath, offset: integer, content: payload, end: oneOf(['More', 'Last']) })) },

@@ -59,10 +59,6 @@ export function createWheelInstaller(options: WheelInstallerOptions): PackageIns
       const { name, requiredBy } = wheels.error;
       return err(requiredBy.kind === 'Some' ? `${requiredBy.value} needs ${name}, which this interpreter's package list does not have` : `${name} is not a package built for this interpreter`);
     }
-    // Refused before anything is downloaded: a package is installed whole or not at all.
-    const library = wheels.value.find((pin) => pin.target === 'DynamicLibraries');
-    if (library !== undefined) return err(`${library.name} is a shared library, and this build cannot load shared libraries; packages that need it cannot be installed`);
-
     const reports: InstalledPackage[] = [];
     for (const pin of wheels.value) {
       // Asked first with no bytes, so a wheel that is already there is not downloaded again.
@@ -74,7 +70,7 @@ export function createWheelInstaller(options: WheelInstallerOptions): PackageIns
       }
       const wheel = await download(pin, `${baseUrl}${pin.fileName}`, fetch);
       if (!wheel.ok) return wheel;
-      const reply = await workspace.installWheel({ layer, fileName: pin.fileName, sha256: pin.sha256, wheel: wheel.value });
+      const reply = await workspace.installWheel({ layer, fileName: pin.fileName, sha256: pin.sha256, target: pin.target, wheel: wheel.value });
       if (reply.kind === 'InstallFailed') return err(`${pin.name}: ${reply.detail}`);
       reports.push({ name: pin.name, version: pin.version, state: reply.kind });
     }

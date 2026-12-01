@@ -59,7 +59,8 @@ pnpm run check
 ```
 
 `check` runs the type checker, the purity and type rules for the pure packages, and
-the tests. The Python tests install a numpy wheel from a local cache; fetch it once:
+the tests. The Python tests install the numpy, scipy and libopenblas wheels from a
+local cache; fetch them once:
 
 ```bash
 bash scripts/fetch-test-wheels.sh

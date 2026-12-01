@@ -1,11 +1,11 @@
 // M2 on the browser host (design 14, 7.3): the agent writes, runs and tests
 // JavaScript and Python in the realm's Worker on the sandbox origin, with the
-// same executors as on Node; installs numpy from a wheel that came through the
-// relay; and a program that was running when the page was reloaded resumes by
+// same executors as on Node; installs numpy, and scipy with the compiled
+// libraries it carries, from wheels that came through the relay; and a program that was running when the page was reloaded resumes by
 // replay.
 //
 // Chromium, driven by Playwright. The model is scripted, and the network beyond
-// the relay is a function of this file that knows one wheel.
+// the relay is a function of this file that knows the wheels named below.
 
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -18,6 +18,8 @@ import type { TestHooks } from './web/hooks.ts';
 
 const BASE = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
 const WHEEL = 'numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl';
+const SCIPY = 'scipy-1.18.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl';
+const OPENBLAS = 'libopenblas-0.3.31.zip';
 const CACHE = process.env['FWA_PYODIDE_WHEEL_CACHE'] ?? '/opt/toolchains/pyodide-cache/v314.0.8';
 
 function cached(name: string): Uint8Array {
@@ -26,13 +28,14 @@ function cached(name: string): Uint8Array {
   return readFileSync(file);
 }
 
-/** The network beyond the relay. It knows one wheel, and notes everything it is asked for. */
+/** The network beyond the relay. It knows three wheels, and notes everything it is asked for. */
 const asked: string[] = [];
 const upstream: typeof fetch = async (input, init) => {
   const request = new Request(input, init);
   asked.push(`${request.method} ${request.url}`);
-  if (request.url !== `${BASE}${WHEEL}`) return new Response('not found', { status: 404 });
-  return new Response(new Uint8Array(cached(WHEEL)), { status: 200, headers: { 'content-type': 'application/zip' } });
+  const name = [WHEEL, SCIPY, OPENBLAS].find((wheel) => request.url === `${BASE}${wheel}`);
+  if (name === undefined) return new Response('not found', { status: 404 });
+  return new Response(new Uint8Array(cached(name)), { status: 200, headers: { 'content-type': 'application/zip' } });
 };
 
 const host = await startHost({ access: 'relay', agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream });
@@ -137,6 +140,30 @@ test('M2, S10 on the browser: numpy is installed from a wheel fetched through th
   // The relay decided and sent the request; its record is an event of the agent's own log (E8).
   const records = log.filter((event) => event.kind === 'egress_request').map((event) => event['record'] as { rule: unknown; host: string; disposition: { kind: string } });
   assert.deepEqual(records.map((record) => [record.host, record.rule]), [['cdn.jsdelivr.net', { kind: 'Matched', id: 'python-wheels' }]]);
+});
+
+test("M2, S10 on the browser: scipy is installed through the relay, and its compiled modules load the OpenBLAS its wheel carries in the realm's Worker", { timeout: 300_000 }, async () => {
+  // numpy is installed already, by the test above.
+  const program = [
+    'import numpy as np, scipy.linalg',
+    'a = np.array([[3.0, 1.0], [1.0, 2.0]])',
+    'print([round(v, 9) for v in scipy.linalg.solve(a, np.array([9.0, 8.0])).tolist()])',
+    'print(np.allclose(scipy.linalg.inv(a) @ a, np.eye(2)), round(float(scipy.linalg.det(a)), 9))',
+  ].join('\n');
+  const before = asked.length;
+  const { first } = await run([reply(call('s1', 'install', { packages: ['scipy'] })), reply(call('s2', 'run_python', { code: program })), reply(say('Done.'))], 240_000);
+  assert.equal((await toolResults(page, first + 1))[0], 'Ok: numpy 2.4.6: already installed\nscipy 1.18.0: installed');
+  assert.equal((await toolResults(page, first + 2))[1], 'Ok: stdout:\n[2.0, 3.0]\nTrue 5.0\n');
+  assert.deepEqual(asked.slice(before), [`GET ${BASE}${SCIPY}`]);
+});
+
+test("S10 on the browser: a wheel the lock file marks as a shared library is installed, and the realm's linker finds it by name", { timeout: 180_000 }, async () => {
+  const program = ['import ctypes', 'lib = ctypes.CDLL("libopenblas.so")', 'lib.cblas_ddot.restype = ctypes.c_double', 'x = (ctypes.c_double * 3)(1, 2, 3)', 'print(lib.cblas_ddot(3, x, 1, x, 1))'].join('\n');
+  const before = asked.length;
+  const { first } = await run([reply(call('l1', 'install', { packages: ['libopenblas'] })), reply(call('l2', 'run_python', { code: program })), reply(say('Done.'))]);
+  assert.equal((await toolResults(page, first + 1))[0], 'Ok: libopenblas 0.3.31: installed');
+  assert.equal((await toolResults(page, first + 2))[1], 'Ok: stdout:\n14.0\n');
+  assert.deepEqual(asked.slice(before), [`GET ${BASE}${OPENBLAS}`]);
 });
 
 test('24.4 on the browser: a request the rules do not allow is denied by the relay, and the denial is an event of the agent', { timeout: 180_000 }, async () => {
