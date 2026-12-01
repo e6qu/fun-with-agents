@@ -6,7 +6,7 @@
 
 import { client, parseJson } from '@fwa/codec';
 import type { ClientService, Following } from '@fwa/runtime';
-import type { ClientCall, ClientReply } from '../messages.ts';
+import type { ClientCall, ClientReply } from '../messages/messages.ts';
 
 interface Follow {
   readonly following: Following;

@@ -17,7 +17,7 @@ import type { SqlStore } from '@fwa/facts';
 import { sqliteTransactions } from '@fwa/runtime';
 import type { SqlConnection } from '@fwa/runtime';
 import type { BlockStore, SqlRow, SqlValue, Statement, TransactionEnd } from '@fwa/workspace-host';
-import { SQLITE_WASM } from '../messages.ts';
+import { SQLITE_WASM } from '../messages/messages.ts';
 
 /** How long a new Worker waits for the files of the one it replaces, in all. */
 const HANDLE_WAIT_MS = 6000;

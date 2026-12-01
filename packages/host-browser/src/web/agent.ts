@@ -18,8 +18,8 @@ import { RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, parseSessionConfig } 
 import { ClientService, NoticeFanout, RealmClient, sqlStore } from '@fwa/runtime';
 import type { Config, ModelProvider, OpenedRealm, Session, StartRealm, Telemetry, Timers, Workspace } from '@fwa/runtime';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
-import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPath } from '../messages.ts';
-import type { FromAgent, RealmInit, ToAgent } from '../messages.ts';
+import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPath } from '../messages/messages.ts';
+import type { FromAgent, RealmInit, ToAgent } from '../messages/messages.ts';
 import { serveClient } from './client-serve.ts';
 import { RELAY_TOKEN_NAME, appOriginSecrets, readSecret, writeSecret } from './secrets.ts';
 import { factStore, openSqlitePool, storeConnection } from './sqlite.ts';

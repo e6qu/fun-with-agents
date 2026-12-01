@@ -24,7 +24,7 @@ import { readSelfSources, repoRoot, startHttpServer } from '@fwa/host-node';
 import type { RunningServer } from '@fwa/host-node';
 import type { Config } from '@fwa/runtime';
 import { wasiToolPins } from '@fwa/wasm-tools';
-import { PATHS, SQLITE_WASM, bootInfo, selfBundle, wasiToolPath } from '../messages.ts';
+import { PATHS, SQLITE_WASM, bootInfo, selfBundle, wasiToolPath } from '../messages/messages.ts';
 import { buildBrowserHost } from './build.ts';
 import type { BuildEntries } from './build.ts';
 
