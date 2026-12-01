@@ -58,10 +58,11 @@ export interface SelfManifest {
   readonly source: { readonly hash: Sha256; readonly files: readonly SourceEntry[] };
 }
 
-const identity: Codec<Identity> = fields<Identity>({ name: string, version: string, commit: string, host: string });
+/** Which build of the agent this is: one codec for the manifest, the self events and the records. */
+export const buildIdentityCodec: Codec<Identity> = fields<Identity>({ name: string, version: string, commit: string, host: string });
 
 export const selfManifestCodec: Codec<SelfManifest> = fields<SelfManifest>({
-  identity,
+  identity: buildIdentityCodec,
   packages: list(fields<PackageEntry>({ name: string, version: string })),
   executors: list(fields<ExecutorEntry>({ name: string, version: string, sha256: string })),
   tools: list(wire.toolDescriptor),
@@ -148,7 +149,7 @@ export interface ManifestSummary {
 }
 
 const summaryCodec: Codec<ManifestSummary> = fields<ManifestSummary>({
-  identity,
+  identity: buildIdentityCodec,
   packages: list(string),
   executors: list(fields<ExecutorEntry>({ name: string, version: string, sha256: string })),
   tools: list(string),

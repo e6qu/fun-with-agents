@@ -1495,7 +1495,8 @@ Decided here:
 - **Origins.** A field the agent states is `agent_observed`, unless the agent says the
   text came from content it read, when it is `from_untrusted_content`. Every field of
   a user's record is `user_reported`. In a record made from an evaluation failure the
-  grader's text is `from_untrusted_content`.
+  grader's text is `from_untrusted_content`, and so is the `actual` of an automatic
+  record that quotes what a provider, a hook, a port or the decision service wrote.
 - **Reproduction for the shell.** A range of the agent's own log, given by sequence
   numbers. The session reads the interactions from the log (sequence number, kind,
   and the name of the tool, provider or host); the agent does not write them, and
