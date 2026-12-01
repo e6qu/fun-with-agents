@@ -17,7 +17,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isNonEmpty } from '@fwa/core';
 import type { NonEmptyArray } from '@fwa/core';
@@ -84,7 +84,8 @@ export function verdictCommand(args: readonly string[], command: CommandHost): n
   const out = required(values, 'out');
   // The verdict replaces its file, and a result log is never replaced.
   if ([baseline, candidate].some((log) => resolve(log) === resolve(out))) throw new Error('--out names a result log: a result log is only ever added to');
-  const verdict = verdictFromLogs(config, baseline, candidate, targetOf(required(values, 'target')), { baseline, candidate });
+  // Each summary names its log by file name: whoever hands the verdict on says where the files are.
+  const verdict = verdictFromLogs(config, baseline, candidate, targetOf(required(values, 'target')), { baseline: basename(baseline), candidate: basename(candidate) });
   writeVerdict(out, verdict);
   command.print(`wrote ${out}: ${verdict.kind}`);
   return 0;

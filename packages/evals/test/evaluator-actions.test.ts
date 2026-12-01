@@ -5,13 +5,14 @@
 // configuration.
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { EffectId, none } from '@fwa/core';
 import type { EgressRecord, Option } from '@fwa/core';
 import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { configuredEvaluation } from '@fwa/host-node';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
-import { describeConfigError, parseConfig } from '@fwa/runtime';
+import { VERDICT_FILE, describeConfigError, evaluationArtifactName, evaluationRunTitle, parseConfig } from '@fwa/runtime';
 import type { Config, EvaluationCaller, EvaluationPort } from '@fwa/runtime';
 import { evaluationVerdictCodec } from '@fwa/self';
 import type { EvaluationVerdict } from '@fwa/self';
@@ -206,4 +207,22 @@ test('the configuration is refused unless the artifact host can be read and no s
     problems(edited(configText, (config) => config.egress.rules.splice(config.egress.rules.findIndex((rule) => rule.id === 'evaluation-start'), 1))),
     /no egress rule lets role "repository" POST \/repos\/e6qu\/fun-with-agents\/actions\/workflows\/evaluate\.yml\/dispatches \(start the evaluation workflow\)/,
   );
+});
+
+test('the evaluation workflow names its runs, takes its inputs and uploads its verdict as the evaluator expects (17.2, 18.3)', () => {
+  const workflow = readFileSync(new URL('../../../.github/workflows/evaluate.yml', import.meta.url), 'utf8');
+  // The title the evaluator finds a run by.
+  const title = /^run-name: (.*)$/m.exec(workflow)?.[1] ?? '';
+  assert.equal(title.replace('${{ inputs.candidate }}', 'C').replace('${{ inputs.base }}', 'B'), evaluationRunTitle('C', 'B'));
+  // The inputs the evaluator sends are the workflow's inputs, all of them.
+  const inputs = /^ {4}inputs:\n((?: {6}.*\n)+)/m.exec(workflow)?.[1] ?? '';
+  const names = [...inputs.matchAll(/^ {6}([a-z]+):$/gm)].map((match) => match[1]);
+  assert.deepEqual(names.sort(), ['arm', 'base', 'candidate', 'config', 'layer', 'runs', 'set', 'target']);
+  // The artifact the evaluator downloads, and the verdict in it.
+  assert.ok(workflow.includes(`name: ${evaluationArtifactName('${{ inputs.candidate }}')}`));
+  assert.ok(workflow.includes(`/opt/fwa-evaluation/results/${VERDICT_FILE}`));
+  assert.ok(workflow.includes(`--out "$WORK/results/${VERDICT_FILE}"`));
+  // Started by hand or by the evaluator, never by a push or a pull request; and only on the default branch.
+  assert.match(workflow, /^on:\n {2}workflow_dispatch:\n/m);
+  assert.match(workflow, /if: github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/);
 });
