@@ -78,7 +78,7 @@ export function browserConfig(options: Pick<HostOptions, 'access' | 'provider' |
     exampleConfig({
       ...DEFAULT_EXAMPLE,
       provider: options.provider,
-      model: options.provider === 'anthropic' ? 'claude-opus-5-5' : 'gpt-test',
+      model: options.provider === 'anthropic' ? 'claude-opus-5-5' : 'gpt-5.2',
       browser: { kind: 'Browser', appOrigin: origins.app, sandboxOrigin: origins.sandbox, modelAccess: options.access === 'relay' ? { kind: 'relay', origin: origins.relay } : { kind: 'local-key' } },
     }),
   ) as EditableConfig;
