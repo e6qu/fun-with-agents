@@ -353,8 +353,10 @@ export function createSyncFsBackend(emscripten: EmscriptenFs, fs: SyncFs, heap: 
     rename: (node, newParent, newName) => {
       const from = pathOf(node);
       const to = childPath(newParent, newName);
-      // POSIX rename replaces the target. Emscripten has already checked that
-      // the two are of the same kind; an occupied directory fails here.
+      // POSIX rename replaces the target, and so does `SyncFs.rename`, in one
+      // unit: removing the target first would lose it if the move then failed.
+      // Emscripten has already checked that the two are of the same kind; an
+      // occupied directory fails here.
       let replaced: Option<EmscriptenNode> = { kind: 'None' };
       try {
         replaced = { kind: 'Some', value: emscripten.lookupNode(newParent, newName) };
@@ -362,11 +364,8 @@ export function createSyncFsBackend(emscripten: EmscriptenFs, fs: SyncFs, heap: 
         const errno = errnoOfThrown(thrown);
         if (errno.kind === 'None' || errno.value !== ERRNO.ENOENT) throw thrown;
       }
-      if (replaced.kind === 'Some') {
-        unwrap(fs.remove(to));
-        emscripten.destroyNode(replaced.value);
-      }
       unwrap(fs.rename(from, to));
+      if (replaced.kind === 'Some') emscripten.destroyNode(replaced.value);
       node.name = newName;
     },
     unlink: (parent, name) => {
