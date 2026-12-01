@@ -284,6 +284,9 @@ test('parameters the proxy cannot work with are reported', () => {
       { secret: secretId('other'), hosts: [host('api.github.com')], attach: { kind: 'Basic', username: 'a:b' }, roles: [CODER] },
       { secret: secretId('third'), hosts: [host('x.example.com')], attach: { kind: 'Header', header: 'Host', prefix: '' }, roles: [CODER] },
       { secret: secretId('fourth'), hosts: [host('y.example.com')], attach: { kind: 'Header', header: 'bad name', prefix: 'a\nb' }, roles: [CODER] },
+      { secret: secretId('fifth'), hosts: [host('z.example.com')], attach: { kind: 'HeaderAndFixed', header: 'authorization', prefix: '', fixed: [{ name: 'Connection', value: 'x' }] }, roles: [CODER] },
+      { secret: secretId('sixth'), hosts: [host('w.example.com')], attach: { kind: 'HeaderAndFixed', header: 'authorization', prefix: '', fixed: [{ name: 'x-workspace', value: 'a\nb' }] }, roles: [CODER] },
+      { secret: secretId('seventh'), hosts: [host('v.example.com')], attach: { kind: 'HeaderAndFixed', header: 'authorization', prefix: '', fixed: [{ name: 'Authorization', value: 'other' }] }, roles: [CODER] },
     ],
   });
   assert.deepEqual(
@@ -294,6 +297,9 @@ test('parameters the proxy cannot work with are reported', () => {
       'PathPrefixNotNormalised',
       'RoleWithoutBudget',
       'AmbiguousBinding',
+      'MalformedAttachment',
+      'MalformedAttachment',
+      'MalformedAttachment',
       'MalformedAttachment',
       'MalformedAttachment',
       'MalformedAttachment',

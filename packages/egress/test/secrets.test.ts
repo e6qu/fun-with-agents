@@ -176,3 +176,20 @@ test('environment secrets read the named variable and nothing else', async () =>
   assert.deepEqual(await secrets.read(secretId('empty')), { ok: false, error: { kind: 'SecretMissing', id: 'empty' } });
   assert.deepEqual(await secrets.read(secretId('UNRELATED')), { ok: false, error: { kind: 'SecretMissing', id: 'UNRELATED' } });
 });
+
+test('a secret attached with fixed headers writes all of them, replacing what the caller put under any of their names', () => {
+  const headers = attachSecret(
+    [
+      { name: 'accept', value: 'application/json' },
+      { name: 'authorization', value: 'Bearer placeholder' },
+      { name: 'Anthropic-Workspace-Id', value: 'chosen-by-the-caller' },
+    ],
+    { kind: 'HeaderAndFixed', header: 'authorization', prefix: 'Bearer ', fixed: [{ name: 'anthropic-workspace-id', value: 'wrkspc_01example' }] },
+    'real-secret',
+  );
+  assert.deepEqual(headers, [
+    { name: 'accept', value: 'application/json' },
+    { name: 'authorization', value: 'Bearer real-secret' },
+    { name: 'anthropic-workspace-id', value: 'wrkspc_01example' },
+  ]);
+});

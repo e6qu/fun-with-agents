@@ -127,3 +127,26 @@ test('E9: a reopened session continues against the egress budget it had already 
     await second.workspace.terminate();
   }
 });
+
+test('E5: a key that must name its workspace is sent with the fixed header the binding states, which the caller cannot choose', async () => {
+  const seen: { authorization: string | null; workspace: string | null }[] = [];
+  const network: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    seen.push({ authorization: request.headers.get('authorization'), workspace: request.headers.get('anthropic-workspace-id') });
+    return textReply('Hello.');
+  };
+  // The shipped configuration with the model key's binding given the workspace header, as a spot check against the live API does.
+  const config = JSON.parse(exampleConfig(DEFAULT_EXAMPLE)) as { egress: { bindings: { secret: string; attach: unknown }[] } };
+  for (const binding of config.egress.bindings) {
+    if (binding.secret === 'model-key') binding.attach = { kind: 'HeaderAndFixed', header: 'authorization', prefix: 'Bearer ', fixed: [{ name: 'anthropic-workspace-id', value: 'wrkspc_01example' }] };
+  }
+  const opened = await open(tempDirectory('egress-workspace'), JSON.stringify(config), anthropicProvider(), network, { ANTHROPIC_API_KEY: SECRET });
+  try {
+    opened.session.send('Say hello.', 'Next');
+    const state = await settled(opened);
+    assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    assert.deepEqual(seen, [{ authorization: `Bearer ${SECRET}`, workspace: 'wrkspc_01example' }]);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});

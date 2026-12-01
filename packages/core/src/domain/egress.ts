@@ -31,6 +31,12 @@ export type RulePath =
 export type SecretAttachment =
   /** Sets `header` to `prefix + secret`, replacing whatever the caller put there. */
   | { readonly kind: 'Header'; readonly header: string; readonly prefix: string }
+  /**
+   * The same, and with it headers that are not secret and are always sent with
+   * this secret, replacing whatever the caller put there: for a key that needs
+   * to name what it acts for, such as the workspace an Anthropic key bills.
+   */
+  | { readonly kind: 'HeaderAndFixed'; readonly header: string; readonly prefix: string; readonly fixed: NonEmptyArray<{ readonly name: string; readonly value: string }> }
   | { readonly kind: 'Basic'; readonly username: string };
 
 export interface SecretBinding {

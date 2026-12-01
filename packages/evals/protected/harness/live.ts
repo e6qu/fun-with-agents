@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { EffectId, err, ok } from '@fwa/core';
-import { EgressDeniedError, ZERO_USAGE, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
+import { EgressDeniedError, ZERO_USAGE, attachedHeaderNames, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import type { EgressProxy } from '@fwa/egress';
 import type { Config, ModelProvider } from '@fwa/runtime';
 import { RELAY_METHOD, RELAY_TARGET, RELAY_TOKEN } from '../../src/drivers/driver-request.ts';
@@ -72,7 +72,7 @@ export async function startRelay(config: Config, access: LiveAccess): Promise<Re
   const token = randomUUID();
   let requests = 0;
   // The headers the bindings attach secrets in: whatever the agent's process put there is dropped.
-  const secretHeaders = config.egress.bindings.flatMap((binding) => (binding.attach.kind === 'Header' ? [binding.attach.header.toLowerCase()] : []));
+  const secretHeaders = config.egress.bindings.flatMap((binding) => attachedHeaderNames(binding.attach).map((name) => name.toLowerCase()));
 
   const handle = async (incoming: IncomingMessage, outgoing: ServerResponse): Promise<void> => {
     const header = (name: string): string => {

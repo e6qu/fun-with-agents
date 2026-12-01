@@ -415,6 +415,7 @@ const egressRule: Codec<EgressRule> = {
 
 const secretAttachment: Codec<SecretAttachment> = tagged<SecretAttachment, 'kind'>('kind', {
   Header: { header: string, prefix: string },
+  HeaderAndFixed: { header: string, prefix: string, fixed: nonEmptyList(fields<{ readonly name: string; readonly value: string }>({ name: string, value: string })) },
   Basic: { username: string },
 });
 

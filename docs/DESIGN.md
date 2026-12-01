@@ -2231,7 +2231,11 @@ and contain nothing that matches a merge (X7).
 ### 24.3 Secrets (E4 to E7)
 
 - A binding names a secret by id, the hosts it may go to, how it is attached (a
-  header and format, or basic authentication), and the roles that may use it.
+  header and format, or basic authentication), and the roles that may use it. A
+  header attachment may also carry fixed headers that are not secret and always go
+  with the secret, such as `anthropic-workspace-id` for an Anthropic key not scoped
+  to a workspace (`HeaderAndFixed`); like the secret's header, the caller cannot set
+  them.
 - The proxy attaches the secret after the rules pass, immediately before sending. Any
   credential the caller put in the same place is replaced.
 - Callers that insist on a credential, such as SDKs, are given a placeholder.

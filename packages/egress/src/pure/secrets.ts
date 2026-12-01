@@ -33,9 +33,14 @@ export function isBoundTo(bindings: readonly SecretBinding[], secret: SecretId, 
   return bindings.some((binding) => binding.secret === secret && binding.hosts.includes(host) && binding.roles.includes(role));
 }
 
-/** The header an attachment writes. */
+/** The header an attachment writes the secret in. */
 export function attachmentHeader(attachment: SecretAttachment): string {
-  return attachment.kind === 'Header' ? attachment.header : 'Authorization';
+  return attachment.kind === 'Basic' ? 'Authorization' : attachment.header;
+}
+
+/** Every header an attachment writes: the secret's, and the fixed ones sent with it. */
+export function attachedHeaderNames(attachment: SecretAttachment): readonly string[] {
+  return attachment.kind === 'HeaderAndFixed' ? [attachment.header, ...attachment.fixed.map((header) => header.name)] : [attachmentHeader(attachment)];
 }
 
 /**
@@ -49,10 +54,11 @@ export function attachSecret(
 ): readonly HttpHeader[] {
   const name = attachmentHeader(attachment);
   const value =
-    attachment.kind === 'Header'
-      ? `${attachment.prefix}${secretValue}`
-      : `Basic ${toBase64(utf8Encode(`${attachment.username}:${secretValue}`))}`;
-  return [...withoutHeaders(headers, [name]), { name, value }];
+    attachment.kind === 'Basic'
+      ? `Basic ${toBase64(utf8Encode(`${attachment.username}:${secretValue}`))}`
+      : `${attachment.prefix}${secretValue}`;
+  const fixed = attachment.kind === 'HeaderAndFixed' ? attachment.fixed.map((header) => ({ name: header.name, value: header.value })) : [];
+  return [...withoutHeaders(headers, attachedHeaderNames(attachment)), { name, value }, ...fixed];
 }
 
 export function findSecretInRequestWith(patterns: SecretPatterns, request: EgressRequest): Option<SecretId> {

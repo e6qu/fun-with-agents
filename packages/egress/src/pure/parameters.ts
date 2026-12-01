@@ -65,8 +65,21 @@ export function checkEgressParameters(parameters: EgressParameters): readonly Eg
     } else if (CONNECTION_HEADERS.some((name) => sameHeaderName(name, header))) {
       problems.push({ kind: 'MalformedAttachment', secret: binding.secret, detail: 'the header belongs to the connection' });
     }
-    if (binding.attach.kind === 'Header' && !isHeaderValue(binding.attach.prefix)) {
+    if (binding.attach.kind !== 'Basic' && !isHeaderValue(binding.attach.prefix)) {
       problems.push({ kind: 'MalformedAttachment', secret: binding.secret, detail: 'the prefix is not a one-line header value' });
+    }
+    if (binding.attach.kind === 'HeaderAndFixed') {
+      const names = [header, ...binding.attach.fixed.map((fixed) => fixed.name)];
+      for (const fixed of binding.attach.fixed) {
+        if (!isHeaderName(fixed.name) || CONNECTION_HEADERS.some((name) => sameHeaderName(name, fixed.name))) {
+          problems.push({ kind: 'MalformedAttachment', secret: binding.secret, detail: `the fixed header "${fixed.name}" is not a token, or belongs to the connection` });
+        } else if (!isHeaderValue(fixed.value)) {
+          problems.push({ kind: 'MalformedAttachment', secret: binding.secret, detail: `the value of the fixed header "${fixed.name}" is not a one-line header value` });
+        }
+        if (names.filter((name) => sameHeaderName(name, fixed.name)).length > 1) {
+          problems.push({ kind: 'MalformedAttachment', secret: binding.secret, detail: `the header "${fixed.name}" is written twice` });
+        }
+      }
     }
     if (binding.attach.kind === 'Basic' && (binding.attach.username.includes(':') || !isHeaderValue(binding.attach.username))) {
       problems.push({ kind: 'MalformedAttachment', secret: binding.secret, detail: 'the username contains a colon or a line break' });
