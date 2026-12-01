@@ -206,3 +206,28 @@ test('the relay does not start with a short token or without bounds', async () =
   await assert.rejects(relayHandler({ ...base, maxRequestBytes: 0 }), /largest call/);
   await assert.rejects(relayHandler({ ...base, maxConcurrent: 0 }), /one call/);
 });
+
+test('a call whose URL is not in the normal form the rules are judged on is refused before anything is sent (E2, 24.4)', async () => {
+  // A token holder states the URL as parts, not as text the relay parses. A path the
+  // transport would resolve differently from the rules, or a query or path that would
+  // read as something else once joined, must not reach the transport with the key.
+  const joined = await join(() => ({ status: 200, body: 'never sent' }));
+  const crafted = [
+    { path: '/repos/acme/app/../../other/private', query: '' },
+    { path: '/repos/acme/app/./x', query: '' },
+    { path: '/repos/acme/app//x', query: '' },
+    { path: '/repos/acme/app/%2e%2e/%2e%2e/other', query: '' },
+    { path: '/repos/acme/app/x\\..\\..\\other', query: '' },
+    { path: '/repos/acme/app/x y', query: '' },
+    { path: '/repos/acme/app/x?y', query: '' },
+    { path: '/repos/acme/app/x', query: 'a#b' },
+  ];
+  for (const url of crafted) {
+    const base = request('GET', 'https://api.github.com/repos/acme/app/x');
+    const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, request: { ...base, url: { ...base.url, ...url } } });
+    const response = await joined.handler(new Request(`${RELAY}${RELAY_PATH}`, { method: 'POST', headers: { origin: APP, authorization: `Bearer ${TOKEN}` }, body: call }));
+    const answer = await response.text();
+    assert.ok(response.status === 400 || answer.includes('"MalformedUrl"'), `${JSON.stringify(url)}: ${answer}`);
+  }
+  assert.deepEqual(joined.fake.sent.map((sent) => sent.url), []);
+});

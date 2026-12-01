@@ -26,7 +26,7 @@ import type { SecretPatterns, SecretValue } from './patterns.ts';
 import { redactTextWith, redactUrlTextWith } from './redact.ts';
 import { matchRule } from './rules.ts';
 import { findSecretInRequestWith, isBoundTo, selectBinding } from './secrets.ts';
-import { formatHttpsUrl } from './url.ts';
+import { formatHttpsUrl, isNormalHttpsUrl } from './url.ts';
 
 export type EgressDecision =
   | { readonly kind: 'Send'; readonly rule: EgressRule; readonly binding: Option<SecretBinding> }
@@ -54,6 +54,10 @@ export function decide(
   usage: UsageInScope,
   secrets: readonly SecretValue[],
 ): EgressDecision {
+  // Judged first: the rules below compare the path as it is, and the transport sends it as it is.
+  if (!isNormalHttpsUrl(request.url)) {
+    return { kind: 'Deny', denial: { kind: 'MalformedUrl', url: formatHttpsUrl(request.url), detail: 'the URL is not in normal form' }, rule: none };
+  }
   const rule = matchRule(parameters.rules, request.role, request.method, request.url);
   if (rule.kind === 'None') {
     return {

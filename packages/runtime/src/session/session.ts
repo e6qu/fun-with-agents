@@ -39,6 +39,7 @@ import type {
   SessionId,
   StateMaterial,
   StopReason,
+  ToolInvocation,
   WorkspacePath,
 } from '@fwa/core';
 import { conformsTo, parseJson, wire } from '@fwa/codec';
@@ -101,6 +102,12 @@ export interface SessionDeps {
   readonly egress: EgressProxy;
   readonly providers: readonly ModelProvider[];
   readonly tools: ToolRegistry<SessionToolHost>;
+  /**
+   * The tools a program's `tools` object offers (section 10). The realm is
+   * untrusted, and a program that leaves its interpreter can ask for any tool
+   * by name on the realm's channel: a call for one not named here is refused.
+   */
+  readonly callableFromCode: readonly string[];
   /** Installs Python packages for the `install` tool (S10). */
   readonly packages: PackageInstaller;
   /** The project memory (D31): on the agent side, never in the sandbox. */
@@ -790,7 +797,9 @@ export class Session {
           case 'Exec': {
             const result = await workspace.exec(op.request, (call) => {
               // The request comes from the untrusted realm and is parsed like any other input (19.2).
-              const invocation = tools.parse(call.tool, call.args, parseContext);
+              const invocation: ToolInvocation = this.deps.callableFromCode.includes(call.tool)
+                ? tools.parse(call.tool, call.args, parseContext)
+                : { kind: 'Invalid', tool: call.tool, args: call.args, problem: `the tool "${call.tool}" cannot be called from code` };
               runner.answer(
                 effect.id,
                 { kind: 'WorkspaceResult', at: timers.now(), effect: effect.id, body: { kind: 'HostCall', index: call.index, invocation, argHash: invocationHash(invocation) } },
