@@ -16,8 +16,8 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isNonEmpty } from '@fwa/core';
 import type { NonEmptyArray } from '@fwa/core';
@@ -60,11 +60,13 @@ function targetOf(text: string): Metric {
   return target;
 }
 
-/** Writes the verdict so that a reader sees all of it or none of it. */
+/**
+ * Writes the verdict, once: a file that is there already is not replaced. A
+ * reader that finds it while it is being written finds text that does not
+ * parse, and the heartbeat still fresh, and reads again later.
+ */
 export function writeVerdict(file: string, verdict: EvaluationVerdict): void {
-  const partial = `${file}.partial`;
-  writeFileSync(partial, `${evaluationVerdictCodec.encode(verdict)}\n`);
-  renameSync(partial, file);
+  writeFileSync(file, `${evaluationVerdictCodec.encode(verdict)}\n`, { flag: 'wx' });
 }
 
 /** The verdict for two result logs, with each log named as its reference. */
@@ -212,15 +214,13 @@ export async function evaluateProposal(options: ProposalEvaluation): Promise<Eva
   return verdictFromLogs(config, logs.base, logs.candidate, options.target, { baseline: logs.base, candidate: logs.candidate });
 }
 
-/** Writes the candidate's files into a copy of the base. Paths were checked by `readChanges`. */
+/** A copy of the base without the files the candidate removed, with the files it wrote. Paths were checked by `readChanges`. */
 function applyCandidate(changes: CandidateChanges, handed: string, base: string, into: string): void {
-  cpSync(base, into, { recursive: true });
+  const removed = new Set(changes.files.filter((file) => file.kind === 'Removed').map((file) => file.path));
+  cpSync(base, into, { recursive: true, filter: (source) => !removed.has(relative(base, source)) });
   for (const file of changes.files) {
+    if (file.kind === 'Removed') continue;
     const target = join(into, file.path);
-    if (file.kind === 'Removed') {
-      rmSync(target, { force: true });
-      continue;
-    }
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, readFileSync(join(handed, 'files', file.path)));
   }

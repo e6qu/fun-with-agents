@@ -113,7 +113,7 @@ test('17.2, principle 3: every option of a run is required, and a live run witho
   const work = join(directory, 'work');
   const refused = (changes: { readonly [name: string]: string }, environment: CommandHost['environment'] = {}): Promise<number> => main(['run', ...runOptions(results, work, changes)], commands(environment).command);
 
-  await assert.rejects(main([], commands().command), /usage: <run \| compare \| report \| summary>/);
+  await assert.rejects(main([], commands().command), /usage: <run \| compare \| report \| summary \| verdict \| proposal>/);
   await assert.rejects(main(['delete'], commands().command), /usage: /);
   for (const name of ['config', 'provider', 'set', 'layer', 'arm', 'runs', 'results', 'work', 'candidate', 'candidate-commit', 'isolation']) {
     await assert.rejects(refused({ [name]: '' }), new RegExp(`--${name} is required`), `--${name} has no default`);

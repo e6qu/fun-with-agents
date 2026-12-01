@@ -257,8 +257,10 @@ export function localEvaluation(options: LocalEvaluationOptions): EvaluationPort
       if (!existsSync(join(place.changes, CANDIDATE_MANIFEST))) return { kind: 'Failed', message: `no evaluation of ${commit} against ${base} was asked for in ${settings.work}` };
       if (existsSync(place.verdict)) {
         const parsed = parseJson(evaluationVerdictCodec, readFileSync(place.verdict, 'utf8'));
-        if (!parsed.ok) return { kind: 'Failed', message: `${place.verdict} does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` };
-        return parsed.value;
+        if (parsed.ok) return parsed.value;
+        // Being written: the harness is still at it.
+        if (alive(place)) return { kind: 'Pending' };
+        return { kind: 'Failed', message: `${place.verdict} does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` };
       }
       // Crash-only: a harness that stopped without a verdict, with this machine or on its own, is started again.
       const refused = ensureRunning(place, commit, base);
