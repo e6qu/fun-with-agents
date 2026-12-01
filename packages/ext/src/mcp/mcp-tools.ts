@@ -17,6 +17,7 @@ import { EffectId, err, jsonPayload, ok, textPayload, unknownShape, utf8Decode, 
 import type { EgressRecord, EgressUsage, HttpsUrl, Result, RoleName, ToolDescriptor, ToolName, ToolRunOutcome, TypeShape } from '@fwa/core';
 import { conformsTo, fields, list, optional, parseJson, parseJsonSchema, string, wire } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
+import { addUsage, usageOfRecord } from '@fwa/egress';
 import type { EgressProxy, EgressUsageSnapshot } from '@fwa/egress';
 import type { McpServerConfig, McpToolConfig, Store } from '@fwa/runtime';
 import type { AgentTool } from '@fwa/tools';
@@ -219,11 +220,10 @@ export function withCatalogueUsage(usage: EgressUsageSnapshot, fetched: readonly
   const perRole = new Map<RoleName, EgressUsage>(usage.perRole.map((entry) => [entry.role, entry.usage]));
   for (const { role, records } of fetched) {
     for (const record of records) {
-      if (record.disposition.kind !== 'Sent') continue;
-      const bytes = record.requestBytes + record.responseBytes;
-      session = { requests: session.requests + 1, bytes: session.bytes + bytes, spend: session.spend };
-      const before = perRole.get(role) ?? { requests: 0, bytes: 0, spend: 0 };
-      perRole.set(role, { requests: before.requests + 1, bytes: before.bytes + bytes, spend: before.spend });
+      // Every hop the proxy charged, as it charged it: a refused or failed one that was sent counts too.
+      const used = usageOfRecord(record);
+      session = addUsage(session, used);
+      perRole.set(role, addUsage(perRole.get(role) ?? { requests: 0, bytes: 0, spend: 0 }, used));
     }
   }
   return { session, perRole: [...perRole.entries()].map(([role, roleUsage]) => ({ role, usage: roleUsage })) };

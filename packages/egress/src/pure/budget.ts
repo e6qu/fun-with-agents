@@ -6,12 +6,23 @@
 // A role with no configured budget is allowed nothing.
 
 import { none, some } from '@fwa/core';
-import type { EgressBudget, EgressBudgets, EgressDenial, EgressUsage, Option, RoleName } from '@fwa/core';
+import type { EgressBudget, EgressBudgets, EgressDenial, EgressRecord, EgressUsage, Option, RoleName } from '@fwa/core';
 
 export const ZERO_USAGE: EgressUsage = { requests: 0, bytes: 0, spend: 0 };
 
 export function addUsage(a: EgressUsage, b: EgressUsage): EgressUsage {
   return { requests: a.requests + b.requests, bytes: a.bytes + b.bytes, spend: a.spend + b.spend };
+}
+
+/**
+ * What one hop's record counts against its role's budgets, as the proxy
+ * charged it (E9): a hop that reached the transport is one request and its
+ * bytes, however it ended (with a status, a transport failure, or a response
+ * refused as too large). Only such a hop records request bytes, since every
+ * request has at least its URL; one refused before sending records none.
+ */
+export function usageOfRecord(record: EgressRecord): EgressUsage {
+  return { requests: record.requestBytes > 0 ? 1 : 0, bytes: record.requestBytes + record.responseBytes, spend: 0 };
 }
 
 /** The counters a decision is made against: the session's and the requesting role's. */

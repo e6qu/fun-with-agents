@@ -1,11 +1,13 @@
 // Egress usage rebuilt from the logs (E9, K9): requests, bytes and spend are
 // states in the event log, so a session that is reopened continues against the
-// same budgets instead of starting them again from zero.
+// same budgets instead of starting them again from zero. Each is counted as
+// the session counted it when it was used: a request against the role the
+// proxy charged, a model's answer at the price of the model that was called.
 
 import { usageCost } from '@fwa/core';
-import type { RoleName } from '@fwa/core';
+import type { EgressUsage, ModelRef, RoleDefinition, RoleName } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
-import type { EgressUsage } from '@fwa/core';
+import { addUsage, usageOfRecord, ZERO_USAGE } from '@fwa/egress';
 import { actorSpec } from './actor-spec.ts';
 import type { Config } from '../config/config.ts';
 import type { Store } from '../ports/ports.ts';
@@ -15,42 +17,70 @@ export interface RecordedUsage {
   readonly perRole: readonly { readonly role: RoleName; readonly usage: EgressUsage }[];
 }
 
+/** The events that hold something charged against a budget, and `model_call`, which says what a model's answer is priced at. */
+const COUNTED = new Set(['egress_request', 'model_call', 'assistant_message', 'judge_message', 'error', 'decision']);
+
 export function recordedUsage(store: Store, config: Config): RecordedUsage {
-  const perRole = new Map<RoleName, { requests: number; bytes: number; spend: number }>();
-  const total = { requests: 0, bytes: 0, spend: 0 };
-  const of = (role: RoleName): { requests: number; bytes: number; spend: number } => {
-    const found = perRole.get(role) ?? { requests: 0, bytes: 0, spend: 0 };
-    perRole.set(role, found);
+  const perRole = new Map<RoleName, EgressUsage>();
+  let total: EgressUsage = ZERO_USAGE;
+  const charge = (role: RoleName, used: EgressUsage): void => {
+    perRole.set(role, addUsage(perRole.get(role) ?? ZERO_USAGE, used));
+    total = addUsage(total, used);
+  };
+  const spent = (amount: number): EgressUsage => ({ requests: 0, bytes: 0, spend: amount });
+  const definition = (role: RoleName, why: string): RoleDefinition => {
+    const found = config.roles.find((candidate) => candidate.name === role);
+    if (found === undefined) throw new Error(`${why}: role "${role}" is not in the role catalogue, so what it used cannot be counted`);
     return found;
   };
+
   for (const record of store.listActors()) {
     if (record.kind !== 'Agent') continue;
     const spec = parseJson(actorSpec, record.spec);
     if (!spec.ok) throw new Error(`actor "${record.id}": its stored spec does not parse at ${spec.error.path}`);
-    const role: RoleName = spec.value.kind === 'Child' ? spec.value.brief.role.role : config.rootRole;
-    const definition = config.roles.find((candidate) => candidate.name === role);
-    const usage = of(role);
+    const role = definition(spec.value.kind === 'Child' ? spec.value.brief.role.role : config.rootRole, `actor "${record.id}"`).name;
+    /** The model each model call of this agent was sent to, by effect: its answer is priced at that model's rates. */
+    const called = new Map<string, ModelRef>();
+    const calledFor = (effect: string, seq: number): ModelRef => {
+      const model = called.get(effect);
+      if (model === undefined) throw new Error(`log of ${record.id}: event ${seq} answers model call ${effect}, which is not in the log`);
+      return model;
+    };
     for (const stored of store.readEvents(record.id, 0, Number.MAX_SAFE_INTEGER)) {
-      if (stored.kind !== 'egress_request' && stored.kind !== 'assistant_message' && stored.kind !== 'decision') continue;
-      const event = parseJson(wire.agentEvent, stored.body);
-      if (!event.ok) throw new Error(`log of ${record.id}: event ${stored.seq} does not parse at ${event.error.path}`);
-      if (event.value.kind === 'egress_request' && event.value.record.disposition.kind === 'Sent') {
-        const bytes = event.value.record.requestBytes + event.value.record.responseBytes;
-        // A question to the decision service was sent as the decision role, not as the agent's (27.2).
-        const sender = event.value.record.caller.kind === 'Decision' ? of(event.value.record.role) : usage;
-        sender.requests += 1;
-        sender.bytes += bytes;
-        total.requests += 1;
-        total.bytes += bytes;
-      } else if (event.value.kind === 'decision') {
-        // DM9: a decision's cost is in its record, at the price configured when it was asked.
-        const cost = event.value.record.cost;
-        total.spend += cost;
-        if (config.decisions.kind === 'On') of(config.decisions.service.role).spend += cost;
-      } else if (event.value.kind === 'assistant_message' && definition !== undefined) {
-        const cost = usageCost(event.value.message.usage, definition.model.pricing);
-        usage.spend += cost;
-        total.spend += cost;
+      if (!COUNTED.has(stored.kind)) continue;
+      const parsed = parseJson(wire.agentEvent, stored.body);
+      if (!parsed.ok) throw new Error(`log of ${record.id}: event ${stored.seq} does not parse at ${parsed.error.path}`);
+      const event = parsed.value;
+      switch (event.kind) {
+        case 'egress_request':
+          // The role the proxy charged: the agent's, a judge's, or the decision service's (27.2).
+          charge(event.record.role, usageOfRecord(event.record));
+          break;
+        case 'model_call':
+          called.set(event.effect, event.model);
+          break;
+        case 'assistant_message':
+          charge(role, spent(usageCost(event.message.usage, calledFor(event.effect, event.seq).pricing)));
+          break;
+        case 'error':
+          // R1: an answer that came too late was discarded, and was paid for.
+          if (event.error.kind === 'LateModelAnswer') charge(role, spent(usageCost(event.error.usage, calledFor(event.error.effect, event.seq).pricing)));
+          break;
+        case 'judge_message': {
+          // MA12: the judge is asked as its own role, at its own model's rates.
+          const judge = definition(config.acceptanceJudge.role, 'acceptanceJudge.role');
+          charge(judge.name, spent(usageCost(event.message.usage, judge.model.pricing)));
+          break;
+        }
+        case 'decision': {
+          // DM9: a decision's cost is in its record, at the price configured when it was asked.
+          const cost = spent(event.record.cost);
+          if (config.decisions.kind === 'On') charge(config.decisions.service.role, cost);
+          else total = addUsage(total, cost);
+          break;
+        }
+        default:
+          break;
       }
     }
   }
