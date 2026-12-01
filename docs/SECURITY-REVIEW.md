@@ -184,7 +184,7 @@ that called `agent.ts` ordinary source now names `render.ts` instead). The agent
 still propose a change to any of them; the pull request is labelled and needs the
 owner. What the list cannot do is unchanged: it cannot follow imports.
 
-### M7. Egress hooks see only `web_fetch` (medium, open)
+### M7. Egress hooks see only `web_fetch` (medium, fixed)
 
 **The attack.** H5 names hook points before and after an egress request. The core
 adds `BeforeEgress` and `AfterEgress` hooks only to `Fetch` invocations. Requests
@@ -198,6 +198,29 @@ effect, through the proxy's `fetch`; hooks are effects the core asks for. Either
 the proxy's fetch for a tool runs the egress hooks per request (the hook runner is
 on the agent side and is deterministic, so this can be journalled like the
 request's record), or the design narrows H5 to `web_fetch` and says so.
+
+**What was done (2026-12-01).** The first way, as the design now states in 26.3.
+The session gives every tool call, model call and judge an egress of its own that
+asks the deployment's `BeforeEgress` hooks about each request before the proxy sees
+it, and tells the `AfterEgress` hooks its status (or 0 when the transport failed).
+A refusal is an egress denial, `HookDenied`, naming the hook, recorded as a request
+not sent; git and `install` report it as an error, an MCP tool as a denial, and a
+refused model call fails its turn. Each verdict is an `egress_hook` event committed
+through the agent's mailbox before the request is sent or its response handed on,
+so a kill cannot leave a sent request without its decision; a model call asked
+again after a restart takes the recorded verdict for the same request instead of
+asking the hook again. MCP tools now reach the network only through the call's own
+egress, not the session's. `web_fetch` and a program's `fetch` keep the core's gate,
+unchanged. Exempt, by decision: requests made as the session's own roles, which no
+agent runs as and whose destinations the configuration fixes (filing a record, the
+repository role for proposals and their evaluation, the decision service, which
+DM3 already confines to one request), and the MCP tool list fetched when the
+session opens, before any agent exists. Redirects re-enter the rules and not the
+hooks, as for `web_fetch`. Tests: `packages/evals/test/egress-hooks.test.ts`
+(`git_push`, an MCP call and a model call refused by a hook on the host, an
+`install` download's status seen after, a broken after-hook stopping the agent, and
+a kill at the verdict followed by recovery that does not ask the hook again),
+`packages/egress/test/gated.test.ts`, and two in `packages/core/test/agent.test.ts`.
 
 ### L1. `git_push` moves any branch that is where it was fetched (low, open)
 
