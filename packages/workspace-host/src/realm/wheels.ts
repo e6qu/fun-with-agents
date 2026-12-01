@@ -5,7 +5,7 @@
 
 import { WorkspacePath, describeFsError, hashBytes } from '@fwa/core';
 import type { LayerId, Sha256, SyncFs } from '@fwa/core';
-import { SHARED_LIBRARY_DIRECTORY, WHEEL_MARKER_DIRECTORY, installWheel, isWheelFileName } from '@fwa/python/install';
+import { SHARED_LIBRARY_DIRECTORY, WHEEL_MARKER_DIRECTORY, installWheel, isWheelFileName, wheelPaths } from '@fwa/python/install';
 import type { WheelInstallError, WheelTarget, WheelUnpackReply } from '@fwa/python/install';
 import { subtreeFs } from '@fwa/workspace-core';
 import type { WorkspaceFs } from '../fs/workspace-fs.ts';
@@ -76,6 +76,30 @@ function sharedLibraries(): WorkspacePath {
 /** Inside `site-packages`: the directory shared libraries are unpacked into. */
 export const SHARED_LIBRARIES: WorkspacePath = sharedLibraries();
 
+/**
+ * Takes out what a failed install wrote, and says what it could not. `created`
+ * is what this attempt made. After an interrupted attempt the layer may also
+ * hold what that one made, which only the wheel's own paths name (`earlier`):
+ * of those, a directory that still holds something is not this wheel's alone,
+ * and stays.
+ */
+function clear(site: SyncFs, created: readonly WorkspacePath[], earlier: { readonly into: SyncFs; readonly wheel: Uint8Array } | undefined): string[] {
+  const problems: string[] = [];
+  const take = (fs: SyncFs, path: WorkspacePath, shared: boolean): void => {
+    const removed = fs.remove(path);
+    if (removed.ok || removed.error.kind === 'NotFound' || (shared && removed.error.kind === 'DirectoryNotEmpty')) return;
+    problems.push(describeFsError(removed.error));
+  };
+  for (const path of [...created].reverse()) take(site, path, false);
+  if (earlier !== undefined) {
+    const paths = wheelPaths(earlier.wheel);
+    if (!paths.ok) return [...problems, `the wheel's list of files cannot be read (${paths.error.kind})`];
+    for (const path of paths.value.files) take(earlier.into, path, false);
+    for (const path of paths.value.directories) take(earlier.into, path, true);
+  }
+  return problems;
+}
+
 function recordPath(name: string): WorkspacePath | undefined {
   const text = `/${WHEEL_MARKER_DIRECTORY}/${name}`;
   return WorkspacePath.is(text) ? text : undefined;
@@ -84,7 +108,9 @@ function recordPath(name: string): WorkspacePath | undefined {
 /**
  * Unpacks a wheel into `sitePackages` of one layer, or into the directory of
  * shared libraries inside it, and commits. A failure removes what was written,
- * so the layer never holds part of a package.
+ * an interrupted earlier attempt's included, so the layer holds no part of a
+ * package. Should a removal fail, the record of an interrupted install stays
+ * with what is left, and the failure says so.
  *
  * Both targets keep their records in the same place, so a wheel is installed
  * or not whatever its target.
@@ -110,10 +136,20 @@ export async function unpackWheel(fs: WorkspaceFs, sitePackages: WorkspacePath, 
   const interrupted = site.stat(pending).ok;
   const target = remembering(site, interrupted);
   const fail = (detail: string): WheelUnpackReply => {
-    for (const path of target.created.reverse()) site.remove(path);
-    site.remove(pending);
+    const into = request.target === 'DynamicLibraries' ? subtreeFs(site, SHARED_LIBRARIES) : site;
+    const problems = clear(site, target.created, interrupted ? { into, wheel: request.wheel } : undefined);
+    if (interrupted && request.target === 'DynamicLibraries') {
+      const emptied = site.remove(SHARED_LIBRARIES);
+      if (!emptied.ok && emptied.error.kind !== 'NotFound' && emptied.error.kind !== 'DirectoryNotEmpty') problems.push(describeFsError(emptied.error));
+    }
+    // With part of the wheel still there, its record of an interrupted install stays, so the next install of it writes over the rest.
+    if (problems.length === 0) {
+      const unmarked = site.remove(pending);
+      if (!unmarked.ok && unmarked.error.kind !== 'NotFound') problems.push(describeFsError(unmarked.error));
+    }
     fs.commit();
-    return { kind: 'InstallFailed', detail };
+    if (problems.length === 0) return { kind: 'InstallFailed', detail };
+    return { kind: 'InstallFailed', detail: `${detail}; and what it wrote could not all be taken out: ${problems.join('; ')}` };
   };
   if (!interrupted) {
     const directory = site.makeDirectory(WorkspacePath.parent(pending), 0o755);

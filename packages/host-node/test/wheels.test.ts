@@ -63,6 +63,25 @@ test('a wheel that cannot be unpacked whole leaves nothing behind', async () => 
   assert.equal(await exists(`${SITE}/numpy`), false, 'what the failed install wrote is gone');
 });
 
+test('S10: a failed install after an interrupted one takes out what both wrote, directories included', async () => {
+  const wheel = wheelBytes();
+  assert.equal(rename(wheel, 'numpy-2.4.6.dist-info/RECORD', '../../../../../../../.RECORD'), 2);
+  const name = 'resumed-1.0-py3-none-any.whl';
+  // What an interrupted install of it left: its record, and directories of its own that this attempt finds already there.
+  const marker = await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(`${SITE}/.installed-wheels`) });
+  assert.ok(marker.kind === 'DirectoryMade' || (marker.kind === 'FsFailed' && marker.error.kind === 'AlreadyExists'));
+  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/.installed-wheels/${name}.partial`), content: textPayload(''), mode: 'Create' })).kind, 'Written');
+  for (const directory of ['numpy', 'numpy/linalg']) assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(`${SITE}/${directory}`) })).kind, 'DirectoryMade');
+
+  const reply = await workspace.installWheel({ layer: root, fileName: name, sha256: hashBytes(wheel), target: 'SitePackages', wheel });
+  assert.equal(reply.kind, 'InstallFailed');
+  assert.match(reply.kind === 'InstallFailed' ? reply.detail : '', /unsafe name/);
+  assert.equal(await exists(`${SITE}/numpy`), false, 'the directories the interrupted install made are gone too');
+  // So a later install finds nothing of it, and does not take what is left for someone else's files.
+  assert.equal(await exists(`${SITE}/.installed-wheels/${name}.partial`), false);
+  assert.equal(await exists(`${SITE}/.installed-wheels/${name}`), false);
+});
+
 test('S10: a wheel is checked, unpacked, recorded, and not unpacked twice', async () => {
   const wheel = wheelBytes();
   const sha256 = hashBytes(wheel);
