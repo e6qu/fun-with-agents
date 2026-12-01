@@ -259,7 +259,8 @@ fitted; this is the reason to keep doing so.
 
 ## Not tried
 
-- The Cloudflare host (not built) and the wasmtime build (being built elsewhere).
+- The Cloudflare host and the wasmtime build, which were built elsewhere while this
+  review ran (see the next section).
 - Escaping Pyodide in the browser realm, where `'unsafe-eval'` is not granted.
 - A hostile workspace or session database opened by the harness or by a later
   session; SQLite's handling of a crafted file.
@@ -284,6 +285,12 @@ be reviewed again once merged:
   preopened directories, environment, network and process denials.
 - **The evaluation port.** What the agent can learn from it (D19), and whether a
   candidate can influence a ticket or a result.
+
+Once merged (2026-12-01), one of these was settled at the merge: the WebSocket
+upgrade now refuses an `Origin` other than the server's own with 403 before the
+handshake, and the token is a first message, never in the URL
+(`packages/evals/test/server-channel.test.ts`). The others, and the Cloudflare and
+wasmtime hosts, have not yet been reviewed again.
 
 ## Checks run
 

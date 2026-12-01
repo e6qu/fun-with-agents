@@ -873,28 +873,30 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 
   | Budget | Measured | Limit |
   |---|---|---|
-  | Core bundle, browser | 41.6 KB gzipped | 150 KB |
-  | Agent Worker script, browser host | 652.7 KB gzipped, not minified | 1 MB |
-  | Agent Worker script, Cloudflare host | 345.3 KB gzipped, minified, with both SDKs | 1 MB |
-  | Filesystem page cache | 8 MiB, the setting in both shipped configurations | 8 MiB |
-  | Recovery, from start to ready, 10,000 events, Node host | 0.69 to 0.80 s over repeated runs; 0.70, 0.96 and 0.92 s in three runs while five other jobs loaded the machine | 1 s |
-  | Recovery, the same, Deno host | 0.28, 0.44 and 0.36 s in the same three runs | 1 s |
-  | Recovery, the same, browser host (Chromium) | 0.58, 0.67 and 0.55 s in the same three runs | 1 s |
-  | Startup heap before first request, Node host | 19.72 MiB when recorded; 20.05 MiB in each of the three runs | baseline 19.72 MiB + 5% |
-  | Startup heap, Deno host | 13.77 to 13.78 MiB | baseline 13.78 MiB + 5% |
-  | Startup heap, browser host, the agent's Worker | 3.62 MiB | baseline 3.62 MiB + 5% |
-  | Workspace code on Cloudflare | 9.28 MB gzipped, with numpy built in | 10 MB |
+  | Core bundle, browser | 46.6 KB gzipped | 150 KB |
+  | Agent Worker script, browser host | 667.6 KB gzipped, not minified | 1 MB |
+  | Agent Worker script, Cloudflare host | 330.4 KB gzipped, minified, with both SDKs | 1 MB |
+  | Filesystem page cache | 8 MiB, the setting in every shipped configuration | 8 MiB |
+  | Recovery, from start to ready, 10,000 events, Node host | 0.79 s scaled (1.03 s on this machine); earlier 0.69 to 0.96 s | 1 s |
+  | Recovery, the same, Deno host | 0.42 s scaled; earlier 0.28 to 0.44 s | 1 s |
+  | Recovery, the same, browser host (Chromium) | 0.76 s scaled; earlier 0.55 to 0.67 s | 1 s |
+  | Startup heap before first request, Node host | 20.38 MiB, 98% of the limit | baseline 19.72 MiB + 5% |
+  | Startup heap, Deno host | 14.09 MiB, 97% of the limit | baseline 13.78 MiB + 5% |
+  | Startup heap, browser host, the agent's Worker | 3.71 MiB, 97% of the limit | baseline 3.62 MiB + 5% |
+  | Workspace code on Cloudflare | 9.29 MB gzipped, with numpy built in | 10 MB |
   | Agent Durable Object steady heap | not measured: local workerd reports no isolate heap, and nothing is deployed | 64 MB |
   | Workspace isolate heap | not measured: the same | 112 MB |
 
-  No budget is exceeded. Recovery on Node is the closest to its limit. The three runs
-  with the other hosts were made while five other jobs used the same four cores:
-  the calibration took about 1.05 s there against 0.35 s on the reference machine,
-  so every time was scaled by about a third, and the scaled Node figure moved from
-  0.70 to 0.96 s between runs. The scaling is least trustworthy at such a load;
-  on a quiet machine it gave 0.69 to 0.80 s. The Node heap is 0.33 MiB (1.7%) above
-  its baseline in all three runs, within the tolerance; the baseline was left as it
-  was recorded, and where the growth came from was not looked into.
+  No budget is exceeded. The figures in the table are from the run on the head commit
+  with every branch merged, on a machine with nothing else running (calibration 0.45 s
+  against 0.35 s on the reference machine, so times were scaled by 0.77); "earlier"
+  gives the runs made while other jobs loaded the machine, where the scaling is least
+  trustworthy. **The startup heap is at 97 to 98% of its limit on all three hosts.**
+  Each host's baseline was recorded before the last merges (the scipy work, the
+  evaluation port, the WebSocket transport and the Cloudflare and wasmtime hosts each
+  added a little to what the agent loads), and where the growth came from was not
+  looked into. The next change that adds to the agent's startup is likely to fail the
+  check; recording the baselines again is a reviewed change (below).
 - **How the budget check reads 3.8 where 3.8 does not say.**
   - Sizes that travel are decimal (150 KB is 150,000 bytes) and compressed means
     gzip at its highest level. Memory is binary (8 MB is 8 MiB), as V5 measured it.
