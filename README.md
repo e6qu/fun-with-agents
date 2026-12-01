@@ -95,6 +95,18 @@ judge, which is how thresholds are fitted before a point is switched to act:
 node packages/host-node/src/cli/cli.ts decisions --config examples/config.decisions.json --dir ./session
 ```
 
+On wasmtime (a stretch, design P5), the agent and its workspace realm are built as
+two WebAssembly components and run by a Python host. Programs do not run there (the
+engine inside the components has no WebAssembly); the file tools and the shell's
+built-in commands do:
+
+```bash
+npm ci --ignore-scripts --prefix packages/host-wasmtime/toolchain
+pip install --require-hashes -r packages/host-wasmtime/host/requirements.txt
+node packages/host-wasmtime/src/components/cli.ts ./wasmtime-out
+ANTHROPIC_API_KEY=... python3 packages/host-wasmtime/host/host.py session --build ./wasmtime-out --dir ./session --config examples/config.claude.json --session main --secret ANTHROPIC_API_KEY --send "List the files here."
+```
+
 `serve` runs the session behind an HTTP server and the web client (Node only):
 
 ```bash

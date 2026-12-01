@@ -100,3 +100,25 @@ jobs:
       - name: Fetch the wheels the Python tests install
         run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
       - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test:browser
+
+  # The wasmtime host (design P5, 7.3): the agent and the realm built as two
+  # WebAssembly components and run by the Python host under wasmtime. The
+  # component toolchain is installed on its own, from its lock file, and the
+  # host's one dependency from its hashes.
+  wasmtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pnpm install --frozen-lockfile
+      - run: npm ci --ignore-scripts
+        working-directory: packages/host-wasmtime/toolchain
+      - run: pip install --require-hashes -r packages/host-wasmtime/host/requirements.txt
+      - run: pnpm run test:wasmtime
