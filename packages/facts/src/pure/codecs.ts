@@ -489,7 +489,7 @@ export const mapNodeCodec: Codec<MapNode> = fields<MapNode>({
   label: string,
   via: mapViaCodec,
   flag: untrustedFlagCodec,
-  children: list(lazy((): Codec<MapNode> => mapNodeCodec)),
+  children: list(lazy((): Codec<MapNode> => mapNodeCodec, { kind: 'Unknown' })),
 });
 
 export const mapOutputCodec: Codec<MapOutput> = tagged<MapOutput, 'kind'>('kind', {

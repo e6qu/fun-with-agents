@@ -330,8 +330,8 @@ export function brandedInt<B extends number>(brand: { readonly parse: (value: nu
   return refine(integer, brand.parse, (value) => value);
 }
 
-/** Defers construction, for recursive types. */
-export function lazy<T>(make: () => Codec<T>, shape: TypeShape = { kind: 'Unknown' }): Codec<T> {
+/** Defers construction, for recursive types. A recursive shape cannot be written out, so the caller names what stands for it. */
+export function lazy<T>(make: () => Codec<T>, shape: TypeShape): Codec<T> {
   let made: Option<Codec<T>> = { kind: 'None' };
   const get = (): Codec<T> => {
     if (made.kind === 'Some') return made.value;

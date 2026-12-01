@@ -186,7 +186,7 @@ export const count = brandedInt(Count);
 
 const fieldShape: Codec<FieldShape> = fields<FieldShape>({
   name: string,
-  shape: lazy(() => typeShape),
+  shape: lazy(() => typeShape, { kind: 'Unknown' }),
   presence: oneOf(['Required', 'Optional']),
   description: string,
 });
@@ -196,9 +196,9 @@ export const typeShape: Codec<TypeShape> = tagged<TypeShape, 'kind'>('kind', {
   Number: {},
   Boolean: {},
   Literal: { value: string },
-  List: { item: lazy(() => typeShape) },
+  List: { item: lazy(() => typeShape, { kind: 'Unknown' }) },
   Fields: { fields: list(fieldShape) },
-  Union: { options: nonEmptyList(lazy(() => typeShape)) },
+  Union: { options: nonEmptyList(lazy(() => typeShape, { kind: 'Unknown' })) },
   Unknown: {},
 });
 
@@ -981,7 +981,7 @@ const slotStage: Codec<SlotStage> = tagged<SlotStage, 'kind'>('kind', {
   Queued: {},
   BeforeHooks: { gate },
   Cleared: {},
-  Running: { effect: effectId, startedAt: millis, nested: list(lazy(() => slot)), returns: list(integer) },
+  Running: { effect: effectId, startedAt: millis, nested: list(lazy(() => slot, { kind: 'Unknown' })), returns: list(integer) },
   AfterHooks: { gate, outcome: slotOutcome },
   Done: { outcome: slotOutcome },
 });

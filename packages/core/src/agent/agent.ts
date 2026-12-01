@@ -735,7 +735,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
    */
   function briefWithinAuthority(what: string, brief: Brief, ref: CallRef): Result<true, Denial> {
     // What the child would hold (L4). Only its grants matter here, so its place and layer are this agent's.
-    const child = childParameters(parameters, parameters.self, brief, parameters.layer, 0);
+    const child = childParameters(parameters, parameters.self, brief, parameters.layer, 0, parameters.self, []);
     if (!child.ok) return err({ kind: 'RoleNotInCatalogue', role: child.error.role });
     if (brief.boundaries.kind === 'WriteScope') {
       for (const path of brief.boundaries.paths) {
