@@ -96,3 +96,19 @@ test('third-party schema constructs outside the closed union become Unknown', ()
     ],
   });
 });
+
+test('19.3: a described field of any shape is written as well-formed JSON Schema, the unknown shape included', () => {
+  const text = toJsonSchema({
+    kind: 'Fields',
+    fields: [
+      { name: 'input', shape: { kind: 'Unknown' }, presence: 'Required', description: 'The arguments, as the tool says.' },
+      { name: 'mode', shape: { kind: 'Union', options: [{ kind: 'Literal', value: 'a' }, { kind: 'Literal', value: 'b' }] }, presence: 'Optional', description: 'Which one.' },
+    ],
+  });
+  assert.deepEqual(JSON.parse(text), {
+    type: 'object',
+    properties: { input: { description: 'The arguments, as the tool says.' }, mode: { description: 'Which one.', type: 'string', enum: ['a', 'b'] } },
+    required: ['input'],
+    additionalProperties: false,
+  });
+});

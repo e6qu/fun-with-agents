@@ -9,39 +9,43 @@ import { parseError } from './codec.ts';
 import type { ParseError } from './codec.ts';
 
 export function toJsonSchema(shape: TypeShape): string {
+  // Built as a value and written once, so the text is always well-formed JSON.
+  return JSON.stringify(schemaOf(shape));
+}
+
+type Schema = { readonly [key: string]: unknown };
+
+function schemaOf(shape: TypeShape): Schema {
   switch (shape.kind) {
     case 'String':
-      return '{"type":"string"}';
+      return { type: 'string' };
     case 'Number':
-      return '{"type":"number"}';
+      return { type: 'number' };
     case 'Boolean':
-      return '{"type":"boolean"}';
+      return { type: 'boolean' };
     case 'Literal':
-      return `{"type":"string","const":${JSON.stringify(shape.value)}}`;
+      return { type: 'string', const: shape.value };
     case 'List':
-      return `{"type":"array","items":${toJsonSchema(shape.item)}}`;
+      return { type: 'array', items: schemaOf(shape.item) };
     case 'Fields': {
-      const properties = shape.fields.map((field) => `${JSON.stringify(field.name)}:${describeField(field)}`);
-      const required = shape.fields.filter((f) => f.presence === 'Required').map((f) => JSON.stringify(f.name));
-      return `{"type":"object","properties":{${properties.join(',')}},"required":[${required.join(',')}],"additionalProperties":false}`;
+      const properties: { [name: string]: Schema } = {};
+      for (const field of shape.fields) properties[field.name] = describeField(field);
+      const required = shape.fields.filter((f) => f.presence === 'Required').map((f) => f.name);
+      return { type: 'object', properties, required, additionalProperties: false };
     }
     case 'Union': {
       const literals = shape.options.every((option) => option.kind === 'Literal');
-      if (literals) {
-        const values = shape.options.map((option) => (option.kind === 'Literal' ? JSON.stringify(option.value) : '""'));
-        return `{"type":"string","enum":[${values.join(',')}]}`;
-      }
-      return `{"anyOf":[${shape.options.map(toJsonSchema).join(',')}]}`;
+      if (literals) return { type: 'string', enum: shape.options.map((option) => (option.kind === 'Literal' ? option.value : '')) };
+      return { anyOf: shape.options.map(schemaOf) };
     }
     case 'Unknown':
-      return '{}';
+      return {};
   }
 }
 
-function describeField(field: FieldShape): string {
-  const schema = toJsonSchema(field.shape);
-  if (field.description === '') return schema;
-  return `{"description":${JSON.stringify(field.description)},${schema.slice(1)}`;
+function describeField(field: FieldShape): Schema {
+  const schema = schemaOf(field.shape);
+  return field.description === '' ? schema : { description: field.description, ...schema };
 }
 
 function isRecord(input: unknown): input is { readonly [key: string]: unknown } {
