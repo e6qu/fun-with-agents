@@ -1,16 +1,20 @@
-// The web client's views (design 21.4, A2 to A4): the conversation list, the
-// graph, and any conversation opened from either, followed live. Everything
-// shown is a fold over events the session sent; the page holds nothing a
-// reload loses except the text being typed. The session is reached through a
-// `ClientApi`: over HTTP when a server runs it, over messages to a Worker when
-// the browser does (7.3).
+// The web client's views (design 5.1, 21.4, A2 to A4): the conversation list,
+// the graph, and any conversation opened from either, followed live, with its
+// program runs as a terminal and its agent's files as a tree. Everything
+// shown is a fold over events the session sent, or a read of the workspace as
+// it is; the page holds nothing a reload loses except the text being typed,
+// and it writes nothing to the workspace. The session is reached through a
+// `ClientApi`: over a WebSocket when a server runs it, over messages to a
+// Worker when the browser does (7.3).
 
 import type { ActorId, DirectoryState, Priority } from '@fwa/core';
 import { ActorId as ActorIdBrand } from '@fwa/core';
-import type { client } from '@fwa/codec';
+import { client } from '@fwa/codec';
 import { applyDelta, emptyView, foldEvents } from '../pure/view.ts';
 import type { ChatItem, ConversationView, ToolCard } from '../pure/view.ts';
 import { EMPTY_GRAPH, foldGraph, layoutGraph } from '../pure/graph.ts';
+import { describeRunEnd, terminalRuns } from '../pure/terminal.ts';
+import { describeSize, entryName, nextPiece, showFile } from '../pure/files.ts';
 import { ApiError } from './api.ts';
 import type { ClientApi } from './api.ts';
 
@@ -120,6 +124,21 @@ function renderItem(item: ChatItem, open: (conversation: ActorId) => void): HTML
   }
 }
 
+type Showing = 'Conversation' | 'Graph' | 'Files' | 'Terminal';
+
+/** What the Files tab holds for the open conversation: the directories read, and which are open. */
+interface Tree {
+  /** Raised each time the tree is read afresh, so that a late answer to an earlier read is dropped. */
+  readonly generation: number;
+  readonly listings: Map<string, client.WorkspaceListing>;
+  readonly expanded: Set<string>;
+  selected: string | undefined;
+}
+
+function emptyTree(generation: number): Tree {
+  return { generation, listings: new Map(), expanded: new Set(['/', '/workspace']), selected: undefined };
+}
+
 // --- the page ----------------------------------------------------------------------------------------
 
 export class Page {
@@ -131,7 +150,8 @@ export class Page {
   private selection = new AbortController();
   private pending: client.Frame[] = [];
   private scheduled = false;
-  private showing: 'Conversation' | 'Graph' = 'Conversation';
+  private showing: Showing = 'Conversation';
+  private tree: Tree = emptyTree(0);
 
   private readonly list = need('#conversations', HTMLElement);
   private readonly items = need('#items', HTMLElement);
@@ -148,6 +168,14 @@ export class Page {
   private readonly conversationPane = need('#conversation', HTMLElement);
   private readonly tabConversation = need('#tab-conversation', HTMLButtonElement);
   private readonly tabGraph = need('#tab-graph', HTMLButtonElement);
+  private readonly tabFiles = need('#tab-files', HTMLButtonElement);
+  private readonly tabTerminal = need('#tab-terminal', HTMLButtonElement);
+  private readonly filesPane = need('#files', HTMLElement);
+  private readonly treeList = need('#tree', HTMLElement);
+  private readonly viewerTitle = need('#viewer-title', HTMLElement);
+  private readonly viewerContent = need('#viewer-content', HTMLElement);
+  private readonly terminalPane = need('#terminal', HTMLElement);
+  private readonly terminalScreen = need('#terminal-screen', HTMLElement);
 
   constructor(api: ClientApi, info: client.SessionInfo) {
     this.api = api;
@@ -170,6 +198,9 @@ export class Page {
     });
     this.tabConversation.addEventListener('click', () => this.show('Conversation'));
     this.tabGraph.addEventListener('click', () => this.show('Graph'));
+    this.tabFiles.addEventListener('click', () => this.show('Files'));
+    this.tabTerminal.addEventListener('click', () => this.show('Terminal'));
+    need('#files-refresh', HTMLButtonElement).addEventListener('click', () => this.readTree());
     window.addEventListener('hashchange', () => {
       const wanted = selectedInAddress();
       if (wanted !== undefined && wanted !== this.view.conversation && ActorIdBrand.is(wanted)) this.open(wanted);
@@ -187,13 +218,21 @@ export class Page {
     this.status.classList.toggle('problem', problem);
   }
 
-  private show(what: 'Conversation' | 'Graph'): void {
+  private show(what: Showing): void {
+    const was = this.showing;
     this.showing = what;
     this.conversationPane.hidden = what !== 'Conversation';
     this.graphPane.hidden = what !== 'Graph';
+    this.filesPane.hidden = what !== 'Files';
+    this.terminalPane.hidden = what !== 'Terminal';
     this.tabConversation.setAttribute('aria-selected', String(what === 'Conversation'));
     this.tabGraph.setAttribute('aria-selected', String(what === 'Graph'));
+    this.tabFiles.setAttribute('aria-selected', String(what === 'Files'));
+    this.tabTerminal.setAttribute('aria-selected', String(what === 'Terminal'));
     if (what === 'Graph') this.renderGraph();
+    // The files are read when the tab is opened: nothing announces a change to them.
+    if (what === 'Files' && was !== 'Files') this.readTree();
+    if (what === 'Terminal') this.renderTerminal(true);
     this.renderMeta();
   }
 
@@ -342,12 +381,20 @@ export class Page {
     this.pending = [];
     this.items.replaceChildren();
     this.streaming.textContent = '';
+    this.terminalScreen.replaceChildren();
+    this.tree = emptyTree(this.tree.generation + 1);
+    this.treeList.replaceChildren();
+    this.viewerTitle.textContent = '';
+    this.viewerContent.textContent = '';
     const fragment = new URLSearchParams(location.hash.startsWith('#') ? location.hash.slice(1) : '');
     if (fragment.get('c') !== conversation) {
       fragment.set('c', conversation);
       history.replaceState(null, '', `${location.pathname}${location.search}#${fragment.toString()}`);
     }
-    this.show('Conversation');
+    // The Files and Terminal tabs stay open on the next conversation; the graph gives way to it.
+    const showing = this.showing;
+    this.showing = 'Conversation';
+    this.show(showing === 'Graph' ? 'Conversation' : showing);
     this.renderList();
     this.renderMeta();
     void this.followConversation(conversation, this.selection.signal);
@@ -447,6 +494,7 @@ export class Page {
       }
     }
     this.rendered = [...items];
+    if (this.showing === 'Terminal') this.renderTerminal(false);
     this.streaming.textContent = this.view.streaming;
     this.streaming.hidden = this.view.streaming === '';
     this.renderMeta();
@@ -472,7 +520,7 @@ export class Page {
     ];
     this.meta.textContent = parts.filter((part) => part !== '').join(' — ');
     const isMain = id === this.info.main;
-    this.composer.hidden = !isMain;
+    this.composer.hidden = !isMain || this.showing === 'Files';
 
     const side: HTMLElement[] = [];
     if (this.view.todo.length > 0) side.push(el('section', {}, el('h2', {}, 'Todo'), renderTodo(this.view.todo)));
@@ -494,5 +542,153 @@ export class Page {
     }
     this.side.replaceChildren(...side);
     this.side.hidden = side.length === 0;
+  }
+
+  // --- the terminal: the program runs of the open conversation ---
+
+  private renderTerminal(jump: boolean): void {
+    const screen = this.terminalPane;
+    const nearEnd = jump || screen.scrollHeight - screen.scrollTop - screen.clientHeight < 160;
+    const runs = terminalRuns(this.view);
+    if (runs.length === 0) {
+      this.terminalScreen.replaceChildren(el('p', { class: 'terminal-empty' }, this.view.next === 0 ? 'Nothing has run yet.' : 'No program has run in this conversation.'));
+      return;
+    }
+    this.terminalScreen.replaceChildren(
+      ...runs.map((run) =>
+        el(
+          'div',
+          { class: `run end-${run.end.kind}`, 'data-seq': String(run.seq) },
+          el('pre', { class: 'run-source' }, el('span', { class: 'run-prompt' }, run.language === 'Shell' ? '$ ' : `${run.language.toLowerCase()}> `), run.source, run.origin === 'Code' ? el('span', { class: 'run-from' }, '  (from code)') : ''),
+          run.output === '' ? '' : el('pre', { class: 'run-output' }, run.output),
+          el('div', { class: `run-end end-${run.end.kind}` }, describeRunEnd(run.end)),
+        ),
+      ),
+    );
+    if (nearEnd) screen.scrollTop = screen.scrollHeight;
+  }
+
+  // --- the files of the open conversation's agent, read-only ---
+
+  private hasWorkspace(conversation: ActorId): boolean {
+    if (conversation === this.info.directory) return false;
+    const entry = this.graph.conversations.find((candidate) => candidate.id === conversation);
+    return entry === undefined ? conversation === this.info.main : entry.conversation !== 'Workflow';
+  }
+
+  /** Reads afresh every directory that is open. Answers to an earlier read are dropped. */
+  private readTree(): void {
+    const conversation = this.view.conversation;
+    const previous = this.tree;
+    this.tree = { ...emptyTree(previous.generation + 1), expanded: previous.expanded, selected: previous.selected };
+    if (!this.hasWorkspace(conversation)) {
+      this.treeList.replaceChildren(el('li', { class: 'tree-note' }, conversation === this.info.directory ? 'The session directory has no workspace.' : 'A workflow has no workspace of its own; open one of its nodes.'));
+      return;
+    }
+    this.treeList.replaceChildren(el('li', { class: 'tree-note' }, 'Reading…'));
+    void this.readDirectory(conversation, '/', this.tree.generation);
+  }
+
+  private async readDirectory(conversation: ActorId, path: string, generation: number): Promise<void> {
+    try {
+      const listing = await this.api.files(conversation, path);
+      if (generation !== this.tree.generation || conversation !== this.view.conversation) return;
+      this.tree.listings.set(path, listing);
+      this.renderTree();
+      for (const entry of listing.entries) {
+        if (entry.kind === 'Directory' && this.tree.expanded.has(entry.path) && !this.tree.listings.has(entry.path)) void this.readDirectory(conversation, entry.path, generation);
+      }
+    } catch (cause) {
+      if (generation !== this.tree.generation) return;
+      if (cause instanceof ApiError && cause.refusal === 'NotFound' && path !== '/') {
+        // Gone since it was listed: it is shown closed.
+        this.tree.expanded.delete(path);
+        this.renderTree();
+        return;
+      }
+      this.say(`${path} cannot be read: ${message(cause)}`, true);
+    }
+  }
+
+  private renderTree(): void {
+    const root = this.tree.listings.get('/');
+    if (root === undefined) return;
+    this.treeList.replaceChildren(...this.treeItems(root));
+  }
+
+  private treeItems(listing: client.WorkspaceListing): HTMLElement[] {
+    const conversation = this.view.conversation;
+    const items = listing.entries.map((entry) => {
+      const open = entry.kind === 'Directory' && this.tree.expanded.has(entry.path);
+      const button = el(
+        'button',
+        { type: 'button', class: `entry entry-${entry.kind}`, 'aria-current': String(this.tree.selected === entry.path), title: entry.path },
+        el('span', { class: 'entry-mark' }, entry.kind === 'Directory' ? (open ? '▾' : '▸') : ''),
+        el('span', { class: 'entry-name' }, entryName(entry.path)),
+        entry.kind === 'File' ? el('span', { class: 'entry-size' }, describeSize(entry.size)) : '',
+      );
+      const item = el('li', { role: 'treeitem', ...(entry.kind === 'Directory' ? { 'aria-expanded': String(open) } : {}) }, button);
+      if (entry.kind === 'Directory') {
+        button.addEventListener('click', () => {
+          if (this.tree.expanded.has(entry.path)) {
+            this.tree.expanded.delete(entry.path);
+          } else {
+            this.tree.expanded.add(entry.path);
+            if (!this.tree.listings.has(entry.path)) void this.readDirectory(conversation, entry.path, this.tree.generation);
+          }
+          this.renderTree();
+        });
+        const inner = this.tree.listings.get(entry.path);
+        if (open && inner !== undefined) item.append(el('ul', { role: 'group' }, ...this.treeItems(inner)));
+      } else {
+        button.addEventListener('click', () => void this.openFile(conversation, entry.path));
+      }
+      return item;
+    });
+    if (!listing.complete) items.push(el('li', { class: 'tree-note' }, `Only the first ${listing.entries.length} entries are shown.`));
+    if (listing.entries.length === 0) items.push(el('li', { class: 'tree-note' }, 'Empty.'));
+    return items;
+  }
+
+  /** Reads one file in pieces, up to what is shown, and shows it as text, read-only. */
+  private async openFile(conversation: ActorId, path: string): Promise<void> {
+    const generation = this.tree.generation;
+    this.tree.selected = path;
+    this.renderTree();
+    this.viewerTitle.textContent = `${path} — reading…`;
+    this.viewerContent.textContent = '';
+    try {
+      const pieces: Uint8Array[] = [];
+      let held = 0;
+      let size = 0;
+      for (let first = true; ; first = false) {
+        const next = first ? { kind: 'Some' as const, offset: 0, length: client.MAX_FILE_PIECE } : nextPiece(held, size);
+        if (next.kind === 'None') break;
+        const piece = await this.api.file(conversation, path, next.offset, Math.min(next.length, client.MAX_FILE_PIECE));
+        if (generation !== this.tree.generation || this.tree.selected !== path) return;
+        size = piece.size;
+        pieces.push(piece.bytes);
+        held += piece.bytes.length;
+        // The file shrank while it was read: what was read is what there is.
+        if (piece.bytes.length === 0) break;
+      }
+      const bytes = new Uint8Array(held);
+      let at = 0;
+      for (const piece of pieces) {
+        bytes.set(piece, at);
+        at += piece.length;
+      }
+      const shown = showFile(bytes, size);
+      if (shown.kind === 'Text') {
+        this.viewerTitle.textContent = `${path} — ${describeSize(size)}${shown.partial ? `, the first ${describeSize(held)} shown` : ''}`;
+        this.viewerContent.textContent = shown.text;
+      } else {
+        this.viewerTitle.textContent = `${path} — ${describeSize(size)}, not text`;
+        this.viewerContent.textContent = '';
+      }
+    } catch (cause) {
+      if (generation !== this.tree.generation) return;
+      this.viewerTitle.textContent = `${path} cannot be read: ${message(cause)}`;
+    }
   }
 }

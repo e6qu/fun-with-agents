@@ -21,5 +21,8 @@
     "@fwa/self": "workspace:*",
     "@fwa/egress": "workspace:*",
     "@fwa/ui-web": "workspace:*"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
   }
 }

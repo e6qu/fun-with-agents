@@ -1,7 +1,10 @@
-// The web client as a server sends it (design 21.4): the token every request
-// carries, and the views over HTTP.
+// The web client as a server sends it (design 21.4): the token, and the views
+// over the server's WebSocket. The server that sends this page serves the
+// WebSocket beside its HTTP routes, so the page uses it and nothing else.
 
-import { Api, ApiError } from './api.ts';
+import { client } from '@fwa/codec';
+import { ApiError } from './api.ts';
+import { ChannelApi } from './channel-api.ts';
 import { Page, message, need } from './page.ts';
 
 const TOKEN_KEY = 'fwa.token';
@@ -27,7 +30,7 @@ async function begin(token: string): Promise<void> {
   const gate = need('#gate', HTMLElement);
   const app = need('#app', HTMLElement);
   const problem = need('#gate-problem', HTMLElement);
-  const api = new Api(token);
+  const api = new ChannelApi(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/v${client.CLIENT_PROTOCOL_VERSION}/channel`, token);
   try {
     const info = await api.session();
     gate.hidden = true;

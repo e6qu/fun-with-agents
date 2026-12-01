@@ -97,7 +97,11 @@ export type ClientCall =
   | { readonly kind: 'Follow'; readonly conversation: string; readonly from: number; readonly credit: number }
   /** The page has handled this many more frames of follow `follow`. */
   | { readonly kind: 'Credit'; readonly follow: number; readonly frames: number }
-  | { readonly kind: 'Unfollow'; readonly follow: number };
+  | { readonly kind: 'Unfollow'; readonly follow: number }
+  /** One directory of an agent's workspace; the answer is a `client.workspaceListing`. */
+  | { readonly kind: 'Files'; readonly conversation: string; readonly path: string }
+  /** A piece of one file; the answer is a `client.filePiece`. */
+  | { readonly kind: 'File'; readonly conversation: string; readonly path: string; readonly offset: number; readonly length: number };
 
 const clientCall: Codec<ClientCall> = tagged<ClientCall, 'kind'>('kind', {
   Session: {},
@@ -108,6 +112,8 @@ const clientCall: Codec<ClientCall> = tagged<ClientCall, 'kind'>('kind', {
   Follow: { conversation: string, from: integer, credit: integer },
   Credit: { follow: integer, frames: integer },
   Unfollow: { follow: integer },
+  Files: { conversation: string, path: string },
+  File: { conversation: string, path: string, offset: integer, length: integer },
 });
 
 export type ToAgent =
