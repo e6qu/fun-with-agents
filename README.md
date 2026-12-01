@@ -49,7 +49,7 @@ Inside a package, `src/` holds `index.ts` and one directory per concern:
 | `ext` | `extensions`, `hooks`, `mcp` |
 | `self` | `manifest`, `protected-paths`, `proposal`, `review` |
 | `python` | `runtime`, `install` |
-| `wasm-tools` | `quickjs`, `plugin`, `wasi` |
+| `wasm-tools` | `quickjs`, `plugin`, `wasi`, `wasm-api` (the WebAssembly API and the binary reader they share) |
 | `facts` | `pure`, `indexers`, `store` |
 | `evals` | `scripted`, `fixtures`, `drivers`; and `protected/` beside `src/` for the harness, graders and tasks |
 | `ui-web` | `pure`, `dom` |

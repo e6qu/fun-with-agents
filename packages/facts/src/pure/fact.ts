@@ -134,9 +134,6 @@ export function checkTriple(
   return ok({ subject, predicate, object });
 }
 
-/** The same check under the name the design uses for boundaries: parse, don't validate. */
-export const parseTriple = checkTriple;
-
 // --- which facts a reader sees ----------------------------------------------------
 
 /**

@@ -22,6 +22,9 @@
 # the output, and the script fails when the result differs from the pin.
 
 set -euo pipefail
+# Without this, bash turns -e off inside $(...), so a function called there
+# (tree_sha256_of) would go on after a step that failed.
+shopt -s inherit_errexit
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 package="$(cd "$here/../.." && pwd)"

@@ -453,7 +453,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     transport when the agent component loads, and the global is replaced by one that
     refuses. Timers are the engine's, on wasi:clocks; secrets come from a `secrets`
     import that answers only for variables named on the host's command line.
-  - The host is Python on wasmtime's bindings (51.0.0, one wheel pinned by hash in
+  - The host is Python on wasmtime's bindings (51.0.0, one package, six platform wheels pinned by hash in
     `host/requirements.txt`), not Rust: SQLite is in Python's standard library and
     the host needs no long compile. A Rust host would give typed bindings; nothing
     found here needs one.

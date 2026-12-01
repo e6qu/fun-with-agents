@@ -38,7 +38,9 @@
 
 import { WorkspacePath, err, none, ok, some, utf8Decode, utf8Encode } from '@fwa/core';
 import type { EntryInfo, FsError, Option, Result, SyncFs } from '@fwa/core';
-import type { WasmModule } from '../wasm-api.ts';
+import { hasWasmHeader, Reader, WASM_HEADER_LENGTH } from '../wasm-api/reader.ts';
+import { wasm } from '../wasm-api/wasm-api.ts';
+import type { WasmModule } from '../wasm-api/wasm-api.ts';
 
 export const WASI_ABI = 'wasi_snapshot_preview1';
 const PAGE = 65536;
@@ -123,32 +125,9 @@ export interface WasiProgram {
   readonly memoryPages: { readonly initial: number; readonly maximum: number };
 }
 
-// --- the WebAssembly API as this file needs it (see wasm-api.ts for why it is hand-written) ---
-
+// An i32 arrives as a number and an i64 as a bigint.
 type ImportValue = number | bigint;
 type ImportFunction = (...args: ImportValue[]) => number | undefined;
-
-interface Api {
-  readonly Module: (new (bytes: Uint8Array) => WasmModule) & {
-    readonly exports: (module: WasmModule) => readonly { readonly name: string; readonly kind: string }[];
-  };
-  readonly Instance: new (module: WasmModule, imports: { readonly [module: string]: { readonly [name: string]: ImportFunction } }) => { readonly exports: { readonly [name: string]: unknown } };
-  readonly Memory: abstract new (...parameters: never[]) => { readonly buffer: ArrayBuffer };
-  readonly RuntimeError: abstract new (...parameters: never[]) => Error;
-}
-
-function isApi(value: unknown): value is Api {
-  if (typeof value !== 'object' || value === null) return false;
-  if (!['Module', 'Instance', 'Memory', 'RuntimeError'].every((name) => typeof Reflect.get(value, name) === 'function')) return false;
-  const module: unknown = Reflect.get(value, 'Module');
-  return typeof module === 'function' && typeof Reflect.get(module, 'exports') === 'function';
-}
-
-function api(): Api {
-  const candidate: unknown = Reflect.get(globalThis, 'WebAssembly');
-  if (isApi(candidate)) return candidate;
-  throw new Error('this host has no WebAssembly');
-}
 
 // --- reading and rewriting the binary ---
 
@@ -202,59 +181,6 @@ const CALLS: ReadonlyMap<string, string> = new Map([
   ['sock_shutdown', 'ii>i'],
 ]);
 
-class Reader {
-  private readonly bytes: Uint8Array;
-  at: number;
-  private readonly end: number;
-
-  constructor(bytes: Uint8Array, at: number, end: number) {
-    this.bytes = bytes;
-    this.at = at;
-    this.end = end;
-  }
-
-  get done(): boolean {
-    return this.at >= this.end;
-  }
-
-  byte(): number {
-    const value = this.bytes[this.at];
-    if (value === undefined || this.at >= this.end) throw new RangeError('the binary ends early');
-    this.at += 1;
-    return value;
-  }
-
-  /** An unsigned LEB128 integer of at most 32 bits. */
-  u32(): number {
-    let result = 0;
-    for (let shift = 0; shift < 35; shift += 7) {
-      const byte = this.byte();
-      result += (byte & 0x7f) * 2 ** shift;
-      if ((byte & 0x80) === 0) {
-        if (result > 0xffffffff) throw new RangeError('a number is out of range');
-        return result;
-      }
-    }
-    throw new RangeError('a number is too long');
-  }
-
-  name(): string {
-    const length = this.u32();
-    if (this.at + length > this.end) throw new RangeError('the binary ends early');
-    const decoded = utf8Decode(this.bytes.subarray(this.at, this.at + length));
-    this.at += length;
-    if (decoded.kind !== 'Text') throw new RangeError('a name is not UTF-8');
-    return decoded.text;
-  }
-
-  section(length: number): Reader {
-    if (this.at + length > this.end) throw new RangeError('a section runs past the end');
-    const inner = new Reader(this.bytes, this.at, this.at + length);
-    this.at += length;
-    return inner;
-  }
-}
-
 function leb(value: number): number[] {
   const out: number[] = [];
   let rest = value;
@@ -307,13 +233,10 @@ interface Inspected {
  * a memory the module defines itself.
  */
 function inspect(bytes: Uint8Array, limitPages: number, limitBytes: number): Inspected {
-  const header = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-  if (bytes.length < header.length || header.some((value, index) => bytes[index] !== value)) {
-    throw new Refuse({ kind: 'NotWasm', detail: 'it does not start with the WebAssembly header' });
-  }
+  if (!hasWasmHeader(bytes)) throw new Refuse({ kind: 'NotWasm', detail: 'it does not start with the WebAssembly header' });
   const types: string[] = [];
   let memory: Option<{ readonly from: number; readonly to: number; readonly initial: number; readonly maximum: number }> = none;
-  const reader = new Reader(bytes, header.length, bytes.length);
+  const reader = new Reader(bytes, WASM_HEADER_LENGTH, bytes.length);
   while (!reader.done) {
     const sectionStart = reader.at;
     const id = reader.byte();
@@ -363,7 +286,6 @@ function inspect(bytes: Uint8Array, limitPages: number, limitBytes: number): Ins
 
 /** Checks a binary and compiles it with its memory held to `memoryBytes`. Compiles on the calling thread. */
 export function prepareWasi(bytes: Uint8Array, memoryBytes: number): Result<WasiProgram, WasiRefusal> {
-  const wasm = api();
   let inspected: Inspected;
   try {
     inspected = inspect(bytes, Math.floor(memoryBytes / PAGE), memoryBytes);
@@ -468,7 +390,7 @@ function inodeOf(path: string): bigint {
   return hash;
 }
 
-function describeThrown(cause: unknown, wasm: Api): string {
+function describeThrown(cause: unknown): string {
   if (cause instanceof wasm.RuntimeError) return cause.message;
   if (cause instanceof RangeError) return `the stack was exhausted (${cause.message})`;
   if (cause instanceof Error) return `${cause.name}: ${cause.message}`;
@@ -481,7 +403,6 @@ function isStart(value: unknown): value is () => void {
 
 /** Runs a prepared command once, in a fresh instance, to its end. Never throws for anything the module does. */
 export function runWasi(program: WasiProgram, run: WasiRun): WasiEnd {
-  const wasm = api();
   const { fs } = run;
   let memory: Option<{ readonly buffer: ArrayBuffer }> = none;
   let pending: Pending = { kind: 'Running' };
@@ -1023,14 +944,8 @@ export function runWasi(program: WasiProgram, run: WasiRun): WasiEnd {
       const source = fs.stat(from.value);
       if (!source.ok) return errnoOf(source.error);
       if (from.value === to.value) return E.SUCCESS;
-      // As POSIX has it, renaming onto an existing file replaces it, and onto an empty directory likewise.
-      const target = fs.stat(to.value);
-      if (target.ok) {
-        if (source.value.kind === 'File' && target.value.kind === 'Directory') return E.ISDIR;
-        if (source.value.kind === 'Directory' && target.value.kind === 'File') return E.NOTDIR;
-        const removed = fs.remove(to.value);
-        if (!removed.ok) return errnoOf(removed.error);
-      }
+      // The view's rename replaces a file, or an empty directory, at the target in the same step, as POSIX has
+      // it, and fails without changing anything (onto a directory from a file: ISDIR, the reverse: NOTDIR).
       const renamed = fs.rename(from.value, to.value);
       return renamed.ok ? E.SUCCESS : errnoOf(renamed.error);
     },
@@ -1069,7 +984,7 @@ export function runWasi(program: WasiProgram, run: WasiRun): WasiEnd {
     start();
   } catch (cause) {
     const ended = settle();
-    return ended.kind === 'Some' ? ended.value : { kind: 'Trapped', detail: describeThrown(cause, wasm) };
+    return ended.kind === 'Some' ? ended.value : { kind: 'Trapped', detail: describeThrown(cause) };
   }
   const ended = settle();
   return ended.kind === 'Some' ? ended.value : { kind: 'Exited', code: 0 };

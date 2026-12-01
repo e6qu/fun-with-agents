@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 import { none, some } from '@fwa/core';
 import {
@@ -148,6 +149,24 @@ test('there is no in-memory mode', () => {
   assert.deepEqual(mustFail(openNodeSqlStore('')), { kind: 'InMemoryNotAllowed', path: '' });
   assert.equal(mustFail(openNodeSqlStore('file:facts?mode=memory&cache=shared')).kind, 'InMemoryNotAllowed');
   assert.equal(mustFail(openNodeSqlStore('/nonexistent-directory/for/facts.sqlite')).kind, 'OpenFailed');
+});
+
+// The handle is counted through /proc, so the check runs where /proc exists.
+test('a file that is not a database fails to open and leaves no handle open (22.8)', { skip: !existsSync('/proc/self/fd') }, () => {
+  const database = freshDatabase();
+  writeFileSync(database.path, 'this is plain text, not an SQLite database, and long enough to have a header'.repeat(8));
+  const handlesOn = (path: string): number =>
+    readdirSync('/proc/self/fd').filter((fd) => {
+      try {
+        return readlinkSync(`/proc/self/fd/${fd}`) === path;
+      } catch {
+        return false;
+      }
+    }).length;
+  const failed = mustFail(openNodeSqlStore(database.path));
+  assert.equal(failed.kind, 'OpenFailed');
+  assert.match(failed.kind === 'OpenFailed' ? failed.message : '', /not a database/);
+  assert.equal(handlesOn(database.path), 0);
 });
 
 test('each write is decided, appended to the log and projected', () => {
