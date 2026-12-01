@@ -17,7 +17,7 @@ import { runPython } from '@fwa/python';
 import type { PythonAssets } from '@fwa/python';
 import { QuickJs, describePluginRefusal, describeWasiEnd, describeWasiRefusal, prepareWasi, runPlugin, runWasi } from '@fwa/wasm-tools';
 import type { HostCallSettlement, StreamAnswer, WasiProgram, WasmModule } from '@fwa/wasm-tools';
-import { subtreeFs } from '@fwa/workspace-core';
+import { beneath, subtreeFs } from '@fwa/workspace-core';
 import { LimitHit, put, runShell } from '../shell/shell.ts';
 import { TEST_RUNNER_PROGRAM } from './test-runner.ts';
 import type { ShellTool, Sink } from '../shell/shell.ts';
@@ -360,7 +360,16 @@ export class ProcessRunner {
       this.nested = settled(inside);
       return inside;
     }
-    const result = this.queue.then(() => this.nested).then(() => this.start(request, prelude));
+    return this.inTurn(() => this.start(request, prelude));
+  }
+
+  /**
+   * Does `work` in a turn of its own among the programs, so that none runs
+   * while it does: a wheel being unpacked into a layer, which a program would
+   * otherwise see half written (S10).
+   */
+  inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(() => this.nested).then(work);
     this.queue = settled(result);
     return result;
   }
@@ -993,18 +1002,22 @@ export class ProcessRunner {
     if (options.python.kind === 'None') {
       return { end: { kind: 'Killed', detail: 'this host has no Python executor' }, stdout: empty, stderr: empty, value: none, changes: [] };
     }
+    // A program sees only the mount as `/workspace`; a working directory elsewhere is one it cannot be in.
+    const cwd = beneath(options.workspaceMount, request.cwd);
+    if (cwd.kind === 'None') {
+      return { end: { kind: 'Killed', detail: `the working directory ${request.cwd} is outside ${options.workspaceMount}, which a Python program sees as /workspace` }, stdout: empty, stderr: empty, value: none, changes: [] };
+    }
     const view = tracking(guarded(options.fs.view(request.layer), request.access, options.sitePackages));
     const sitePackages = subtreeFs(view.fs, options.sitePackages);
     // Shown to the interpreter only once a shared library is installed: a mount needs its directory to exist.
     const libraries = sitePackages.stat(SHARED_LIBRARIES);
-    const cwd = request.cwd === options.workspaceMount || !request.cwd.startsWith(`${options.workspaceMount}/`) ? WorkspacePath.root : WorkspacePath.parse(request.cwd.slice(options.workspaceMount.length));
     const run = await runPython({
       assets: options.python.value,
       workspace: subtreeFs(view.fs, options.workspaceMount),
       sitePackages,
       sharedLibraries: libraries.ok && libraries.value.kind === 'Directory' ? some(subtreeFs(sitePackages, SHARED_LIBRARIES)) : none,
       code,
-      cwd: typeof cwd === 'string' ? cwd : cwd.ok ? cwd.value : WorkspacePath.root,
+      cwd: cwd.value,
       limits: { wallMs: request.limits.wallMs, memoryBytes: request.limits.memoryBytes, outputBytes: request.limits.outputBytes },
       nowMs: options.now,
       hostCall: none,

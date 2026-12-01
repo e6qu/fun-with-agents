@@ -54,3 +54,14 @@ test('one changed byte in any of the three files is a hash mismatch that names t
     assert.notEqual(loaded.error.found, expected[asset]);
   }
 });
+
+test('the standard library kept is the one that was hashed, whatever the caller does to its array after (S8)', async () => {
+  const pinned = readPinnedBytes();
+  const stdlib = new Uint8Array(pinned.stdlib);
+  const loading = loadPythonAssets({ ...pinned, stdlib });
+  // The interpreter is still compiling: the check has been made, the bytes may not have been taken yet.
+  stdlib.fill(0);
+  const assets = await loading;
+  assert.ok(assets.ok);
+  assert.equal(hashBytes(assets.value.stdlib), PYODIDE_PINS.stdlib);
+});

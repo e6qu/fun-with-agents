@@ -42,6 +42,39 @@ function entryPath(entry: ZipEntry): Result<WorkspacePath, WheelInstallError> {
   return resolved.ok ? ok(resolved.value) : unsafe;
 }
 
+/** Every path an unpacking of a wheel may have made, relative to its target: what to clear after a failed one. */
+export interface WheelPaths {
+  readonly files: readonly WorkspacePath[];
+  /** Deepest first, so that each is emptied before its parent is tried. */
+  readonly directories: readonly WorkspacePath[];
+}
+
+/**
+ * The paths `installWheel` makes for `wheel`. An entry with an unsafe name is
+ * left out: the install stops there, before writing it.
+ */
+export function wheelPaths(wheel: Uint8Array): Result<WheelPaths, ZipError> {
+  const directory = readZipDirectory(wheel);
+  if (!directory.ok) return directory;
+  const files: WorkspacePath[] = [];
+  const directories = new Set<WorkspacePath>();
+  const addAncestors = (path: WorkspacePath): void => {
+    for (let at = path; at !== WorkspacePath.root; at = WorkspacePath.parent(at)) directories.add(at);
+  };
+  for (const entry of directory.value) {
+    const path = entryPath(entry);
+    if (!path.ok) continue;
+    if (entry.kind === 'Directory') {
+      addAncestors(path.value);
+    } else {
+      files.push(path.value);
+      addAncestors(WorkspacePath.parent(path.value));
+    }
+  }
+  const depth = (path: WorkspacePath): number => path.split('/').length;
+  return ok({ files, directories: [...directories].sort((a, b) => depth(b) - depth(a)) });
+}
+
 /**
  * Unpacks `wheel` into `target` and commits. A file that already exists is an
  * error: installing over an installed package is not something this does.

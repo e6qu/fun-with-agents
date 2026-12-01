@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { Sha256, WorkspacePath, hashBytes, textPayload, utf8Decode } from '@fwa/core';
+import { Count, EffectId, Millis, Sha256, WorkspacePath, hashBytes, textPayload, utf8Decode } from '@fwa/core';
+import type { ExecRequest } from '@fwa/core';
 import { NodeWorkspace } from '../src/index.ts';
 import { tempDirectory, workspaceOptions } from './support.ts';
 
@@ -16,6 +17,16 @@ const SITE = '/.agent/site-packages';
 function path(text: string): WorkspacePath {
   if (WorkspacePath.is(text)) return text;
   throw new Error(`not a path: ${text}`);
+}
+
+function must<T>(result: { ok: true; value: T } | { ok: false }): T {
+  if (result.ok) return result.value;
+  throw new Error('test value did not parse');
+}
+
+function utf8Text(bytes: Uint8Array): string {
+  const decoded = utf8Decode(bytes);
+  return decoded.kind === 'Text' ? decoded.text : '<binary>';
 }
 
 function wheelBytes(name = WHEEL): Uint8Array {
@@ -61,6 +72,25 @@ test('a wheel that cannot be unpacked whole leaves nothing behind', async () => 
   assert.equal(await exists(`${SITE}/.installed-wheels/${other}`), false);
   assert.equal(await exists(`${SITE}/.installed-wheels/${other}.partial`), false);
   assert.equal(await exists(`${SITE}/numpy`), false, 'what the failed install wrote is gone');
+});
+
+test('S10: a failed install after an interrupted one takes out what both wrote, directories included', async () => {
+  const wheel = wheelBytes();
+  assert.equal(rename(wheel, 'numpy-2.4.6.dist-info/RECORD', '../../../../../../../.RECORD'), 2);
+  const name = 'resumed-1.0-py3-none-any.whl';
+  // What an interrupted install of it left: its record, and directories of its own that this attempt finds already there.
+  const marker = await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(`${SITE}/.installed-wheels`) });
+  assert.ok(marker.kind === 'DirectoryMade' || (marker.kind === 'FsFailed' && marker.error.kind === 'AlreadyExists'));
+  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/.installed-wheels/${name}.partial`), content: textPayload(''), mode: 'Create' })).kind, 'Written');
+  for (const directory of ['numpy', 'numpy/linalg']) assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(`${SITE}/${directory}`) })).kind, 'DirectoryMade');
+
+  const reply = await workspace.installWheel({ layer: root, fileName: name, sha256: hashBytes(wheel), target: 'SitePackages', wheel });
+  assert.equal(reply.kind, 'InstallFailed');
+  assert.match(reply.kind === 'InstallFailed' ? reply.detail : '', /unsafe name/);
+  assert.equal(await exists(`${SITE}/numpy`), false, 'the directories the interrupted install made are gone too');
+  // So a later install finds nothing of it, and does not take what is left for someone else's files.
+  assert.equal(await exists(`${SITE}/.installed-wheels/${name}.partial`), false);
+  assert.equal(await exists(`${SITE}/.installed-wheels/${name}`), false);
 });
 
 test('S10: a wheel is checked, unpacked, recorded, and not unpacked twice', async () => {
@@ -124,4 +154,26 @@ test('S10: a shared library is unpacked into its own directory inside site-packa
   assert.equal(await exists(`${SITE}/libopenblas.so`), false, 'not among the packages');
   assert.equal(await exists(`${SITE}/.installed-wheels/${LIBRARY}`), true, 'recorded where every wheel is');
   assert.deepEqual(await workspace.installWheel({ layer: root, fileName: LIBRARY, sha256, target: 'DynamicLibraries', wheel: library }), { kind: 'AlreadyInstalled' });
+});
+
+test('S10: a program asked for while a wheel is being unpacked runs after it, and sees the whole package', async () => {
+  const fresh = await NodeWorkspace.open(workspaceOptions(tempDirectory('wheels-turn'), ''));
+  after(() => fresh.workspace.terminate());
+  const layer = fresh.root;
+  for (const directory of ['/.agent', SITE, '/workspace']) assert.equal((await fresh.workspace.fs({ kind: 'MakeDirectory', layer, path: path(directory) })).kind, 'DirectoryMade');
+  const wheel = wheelBytes();
+  const installing = fresh.workspace.installWheel({ layer, fileName: WHEEL, sha256: hashBytes(wheel), target: 'SitePackages', wheel });
+  const program: ExecRequest = {
+    execution: must(EffectId.parse('main#1:exec')),
+    layer,
+    cwd: path('/workspace'),
+    program: { kind: 'Python', code: 'import numpy\nprint(numpy.arange(4).sum())' },
+    access: { readable: [path('/')], writable: [path('/workspace')] },
+    limits: { wallMs: must(Count.parse(60_000)), memoryBytes: must(Count.parse(256 * 1024 * 1024)), outputBytes: must(Count.parse(64 * 1024)), hostCalls: must(Count.parse(1)) },
+    seed: { time: must(Millis.parse(1_700_000_000_000)), random: 1 },
+  };
+  const ran = await fresh.workspace.exec(program, () => undefined);
+  assert.equal((await installing).kind, 'Installed');
+  assert.deepEqual(ran.end, { kind: 'Exited', code: 0 }, utf8Text(ran.stderr));
+  assert.equal(utf8Text(ran.stdout), '6\n');
 });

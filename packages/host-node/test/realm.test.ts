@@ -169,6 +169,16 @@ test('Python runs in Pyodide against the same database, and reports what it chan
   assert.equal(text(read.content.bytes), 'from python');
 });
 
+test('a Python program asked to start outside the directory it sees as /workspace is not run (7.2)', async () => {
+  for (const cwd of ['/', '/workspacex', '/.agent']) {
+    const request = { ...exec(root, { kind: 'Python', code: 'open("/workspace/started", "w").write("ran")' }), cwd: path(cwd) };
+    const result = await workspace.exec(request, () => undefined);
+    assert.deepEqual(result.end, { kind: 'Killed', detail: `the working directory ${cwd} is outside /workspace, which a Python program sees as /workspace` });
+    assert.deepEqual(result.changes, []);
+  }
+  assert.equal((await fs({ kind: 'Stat', layer: root, path: path('/workspace/started') })).kind, 'FsFailed');
+});
+
 test('L1: a Python program sees and writes only the paths its agent may', async () => {
   for (const directory of ['/workspace/pub', '/workspace/pub/out', '/workspace/private']) {
     assert.equal((await fs({ kind: 'MakeDirectory', layer: root, path: path(directory) })).kind, 'DirectoryMade');

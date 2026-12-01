@@ -8,7 +8,7 @@ import type { StoredEntry } from '@fwa/workspace-core';
 
 import type { SqlRow } from './block-store.ts';
 
-export const SCHEMA_VERSION = '2';
+export const SCHEMA_VERSION = '3';
 
 /**
  * `layers.id` is the storage key that `entries.layer_id` refers to; the
@@ -57,6 +57,15 @@ export const SCHEMA: readonly string[] = [
      sealed TEXT,
      opened TEXT NOT NULL,
      dropped TEXT NOT NULL
+   ) WITHOUT ROWID`,
+  // What a rewind of a shared working tree changed back, kept with its reply so that the rewind asked
+  // again tells the other sessions the same (section 28). `paths` holds at most `SHARED_UNDONE_SHOWN`.
+  `CREATE TABLE shared_rewinds (key TEXT PRIMARY KEY, total INTEGER NOT NULL) WITHOUT ROWID`,
+  `CREATE TABLE shared_rewind_paths (
+     key TEXT NOT NULL,
+     seq INTEGER NOT NULL,
+     path TEXT NOT NULL,
+     PRIMARY KEY (key, seq)
    ) WITHOUT ROWID`,
 ];
 

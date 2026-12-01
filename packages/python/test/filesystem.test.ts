@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import type { FsError } from '@fwa/core';
+import type { FsError, SyncFs } from '@fwa/core';
 import { errnoOf, READ_PIECE_BYTES } from '../src/index.ts';
 import { countingSyncFs, createDiskSyncFs } from './support/disk-syncfs.ts';
 import { emptyTrees, MIB, run, temporaryDirectory, text, workspacePath } from './support/harness.ts';
@@ -169,6 +169,34 @@ test('listdir, stat, rename, replace, remove and rmdir behave as on a real files
   assert.equal(readFileSync(join(trees.workspaceDirectory, 'c.txt'), 'utf8'), 'b.');
   assert.equal(statSync(join(trees.workspaceDirectory, 'c.txt')).mode & 0o777, 0o600);
   assert.equal(statSync(join(trees.workspaceDirectory, 'sparse.bin')).size, 100003);
+});
+
+test('a rename the workspace refuses leaves the file it would have replaced in place (D4)', async (t) => {
+  const trees = emptyTrees(t);
+  writeFileSync(join(trees.workspaceDirectory, 'locked.txt'), 'locked');
+  writeFileSync(join(trees.workspaceDirectory, 'target.txt'), 'kept');
+  // A guarded view refuses a move out of a path the program may not write,
+  // after it would already have allowed removing the target on its own.
+  const refusing: SyncFs = {
+    ...trees.workspace,
+    rename: (from, to) =>
+      from === workspacePath('/locked.txt') ? { ok: false, error: { kind: 'ReadOnlyMount', path: from } } : trees.workspace.rename(from, to),
+  };
+  const result = await run({
+    workspace: refusing,
+    sitePackages: trees.sitePackages,
+    code: [
+      'import os',
+      'try:',
+      '    os.replace("locked.txt", "target.txt")',
+      'except OSError as error:',
+      '    import errno; print(errno.errorcode[error.errno])',
+      'print(open("target.txt").read(), sorted(os.listdir(".")))',
+    ].join('\n'),
+  });
+  assert.deepEqual(result.end, { kind: 'Exited', code: 0 }, text(result.stderr));
+  assert.equal(text(result.stdout), "EROFS\nkept ['locked.txt', 'target.txt']\n");
+  assert.equal(readFileSync(join(trees.workspaceDirectory, 'target.txt'), 'utf8'), 'kept');
 });
 
 test('a memory-mapped file reads from, and is flushed back to, the SyncFs', async (t) => {
