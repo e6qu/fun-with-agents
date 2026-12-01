@@ -345,7 +345,7 @@ about 24 to 29 on four cores):
   whose configuration the L4 check (M5) now refuses; the test's lead no longer holds
   the spawn tools. The second run had 907 of 910: three timing failures in
   `host-node/test/realm.test.ts` (a realm killed under load) and
-  `evals/test-node/server.test.ts` (a connection reset). Re-run alone, the realm
+  `evals/test-node/server.test.ts`, now `evals/test/server.test.ts` (a connection reset). Re-run alone, the realm
   file passed and the server file passed 5 of 5.
 - `pnpm run test:deno`: 277 passed, 0 failed.
 - `pnpm run test:browser`: 26 of 27; the failure was the kill test in `m1.test.ts`
@@ -683,3 +683,17 @@ these runs (load average about 1):
   there, except W4's (a function that did not exist) and W6's, whose test reads the
   workflow and failed on the workflow before the change.
 - `pnpm run budgets` was not run.
+
+## After the second pass
+
+Built after the second pass and reviewed by neither: named sandboxes (section 28:
+the sandbox's process, its socket and the sessions that share its realm), the Deno
+launcher's environment guard (`host-node/src/cli/deno-environment.ts`), and W1's
+limit on channels waiting for their token, which is tested and was not attacked.
+
+A review of the whole code on 2026-12-01 changed two things in CI, read and not run
+on GitHub: every action in the three workflows is named by a full commit id, with its
+release in a comment, so a moved tag cannot change what `evaluate.yml` (which is given
+the evaluation keys) or the labelling job (which may label) runs; and the
+protected-path check also runs when a pull request is edited, since moving one to
+another base branch is an edit and kept the old branch's verdict.
