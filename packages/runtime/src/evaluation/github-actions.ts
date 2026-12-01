@@ -131,7 +131,8 @@ export function githubActionsEvaluation(settings: GitHubActionsSettings, reposit
 
   const expect = <T>(what: string, codec: Codec<T>, answer: Answer): Result<T, Trouble> => {
     // The host's own trouble, or its limit on requests, passes; any other refusal will be the same next time.
-    if (answer.status !== 200) return err({ kind: answer.status >= 500 || answer.status === 429 || answer.status === 403 ? 'Transient' : 'Lasting', message: refusal(what, answer) });
+    const passing = answer.status >= 500 || answer.status === 429 || (answer.status === 403 && /rate limit/i.test(text(answer)));
+    if (answer.status !== 200) return err({ kind: passing ? 'Transient' : 'Lasting', message: refusal(what, answer) });
     const parsed = parseJson(codec, text(answer));
     return parsed.ok ? ok(parsed.value) : err({ kind: 'Lasting', message: `the repository host's answer to "${what}" does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` });
   };
@@ -185,6 +186,7 @@ export function githubActionsEvaluation(settings: GitHubActionsSettings, reposit
     // The host answers with a redirect to where the archive is kept; the proxy follows it as a request of its own (E3).
     const downloaded = await send('GET', `${repo}/actions/artifacts/${String(artifact.id)}/zip`, '', none, caller);
     if (!downloaded.ok) return downloaded.error.kind === 'Transient' ? { kind: 'Pending' } : failed(`the artifact ${name} could not be downloaded: ${downloaded.error.message}`);
+    if (downloaded.value.status >= 500) return { kind: 'Pending' };
     if (downloaded.value.status !== 200) return failed(refusal(`download the artifact ${name}`, downloaded.value));
     const archive = downloaded.value.bytes;
     const directory = readZipDirectory(archive);
