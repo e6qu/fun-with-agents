@@ -5,9 +5,10 @@
 // workspace filesystem.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { DEFAULT_EXAMPLE, exampleConfig } from '@fwa/evals';
-import { host, hostFails, script, session, tempDirectory, testBuild, toolResults, writeConfig } from './support.ts';
+import { HOST, host, hostFails, script, session, tempDirectory, testBuild, toolResults, writeConfig } from './support.ts';
 
 const config = exampleConfig(DEFAULT_EXAMPLE);
 
@@ -44,6 +45,52 @@ test('P5: the realm component imports its database and WASI, and no network; onl
   assert.ok(!realm.some((name) => name.startsWith('wasi:http') || name.startsWith('wasi:sockets')), realm.join(', '));
   assert.ok(agent.some((name) => name.startsWith('wasi:http/outgoing-handler')));
   assert.ok(!agent.some((name) => name.startsWith('wasi:sockets')));
+});
+
+// What a component's connection lets it reach besides the database it opened: the host's own class, given the
+// statements a component could send through `exec`. Run in Python, without a component, since the boundary is there.
+const ATTACHING = String.raw`
+import importlib.util, json, os, sqlite3, sys
+spec = importlib.util.spec_from_file_location('host', sys.argv[1])
+host = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
+directory = sys.argv[2]
+agent = sqlite3.connect(os.path.join(directory, 'session.sqlite'))
+agent.execute('CREATE TABLE events (body TEXT)')
+agent.execute("INSERT INTO events VALUES ('the agent wrote this')")
+agent.commit()
+agent.close()
+realm = host.Databases(os.path.join(directory, 'workspace'), lambda name: name in host.REALM_DATABASES)
+os.makedirs(os.path.join(directory, 'workspace'))
+connection = realm.connection(realm.open('workspace.sqlite'))
+out = {'open': realm.open('../session.sqlite')}
+for name, statement in [
+    ('attach', "ATTACH DATABASE '" + os.path.join(directory, 'session.sqlite') + "' AS agent"),
+    ('vacuum', "VACUUM INTO '" + os.path.join(directory, 'copied.sqlite') + "'"),
+]:
+    try:
+        connection.executescript(statement)
+        out[name] = 'ran'
+    except sqlite3.Error as error:
+        out[name] = 'refused: ' + str(error)
+try:
+    out['read'] = connection.execute('SELECT body FROM agent.events').fetchall()
+except sqlite3.Error as error:
+    out['read'] = 'refused: ' + str(error)
+out['files'] = sorted(os.listdir(directory))
+print(json.dumps(out))
+`;
+
+test('P5, section 11 on wasmtime: a component opens only its own databases, and no statement it runs can attach another file (second review, W9)', () => {
+  const directory = tempDirectory('attach');
+  const ran = spawnSync('python3', ['-I', '-B', '-c', ATTACHING, HOST, directory], { encoding: 'utf8', timeout: 60_000 });
+  assert.equal(ran.status, 0, ran.stderr);
+  const out = JSON.parse(ran.stdout) as { readonly [name: string]: unknown };
+  assert.equal(out['open'], 'this component may not open a database called "../session.sqlite"');
+  assert.match(String(out['attach']), /^refused: /);
+  assert.match(String(out['vacuum']), /^refused: /);
+  assert.match(String(out['read']), /^refused: /);
+  assert.deepEqual(out['files'], ['session.sqlite', 'workspace'], 'nothing was written outside the realm directory');
 });
 
 test('P5: programs have no executor in the component and say so; the shell built-ins work; the egress proxy decides inside the agent', { timeout: 900_000 }, async () => {
