@@ -226,3 +226,17 @@ test('the evaluation workflow names its runs, takes its inputs and uploads its v
   assert.match(workflow, /^on:\n {2}workflow_dispatch:\n/m);
   assert.match(workflow, /if: github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/);
 });
+
+test('17.2, D19: nothing runs as the candidate\'s user while it can still read the default branch\'s checkout, and its package manager is not the candidate\'s choice (second review, W6)', () => {
+  const workflow = readFileSync(new URL('../../../.github/workflows/evaluate.yml', import.meta.url), 'utf8');
+  const steps = [...workflow.matchAll(/^ {6}- name: (.*)$/gm)].map((match) => match[1] ?? '');
+  const closed = steps.indexOf("Close the default branch's checkout to that user");
+  const installed = steps.indexOf("Install the candidate's dependencies as that user");
+  assert.ok(closed >= 0 && installed >= 0);
+  // The install has the network and, before this order, could read the held-out tasks and the graders.
+  assert.ok(closed < installed, 'the checkout is closed before the candidate is installed');
+  // pnpm otherwise runs the version the candidate's package.json names, fetched for the purpose: code of the candidate's choosing.
+  const runsAsCandidate = workflow.split('\n').filter((line) => line.includes('sudo -u "$CANDIDATE_USER"') && line.includes(' pnpm '));
+  assert.ok(runsAsCandidate.length >= 2);
+  for (const line of runsAsCandidate) assert.match(line, /--ignore-scripts --ignore-pnpmfile --config\.manage-package-manager-versions=false/);
+});

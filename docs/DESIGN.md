@@ -1059,6 +1059,11 @@ stripping types). The code runs in QuickJS inside the workspace and sees a gener
   modules, its binaries and its database directory, since Node's permission model
   also governs loading modules. Not the rest of the repository: what the realm can
   read, an escaped program can read.
+- No role writes `/self`, `/tools` or `/.agent`, whatever its path rules say: the
+  last holds what the host's own tools write (installed packages, where fetched
+  directories came from, offloaded output). A program that could write
+  `site-packages` could leave code that every later Python program in the layer
+  runs at start, and S10 keeps installing to the host-side tool.
 - Agents sharing a workspace share a trust domain (D15).
 - Subagents and plugins can never hold more policy grants than their parent.
 - Model access from the browser is configured as either `relay` or `local-key`. There
@@ -1598,9 +1603,14 @@ How the steps are carried out:
     candidate that changes anything a proposal may not change, checks each file
     against its object id, installs and runs both sides in processes of their own and
     writes the verdict, which the session later reads. A harness that stops without a
-    verdict is started again, three times at most. With `SameUser` isolation the
+    verdict is started again, three times at most. The agent's processes are given
+    `PATH` and no other variable: the harness was started with the session's
+    environment, which holds the session's secrets. With `SameUser` isolation the
     agent's processes run as the operator's user during the evaluation and could read
-    the held-out tasks; `OtherUser` runs them as another user, as CI does.
+    the held-out tasks, the operator's files and the session process's environment,
+    the repository's credential among them; `OtherUser` runs them as another user, as
+    CI does. Neither restricts their network, which is for the machine to do: CI cuts
+    it, and only there is the condition of 17.2 on the prompts assured.
 - **Submission.** A pull request is opened only when every aspect has a completed
   review, no blocking finding is unresolved, the report's claims audit passed, the
   trajectory audit found nothing, and the evidence is accepted (17.3). Rejected or
@@ -1987,7 +1997,17 @@ conversations they cite.
   client too slow is ended with the reason and may follow again on the same
   connection. The server sends no pings and closes no idle connection; it answers
   a ping. The framing (RFC 6455) is written here, with no extension and no
-  subprotocol agreed, text messages only, and messages of at most 1 MiB.
+  subprotocol agreed, text messages only, and messages of at most 1 MiB, in at
+  most 64 frames. A ping is not answered while more than 64 KiB waits to be
+  sent to that client.
+- **On Cloudflare** the agent object's WebSocket carries the browser host's
+  encodings, and the same rules hold: the first message is `Hello` with the
+  token, a binding of the agent's Worker (`CLIENT_TOKEN`) compared by digest;
+  a socket that sends anything else first is closed with 1008; the session is
+  not opened for a socket until it has presented the token; and an upgrade from
+  another origin is refused with 403. Whether a socket presented the token is
+  in its attachment, so it outlives the instance. There is no deadline for the
+  `Hello`: the object has one alarm, for its timers.
 - **The terminal is a view.** It shows the conversation's program runs from its
   events: what was run, the output, and whether it exited with 0 (any other ending
   is in the first line of the output, as the model was shown it). A run's output is

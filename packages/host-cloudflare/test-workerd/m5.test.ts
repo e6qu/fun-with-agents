@@ -12,9 +12,10 @@
 // not fit.
 
 import assert from 'node:assert/strict';
+import { request } from 'node:http';
 import { after, before, test } from 'node:test';
 import { call, reply, say } from '@fwa/evals';
-import { NUMPY_WHEEL, SLOW_URL, SessionClient, WHEEL_BASE, startHost, stops } from './support/host.ts';
+import { CLIENT_TOKEN, NUMPY_WHEEL, SLOW_URL, SessionClient, WHEEL_BASE, openSocket, startHost, stops } from './support/host.ts';
 import type { Host, LoggedEvent } from './support/host.ts';
 
 let host: Host;
@@ -173,6 +174,47 @@ test('21.4, A4 on Cloudflare: a client follows the main conversation live over t
   const all = follow.received.map((received) => (received.kind === 'Frame' ? (JSON.parse(received.frame) as { kind: string; event?: { event: { kind: string } } }) : undefined));
   assert.ok(all.some((frame) => frame?.event?.event.kind === 'stopped'), 'with more credit, the rest of the turn arrives');
   client.post({ kind: 'Unfollow', follow: follow.id });
+});
+
+/** Sends `messages` on a fresh socket to `session`, and says how the socket ended, or that it was still open after a while, and what came back. */
+async function bareSocket(session: string, messages: readonly string[]): Promise<{ readonly closed: number | 'open'; readonly received: string[] }> {
+  const socket = await openSocket(host.origin(), session);
+  const received: string[] = [];
+  socket.addEventListener('message', (event) => received.push(String(event.data)));
+  const closed = new Promise<number>((resolve) => socket.addEventListener('close', (event) => resolve(event.code)));
+  for (const message of messages) socket.send(message);
+  const ended = await Promise.race([closed, new Promise<'open'>((resolve) => setTimeout(() => resolve('open'), 3000))]);
+  socket.close();
+  return { closed: ended, received };
+}
+
+test('21.4 on Cloudflare: a client must present the token first; without it, or from another origin, nothing is read and nothing is opened (second review, W8)', { timeout: 180_000 }, async () => {
+  const before = (await client.log()).length;
+  const send = JSON.stringify({ id: 1, call: { kind: 'Send', body: JSON.stringify({ text: 'from nobody', priority: 'Next' }) } });
+  const session = JSON.stringify({ id: 2, call: { kind: 'Session' } });
+  // No Hello: the call is not answered and the socket is closed as a policy violation.
+  assert.deepEqual(await bareSocket('m5', [send, session]), { closed: 1008, received: [] });
+  // The wrong token, then calls.
+  assert.deepEqual(await bareSocket('m5', [JSON.stringify({ kind: 'Hello', token: 'not-the-token-not-the-token-not-the-token' }), send, session]), { closed: 1008, received: [] });
+  // Nothing of it reached the agent.
+  assert.equal((await client.log()).length, before);
+  // A page of another origin is refused before the upgrade.
+  const crossOrigin = await new Promise<number>((resolve, reject) => {
+    const target = new URL(`${host.origin()}/sessions/m5/connect`);
+    const asked = request({ host: target.hostname, port: target.port, path: target.pathname, headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', origin: 'https://attacker.example' } });
+    asked.on('response', (response) => resolve(response.statusCode ?? 0));
+    asked.on('upgrade', (response, socket) => {
+      socket.destroy();
+      resolve(response.statusCode ?? 0);
+    });
+    asked.on('error', reject);
+    asked.end();
+  });
+  assert.equal(crossOrigin, 403);
+  // With the token, the calls behind it are answered.
+  const admitted = await bareSocket('m5', [JSON.stringify({ kind: 'Hello', token: CLIENT_TOKEN }), session]);
+  assert.equal(admitted.closed, 'open');
+  assert.match(admitted.received[0] ?? '', /^\{"id":2,"reply":\{"kind":"Ok"/);
 });
 
 test('section 11 on Cloudflare: a Python program reaches no network and no process, by its library or by reaching into JavaScript', { timeout: 180_000 }, async () => {

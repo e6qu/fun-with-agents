@@ -17,6 +17,13 @@ export const CLOSE_POLICY_VIOLATION = 1008;
 export const CLOSE_TOO_BIG = 1009;
 export const CLOSE_SERVER_ERROR = 1011;
 
+/**
+ * The most frames one message may arrive in. Browsers send a text message as one
+ * frame. Without a limit, empty fragments cost a client six bytes each and the
+ * server a part to hold, so the size limit alone does not bound the work.
+ */
+export const MAX_FRAGMENTS = 64;
+
 const OPCODES = { continuation: 0x0, text: 0x1, binary: 0x2, close: 0x8, ping: 0x9, pong: 0xa } as const;
 
 /** What one or more of the client's frames amount to. */
@@ -104,6 +111,9 @@ export function readFrames(input: Uint8Array, state: ReadState, maxMessageBytes:
     if (control && (!fin || length > 125)) return fail(CLOSE_PROTOCOL_ERROR, 'a control frame is fragmented or longer than 125 bytes');
     const held = assembly.kind === 'Some' ? assembly.value.size : 0;
     if (!control && held + length > maxMessageBytes) return fail(CLOSE_TOO_BIG, `a message is larger than ${maxMessageBytes} bytes`);
+    if (opcode === OPCODES.continuation && assembly.kind === 'Some' && assembly.value.parts.length >= MAX_FRAGMENTS) {
+      return fail(CLOSE_POLICY_VIOLATION, `a message is in more than ${MAX_FRAGMENTS} frames`);
+    }
     if (input.length - at < header + 4 + length) break;
 
     const mask = input.subarray(at + header, at + header + 4);

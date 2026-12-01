@@ -4,8 +4,9 @@
 // the object's own SQLite. The workspace realm is a facet of the object,
 // loaded with outbound network disabled. Outbound requests go through the
 // egress Worker, which alone holds the secrets (24.4), by service binding.
-// Clients speak the protocol of 21.4 over hibernating WebSockets, and timers
-// are backed by the object's alarm.
+// Clients speak the protocol of 21.4 over hibernating WebSockets, each of
+// which presents the client token first, and timers are backed by the
+// object's alarm.
 //
 // There is no start other than recovery (K2): the first request, socket
 // message or alarm that reaches a new instance opens the session from its log.
@@ -17,14 +18,14 @@ import { relayEgressProxy } from '@fwa/egress';
 import { selfBundle } from '@fwa/host-browser/messages';
 import { SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import type { HostProfile } from '@fwa/host-node/assemble';
-import { ClientService, NoticeFanout, RealmClient, sqlStore } from '@fwa/runtime';
+import { ClientService, NoticeFanout, RealmClient, sqlStore, tokenDigest, tokenMatches } from '@fwa/runtime';
 import type { ModelProvider, OpenedRealm, Session, Telemetry } from '@fwa/runtime';
 import { wasmModuleFrom } from '@fwa/wasm-tools';
 import { upgraded, webSocketPair } from '../platform/platform.ts';
 import type { Fetcher, ObjectNamespace, PlatformWebSocket, WorkerLoader } from '../platform/platform.ts';
 import { objectStoreConnection, projectMemoryStore } from '../store/object-sql.ts';
 import { alarmTimers } from './alarm-timers.ts';
-import { attach, attachmentOf, closeSocket, serveSocket } from './client-socket.ts';
+import { admit, attach, attachmentOf, closeSocket, serveSocket, socketHello } from './client-socket.ts';
 import { facetRealm } from './facet-realm.ts';
 import { EGRESS_CALLER_ORIGIN, EGRESS_ORIGIN } from '../egress/egress-names.ts';
 import { deployment } from './fwa-deployment.js';
@@ -39,6 +40,11 @@ export interface AgentEnv {
   readonly EGRESS_TOKEN: string;
   /** The configuration, as JSON text: the same file the egress Worker is given. */
   readonly CONFIG: string;
+  /**
+   * The token every client presents as its first message (21.4), at least 32
+   * characters. It opens the sessions of this deployment and nothing upstream.
+   */
+  readonly CLIENT_TOKEN: string;
 }
 
 /** What this host runs of the build (P7): no WASI tools (7.1), and the compiled Python packages it was deployed with (7.2). */
@@ -51,6 +57,20 @@ const noTelemetry: Telemetry = { span: () => undefined };
 
 /** Where a session's object is asked for: `/sessions/<name>/connect`. */
 const SESSION_PATH = /^\/sessions\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/connect$/;
+
+/** The WebSocket close codes for a client that broke the protocol and for a session that failed (RFC 6455, 7.4.1). */
+const CLOSE_POLICY_VIOLATION = 1008;
+const CLOSE_SERVER_ERROR = 1011;
+
+/**
+ * A WebSocket is not covered by CORS: a page on any site may open one. The
+ * token is the control; a page from another origin is refused before that as
+ * well. A client that is not a browser sends no `Origin`.
+ */
+function crossOrigin(request: Request): boolean {
+  const origin = request.headers.get('origin');
+  return origin !== null && origin !== new URL(request.url).origin;
+}
 
 interface Opened {
   readonly session: Session;
@@ -67,6 +87,9 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
   return class Agent extends DurableObject<AgentEnv> {
     private opening: Promise<Opened> | undefined;
     private readonly clients = new Map<PlatformWebSocket, (message: string) => void>();
+    /** For each socket of this instance that has sent its first message: whether that was the token. */
+    private readonly admissions = new Map<PlatformWebSocket, Promise<boolean>>();
+    private expected: Promise<Uint8Array> | undefined;
 
     private diagnostics(text: string): void {
       console.log(`[agent] ${text}`);
@@ -174,23 +197,56 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
       const match = SESSION_PATH.exec(new URL(request.url).pathname);
       if (match === null || match[1] === undefined) return new Response('not found', { status: 404 });
       if (request.headers.get('upgrade') !== 'websocket') return new Response('the client protocol is spoken over a WebSocket here', { status: 426 });
+      if (crossOrigin(request)) return new Response("a WebSocket is accepted only from a page of this deployment's own origin", { status: 403 });
       const name = match[1];
-      // Opened before the socket is accepted: a session that cannot open is refused, not left silent.
-      const opened = await this.open(name);
+      // Nothing is opened for a socket until it has presented the token: the session is opened after its Hello.
       const { client, server } = webSocketPair();
       // Accepted for hibernation: the platform keeps it open while this instance is evicted.
       this.ctx.acceptWebSocket(server);
       attach(server, name);
-      this.clients.set(server, serveSocket(server, opened.service, (text) => this.diagnostics(text)));
       return upgraded(client);
+    }
+
+    /** Whether `message`, the first a socket sent, is the Hello with the client token. Compared by digest, as over HTTP. */
+    private async hello(message: string): Promise<boolean> {
+      this.expected ??= tokenDigest(this.env.CLIENT_TOKEN);
+      const parsed = parseJson(socketHello, message);
+      return parsed.ok && (await tokenMatches(parsed.value.token, await this.expected));
     }
 
     async webSocketMessage(socket: PlatformWebSocket, message: unknown): Promise<void> {
       if (typeof message !== 'string') return;
+      const attached = attachmentOf(socket);
+      if (attached === undefined) {
+        socket.close(CLOSE_POLICY_VIOLATION, 'this socket was not accepted for a session');
+        return;
+      }
+      if (!attached.admitted) {
+        const admission = this.admissions.get(socket);
+        if (admission === undefined) {
+          // The first message, and only as Hello. What the client sends behind it waits for this check.
+          const checked = this.hello(message);
+          this.admissions.set(socket, checked);
+          if (!(await checked)) {
+            socket.close(CLOSE_POLICY_VIOLATION, 'the first message must be Hello with the token this deployment was given');
+            return;
+          }
+          admit(socket, attached.session);
+          return;
+        }
+        if (!(await admission)) return;
+      }
       let serve = this.clients.get(socket);
       if (serve === undefined) {
-        // A socket an earlier instance accepted. The session is opened again from its log (K2).
-        const opened = await this.open(attachmentOf(socket)?.session);
+        // A socket that has just presented the token, or one an earlier instance served: the session is opened, from its log (K2).
+        let opened: Opened;
+        try {
+          opened = await this.open(attached.session);
+        } catch (cause) {
+          this.diagnostics(`the session ${attached.session} could not be opened: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}`);
+          socket.close(CLOSE_SERVER_ERROR, 'the session could not be opened; see the diagnostics');
+          return;
+        }
         serve = this.clients.get(socket) ?? serveSocket(socket, opened.service, (text) => this.diagnostics(text));
         this.clients.set(socket, serve);
       }
@@ -200,6 +256,7 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
     async webSocketClose(socket: PlatformWebSocket): Promise<void> {
       const serve = this.clients.get(socket);
       this.clients.delete(socket);
+      this.admissions.delete(socket);
       if (serve !== undefined) closeSocket(serve, socket);
       try {
         socket.close(1000, 'closed');

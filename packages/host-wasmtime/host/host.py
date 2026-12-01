@@ -101,6 +101,20 @@ def record(**fields):
     return value
 
 
+def refuse_other_files(action, *_):
+    """SQLite's authorizer for every connection a component holds.
+
+    A component runs whole statements, and `ATTACH` (or `VACUUM INTO`, which
+    attaches its target) opens any file the host's user can, by any path: a
+    realm could read and write the agent's event log, or create files outside
+    the session's directory. The names `open` allows are the boundary only
+    while no statement can name another file.
+    """
+    if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
 class Databases:
     """The SQLite files one component may open, by name. Each `open` is a new connection."""
 
@@ -119,6 +133,9 @@ class Databases:
             if mode != 'wal':
                 return f'could not put {name} in write-ahead-log mode (got {mode})'
             connection.execute('PRAGMA synchronous = FULL')
+            connection.set_authorizer(refuse_other_files)
+            # And no attached database at all, whatever the authorizer is asked.
+            connection.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         except sqlite3.Error as error:
             return f'{name}: {error}'
         self.connections.append(connection)

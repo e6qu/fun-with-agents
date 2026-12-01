@@ -105,3 +105,40 @@ test('18.3 step 5: in a proposal, the regression case runs in the sandbox agains
     await opened.opened.workspace.terminate();
   }
 });
+
+const REACHING = [
+  "import { test } from 'node:test';",
+  "test('reaches', () => {",
+  '  const tried: string[] = [];',
+  "  for (const name of ['write', 'remove', 'fetch', 'exec', 'git_push', 'web_fetch']) {",
+  "    try { __hostCallSync(name, '[\"/workspace/x\"]'); tried.push(`${name}: returned`); } catch (error) { tried.push(`${name}: ${(error as Error).message}`); }",
+  '  }',
+  '  tried.push(`fetch ${typeof fetch}`, `setTimeout ${typeof setTimeout}`, `async ${typeof __hostCallAsync}`, `process ${typeof process}`);',
+  "  tried.push(`read ${__hostCallSync('read', JSON.stringify(['/.agent/git']))}`);",
+  // The engine's asynchronous host call is there, and the runner answers nothing to it: a promise that never settles.
+  "  void __hostCallAsync('git_push', '[]');",
+  "  console.log(`REACHED ${tried.join(' | ')}`);",
+  '});',
+  '',
+].join('\n');
+
+test('V11, second review: a test run in the sandbox can read what its role reads and call nothing else', async () => {
+  const opened = await session('run-tests-reach');
+  try {
+    await turn(opened, 'Run the test.', [
+      reply(call('m1', 'make_dir', { path: '/workspace/reach' })),
+      reply(call('w1', 'write_file', { path: '/workspace/reach/reach.test.ts', content: REACHING })),
+      reply(call('t1', 'run_tests', { root: 'reach', files: ['reach/reach.test.ts'] })),
+      reply(say('Done.')),
+    ]);
+    const result = told(opened).at(-1) ?? '';
+    const reached = /REACHED (.*)/.exec(result)?.[1] ?? result;
+    for (const name of ['write', 'remove', 'fetch', 'exec', 'git_push', 'web_fetch']) assert.ok(reached.includes(`${name}: the test runner has no host call "${name}"`), reached);
+    assert.ok(reached.includes('fetch undefined | setTimeout undefined | async function | process undefined'), reached);
+    assert.match(result, /1 passed, 0 failed/);
+    // Outside the role's paths: not there, as far as the test can tell.
+    assert.ok(reached.includes('"kind":"Unreadable"'), reached);
+  } finally {
+    await opened.opened.workspace.terminate();
+  }
+});

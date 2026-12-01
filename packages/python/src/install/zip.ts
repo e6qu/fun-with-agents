@@ -163,7 +163,11 @@ export async function extractZipEntry<E>(
   const data = archive.subarray(entry.dataOffset, entry.dataOffset + entry.compressedSize);
   let crc = 0xffffffff;
   let size = 0;
-  const take = (piece: Uint8Array): Result<true, E> => {
+  // An entry that inflates past the size its directory records is refused there, not once it has all been
+  // handed out: a few megabytes of deflated zeros inflate to gigabytes.
+  const overrun = (): Result<true, ZipError> => err({ kind: 'Corrupt', name: entry.name, detail: `more than the ${entry.size} bytes the directory says` });
+  const take = (piece: Uint8Array): Result<true, E | ZipError> => {
+    if (size + piece.length > entry.size) return overrun();
     crc = crc32Update(crc, piece);
     size += piece.length;
     return sink(piece);
