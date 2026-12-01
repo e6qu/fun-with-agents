@@ -234,12 +234,21 @@ export class Session {
     if (store.getActor(MAIN_AGENT).kind === 'None') {
       store.putActor({ id: MAIN_AGENT, kind: 'Agent', spec: actorSpec.encode({ kind: 'Root', layer: this.deps.initialLayer }), createdAt: this.deps.timers.now() });
     }
-    // Parents are created before their children, so every child finds its parent's parameters.
+    // A child's parameters are narrowed from its parent's, so a parent is adopted first. The order is
+    // taken from the specs, not from creation times, which a clock that stepped back would reorder.
+    const records = new Map(store.listActors().map((record) => [record.id, record]));
     const created: { start(): void }[] = [];
-    for (const record of store.listActors()) {
-      if (record.kind === 'Agent') created.push(this.adopt(record));
-      else if (record.kind === 'Workflow') created.push(this.adoptWorkflow(record));
-    }
+    const adopted = new Set<string>();
+    const adoptInOrder = (record: ActorRecord): void => {
+      if (adopted.has(record.id) || (record.kind !== 'Agent' && record.kind !== 'Workflow')) return;
+      adopted.add(record.id);
+      const spec = parseJson(actorSpec, record.spec);
+      if (!spec.ok) throw new Error(`actor "${record.id}": its stored spec does not parse at ${spec.error.path}`);
+      const parent = spec.value.kind === 'Child' ? records.get(spec.value.parent) : spec.value.kind === 'Workflow' ? records.get(spec.value.spawner) : undefined;
+      if (parent !== undefined) adoptInOrder(parent);
+      created.push(record.kind === 'Agent' ? this.adopt(record) : this.adoptWorkflow(record));
+    };
+    for (const record of records.values()) adoptInOrder(record);
     for (const runner of created) runner.start();
   }
 

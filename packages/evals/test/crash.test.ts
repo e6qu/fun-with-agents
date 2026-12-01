@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { agentProcess } from '@fwa/host-node/testing';
-import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
+import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider, scriptedProviderByAgent } from '../src/index.ts';
 import type { ScriptedReply } from '../src/index.ts';
 import { log, open, readFile, settled, tempDirectory } from './support.ts';
 
@@ -127,5 +127,43 @@ test('K7: recovery that keeps failing at one event halts the agent once, after t
     assert.equal(rows().length, before.length + 1);
   } finally {
     database.close();
+  }
+});
+
+test('K2, L4: a child recorded at an earlier time than its parent, as a clock that stepped back records it, is still started after its parent', async () => {
+  const brief = {
+    role: 'implementer',
+    objective: 'Say that nothing needs doing.',
+    context: [{ kind: 'Note', text: 'There is nothing to change.' }],
+    boundaries: { kind: 'WriteScope', paths: ['/workspace/lib'] },
+    output: { kind: 'Text' },
+    acceptance: [{ kind: 'Executable', name: 'nothing', language: 'Python', code: 'pass' }],
+    step_cap: 4,
+    budget: { tokens: 100000, spend_micro_usd: 2000000, wall_ms: 120000 },
+  };
+  const script = {
+    main: [reply(call('m1', 'spawn', brief)), reply(call('m2', 'wait', { children: ['main.1'] })), reply(say('Done.'))],
+    'main.1': [reply(say('Nothing to do.'))],
+  };
+  const directory = tempDirectory('clock-back');
+  const first = await open(directory, config, scriptedProviderByAgent('anthropic', script).provider);
+  try {
+    first.session.send('Use a subagent.', 'Next');
+    assert.deepEqual((await settled(first, 90_000)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    assert.deepEqual(first.session.agentIds(), ['main', 'main.1']);
+  } finally {
+    await first.workspace.terminate();
+  }
+  const database = new DatabaseSync(join(directory, 'session.sqlite'));
+  try {
+    database.prepare("UPDATE actors SET created_at = (SELECT created_at FROM actors WHERE id = 'main') - 60000 WHERE id = 'main.1'").run();
+  } finally {
+    database.close();
+  }
+  const reopened = await open(directory, config, scriptedProviderByAgent('anthropic', script).provider);
+  try {
+    assert.deepEqual(reopened.session.agentIds(), ['main', 'main.1']);
+  } finally {
+    await reopened.workspace.terminate();
   }
 });
