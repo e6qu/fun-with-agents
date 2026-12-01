@@ -587,8 +587,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 - **A spawn past the spawn count or depth bound stops the agent** (R2), like any other
   bound. A spawn that asks for more budget or write scope than its parent has is
   denied, and the parent continues.
-- **A delegated agent's stopping hooks do not run when it has executable acceptance
-  checks**: the checks decide. The hook's `acceptance` input is always empty.
+- **A delegated agent's stopping hooks do not run**: every brief has at least one
+  acceptance check (executable or model-judged), and the checks decide how the task
+  ends. The hook's `acceptance` input is always empty.
 - **A workflow's budget must cover every node's share times its retries plus one**,
   so a retry can never exceed what was set aside.
 - **A retried workflow node runs as a new agent** (`<node>-r1`), with a fresh layer and
@@ -605,6 +606,12 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   model blocks.** The realm answers it with the public `fs.constants` and nothing else.
 - **Tool names use underscores** (`facts_assert`, `self_state`) where DESIGN.md writes
   dots: both vendors restrict tool names to letters, digits, underscores and hyphens.
+- **No tool may be named `search` or `describe`**: in code mode those names are the
+  discovery functions on `tools` (T4). A session with such a tool is not opened.
+- **A third-party object schema with no properties** is read as `unknown` below the
+  top level, so the model is offered any value there rather than a closed empty
+  object. At the top level it stays an empty structure, because a tool's input must
+  be one: a tool whose whole input is a free-form object is offered with no arguments.
 - **The purity checker** (`scripts/check-core.ts`) allows type assertions in exactly
   one file, the generic codec combinators.
 - **An executable acceptance check names the tool it runs with**, runs alone, and may

@@ -3,6 +3,8 @@
 // again, from a log alone. Nothing here asks anything.
 
 import type { HookName } from '../base/brand.ts';
+import { none, some } from '../base/result.ts';
+import type { Option } from '../base/result.ts';
 import type { AgentEvent } from '../agent/events.ts';
 import { assistantText } from '../agent/context.ts';
 import { parseVerdict } from '../delegation/judge.ts';
@@ -113,11 +115,11 @@ function agreement(pairs: readonly Pair[], thresholds: YesNoThresholds): Agreeme
 }
 
 /** The probability of "yes" a record holds, when the service gave one. */
-function yesOf(record: DecisionRecord): Probability | undefined {
+function yesOf(record: DecisionRecord): Option<Probability> {
   const outcome = record.outcome;
-  if (outcome.kind === 'Decided') return outcome.yes;
-  if (outcome.kind === 'Undecided' && outcome.why.kind === 'BetweenThresholds') return outcome.why.yes;
-  return undefined;
+  if (outcome.kind === 'Decided') return some(outcome.yes);
+  if (outcome.kind === 'Undecided' && outcome.why.kind === 'BetweenThresholds') return some(outcome.why.yes);
+  return none;
 }
 
 /** `events` may be those of several agents of one session, in any order between agents. */
@@ -158,8 +160,8 @@ export function decisionsReport(events: readonly AgentEvent[]): DecisionsReport 
     if (record.mode.kind !== 'Shadow') continue;
     const yes = yesOf(record);
     const judgePassed = judgeReplies.get(event.effect);
-    if (yes === undefined || judgePassed === undefined) continue;
-    pairs.push({ yes, judgePassed });
+    if (yes.kind === 'None' || judgePassed === undefined) continue;
+    pairs.push({ yes: yes.value, judgePassed });
     if (!configured.some((known) => known.yesAtLeast === record.thresholds.yesAtLeast && known.noAtMost === record.thresholds.noAtMost)) {
       configured.push(record.thresholds);
     }

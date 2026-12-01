@@ -5,8 +5,8 @@
 
 import { err, isNonEmpty, ok } from '@fwa/core';
 import type { FieldShape, Result, TypeShape } from '@fwa/core';
-import { parseError } from './codec.ts';
-import type { ParseError } from './codec.ts';
+import { parseError } from '../combinators/codec.ts';
+import type { ParseError } from '../combinators/codec.ts';
 
 export function toJsonSchema(shape: TypeShape): string {
   // Built as a value and written once, so the text is always well-formed JSON.
@@ -34,8 +34,8 @@ function schemaOf(shape: TypeShape): Schema {
       return { type: 'object', properties, required, additionalProperties: false };
     }
     case 'Union': {
-      const literals = shape.options.every((option) => option.kind === 'Literal');
-      if (literals) return { type: 'string', enum: shape.options.map((option) => (option.kind === 'Literal' ? option.value : '')) };
+      const literals = shape.options.flatMap((option) => (option.kind === 'Literal' ? [option.value] : []));
+      if (literals.length === shape.options.length) return { type: 'string', enum: literals };
       return { anyOf: shape.options.map(schemaOf) };
     }
     case 'Unknown':
@@ -119,7 +119,12 @@ function readSchema(input: unknown, path: string, depth: number): Result<TypeSha
     }
     case 'object': {
       const properties = input['properties'];
-      if (properties === undefined) return ok({ kind: 'Fields', fields: [] });
+      if (properties === undefined) {
+        // An object with no properties is a free-form map unless it is closed. Below the root that is
+        // `Unknown`: as `Fields []` it would be written back as a closed empty object. The root stays a
+        // structure, which a tool's input must be.
+        return path === '$' || input['additionalProperties'] === false ? ok({ kind: 'Fields', fields: [] }) : ok({ kind: 'Unknown' });
+      }
       if (!isRecord(properties)) return err(parseError(`${path}.properties`, 'a structure of schemas', properties));
       const requiredRaw = input['required'];
       const required = new Set<string>();

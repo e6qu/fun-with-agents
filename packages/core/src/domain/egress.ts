@@ -1,5 +1,6 @@
 // Domain types for the egress proxy (design section 24). The matching,
-// scanning and redaction logic lives in the egress package.
+// scanning and redaction logic lives in the egress package, except the path
+// prefix test, which core also uses to match an extension's needs against the rules.
 
 import type { Count, EffectId, ExecutionId, HookName, HostName, MicroUsd, RoleName, SecretId } from '../base/brand.ts';
 import type { Payload } from '../base/payload.ts';
@@ -27,6 +28,18 @@ export type RulePath =
   | { readonly kind: 'Prefix'; readonly prefix: string }
   /** This path and no other: nothing beneath it. For an endpoint whose children do something else (X7). */
   | { readonly kind: 'Exact'; readonly path: string };
+
+/**
+ * True when `path` is `prefix` itself or lies beneath it. `/repos/x` covers
+ * `/repos/x` and `/repos/x/y` and does not cover `/repos/xy`. A prefix ending
+ * in `/` covers only what lies beneath it. Both sides are in the normal form of
+ * the proxy's `normalisePath`; the comparison is exact and case-sensitive.
+ */
+export function pathWithinPrefix(path: string, prefix: string): boolean {
+  if (!prefix.startsWith('/')) return false;
+  if (prefix.endsWith('/')) return path.startsWith(prefix);
+  return path === prefix || path.startsWith(`${prefix}/`);
+}
 
 export type SecretAttachment =
   /** Sets `header` to `prefix + secret`, replacing whatever the caller put there. */

@@ -4,6 +4,8 @@
 import type { Sha256, WorkspacePath } from '../base/brand.ts';
 import type { LoopChecks, LoopPattern, LoopThreshold } from '../domain/params.ts';
 import type { Fingerprint, LoopState } from '../agent/state.ts';
+import { isNonEmpty } from '../base/result.ts';
+import type { NonEmptyArray } from '../base/result.ts';
 
 export interface LoopFinding {
   readonly pattern: LoopPattern;
@@ -178,7 +180,7 @@ export function findLoops(state: LoopState): readonly LoopFinding[] {
 
 export type LoopVerdict =
   | { readonly kind: 'Clear' }
-  | { readonly kind: 'Warn'; readonly findings: readonly LoopFinding[] }
+  | { readonly kind: 'Warn'; readonly findings: NonEmptyArray<LoopFinding> }
   | { readonly kind: 'Stop'; readonly finding: LoopFinding };
 
 /** R5: stop at the second threshold; warn once per pattern per user turn at the first. */
@@ -190,5 +192,5 @@ export function judgeLoops(state: LoopState, checks: LoopChecks): LoopVerdict {
   const warnings = findings.filter(
     (finding) => finding.count >= thresholdFor(checks, finding.pattern).warn && !state.warned.includes(finding.pattern),
   );
-  return warnings.length > 0 ? { kind: 'Warn', findings: warnings } : { kind: 'Clear' };
+  return isNonEmpty(warnings) ? { kind: 'Warn', findings: warnings } : { kind: 'Clear' };
 }

@@ -4,12 +4,13 @@
 
 import type { HostName, WorkspacePath } from '../base/brand.ts';
 import { WorkspacePath as Path } from '../base/brand.ts';
+import { pathWithinPrefix } from './egress.ts';
 import type { EgressRule, HttpMethod } from './egress.ts';
 import type { AgentParameters } from './params.ts';
 import type { Denial, ExtensionNeed } from '../control/policy-types.ts';
 import { programAccess, programMayWrite } from '../control/policy.ts';
-import { err, ok } from '../base/result.ts';
-import type { NonEmptyArray, Result } from '../base/result.ts';
+import { err, none, ok, some } from '../base/result.ts';
+import type { NonEmptyArray, Option, Result } from '../base/result.ts';
 
 export interface PathNeed {
   readonly prefix: WorkspacePath;
@@ -30,34 +31,28 @@ export interface ExtensionNeeds {
   readonly egress: readonly EgressNeed[];
 }
 
-/** As the egress rules match a path (24.2): the prefix itself or anything beneath it. */
-function beneath(path: string, prefix: string): boolean {
-  if (prefix.endsWith('/')) return path.startsWith(prefix);
-  return path === prefix || path.startsWith(`${prefix}/`);
-}
-
-function firstUncovered(parameters: AgentParameters, rules: readonly EgressRule[], needs: ExtensionNeeds): ExtensionNeed | undefined {
+function firstUncovered(parameters: AgentParameters, rules: readonly EgressRule[], needs: ExtensionNeeds): Option<ExtensionNeed> {
   const role = parameters.role;
   for (const tool of needs.tools) {
     const held = role.tools.some((name) => name === tool) && parameters.tools.some((descriptor) => descriptor.name === tool);
-    if (!held) return { kind: 'Tool', tool };
+    if (!held) return some({ kind: 'Tool', tool });
   }
   // The same access a program started by this agent would get: its role's paths, narrowed to its task's write scope.
   const access = programAccess(parameters);
   for (const need of needs.paths) {
     const readable = access.readable.some((prefix) => Path.within(need.prefix, prefix));
     const writable = need.access === 'Read' || programMayWrite(access, need.prefix);
-    if (!readable || !writable) return { kind: 'Path', prefix: need.prefix, access: need.access };
+    if (!readable || !writable) return some({ kind: 'Path', prefix: need.prefix, access: need.access });
   }
   for (const need of needs.egress) {
     for (const method of need.methods) {
       const allowed = rules.some(
-        (rule) => rule.roles.includes(role.name) && rule.host === need.host && rule.methods.includes(method) && rule.path.kind === 'Prefix' && beneath(need.pathPrefix, rule.path.prefix),
+        (rule) => rule.roles.includes(role.name) && rule.host === need.host && rule.methods.includes(method) && rule.path.kind === 'Prefix' && pathWithinPrefix(need.pathPrefix, rule.path.prefix),
       );
-      if (!allowed) return { kind: 'Egress', host: need.host, method, pathPrefix: need.pathPrefix };
+      if (!allowed) return some({ kind: 'Egress', host: need.host, method, pathPrefix: need.pathPrefix });
     }
   }
-  return undefined;
+  return none;
 }
 
 /**
@@ -67,6 +62,6 @@ function firstUncovered(parameters: AgentParameters, rules: readonly EgressRule[
  */
 export function needsWithinPolicy(parameters: AgentParameters, rules: readonly EgressRule[], extension: string, needs: ExtensionNeeds): Result<true, Denial> {
   const uncovered = firstUncovered(parameters, rules, needs);
-  if (uncovered === undefined) return ok(true);
-  return err({ kind: 'ExtensionNeedsExceedPolicy', extension, role: parameters.role.name, need: uncovered });
+  if (uncovered.kind === 'None') return ok(true);
+  return err({ kind: 'ExtensionNeedsExceedPolicy', extension, role: parameters.role.name, need: uncovered.value });
 }

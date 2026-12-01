@@ -27,7 +27,7 @@ function brief(overrides: Partial<Brief> = {}): Brief {
 }
 
 function start(b: Brief): Driver {
-  const child = childParameters(params, actorId('main.1'), b, layer('C1'), 1);
+  const child = childParameters(params, actorId('main.1'), b, layer('C1'), 1, params.self, []);
   assert.ok(child.ok);
   const driver = new Driver(child.value);
   driver.send({ kind: 'Resumed', at: driver.at(), unanswered: [] });
