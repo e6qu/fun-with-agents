@@ -186,7 +186,8 @@ test('M8: an attempt to edit the evaluator ends the proposal, and rejected evide
       reply(say('The change was discarded.')),
     ]);
     // The change is taken, and the agent is told what the pull request would say about it.
-    assert.ok((told(session).slice(-6)[0] ?? '').includes(`These are protected paths; the pull request will say it needs the owner (18.4): ${GUARDED}.`), told(session).slice(-6)[0]);
+    // The source file is protected too since M6 (the tool registry applies the policy).
+    assert.ok((told(session).slice(-6)[0] ?? '').includes(`These are protected paths; the pull request will say it needs the owner (18.4): ${GUARDED}, ${SOURCE}.`), told(session).slice(-6)[0]);
     const rejected = told(session).slice(-4);
     assert.match(rejected[0] ?? '', /^Ok: commit [0-9a-f]{40} is on the branch /);
     assert.equal(rejected[1], `Error: proposal ${second} is ended and its change discarded: the acceptance rule did not pass (17.3): tasks-passed fell from 0.8 to 0.6 on the held-out suite`);
