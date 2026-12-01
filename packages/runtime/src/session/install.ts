@@ -32,7 +32,7 @@ export function isCompiledWheel(fileName: string): boolean {
 export interface WheelInstallerOptions {
   readonly lock: PyodideLock;
   readonly compiled: CompiledPackages;
-  /** Where the lock file's wheels are served from; a wheel's address is this followed by its file name. */
+  /** Where the lock file's wheels are served from, ending with "/"; a wheel's address is this followed by its file name. */
   readonly baseUrl: string;
   readonly workspace: Workspace;
   /** Where installed packages live, inside every layer. */
@@ -71,7 +71,9 @@ export function createWheelInstaller(options: WheelInstallerOptions): PackageIns
     if (reply.kind === 'FsFailed' && reply.error.kind === 'NotFound') return ok(false);
     return err(`${pin.name}: ${reply.kind === 'FsFailed' ? describeFsError(reply.error) : `unexpected reply ${reply.kind}`}`);
   };
-  const baseUrl = options.baseUrl.endsWith('/') ? options.baseUrl : `${options.baseUrl}/`;
+  // The configuration is checked for this (pythonWheels.baseUrl); an address without it is a caller's mistake.
+  if (!options.baseUrl.endsWith('/')) throw new Error(`the wheels' base address must end with "/": ${options.baseUrl}`);
+  const baseUrl = options.baseUrl;
 
   const install = async (names: readonly string[], layer: LayerId, fetch: typeof globalThis.fetch): Promise<Result<readonly InstalledPackage[], string>> => {
     const wheels = resolveWheels(lock, names);
