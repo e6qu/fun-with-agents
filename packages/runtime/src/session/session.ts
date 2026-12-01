@@ -699,7 +699,7 @@ export class Session {
       priorityOf: priorityOfAgentMessage,
       resumed: (at, unanswered) => ({ kind: 'Resumed', at, unanswered }),
       effectFailed: (at, effect, failure) => ({ kind: 'EffectFailed', at, effect, failure }),
-      halt: (state, at, reason) => haltEvents(state, at, reason),
+      halt: (next, at, reason) => haltEvents(next, at, reason),
     };
   }
 

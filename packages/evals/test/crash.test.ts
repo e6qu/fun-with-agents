@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { agentProcess } from '@fwa/host-node/testing';
@@ -79,5 +80,52 @@ test('M2 and T6: a code-mode run resumes after a kill by replay, without repeati
     assert.equal(new TextDecoder().decode(result.outcome.content.bytes), 'returned: "finished"');
   } finally {
     await opened.workspace.terminate();
+  }
+});
+
+test('K7: recovery that keeps failing at one event halts the agent once, after the last event, and it stays halted', async () => {
+  const directory = tempDirectory('crash-loop');
+  const first = await open(directory, config, scriptedProvider('anthropic', [reply(say('Done.'))]).provider);
+  try {
+    first.session.send('Say done.', 'Next');
+    await settled(first);
+  } finally {
+    await first.workspace.terminate();
+  }
+  // One event of the log no longer parses: every start fails at it, at the same position.
+  const database = new DatabaseSync(join(directory, 'session.sqlite'));
+  const rows = (): { seq: number; kind: string; body: string }[] =>
+    database
+      .prepare("SELECT seq, kind, body FROM events WHERE actor = 'main' ORDER BY seq")
+      .all()
+      .map((row) => ({ seq: Number(row['seq']), kind: String(row['kind']), body: String(row['body']) }));
+  try {
+    database.prepare("UPDATE events SET body = ? WHERE actor = 'main' AND seq = 0").run('{"kind":"user_message"}');
+    const before = rows();
+    const last = before.at(-1)!.seq;
+    const reopen = () => open(directory, config, scriptedProvider('anthropic', []).provider);
+
+    // crashLoopLimit is 3: the first start and three more fail.
+    for (let attempt = 1; attempt <= 4; attempt++) await assert.rejects(reopen(), /event 0 does not parse/, `start ${attempt} fails at the event`);
+
+    const halted = await reopen();
+    try {
+      const after = rows();
+      assert.equal(after.length, before.length + 1, 'one event is added');
+      const stopped = after.at(-1)!;
+      assert.equal(stopped.seq, last + 1, 'after the last event, not at the sequence number of a state that could not be rebuilt');
+      assert.equal(stopped.kind, 'stopped');
+      assert.deepEqual(JSON.parse(stopped.body).reason, { kind: 'RecoveryFailed', detail: `recovery failed 4 times at event ${last}` });
+      assert.ok(halted.notices.some((notice) => notice.kind === 'Event' && notice.event.kind === 'stopped'), 'clients hear of it');
+    } finally {
+      await halted.workspace.terminate();
+    }
+
+    // Opened again, it is still halted, it opens, and nothing more is written.
+    const again = await reopen();
+    await again.workspace.terminate();
+    assert.equal(rows().length, before.length + 1);
+  } finally {
+    database.close();
   }
 });
