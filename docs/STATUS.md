@@ -99,6 +99,25 @@ On Node 26, from source:
   tab with the conversation's program runs in order; and a Files tab with the
   workspace of the open conversation's agent as a tree, whose files open read-only.
   A client detaches and reattaches by sequence number.
+- Named sandboxes (section 28, D49), on Node and on Deno: `fwa sandbox create`,
+  `start`, `stop`, `status` and `list`, and `--sandbox <name> --sandboxes <directory>`
+  on `run`, `chat`, `serve` and the commands that read a session. A sandbox is a
+  long-lived process that owns one confined realm and one database, reached over a
+  Unix-domain socket in a directory only its user can enter; the sessions allocated
+  to it share one working tree, so what one writes the others read at once. A
+  snapshot of the tree keeps its layer id; a rewind restores it for every session,
+  is never refused for a fork another session made, and is announced to the other
+  sessions in their logs, with who did it and what changed. Programs of several
+  sessions are given the realm in turn. Without `--sandbox` a session has a sandbox
+  of its own, as before. Tested on both runtimes with the scripted model, each
+  scenario in a process of its own (`packages/evals/test/sandbox-shared.test.ts`):
+  two sessions sharing the tree, opened at the same moment; a rewind announced; a
+  hard kill while two sessions' programs are queued; the sandbox's process killed
+  with SIGKILL and started again, its sessions going on with their files; and the
+  refusals of a session in the wrong sandbox or with other realm settings. The
+  command line is tested on Node (`test-node/cli-sandbox.test.ts`) and through the
+  Deno launcher (`test-deno/sandbox-cli.test.ts`), and the socket refusing another
+  user, as root, on Node (`test-node/sandbox-socket.test.ts`).
 - The evaluation suite (17.1 to 17.3, 22.9): thirteen tasks (nine development, four
   held-out) and one regression case, each run in a fresh session in a process of its
   own and graded by file checks, programs run in the finished workspace, predicates
@@ -1237,6 +1256,65 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 - **Cloudflare: a socket's follows end when the instance that served them is gone.**
   They are written in the socket's attachment, and a new instance tells the client
   each has ended; the client follows again from the last event it has (A4).
+
+- **Named sandboxes (section 28) decided these where the owner did not answer, each
+  easy to change** (owner's decision of 2026-12-01 for the rest):
+  - Sessions in one sandbox share one working tree, the realm's main layer, which
+    every session's main agent writes directly; last writer wins. A rewind of it is
+    never refused; a layer above the target that another session's subagent forked
+    from stays in the database for that fork.
+  - Where sandboxes live is the command-line option `--sandboxes <directory>`, needed
+    with `--sandbox` and by every `fwa sandbox` command. It is not a setting of the
+    configuration, so no configuration changed or gained a key.
+  - A sandbox's realm settings (working directory, largest file, layer depth, page
+    cache, kill grace) are those of the configuration it was made with, and a session
+    whose configuration has other values is refused, each difference named. Every
+    other limit travels with the session's own requests, as before.
+  - On Node the sandbox's process runs without the permission model: Node grants a
+    Unix-domain socket only with `--allow-net`, which is every network. It holds no
+    secret, runs no program and starts its realm confined as before. On Deno it runs
+    under the permission model with its socket as its only network.
+  - The socket's file modes are the only check of who connects (directory 0700,
+    socket 0600); peer credentials are not read, since Node has no call for them.
+  - A notice reaches the agent as a new message, `SandboxNotice`, recorded as a new
+    event, `sandbox_notice`, which opens no turn and is a note in the next model
+    request. A session is told it joined the first time only; notices are delivered
+    at least once (sent again after a crash before the acknowledgement).
+  - The client protocol's `SessionInfo` gained `sandbox` within version 2, since the
+    page is the server's own source and both always match. The web client shows it
+    beside the build.
+  - `RealmLink` gained `leave`: a session ending leaves a named sandbox's realm running
+    and only ends its own link; on every other host it is the kill, as before.
+  - `RealmClient` now tries to start its realm again at the next request after a start
+    failed, instead of failing every later request the same way: a named sandbox's
+    process can be started again by its user. With a realm of the session's own the
+    next request now tries too, which is the only change for those sessions.
+  - The realm protocol gained `SharedTree` and `SharedTreeDone`, sent only by the
+    sandbox's process; a session's `Fs` request for a snapshot or rewind of the tree is
+    turned into one.
+  - On Deno, a process can be granted a Unix-domain socket by its exact path only, so
+    `pnpm run test:deno` cannot grant the sockets its tests make; each sandbox
+    scenario runs in a process of its own with the permissions an agent in a sandbox
+    is given plus the sandbox's socket (`sandboxDriverProcess`).
+  - `packages/host-node/src/sandbox/**` is added to the protected paths (containment).
+    The change also edits protected files: the realm client's hosts
+    (`host-node/src/realm`, `host-node/src/hosts`, `deno-launch.ts`, the Cloudflare
+    facet realm and the wasmtime agent, for `leave`).
+
+## Not verified for named sandboxes
+
+- macOS and Windows. The socket path limit is Linux's (107 bytes); macOS allows 103,
+  and Windows was not considered.
+- More than two sessions in one sandbox at once, and fairness under load: the turn
+  order is a unit test of a pure function, and the queued-programs test has two.
+- `serve --sandbox`: the client service passes the sandbox to the page, and Chromium
+  shows "its own sandbox" for a session that has one; a served session in a named
+  sandbox was not opened in a browser.
+- Two builds in one sandbox. Each replaces `/self` and `/tools` as it opens; no test
+  runs two builds.
+- A notice delivered twice after a crash between the log and the acknowledgement: the
+  code says at least once, and no test kills a session at that point.
+- The heap of the sandbox's own process: no budget of 3.8 covers it.
 
 ## Not verified on the Cloudflare host
 

@@ -20,7 +20,7 @@ of truth; [docs/STATUS.md](docs/STATUS.md) says which parts are implemented.
 | `tools`, `ext` | Built-in tools; the hook runner |
 | `provider-anthropic`, `provider-openai` | The two model adapters, each on its vendor's official SDK |
 | `python`, `wasm-tools` | Pyodide with a SQLite-backed filesystem; QuickJS and the WASI tools (`awk`, `sqlite3`) built from source, and the WASI host they run on |
-| `host-node` | The Node and Deno host: store, confined sandbox process, command line, HTTP and WebSocket server |
+| `host-node` | The Node and Deno host: store, confined sandbox process, named sandboxes that several sessions share, command line, HTTP and WebSocket server |
 | `host-cloudflare` | The Cloudflare host: an agent Durable Object per session, the workspace as its facet with no network, the egress Worker; built and tested in local workerd, deployed nowhere. Also the spikes for its assumptions |
 | `ui-web` | The web client: a fold from events to what is shown, the graph layout, and the page |
 | `host-browser` | The browser host: the agent in a Worker on the app origin, the sandbox on a second origin, and the server that builds and serves both |
@@ -39,7 +39,7 @@ Inside a package, `src/` holds `index.ts` and one directory per concern:
 | `tools` | `registry`, `workspace`, `agents`, `facts`, `git` |
 | `workspace-core` | `paths`, `content`, `layers`, `shell` |
 | `workspace-host` | `fs`, `shell`, `realm` |
-| `host-node` | `cli`, `session`, `realm`, `hosts`, `server`, `websocket`, `testing`, `evaluation` |
+| `host-node` | `cli`, `session`, `realm`, `hosts`, `sandbox` (named sandboxes and their process), `server`, `websocket`, `testing`, `evaluation` |
 | `host-browser` | `node` (the server and the build), `web` (what runs in the browser) |
 | `host-cloudflare` | `agent` (the agent object), `workspace` (the facet), `egress` (the egress Worker), `store` (the journaled block store, the object's databases), `platform` (the platform's shapes), `bundle` (the build and local workerd) |
 | `host-wasmtime` | `guest` (what runs inside the components), `components` (the build); and `host/` beside `src/` for the Python host, `wit/` for the world |
@@ -85,6 +85,27 @@ same command line with them:
 ```bash
 deno run --no-prompt --allow-read=examples/config.claude.json --allow-run="$(command -v deno)" packages/host-node/src/cli/deno-launch.ts run --config examples/config.claude.json --dir ./session "Add a test for parseDate"
 ```
+
+Each session has a sandbox of its own unless it is put in a named one, which several
+sessions can share like terminals on one machine: one realm, one database and one
+working tree, so a file one session writes is there for the others at once, and a
+rewind by one changes the tree for all and is announced to the rest (section 28 of the
+design). A named sandbox is a long-lived process with its own socket, made from the
+realm settings of a configuration; the sessions in it must use the same settings:
+
+```bash
+node packages/host-node/src/cli/cli.ts sandbox create web --sandboxes ~/.fwa-sandboxes --config examples/config.claude.json
+ANTHROPIC_API_KEY=... node packages/host-node/src/cli/cli.ts chat --config examples/config.claude.json --dir ./frontend --sandbox web --sandboxes ~/.fwa-sandboxes
+ANTHROPIC_API_KEY=... node packages/host-node/src/cli/cli.ts chat --config examples/config.claude.json --dir ./backend --sandbox web --sandboxes ~/.fwa-sandboxes
+node packages/host-node/src/cli/cli.ts sandbox status web --sandboxes ~/.fwa-sandboxes
+node packages/host-node/src/cli/cli.ts sandbox list --sandboxes ~/.fwa-sandboxes
+node packages/host-node/src/cli/cli.ts sandbox stop web --sandboxes ~/.fwa-sandboxes
+node packages/host-node/src/cli/cli.ts sandbox start web --sandboxes ~/.fwa-sandboxes
+```
+
+A session stays in the sandbox it was made in. On Deno the launcher runs the same
+commands; give it read access to the sandboxes directory as well:
+`deno run --no-prompt --allow-read=examples/config.claude.json,$HOME/.fwa-sandboxes --allow-run="$(command -v deno)" packages/host-node/src/cli/deno-launch.ts sandbox list --sandboxes $HOME/.fwa-sandboxes`.
 
 A decision model (section 27 of the design) can screen tool calls, tool output and
 stops, and settle judged acceptance checks without a call to the judge model.
