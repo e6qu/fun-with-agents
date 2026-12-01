@@ -243,8 +243,13 @@ test('A5: a server that cannot be reached, or lacks a configured tool, fails the
 test('E2, E11: a role no egress rule lets reach the server is denied the call, and nothing is sent', async () => {
   const server = tracker();
   const scripted = scriptedProvider('anthropic', [reply(call('c1', 'tool_search', { query: 'tracker' })), reply(call('c2', 'issue_get', { number: 7 })), reply(say('I may not.'))]);
-  // The rule and the credential are the implementer's; the lead holds the tool and no way out.
-  const opened = await open(tempDirectory('mcp-denied'), JSON.stringify(trackerConfig('implementer')), scripted.provider, server.fetch, ENVIRONMENT);
+  // The rule and the credential are the implementer's; the lead holds the tool and no way out. The lead
+  // may not spawn here: a lead that could start an implementer would reach the server through it, and
+  // such a configuration is refused (L4).
+  const config = trackerConfig('implementer');
+  const lead = config.roles.find((role: { name: string }) => role.name === 'lead');
+  lead.tools = lead.tools.filter((tool: string) => tool !== 'spawn' && tool !== 'spawn_workflow');
+  const opened = await open(tempDirectory('mcp-denied'), JSON.stringify(config), scripted.provider, server.fetch, ENVIRONMENT);
   try {
     const listing = server.seen.length;
     opened.session.send('What does issue 7 say?', 'Next');
