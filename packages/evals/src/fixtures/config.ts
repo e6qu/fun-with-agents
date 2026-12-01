@@ -258,15 +258,28 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
 
 const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat', 'facts_query', 'facts_neighbours', 'facts_path', 'facts_map', 'facts_search', 'facts_vocabulary'];
 
+/**
+ * The price and effort of each model an example names, in micro-dollars per million
+ * tokens. A model not listed here is an error: an example must not carry another
+ * model's price. The Claude prices are Anthropic's published list prices (for Claude
+ * Haiku 5.5, for prompts up to 100K tokens); the OpenAI figures were never checked.
+ */
+const MODEL_SETTINGS: { readonly [model: string]: { readonly effort: string; readonly pricing: object } } = {
+  'claude-opus-5-5': { effort: 'high', pricing: { inputPerMillion: 4_000_000, outputPerMillion: 20_000_000, cacheReadPerMillion: 200_000, cacheWritePerMillion: 5_000_000 } },
+  'claude-haiku-5-5': { effort: 'medium', pricing: { inputPerMillion: 100_000, outputPerMillion: 500_000, cacheReadPerMillion: 10_000, cacheWritePerMillion: 125_000 } },
+  'gpt-5.2': { effort: 'high', pricing: { inputPerMillion: 4_000_000, outputPerMillion: 20_000_000, cacheReadPerMillion: 200_000, cacheWritePerMillion: 5_000_000 } },
+};
+
+/** The model block every role and the reviewer use. */
+function modelBlock(options: ExampleOptions): object {
+  const settings = MODEL_SETTINGS[options.model];
+  if (settings === undefined) throw new Error(`the example builder has no price for the model ${options.model}`);
+  return { provider: options.provider, model: options.model, maxOutputTokens: 16000, effort: settings.effort, pricing: settings.pricing };
+}
+
 /** The shipped role catalogue (D39, 20.7). */
 function catalogue(options: ExampleOptions): object[] {
-  const model = {
-    provider: options.provider,
-    model: options.model,
-    maxOutputTokens: 16000,
-    effort: 'high',
-    pricing: { inputPerMillion: 4_000_000, outputPerMillion: 20_000_000, cacheReadPerMillion: 200_000, cacheWritePerMillion: 5_000_000 },
-  };
+  const model = modelBlock(options);
   const paths = [
     { prefix: '/workspace', access: 'ReadWrite' },
     { prefix: '/memory', access: 'ReadWrite' },
@@ -544,13 +557,7 @@ export function exampleConfig(options: ExampleOptions): string {
       memory: options.memory === 'Directory' ? { kind: 'Directory', path: '/memory' } : { kind: 'NoMemory' },
       injectedFacts: options.injectedFacts,
       facts: { maxPatterns: 8, maxDepth: 6, maxResults: 200 },
-      reviewer: {
-        provider: options.provider,
-        model: options.model,
-        maxOutputTokens: 16000,
-        effort: 'high',
-        pricing: { inputPerMillion: 4_000_000, outputPerMillion: 20_000_000, cacheReadPerMillion: 200_000, cacheWritePerMillion: 5_000_000 },
-      },
+      reviewer: modelBlock(options),
       acceptanceJudge: { role: 'reviewer', evidenceBytes: 200_000, decideFirst: decisions.kind === 'On' ? decisions.decideFirst : { kind: 'Off' } },
       selfImprovement,
       // An evaluation run: three runs of each task, twenty dollars in all, and thresholds in basis points (17.3).
