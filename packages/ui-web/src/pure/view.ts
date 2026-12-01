@@ -140,6 +140,8 @@ export function describeInvocation(invocation: ToolInvocation): { readonly title
           return { title: `Run ${program.tool}`, detail: { kind: 'Terminal', language: 'Shell', source: describeCommandLine(program.tool, program.args) } };
         case 'Index':
           return { title: `Index ${program.files.length} ${program.language} files`, detail: plain(program.files.join('\n')) };
+        case 'Tests':
+          return { title: `Run ${program.files.length} test files`, detail: plain(program.files.join('\n')) };
       }
       break;
     }

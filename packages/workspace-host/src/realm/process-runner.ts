@@ -8,7 +8,8 @@
 
 import { Millis, WorkspacePath, describeDenial, jsonPayload, none, programMayWrite, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
 import type { EntryInfo, ExecRequest, ExecutionId, FileChange, HostCallResult, Option, Payload, ProcessEnd, ProgramAccess, Sha256, SyncFs, SyncFsResult } from '@fwa/core';
-import { parseJson, string } from '@fwa/codec';
+import { parseJson, string, list } from '@fwa/codec';
+import { testReportCodec, writeTestReport } from './test-report.ts';
 import { PYTHON_INDEXER_PROGRAM, TYPESCRIPT_INDEXER_PROGRAM } from '@fwa/facts/indexers';
 import { indexReportCodec } from '@fwa/facts/pure';
 import type { FileReading, FileReport } from '@fwa/facts/pure';
@@ -18,6 +19,7 @@ import { QuickJs, describePluginRefusal, describeWasiEnd, describeWasiRefusal, p
 import type { HostCallSettlement, StreamAnswer, WasiProgram, WasmModule } from '@fwa/wasm-tools';
 import { subtreeFs } from '@fwa/workspace-core';
 import { LimitHit, put, runShell } from '../shell/shell.ts';
+import { TEST_RUNNER_PROGRAM } from './test-runner.ts';
 import type { ShellTool, Sink } from '../shell/shell.ts';
 import type { WorkspaceFs } from '../fs/workspace-fs.ts';
 
@@ -399,6 +401,114 @@ export class ProcessRunner {
         return this.runPluginCall(request, program.module, program.tool, program.input);
       case 'Wasi':
         return this.runWasiProgram(request, program.tool, program.args, program.stdin);
+      case 'Tests':
+        return this.runTests(request, program.root, program.files);
+    }
+  }
+
+  /**
+   * Test files in the JavaScript engine (18.3 step 5, V11): the compiler is
+   * loaded into a fresh engine, then the test runner, which reads each module
+   * it needs through one synchronous host call. Reading is all it may do, with
+   * the caller's path rules. It ends with code 0 when every test passed, and
+   * returns its report.
+   */
+  private async runTests(request: ExecRequest, root: WorkspacePath, files: readonly WorkspacePath[]): Promise<ProcessDone> {
+    const { options } = this;
+    const limits = request.limits;
+    const deadline = options.now() + limits.wallMs;
+    let used = 0;
+    const charge = (bytes: number): boolean => {
+      used += bytes;
+      return true;
+    };
+    const stdout = new Output(limits.outputBytes, () => used, charge);
+    const stderr = new Output(limits.outputBytes, () => used, charge);
+    const done = (end: ProcessEnd, value: Option<string>): ProcessDone => ({
+      end: end.kind === 'Exited' && (stdout.exceeded || stderr.exceeded) ? { kind: 'LimitExceeded', limit: 'Output' } : end,
+      stdout: stdout.bytes(),
+      stderr: stderr.bytes(),
+      value,
+      changes: [],
+    });
+    if (options.typescriptCompiler.kind === 'None') return done({ kind: 'Killed', detail: 'this host has no TypeScript compiler to run tests with' }, none);
+    const fs = this.indexerView(request);
+    const running: Running = { execution: request.execution, pending: new Map(), returned: new Map(), nextOrder: 0, wake: () => undefined, killed: false };
+    this.running = running;
+    let reads = 0;
+    const engine = QuickJs.instantiate(
+      options.quickjs,
+      { memoryBytes: limits.memoryBytes, stackBytes: options.stackBytes },
+      {
+        shouldInterrupt: () => (running.killed || stdout.exceeded || stderr.exceeded || options.now() > deadline ? 'Interrupt' : 'Continue'),
+        callSync: (name, argsJson) => {
+          if (name !== 'read') return { kind: 'Threw', message: `the test runner has no host call "${name}"` };
+          const args = parseJson(list(string), argsJson);
+          const asked = args.ok ? args.value[0] : undefined;
+          const path = asked === undefined ? undefined : WorkspacePath.parse(asked);
+          if (path === undefined || !path.ok) return { kind: 'Threw', message: 'read takes one absolute workspace path' };
+          reads += 1;
+          if (reads > limits.hostCalls * 50) return { kind: 'Threw', message: 'the tests read more modules than this run may' };
+          const source = sourceFor(fs, path.value);
+          const why = source.kind === 'Source' ? '' : source.kind === 'NotAFile' ? 'it is not a file' : source.kind === 'NotText' ? 'it is not UTF-8 text' : 'it is not there, or not readable by this role';
+          return { kind: 'Returned', json: source.kind === 'Source' ? JSON.stringify({ kind: 'Text', text: source.text }) : JSON.stringify({ kind: 'Unreadable', why }) };
+        },
+        callAsync: () => undefined,
+        log: (level, text) => (level === 'warn' || level === 'error' ? stderr : stdout).write(`${text}\n`),
+        // Time inside a run is the seed plus a counter, as for any program (section 10).
+        nowMs: () => request.seed.time + reads,
+        random: seededRandom(request.seed.random),
+      },
+    );
+    const aborted = (kind: 'Interrupted' | 'OutOfMemory' | 'StackOverflow'): ProcessDone => {
+      if (kind === 'OutOfMemory') return done({ kind: 'LimitExceeded', limit: 'Memory' }, none);
+      if (kind === 'StackOverflow') {
+        stderr.write('InternalError: stack overflow\n');
+        return done({ kind: 'Exited', code: 1 }, none);
+      }
+      if (running.killed) return done(KILLED, none);
+      if (stdout.exceeded || stderr.exceeded) return done({ kind: 'LimitExceeded', limit: 'Output' }, none);
+      return done({ kind: 'LimitExceeded', limit: 'Time' }, none);
+    };
+    try {
+      const compiler = engine.evalScript(`${options.typescriptCompiler.value()}\n;void 0;`, 'typescript.js');
+      if (compiler.kind === 'Interrupted' || compiler.kind === 'OutOfMemory' || compiler.kind === 'StackOverflow') return aborted(compiler.kind);
+      if (compiler.kind !== 'Returned') return done({ kind: 'Killed', detail: 'the TypeScript compiler did not load in the sandbox' }, none);
+      const loaded = engine.evalScript(TEST_RUNNER_PROGRAM, 'test-runner.js');
+      if (loaded.kind === 'Interrupted' || loaded.kind === 'OutOfMemory' || loaded.kind === 'StackOverflow') return aborted(loaded.kind);
+      if (loaded.kind !== 'Returned') return done({ kind: 'Killed', detail: 'the test runner did not start' }, none);
+      const started = engine.startAsyncMain(`return await __fwaRunTests(${JSON.stringify(root)}, ${JSON.stringify(files)});`, 'tests.js');
+      if (started.kind === 'Threw') return done({ kind: 'Killed', detail: `the test runner did not start: ${started.error.message}` }, none);
+      if (started.kind !== 'Started') return aborted(started.kind);
+      // The runner makes no asynchronous host call, so once its jobs are done it has either finished or is waiting on nothing.
+      const jobs = engine.runJobs();
+      if (jobs.kind === 'Threw') {
+        stderr.write(`${jobs.error.name}: ${jobs.error.message}\n${jobs.error.stack}`);
+        return done({ kind: 'Exited', code: 1 }, none);
+      }
+      if (jobs.kind !== 'Idle') return aborted(jobs.kind);
+      const state = engine.mainState();
+      switch (state.kind) {
+        case 'Fulfilled': {
+          const report = state.value.kind === 'Json' ? parseJson(testReportCodec, state.value.json) : undefined;
+          if (report === undefined || !report.ok) return done({ kind: 'Killed', detail: 'the test runner returned no report' }, none);
+          const failed = writeTestReport(report.value, stdout);
+          return done({ kind: 'Exited', code: failed ? 1 : 0 }, some(state.value.kind === 'Json' ? state.value.json : ''));
+        }
+        case 'Rejected':
+          stderr.write(`${state.error.name}: ${state.error.message}\n${state.error.stack}`);
+          return done({ kind: 'Exited', code: 1 }, none);
+        case 'Pending':
+          stderr.write('Error: a test waits on something that never comes: a timer, or a host call the sandbox does not make\n');
+          return done({ kind: 'Exited', code: 1 }, none);
+        case 'Interrupted':
+        case 'OutOfMemory':
+        case 'StackOverflow':
+          return aborted(state.kind);
+      }
+    } finally {
+      engine.dispose();
+      this.running = undefined;
     }
   }
 

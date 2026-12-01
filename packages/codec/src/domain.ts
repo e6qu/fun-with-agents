@@ -310,6 +310,7 @@ export const program: Codec<Program> = tagged<Program, 'kind'>('kind', {
   Shell: { command: string },
   Index: { language: oneOf(['TypeScript', 'Python']), files: list(workspacePath), within: optional(effectId) },
   Plugin: { module: workspacePath, tool: string, input: string },
+  Tests: { root: workspacePath, files: list(workspacePath) },
   Wasi: { tool: string, args: list(string), stdin: string },
 });
 

@@ -156,7 +156,7 @@ const TREE_DEPTH = 64;
 /** The host accepts 65536 characters in a pull request's text. */
 const MAX_BODY_CHARACTERS = 60_000;
 /** The tools that run programs in the sandbox: what a cited test result must come from. */
-const SANDBOX_TOOLS: readonly string[] = ['run_code', 'run_python', 'shell'];
+const SANDBOX_TOOLS: readonly string[] = ['run_code', 'run_python', 'shell', 'run_tests'];
 /** How many events before a failure are read for its reproduction. More than the window, since not every event is an interaction. */
 const TAIL_EVENTS = 80;
 
@@ -588,8 +588,8 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
     if (state.change.kind === 'None') return failed('there is no change to test yet: call proposal_change first');
     if (state.plan.kind === 'Some') return succeeded('the tests step is already recorded');
     if (!isNonEmpty(cited)) {
-      // 18.3 step 5: the core tests run in the sandbox only where the manifest provides for it, and this build's does not.
-      const reason = 'the manifest of this build lists no executor that runs the repository\'s test suites; they run in CI';
+      // 18.3 step 5: the agent ran no tests in the sandbox, or cites none. The full evaluation still runs in CI.
+      const reason = 'no test run in the sandbox was cited; the repository\'s suites run in CI';
       append(state, { kind: 'SandboxTested', tests: { kind: 'NotProvided', reason } });
       return succeeded(`recorded: the tests were not run in the sandbox (${reason}). Next: call proposal_push.`);
     }

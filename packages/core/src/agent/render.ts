@@ -98,6 +98,8 @@ export function describeProgram(program: Program): string {
       return `${program.language} indexer over:\n${program.files.join('\n')}`;
     case 'Plugin':
       return `plugin ${program.module}, tool ${program.tool}:\n${program.input}`;
+    case 'Tests':
+      return `tests of the checkout at ${program.root}:\n${program.files.join('\n')}`;
     case 'Wasi':
       return `${describeCommandLine(program.tool, program.args)}${program.stdin === '' ? '' : `\nwith standard input:\n${program.stdin}`}`;
   }

@@ -174,7 +174,7 @@ const proposalTests = agentTool<TestsArgs, ImproveHost>(
   describe(
     'proposal_tests',
     'Mutating',
-    'Record the tests step. Cite the logged results of test runs you made in the sandbox, or give an empty list when this build cannot run its tests in the sandbox; the full evaluation runs in CI either way.',
+    'Record the tests step. Cite the logged results of test runs you made in the sandbox, such as run_tests over the regression case and the tests of the packages you changed, or give an empty list when you ran none; the full evaluation runs in CI either way.',
   ),
   fields<TestsArgs>({ proposal: string, results: list(resultRefCodec) }, { proposal: PROPOSAL, results: 'Logged tool results of sandbox test runs: the agent and the sequence number of each tool_result event.' }),
   (input, host, call) => withService(host, (improve) => improve.tests(input.proposal, input.results, call)),
