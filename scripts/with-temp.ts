@@ -3,9 +3,13 @@
 // session directories per run; left in the system's temporary directory they
 // fill a disk within a day of work.
 //
+// An interrupt (Ctrl-C) or a termination does not end this process at once: it
+// is passed on to the command, and the directory is removed when the command
+// has ended. Ending this process first would leave the directory behind.
+//
 // usage: node scripts/with-temp.ts <command> [arguments...]
 
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,13 +22,21 @@ if (command === undefined) {
 }
 
 const directory = mkdtempSync(join(tmpdir(), 'fwa-run-'));
-let status = 1;
-try {
-  const ran = spawnSync(command, args, { stdio: 'inherit', env: { ...process.env, TMPDIR: directory } });
-  if (ran.error !== undefined) process.stderr.write(`${command} could not be started: ${ran.error.message}\n`);
-  // Ended by a signal: there is no exit code to pass on, and it did not succeed.
-  else status = ran.status ?? 1;
-} finally {
+
+function finish(status: number): never {
   rmSync(directory, { recursive: true, force: true });
+  process.exit(status);
 }
-process.exit(status);
+
+const child = spawn(command, args, { stdio: 'inherit', env: { ...process.env, TMPDIR: directory } });
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+  process.on(signal, () => {
+    child.kill(signal);
+  });
+}
+child.once('error', (error) => {
+  process.stderr.write(`${command} could not be started: ${error.message}\n`);
+  finish(1);
+});
+// Ended by a signal: there is no exit code to pass on, and it did not succeed.
+child.once('exit', (code) => finish(code ?? 1));
