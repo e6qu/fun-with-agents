@@ -64,6 +64,8 @@ export interface HookFilter {
 
 export interface HookDefinition {
   readonly name: HookName;
+  /** `Program`: a sealed function. `Decision`: a yes/no question put to the decision service (27.4). The core needs it only for the deadline. */
+  readonly kind: 'Program' | 'Decision';
   readonly points: NonEmptyArray<HookPoint>;
   readonly filter: HookFilter;
 }
@@ -150,7 +152,13 @@ export type HookAnswer =
   | { readonly kind: 'Verdict'; readonly verdict: HookVerdict }
   | { readonly kind: 'Threw'; readonly message: string }
   | { readonly kind: 'Malformed'; readonly detail: string }
-  | { readonly kind: 'TimedOut' };
+  | { readonly kind: 'TimedOut' }
+  /**
+   * A decision hook whose question could not be answered, in a configuration
+   * that says the turn stops then (27.3). It is not a broken hook: H4 does not
+   * apply, and the turn ends as failed at every point.
+   */
+  | { readonly kind: 'Unavailable'; readonly detail: string };
 
 function inScope<T>(scope: Scope<T>, value: T): boolean {
   return scope.kind === 'Any' || scope.values.includes(value);

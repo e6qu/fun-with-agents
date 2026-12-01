@@ -590,6 +590,9 @@
   },
   "crashLoopLimit": 3,
   "modelRetries": 2,
+  "decisions": {
+    "kind": "Off"
+  },
   "compaction": {
     "mode": "SummariseWithRecall",
     "thresholdTokens": 150000,
@@ -639,7 +642,10 @@
   },
   "acceptanceJudge": {
     "role": "reviewer",
-    "evidenceBytes": 200000
+    "evidenceBytes": 200000,
+    "decideFirst": {
+      "kind": "Off"
+    }
   },
   "selfImprovement": {
     "mode": "off"

@@ -20,6 +20,7 @@ import {
   MicroUsd,
   Millis,
   ModelName,
+  Probability,
   RoleName,
   SecretId,
   SessionId,
@@ -59,6 +60,13 @@ import type {
   ChildRecord,
   Continuation,
   Counters,
+  DecisionFailure,
+  DecisionMode,
+  DecisionOutcome,
+  DecisionRecord,
+  DecisionReport,
+  DecisionUsage,
+  DecisionUse,
   Denial,
   ExtensionNeed,
   DirectoryEvent,
@@ -129,6 +137,7 @@ import type {
   WaitTarget,
   WorkspaceOpBody,
   WorkspaceResultBody,
+  YesNoThresholds,
 } from '@fwa/core';
 import {
   boolean,
@@ -143,6 +152,7 @@ import {
   oneOf,
   optional,
   payload,
+  refine,
   string,
   tagged,
 } from './codec.ts';
@@ -335,6 +345,7 @@ const egressCaller: Codec<EgressCaller> = tagged<EgressCaller, 'kind'>('kind', {
   Tool: { effect: effectId },
   Model: { effect: effectId },
   Sandbox: { execution: effectId },
+  Decision: { effect: effectId },
 });
 
 const requestBody = tagged<EgressRequest['body'], 'kind'>('kind', { NoBody: {}, Body: { payload } });
@@ -615,6 +626,60 @@ const hookAnswer: Codec<HookAnswer> = tagged<HookAnswer, 'kind'>('kind', {
   Threw: { message: string },
   Malformed: { detail: string },
   TimedOut: {},
+  Unavailable: { detail: string },
+});
+
+// --- decisions (section 27) ---------------------------------------------------------------------
+
+export const probability: Codec<Probability> = refine(number, Probability.parse, (value) => value);
+
+export const yesNoThresholds: Codec<YesNoThresholds> = fields<YesNoThresholds>({ yesAtLeast: probability, noAtMost: probability });
+
+export const decisionMode: Codec<DecisionMode> = tagged<DecisionMode, 'kind'>('kind', {
+  Shadow: {},
+  Act: { whenUnavailable: oneOf(['Undecided', 'Stop']) },
+});
+
+export const decisionUsage: Codec<DecisionUsage> = fields<DecisionUsage>({ inputTokens: tokenCount, outputTokens: tokenCount });
+
+export const decisionFailure: Codec<DecisionFailure> = tagged<DecisionFailure, 'kind'>('kind', {
+  Status: { status: integer, detail: string },
+  Denied: { detail: string },
+  Transport: { detail: string },
+  Malformed: { detail: string },
+  WrongModel: { asked: string, answered: string },
+  TimedOut: {},
+});
+
+const decisionUse: Codec<DecisionUse> = tagged<DecisionUse, 'kind'>('kind', {
+  Hook: { hook: hookName, point: hookPoint, onYes: oneOf(['Deny', 'AddContext']) },
+  Judge: { check: string },
+});
+
+const undecidedWhy = tagged<Extract<DecisionOutcome, { kind: 'Undecided' }>['why'], 'kind'>('kind', {
+  BetweenThresholds: { yes: probability },
+  StateTooLarge: { bytes: integer, limit: integer },
+});
+
+const decisionOutcome: Codec<DecisionOutcome> = tagged<DecisionOutcome, 'kind'>('kind', {
+  Decided: { answer: oneOf(['Yes', 'No']), yes: probability },
+  Undecided: { why: undecidedWhy },
+  Unavailable: { failure: decisionFailure, retried: integer },
+});
+
+export const decisionRecord: Codec<DecisionRecord> = fields<DecisionRecord>({
+  use: decisionUse,
+  mode: decisionMode,
+  thresholds: yesNoThresholds,
+  outcome: decisionOutcome,
+  usage: decisionUsage,
+  cost: microUsd,
+  elapsedMs: integer,
+});
+
+const decisionReport: Codec<DecisionReport> = tagged<DecisionReport, 'kind'>('kind', {
+  NoDecision: {},
+  Asked: { record: decisionRecord },
 });
 
 // --- policy -----------------------------------------------------------------------------------
@@ -737,6 +802,12 @@ const modelResult = tagged<Extract<AgentMessage, { kind: 'ModelResult' }>['resul
   Failed: { failure: modelFailure },
 });
 
+const judgeResult = tagged<Extract<AgentMessage, { kind: 'JudgeResult' }>['result'], 'kind'>('kind', {
+  Completed: { message: assistantMessage },
+  Failed: { failure: modelFailure },
+  NotAsked: {},
+});
+
 export const agentMessage: Codec<AgentMessage> = tagged<AgentMessage, 'kind'>('kind', {
   UserMessage: { at: millis, text: string, priority },
   StopRequested: { at: millis },
@@ -744,9 +815,9 @@ export const agentMessage: Codec<AgentMessage> = tagged<AgentMessage, 'kind'>('k
   ModelChanged: { at: millis, model: modelRef },
   DeletionRequested: { at: millis },
   ModelResult: { at: millis, effect: effectId, result: modelResult, egress: list(egressRecord) },
-  JudgeResult: { at: millis, effect: effectId, result: modelResult, egress: list(egressRecord) },
+  JudgeResult: { at: millis, effect: effectId, decision: decisionReport, result: judgeResult, egress: list(egressRecord) },
   ToolResult: { at: millis, effect: effectId, outcome: toolRunOutcome, egress: list(egressRecord) },
-  HookVerdict: { at: millis, effect: effectId, answer: hookAnswer },
+  HookVerdict: { at: millis, effect: effectId, answer: hookAnswer, decision: decisionReport, egress: list(egressRecord) },
   EgressResult: { at: millis, effect: effectId, outcome: egressOutcome, content: payload },
   WorkspaceResult: { at: millis, effect: effectId, body: workspaceResultBody },
   Mail: { at: millis, from: actorId, body: mailBody },
@@ -868,6 +939,7 @@ const agentError: Codec<AgentError> = tagged<AgentError, 'kind'>('kind', {
   ReplayMismatch: { execution: effectId, index: integer },
   LateAnswer: { effect: effectId, message: messageKind },
   LateModelAnswer: { effect: effectId, usage: modelUsage },
+  DecisionFailed: { effect: effectId, failure: decisionFailure, retried: integer, then: oneOf(['WentOn', 'Stopped']) },
 });
 
 const toolOutcome: Codec<ToolOutcome> = tagged<ToolOutcome, 'kind'>('kind', {
@@ -927,6 +999,9 @@ const counters: Codec<Counters> = fields<Counters>({
   reservedTokens: integer,
   reservedSpend: integer,
   filesChangedThisUserTurn: integer,
+  decisions: integer,
+  decisionTokens: integer,
+  decisionSpend: integer,
 });
 
 const fingerprint: Codec<Fingerprint> = fields<Fingerprint>({ tool: string, args: sha256, result: sha256, ok: boolean, polling: boolean });
@@ -985,6 +1060,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
   model_call: { ...base, effect: effectId, purpose: callPurpose, model: modelRef, fromSeq: eventSeq, switchTo: modelSwitch },
   assistant_message: { ...base, effect: effectId, message: assistantMessage },
   judge_message: { ...base, effect: effectId, message: assistantMessage },
+  decision: { ...base, effect: effectId, record: decisionRecord },
   hook_call: { ...base, effect: effectId, hook: hookRef, rest: list(hookRef), site: gateSite, event: hookEvent },
   hook_verdict: { ...base, effect: effectId, hook: hookRef, answer: hookAnswer },
   tool_call: { ...base, effect: effectId, ref: callRef, invocation: toolInvocation },

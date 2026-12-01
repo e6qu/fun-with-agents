@@ -12,7 +12,7 @@ const written = (file: string): FsReply => ({ kind: 'Written', change: { kind: '
 function session(): Driver {
   const driver = new Driver(parameters({ hooks: [hookAt('guard', 'BeforeToolCall'), hookAt('audit', 'AfterToolCall')], checkpointInterval: count(5) }));
   const allow = (): void => {
-    driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } } });
+    driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } } , decision: { kind: 'NoDecision' }, egress: [] });
   };
   driver.user('go');
   driver.reply([text('working'), use('c1', read('/workspace/a')), use('c2', write('/workspace/b', 'x')), use('c3', read('/secret'))]);

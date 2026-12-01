@@ -122,6 +122,7 @@ export function parameters(overrides: Partial<AgentParameters> = {}): AgentParam
     tools: TOOLS,
     sources: [{ source, style: 'Direct' }],
     hooks: [],
+    decisions: { kind: 'Off' },
     bounds: {
       modelTurnsPerUserTurn: count(50),
       modelTurnsPerSession: count(500),
@@ -170,6 +171,7 @@ export function hookAt(name: string, ...points: HookPoint[]): HookDefinition {
   if (first === undefined) throw new Error('a hook needs a point');
   return {
     name: hook(name),
+    kind: 'Program',
     points: [first, ...rest],
     filter: { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } },
   };
@@ -241,6 +243,7 @@ export class Driver {
   judge(reply: string, inputTokens = 40): Decision<AgentEvent, Effect> {
     return this.send({
       kind: 'JudgeResult',
+      decision: { kind: 'NoDecision' },
       at: this.at(),
       effect: this.last('Judge').id,
       result: {

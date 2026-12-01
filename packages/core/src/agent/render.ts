@@ -77,7 +77,7 @@ export function describeTypeShape(shape: TypeShape): string {
   return describeShape(shape, 0);
 }
 
-function describeProgram(program: Program): string {
+export function describeProgram(program: Program): string {
   switch (program.kind) {
     case 'JavaScript':
       return `JavaScript:\n${program.code}`;

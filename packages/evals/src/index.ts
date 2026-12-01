@@ -10,3 +10,5 @@ export * from '../protected/pure/index.ts';
 // bundled for the browser, where Node's modules do not exist.
 export * from './scripted/scripted-evaluation.ts';
 export * from './fixtures/test-secrets.ts';
+// The decision-service stand-in imports nothing from Node, so it is here (design 27.2).
+export * from './fixtures/decision-service.ts';
