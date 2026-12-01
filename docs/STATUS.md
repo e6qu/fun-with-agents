@@ -27,6 +27,12 @@ On Node 26, from source:
   file, downloads wheels through the egress proxy, checks their hashes and unpacks
   them into the calling layer. numpy installed and used by an agent is an end-to-end
   test (against a stand-in for the wheel server that serves the real wheel).
+- Python packages with shared libraries: scipy installed by an agent and
+  `scipy.linalg.solve` run, with scipy's compiled modules loading the OpenBLAS its
+  wheel carries; and a wheel the lock file marks as a shared library (libopenblas)
+  installed and called through `ctypes`. Both are end-to-end tests with the real
+  wheels, on Node, on Deno and in Chromium. Every library loaded counts against the run's
+  memory limit (see the departures).
 - Git over HTTPS (design 7.5): `git_fetch` writes the files of one branch, tag or
   commit of a remote into a new directory, and `git_push` sends what that directory
   holds now as one commit to a branch of the same remote. Both go through the egress
@@ -128,7 +134,8 @@ In a browser (Chromium), served from Node:
   on a second origin (7.3). The session, the tools, the shell, QuickJS and Pyodide are
   the code that runs on Node; the browser host opens the databases (SQLite on OPFS,
   one per origin), the message transport and the egress proxy. `install` works:
-  numpy from the real wheel, fetched through the relay, is an end-to-end test.
+  numpy from the real wheel, fetched through the relay, is an end-to-end test, and
+  so are scipy and libopenblas.
 - Both ways of model access (24.4). With `relay`, `fwa relay` is the egress proxy and
   holds the keys, and the browser holds the relay's token. With `local-key`, the
   proxy runs in the agent's Worker and the keys are files of the app origin.
@@ -251,7 +258,7 @@ alone.
 |---|---|
 | M0 | Repo and CI workflow in place. Spikes done for V1, V2 and V10 (local workerd), V3 (Chromium), V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow runs both jobs on every push. |
 | M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Done in the browser (Chromium), with a scripted model: edits files, answers from `/self`, and resumes after the realm's Worker is terminated, after a page reload and after the agent's Worker fails, each in the middle of a tool call. The relay exists, and both vendors' SDKs call a stand-in for their service through it from the agent's Worker. The evaluation harness exists (see below). Not done: a run against live models, Firefox and Safari. |
-| M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. In the browser (Chromium) the same executors run in the realm's Worker: the agent writes, runs and tests JavaScript (TypeScript included) and Python, installs numpy from the real wheel through the relay and uses it, a program that was running when the page was reloaded resumes by replay without repeating its effects, and the containment tests pass. WASI tools work on Node, on Deno and in the browser (Chromium): the host, `awk` and `sqlite3`, from the shell and through `run_command`, under the path rules and the limits of 7.1, with the hard kill as their only time limit. Not done: wheels that are shared libraries (so scipy cannot be installed). |
+| M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. In the browser (Chromium) the same executors run in the realm's Worker: the agent writes, runs and tests JavaScript (TypeScript included) and Python, installs numpy from the real wheel through the relay and uses it, a program that was running when the page was reloaded resumes by replay without repeating its effects, and the containment tests pass. WASI tools work on Node, on Deno and in the browser (Chromium): the host, `awk` and `sqlite3`, from the shell and through `run_command`, under the path rules and the limits of 7.1, with the hard kill as their only time limit. Wheels with shared libraries work on Node, on Deno and in the browser (Chromium): the agent installs scipy and solves a linear system with `scipy.linalg`, and installs the release's libopenblas and calls it through `ctypes`; each library loaded counts against the run's memory limit. Not done: compiled packages on Cloudflare, where design 7.2 bundles them at build time and no host is built yet. |
 | M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), the fact graph with its tools, vocabulary and map view, the two code indexers behind `facts_index`, and the system graph (F8) work on Node. Not done: prompt-cache measurements. The with/without-facts cost comparison exists as two arms of the evaluation suite and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: a judge on a real model. The cost comparison against a single-agent baseline (MA16) exists as three arms of the evaluation suite (single agent, delegation, workflow) and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). Not done: the Cloudflare host, so "the same task passes on every host" is shown for Node and Deno only; `serve` on Deno; a WebSocket transport; the file tree and an interactive terminal in the web client. |
@@ -407,12 +414,51 @@ alone.
 - **A new required setting, `pythonWheels.baseUrl`**: where wheels are downloaded
   from. The design named no setting for it. An egress rule must allow the same
   address, or `install` is denied.
-- **`install` refuses wheels that are shared libraries** (the lock file's
-  `DynamicLibraries` packages, such as OpenBLAS). Packages that need one, scipy among
-  them, cannot be installed yet.
+- **Shared libraries (7.2).** What was found, and what was decided:
+  - In the pinned release (314.0.8) scipy does not depend on the lock file's
+    `libopenblas`: its wheel carries its own OpenBLAS (`scipy.libs/libopenblas.so`),
+    which its compiled modules name as needed and the linker finds through their
+    run path. What stopped scipy was the example's `egress.maxResponseBytes` of
+    10,000,000 against its 14,029,750-byte wheel. The example builder now sets
+    32,000,000. Of the lock file's packages only `inspice`, `libgdal` and
+    `libsuitesparse` depend on a shared-library wheel.
+  - A wheel the lock file marks as a shared library (`install_dir: "dynlib"`, a
+    `.zip`) is unpacked into `/.agent/site-packages/.shared-libraries`, with the same
+    records as any wheel, and that directory is shown to the interpreter at
+    `/usr/lib` once it exists. `/usr/lib` is where the release puts such libraries
+    and the first entry of the `LD_LIBRARY_PATH` it sets, so the linker finds them
+    by bare name. Pyodide's own loader also loads every such library when its
+    package is loaded; here none is loaded until something opens it or names it as
+    needed. A library that needs another without naming it would fail here. The
+    linker searches `LD_LIBRARY_PATH` before a library's run path: once
+    `libopenblas` is installed, scipy's modules load it rather than scipy's own copy
+    (Pyodide behaves the same way).
+  - What is held, and for how long. A library the program opens itself (an import
+    of a compiled module, `ctypes.CDLL`) is read by C's `dlopen` into the
+    interpreter's WebAssembly memory, through the mounts in 256 KiB reads, then
+    copied out whole into one JavaScript array and compiled. A library named as
+    needed is read with `FS.readFile`, also in 256 KiB reads, into one array. The
+    array is dropped when the library has been compiled and instantiated, inside the
+    call that loads it; the compiled module keeps its own copy of the bytes until the
+    interpreter is dropped at the end of the run. So each library's size is counted
+    from the moment it is read to the end of the run, and the interpreter's memory
+    plus the libraries loaded must stay within `processLimits.memoryBytes`. A library
+    with no room is not read: the linker reports a failed load to Python and the run
+    ends as the memory limit (`packages/python/src/runtime/libraries.ts`). Not
+    counted: the engine's compiled code beyond the bytes (functions are compiled
+    lazily; compiling libopenblas's 6.5 MB without running it raised Node's resident
+    memory by 7.5 MB), and for the one library being loaded, the moment when the
+    array and the module's copy exist together. A single library is bounded by
+    `filesystem.maxFileBytes`. The scipy test loads 25 libraries, 14.2 MB, for
+    `import scipy.linalg`, and the interpreter's memory reaches about 54 MB.
+  - The two places counted are the imports `_dlopen_js` and
+    `_emscripten_dlopen_js`, and `FS.readFile`, which only the linker calls while a
+    program runs. The first reads the size from Emscripten's record of the library
+    at the offsets the pinned glue itself uses (28 and 32); the tests compare the
+    counts with the sizes of the files.
 - **A wheel is held in memory** while it is downloaded, passed to the realm and
-  unpacked (numpy is about 11 MiB unpacked). Its files go to the filesystem one at a
-  time.
+  unpacked (numpy is about 11 MiB unpacked, scipy's wheel is 14 MB). Its files go to
+  the filesystem one at a time. The download is bounded by `egress.maxResponseBytes`.
 - **A tool that runs on the agent side gets the egress proxy's fetch for its call**,
   and the requests it makes are recorded with the tool's result.
 - **Handoff starts a new epoch, not a new session.** The design says "a fresh session

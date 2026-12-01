@@ -542,8 +542,9 @@ they are the same rules.
 
 - **Runtime:** Pyodide from its official release, pinned by version and hash.
 - **Filesystem:** a custom Emscripten filesystem backend maps `/workspace` and
-  `site-packages` onto the `BlockStore`. Nothing the user or agent writes goes to
-  Pyodide's in-memory filesystem.
+  `site-packages` onto the `BlockStore`, and `/usr/lib` once a shared library is
+  installed (below). Nothing the user or agent writes goes to Pyodide's in-memory
+  filesystem.
 - **JavaScript bridge:** the interpreter is started with an empty object as its `js`
   globals. This is hygiene, not containment; containment is section 11.
 - **Packages (S10):** the `install` tool takes package names. It has two sides.
@@ -567,8 +568,23 @@ they are the same rules.
     only by merge.
   - The whole wheel is in memory while it is downloaded, sent to the realm and
     unpacked. Its files are written to the filesystem one at a time.
-  - Wheels that are shared libraries for other packages (OpenBLAS for scipy, for
-    example) are refused before anything is downloaded: loading them is not built.
+  - Wheels the lock file marks as shared libraries (`install_dir: "dynlib"`, such
+    as `libopenblas`) are unpacked into `site-packages/.shared-libraries`, with the
+    same records. Once that directory exists the interpreter shows it at `/usr/lib`,
+    where the release puts such libraries and the first directory of the
+    `LD_LIBRARY_PATH` it sets, so the dynamic linker finds a library there by name.
+    Nothing is loaded in advance: a library is loaded when a program opens it or a
+    library it loads names it as needed. A wheel may also carry its own libraries
+    (scipy carries OpenBLAS in `scipy.libs`); its modules find them through their
+    run path.
+- **Shared libraries and memory:** the dynamic linker reads a library it loads
+  whole, through the filesystem backend in bounded pieces, into one array, and
+  compiles it; the array is dropped once the library is loaded, and the compiled
+  module keeps a copy of the bytes until the interpreter is dropped at the end of
+  the run. So the memory limit of 7.1 is on the interpreter's WebAssembly memory
+  and the libraries loaded, together: each library's size counts from when it is
+  read until the run ends. A library the limit has no room for is not read; Python
+  sees a failed load and the run ends as the memory limit.
 - **Compiled packages by host:** in the browser, Node and Deno, compiled extension
   modules load at run time. On Cloudflare the platform does not compile WebAssembly at
   run time, so compiled packages must be declared in the build manifest and are bundled
