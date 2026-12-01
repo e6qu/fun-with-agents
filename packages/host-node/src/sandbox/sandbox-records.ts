@@ -1,0 +1,155 @@
+// A named sandbox's own records (section 28), in a SQLite file of its own
+// beside the realm's database and outside the one directory the realm may
+// write: the sandbox's id, name and settings, the layer of the working tree its
+// sessions share, its members, and the notices each member has still to take.
+// The command line writes the first three when it makes the sandbox; the
+// sandbox process keeps the rest.
+
+import { existsSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { LayerId, none, some } from '@fwa/core';
+import type { Option } from '@fwa/core';
+import { parseJson } from '@fwa/codec';
+import type { SandboxSettings } from './pure/sandbox-rules.ts';
+import { sandboxSettings } from './sandbox-protocol.ts';
+
+const SCHEMA = [
+  'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID',
+  'CREATE TABLE IF NOT EXISTS members (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, directory TEXT NOT NULL, session TEXT NOT NULL, UNIQUE (directory, session))',
+  'CREATE TABLE IF NOT EXISTS notices (seq INTEGER PRIMARY KEY AUTOINCREMENT, member TEXT NOT NULL, text TEXT NOT NULL)',
+];
+
+/** How many notices are kept for a member that has not taken them; the oldest go first. */
+const KEPT_NOTICES = 100;
+
+export interface Member {
+  readonly id: string;
+  readonly directory: string;
+  readonly session: string;
+}
+
+export interface PendingNotice {
+  readonly seq: number;
+  readonly text: string;
+}
+
+export interface SandboxRecords {
+  readonly id: string;
+  readonly name: string;
+  readonly settings: SandboxSettings;
+  /** The layer of the working tree, once the realm has made it. */
+  readonly tree: () => Option<LayerId>;
+  readonly setTree: (tree: LayerId) => void;
+  /** The member a session is, made the first time it joins. `fresh` says whether it was made now. */
+  readonly member: (directory: string, session: string) => { readonly member: Member; readonly fresh: boolean };
+  /** Every member, in the order they first joined. */
+  readonly members: () => readonly Member[];
+  readonly addNotice: (member: string, text: string) => number;
+  readonly pending: (member: string) => readonly PendingNotice[];
+  readonly ack: (member: string, seq: number) => void;
+  readonly close: () => void;
+}
+
+function open(file: string): DatabaseSync {
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
+  for (const statement of SCHEMA) db.exec(statement);
+  return db;
+}
+
+function text(value: unknown, what: string): string {
+  if (typeof value === 'string') return value;
+  throw new Error(`the sandbox's records are corrupt: ${what} is not text`);
+}
+
+function whole(value: unknown, what: string): number {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
+  if (typeof value === 'bigint') return Number(value);
+  throw new Error(`the sandbox's records are corrupt: ${what} is not a whole number`);
+}
+
+/** Writes the records of a new sandbox. The file must not exist yet. */
+export function createSandboxRecords(file: string, made: { readonly id: string; readonly name: string; readonly settings: SandboxSettings }): void {
+  if (existsSync(file)) throw new Error(`${file} already exists`);
+  const db = open(file);
+  try {
+    const insert = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)');
+    db.exec('BEGIN');
+    insert.run('id', made.id);
+    insert.run('name', made.name);
+    insert.run('settings', sandboxSettings.encode(made.settings));
+    db.exec('COMMIT');
+  } finally {
+    db.close();
+  }
+}
+
+/** Opens the records of a sandbox that was made. */
+export function openSandboxRecords(file: string): SandboxRecords {
+  if (!existsSync(file)) throw new Error(`${file} does not exist: this is not a sandbox`);
+  const db = open(file);
+  const meta = (key: string): Option<string> => {
+    const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key);
+    return row === undefined ? none : some(text(row['value'], key));
+  };
+  const required = (key: string): string => {
+    const value = meta(key);
+    if (value.kind === 'None') throw new Error(`the sandbox's records are corrupt: they have no ${key}`);
+    return value.value;
+  };
+  const settings = parseJson(sandboxSettings, required('settings'));
+  if (!settings.ok) throw new Error(`the sandbox's records are corrupt: its settings do not parse at ${settings.error.path}`);
+  const toMember = (row: Record<string, unknown>): Member => ({ id: text(row['id'], 'a member id'), directory: text(row['directory'], 'a directory'), session: text(row['session'], 'a session') });
+
+  return {
+    id: required('id'),
+    name: required('name'),
+    settings: settings.value,
+    tree: () => {
+      const value = meta('tree');
+      if (value.kind === 'None') return none;
+      if (!LayerId.is(value.value)) throw new Error(`the sandbox's records are corrupt: its tree "${value.value}" is not a layer id`);
+      return some(value.value);
+    },
+    setTree: (tree) => {
+      db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run('tree', tree);
+    },
+    member: (directory, session) => {
+      const found = db.prepare('SELECT id, directory, session FROM members WHERE directory = ? AND session = ?').get(directory, session);
+      if (found !== undefined) return { member: toMember(found), fresh: false };
+      db.exec('BEGIN');
+      try {
+        const next = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM members').get();
+        const id = `s${whole(next?.['next'], 'the next member number')}`;
+        db.prepare('INSERT INTO members (id, directory, session) VALUES (?, ?, ?)').run(id, directory, session);
+        db.exec('COMMIT');
+        return { member: { id, directory, session }, fresh: true };
+      } catch (cause) {
+        db.exec('ROLLBACK');
+        throw cause;
+      }
+    },
+    members: () => db.prepare('SELECT id, directory, session FROM members ORDER BY seq').all().map(toMember),
+    addNotice: (member, body) => {
+      db.exec('BEGIN');
+      try {
+        const result = db.prepare('INSERT INTO notices (member, text) VALUES (?, ?)').run(member, body);
+        db.prepare('DELETE FROM notices WHERE member = ? AND seq NOT IN (SELECT seq FROM notices WHERE member = ? ORDER BY seq DESC LIMIT ?)').run(member, member, KEPT_NOTICES);
+        db.exec('COMMIT');
+        return whole(result.lastInsertRowid, 'a notice number');
+      } catch (cause) {
+        db.exec('ROLLBACK');
+        throw cause;
+      }
+    },
+    pending: (member) =>
+      db
+        .prepare('SELECT seq, text FROM notices WHERE member = ? ORDER BY seq')
+        .all(member)
+        .map((row) => ({ seq: whole(row['seq'], 'a notice number'), text: text(row['text'], 'a notice') })),
+    ack: (member, seq) => {
+      db.prepare('DELETE FROM notices WHERE member = ? AND seq = ?').run(member, seq);
+    },
+    close: () => db.close(),
+  };
+}

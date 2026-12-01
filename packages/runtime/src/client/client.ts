@@ -47,6 +47,8 @@ export interface ClientServiceOptions {
    * this is ended; it reattaches from the last sequence number it has (A4).
    */
   readonly followQueueLimit: number;
+  /** Which sandbox the session's programs run in, as a client is told it (section 28). */
+  readonly sandbox: client.SandboxPlacement;
 }
 
 type Queued =
@@ -83,7 +85,7 @@ export class ClientService {
   }
 
   info(): client.SessionInfo {
-    return { protocol: client.CLIENT_PROTOCOL_VERSION, identity: this.session.identity(), main: MAIN_AGENT, directory: DIRECTORY };
+    return { protocol: client.CLIENT_PROTOCOL_VERSION, identity: this.session.identity(), main: MAIN_AGENT, directory: DIRECTORY, sandbox: this.options.sandbox };
   }
 
   conversations(): client.ConversationList {

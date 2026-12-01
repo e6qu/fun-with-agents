@@ -44,6 +44,8 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/host-node/src/realm/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/host-node/src/hosts/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/host-node/src/cli/deno-launch.ts', covers: 'containment', agent: 'NeedsOwner' },
+  // A named sandbox's process starts the shared realm confined, and its socket is the boundary between sessions (section 28).
+  { pattern: 'packages/host-node/src/sandbox/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/host-browser/**', covers: 'containment', agent: 'NeedsOwner' },
   // The Cloudflare host: the facet's containment and its check (S6), the journal behind S4, the egress Worker.
   { pattern: 'packages/host-cloudflare/**', covers: 'containment', agent: 'NeedsOwner' },

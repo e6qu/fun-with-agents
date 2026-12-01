@@ -156,6 +156,8 @@ export type AgentEventBody =
   /** The agent moved to a new writable layer; `sealed` is the layer left behind, now read-only. */
   | { readonly kind: 'layer_changed'; readonly layer: LayerId; readonly sealed: LayerId; readonly cause: 'Snapshot' | 'Rewind' }
   | { readonly kind: 'checkpoint'; readonly state: AgentState }
+  /** A notice of the named sandbox the session works in (section 28). The model reads it in its next request. */
+  | { readonly kind: 'sandbox_notice'; readonly text: string }
   | { readonly kind: 'process_killed'; readonly execution: ExecutionId; readonly detail: string }
   | { readonly kind: 'stopped'; readonly reason: StopReason }
   | { readonly kind: 'error'; readonly error: AgentError };

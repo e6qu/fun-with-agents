@@ -16,6 +16,7 @@ const HELLO_DEADLINE_MS = 10_000;
 export const SERVE_USAGE = `also:
   fwa serve --config <file> --dir <session directory> --listen <host>:<port>
             --token-env <variable> --follow-queue <frames>
+            [--sandbox <name> --sandboxes <directory>]
 
 \`serve\` runs the session behind the client protocol, over HTTP and over a
 WebSocket at /v2/channel, and the web client: the token every client must
@@ -42,13 +43,14 @@ export async function serve(runtime: RuntimeHost, line: CommandLine): Promise<nu
     { kind: 'Node', binary: process.execPath },
     line.config,
     line.directory,
+    line.sandbox,
     (notice) => {
       if (notice.kind === 'Fault') process.stderr.write(`! core fault in ${notice.actor}: ${notice.detail}\n`);
       fanout.publish(notice);
     },
     line.trace,
   );
-  const service = new ClientService(opened.session, fanout, { followQueueLimit: Number(line.followQueue.value) });
+  const service = new ClientService(opened.session, fanout, { followQueueLimit: Number(line.followQueue.value), sandbox: opened.sandbox });
   const server = await startServer({
     host,
     port,

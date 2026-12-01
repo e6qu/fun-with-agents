@@ -360,6 +360,7 @@ the agent uses one. These requirements were added at the owner's request.
 | D46 | Warn once, then stop. No third stage, and no automatic change of model or strategy. | A declared response instead of an improvised one; a loop the agent cannot leave after being told is not going to resolve itself. |
 | D47 | Hooks are pure functions run in QuickJS with no capabilities, and a failing hook denies. | A hook that could perform effects would be a second, unlogged agent; a hook that failed open would be no protection. |
 | D48 | A decision model is not a model provider, and is reached with one plain HTTPS request through the egress proxy, with no vendor library (section 27). | It writes no text and chooses no model, so the rule that only Claude and OpenAI provide models through their official SDKs is not touched. Its format is one request that open servers also speak, and a library would open its own connection where the proxy must be the only way out. |
+| D49 | On Node and Deno a session can be allocated to a named sandbox: a long-lived process that owns one realm and one database, reached over a Unix-domain socket in a directory only its user can enter. The sessions in it share one working tree, like terminals on one machine. Without one, a session has a sandbox of its own, made and ended with it. | The owner's decision (2026-12-01): by default a session uses its own sandbox, and the user can allocate sessions to sandboxes as they wish. A coding environment must be usable: several sessions working on one project need to see each other's files at once. |
 
 ## 5. Architecture
 
@@ -376,6 +377,7 @@ the agent uses one. These requirements were added at the owner's request.
                        | one message channel; everything on it is untrusted
                        v
  +----------- workspace realm (hands) --------------+
+ | (its own, or a named sandbox's, shared: 28)      |
  | no network, no secrets, own database only        |
  | typed file ops | shell | process runner | layers |
  | executors: QuickJS, Pyodide, WASI tools          |
@@ -400,7 +402,7 @@ the agent uses one. These requirements were added at the owner's request.
 | `python` | Pyodide loader, filesystem backend, package installer |
 | `wasm-tools` | Build recipes and pinned sources for QuickJS and WASI binaries; Pyodide pin |
 | `host-browser` | Sandbox-origin frame and Worker, SQLite on OPFS, message transport |
-| `host-node` | Node and Deno: confined child process, built-in SQLite, CLI, HTTP/WebSocket server, the relay for browser deployments |
+| `host-node` | Node and Deno: confined child process, built-in SQLite, CLI, HTTP/WebSocket server, the relay for browser deployments, the process of a named sandbox (section 28) |
 | `host-cloudflare` | Agent Durable Object, workspace facet, egress Worker, the relay for browser deployments, hibernating WebSockets, alarms |
 | `host-wasi` | Stretch: component build with a WIT-imported workspace |
 | `runtime` | Imperative shell shared by every host: the ports, the actor runner (durable mailbox, transactional outbox, deadlines, recovery), the session that performs effects, the configuration parser, and the protocol of the workspace channel |
@@ -422,7 +424,7 @@ never calls a port.
 |---|---|
 | `ModelProvider` | Streamed completion with tools; reports usage; declares capabilities |
 | `Store` | Append and range-read events; small key-value state; full-text search over history |
-| `Workspace` | File ops, exec, snapshot, fork, merge, diff, package install |
+| `Workspace` | File ops, exec, snapshot, fork, merge, diff, package install. Over a channel to the session's own realm, or to a named sandbox's through its socket (section 28); the session cannot tell the two apart |
 | `Transport` | Deliver mail between agents and events to clients |
 | `Timers` | Durable wakeups |
 | `Egress` | The egress proxy: the only outbound network path (section 24) |
@@ -489,7 +491,9 @@ pure functions return the operations to execute; the shell executes them.
 - **Concurrency:** one process runs at a time per workspace, across all its layers.
   File operations on other layers interleave whenever the running process is waiting on
   a host call. Model calls run concurrently across agents regardless. Queued processes
-  are scheduled fairly between agents.
+  are scheduled fairly between agents. In a named sandbox, whose realm several
+  sessions use, its process hands the realm one program at a time and takes the
+  sessions in turn (28.5).
 - **Network:** the workspace realm has none. Sandboxed code gets an asynchronous
   `fetch` host function that carries the request over the untrusted channel to the
   egress proxy (section 24). Blocking network calls in Python do not exist and fail.
@@ -1071,6 +1075,11 @@ stripping types). The code runs in QuickJS inside the workspace and sees a gener
 - Model access from the browser is configured as either `relay` or `local-key`. There
   is no default.
 - Out of scope for v1: side channels between processes in one realm.
+- A named sandbox (section 28) adds one boundary: its socket, between the sessions
+  allocated to it and its process. Only the user who made it can reach the socket
+  (its directory is mode 0700 and the socket 0600). Its realm is started and
+  confined exactly as a session's own. Inside the sandbox its sessions are one trust
+  domain (D15).
 
 The browser, as built:
 
@@ -1981,6 +1990,10 @@ conversations they cite.
 - **A slow client is ended, not buffered for.** The number of frames that may wait
   for one follower is a setting of the server. A follower further behind is ended
   with the reason, and follows again from where it was.
+- **The sandbox.** `Session` (and `Welcome`) say which sandbox the session's programs
+  run in: its own, or a named one by name (section 28); the web client shows it beside
+  the build. The field was added within version 2: the page is the server's own
+  source (below), so a client and a server of different shapes do not meet.
 - **An agent's files, read-only.** A client lists one directory of the layer an
   agent works in at that moment (at most 2000 entries, marked when there are more)
   and reads a file in pieces of at most 64 KiB, with the file's size. The service
@@ -2606,3 +2619,225 @@ the work changes.
 - **Choice questions at any point**, the service's `score` and `box` types, and
   several questions per request. The types for choice questions exist; no point uses
   them.
+
+## 28. Shared sandboxes (D49)
+
+The owner's decision (2026-12-01): "By default a session would use its own sandbox,
+but the user should be able to conveniently allocate sessions to sandboxes as they
+wish." Agents that share a sandbox, subagents included, share one trust domain, grants
+included (D15). Built on Node and Deno; the browser and Cloudflare keep one sandbox per
+session (28.9).
+
+### 28.1 What a sandbox is, and what its sessions share
+
+A sandbox is one workspace realm and its database: the layers of section 6 and the
+executors of section 7. A session's own sandbox is a realm it starts as a child process,
+with its database in the session's directory; the two end together, as before. A named
+sandbox has a life of its own: a directory, a long-lived process that owns the realm, and
+a socket that sessions connect to. Any number of sessions of the user, on the machine,
+can be allocated to it.
+
+Several sessions in one sandbox are like several terminals on one machine:
+
+- **One realm process and one database.** Programs of every session run in the one
+  realm, one at a time (28.5).
+- **One working tree.** The sandbox has one main layer, its working tree, and every
+  session's main agent works in it directly: a file one session writes is there for the
+  next request of any other, with no step between. Two writes to one file: the last one
+  wins, as on any shared machine. There is no locking and no merge between sessions.
+- **Subagents as before.** A session's subagent forks a layer of its own from a snapshot
+  of the tree and merges back into the tree (9.1), and a workflow's nodes likewise.
+- **A snapshot of the tree** seals what the tree holds under a new layer id, and the tree
+  goes on above it under the id it had. No session's view of the tree moves. The realm
+  does it as one transaction: it seals the tree's layer, opens a new one on it, and the
+  two trade ids (`SharedTree`, a request only the sandbox's process sends).
+- **A rewind of the tree** restores it for every session, and is never refused for being
+  shared: the tree goes back to the snapshot asked for under the id it had. A layer above
+  that snapshot that another session's subagent forked from is not dropped; it stays in
+  the database, off the tree's chain, for the fork (`planSharedRewind`). The rewind is
+  recorded in the rewinding session's log, and every other session is told who did it,
+  to which snapshot, and which paths it changed back (28.7).
+- **Where usability and safety differ inside one sandbox, usability is chosen** (D15):
+  last writer wins; any session may rewind the tree for all; any session's program that
+  outlives its time limit gets the realm killed for all (28.6); and a session can name
+  any layer it has been told of.
+
+A session is allocated once, when it is made. Its store records the named sandbox it was
+made in (the sandbox's id and name); a session made with a sandbox of its own records
+nothing. Opened in another sandbox, or with or without `--sandbox` when it was made the
+other way, it is refused with the command that opens it. A sandbox made again under the
+same name has another id, and the sessions of the old one are refused by it, since the
+layers they worked in are not in the new database.
+
+### 28.2 Where it lives
+
+Named sandboxes are kept in a directory the user names, `--sandboxes <directory>`, on
+every command that names a sandbox. It is a command-line option, not a setting of the
+configuration (section 12), so no configuration changes and none gains a key. A sandbox
+`<name>` (1 to 64 letters, digits, `.`, `_` and `-`, starting with a letter or digit) is
+the directory `<sandboxes>/<name>`, mode 0700, with:
+
+- `sandbox.sqlite`: the process's own records: the sandbox's id, name and settings, the
+  layer of its working tree, its members, and the notices each member has yet to take.
+- `workspace/workspace.sqlite`: the realm's database. `workspace/` is the only
+  directory the realm may write, and the only one of the sandbox's it may read: the
+  records and the socket are out of its reach.
+- `socket`: the Unix-domain socket, mode 0600. Its path must fit the platform's limit
+  (107 bytes on Linux); a sandbox whose socket would not is refused when it is made.
+- `sandbox.log`: what the process and its realm write to standard error.
+
+The settings of the realm are fixed when the sandbox is made, from the configuration
+given then: the working directory, the largest file, the layer depth, the page cache, and
+the grace period before the hard kill (12: sandbox parameters). A session joins only a
+sandbox whose settings are those of its own configuration; one that differs is refused,
+and each difference is named. Every other setting is the session's own (28.5).
+
+### 28.3 Commands
+
+- `fwa sandbox create <name> --sandboxes <dir> --config <file>`: makes the directory and
+  the records, starts the process, and waits until its realm is ready.
+- `fwa sandbox start <name> --sandboxes <dir>`: starts the process of a sandbox whose
+  process has gone. Refused while one answers on its socket.
+- `fwa sandbox stop <name> --sandboxes <dir>`: the process kills its realm and ends.
+  Stopping is killing (D36).
+- `fwa sandbox status <name> --sandboxes <dir>`: whether the process runs, the realm's
+  state, the working tree's layer, the members and which are connected, and how many
+  programs wait.
+- `fwa sandbox list --sandboxes <dir>`: every sandbox there, running or stopped.
+- `--sandbox <name> --sandboxes <dir>` on `run`, `chat` and `serve`, and on the
+  commands that open a session to read it (`log`, `record`, `records`, `decisions`):
+  both, or neither. Without them a session has a sandbox of its own, exactly as before;
+  every other option stays as it was.
+
+There is no `merge`: the sessions of a sandbox write one tree, so nothing is held apart
+to merge back. Work moves between sandboxes as files do (the git tools, 7.5). A sandbox
+is removed by stopping it and removing its directory; a process whose records are gone
+ends by itself.
+
+### 28.4 The sandbox process
+
+- **Who starts it.** `create` and `start`, detached from the terminal: it is no child of
+  any session, and a session ending does not end it. It is started with an empty
+  environment, so it holds no secret, and it runs no program itself.
+- **Its realm** is started as a session starts its own, by the same function, with the
+  same confinement (section 11): no network, no secrets, an empty environment, reads
+  limited as M2 set them (the code, the binaries and its own database directory), writes
+  only to its database directory. It is started when the process starts, and again,
+  on the same database, when a session joins after it ended (28.6).
+- **Its own confinement.** On Deno it runs under the permission model: it reads this
+  checkout and its sandbox's directory, writes that directory, starts Deno (for its
+  realm), and has its socket as its only network. On Node it runs without the
+  permission model, because Node grants listening on a Unix-domain socket only together
+  with every other kind of network access.
+- **The protocol.** One message per line. A line starting with `R` is the realm protocol
+  of section 5, unchanged; one starting with `S` is a frame between a session (or the
+  command line) and the process, parsed with its codecs (19.2): `Join`, `Ack`,
+  `KillRealm`, `Status` and `Stop` one way; `Joined`, `Refused`, `Notice`, `Status` and
+  `Stopping` the other.
+- **Joining.** A session's first frame names its directory, its name and its realm
+  settings. The process refuses another protocol version, other settings, and a session
+  already connected under the same name. Otherwise the session is a member (made at its
+  first join: `s1`, `s2`, ...), and is told the sandbox's id and name, its member id and
+  the working tree's layer. On the session's side that is answered as `Ready` with the
+  tree as the root, so the realm client every host uses (`RealmClient`) runs over the
+  socket unchanged, and the session's main agent starts in the tree.
+- **Requests.** Each is parsed and encoded again. Request ids are the process's own. A
+  program's id and the key of a keyed layer operation are put under the member's id
+  (`s1-main#3:exec`), so two sessions' ids cannot meet, and no session can answer, kill
+  or replay another's program or layer operation. A `Snapshot` or `Rewind` of the tree
+  becomes `SharedTree`; sealing the tree is refused.
+- **Fail loudly.** A sandbox that does not exist, or whose process is not running, is an
+  error that says what to run (`fwa sandbox create ...`, `fwa sandbox start ...`), and so
+  is a connection lost while a request was in flight.
+
+### 28.5 Concurrency, limits and budgets
+
+- **Programs.** The realm runs one program at a time (7.1). The process holds the
+  programs its sessions ask for and gives the realm the next when the last has ended,
+  taking the members in turn: after a program of member *n*, the next member in the
+  order of joining that has one waiting is served, its oldest first (`nextTurn`). One
+  session's queue of programs therefore cannot keep another's waiting behind all of it.
+  An indexer that a running program asked for goes to the realm at once, since that
+  program waits for it (22.7).
+- **Everything else** (file operations, host returns, kills, wheel unpacks, git) goes to
+  the realm at once and interleaves as section 7 says.
+- **The build's mounts** (`/self`, `/tools`, section 16) are replaced by one session at a
+  time: from a member's first staging step to its commit, other members' steps wait. Two
+  sessions of different builds in one sandbox replace each other's mounts as each opens.
+- **Limits are per session.** A program carries its own session's limits (time, memory,
+  output, the paths of L1); its time counts from when it starts, so waiting does not
+  count. The hard kill (7.1) is armed by the session's realm client as before, which now
+  asks the process to kill the realm, and also by the process itself, with the
+  sandbox's grace, so a program whose session has gone still ends.
+- **Budgets are per session.** Run bounds and egress budgets are each session's own, as
+  before; the sandbox has none. A session can delay another by the time its programs
+  run, bounded by its time limits and by the turns.
+- **A session that leaves** (its connection ends) has its running program killed and its
+  waiting ones dropped.
+
+### 28.6 Kill, crash and recovery
+
+- **A hard kill of the realm** (any session's time limit, or the process's) ends every
+  session's running program. The process closes every member's connection; each session
+  sees its program `Killed` and its other requests fail, as when its own realm is
+  killed, and joins again at its next request. The process starts a new realm on the
+  same database, so nothing committed is lost (S4).
+- **The process killed** (SIGKILL or a crash): its realm reads the end of its input and
+  ends. Each session's next request fails, saying to run `fwa sandbox start`. Started
+  again, the process opens its records and the realm's database and finds the working
+  tree and the members where they were; each session joins again at its next request.
+- **A session restarted** (killed, or a new process) joins as the member it was, finds
+  its main agent's layer (the tree) and its subagents' layers in the database, and its
+  keyed operations answered as before under its member id (6.2). Notices it had not
+  taken are sent again.
+
+### 28.7 What each session's log records
+
+- **Joining.** The first time a session joins a sandbox, its main agent's log gets a
+  `sandbox_notice` event: the sandbox, the other sessions in it so far, and that files
+  may change under it. Joining again (a restart) adds nothing.
+- **A rewind of the tree.** The rewinding agent's tool call, its result and
+  `layer_changed` as before, and a `sandbox_notice` that the rewind changed the tree for
+  every session, naming those told. Every other member gets a `sandbox_notice` naming
+  the session that rewound, the snapshot, and the paths changed back (up to 50, with
+  their number).
+- **Delivery.** The process keeps each notice until the member acknowledges it, and
+  sends it while the member is connected, or when it next joins. The session puts it in
+  its main agent's log, then acknowledges it, so a notice is in the log at least once.
+  The process keeps the latest 100 for a member that does not come back.
+- **What a notice is.** An agent message (`SandboxNotice`) recorded as an event whatever
+  the agent is doing. It opens no turn; the model reads it as a note in its next
+  request, in the current turn if one is running.
+- **Forking** is the `spawn` event as before, with the child's layer and its base.
+  **Merging into the base** does not happen between sessions: their main agents work in
+  the tree itself. A subagent's merge into the tree is its parent's `merge_child` call,
+  as before.
+
+### 28.8 Security
+
+- **The socket is the boundary** between the sessions and the sandbox's process. Only
+  processes of the user who made the sandbox, and the superuser, can connect: the
+  directory is mode 0700 and the socket 0600. The process does not check the peer's
+  credentials: Node has no portable call for them, and the file modes are the check.
+- **The realm keeps every confinement it has** (section 11). The process's records and
+  the socket are outside what it may read or write, so a program that leaves its
+  interpreter cannot change who is a member or what they are told.
+- **Nothing a session sends widens another's paths or layers.** Paths travel with each
+  program's request and bind that program alone; the realm settings are the sandbox's;
+  program ids and keys are kept apart per member; and no frame changes another member.
+- **One trust domain inside the sandbox** (D15): a session may name any layer it has been
+  told of, rewind the tree for all, and get the realm killed by its programs; a program
+  that leaves its interpreter can affect every later program in the realm.
+
+### 28.9 The other hosts
+
+Built for Node and Deno only. The browser and Cloudflare keep one sandbox per session,
+and nothing is built for them:
+
+- **Browser.** A named sandbox would be a realm in a `SharedWorker` on the sandbox
+  origin, which every tab of the user's sessions reaches with a `MessagePort` carrying
+  the same frames; same-origin isolation of the sandbox origin takes the socket's place
+  as the boundary.
+- **Cloudflare.** A named sandbox would be a Durable Object of its own holding the
+  workspace facet, which each session's agent object reaches over RPC with the same
+  frames; the account's bindings take the socket's place as the boundary.

@@ -172,6 +172,8 @@ function priorityOfAgentMessage(message: AgentMessage): Priority {
       return 'Interrupt';
     case 'ModelChanged':
       return 'Later';
+    case 'SandboxNotice':
+      return 'Next';
     case 'ModelResult':
     case 'JudgeResult':
     case 'ToolResult':
@@ -586,6 +588,11 @@ export class Session {
 
   stop(): void {
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'StopRequested', at: this.deps.timers.now() });
+  }
+
+  /** A notice of the named sandbox this session works in, for its main agent, whose tree it is (section 28). */
+  noteSandbox(text: string): void {
+    this.agent(MAIN_AGENT).runner.deliver({ kind: 'SandboxNotice', at: this.deps.timers.now(), text });
   }
 
   stateOf(actor: ActorId): AgentState {

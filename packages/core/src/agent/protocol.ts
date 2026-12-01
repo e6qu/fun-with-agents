@@ -138,6 +138,12 @@ export type AgentMessage =
   | { readonly kind: 'CancelRequested'; readonly at: Millis; readonly by: ActorId }
   | { readonly kind: 'ModelChanged'; readonly at: Millis; readonly model: ModelRef }
   | { readonly kind: 'DeletionRequested'; readonly at: Millis }
+  /**
+   * What the named sandbox this session works in has to tell its main agent
+   * (section 28): that it joined, or that the working tree it shares with
+   * other sessions was rewound, by whom, and what changed. It opens no turn.
+   */
+  | { readonly kind: 'SandboxNotice'; readonly at: Millis; readonly text: string }
   | {
       readonly kind: 'ModelResult';
       readonly at: Millis;

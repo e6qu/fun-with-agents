@@ -17,11 +17,13 @@ import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
+import { SANDBOX_USAGE } from './sandbox-usage.ts';
 import { configuredEvaluation } from '../evaluation/evaluators.ts';
 import type { HarnessLauncher } from '../evaluation/local.ts';
 import { parseSessionConfig } from '../session/assemble-session.ts';
-import { openNodeSession } from '../session/open-session.ts';
-import type { NodeSession } from '../session/open-session.ts';
+import { openNodeSession, openNodeSessionInSandbox } from '../session/open-session.ts';
+import type { NodeSession, NodeSessionOptions } from '../session/open-session.ts';
+import type { NamedSandbox } from '../sandbox/sandbox-client.ts';
 import { lineTelemetry, silentTelemetry } from '../session/ports.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 
@@ -32,6 +34,11 @@ export const USAGE = `usage:
   fwa record  --config <file> --dir <session directory> '<record as JSON>'
   fwa records --config <file> --dir <session directory>
   fwa decisions --config <file> --dir <session directory>
+
+Each takes --sandbox <name> --sandboxes <directory> (both, or neither) for a
+session whose programs run in a named sandbox, shared with the other sessions
+allocated to it; without them a session has a sandbox of its own. A session
+stays in the sandbox it was made in.
 
 \`record\` keeps a bug or an improvement candidate about the agent itself in the
 session, marked as a user's. The JSON is what the client protocol takes:
@@ -100,6 +107,8 @@ function describe(event: AgentEvent): string | undefined {
       return `! error: ${event.error.kind}${event.error.kind === 'ModelFailed' && event.error.failure.kind === 'ProviderError' ? ` (${event.error.failure.status} ${event.error.failure.detail})` : ''}`;
     case 'stopped':
       return event.reason.kind === 'Completed' ? undefined : `! stopped: ${event.reason.kind}${'detail' in event.reason ? ` (${event.reason.detail})` : ''}`;
+    case 'sandbox_notice':
+      return `# sandbox: ${event.text}`;
     default:
       return undefined;
   }
@@ -115,11 +124,12 @@ export async function openForCommandLine(
   harness: HarnessLauncher,
   configFile: string,
   directory: string,
+  sandbox: Option<NamedSandbox>,
   notify: (notice: SessionNotice) => void,
   trace: boolean,
 ): Promise<NodeSession> {
   const configText = readFileSync(configFile, 'utf8');
-  return openNodeSession({
+  const options: NodeSessionOptions = {
     host,
     directory,
     session: 'main',
@@ -131,13 +141,16 @@ export async function openForCommandLine(
     telemetry: trace ? lineTelemetry((line) => process.stderr.write(`${line}\n`)) : silentTelemetry,
     notify,
     diagnostics: (line) => process.stderr.write(line),
-  });
+  };
+  return sandbox.kind === 'Some' ? openNodeSessionInSandbox(options, sandbox.value) : openNodeSession(options);
 }
 
 export interface CommandLine {
   readonly command: string;
   readonly config: string;
   readonly directory: string;
+  /** The named sandbox the session is in, or none for a sandbox of its own (section 28). */
+  readonly sandbox: Option<NamedSandbox>;
   readonly trace: boolean;
   readonly rest: readonly string[];
   /** The options of \`serve\`: what was given of them. */
@@ -157,6 +170,8 @@ export function parseCommandLine(): Option<CommandLine> {
     options: {
       config: { type: 'string' },
       dir: { type: 'string' },
+      sandbox: { type: 'string' },
+      sandboxes: { type: 'string' },
       trace: { type: 'boolean' },
       listen: { type: 'string' },
       'token-env': { type: 'string' },
@@ -165,10 +180,13 @@ export function parseCommandLine(): Option<CommandLine> {
   });
   const [command, ...rest] = positionals;
   if (command === undefined || values.config === undefined || values.dir === undefined || !['run', 'chat', 'log', 'serve', 'record', 'records', 'decisions'].includes(command)) return none;
+  // A sandbox is named by both or by neither: one without the other is a mistake, not a default.
+  if ((values.sandbox === undefined) !== (values.sandboxes === undefined)) return none;
   return some({
     command,
     config: values.config,
     directory: values.dir,
+    sandbox: values.sandbox !== undefined && values.sandboxes !== undefined ? some({ name: values.sandbox, sandboxes: values.sandboxes }) : none,
     trace: values.trace === true,
     rest,
     listen: given(values.listen),
@@ -178,7 +196,8 @@ export function parseCommandLine(): Option<CommandLine> {
 }
 
 async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher): Promise<number> {
-  const usage = server.kind === 'Serves' ? `${USAGE}\n\n${server.usage}` : USAGE;
+  if (process.argv[2] === 'sandbox') return (await import('./cli-sandbox.ts')).sandboxCommand(host, process.argv.slice(3));
+  const usage = `${server.kind === 'Serves' ? `${USAGE}\n\n${server.usage}` : USAGE}\n\n${SANDBOX_USAGE}`;
   const parsed = parseCommandLine();
   if (parsed.kind === 'None') {
     process.stderr.write(`${usage}\n`);
@@ -218,7 +237,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     }
   };
 
-  const opened = await openForCommandLine(host, harness, parsed.value.config, parsed.value.directory, notify, parsed.value.trace);
+  const opened = await openForCommandLine(host, harness, parsed.value.config, parsed.value.directory, parsed.value.sandbox, notify, parsed.value.trace);
   const finish = async (code: number): Promise<number> => {
     await opened.workspace.terminate();
     return code;

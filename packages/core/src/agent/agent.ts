@@ -1701,6 +1701,10 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'TimerFired':
         fail(tx, { kind: 'LateAnswer', effect: message.effect, message: message.kind });
         break;
+      case 'SandboxNotice':
+        // Recorded whatever the agent is doing, and never a reason to start a turn: the model reads it next time it is asked.
+        emit(tx, { kind: 'sandbox_notice', text: message.text });
+        break;
       case 'Resumed':
         onResumed(tx, message);
         break;

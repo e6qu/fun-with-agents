@@ -127,3 +127,25 @@ export function scriptedProviderByAgent(
     },
   };
 }
+
+/**
+ * A script whose replies are made from the request they answer, for a step
+ * that names what only an earlier result says (a snapshot's id, say). Reply
+ * number n, counted as `scriptedProvider` counts, is `steps[n]` of the request.
+ */
+export function respondingProvider(name: ProviderName, steps: readonly ((request: ModelRequest) => ScriptedReply)[]): Scripted {
+  const replies: ScriptedReply[] = [];
+  const scripted = scriptedProvider(name, replies);
+  return {
+    requests: scripted.requests,
+    provider: {
+      name,
+      call: (request, context) => {
+        const turn = request.items.filter((item) => item.kind === 'Assistant').length;
+        const step = steps[turn];
+        if (step !== undefined && request.purpose !== 'Judge' && request.purpose !== 'Summary') replies[turn] = step(request);
+        return scripted.provider.call(request, context);
+      },
+    },
+  };
+}

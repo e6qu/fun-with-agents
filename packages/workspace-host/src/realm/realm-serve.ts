@@ -91,6 +91,11 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
       case 'Fs':
         send(request.id, { kind: 'FsDone', reply: fs.handle(body.request) });
         return;
+      case 'SharedTree': {
+        const done = fs.handleShared(body.request);
+        send(request.id, { kind: 'SharedTreeDone', reply: done.reply, undone: done.undone });
+        return;
+      }
       case 'Exec': {
         const execution = body.request.execution;
         requestOf.set(execution, request.id);

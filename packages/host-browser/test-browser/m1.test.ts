@@ -50,7 +50,7 @@ page.on('worker', (worker) => {
 });
 
 test('M1 on the browser: the agent edits files in its sandbox, and the web client shows the session over messages (7.3, 21.4)', { timeout: 180_000 }, async () => {
-  assert.match(await page.locator('#identity').innerText(), /^fun-with-agents \S+ \([0-9a-z]+\) on browser$/);
+  assert.match(await page.locator('#identity').innerText(), /^fun-with-agents \S+ \([0-9a-z]+\) on browser, in its own sandbox$/);
   assert.equal(new URL(page.url()).hash.includes('secret'), false, 'what was given in the address is taken out of it');
   const first = await requestCount();
   await send(

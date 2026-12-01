@@ -25,6 +25,7 @@ const PURE_DIRECTORIES = [
   'packages/facts/src/pure',
   'packages/tools/src/git/pure',
   'packages/host-node/src/websocket/pure',
+  'packages/host-node/src/sandbox/pure',
   'packages/ui-web/src/pure',
   'packages/evals/protected/pure',
 ];

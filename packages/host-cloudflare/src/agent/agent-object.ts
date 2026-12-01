@@ -190,7 +190,7 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
         // Nothing reaches an evaluation from here, so a configuration in the `propose` mode does not open on this host.
         evaluation: none,
       });
-      return { session: assembled.session, service: new ClientService(assembled.session, fanout, { followQueueLimit: deployment.followQueue }) };
+      return { session: assembled.session, service: new ClientService(assembled.session, fanout, { followQueueLimit: deployment.followQueue, sandbox: { kind: 'Own' } }) };
     }
 
     async fetch(request: Request): Promise<Response> {

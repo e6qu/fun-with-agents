@@ -64,20 +64,23 @@ export function facetRealm(options: FacetRealmOptions): StartRealm {
       },
       (cause: unknown) => end(`the workspace facet could not be reached: ${cause instanceof Error ? cause.message : String(cause)}`),
     );
+    const kill = (): void => {
+      killed = true;
+      try {
+        ctx.facets.abort(WORKSPACE_FACET, new Error('the hard time limit of a program passed'));
+      } catch (cause) {
+        options.diagnostics(`aborting the workspace facet: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+      end('killed');
+    };
     return {
       send: (line) => {
         if (socket === undefined) queued.push(line);
         else socket.send(line);
       },
-      kill: () => {
-        killed = true;
-        try {
-          ctx.facets.abort(WORKSPACE_FACET, new Error('the hard time limit of a program passed'));
-        } catch (cause) {
-          options.diagnostics(`aborting the workspace facet: ${cause instanceof Error ? cause.message : String(cause)}`);
-        }
-        end('killed');
-      },
+      kill,
+      // The facet is this session's own sandbox: leaving it is ending it.
+      leave: kill,
     };
   };
 }
