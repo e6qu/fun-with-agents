@@ -23,7 +23,7 @@ import { describeConfigError, parseConfig } from '@fwa/runtime';
 import { USAGE, parseCommandLine } from './cli-main.ts';
 import { deno } from '../hosts/deno-api.ts';
 import { denoAgentAccess, denoAgentPermissions, denoSandboxCommandPermissions } from '../hosts/deno-host.ts';
-import { sandboxPaths } from '../sandbox/sandbox-protocol.ts';
+import { sandboxPaths } from '../sandbox/sandbox-paths.ts';
 import { nodeToolRegistry } from '../session/open-session.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));

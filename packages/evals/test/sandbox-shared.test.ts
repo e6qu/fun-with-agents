@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { sandboxPaths } from '@fwa/host-node';
+import { sandboxPaths } from '@fwa/host-node/sandbox';
 import { sandboxDriverProcess } from '@fwa/host-node/testing';
 import { tempDirectory } from './support.ts';
 

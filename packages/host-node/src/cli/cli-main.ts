@@ -17,7 +17,7 @@ import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
-import { SANDBOX_USAGE, sandboxCommand } from './cli-sandbox.ts';
+import { SANDBOX_USAGE } from './sandbox-usage.ts';
 import { configuredEvaluation } from '../evaluation/evaluators.ts';
 import type { HarnessLauncher } from '../evaluation/local.ts';
 import { parseSessionConfig } from '../session/assemble-session.ts';
@@ -196,7 +196,7 @@ export function parseCommandLine(): Option<CommandLine> {
 }
 
 async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher): Promise<number> {
-  if (process.argv[2] === 'sandbox') return sandboxCommand(host, process.argv.slice(3));
+  if (process.argv[2] === 'sandbox') return (await import('./cli-sandbox.ts')).sandboxCommand(host, process.argv.slice(3));
   const usage = `${server.kind === 'Serves' ? `${USAGE}\n\n${server.usage}` : USAGE}\n\n${SANDBOX_USAGE}`;
   const parsed = parseCommandLine();
   if (parsed.kind === 'None') {

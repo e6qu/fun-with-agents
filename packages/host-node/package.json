@@ -7,6 +7,7 @@
     ".": "./src/index.ts",
     "./assemble": "./src/session/assemble-session.ts",
     "./relay": "./src/cli/cli-relay.ts",
+    "./sandbox": "./src/sandbox/sandbox.ts",
     "./testing": "./src/testing/testing.ts"
   },
   "bin": {

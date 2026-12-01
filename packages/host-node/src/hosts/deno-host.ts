@@ -8,7 +8,7 @@ import type { Option } from '@fwa/core';
 import type { Config } from '@fwa/runtime';
 import { deno } from './deno-api.ts';
 import type { RuntimeHost } from './runtime-host.ts';
-import { sandboxPaths } from '../sandbox/sandbox-protocol.ts';
+import { sandboxPaths } from '../sandbox/sandbox-paths.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 

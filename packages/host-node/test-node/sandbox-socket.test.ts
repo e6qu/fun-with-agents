@@ -9,7 +9,8 @@ import { chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { makeSandbox, nodeHost, sandboxPaths, sandboxStatus, startSandbox } from '../src/index.ts';
+import { nodeHost } from '../src/index.ts';
+import { makeSandbox, sandboxPaths, sandboxStatus, startSandbox } from '../src/sandbox/sandbox.ts';
 
 const SETTINGS = { workingDirectory: '/workspace', maxFileBytes: 64 * 1024 * 1024, maxLayerDepth: 16, pageCacheBytes: 8 * 1024 * 1024, processKillGraceMs: 2_000 };
 

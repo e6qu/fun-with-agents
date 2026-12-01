@@ -12,19 +12,7 @@ import { askSandbox, createAdvice, sandboxSettingsOf } from '../sandbox/sandbox-
 import { makeSandbox, namedSandboxPaths, sandboxStatus, startSandbox } from '../sandbox/sandbox-launch.ts';
 import type { SandboxStatus } from '../sandbox/sandbox-protocol.ts';
 import { openSandboxRecords } from '../sandbox/sandbox-records.ts';
-
-export const SANDBOX_USAGE = `named sandboxes (sessions allocated to one share its working tree):
-  fwa sandbox create <name> --sandboxes <directory> --config <file>
-  fwa sandbox start  <name> --sandboxes <directory>
-  fwa sandbox stop   <name> --sandboxes <directory>
-  fwa sandbox status <name> --sandboxes <directory>
-  fwa sandbox list          --sandboxes <directory>
-
-\`create\` makes the sandbox with the realm settings of the configuration and
-starts its process; \`start\` starts the process of one whose process has gone;
-\`stop\` kills its realm and ends its process. Give \`run\`, \`chat\`, \`serve\`
-(and the commands that read a session) --sandbox <name> --sandboxes <directory>
-to put a session in it; without them a session has a sandbox of its own.`;
+import { SANDBOX_USAGE } from './sandbox-usage.ts';
 
 function print(line: string): void {
   process.stdout.write(`${line}\n`);

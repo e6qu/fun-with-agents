@@ -1296,6 +1296,12 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     `pnpm run test:deno` cannot grant the sockets its tests make; each sandbox
     scenario runs in a process of its own with the permissions an agent in a sandbox
     is given plus the sandbox's socket (`sandboxDriverProcess`).
+  - Named sandboxes have a package entry of their own, `@fwa/host-node/sandbox`, and
+    the sandbox client and the `fwa sandbox` commands are loaded only when used, so
+    a session with a sandbox of its own loads none of them. The Node host's startup
+    heap is still at 99% of its limit after this change (20.52 of 20.71 MiB, against
+    97 to 98% before it): the session holds the design's text and the build's
+    sources for `/self`, and section 28 and its code add to both.
   - `packages/host-node/src/sandbox/**` is added to the protected paths (containment).
     The change also edits protected files: the realm client's hosts
     (`host-node/src/realm`, `host-node/src/hosts`, `deno-launch.ts`, the Cloudflare

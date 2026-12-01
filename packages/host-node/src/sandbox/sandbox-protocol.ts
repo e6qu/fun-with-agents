@@ -4,7 +4,6 @@
 // one of the frames below, between a session (or the command line) and the
 // sandbox process. Both sides parse what they read with these codecs (19.2).
 
-import { join } from 'node:path';
 import { fields, integer, list, oneOf, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { LayerId } from '@fwa/core';
@@ -97,30 +96,5 @@ export const fromSandbox: Codec<FromSandbox> = tagged<FromSandbox, 'kind'>('kind
   Stopping: {},
 });
 
-/** Where a named sandbox keeps what it has. */
-export interface SandboxPaths {
-  readonly directory: string;
-  /** The sandbox process's own records: the sandbox's id and settings, its working tree, its members, its notices. */
-  readonly records: string;
-  readonly socket: string;
-  /** The realm's database. Its directory is the only one the realm may write. */
-  readonly database: string;
-  /** What the sandbox process and its realm write to standard error. */
-  readonly log: string;
-}
-
-export function sandboxPaths(sandboxes: string, name: string): SandboxPaths {
-  const directory = join(sandboxes, name);
-  return {
-    directory,
-    records: join(directory, 'sandbox.sqlite'),
-    socket: join(directory, 'socket'),
-    database: join(directory, 'workspace', 'workspace.sqlite'),
-    log: join(directory, 'sandbox.log'),
-  };
-}
-
-/** How a command that needs the sandbox's process to run is told to start it. */
-export function startAdvice(sandboxes: string, name: string): string {
-  return `start it with: fwa sandbox start ${name} --sandboxes ${sandboxes}`;
-}
+export { sandboxPaths, startAdvice } from './sandbox-paths.ts';
+export type { SandboxPaths } from './sandbox-paths.ts';

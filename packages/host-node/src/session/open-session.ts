@@ -24,7 +24,6 @@ import { NodeWorkspace } from '../realm/node-workspace.ts';
 import { realmOptionsFor } from '../realm/realm-files.ts';
 import { nodeTimers } from './ports.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
-import { SandboxNotices, sandboxRealmStarter, sandboxSettingsOf } from '../sandbox/sandbox-client.ts';
 import type { Joined, NamedSandbox } from '../sandbox/sandbox-client.ts';
 import { readSelfSources, repoRoot } from './self-sources.ts';
 import { openSqliteStore } from './sqlite-store.ts';
@@ -127,7 +126,9 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
 
   const pyodide = dirname(createRequire(join(repoRoot, 'packages/python/package.json')).resolve('pyodide/package.json'));
   const quickjsPath = join(repoRoot, 'packages/wasm-tools/dist/quickjs.wasm');
-  const notices = new SandboxNotices();
+  // Loaded only for a session in a named sandbox: one with a sandbox of its own starts as it did (3.8).
+  const named = placement.kind === 'Named' ? some(await import('../sandbox/sandbox-client.ts')) : none;
+  const notices = named.kind === 'Some' ? some(new named.value.SandboxNotices()) : none;
 
   const openWorkspace = (prelude: () => string): Promise<OpenedRealm> => {
     if (placement.kind === 'Own') {
@@ -145,14 +146,15 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
       });
     }
     const sandbox = placement.sandbox;
+    if (named.kind === 'None' || notices.kind === 'None') throw new Error('the sandbox client was not loaded');
     return RealmClient.open({
-      start: sandboxRealmStarter({
+      start: named.value.sandboxRealmStarter({
         sandbox,
         directory: resolve(options.directory),
         session: options.session,
-        settings: sandboxSettingsOf(config),
+        settings: named.value.sandboxSettingsOf(config),
         bind: (joined) => bindTo(store, sandbox, joined),
-        notices,
+        notices: notices.value,
       }),
       prelude,
       hardKillGraceMs: config.processKillGraceMs,
@@ -185,6 +187,6 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
     evaluation: options.evaluation,
   });
   // What the sandbox had for this session waited for its main agent; from now on each goes to its log as it comes.
-  notices.attach((text) => assembled.session.noteSandbox(text));
+  if (notices.kind === 'Some') notices.value.attach((text) => assembled.session.noteSandbox(text));
   return { ...assembled, sandbox: placement.kind === 'Own' ? { kind: 'Own' } : { kind: 'Named', name: placement.sandbox.name } };
 }
