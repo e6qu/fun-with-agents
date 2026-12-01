@@ -12,6 +12,8 @@ import { webClientAssets } from '../server/ui-assets.ts';
 
 /** How long a WebSocket client has to present the token. A fixed part of the protocol's service, not a setting. */
 const HELLO_DEADLINE_MS = 10_000;
+/** How many channels may wait for their token at once (W1): a person has one or two pages open. */
+const MAX_WAITING_CHANNELS = 16;
 
 export const SERVE_USAGE = `also:
   fwa serve --config <file> --dir <session directory> --listen <host>:<port>
@@ -55,7 +57,7 @@ export async function serve(runtime: RuntimeHost, line: CommandLine): Promise<nu
     host,
     port,
     api: await clientHttpHandler(service, token),
-    channel: await clientChannelHandler(service, token, { helloDeadlineMs: HELLO_DEADLINE_MS, diagnostics: (text) => process.stderr.write(text) }),
+    channel: await clientChannelHandler(service, token, { helloDeadlineMs: HELLO_DEADLINE_MS, maxWaiting: MAX_WAITING_CHANNELS, diagnostics: (text) => process.stderr.write(text) }),
     assets: webClientAssets(),
     diagnostics: (text) => process.stderr.write(text),
   });

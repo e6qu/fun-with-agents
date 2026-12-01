@@ -405,6 +405,12 @@ up to 1 MiB while its token is checked. The HTTP routes have no limit on
 connections either. A limit is a setting of the server, which is the owner's to
 add.
 
+**Since done (2026-12-01).** At most sixteen channels may wait for their `Hello` at
+once; one more is closed at once with 1013 (try again later), and an admitted channel
+no longer counts (`evals/test/server-channel.test.ts`). Still not limited: the HTTP
+routes' connections, and the early calls a waiting channel holds (64 of up to 1 MiB
+each, so at most about 1 GiB across sixteen channels for ten seconds).
+
 #### W2. A program could leave code in `site-packages` that every later Python program ran (low, fixed)
 
 **The attack.** The realm shows a program `site-packages` (`/.agent/site-packages`

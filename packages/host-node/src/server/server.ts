@@ -10,7 +10,7 @@ import { Readable } from 'node:stream';
 import { CLIENT_API_PREFIX, CLIENT_CHANNEL_PATH, MAX_CHANNEL_MESSAGE_BYTES } from '@fwa/runtime';
 import type { ChannelCarrier, ChannelClose, ChannelEnd } from '@fwa/runtime';
 import { acceptWebSocket } from '../websocket/websocket.ts';
-import { CLOSE_GOING_AWAY, CLOSE_POLICY_VIOLATION, CLOSE_SERVER_ERROR } from '../websocket/pure/frames.ts';
+import { CLOSE_GOING_AWAY, CLOSE_POLICY_VIOLATION, CLOSE_SERVER_ERROR, CLOSE_TRY_AGAIN_LATER } from '../websocket/pure/frames.ts';
 
 /** One file of the web client, ready to send. */
 export interface Asset {
@@ -156,7 +156,14 @@ export function startHttpServer(options: HttpServerOptions): Promise<RunningServ
 }
 
 function closeCode(close: ChannelClose): number {
-  return close.kind === 'PolicyViolation' ? CLOSE_POLICY_VIOLATION : CLOSE_SERVER_ERROR;
+  switch (close.kind) {
+    case 'PolicyViolation':
+      return CLOSE_POLICY_VIOLATION;
+    case 'ServerError':
+      return CLOSE_SERVER_ERROR;
+    case 'TryAgainLater':
+      return CLOSE_TRY_AGAIN_LATER;
+  }
 }
 
 export function startServer(options: ServerOptions): Promise<RunningServer> {

@@ -16,6 +16,8 @@ export const CLOSE_INVALID_DATA = 1007;
 export const CLOSE_POLICY_VIOLATION = 1008;
 export const CLOSE_TOO_BIG = 1009;
 export const CLOSE_SERVER_ERROR = 1011;
+/** The server is too busy for this connection now: the client may try again later (RFC 6455 registry). */
+export const CLOSE_TRY_AGAIN_LATER = 1013;
 
 /**
  * The most frames one message may arrive in. Browsers send a text message as one

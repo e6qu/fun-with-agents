@@ -32,9 +32,10 @@ export interface Served {
 export interface ServeOptions {
   readonly followQueueLimit: number;
   readonly helloDeadlineMs: number;
+  readonly maxWaiting: number;
 }
 
-export async function serve(name: string, provider: ModelProvider, options: ServeOptions = { followQueueLimit: 10_000, helloDeadlineMs: 10_000 }): Promise<Served> {
+export async function serve(name: string, provider: ModelProvider, options: ServeOptions = { followQueueLimit: 10_000, helloDeadlineMs: 10_000, maxWaiting: 16 }): Promise<Served> {
   const fanout = new NoticeFanout();
   const opened = await openNodeSession({
     host: hostUnderTest(),
@@ -57,7 +58,7 @@ export async function serve(name: string, provider: ModelProvider, options: Serv
     host: '127.0.0.1',
     port: 0,
     api: await clientHttpHandler(service, TOKEN),
-    channel: await clientChannelHandler(service, TOKEN, { helloDeadlineMs: options.helloDeadlineMs, diagnostics }),
+    channel: await clientChannelHandler(service, TOKEN, { helloDeadlineMs: options.helloDeadlineMs, maxWaiting: options.maxWaiting, diagnostics }),
     assets: webClientAssets(),
     diagnostics,
   });

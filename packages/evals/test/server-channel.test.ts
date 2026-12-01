@@ -130,7 +130,7 @@ async function upgradeAnswer(served: { readonly server: { readonly port: number 
 }
 
 test('21.4: the WebSocket reads nothing before the token, which is the first message and never in the address; framing a client must not send ends the connection', async () => {
-  const served = await serve('channel-refusals', scriptedProvider('anthropic', [reply(say('Hello.'))]).provider, { followQueueLimit: 10_000, helloDeadlineMs: 400 });
+  const served = await serve('channel-refusals', scriptedProvider('anthropic', [reply(say('Hello.'))]).provider, { followQueueLimit: 10_000, helloDeadlineMs: 400, maxWaiting: 16 });
   try {
     const expectClosed = async (socket: RawSocket, code: number): Promise<client.ChannelReply[]> => {
       const replies: client.ChannelReply[] = [];
@@ -242,7 +242,7 @@ test('21.4: no keep-alive surprises: an idle channel stays open and silent, a pi
 });
 
 test('21.4: a WebSocket client too slow to take its frames is ended with the reason, after the frames it was sent, and can follow again', async () => {
-  const served = await serve('channel-slow', scriptedProvider('anthropic', [reply(say('Hello.'))]).provider, { followQueueLimit: 8, helloDeadlineMs: 10_000 });
+  const served = await serve('channel-slow', scriptedProvider('anthropic', [reply(say('Hello.'))]).provider, { followQueueLimit: 8, helloDeadlineMs: 10_000, maxWaiting: 16 });
   try {
     const chunk = 'd'.repeat(64 * 1024);
     // A client that reads: the same stream of frames, published in bursts, is taken as fast as it comes.
@@ -292,6 +292,30 @@ test('21.4: a WebSocket client too slow to take its frames is ended with the rea
     assert.equal(channelReply(await slow.next()).kind, 'Answer');
     assert.deepEqual(channelReply(await slow.next()), { kind: 'Frame', id: 2, frame: { kind: 'CaughtUp', conversation: MAIN_AGENT, next: 0 } });
     slow.socket.destroy();
+  } finally {
+    await served.close();
+  }
+});
+
+test('W1: only so many channels may wait for their token at once; one more is told to try again later, and an admitted one frees its place', async () => {
+  const served = await serve('channel-waiting', scriptedProvider('anthropic', [reply(say('Hello.'))]).provider, { followQueueLimit: 10_000, helloDeadlineMs: 10_000, maxWaiting: 2 });
+  try {
+    const first = await rawWebSocket(served.channel);
+    const second = await rawWebSocket(served.channel);
+    const third = await rawWebSocket(served.channel);
+    // The third was upgraded, then ended at once: two are already waiting for their token.
+    const refused = await third.next();
+    assert.deepEqual(refused.kind === 'Close' ? refused.code : refused.kind, 1013);
+    await third.ended;
+
+    // The first presents the token and is admitted: its place among the waiting is free again.
+    first.text(JSON.stringify({ kind: 'Hello', token: TOKEN }));
+    const welcome = channelReply(await first.next());
+    assert.equal(welcome.kind, 'Welcome');
+    const fourth = await rawWebSocket(served.channel);
+    fourth.text(JSON.stringify({ kind: 'Hello', token: TOKEN }));
+    assert.equal(channelReply(await fourth.next()).kind, 'Welcome');
+    for (const socket of [first, second, fourth]) socket.socket.destroy();
   } finally {
     await served.close();
   }

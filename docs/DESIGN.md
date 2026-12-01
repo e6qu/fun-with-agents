@@ -2013,6 +2013,8 @@ conversations they cite.
   first message is `Hello` with the token, compared as over HTTP; nothing else is
   read before it, a client that does not send it within ten seconds is
   disconnected, and the token is never in the address, a subprotocol or a cookie.
+  At most sixteen channels wait for their token at once; one more is closed at once
+  with 1013 (try again later), and a channel admitted with the token no longer counts.
   Since CORS does not cover a WebSocket, an upgrade that carries an `Origin` other
   than the server's own is refused with 403 before the handshake.
   Every call carries an id the client chose, and its answer, its refusal and, for a

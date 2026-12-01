@@ -34,7 +34,9 @@ export type ChannelClose =
   /** The client broke the protocol: no `Hello`, the wrong token, or a message that does not parse. */
   | { readonly kind: 'PolicyViolation'; readonly reason: string }
   /** The server failed while answering; the diagnostics say how. */
-  | { readonly kind: 'ServerError'; readonly reason: string };
+  | { readonly kind: 'ServerError'; readonly reason: string }
+  /** Too many channels are waiting for their token: this one is ended at once, and may try again. */
+  | { readonly kind: 'TryAgainLater'; readonly reason: string };
 
 /** What the host gives the channel: a way to send one message and a way to end the channel. */
 export interface ChannelCarrier {
@@ -58,6 +60,13 @@ export interface ChannelEnd {
 export interface ClientChannelOptions {
   /** How long a client has, from connecting, to send `Hello`. */
   readonly helloDeadlineMs: number;
+  /**
+   * How many channels may be waiting for their token at once. One more is ended
+   * at once (W1 of the security review): a client that never sends the token
+   * holds a channel, its early calls and a timer until the deadline, and this
+   * bounds how many such a server keeps. Admitted channels are not counted.
+   */
+  readonly maxWaiting: number;
   readonly diagnostics: (line: string) => void;
 }
 
@@ -68,8 +77,20 @@ export interface ClientChannelOptions {
 export async function clientChannelHandler(service: ClientService, token: string, options: ClientChannelOptions): Promise<(carrier: ChannelCarrier) => ChannelEnd> {
   const expected = await tokenDigest(token);
   if (!Number.isSafeInteger(options.helloDeadlineMs) || options.helloDeadlineMs < 1) throw new Error(`helloDeadlineMs must be a positive whole number, not ${options.helloDeadlineMs}`);
+  if (!Number.isSafeInteger(options.maxWaiting) || options.maxWaiting < 1) throw new Error(`maxWaiting must be a positive whole number, not ${options.maxWaiting}`);
+  let waiting = 0;
 
   return (carrier) => {
+    if (waiting >= options.maxWaiting) {
+      carrier.close({ kind: 'TryAgainLater', reason: `${options.maxWaiting} channels are already waiting for their token` });
+      return { receive: () => undefined, closed: () => undefined };
+    }
+    waiting += 1;
+    let counted = true;
+    const admitted = (): void => {
+      if (counted) waiting -= 1;
+      counted = false;
+    };
     let state: 'Waiting' | 'Checking' | 'Open' | 'Gone' = 'Waiting';
     const follows = new Map<number, Following>();
     // A client may send calls right behind its Hello; they wait while the token is checked.
@@ -83,6 +104,7 @@ export async function clientChannelHandler(service: ClientService, token: string
     const gone = (): void => {
       if (state === 'Gone') return;
       state = 'Gone';
+      admitted();
       clearTimeout(deadline);
       for (const following of follows.values()) following.close();
     };
@@ -205,6 +227,7 @@ export async function clientChannelHandler(service: ClientService, token: string
             return;
           }
           state = 'Open';
+          admitted();
           clearTimeout(deadline);
           void send({ kind: 'Welcome', info: service.info() });
           for (const waiting of early.splice(0)) if (state === 'Open') handle(waiting);

@@ -258,7 +258,7 @@ test('18.1, X5: a user records a bug and an improvement candidate through the cl
 });
 
 test('a follower too far behind is ended with a reason, and can follow again', async () => {
-  const served = await serve('server-slow', scriptedProvider('anthropic', [reply(say('Hello.'))]).provider, { followQueueLimit: 4, helloDeadlineMs: 10_000 });
+  const served = await serve('server-slow', scriptedProvider('anthropic', [reply(say('Hello.'))]).provider, { followQueueLimit: 4, helloDeadlineMs: 10_000, maxWaiting: 16 });
   try {
     const following = served.service.follow(MAIN_AGENT, 0);
     if (!following.ok) throw new Error('refused');
