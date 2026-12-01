@@ -111,7 +111,7 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
 });
 
 test('ordinary source is not protected, and every entry of the list says which part of 18.4 it covers', () => {
-  for (const path of ['packages/tools/src/workspace/file-tools.ts', 'packages/core/src/agent/agent.ts', 'packages/tools/test/regressions/bug-1.test.ts', 'README.md']) assert.equal(agentOf(path), 'Unprotected', path);
+  for (const path of ['packages/tools/src/workspace/file-tools.ts', 'packages/core/src/agent/render.ts', 'packages/tools/test/regressions/bug-1.test.ts', 'README.md']) assert.equal(agentOf(path), 'Unprotected', path);
   for (const entry of PROTECTED_PATHS) assert.notEqual(entry.covers.trim(), '', entry.pattern);
 });
 
@@ -122,4 +122,20 @@ test('the protected paths among a change are named with what they cover, and one
     // Covered twice: as part of the harness, which refuses, and as a package manifest.
     { path: 'packages/evals/package.json', agent: 'Refused', covers: ['evaluation harness and graders', 'dependencies'] },
   ]);
+});
+
+test('M6: the code that applies the policy to every call needs the owner, like the policy itself (owner, 2026-12-01)', () => {
+  const enforcing = [
+    'packages/core/src/agent/agent.ts',
+    'packages/core/src/control/authorize.ts',
+    'packages/core/src/base/brand.ts',
+    'packages/tools/src/registry/definition.ts',
+    'packages/ext/src/mcp/admission.ts',
+    'packages/runtime/src/session/session.ts',
+    'packages/host-node/src/session/assemble-session.ts',
+    'packages/runtime/src/realm/realm-client.ts',
+    'packages/host-node/src/cli/cli-relay.ts',
+  ];
+  for (const path of enforcing) assert.equal(agentOf(path), 'NeedsOwner', path);
+  for (const path of enforcing) assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes('policy enforcement'), path);
 });

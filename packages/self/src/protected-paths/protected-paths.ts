@@ -18,6 +18,19 @@ export interface ProtectedEntry {
 }
 
 export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
+  // Policy enforcement (owner's decision, 2026-12-01, after M6 of docs/SECURITY-REVIEW.md):
+  // the code that applies the policy to every call, not only the policy itself. These are
+  // existing files the agent's proposals could change unlabelled before; a change to any of
+  // them now needs the owner, like a change to the policy.
+  { pattern: 'packages/core/src/agent/agent.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  { pattern: 'packages/core/src/control/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  { pattern: 'packages/core/src/base/brand.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  { pattern: 'packages/tools/src/registry/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  { pattern: 'packages/ext/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  { pattern: 'packages/runtime/src/session/session.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  { pattern: 'packages/host-node/src/session/assemble-session.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  { pattern: 'packages/runtime/src/realm/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  { pattern: 'packages/host-node/src/cli/cli-relay.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
   // Policy.
   { pattern: 'packages/core/src/control/policy.ts', covers: 'policy', agent: 'NeedsOwner' },
   { pattern: 'packages/core/src/control/policy-types.ts', covers: 'policy', agent: 'NeedsOwner' },

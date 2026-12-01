@@ -312,8 +312,11 @@ Open, for the owner (details and what each would take are in the review):
   generation from text, so a program cannot leave code behind; values a Python program
   writes onto the realm's shared objects can still persist. The owner decided that
   agents sharing a sandbox share one trust domain, tool grants included (D15).
-- The protected-path list does not cover the code that applies the policy, such as
-  `packages/core/src/agent/agent.ts`, which a test asserts is ordinary source (M6).
+- M6 is fixed by the owner's decision (2026-12-01): the code that applies the policy
+  to every call is now protected as "policy enforcement" (the agent loop, the core's
+  control code, the tool registry, extension and MCP admission, the session, the realm
+  client and the relay). A proposal touching any of it is labelled and needs the
+  owner. This widens the list; nothing was removed from it.
 - Egress hooks run only for `web_fetch` (M7).
 
 ## Assumptions (design section 15)

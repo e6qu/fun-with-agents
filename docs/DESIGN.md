@@ -1633,7 +1633,10 @@ How the steps are carried out:
 
 ### 18.4 Protected paths (X8, X9)
 
-Policy, containment, sandbox-parameter, hook and egress code; this section's rules;
+Policy, and the code that applies it to every call (owner's decision of 2026-12-01:
+the agent loop, the core's control code, the tool registry, extension and MCP
+admission, the session, the realm client and the relay, listed by path in the file
+below); containment, sandbox-parameter, hook and egress code; this section's rules;
 the evaluation harness, graders and CI configuration; budgets; the configuration schema; the
 dependency allowlist and lockfiles. The list is a file in the repository and is itself
 protected. A pull request touching any of them is labelled and needs the owner.

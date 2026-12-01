@@ -151,7 +151,7 @@ request, or bound a secret, that the spawning role is not. A role that would sta
 with no tool is exempt: it sends nothing but its model calls. The shipped examples
 all pass. Test: `packages/evals/test/subagents.test.ts`. Commit `a0b6f76`.
 
-### M6. The protected-path list misses code that applies the policy (medium, open: needs the owner)
+### M6. The protected-path list misses code that applies the policy (medium, fixed by the owner's decision)
 
 **The attack.** A proposal may change any file under `packages/<package>/src`, and
 the list protects `policy.ts` but not the code that calls it. A proposal that
@@ -176,6 +176,13 @@ Adding entries for existing code is the owner's decision. Proposed entries (all
 `packages/runtime/src/realm/**`, `packages/host-node/src/cli/cli-relay.ts`. A list of
 paths cannot cover everything a protected file imports; the owner reading every
 self-authored pull request remains the backstop.
+
+**What was done (2026-12-01).** The owner decided to protect these paths. Every
+proposed entry above is now in the list, as `NeedsOwner` with the kind "policy
+enforcement", and `packages/self/test/protected.test.ts` asserts each one (the test
+that called `agent.ts` ordinary source now names `render.ts` instead). The agent can
+still propose a change to any of them; the pull request is labelled and needs the
+owner. What the list cannot do is unchanged: it cannot follow imports.
 
 ### M7. Egress hooks see only `web_fetch` (medium, open)
 
