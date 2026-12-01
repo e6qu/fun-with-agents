@@ -22,6 +22,7 @@ import type { ModelProvider, Session, Workspace } from '@fwa/runtime';
 import {
   decisionsConformanceCases,
   hooksConformanceCases,
+  modelProviderConformanceCases,
   secretsConformanceCases,
   sqlStoreConformanceCases,
   storeConformanceCases,
@@ -30,6 +31,8 @@ import {
   workspaceConformanceCases,
 } from '@fwa/runtime/conformance';
 import type { ConformanceCase } from '@fwa/runtime/conformance';
+import { PLACEHOLDER_KEY as ANTHROPIC_PLACEHOLDER, anthropicProvider } from '@fwa/provider-anthropic';
+import { PLACEHOLDER_KEY as OPENAI_PLACEHOLDER, openaiProvider } from '@fwa/provider-openai';
 import { compileQuickJs } from '@fwa/wasm-tools';
 import type { WasmModule } from '@fwa/wasm-tools';
 import type { Database } from '@sqlite.org/sqlite-wasm';
@@ -143,6 +146,9 @@ register(
     return { decisions: systemOneDecisions(egress, decisionsConfig.decisions.service), model: decisionsConfig.decisions.service.model };
   }),
 );
+// The vendors' SDKs as the shipped entry gives them (`agent-main.ts`), in this Worker.
+register('anthropicProvider', modelProviderConformanceCases(anthropicProvider(), ANTHROPIC_PLACEHOLDER));
+register('openaiProvider', modelProviderConformanceCases(openaiProvider(), OPENAI_PLACEHOLDER));
 
 startAgent({
   providers: [refusing],

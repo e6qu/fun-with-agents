@@ -2,17 +2,22 @@
 // workspace realm reached over its one message channel. File operations come
 // back typed; JavaScript, Python, the shell and the WASI tools run with their
 // limits and path rules; a tool call from code leaves the realm as a host call
-// and its result goes back in the agent's order; and a program that will not
+// and its result goes back in the agent's order; a wheel is checked and
+// unpacked into `site-packages` (S10); and a program that will not
 // stop is ended by the hard kill, after which the realm opens the same
 // database and goes on (7.1, S4).
 //
 // The subject is a realm that is open, a writable layer of it, and a directory
 // in that layer to work under. The realm's prelude must define a tool named
 // `read_file` for programs to call (every session's does). The cases share the
-// realm, in the order given, each in a directory of its own; a host that runs
-// a session's realm here leaves that session's files alone.
+// realm, in the order given, each in a directory of its own; run against a
+// session's realm, they leave the session's files alone but for one small
+// package added to its `site-packages`.
+//
+// The port's `git` request (24.1) is not in this suite: it needs a remote,
+// and its tests run on Node and Deno against a stand-in for one.
 
-import { Count, EffectId, Millis, WorkspacePath, textPayload } from '@fwa/core';
+import { Count, EffectId, Millis, Sha256, WorkspacePath, hashBytes, textPayload } from '@fwa/core';
 import type { ExecRequest, FsError, FsReply, LayerId, ProgramAccess } from '@fwa/core';
 import type { HostCallRequest, ProcessResult, Workspace } from '../ports/ports.ts';
 import { branded, caseList, check, equal, fail, show, text } from './expect.ts';
@@ -189,6 +194,25 @@ return { a, b, thrown, denied: denied.kind };`;
     equal(text(expectReply(await fs({ kind: 'Read', path: path(`${dir}/pub/readme`), range: { kind: 'Whole' } }), 'ReadDone').content.bytes), 'public', 'untouched');
   });
 
+  add('Workspace: a wheel is checked against its hash, unpacked into site-packages, imported, and not unpacked twice (S10)', async () => {
+    const { workspace, layer, run } = await subject();
+    const module = `conformance_${unique}_${serial}`;
+    const fileName = `${module}-1.0-py3-none-any.whl`;
+    const wheel = storedZip([
+      [`${module}/__init__.py`, 'VALUE = 42\n'],
+      [`${module}-1.0.dist-info/METADATA`, `Metadata-Version: 2.1\nName: ${module}\nVersion: 1.0\n`],
+      [`${module}-1.0.dist-info/RECORD`, ''],
+    ]);
+    const refused = await workspace.installWheel({ layer, fileName, sha256: branded(Sha256.parse, '0'.repeat(64)), wheel });
+    equal(refused.kind, 'InstallFailed', 'a wheel whose bytes are not the ones the hash names');
+    const installed = await workspace.installWheel({ layer, fileName, sha256: hashBytes(wheel), wheel });
+    equal(installed.kind, 'Installed', `the wheel (${show(installed)})`);
+    equal((await workspace.installWheel({ layer, fileName, sha256: hashBytes(wheel), wheel })).kind, 'AlreadyInstalled', 'the same wheel again');
+    const imported = await run({ kind: 'Python', code: `import ${module}\nprint(${module}.VALUE)` }).result;
+    exited(imported, 'the import');
+    equal(text(imported.stdout), '42\n', 'what the package defines');
+  });
+
   add('Workspace: each limit ends a program with a reported end (S7)', async () => {
     const { run } = await subject();
     equal((await run({ kind: 'JavaScript', code: 'for (;;) {}' }, { limits: { wallMs: count(300) } }).result).end, { kind: 'LimitExceeded', limit: 'Time' }, 'time');
@@ -213,6 +237,32 @@ return { a, b, thrown, denied: denied.kind };`;
   });
 
   return cases;
+}
+
+/** A zip archive of stored (uncompressed) entries: the smallest valid wheel. */
+function storedZip(entries: readonly (readonly [string, string])[]): Uint8Array {
+  const encoder = new TextEncoder();
+  const u16 = (value: number): number[] => [value & 0xff, (value >>> 8) & 0xff];
+  const u32 = (value: number): number[] => [value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff];
+  const parts: number[] = [];
+  const directory: number[] = [];
+  for (const [name, content] of entries) {
+    const nameBytes = [...encoder.encode(name)];
+    const data = [...encoder.encode(content)];
+    const common = [...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc32(data)), ...u32(data.length), ...u32(data.length), ...u16(nameBytes.length)];
+    directory.push(...u32(0x02014b50), ...u16((3 << 8) | 20), ...common, ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(((0o100000 | 0o644) << 16) >>> 0), ...u32(parts.length), ...nameBytes);
+    parts.push(...u32(0x04034b50), ...common, ...u16(0), ...nameBytes, ...data);
+  }
+  return Uint8Array.from([...parts, ...directory, ...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(entries.length), ...u16(entries.length), ...u32(directory.length), ...u32(parts.length), ...u16(0)]);
+}
+
+function crc32(bytes: readonly number[]): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) crc = crc & 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
 }
 
 /** A file request without its layer: the suite works in the subject's one layer. */

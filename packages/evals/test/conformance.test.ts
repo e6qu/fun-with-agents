@@ -26,6 +26,7 @@ import {
   CONFORMANCE_HOST_TOOL,
   decisionsConformanceCases,
   hooksConformanceCases,
+  modelProviderConformanceCases,
   secretsConformanceCases,
   sqlStoreConformanceCases,
   storeConformanceCases,
@@ -34,6 +35,8 @@ import {
   workspaceConformanceCases,
 } from '@fwa/runtime/conformance';
 import type { ConformanceCase, SpanRecord } from '@fwa/runtime/conformance';
+import { PLACEHOLDER_KEY as ANTHROPIC_PLACEHOLDER, anthropicProvider } from '@fwa/provider-anthropic';
+import { PLACEHOLDER_KEY as OPENAI_PLACEHOLDER, openaiProvider } from '@fwa/provider-openai';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
 import { DEFAULT_EXAMPLE, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisionHooks } from '../src/index.ts';
 import { host, tempDirectory } from './support.ts';
@@ -145,6 +148,10 @@ run(
     return { decisions: systemOneDecisions(egress, decisionsConfig.decisions.service), model: decisionsConfig.decisions.service.model };
   }),
 );
+
+// The vendors' SDKs behind the port, as both command lines give them to the session.
+run('anthropicProvider', modelProviderConformanceCases(anthropicProvider(), ANTHROPIC_PLACEHOLDER));
+run('openaiProvider', modelProviderConformanceCases(openaiProvider(), OPENAI_PLACEHOLDER));
 
 // --- the workspace realm: a confined process of this runtime --------------------------------
 

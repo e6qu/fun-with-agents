@@ -12,6 +12,7 @@ export { decisionsConformanceCases } from './decisions.ts';
 export type { DecisionsUnderTest } from './decisions.ts';
 export { hooksConformanceCases } from './hooks.ts';
 export type { HookProgram } from './hooks.ts';
+export { modelProviderConformanceCases } from './model-provider.ts';
 export { secretsConformanceCases } from './secrets.ts';
 export type { SecretsUnderTest } from './secrets.ts';
 export { sqlStoreConformanceCases } from './sql-store.ts';
