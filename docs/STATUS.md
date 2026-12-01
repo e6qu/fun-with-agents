@@ -591,8 +591,8 @@ alone.
   | Budget | Measured | Limit |
   |---|---|---|
   | Core bundle, browser | 41.6 KB gzipped | 150 KB |
-  | Agent Worker script, browser host | 652.7 KB gzipped, with both vendors' SDKs | 1 MB |
-  | Agent Worker script, as a Cloudflare host would carry it | 304.9 KB gzipped | 1 MB |
+  | Agent Worker script, browser host | 652.7 KB gzipped, not minified | 1 MB |
+  | Agent Worker script, as a Cloudflare host would carry it | 304.9 KB gzipped, minified | 1 MB |
   | Filesystem page cache | 8 MiB, the setting in both shipped configurations | 8 MiB |
   | Recovery, from start to ready, 10,000 events | 0.69 to 0.80 s over repeated runs | 1 s |
   | Startup heap before first request | 19.72 MiB | baseline 19.72 MiB + 5% |
