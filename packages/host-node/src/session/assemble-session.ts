@@ -336,6 +336,12 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
     initialLayer: opened.root,
     notify: options.notify,
   });
-  running.start();
+  try {
+    running.start();
+  } catch (cause) {
+    // A log that cannot be recovered (K7 counts the attempts) leaves no session to close the realm.
+    await opened.workspace.terminate();
+    throw cause;
+  }
   return { session: running, workspace: opened.workspace, config, manifestJson };
 }

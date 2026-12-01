@@ -11,7 +11,7 @@
 
 import { parseJson } from '@fwa/codec';
 import type { EgressParameters, EgressRecord, EgressRequest, EgressUsage, RoleName } from '@fwa/core';
-import { addUsage, compileSecretPatterns, matchRule, recordHop, ZERO_USAGE } from '../pure/index.ts';
+import { addUsage, compileSecretPatterns, matchRule, recordHop, usageOfRecord, ZERO_USAGE } from '../pure/index.ts';
 import { egressOver } from '../proxy/proxy.ts';
 import type { EgressBodyEvent, EgressProxy, EgressStream, EgressUsageSnapshot, OpenEgress } from '../proxy/proxy.ts';
 import { RELAY_PATH, RELAY_PROTOCOL_VERSION, relayCall, relayFrame } from './relay-protocol.ts';
@@ -87,9 +87,9 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
   const usage = (): EgressUsageSnapshot => ({ session, perRole: [...perRole].map(([role, used]) => ({ role, usage: used })) });
 
   const open: OpenEgress = async (request: EgressRequest, signal, onRecord): Promise<EgressStream> => {
-    // Counted as the session's log will count it when the session is reopened (E9): a hop that was sent.
+    // Counted as the relay's proxy charged it, and as the session's log will count it when the session is reopened (E9).
     const note = (record: EgressRecord): void => {
-      if (record.disposition.kind === 'Sent') charge(record.role, { requests: 1, bytes: record.requestBytes + record.responseBytes, spend: 0 });
+      charge(record.role, usageOfRecord(record));
       onRecord(record);
     };
     const unanswered = (detail: string): { readonly kind: 'TransportFailed'; readonly detail: string } => {

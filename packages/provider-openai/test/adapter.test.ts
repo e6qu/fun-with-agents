@@ -146,6 +146,21 @@ test('a provider error is reported as it is, with its status', async () => {
   if (!result.ok) assert.equal(result.error.kind === 'ProviderError' && result.error.status, 429);
 });
 
+test('a denial by the egress proxy is a decision: status 403, not a transient fault, and not sent again', async () => {
+  class EgressDeniedError extends Error {
+    override name = 'EgressDeniedError';
+  }
+  let calls = 0;
+  const denying: typeof fetch = async () => {
+    calls++;
+    throw new EgressDeniedError('no egress rule allows role "lead" to POST https://api.openai.com/v1/responses');
+  };
+  const result = await openaiProvider().call(request, context(denying, [], []));
+  assert.equal(calls, 1, 'the SDK does not repeat a denied request');
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.error.kind === 'ProviderError' && result.error.status, 403);
+});
+
 test('a response cut off at the output limit: its tool call is never run', async () => {
   const cut = { ...finished, status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } };
   const parsed: [string, string][] = [];

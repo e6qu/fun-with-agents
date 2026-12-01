@@ -552,12 +552,13 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
 /**
  * The events the imperative shell appends when the core itself cannot: a fault
  * inside `step` (K6) or recovery failing repeatedly at one log position (K7).
- * Nothing is decided here; the two reasons are the only inputs.
+ * Nothing is decided here; the two reasons are the only inputs. `next` is the
+ * log's next sequence number: after K7 there may be no state to take it from.
  */
 export function haltEvents(
-  state: AgentState,
+  next: number,
   at: Millis,
   reason: { readonly kind: 'CoreFault'; readonly detail: string } | { readonly kind: 'RecoveryFailed'; readonly detail: string },
 ): readonly AgentEvent[] {
-  return [{ kind: 'stopped', seq: state.seq, at, reason }];
+  return [{ kind: 'stopped', seq: seqOf(next), at, reason }];
 }

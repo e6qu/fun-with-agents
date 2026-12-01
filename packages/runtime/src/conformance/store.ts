@@ -199,13 +199,23 @@ export function storeConformanceCases(open: () => StoreUnderTest): readonly Conf
       event(2, 'tool_result', '{"text":"renamed parser.ts"}'),
     ]);
     store.appendEvents(OTHER, [event(0, 'assistant_message', '{"text":"the parser is done"}')]);
-    const hits = store.search('parser', 10);
-    equal(hits.map((hit) => `${hit.actor}:${hit.seq}:${hit.kind}`).sort(), ['main.child-1:0:assistant_message', 'main:0:user_message', 'main:2:tool_result'], 'every searchable event that holds the word');
+    const hits = store.search('parser', 10, MAIN);
+    equal(hits.map((hit) => `${hit.actor}:${hit.seq}:${hit.kind}`).sort(), ['main:0:user_message', 'main:2:tool_result'], 'every searchable event of the actor that holds the word');
     check(hits.every((hit) => hit.excerpt.includes('parser')), 'each hit has an excerpt with the word');
-    equal(store.search('rename module', 10).map((hit) => hit.seq), [0], 'every word must match');
-    equal(store.search('parser', 1).length, 1, 'the limit');
-    equal(store.search('   ', 10), [], 'no words, no hits');
-    for (const odd of ['"', 'parser"', 'NEAR(a b)', 'a OR b', '*', 'x:y', "it's", '(']) store.search(odd, 10);
+    equal(store.search('parser', 10, OTHER).map((hit) => `${hit.actor}:${hit.seq}`), ['main.child-1:0'], 'and of the other actor, its own');
+    equal(store.search('rename module', 10, MAIN).map((hit) => hit.seq), [0], 'every word must match');
+    equal(store.search('parser', 1, MAIN).length, 1, 'the limit');
+    equal(store.search('   ', 10, MAIN), [], 'no words, no hits');
+    for (const odd of ['"', 'parser"', 'NEAR(a b)', 'a OR b', '*', 'x:y', "it's", '(']) store.search(odd, 10, MAIN);
+  });
+
+  add('Store: the limit of a search counts only the actor\'s own hits, however many better ones another actor has (C2, G7)', () => {
+    const { store } = open();
+    const crowd: StoredEvent[] = [];
+    for (let seq = 0; seq < 50; seq += 1) crowd.push(event(seq, 'tool_result', '{"text":"parser parser parser parser"}'));
+    store.appendEvents(OTHER, crowd);
+    store.appendEvents(MAIN, [event(0, 'user_message', '{"text":"a long note that mentions the parser once, among many other words"}')]);
+    equal(store.search('parser', 1, MAIN).map((hit) => `${hit.actor}:${hit.seq}`), ['main:0'], 'the one hit of the actor');
   });
 
   add('Store: deleting an actor removes its log, mail, effects, record and history, and nothing else (G6)', () => {
@@ -221,7 +231,8 @@ export function storeConformanceCases(open: () => StoreUnderTest): readonly Conf
     equal(store.peek(OTHER, true), { kind: 'None' }, 'mail');
     equal(store.pendingEffects(OTHER), [], 'effects');
     equal(store.getActor(OTHER), { kind: 'None' }, 'record');
-    equal(store.search('findme', 10).map((hit) => hit.actor), ['main'], 'history');
+    equal(store.search('findme', 10, OTHER), [], 'history');
+    equal(store.search('findme', 10, MAIN).map((hit) => hit.actor), ['main'], 'the other actor keeps its history');
     equal(seqs(store.readEvents(MAIN, 0, 10)), [0], 'the other actor keeps its log');
     check(store.peek(MAIN, true).kind === 'Some' && store.pendingEffects(MAIN).length === 1 && store.getActor(MAIN).kind === 'Some', 'and the rest');
   });
@@ -254,7 +265,7 @@ export function storeConformanceCases(open: () => StoreUnderTest): readonly Conf
     equal(second.pendingEffects(MAIN).map((stored) => stored.id), ['e'], 'effects');
     equal(second.getValue('k'), { kind: 'Some', value: 'v' }, 'values');
     equal(second.getActor(MAIN).kind, 'Some', 'records');
-    equal(second.search('before', 10).length, 1, 'history');
+    equal(second.search('before', 10, MAIN).length, 1, 'history');
     second.appendEvents(MAIN, [event(1, 'tool_call', '{}')]);
     equal(second.lastSeq(MAIN), { kind: 'Some', value: 1 }, 'the second connection writes on');
   });

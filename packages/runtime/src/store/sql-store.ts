@@ -225,12 +225,12 @@ export function sqlStore(db: SqlConnection, name: string): Store {
       db.run('INSERT INTO kv(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]);
     },
 
-    search: (query, limit) => {
+    search: (query, limit, actor) => {
       // Each word is quoted, so the text is matched as words and never parsed as query syntax.
       const words = query.split(/\s+/).filter((word) => word !== '');
       if (words.length === 0) return [];
       const match = words.map((word) => `"${word.replaceAll('"', '""')}"`).join(' ');
-      return db.all("SELECT actor, seq, kind, snippet(history, 0, '', '', ' … ', 24) AS excerpt FROM history WHERE history MATCH ? ORDER BY rank LIMIT ?", [match, limit])
+      return db.all("SELECT actor, seq, kind, snippet(history, 0, '', '', ' … ', 24) AS excerpt FROM history WHERE history MATCH ? AND actor = ? ORDER BY rank LIMIT ?", [match, actor, limit])
         .map((row): SearchHit => ({ actor: actorOf(text(row, 'actor')), seq: int(row, 'seq'), kind: text(row, 'kind'), excerpt: text(row, 'excerpt') }));
     },
 

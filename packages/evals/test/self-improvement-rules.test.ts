@@ -216,6 +216,15 @@ test('X7: a configuration whose rules would let the repository host be asked for
     said((config) => (config.selfImprovement.destination.url = 'https://elsewhere.example.com/in')),
     /no egress rule lets role "record-filer" POST to selfImprovement\.destination\.url \(elsewhere\.example\.com\/in\)/,
   );
+  // A prefix reaches the paths in it, as the egress proxy reads one: /v1/rec does not reach /v1/records.
+  assert.match(
+    said((config) => {
+      const found = rule(config, 'record-destination');
+      delete found.pathExact;
+      found.pathPrefix = '/v1/rec';
+    }),
+    /no egress rule lets role "record-filer" POST to selfImprovement\.destination\.url \(records\.example\.com\/v1\/records\)/,
+  );
   // A reviewer is an agent in a role of its own, with the tools of a reviewer.
   assert.match(said((config) => (config.selfImprovement.reviewers.security = 'lead')), /selfImprovement\.reviewers\.security "lead" is the root role/);
   assert.match(said((config) => (config.selfImprovement.reviewers.tests = 'reader')), /selfImprovement\.reviewers\.tests "reader" must hold the tools review_finding and review_done/);

@@ -142,7 +142,7 @@ function eventStream(following: Following): Response {
 }
 
 /**
- * The handler for every path under `/v1/`. `token` is the secret every request
+ * The handler for every path under `CLIENT_API_PREFIX`. `token` is the secret every request
  * must present; it is compared by digest, in constant time.
  */
 export async function clientHttpHandler(service: ClientService, token: string): Promise<(request: Request) => Promise<Response>> {

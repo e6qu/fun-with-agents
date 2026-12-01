@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import type { EgressParameters, EgressRecord } from '@fwa/core';
 import { EgressDeniedError, RELAY_PATH, RELAY_PROTOCOL_VERSION, relayCall, relayEgressProxy, relayHandler } from '../src/index.ts';
 import type { EgressProxy, EgressUsageSnapshot, RelayOptions, TransportRequest } from '../src/index.ts';
-import { budget, caller, CODER, fakeTransport, MODEL_KEY, NO_USAGE, parameters, request, secrets, serialise, text } from './support.ts';
+import { budget, caller, CODER, count, fakeTransport, MODEL_KEY, NO_USAGE, parameters, request, secrets, serialise, text } from './support.ts';
 import type { FakeTransport, Reply } from './support.ts';
 
 const APP = 'https://app.example';
@@ -185,6 +185,32 @@ test('the budgets are the relay\'s, held against what the session has used so fa
   const second = await proxy.request(request('GET', 'https://docs.example.com/b'), never);
   assert.ok(second.kind === 'Denied' && second.denial.kind === 'BudgetExceeded', serialise(second));
   assert.equal(fake.sent.length, 1);
+});
+
+test('E9: through the relay, a request that was sent counts against the budgets however it ended; repeated oversized responses use them up', async () => {
+  const tight = { perSession: budget(2, 10_000_000, 1_000_000), perRole: [{ role: CODER, budget: budget(2, 10_000_000, 1_000_000) }] };
+  const fake = fakeTransport(() => ({ status: 200, body: 'x'.repeat(64) }));
+  const handler = await relayHandler({ parameters: parameters({ budgets: tight, maxResponseBytes: count(16) }), secrets, transport: fake.transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4 });
+  const proxy = relayEgressProxy({
+    relay: RELAY,
+    token: () => TOKEN,
+    fetch: (input, init) => {
+      const call = new Request(input, init);
+      call.headers.set('origin', APP);
+      return handler(call);
+    },
+    parameters: parameters(),
+    initialUsage: NO_USAGE,
+  });
+  for (const url of ['https://docs.example.com/a', 'https://docs.example.com/b']) {
+    const outcome = await proxy.request(request('GET', url), never);
+    assert.ok(outcome.kind === 'Denied' && outcome.denial.kind === 'ResponseTooLarge', serialise(outcome));
+  }
+  assert.equal(fake.sent.length, 2);
+  assert.equal(proxy.usage().session.requests, 2, 'both were sent, and the relay charged both');
+  const third = await proxy.request(request('GET', 'https://docs.example.com/c'), never);
+  assert.ok(third.kind === 'Denied' && third.denial.kind === 'BudgetExceeded', serialise(third));
+  assert.equal(fake.sent.length, 2, 'the third is not sent');
 });
 
 test('a relay that cannot be reached, or answers with something else, leaves a record and a failure', async () => {
