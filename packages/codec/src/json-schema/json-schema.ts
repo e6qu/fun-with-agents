@@ -34,8 +34,8 @@ function schemaOf(shape: TypeShape): Schema {
       return { type: 'object', properties, required, additionalProperties: false };
     }
     case 'Union': {
-      const literals = shape.options.every((option) => option.kind === 'Literal');
-      if (literals) return { type: 'string', enum: shape.options.map((option) => (option.kind === 'Literal' ? option.value : '')) };
+      const literals = shape.options.flatMap((option) => (option.kind === 'Literal' ? [option.value] : []));
+      if (literals.length === shape.options.length) return { type: 'string', enum: literals };
       return { anyOf: shape.options.map(schemaOf) };
     }
     case 'Unknown':
