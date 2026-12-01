@@ -1,8 +1,8 @@
 // A view of one directory of a filesystem as if it were the root. Used to
 // mount a workspace directory inside an executor (7.2).
 
-import { WorkspacePath } from '@fwa/core';
-import type { EntryInfo, FsError, SyncFs, SyncFsResult } from '@fwa/core';
+import { none, some, WorkspacePath } from '@fwa/core';
+import type { EntryInfo, FsError, Option, SyncFs, SyncFsResult } from '@fwa/core';
 
 function inside(prefix: WorkspacePath, path: WorkspacePath): SyncFsResult<WorkspacePath> {
   if (prefix === '/') return { ok: true, value: path };
@@ -10,11 +10,25 @@ function inside(prefix: WorkspacePath, path: WorkspacePath): SyncFsResult<Worksp
   return joined.ok ? { ok: true, value: joined.value } : { ok: false, error: { kind: 'InvalidRange', detail: `path too long beneath ${prefix}` } };
 }
 
-function outside(prefix: WorkspacePath, path: WorkspacePath): WorkspacePath {
-  if (prefix === '/') return path;
-  if (path === prefix) return WorkspacePath.root;
+/** `path` as a view from `prefix` downwards sees it; none when it is not beneath `prefix`. */
+export function beneath(prefix: WorkspacePath, path: WorkspacePath): Option<WorkspacePath> {
+  if (!WorkspacePath.within(path, prefix)) return none;
+  if (prefix === '/') return some(path);
+  if (path === prefix) return some(WorkspacePath.root);
   const cut = WorkspacePath.parse(path.slice(prefix.length));
-  return cut.ok ? cut.value : path;
+  if (!cut.ok) throw new Error(`unreachable: ${path} is beneath ${prefix}, yet its rest is not a path`);
+  return some(cut.value);
+}
+
+function outside(prefix: WorkspacePath, path: WorkspacePath): WorkspacePath {
+  const seen = beneath(prefix, path);
+  if (seen.kind === 'Some') return seen.value;
+  // A filesystem names the parent of a path whose parent is missing. Above
+  // the view's root, the view can only name its root.
+  if (WorkspacePath.within(prefix, path)) return WorkspacePath.root;
+  // Every path the view hands down is beneath its prefix; naming another is a
+  // bug in the filesystem below, and passing it on would show what the view hides.
+  throw new Error(`a filesystem viewed from ${prefix} named ${path}, which is outside the view`);
 }
 
 function mapError(prefix: WorkspacePath, error: FsError): FsError {
