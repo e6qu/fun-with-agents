@@ -97,6 +97,25 @@ test('third-party schema constructs outside the closed union become Unknown', ()
   });
 });
 
+test('19.3: a nested free-form object stays open instead of being written back as a closed empty one', () => {
+  const parsed = parseJsonSchema(
+    '{"type":"object","properties":{"headers":{"type":"object","additionalProperties":{"type":"string"}},"extra":{"type":"object"},"none":{"type":"object","additionalProperties":false}}}',
+  );
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.value, {
+    kind: 'Fields',
+    fields: [
+      { name: 'headers', shape: { kind: 'Unknown' }, presence: 'Optional', description: '' },
+      { name: 'extra', shape: { kind: 'Unknown' }, presence: 'Optional', description: '' },
+      { name: 'none', shape: { kind: 'Fields', fields: [] }, presence: 'Optional', description: '' },
+    ],
+  });
+  assert.deepEqual(JSON.parse(toJsonSchema(parsed.value)).properties.headers, {});
+  // The root stays a structure: a tool's input must be one (T5).
+  const root = parseJsonSchema('{"type":"object"}');
+  assert.deepEqual(root.ok ? root.value : root.error, { kind: 'Fields', fields: [] });
+});
+
 test('19.3: a described field of any shape is written as well-formed JSON Schema, the unknown shape included', () => {
   const text = toJsonSchema({
     kind: 'Fields',

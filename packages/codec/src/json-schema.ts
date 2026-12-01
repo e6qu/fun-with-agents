@@ -119,7 +119,12 @@ function readSchema(input: unknown, path: string, depth: number): Result<TypeSha
     }
     case 'object': {
       const properties = input['properties'];
-      if (properties === undefined) return ok({ kind: 'Fields', fields: [] });
+      if (properties === undefined) {
+        // An object with no properties is a free-form map unless it is closed. Below the root that is
+        // `Unknown`: as `Fields []` it would be written back as a closed empty object. The root stays a
+        // structure, which a tool's input must be.
+        return path === '$' || input['additionalProperties'] === false ? ok({ kind: 'Fields', fields: [] }) : ok({ kind: 'Unknown' });
+      }
       if (!isRecord(properties)) return err(parseError(`${path}.properties`, 'a structure of schemas', properties));
       const requiredRaw = input['required'];
       const required = new Set<string>();
