@@ -117,6 +117,11 @@ async function upgradeAnswer(served: { readonly server: { readonly port: number 
     let answer = '';
     socket.on('data', (chunk: Buffer) => {
       answer += chunk.toString('latin1');
+      // The status line and headers are all that is asserted on; an accepted socket would otherwise stay open.
+      if (answer.includes('\r\n\r\n')) {
+        socket.destroy();
+        resolve(answer);
+      }
     });
     socket.on('end', () => resolve(answer));
     socket.on('error', reject);
@@ -189,6 +194,12 @@ test('21.4: the WebSocket reads nothing before the token, which is the first mes
     assert.match(await upgradeAnswer(served, upgrade('/v2/elsewhere', 'Sec-WebSocket-Version: 13\r\n')), /^HTTP\/1\.1 404 /);
     assert.match(await upgradeAnswer(served, upgrade('/v1/channel', 'Sec-WebSocket-Version: 13\r\n')), /^HTTP\/1\.1 404 /);
     assert.match(await upgradeAnswer(served, upgrade('/v2/channel', 'Sec-WebSocket-Version: 8\r\n')), /^HTTP\/1\.1 426 [^]*Sec-WebSocket-Version: 13/);
+    // A page from another origin is refused before the handshake; its own origin, or no Origin, is not (21.4).
+    const v13 = 'Sec-WebSocket-Version: 13\r\n';
+    assert.match(await upgradeAnswer(served, upgrade('/v2/channel', `${v13}Origin: https://attacker.example\r\n`)), /^HTTP\/1\.1 403 /);
+    assert.match(await upgradeAnswer(served, upgrade('/v2/channel', `${v13}Origin: http://127.0.0.1.attacker.example\r\n`)), /^HTTP\/1\.1 403 /);
+    assert.match(await upgradeAnswer(served, upgrade('/v2/channel', `${v13}Origin: null\r\n`)), /^HTTP\/1\.1 403 /);
+    assert.match(await upgradeAnswer(served, upgrade('/v2/channel', `${v13}Origin: http://127.0.0.1\r\n`)), /^HTTP\/1\.1 101 /);
     // Without an upgrade, the address is an HTTP route like the others, behind the token.
     assert.equal((await fetch(`${served.base}/v2/channel`)).status, 401);
   } finally {

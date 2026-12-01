@@ -59,6 +59,12 @@ function names(value: string, token: string): boolean {
   return value.split(',').some((part) => part.trim().toLowerCase() === token);
 }
 
+/** Whether `origin` names the server addressed as `host`, over plain HTTP or HTTPS (behind a terminating proxy). */
+function sameOrigin(origin: string, host: string): boolean {
+  if (host === '') return false;
+  return origin === `http://${host}` || origin === `https://${host}`;
+}
+
 /**
  * Answers an upgrade request, or refuses it with an HTTP status. Neither a
  * subprotocol nor an extension is agreed: the token travels in the first
@@ -76,6 +82,15 @@ export function acceptWebSocket(request: IncomingMessage, socket: Socket, head: 
   }
   if (!/^[A-Za-z0-9+/]{22}==$/.test(key)) {
     refuseUpgrade(socket, '400 Bad Request', 'Sec-WebSocket-Key must be 16 bytes in base64');
+    return;
+  }
+  // A WebSocket is not covered by CORS: a page on any site may open one. The token
+  // in the first message is the control; refusing a page from another origin as
+  // well means such a page never reaches a socket that reads messages at all.
+  // A client that is not a browser sends no Origin.
+  const origin = header(request, 'origin');
+  if (origin !== '' && !sameOrigin(origin, header(request, 'host'))) {
+    refuseUpgrade(socket, '403 Forbidden', 'a WebSocket is accepted only from a page of this server\'s own origin');
     return;
   }
   const accept = createHash('sha1').update(`${key}${ACCEPT_GUID}`).digest('base64');
