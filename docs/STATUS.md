@@ -947,7 +947,11 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     each other. The Deno and browser baselines were recorded with
     `--record-heap-baseline` on this machine; a new major version of Deno or of the
     Chromium that the pinned Playwright runs fails the check until a new baseline is
-    reviewed, as a new Node does.
+    reviewed, as a new Node does. The browser has one baseline for each major
+    version it is measured on: CI runs the pinned Playwright's Chromium (153), and
+    this machine has another (158), so both are recorded. The one for 153 is the
+    figure CI printed on the merged head (3.67 MiB, to two decimals), since that
+    Chromium cannot be installed here.
   - Recovery on Deno is measured as on Node: a session written by the probe on Deno,
     reopened by a new Deno process nine times. In the browser the session is written
     by the browser host itself, through the agent's Worker with the scripted model and

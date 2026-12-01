@@ -38,7 +38,7 @@ import { delimiter, join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { fields, integer, number, parseJson, string } from '../packages/codec/src/index.ts';
+import { fields, integer, list, number, parseJson, string } from '../packages/codec/src/index.ts';
 import type { Codec } from '../packages/codec/src/index.ts';
 import { ENTRIES, buildBrowserHost } from '../packages/host-browser/src/node/build.ts';
 import { NO_REMOTE_CODE, nodeToolRegistry } from '../packages/host-node/src/index.ts';
@@ -89,12 +89,18 @@ interface Baseline {
     readonly readyBytes: number;
     readonly tolerancePercent: number;
   };
-  /** The same for the agent's Worker of the browser host, with the browser as it names itself. Its heap before the session is opened is not read. */
-  readonly startupHeapBrowser: {
+  /**
+   * The same for the agent's Worker of the browser host, with the browser as it
+   * names itself; one for each major version it is measured on, since a heap on
+   * one is not comparable with another (CI runs the pinned Playwright's browser,
+   * which may not be the one a development machine has). Its heap before the
+   * session is opened is not read.
+   */
+  readonly startupHeapBrowser: readonly {
     readonly browser: string;
     readonly readyBytes: number;
     readonly tolerancePercent: number;
-  };
+  }[];
   readonly referenceMachine: {
     readonly description: string;
     /** The best time of the calibration on it. */
@@ -105,7 +111,7 @@ interface Baseline {
 const baselineCodec: Codec<Baseline> = fields<Baseline>({
   startupHeap: fields({ node: string, loadedBytes: integer, readyBytes: integer, tolerancePercent: number }),
   startupHeapDeno: fields({ deno: string, loadedBytes: integer, readyBytes: integer, tolerancePercent: number }),
-  startupHeapBrowser: fields({ browser: string, readyBytes: integer, tolerancePercent: number }),
+  startupHeapBrowser: list(fields({ browser: string, readyBytes: integer, tolerancePercent: number })),
   referenceMachine: fields({ description: string, calibrationMs: number }),
 });
 
@@ -490,6 +496,13 @@ function heapLine(host: string, method: string, baseline: HeapBaseline, heap: He
   return { budget, verdict: heap.readyBytes <= limit ? 'Within' : 'Exceeded', measured: `${mib(heap.readyBytes)} (${share(heap.readyBytes, limit)})`, limit: limitText, notes };
 }
 
+/** The browser baseline for the major version measured, or, with none for it, the first: the comparison then fails saying the versions differ. */
+function browserBaselineFor(baseline: Baseline, version: string): Baseline['startupHeapBrowser'][number] {
+  const first = baseline.startupHeapBrowser[0];
+  if (first === undefined) throw new Error('scripts/budgets-baseline.json has no browser heap baseline: record one with --record-heap-baseline');
+  return baseline.startupHeapBrowser.find((entry) => major(entry.browser) === major(version)) ?? first;
+}
+
 function unmeasuredLines(): Line[] {
   const noCloudflare = 'Local workerd, where the Cloudflare host runs in its tests, neither reports nor enforces an isolate heap. It is measured once the host is deployed to an account (owner\'s decision of 2026-12-01).';
   return [
@@ -522,11 +535,12 @@ async function main(): Promise<number> {
   baseline = { ...baseline, referenceMachine: recovery.reference };
   const heaps = { node: measureRuntimeHeap('node'), deno: measureRuntimeHeap('deno'), browser: await measureBrowserHeap() };
   if (flags.has('--record-heap-baseline')) {
+    const measured = { browser: heaps.browser.version, readyBytes: heaps.browser.readyBytes, tolerancePercent: browserBaselineFor(baseline, heaps.browser.version).tolerancePercent };
     baseline = {
       ...baseline,
       startupHeap: { ...baseline.startupHeap, node: heaps.node.version, loadedBytes: heaps.node.loadedBytes ?? 0, readyBytes: heaps.node.readyBytes },
       startupHeapDeno: { ...baseline.startupHeapDeno, deno: heaps.deno.version, loadedBytes: heaps.deno.loadedBytes ?? 0, readyBytes: heaps.deno.readyBytes },
-      startupHeapBrowser: { ...baseline.startupHeapBrowser, browser: heaps.browser.version, readyBytes: heaps.browser.readyBytes },
+      startupHeapBrowser: [...baseline.startupHeapBrowser.filter((entry) => major(entry.browser) !== major(heaps.browser.version)), measured],
     };
   }
   const agentProcess = "the agent's process with a new session open and nothing asked of it yet";
@@ -536,7 +550,7 @@ async function main(): Promise<number> {
     heapLine(
       'browser host',
       "the V8 heap of the agent's Worker, with the scripted model as on Node and Deno, a new session open and nothing asked of it yet, read with the DevTools protocol (Runtime.getHeapUsage after HeapProfiler.collectGarbage)",
-      { ...baseline.startupHeapBrowser, version: baseline.startupHeapBrowser.browser, loadedBytes: undefined },
+      (({ browser, readyBytes, tolerancePercent }) => ({ version: browser, readyBytes, tolerancePercent, loadedBytes: undefined }))(browserBaselineFor(baseline, heaps.browser.version)),
       heaps.browser,
     ),
     ...unmeasuredLines(),
