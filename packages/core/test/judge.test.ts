@@ -143,6 +143,7 @@ test('MA12: a failed verdict, a reply that is no verdict, and a judge that canno
   broken.reply([text('Done.')]);
   const down = broken.send({
     kind: 'JudgeResult',
+    decision: { kind: 'NoDecision' },
     at: broken.at(),
     effect: broken.last('Judge').id,
     result: { kind: 'Failed', failure: { kind: 'ProviderError', status: 529, detail: 'overloaded', retried: 2 } },

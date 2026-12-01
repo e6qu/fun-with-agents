@@ -4,7 +4,11 @@
 import type {
   ActorId,
   AssistantMessage,
+  DecisionFailure,
+  DecisionReply,
+  DecisionRequest,
   EffectId,
+  EgressRecord,
   ExecRequest,
   ExecutionId,
   FileChange,
@@ -189,6 +193,24 @@ export interface PackageInstaller {
 export interface Hooks {
   /** Runs a hook function in a capability-free QuickJS instance, under a deadline (H3). */
   readonly run: (hook: HookName, event: HookEvent, deadlineMs: number) => Promise<HookAnswer>;
+}
+
+/** On whose behalf a question is asked: what it sends is recorded with that effect's answer (E8). */
+export interface DecisionCallContext {
+  readonly effect: EffectId;
+  readonly signal: AbortSignal;
+  readonly record: (record: EgressRecord) => void;
+}
+
+/**
+ * A decision service (27.2): given a state and closed questions, it answers
+ * each with a probability per option and writes no text. One call is one
+ * request through the egress proxy; the port repeats nothing and decides
+ * nothing. It is not a model provider: it produces no message and nothing
+ * here chooses between models.
+ */
+export interface Decisions {
+  readonly ask: (request: DecisionRequest, context: DecisionCallContext) => Promise<Result<DecisionReply, DecisionFailure>>;
 }
 
 export interface Timers {

@@ -5,7 +5,7 @@
 // the build is made of, from files on Node and Deno, from the app origin in
 // the browser. Nothing here touches a file, a process or the network.
 
-import { SessionId, WorkspacePath } from '@fwa/core';
+import { SessionId, WorkspacePath, none, some } from '@fwa/core';
 import type { Identity, LayerId, Option } from '@fwa/core';
 import { generatePrelude, generateStubs } from '@fwa/codemode';
 import type { EgressProxy, EgressUsageSnapshot } from '@fwa/egress';
@@ -14,7 +14,7 @@ import type { McpToolEntry } from '@fwa/ext';
 import { PositiveInt, ProjectMemory } from '@fwa/facts';
 import type { SqlStore } from '@fwa/facts';
 import { PYODIDE_PINS, parsePyodideLock } from '@fwa/python/install';
-import { DIRECTORY, Session, configCodec, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedUsage, systemGraphs } from '@fwa/runtime';
+import { DIRECTORY, Session, configCodec, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedUsage, systemGraphs, systemOneDecisions } from '@fwa/runtime';
 import type { Config, EvaluationPort, ModelProvider, OpenedRealm, RealmClient, SessionNotice, SessionToolHost, Store, Telemetry, Timers } from '@fwa/runtime';
 import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { DocumentFile, SourceFile } from '@fwa/self';
@@ -241,7 +241,8 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
 
   const hooks = createHookRunner({
     quickjs: await compileQuickJs(options.quickjsWasm),
-    hooks: config.hooks.map((hook) => ({ name: hook.name, source: hook.source })),
+    // A decision hook has no program: the session asks the decision service for it (27.4).
+    hooks: config.hooks.flatMap((hook) => (hook.kind === 'Program' ? [{ name: hook.name, source: hook.source }] : [])),
     memoryBytes: 16 * 1024 * 1024,
     stackBytes: 256 * 1024,
     now: () => Date.now(),
@@ -286,6 +287,8 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
     telemetry: options.telemetry,
     workspace: opened.workspace,
     hooks,
+    // 27.2: the decision service is asked through the same proxy as everything else, as its own role.
+    decisions: config.decisions.kind === 'On' ? some(systemOneDecisions(egress, config.decisions.service)) : none,
     egress,
     providers: options.providers,
     tools,

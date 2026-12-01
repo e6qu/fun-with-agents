@@ -82,6 +82,8 @@ export interface HttpHeader {
 export type EgressCaller =
   | { readonly kind: 'Tool'; readonly effect: EffectId }
   | { readonly kind: 'Model'; readonly effect: EffectId }
+  /** A question to the decision service (27.2), asked for the hook or the judged check behind `effect`. */
+  | { readonly kind: 'Decision'; readonly effect: EffectId }
   | { readonly kind: 'Sandbox'; readonly execution: ExecutionId };
 
 export interface EgressRequest {

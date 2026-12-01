@@ -5,6 +5,7 @@
 import type { ActorId, CallId, Count, EffectId, EventSeq, ExecutionId, HookName, LayerId, Millis, RoleName, Sha256, ToolName } from '../base/brand.ts';
 import type { Brief } from '../delegation/brief.ts';
 import type { EgressOutcome, EgressRecord, EgressRequest } from '../domain/egress.ts';
+import type { DecisionReport } from '../control/decisions.ts';
 import type { HookAnswer, HookEvent } from '../control/hooks.ts';
 import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef } from './model.ts';
 import type { Payload } from '../base/payload.ts';
@@ -146,14 +147,21 @@ export type AgentMessage =
         | { readonly kind: 'Failed'; readonly failure: ModelFailure };
       readonly egress: readonly EgressRecord[];
     }
-  /** A judge's reply to a `Judge` effect. The core reads the verdict from it. */
+  /**
+   * The answer to a `Judge` effect. The core reads the verdict from it. When the
+   * check was put to the decision model first (27.5), `decision` says what came
+   * of that, and `NotAsked` says the judge model was not asked because the
+   * decision settled the check.
+   */
   | {
       readonly kind: 'JudgeResult';
       readonly at: Millis;
       readonly effect: EffectId;
+      readonly decision: DecisionReport;
       readonly result:
         | { readonly kind: 'Completed'; readonly message: AssistantMessage }
-        | { readonly kind: 'Failed'; readonly failure: ModelFailure };
+        | { readonly kind: 'Failed'; readonly failure: ModelFailure }
+        | { readonly kind: 'NotAsked' };
       readonly egress: readonly EgressRecord[];
     }
   | {
@@ -163,7 +171,15 @@ export type AgentMessage =
       readonly outcome: ToolRunOutcome;
       readonly egress: readonly EgressRecord[];
     }
-  | { readonly kind: 'HookVerdict'; readonly at: Millis; readonly effect: EffectId; readonly answer: HookAnswer }
+  /** `decision` and `egress` are what a decision hook asked and sent (27.4); a program hook asks and sends nothing. */
+  | {
+      readonly kind: 'HookVerdict';
+      readonly at: Millis;
+      readonly effect: EffectId;
+      readonly answer: HookAnswer;
+      readonly decision: DecisionReport;
+      readonly egress: readonly EgressRecord[];
+    }
   | {
       readonly kind: 'EgressResult';
       readonly at: Millis;

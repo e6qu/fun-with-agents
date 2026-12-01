@@ -86,7 +86,7 @@ export function describeCommandLine(command: string, args: readonly string[]): s
   return [command, ...args].map(quoted).join(' ');
 }
 
-function describeProgram(program: Program): string {
+export function describeProgram(program: Program): string {
   switch (program.kind) {
     case 'JavaScript':
       return `JavaScript:\n${program.code}`;

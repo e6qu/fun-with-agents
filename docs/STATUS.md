@@ -111,6 +111,16 @@ On Node 26, from source:
 - Protected paths (18.4): the list, the matcher, and a CI workflow
   (`.github/workflows/protected-paths.yml`) that labels a pull request touching one
   and fails it unless the owner opened it.
+- Decision models (section 27), on Node, against a stand-in decision service behind
+  the real egress proxy: decision hooks before a tool call, after a tool call and
+  before a stop, in shadow and act modes; the acceptance judge asking the decision
+  model first, which settles a check without a judge call when the answer is
+  decided; the refusal of an answer from another model, out of range or missing, and
+  of an error status; one repeat after a 429; both settings of `whenUnavailable`; a
+  state over the limit not sent; the configuration checks of DM1 and DM3; decision
+  tokens and cost counted against the agent's bounds; and `fwa decisions`, the report
+  that thresholds are fitted from (`packages/evals/test/decisions.test.ts`,
+  `packages/core/test/decisions.test.ts`).
 
 In a browser (Chromium), served from Node:
 
@@ -251,6 +261,20 @@ alone.
 
 ## Where the implementation departs from the design, or decided something it left open
 
+- **Decision models are a design revision made at the owner's request** (3.16, D48,
+  section 27). Not verified: no request has been made to the hosted service or to an
+  open server, so the wire format is the vendor's documentation as read on
+  2026-11-30 and the stand-in was written from it; no threshold has been fitted on
+  real runs, and the example's thresholds (0.9 and 0.1) are placeholders with every
+  point in shadow mode; no saving of tokens has been measured. Published figures for
+  coding agents are modest (a 14% cost cut from letting a decision model answer only
+  when sure, arXiv 2610.21412), and the larger ones are the vendor's own. Also not
+  tested: a decision hook or `decideFirst` in the browser through the relay (the
+  configuration allows it; no test runs it), and a real kill between a decision and
+  the answer it belongs to. The design makes the second safe by construction: the
+  decision is recorded in the same transaction as that answer (27.3), and the
+  existing kill tests show unanswered effects are run again. Choice questions have
+  types and a tested pure part and no decision point that uses them.
 - **Each package's `src/` is divided into directories by concern** (the table under
   "Layout" in `README.md`). When the files moved, three entries of the protected-path
   list (18.4) were widened and none was narrowed: `packages/host-node/src/realm/**`

@@ -140,6 +140,15 @@ export function memoryIndexPath(directory: WorkspacePath): WorkspacePath {
   return joined.value;
 }
 
+/**
+ * What the core needs to know of the decision service (27.3): how long one
+ * decision may take, and whether a judged check is put to it first. Both only
+ * lengthen a deadline; what a decision may do is not decided here.
+ */
+export type DecisionParameters =
+  | { readonly kind: 'Off' }
+  | { readonly kind: 'On'; readonly deadlineMs: Count; readonly judgeFirst: boolean };
+
 export interface Identity {
   readonly name: string;
   readonly version: string;
@@ -167,6 +176,7 @@ export interface AgentParameters {
   readonly tools: readonly ToolDescriptor[];
   readonly sources: readonly ToolSourceStyle[];
   readonly hooks: readonly HookDefinition[];
+  readonly decisions: DecisionParameters;
   readonly bounds: RunBounds;
   readonly loops: LoopChecks;
   readonly deadlines: EffectDeadlines;

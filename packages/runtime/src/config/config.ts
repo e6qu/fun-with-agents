@@ -4,7 +4,7 @@
 // part of it and are out of the agent's reach: nothing in the core's closed
 // sets of messages, effects or tools carries a change to them (L3).
 
-import { HOOK_POINTS, WorkspacePath, err, ok } from '@fwa/core';
+import { WorkspacePath, err, ok } from '@fwa/core';
 import type {
   AgentParameters,
   CompactionSettings,
@@ -15,8 +15,6 @@ import type {
   EgressRule,
   HookDefinition,
   HookFilter,
-  HookName,
-  HookPoint,
   HostName,
   HttpsUrl,
   Identity,
@@ -55,14 +53,11 @@ import type { ReviewAspect } from '@fwa/self';
 import { fields, list, nonEmptyList, oneOf, parseJson, refine, string, tagged, wire } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
 import { checkEgressParameters, describeDenial, describeParameterProblem, parseHttpsUrl } from '@fwa/egress';
+import { checkDecisions, decideFirstCodec, decisionsCodec, hookConfigCodec } from './decisions-config.ts';
+import type { DecideFirst, DecisionsConfig, HookConfig } from './decisions-config.ts';
 
-export interface HookConfig {
-  readonly name: HookName;
-  readonly points: NonEmptyArray<HookPoint>;
-  readonly filter: HookFilter;
-  /** JavaScript: the body of a function of `event` that returns a verdict (26.3). */
-  readonly source: string;
-}
+export type { DecideFirst, DecisionHookConfig, DecisionService, DecisionsConfig, HookConfig, ProgramHookConfig } from './decisions-config.ts';
+export { SYSTEM_ONE_PATH, decideFirstThresholds, decisionEndpoint } from './decisions-config.ts';
 
 export interface SecretSource {
   readonly id: SecretId;
@@ -250,7 +245,10 @@ export interface Config {
   readonly pythonWheels: { readonly baseUrl: string };
   /** The limits and the commit identity of the tools that fetch and push git repositories (24.1). */
   readonly git: GitConfig;
+  /** Each a sealed function or a question to the decision service (26.3, 27.4). */
   readonly hooks: readonly HookConfig[];
+  /** Whether there is a decision service, and where (section 27). */
+  readonly decisions: DecisionsConfig;
   readonly egress: EgressParameters;
   readonly secrets: { readonly store: SecretStoreKind; readonly names: readonly SecretSource[] };
   readonly browser: BrowserSetting;
@@ -281,9 +279,10 @@ export interface Config {
   /**
    * Who judges model-judged acceptance checks (MA12): a lead-tier role, whose
    * model is asked and whose egress rules the call is made under; and how many
-   * bytes of the files a task changed the judge is shown, in all.
+   * bytes of the files a task changed the judge is shown, in all; and whether
+   * a check is put to the decision model first (27.5).
    */
-  readonly acceptanceJudge: { readonly role: RoleName; readonly evidenceBytes: Count };
+  readonly acceptanceJudge: { readonly role: RoleName; readonly evidenceBytes: Count; readonly decideFirst: DecideFirst };
   readonly selfImprovement: SelfImprovement;
   readonly evaluation: EvaluationSettings;
   readonly extensions: ExtensionsConfig;
@@ -299,12 +298,7 @@ const hookFilter: Codec<HookFilter> = fields<HookFilter>({
   hosts: scope(wire.hostName),
 });
 
-const hookConfig: Codec<HookConfig> = fields<HookConfig>({
-  name: wire.hookName,
-  points: nonEmptyList(oneOf(HOOK_POINTS)),
-  filter: hookFilter,
-  source: string,
-});
+const hookConfig: Codec<HookConfig> = hookConfigCodec(hookFilter);
 
 const pathRule: Codec<PathRule> = fields<PathRule>({ prefix: wire.workspacePath, access: oneOf(['Read', 'ReadWrite']) });
 
@@ -500,6 +494,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   pythonWheels: fields({ baseUrl: string }),
   git: fields<GitConfig>({ maxPackBytes: wire.count, fetchDepth: wire.count, maxDeltaDepth: wire.count, maxUnpackedBytes: wire.count, identity: identityCodec }),
   hooks: list(hookConfig),
+  decisions: decisionsCodec(httpsUrlText),
   egress: egressParameters,
   secrets: fields({ store: oneOf(['Environment', 'AppOriginStorage']), names: list(fields<SecretSource>({ id: wire.secretId, variable: string })) }),
   browser: tagged<BrowserSetting, 'kind'>('kind', {
@@ -524,7 +519,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   injectedFacts: list(fields<InjectedQuery>({ name: string, query: queryInputCodec })),
   facts: fields({ maxPatterns: wire.count, maxDepth: wire.count, maxResults: wire.count }),
   reviewer: wire.modelRef,
-  acceptanceJudge: fields({ role: wire.roleName, evidenceBytes: wire.count }),
+  acceptanceJudge: fields({ role: wire.roleName, evidenceBytes: wire.count, decideFirst: decideFirstCodec }),
   selfImprovement,
   evaluation: evaluationSettings,
   extensions,
@@ -663,6 +658,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
     }
   }
   problems.push(...checkSelfImprovement(config));
+  problems.push(...checkDecisions(config));
   const hookNames = new Set<string>();
   for (const hook of config.hooks) {
     if (hookNames.has(hook.name)) problems.push(`hook "${hook.name}" is defined twice`);
@@ -778,14 +774,17 @@ export function parseConfig(text: string, manifest: readonly ToolDescriptor[]): 
 export function publicConfigJson(config: Config): string {
   const shown: Config = {
     ...config,
-    hooks: config.hooks.map((hook) => ({ ...hook, source: '[not shown]' })),
+    // H1: a hook's function is not shown, and neither is a decision hook's question: an agent that could read it could write to it.
+    hooks: config.hooks.map((hook) =>
+      hook.kind === 'Program' ? { ...hook, source: '[not shown]' } : { ...hook, question: { instructions: '[not shown]', yes: '[not shown]', no: '[not shown]' } },
+    ),
     secrets: { store: config.secrets.store, names: config.secrets.names.map((entry) => ({ id: entry.id, variable: '[not shown]' })) },
   };
   return configCodec.encode(shown);
 }
 
 export function hookDefinitions(config: Config): readonly HookDefinition[] {
-  return config.hooks.map((hook) => ({ name: hook.name, points: hook.points, filter: hook.filter }));
+  return config.hooks.map((hook) => ({ name: hook.name, kind: hook.kind, points: hook.points, filter: hook.filter }));
 }
 
 export interface AgentPlacement {
@@ -819,6 +818,10 @@ export function agentParameters(config: Config, manifest: readonly ToolDescripto
     tools: manifest,
     sources: config.sources,
     hooks: hookDefinitions(config),
+    decisions:
+      config.decisions.kind === 'On'
+        ? { kind: 'On', deadlineMs: config.decisions.service.deadlineMs, judgeFirst: config.acceptanceJudge.decideFirst.kind === 'On' }
+        : { kind: 'Off' },
     bounds: config.bounds,
     loops: config.loops,
     deadlines: config.deadlines,

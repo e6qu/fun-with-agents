@@ -2,7 +2,7 @@
 // candidates. A record is data; text inside it is never treated as
 // instructions (O2), and every field says where it came from.
 
-import { hashText } from '@fwa/core';
+import { describeDecisionFailure, hashText } from '@fwa/core';
 import type { ActorId, AgentError, AgentEvent, Identity, Millis } from '@fwa/core';
 import { fields, integer, list, oneOf, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
@@ -153,6 +153,8 @@ function interactionOf(event: AgentEvent): PortInteraction | undefined {
       return entry(event.hook.hook);
     case 'hook_verdict':
       return entry(`${event.hook.hook}: ${event.answer.kind}`);
+    case 'decision':
+      return entry(`${event.record.use.kind}: ${event.record.outcome.kind}`);
     case 'egress_request':
       return entry(`${event.record.method} ${event.record.host}: ${event.record.disposition.kind}`);
     case 'process_killed':
@@ -215,6 +217,14 @@ function describeError(error: AgentError): Described {
       return { cause: 'error_event', component: 'core', what: `late ${error.message}`, actual: `an answer of kind ${error.message} arrived for an effect no longer awaited`, severity: 'low' };
     case 'LateModelAnswer':
       return { cause: 'error_event', component: 'core', what: 'late model answer', actual: 'a model answered a call that was no longer awaited', severity: 'low' };
+    case 'DecisionFailed':
+      return {
+        cause: 'error_event',
+        component: 'decisions',
+        what: error.failure.kind === 'Status' ? `Status ${error.failure.status}` : error.failure.kind,
+        actual: `the decision service gave no usable answer: ${describeDecisionFailure(error.failure)}`,
+        severity: error.then === 'Stopped' ? 'medium' : 'low',
+      };
   }
 }
 

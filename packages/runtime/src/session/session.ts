@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, ExecutionId, absurd, assembleJudgeRequest, assembleRequest, changedFiles, describeFsError, evidenceText, childParameters, directoryActor, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, none, programAccess, some, textPayload, usageCost } from '@fwa/core';
+import { ActorId, ExecutionId, JUDGE_QUESTION, absurd, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, none, programAccess, some, stopExchange, textPayload, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   InjectedData,
   MailBody,
@@ -16,12 +16,15 @@ import type {
   AgentParameters,
   AgentState,
   AssistantMessage,
+  DecisionRecord,
+  DecisionReport,
   DirectoryEvent,
   DirectoryMessage,
   DirectoryState,
   Effect,
   EffectId,
   EgressRecord,
+  HookEvent,
   Identity,
   JudgeFile,
   IndexedLanguage,
@@ -34,6 +37,7 @@ import type {
   Result,
   RoleName,
   SessionId,
+  StateMaterial,
   StopReason,
   WorkspacePath,
 } from '@fwa/core';
@@ -46,9 +50,11 @@ import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, ren
 import type { CallContext, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry } from '@fwa/tools';
 import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
-import { agentParameters, publicConfigJson } from '../config/config.ts';
-import type { Config } from '../config/config.ts';
-import type { ActorRecord, Hooks, ModelProvider, PackageInstaller, Store, StoredEvent, Telemetry, TelemetryValue, Timers, Workspace } from '../ports/ports.ts';
+import { agentParameters, decideFirstThresholds, publicConfigJson } from '../config/config.ts';
+import type { Config, DecisionHookConfig } from '../config/config.ts';
+import { askYesNo } from '../decisions/ask.ts';
+import type { YesNoAsk } from '../decisions/ask.ts';
+import type { ActorRecord, Decisions, Hooks, ModelProvider, PackageInstaller, Store, StoredEvent, Telemetry, TelemetryValue, Timers, Workspace } from '../ports/ports.ts';
 import { ActorRunner } from './runner.ts';
 import type { EvaluationPort } from '../improve/evaluation.ts';
 import { keepRecord, readCounts, readRecords, filedIds } from '../improve/record-book.ts';
@@ -90,6 +96,8 @@ export interface SessionDeps {
   readonly telemetry: Telemetry;
   readonly workspace: Workspace;
   readonly hooks: Hooks;
+  /** The decision service (27.2). `None` when `decisions` is "Off": the configuration then has no decision point to ask for one. */
+  readonly decisions: Option<Decisions>;
   readonly egress: EgressProxy;
   readonly providers: readonly ModelProvider[];
   readonly tools: ToolRegistry<SessionToolHost>;
@@ -701,8 +709,8 @@ export class Session {
 
       case 'Judge': {
         const records: EgressRecord[] = [];
-        const result = await this.judge(actor, effect.id, body, parameters, records);
-        runner.answer(effect.id, { kind: 'JudgeResult', at: timers.now(), effect: effect.id, result: result.ok ? { kind: 'Completed', message: result.value } : { kind: 'Failed', failure: result.error }, egress: records }, true);
+        const judged = await this.judge(actor, effect.id, body, parameters, records);
+        runner.answer(effect.id, { kind: 'JudgeResult', at: timers.now(), effect: effect.id, decision: judged.decision, result: judged.result, egress: records }, true);
         return;
       }
 
@@ -733,9 +741,21 @@ export class Session {
       }
 
       case 'RunHook': {
+        // 26.3: a hook is a sealed function or a question to the decision service. The core does not tell them apart; this does.
+        const hook = this.deps.config.hooks.find((candidate) => candidate.name === body.hook);
+        if (hook !== undefined && hook.kind === 'Decision') {
+          const records: EgressRecord[] = [];
+          const record = await this.decideHook(actor, effect.id, hook, body.event, parameters, records);
+          // DM4: what the answer does is the core's to say, and it can only deny or add context.
+          const answer = decisionHookAnswer(hook.mode, record.outcome, hook.onYes);
+          this.aborts.delete(effect.id);
+          this.span('hook', started, [['fwa.hook.name', body.hook], ['fwa.hook.point', body.event.point], ['fwa.outcome', answer.kind]]);
+          runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'Asked', record }, egress: records }, true);
+          return;
+        }
         const answer = await this.deps.hooks.run(body.hook, body.event, effect.deadlineMs);
         this.span('hook', started, [['fwa.hook.name', body.hook], ['fwa.hook.point', body.event.point], ['fwa.outcome', answer.kind]]);
-        runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer }, true);
+        runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, egress: [] }, true);
         return;
       }
 
@@ -833,6 +853,10 @@ export class Session {
    * Puts one model-judged acceptance check to the judge (MA12). The judge is
    * shown the files the task changed, as they are in its layer now, up to the
    * configured number of bytes in all; it is not shown the task's conversation.
+   *
+   * When the configuration says so, the check is put to the decision model
+   * first, over the same material (27.5). A check that settles is not put to
+   * the judge model: that call not made is the saving.
    */
   private async judge(
     actor: ActorId,
@@ -840,7 +864,7 @@ export class Session {
     body: Extract<Effect['body'], { kind: 'Judge' }>,
     parameters: AgentParameters,
     records: EgressRecord[],
-  ): Promise<Result<AssistantMessage, ModelFailure>> {
+  ): Promise<{ readonly decision: DecisionReport; readonly result: Extract<AgentMessage, { kind: 'JudgeResult' }>['result'] }> {
     if (parameters.task.kind !== 'Delegated') throw new Error(`${actor} asked for a judge, and it is not a delegated task`);
     const files: JudgeFile[] = [];
     let left: number = this.deps.config.acceptanceJudge.evidenceBytes;
@@ -863,9 +887,78 @@ export class Session {
       files.push({ kind: 'Shown', path, content: text.value, totalBytes: reply.info.size });
       left -= text.value.bytes.length;
     }
-    const request = assembleJudgeRequest({ model: body.model, objective: parameters.task.brief.objective, name: body.name, criterion: body.criterion, answer: body.answer, files });
+    const material = { objective: parameters.task.brief.objective, name: body.name, criterion: body.criterion, answer: body.answer, files };
+    const first = this.deps.config.acceptanceJudge.decideFirst;
+    let decision: DecisionReport = { kind: 'NoDecision' };
+    if (first.kind === 'On') {
+      const record = await this.decide(
+        effect,
+        { use: { kind: 'Judge', check: body.name }, mode: first.mode, thresholds: decideFirstThresholds(first), question: JUDGE_QUESTION, state: judgeDecisionState(material) },
+        records,
+      );
+      decision = { kind: 'Asked', record };
+      // The same pure function the core reads the record with says whether the judge model is still to be asked.
+      // An effect abandoned at its deadline is waited for by nobody: the judge is not asked for it either.
+      const abandoned = !this.aborts.delete(effect);
+      if (abandoned || judgeStep(record).kind !== 'AskJudge') return { decision, result: { kind: 'NotAsked' } };
+    }
+    const request = assembleJudgeRequest({ model: body.model, ...material });
     // The judge's words are not the agent's: nothing of them is streamed into its conversation.
-    return this.ask(request, body.role, effect, { workingDirectory: parameters.workingDirectory, memory: parameters.memory }, records, () => undefined);
+    const result = await this.ask(request, body.role, effect, { workingDirectory: parameters.workingDirectory, memory: parameters.memory }, records, () => undefined);
+    return { decision, result: result.ok ? { kind: 'Completed', message: result.value } : { kind: 'Failed', failure: result.error } };
+  }
+
+  /**
+   * Puts one yes/no question to the decision service for the effect that
+   * needs it, and returns the record of what came of it (27.3). The cost is
+   * counted against the egress budget of the role that asked.
+   */
+  private async decide(effect: EffectId, ask: YesNoAsk, records: EgressRecord[]): Promise<DecisionRecord> {
+    const { config, decisions, timers, egress } = this.deps;
+    if (config.decisions.kind !== 'On' || decisions.kind !== 'Some') throw new Error('a decision was asked for, and this session has no decision service');
+    const service = config.decisions.service;
+    const started = timers.now();
+    // The controller stays registered until the answer is handed on, so `abandon` is seen by whoever asked.
+    const signal = this.signalFor(effect);
+    const record = await askYesNo({ decisions: decisions.value, timers, service }, ask, { effect, signal, record: (entry) => records.push(entry) });
+    egress.recordSpend(service.role, record.cost);
+    this.span('decision', started, [
+      ['gen_ai.request.model', service.model],
+      ['gen_ai.usage.input_tokens', record.usage.inputTokens],
+      ['fwa.decision.use', ask.use.kind],
+      ['fwa.decision.mode', ask.mode.kind],
+      ['fwa.decision.outcome', record.outcome.kind],
+    ]);
+    return record;
+  }
+
+  /** Asks a decision hook's question about the event it was called for (27.4). */
+  private decideHook(actor: ActorId, effect: EffectId, hook: DecisionHookConfig, event: HookEvent, parameters: AgentParameters, records: EgressRecord[]): Promise<DecisionRecord> {
+    const state = hookDecisionState(event, this.stateMaterial(actor, effect, event, parameters));
+    if (state.kind !== 'Some') throw new Error(`the decision hook "${hook.name}" was run at ${event.point}, and there is no state to ask about there`);
+    return this.decide(effect, { use: { kind: 'Hook', hook: hook.name, point: event.point, onYes: hook.onYes.kind }, mode: hook.mode, thresholds: hook.thresholds, question: hook.question, state: state.value }, records);
+  }
+
+  /**
+   * What the log holds about a hook's event that the event itself does not
+   * carry: a tool call's result, or the request and the answer a stop is
+   * checked against. It is read from the events up to the hook's call, so a
+   * question asked again after a restart is asked about the same thing.
+   */
+  private stateMaterial(actor: ActorId, effect: EffectId, event: HookEvent, parameters: AgentParameters): StateMaterial {
+    if (event.point !== 'AfterToolCall' && event.point !== 'BeforeStop') return { kind: 'None' };
+    const near = seqOfEffect(effect);
+    const call = this.read(actor, near, near + 1).find((entry) => entry.kind === 'hook_call' && entry.effect === effect);
+    if (call === undefined || call.kind !== 'hook_call') throw new Error(`the log of ${actor} has no hook_call for ${effect}`);
+    if (event.point === 'BeforeStop') return stopExchange(parameters.task, this.read(actor, 0, call.seq));
+    if (call.site.kind !== 'Slot') throw new Error(`the hook_call for ${effect} is at ${event.point} and names no tool call`);
+    // The result is a few events back as a rule; look there first, then further.
+    for (let span = 64; ; span *= 8) {
+      const from = Math.max(0, call.seq - span);
+      const outcome = toolOutcomeFor(call.site.ref, this.read(actor, from, call.seq));
+      if (outcome.kind === 'Some') return { kind: 'ToolResult', outcome: outcome.value };
+      if (from === 0) throw new Error(`the log of ${actor} has no result for the tool call that ${effect} follows`);
+    }
   }
 
   /**
@@ -1007,7 +1100,8 @@ export class Session {
       selfMetrics: () => {
         const totals = [...this.agents.entries()].map(([id, { runner }]) => {
           const c = runner.state.counters;
-          return `{"agent":${JSON.stringify(id)},"modelTurns":${c.modelTurnsSession},"tokens":${c.tokens},"spendMicroUsd":${c.spend},"userTurns":${c.userTurns},"spawns":${c.spawns}}`;
+          // Decisions are in the totals, since they count against the same bounds, and are also shown apart (DM9).
+          return `{"agent":${JSON.stringify(id)},"modelTurns":${c.modelTurnsSession},"tokens":${c.tokens},"spendMicroUsd":${c.spend},"userTurns":${c.userTurns},"spawns":${c.spawns},"decisions":${c.decisions},"decisionTokens":${c.decisionTokens},"decisionSpendMicroUsd":${c.decisionSpend}}`;
         });
         const usage = this.deps.egress.usage().session;
         return `{"agents":[${totals.join(',')}],"egress":{"requests":${usage.requests},"bytes":${usage.bytes},"spendMicroUsd":${usage.spend}}}`;

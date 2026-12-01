@@ -47,6 +47,9 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
       reservedTokens: 0,
       reservedSpend: 0,
       filesChangedThisUserTurn: 0,
+      decisions: 0,
+      decisionTokens: 0,
+      decisionSpend: 0,
     },
     loop: emptyLoopState,
     todo: [],
@@ -516,6 +519,23 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
           ...next.counters,
           tokens: next.counters.tokens + usageTotal(usage),
           spend: next.counters.spend + usageCost(usage, parameters.judge.model.pricing),
+        },
+      };
+    }
+
+    case 'decision': {
+      // R1, DM9: a decision is paid for by the agent it was asked for, at the price the configuration states.
+      const { usage, cost } = event.record;
+      const used = usage.inputTokens + usage.outputTokens;
+      return {
+        ...next,
+        counters: {
+          ...next.counters,
+          tokens: next.counters.tokens + used,
+          spend: next.counters.spend + cost,
+          decisions: next.counters.decisions + 1,
+          decisionTokens: next.counters.decisionTokens + used,
+          decisionSpend: next.counters.decisionSpend + cost,
         },
       };
     }

@@ -79,6 +79,10 @@ export interface Counters {
   readonly reservedTokens: number;
   readonly reservedSpend: number;
   readonly filesChangedThisUserTurn: number;
+  /** Questions put to the decision service (27.3). Their tokens and cost are part of `tokens` and `spend`, and are also kept apart here. */
+  readonly decisions: number;
+  readonly decisionTokens: number;
+  readonly decisionSpend: number;
 }
 
 /** What one tool call looked like, reduced for loop checks (26.2). */

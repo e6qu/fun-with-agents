@@ -3,7 +3,7 @@
 // later, and events arriving live: the view is a fold over the log, so a
 // reloaded tab shows what the tab before it showed (A3).
 
-import { callKey, describeCommandLine, describeDenial, utf8Decode } from '@fwa/core';
+import { callKey, describeCommandLine, describeDecisionFailure, describeDenial, utf8Decode } from '@fwa/core';
 import type {
   ActorId,
   AgentError,
@@ -220,6 +220,8 @@ function describeError(error: AgentError): string {
       return `An answer to ${error.effect} arrived after it stopped being awaited`;
     case 'LateModelAnswer':
       return `A model answered ${error.effect} after it stopped being awaited; its cost is counted`;
+    case 'DecisionFailed':
+      return `The decision service gave no usable answer (${describeDecisionFailure(error.failure)}); ${error.then === 'Stopped' ? 'the turn stopped' : 'the agent went on without one'}`;
   }
   throw new Error('unreachable');
 }
@@ -376,6 +378,8 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
       return;
     case 'hook_call':
     case 'hook_verdict':
+    // A decision changes what the reader sees only through its hook's verdict or the check's result.
+    case 'decision':
     case 'host_call':
     case 'checkpoint':
       return;

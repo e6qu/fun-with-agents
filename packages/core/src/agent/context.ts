@@ -256,6 +256,8 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
         break;
       case 'model_call':
       case 'judge_message':
+      // DM5: what a decision model answered is the agent's own machinery, never part of what its model reads.
+      case 'decision':
       case 'hook_call':
       case 'tool_call':
       case 'host_call':

@@ -1,6 +1,7 @@
 // The command line (M5 lists the CLI; this is its first form): run one prompt,
-// chat, print a session's log, or keep and list records about the agent itself
-// (18.1). It is one client of the session, like any other.
+// chat, print a session's log, keep and list records about the agent itself
+// (18.1), or report what its decision models were asked (27.6). It is one
+// client of the session, like any other.
 //
 // Both runtimes share this module. It is started through `cli.ts` on Node and
 // `cli-deno.ts` on Deno, and the entry point passes in the runtime it is.
@@ -10,8 +11,8 @@ import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { client, parseJson } from '@fwa/codec';
-import { none, some, utf8Decode } from '@fwa/core';
-import type { AgentEvent, Option } from '@fwa/core';
+import { decisionsReport, describeDecisionFailure, none, renderDecisionsReport, some, utf8Decode } from '@fwa/core';
+import type { AgentEvent, DecisionRecord, Option } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { MAIN_AGENT } from '@fwa/runtime';
@@ -27,6 +28,7 @@ export const USAGE = `usage:
   fwa log  --config <file> --dir <session directory>
   fwa record  --config <file> --dir <session directory> '<record as JSON>'
   fwa records --config <file> --dir <session directory>
+  fwa decisions --config <file> --dir <session directory>
 
 \`record\` keeps a bug or an improvement candidate about the agent itself in the
 session, marked as a user's. The JSON is what the client protocol takes:
@@ -34,6 +36,9 @@ session, marked as a user's. The JSON is what the client protocol takes:
   {"kind":"Improvement","summary":"","rationale":"","component":"","evidence":""}
 \`records\` prints what the session holds, one JSON line each. A record is data:
 the agent is never instructed by one.
+\`decisions\` prints what the session's log holds about its decision models
+(section 27 of the design): how often each decision point was asked, what was
+decided, what it cost, and how shadow answers compare with the judge's.
 
 Every option is required. Secrets are read from the environment variables the
 configuration names, by the egress proxy alone.`;
@@ -56,8 +61,24 @@ function oneLine(value: string, limit: number): string {
   return flat.length > limit ? `${flat.slice(0, limit)}…` : flat;
 }
 
+function describeDecision(record: DecisionRecord): string {
+  const what = record.use.kind === 'Hook' ? `hook ${record.use.hook} at ${record.use.point}` : `judged check "${record.use.check}"`;
+  const outcome = record.outcome;
+  const came =
+    outcome.kind === 'Decided'
+      ? `${outcome.answer.toLowerCase()} (p(yes) ${outcome.yes.toFixed(3)})`
+      : outcome.kind === 'Undecided'
+        ? outcome.why.kind === 'BetweenThresholds'
+          ? `undecided (p(yes) ${outcome.why.yes.toFixed(3)})`
+          : `not asked: the state is ${outcome.why.bytes} bytes, over the limit of ${outcome.why.limit}`
+        : `no answer: ${describeDecisionFailure(outcome.failure)}`;
+  return `? decision, ${what}, ${record.mode.kind === 'Shadow' ? 'shadow' : 'acting'}: ${came}`;
+}
+
 function describe(event: AgentEvent): string | undefined {
   switch (event.kind) {
+    case 'decision':
+      return describeDecision(event.record);
     case 'tool_call':
       return event.ref.kind === 'System' ? undefined : `→ ${event.invocation.tool}${event.ref.kind === 'Code' ? ' (from code)' : ''}`;
     case 'tool_result':
@@ -128,7 +149,7 @@ export function parseCommandLine(): Option<CommandLine> {
     },
   });
   const [command, ...rest] = positionals;
-  if (command === undefined || values.config === undefined || values.dir === undefined || !['run', 'chat', 'log', 'serve', 'record', 'records'].includes(command)) return none;
+  if (command === undefined || values.config === undefined || values.dir === undefined || !['run', 'chat', 'log', 'serve', 'record', 'records', 'decisions'].includes(command)) return none;
   return some({
     command,
     config: values.config,
@@ -201,6 +222,13 @@ async function main(host: RuntimeHost, server: ServeCommand): Promise<number> {
 
   if (command === 'records') {
     for (const line of opened.session.records()) process.stdout.write(`${line}\n`);
+    return finish(0);
+  }
+
+  if (command === 'decisions') {
+    // 27.6: the report is a pure function of the log, over every agent of the session.
+    const events = opened.session.agentIds().flatMap((agent) => opened.session.read(agent, 0, Number.MAX_SAFE_INTEGER));
+    process.stdout.write(`${renderDecisionsReport(decisionsReport(events))}\n`);
     return finish(0);
   }
 

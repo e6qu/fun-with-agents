@@ -4,6 +4,7 @@
 import type { ActorId, EffectId, EventSeq, ExecutionId, HookName, LayerId, Millis, RoleName, Sha256, WorkspacePath } from '../base/brand.ts';
 import type { BudgetShare } from '../delegation/brief.ts';
 import type { EgressRecord } from '../domain/egress.ts';
+import type { DecisionFailure, DecisionRecord } from '../control/decisions.ts';
 import type { HookAnswer, HookEvent, HookRef, StopKind } from '../control/hooks.ts';
 import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef, ModelUsage } from './model.ts';
 import type { BoundName, LoopPattern } from '../domain/params.ts';
@@ -52,7 +53,13 @@ export type AgentError =
   | { readonly kind: 'ReplayMismatch'; readonly execution: ExecutionId; readonly index: number }
   | { readonly kind: 'LateAnswer'; readonly effect: EffectId; readonly message: MessageKind }
   /** A model answered a call that was no longer awaited. What the answer cost still counts against the bounds (R1). */
-  | { readonly kind: 'LateModelAnswer'; readonly effect: EffectId; readonly usage: ModelUsage };
+  | { readonly kind: 'LateModelAnswer'; readonly effect: EffectId; readonly usage: ModelUsage }
+  /**
+   * The decision service gave no usable answer (27.3). `then` says what
+   * followed, so the log never leaves it to be guessed: the agent went on as
+   * if undecided, or the turn was stopped.
+   */
+  | { readonly kind: 'DecisionFailed'; readonly effect: EffectId; readonly failure: DecisionFailure; readonly retried: number; readonly then: 'WentOn' | 'Stopped' };
 
 export type ToolOutcome =
   | {
@@ -85,6 +92,12 @@ export type AgentEventBody =
   | { readonly kind: 'assistant_message'; readonly effect: EffectId; readonly message: AssistantMessage }
   /** A judge's reply to a model-judged acceptance check (MA12). It is not part of the agent's own conversation. */
   | { readonly kind: 'judge_message'; readonly effect: EffectId; readonly message: AssistantMessage }
+  /**
+   * One question to the decision service and what came of it (27.3): asked for
+   * the hook or the judged check behind `effect`. Its tokens and cost count
+   * against the session's bounds. It is never shown to the model.
+   */
+  | { readonly kind: 'decision'; readonly effect: EffectId; readonly record: DecisionRecord }
   | {
       readonly kind: 'hook_call';
       readonly effect: EffectId;

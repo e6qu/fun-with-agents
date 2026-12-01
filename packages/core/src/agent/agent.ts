@@ -1,7 +1,7 @@
 // `step`: every decision the agent makes (8.2, 8.4). Pure and synchronous:
 // state and a message in, events and effects out. Time and ids arrive as data.
 
-import { ActorId, EffectId, ToolName, WorkspacePath } from '../base/brand.ts';
+import { ActorId, Count, EffectId, ToolName, WorkspacePath } from '../base/brand.ts';
 import type { Millis } from '../base/brand.ts';
 import type { Brief } from '../delegation/brief.ts';
 import type { Actor, Decision } from './actor.ts';
@@ -12,6 +12,8 @@ import { utf8Decode } from '../base/bytes.ts';
 import { assistantText } from './context.ts';
 import { parseVerdict } from '../delegation/judge.ts';
 import type { AgentError, AgentEvent, AgentEventBody, Continuation, GateSite, ModelSwitch, StopReason, ToolOutcome } from './events.ts';
+import { judgeStep, stopsForLackOfAnswer } from '../control/decisions.ts';
+import type { JudgeStep } from '../control/decisions.ts';
 import { hooksAt, pointCanDeny } from '../control/hooks.ts';
 import type { HookAnswer, HookEvent, HookRef, HookSubject } from '../control/hooks.ts';
 import { judgeLoops } from '../control/loops.ts';
@@ -73,11 +75,15 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'CallModel':
         return d.callModel;
       case 'Judge':
-        return d.callModel;
+        // A check put to the decision model first may need both answers (27.5).
+        return parameters.decisions.kind === 'On' && parameters.decisions.judgeFirst ? count(d.callModel + parameters.decisions.deadlineMs) : d.callModel;
       case 'RunTool':
         return d.runTool;
-      case 'RunHook':
-        return d.runHook;
+      case 'RunHook': {
+        // A decision hook is a request to a service, with repeats: it has that long, and the hook deadline to be answered in after it gives up.
+        const hook = parameters.hooks.find((candidate) => candidate.name === body.hook);
+        return hook !== undefined && hook.kind === 'Decision' && parameters.decisions.kind === 'On' ? count(d.runHook + parameters.decisions.deadlineMs) : d.runHook;
+      }
       case 'Egress':
         return d.egress;
       case 'WorkspaceOp':
@@ -1135,7 +1141,19 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         return;
       }
       case 'JudgeResult': {
-        for (const record of message.egress) emit(tx, { kind: 'egress_request', record });
+        // The decision, if one was asked for, is already in the log: `onAnswer` records it for every answer.
+        const first: JudgeStep = message.decision.kind === 'Asked' ? judgeStep(message.decision.record) : { kind: 'AskJudge' };
+        if (first.kind !== 'AskJudge') {
+          // DM7: the decision model settled the check, and the result says so.
+          completeSlot(tx, slot, textPayload(first.reason), first.kind === 'Pass', [], 0);
+          return;
+        }
+        if (message.result.kind === 'NotAsked') {
+          // Nothing settled the check and the judge was not asked: that is a fault of the shell, and the check has not passed.
+          unexpected(tx, message, 'the judge was not asked, and no decision settled the check');
+          completeSlot(tx, slot, textPayload('the check was not judged'), false, [], 0);
+          return;
+        }
         if (message.result.kind === 'Failed') {
           // A8: a provider error is reported as it is. A check that could not be judged has not passed.
           fail(tx, { kind: 'ModelFailed', failure: message.result.failure });
@@ -1257,7 +1275,12 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   // --- hook answers ----------------------------------------------------------------------------
 
-  type Judged = { readonly kind: 'Pass' } | { readonly kind: 'Deny'; readonly reason: string } | { readonly kind: 'Broken'; readonly detail: string };
+  type Judged =
+    | { readonly kind: 'Pass' }
+    | { readonly kind: 'Deny'; readonly reason: string }
+    | { readonly kind: 'Broken'; readonly detail: string }
+    /** A decision hook with no answer, configured to stop the turn then (27.3). */
+    | { readonly kind: 'Stop'; readonly detail: string };
 
   function judge(ref: HookRef, answer: HookAnswer): Judged {
     switch (answer.kind) {
@@ -1274,12 +1297,18 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         return { kind: 'Broken', detail: `the hook returned something that does not parse: ${answer.detail}` };
       case 'TimedOut':
         return { kind: 'Broken', detail: 'the hook did not answer by its deadline' };
+      case 'Unavailable':
+        return { kind: 'Stop', detail: answer.detail };
     }
   }
 
   function onHoldAnswer(tx: Tx, gate: Gate, then: Continuation, answer: HookAnswer): void {
     emit(tx, { kind: 'hook_verdict', effect: gate.effect, hook: gate.current, answer });
     let judged = judge(gate.current, answer);
+    if (judged.kind === 'Stop') {
+      halt(tx, { kind: 'Failed', detail: `the decision hook "${gate.current.hook}" had no answer: ${judged.detail}` });
+      return;
+    }
     if (judged.kind === 'Broken') {
       fail(tx, { kind: 'HookFailed', hook: gate.current.hook, detail: judged.detail });
       // H4: before an action a failing hook denies; after one it stops the agent.
@@ -1340,6 +1369,10 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   function onSlotGateAnswer(tx: Tx, slot: Slot, gate: Gate, when: 'Before' | 'After', answer: HookAnswer): void {
     emit(tx, { kind: 'hook_verdict', effect: gate.effect, hook: gate.current, answer });
     let judged = judge(gate.current, answer);
+    if (judged.kind === 'Stop') {
+      halt(tx, { kind: 'Failed', detail: `the decision hook "${gate.current.hook}" had no answer: ${judged.detail}` });
+      return;
+    }
     if (judged.kind === 'Broken') {
       fail(tx, { kind: 'HookFailed', hook: gate.current.hook, detail: judged.detail });
       if (when === 'After') {
@@ -1454,11 +1487,13 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   }
 
   function onAnswer(tx: Tx, message: Extract<AgentMessage, { readonly effect: EffectId }>): void {
-    const state = tx.state;
     if (message.kind === 'ModelResult') {
       onModelResult(tx, message);
       return;
     }
+    // A decision that was asked for is recorded whatever becomes of the answer it came with: it was paid for (DM9).
+    if (message.kind === 'HookVerdict' || message.kind === 'JudgeResult') recordDecision(tx, message);
+    const state = tx.state;
     if (state.hold.kind === 'Held' && state.hold.gate.effect === message.effect) {
       const answer: HookAnswer | undefined =
         message.kind === 'HookVerdict' ? message.answer : message.kind === 'EffectFailed' ? failedHook(message.failure) : undefined;
@@ -1492,6 +1527,24 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
     // K4: an answer to something no longer awaited is an error event, never a silent success.
     fail(tx, { kind: 'LateAnswer', effect: message.effect, message: message.kind });
+  }
+
+  /**
+   * Puts what came with a hook's or a judge's answer in the log (27.3): what
+   * was sent through the egress proxy, the decision's record with its tokens
+   * and cost, and, when no usable answer came back, an error that says what
+   * followed.
+   */
+  function recordDecision(tx: Tx, message: Extract<AgentMessage, { kind: 'HookVerdict' | 'JudgeResult' }>): void {
+    // E8: what was sent through the egress proxy to get the answer, the decision's request and the judge's alike.
+    for (const record of message.egress) emit(tx, { kind: 'egress_request', record });
+    if (message.decision.kind !== 'Asked') return;
+    const record = message.decision.record;
+    emit(tx, { kind: 'decision', effect: message.effect, record });
+    if (record.outcome.kind === 'Unavailable') {
+      const then = stopsForLackOfAnswer(record.mode, record.outcome) ? 'Stopped' : 'WentOn';
+      fail(tx, { kind: 'DecisionFailed', effect: message.effect, failure: record.outcome.failure, retried: record.outcome.retried, then });
+    }
   }
 
   function failedHook(failure: Extract<AgentMessage, { kind: 'EffectFailed' }>['failure']): HookAnswer {
@@ -1681,6 +1734,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 }
 
 type CallRefHash = Extract<CallRef, { kind: 'Code' }>['argHash'];
+
+function count(value: number): Count {
+  if (Count.is(value)) return value;
+  throw new Error(`not a count: ${value}`);
+}
 
 function isPerTurnBound(bound: BoundName): boolean {
   switch (bound) {
