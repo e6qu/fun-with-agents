@@ -112,7 +112,7 @@ test('configuration: the judge must be a lead-tier role of the catalogue', async
     settings.acceptanceJudge = judge;
     return open(tempDirectory('judge-config'), JSON.stringify(settings), scripts(() => '').provider);
   };
-  await assert.rejects(start({ role: 'nobody', evidenceBytes: 1000 }), /acceptanceJudge\.role "nobody" is not in the role catalogue/);
-  await assert.rejects(start({ role: 'reader', evidenceBytes: 1000 }), /acceptanceJudge\.role "reader" is in the economy tier; a judge must be in the lead tier/);
+  await assert.rejects(start({ role: 'nobody', evidenceBytes: 1000, decideFirst: { kind: 'Off' } }), /acceptanceJudge\.role "nobody" is not in the role catalogue/);
+  await assert.rejects(start({ role: 'reader', evidenceBytes: 1000, decideFirst: { kind: 'Off' } }), /acceptanceJudge\.role "reader" is in the economy tier; a judge must be in the lead tier/);
   await assert.rejects(start(undefined), /acceptanceJudge/);
 });
