@@ -86,6 +86,8 @@ export function denoHost(): RuntimeHost {
         '--deny-sys',
         `--allow-read=${listed([directory, ...binaries])}`,
         `--allow-write=${listed([directory])}`,
+        // As on Node: no eval and no Function from text, so a program out of Pyodide leaves no code behind (H1).
+        '--v8-flags=--disallow-code-generation-from-strings',
       ];
     },
     // No secret, and nothing inherited. The realm cannot read even these two: its environment is denied to it.
