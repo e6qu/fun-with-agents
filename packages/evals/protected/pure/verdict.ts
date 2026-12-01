@@ -13,7 +13,7 @@ import type { EvaluationSummary, EvaluationVerdict, Metric as SummaryMetric } fr
 import { describeRejection, metricValue } from './acceptance.ts';
 import type { AcceptanceDecision, RejectionReason } from './acceptance.ts';
 import { METRICS } from './types.ts';
-import type { ResultRecord, TaskSet } from './types.ts';
+import type { ResultRecord } from './types.ts';
 
 /** One side of a comparison: its records, and where the agent's reviewers can find the whole log. */
 export interface VerdictSide {
@@ -30,8 +30,6 @@ export function commitOf(records: readonly ResultRecord[]): { readonly ok: true;
   return { ok: true, value: only };
 }
 
-const SETS: readonly TaskSet[] = ['dev', 'held-out'];
-
 /**
  * Every metric of a side on the development tasks, as a number. A per-solved
  * metric with no solved run has no value and is left out: the reasons say so.
@@ -39,12 +37,10 @@ const SETS: readonly TaskSet[] = ['dev', 'held-out'];
  */
 export function summariseSide(commit: string, side: VerdictSide): EvaluationSummary {
   const metrics: SummaryMetric[] = [];
-  for (const set of SETS.filter((one) => one === 'dev')) {
-    const records = side.records.filter((record) => record.set === set);
-    for (const metric of METRICS) {
-      const value = metricValue(metric, records);
-      if (value.denominator > 0) metrics.push({ name: `${metric} on ${set} tasks`, value: value.numerator / value.denominator });
-    }
+  const records = side.records.filter((record) => record.set === 'dev');
+  for (const metric of METRICS) {
+    const value = metricValue(metric, records);
+    if (value.denominator > 0) metrics.push({ name: `${metric} on dev tasks`, value: value.numerator / value.denominator });
   }
   const runs = side.records.reduce((most, record) => Math.max(most, record.runs), 0);
   return { commit, runs, metrics, reference: side.reference };
@@ -52,8 +48,10 @@ export function summariseSide(commit: string, side: VerdictSide): EvaluationSumm
 
 /**
  * A reason as the agent may read it. Reasons about development tasks are
- * given as they are. A reason about held-out tasks keeps its metric and its
- * numbers, and drops the names of tasks and arms (X12).
+ * given as they are. A reason about held-out tasks drops the names of tasks
+ * and arms (X12); a held-out metric that regressed is named, without its
+ * numbers (W3). How many runs a side has is the harness's count, not a
+ * measurement of the candidate's, and is kept.
  */
 export function describeForAgent(reason: RejectionReason): string {
   switch (reason.kind) {

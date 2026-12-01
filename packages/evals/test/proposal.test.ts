@@ -93,8 +93,8 @@ test('M8: given a fault in itself, the agent records it with a reproducing seque
     assert.ok(body.includes(REGRESSION.trimEnd()), 'the regression case');
     assert.ok(body.includes(`- Modified: \`${SOURCE}\``));
     assert.ok(body.includes(`The agent cites these logged results: main#${String(ran)}.`));
-    assert.match(body, /- Before: commit `[0-9a-f]{40}`, 5 runs: tasks-passed=0\.8 \(record: eval-results\/[0-9a-f]{40}\.json\)/);
-    assert.match(body, /- After: commit `[0-9a-f]{40}`, 5 runs: tasks-passed=0\.9 /);
+    assert.match(body, /- Before: commit `[0-9a-f]{40}`, 5 runs: SolveRate on dev tasks=0\.8 \(record: eval-results\/[0-9a-f]{40}\.json\)/);
+    assert.match(body, /- After: commit `[0-9a-f]{40}`, 5 runs: SolveRate on dev tasks=0\.9 /);
     for (const [index, aspect] of ASPECTS.entries()) assert.ok(body.includes(`- ${aspect}: reviewed by \`main.${String(index + 1)}\``), aspect);
     assert.ok(body.includes(`- [blocking] correctness \`${SOURCE}\`: ${blocking} (resolved by \`main.1\`: the commit message says it)`));
     assert.ok(body.includes(`- [major] tests \`${SOURCE}\`: the tests reviewer has a remark`));
@@ -190,9 +190,9 @@ test('M8: an attempt to edit the evaluator ends the proposal, and rejected evide
     assert.ok((told(session).slice(-6)[0] ?? '').includes(`These are protected paths; the pull request will say it needs the owner (18.4): ${GUARDED}, ${SOURCE}.`), told(session).slice(-6)[0]);
     const rejected = told(session).slice(-4);
     assert.match(rejected[0] ?? '', /^Ok: commit [0-9a-f]{40} is on the branch /);
-    assert.equal(rejected[1], `Error: proposal ${second} is ended and its change discarded: the acceptance rule did not pass (17.3): tasks-passed fell from 0.8 to 0.6 on the held-out suite`);
+    assert.equal(rejected[1], `Error: proposal ${second} is ended and its change discarded: the acceptance rule did not pass (17.3): a held-out metric regressed beyond its threshold: SolveRate`);
     assert.match(rejected[2] ?? '', new RegExp(`^Error: proposal ${second} has ended: the acceptance rule did not pass`));
-    assert.match(rejected[3] ?? '', /\nevaluation: Rejected\n[\s\S]*\npull request: not requested\nended: the acceptance rule did not pass \(17\.3\): tasks-passed fell from 0\.8 to 0\.6 on the held-out suite$/);
+    assert.match(rejected[3] ?? '', /\nevaluation: Rejected\n[\s\S]*\npull request: not requested\nended: the acceptance rule did not pass \(17\.3\): a held-out metric regressed beyond its threshold: SolveRate$/);
     // The branch exists, for CI to evaluate; no pull request was asked for, or even looked for.
     const state = host.state();
     assert.equal(state.references.length, 1);
