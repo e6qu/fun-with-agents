@@ -157,6 +157,8 @@ function interactionOf(event: AgentEvent): PortInteraction | undefined {
       return entry(`${event.record.use.kind}: ${event.record.outcome.kind}`);
     case 'egress_request':
       return entry(`${event.record.method} ${event.record.host}: ${event.record.disposition.kind}`);
+    case 'egress_hook':
+      return entry(`${event.hook.hook} at ${event.hook.point} on ${event.event.method} ${event.event.host}: ${event.answer.kind}`);
     case 'process_killed':
       return entry(event.detail);
     case 'error':

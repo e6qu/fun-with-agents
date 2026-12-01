@@ -6,7 +6,7 @@ import type { ActorId, CallId, Count, EffectId, EventSeq, ExecutionId, HookName,
 import type { Brief } from '../delegation/brief.ts';
 import type { EgressOutcome, EgressRecord, EgressRequest } from '../domain/egress.ts';
 import type { DecisionReport } from '../control/decisions.ts';
-import type { HookAnswer, HookEvent } from '../control/hooks.ts';
+import type { EgressHookEvent, HookAnswer, HookEvent, HookRef } from '../control/hooks.ts';
 import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef } from './model.ts';
 import type { Payload } from '../base/payload.ts';
 import type { Denial } from '../control/policy-types.ts';
@@ -185,6 +185,20 @@ export type AgentMessage =
       readonly answer: HookAnswer;
       readonly decision: DecisionReport;
       readonly egress: readonly EgressRecord[];
+    }
+  /**
+   * An egress hook's verdict on a request made inside `effect` (26.3). Not the
+   * effect's answer: the shell commits it before it sends the request, or
+   * hands on its response, so the decision is in the log first.
+   */
+  | {
+      readonly kind: 'EgressHookVerdict';
+      readonly at: Millis;
+      readonly effect: EffectId;
+      readonly index: number;
+      readonly hook: HookRef;
+      readonly event: EgressHookEvent;
+      readonly answer: HookAnswer;
     }
   | {
       readonly kind: 'EgressResult';

@@ -135,6 +135,13 @@ export function redactDenial(patterns: SecretPatterns, denial: EgressDenial): Eg
         host: redactTextWith(patterns, denial.host).text,
         path: redactUrlTextWith(patterns, denial.path).text,
       };
+    case 'HookDenied':
+      return {
+        ...denial,
+        host: redactTextWith(patterns, denial.host).text,
+        path: redactUrlTextWith(patterns, denial.path).text,
+        reason: redactTextWith(patterns, denial.reason).text,
+      };
     case 'NotHttps':
       return { kind: 'NotHttps', url: redactUrlTextWith(patterns, denial.url).text };
     case 'MalformedUrl':
@@ -236,6 +243,8 @@ export function describeDenial(denial: EgressDenial): string {
       return `egress denied: more than ${String(denial.limit)} redirects`;
     case 'ResponseTooLarge':
       return `egress denied: the response is larger than ${String(denial.limit)} bytes`;
+    case 'HookDenied':
+      return `egress denied: the egress hook "${denial.hook}" refused ${denial.method} to ${denial.host}${denial.path}: ${denial.reason}`;
     default:
       return absurd(denial);
   }

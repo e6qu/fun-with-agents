@@ -244,6 +244,12 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
       case 'sandbox_notice':
         items.push({ kind: 'Note', text: `[sandbox] ${event.text}` });
         break;
+      case 'egress_hook':
+        // H2: what an egress hook adds after a request is placed in the agent's next turn; a denial reaches it through the tool's result.
+        if (event.answer.kind === 'Verdict' && event.answer.verdict.kind === 'AddContext') {
+          items.push({ kind: 'Note', text: `[hook ${event.hook.hook}] ${event.answer.verdict.text}` });
+        }
+        break;
       case 'loop_detected':
         if (event.stage === 'Warned') {
           items.push({

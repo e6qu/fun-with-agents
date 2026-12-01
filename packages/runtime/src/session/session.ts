@@ -26,6 +26,7 @@ import type {
   EgressRecord,
   FsReply,
   HookEvent,
+  HookSubject,
   Identity,
   JudgeFile,
   IndexedLanguage,
@@ -45,6 +46,7 @@ import type {
 } from '@fwa/core';
 import { conformsTo, parseJson, wire } from '@fwa/codec';
 import type { Codec, client } from '@fwa/codec';
+import { gatedEgress } from '@fwa/egress';
 import type { EgressProxy } from '@fwa/egress';
 import { coreFaultRecord, evaluationFailureRecord, reportedBug, reportedImprovement, selfRecordCodec } from '@fwa/self';
 import type { AutomaticLimit, EvaluationFailureSummary, Reproduction, SelfRecord, SourceEntry } from '@fwa/self';
@@ -58,6 +60,7 @@ import { askYesNo } from '../decisions/ask.ts';
 import type { YesNoAsk } from '../decisions/ask.ts';
 import type { ActorRecord, Decisions, Hooks, ModelProvider, PackageInstaller, Store, StoredEvent, Telemetry, TelemetryValue, Timers, Workspace } from '../ports/ports.ts';
 import { ActorRunner } from './runner.ts';
+import { egressHookGate, hasEgressHooks } from './egress-hooks.ts';
 import type { EvaluationPort } from '../improve/evaluation.ts';
 import { keepRecord, readCounts, readRecords, filedIds } from '../improve/record-book.ts';
 import { createImprovement } from '../improve/service.ts';
@@ -85,7 +88,6 @@ export type SessionToolHost = ToolHost &
   GitHost &
   ImproveHost & {
     readonly workspace: Workspace;
-    readonly egress: EgressProxy;
     readonly config: Config;
   };
 
@@ -178,6 +180,7 @@ function priorityOfAgentMessage(message: AgentMessage): Priority {
     case 'JudgeResult':
     case 'ToolResult':
     case 'HookVerdict':
+    case 'EgressHookVerdict':
     case 'EgressResult':
     case 'WorkspaceResult':
     case 'Mail':
@@ -759,6 +762,7 @@ export class Session {
         const tool = tools.find(body.tool);
         // E8: what the tool sent through the egress proxy is logged with its result.
         const records: EgressRecord[] = [];
+        const egress = this.egressFor(actor, effect.id, parameters, { kind: 'Tool', name: body.tool });
         const call: CallContext = {
           agent: actor,
           role: parameters.role.name,
@@ -770,7 +774,8 @@ export class Session {
           parameters,
           signal: this.signalFor(effect.id),
           recordEgress: (record) => records.push(record),
-          fetch: this.deps.egress.fetchFor(parameters.role.name, { kind: 'Tool', effect: effect.id }, (record) => records.push(record)),
+          fetch: egress.fetchFor(parameters.role.name, { kind: 'Tool', effect: effect.id }, (record) => records.push(record)),
+          egress: { request: egress.request },
         };
         const outcome =
           tool === undefined || tool.kind !== 'Agent'
@@ -889,7 +894,8 @@ export class Session {
     const events = this.read(actor, body.fromSeq, body.throughSeq);
     const injected = body.purpose === 'Turn' ? this.injectedFacts() : [];
     const request = assembleRequest(parameters, { purpose: body.purpose, model: body.model, loadedTools: state.loadedTools, events, injected });
-    return this.ask(request, parameters.role.name, effect, { workingDirectory: parameters.workingDirectory, memory: parameters.memory }, records, (text) => this.deps.notify({ kind: 'Delta', actor, text }));
+    const egress = this.egressFor(actor, effect, parameters, { kind: 'NoTool' });
+    return this.ask(request, parameters.role.name, effect, egress, { workingDirectory: parameters.workingDirectory, memory: parameters.memory }, records, (text) => this.deps.notify({ kind: 'Delta', actor, text }));
   }
 
   /**
@@ -947,7 +953,8 @@ export class Session {
     }
     const request = assembleJudgeRequest({ model: body.model, ...material });
     // The judge's words are not the agent's: nothing of them is streamed into its conversation.
-    const result = await this.ask(request, body.role, effect, { workingDirectory: parameters.workingDirectory, memory: parameters.memory }, records, () => undefined);
+    const egress = this.egressFor(actor, effect, parameters, { kind: 'NoTool' });
+    const result = await this.ask(request, body.role, effect, egress, { workingDirectory: parameters.workingDirectory, memory: parameters.memory }, records, () => undefined);
     return { decision, result: result.ok ? { kind: 'Completed', message: result.value } : { kind: 'Failed', failure: result.error } };
   }
 
@@ -1018,11 +1025,40 @@ export class Session {
     });
   }
 
+  /**
+   * The way out for the requests an agent's effect makes (26.3): the proxy,
+   * with the deployment's egress hooks asked about each request when any
+   * attaches to an egress point. The session's own roles (filing a record, the
+   * repository role, the decision service) do not come through here.
+   */
+  private egressFor(actor: ActorId, effect: EffectId, parameters: AgentParameters, tool: HookSubject['tool']): Pick<EgressProxy, 'request' | 'fetchFor'> {
+    const { egress, hooks, timers } = this.deps;
+    if (!hasEgressHooks(parameters.hooks)) return egress;
+    const { runner } = this.agent(actor);
+    return gatedEgress(
+      egress,
+      egressHookGate({
+        hooks,
+        definitions: parameters.hooks,
+        deadlineMs: parameters.deadlines.runHook,
+        agent: actor,
+        effect,
+        tool,
+        recorded: () =>
+          this.read(actor, seqOfEffect(effect), Number.MAX_SAFE_INTEGER).flatMap((event) =>
+            event.kind === 'egress_hook' && event.effect === effect ? [{ effect, index: event.index, hook: event.hook, event: event.event, answer: event.answer }] : [],
+          ),
+        commit: (verdict) => runner.answer(effect, { kind: 'EgressHookVerdict', at: timers.now(), ...verdict }, false),
+      }),
+    );
+  }
+
   /** Sends one request to its provider, under `role`'s egress rules, repeating it only as principle 2 allows. */
   private async ask(
     request: ModelRequest,
     role: RoleName,
     effect: EffectId,
+    via: Pick<EgressProxy, 'fetchFor'>,
     parseContext: ParseContext,
     records: EgressRecord[],
     onDelta: (text: string) => void,
@@ -1031,7 +1067,7 @@ export class Session {
     const body = { model: request.model };
     const provider = this.deps.providers.find((candidate) => candidate.name === body.model.provider);
     if (provider === undefined) return { ok: false, error: { kind: 'UnsupportedCapability', capability: `provider ${body.model.provider}` } };
-    const proxied = egress.fetchFor(role, { kind: 'Model', effect }, (record) => records.push(record));
+    const proxied = via.fetchFor(role, { kind: 'Model', effect }, (record) => records.push(record));
     // One signal for the call and its repeats: once nobody waits for the answer, nothing more is sent.
     const signal = this.signalFor(effect);
     let retried = 0;
@@ -1107,7 +1143,6 @@ export class Session {
     const { store, config } = this.deps;
     return {
       workspace: this.deps.workspace,
-      egress: this.deps.egress,
       config,
       improve: this.improve,
       facts: this.deps.facts,

@@ -14,8 +14,8 @@ import { parseVerdict } from '../delegation/judge.ts';
 import type { AgentError, AgentEvent, AgentEventBody, Continuation, GateSite, ModelSwitch, StopReason, ToolOutcome } from './events.ts';
 import { judgeStep, stopsForLackOfAnswer } from '../control/decisions.ts';
 import type { JudgeStep } from '../control/decisions.ts';
-import { hooksAt, pointCanDeny } from '../control/hooks.ts';
-import type { HookAnswer, HookEvent, HookRef, HookSubject } from '../control/hooks.ts';
+import { hooksAt, judgeHookAnswer, pointCanDeny } from '../control/hooks.ts';
+import type { HookAnswer, HookEvent, HookJudgement, HookRef, HookSubject } from '../control/hooks.ts';
 import { judgeLoops } from '../control/loops.ts';
 import type { AgentParameters, BoundName, LoopPattern } from '../domain/params.ts';
 import { memoryIndexPath, planFilePath } from '../domain/params.ts';
@@ -1275,31 +1275,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   // --- hook answers ----------------------------------------------------------------------------
 
-  type Judged =
-    | { readonly kind: 'Pass' }
-    | { readonly kind: 'Deny'; readonly reason: string }
-    | { readonly kind: 'Broken'; readonly detail: string }
-    /** A decision hook with no answer, configured to stop the turn then (27.3). */
-    | { readonly kind: 'Stop'; readonly detail: string };
-
-  function judge(ref: HookRef, answer: HookAnswer): Judged {
-    switch (answer.kind) {
-      case 'Verdict':
-        if (answer.verdict.kind === 'Deny') {
-          return pointCanDeny(ref.point)
-            ? { kind: 'Deny', reason: answer.verdict.reason }
-            : { kind: 'Broken', detail: `a hook at ${ref.point} may not deny` };
-        }
-        return { kind: 'Pass' };
-      case 'Threw':
-        return { kind: 'Broken', detail: `the hook threw: ${answer.message}` };
-      case 'Malformed':
-        return { kind: 'Broken', detail: `the hook returned something that does not parse: ${answer.detail}` };
-      case 'TimedOut':
-        return { kind: 'Broken', detail: 'the hook did not answer by its deadline' };
-      case 'Unavailable':
-        return { kind: 'Stop', detail: answer.detail };
-    }
+  function judge(ref: HookRef, answer: HookAnswer): HookJudgement {
+    return judgeHookAnswer(ref.point, answer);
   }
 
   function onHoldAnswer(tx: Tx, gate: Gate, then: Continuation, answer: HookAnswer): void {
@@ -1547,6 +1524,21 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
   }
 
+  /**
+   * An egress hook's verdict on a request made inside an effect, committed by
+   * the shell before the request was sent or its response handed on (26.3).
+   * It is recorded whatever state the agent is in: the decision was made. The
+   * shell has already acted on a denial; what is left is H4 after a request.
+   */
+  function onEgressHook(tx: Tx, message: Extract<AgentMessage, { kind: 'EgressHookVerdict' }>): void {
+    emit(tx, { kind: 'egress_hook', effect: message.effect, index: message.index, hook: message.hook, event: message.event, answer: message.answer });
+    const judged = judge(message.hook, message.answer);
+    if (judged.kind !== 'Broken' && judged.kind !== 'Stop') return;
+    fail(tx, { kind: 'HookFailed', hook: message.hook.hook, detail: judged.detail });
+    // Before a request a failing hook denied it, and the shell refused it; after one it stops the agent (H4).
+    if (!pointCanDeny(message.hook.point) && tx.state.phase.kind !== 'Stopped') halt(tx, { kind: 'HookFailed', hook: message.hook.hook });
+  }
+
   function failedHook(failure: Extract<AgentMessage, { kind: 'EffectFailed' }>['failure']): HookAnswer {
     return failure.kind === 'DeadlineExceeded' ? { kind: 'TimedOut' } : { kind: 'Threw', message: failure.detail };
   }
@@ -1704,6 +1696,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'SandboxNotice':
         // Recorded whatever the agent is doing, and never a reason to start a turn: the model reads it next time it is asked.
         emit(tx, { kind: 'sandbox_notice', text: message.text });
+        break;
+      case 'EgressHookVerdict':
+        onEgressHook(tx, message);
         break;
       case 'Resumed':
         onResumed(tx, message);

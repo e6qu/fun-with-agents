@@ -2,9 +2,10 @@
 // what they are told and what they may answer. The hook's source is not here;
 // the agent cannot see it (H1).
 
-import type { ActorId, HookName, HostName, RoleName, ToolName } from '../base/brand.ts';
+import type { ActorId, EffectId, HookName, HostName, RoleName, ToolName } from '../base/brand.ts';
 import type { HttpMethod } from '../domain/egress.ts';
-import type { NonEmptyArray } from '../base/result.ts';
+import { none, some } from '../base/result.ts';
+import type { NonEmptyArray, Option } from '../base/result.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
 import type { Brief } from '../delegation/brief.ts';
 
@@ -189,4 +190,62 @@ export function hooksAt(hooks: readonly HookDefinition[], point: HookPoint, subj
     out.push({ point, hook: hook.name });
   }
   return out;
+}
+
+/** What a hook's answer means at its point (H4): it passes, it denies, or the hook is broken. */
+export type HookJudgement =
+  | { readonly kind: 'Pass' }
+  | { readonly kind: 'Deny'; readonly reason: string }
+  | { readonly kind: 'Broken'; readonly detail: string }
+  /** A decision hook with no answer, configured to stop the turn then (27.3). */
+  | { readonly kind: 'Stop'; readonly detail: string };
+
+export function judgeHookAnswer(point: HookPoint, answer: HookAnswer): HookJudgement {
+  switch (answer.kind) {
+    case 'Verdict':
+      if (answer.verdict.kind === 'Deny') {
+        return pointCanDeny(point) ? { kind: 'Deny', reason: answer.verdict.reason } : { kind: 'Broken', detail: `a hook at ${point} may not deny` };
+      }
+      return { kind: 'Pass' };
+    case 'Threw':
+      return { kind: 'Broken', detail: `the hook threw: ${answer.message}` };
+    case 'Malformed':
+      return { kind: 'Broken', detail: `the hook returned something that does not parse: ${answer.detail}` };
+    case 'TimedOut':
+      return { kind: 'Broken', detail: 'the hook did not answer by its deadline' };
+    case 'Unavailable':
+      return { kind: 'Stop', detail: answer.detail };
+  }
+}
+
+/** An egress hook's event: what it is told about one request an effect made (26.3). */
+export type EgressHookEvent = Extract<HookEvent, { readonly point: 'BeforeEgress' | 'AfterEgress' }>;
+
+/** One verdict of an egress hook on a request made inside an effect, as the log keeps it (26.3, H7). */
+export interface EgressHookVerdict {
+  readonly effect: EffectId;
+  /** The request's place among the requests the effect made, from 0. */
+  readonly index: number;
+  readonly hook: HookRef;
+  readonly event: EgressHookEvent;
+  readonly answer: HookAnswer;
+}
+
+function sameEgressEvent(a: EgressHookEvent, b: EgressHookEvent): boolean {
+  if (a.agent !== b.agent || a.role !== b.role || a.method !== b.method || a.host !== b.host || a.path !== b.path) return false;
+  if (a.point === 'BeforeEgress') return b.point === 'BeforeEgress';
+  return b.point === 'AfterEgress' && a.status === b.status;
+}
+
+/**
+ * The answer the log already holds for this hook on the `index`-th request of
+ * an effect that runs again after a restart, when that request is the same
+ * one. A hook is a pure function of its event (H2), so the recorded answer is
+ * the one it would give, and it is not asked twice.
+ */
+export function recordedEgressAnswer(recorded: readonly EgressHookVerdict[], index: number, hook: HookRef, event: EgressHookEvent): Option<HookAnswer> {
+  const found = recorded.find(
+    (entry) => entry.index === index && entry.hook.hook === hook.hook && entry.hook.point === hook.point && sameEgressEvent(entry.event, event),
+  );
+  return found === undefined ? none : some(found.answer);
 }

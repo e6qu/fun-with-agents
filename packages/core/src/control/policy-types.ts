@@ -51,7 +51,8 @@ export function describeDenial(denial: Denial): string {
     case 'HookDenied':
       return `denied by hook "${denial.hook}": ${denial.reason}`;
     case 'Egress':
-      return `denied by the egress proxy: ${describeEgressDenial(denial.denial)}`;
+      // A hook's refusal is the deployment's rule, not the proxy's (26.3): say which.
+      return denial.denial.kind === 'HookDenied' ? `denied: ${describeEgressDenial(denial.denial)}` : `denied by the egress proxy: ${describeEgressDenial(denial.denial)}`;
     case 'RoleNotInCatalogue':
       return `denied: role "${denial.role}" is not in the role catalogue`;
     case 'WouldWidenAuthority':
@@ -85,5 +86,7 @@ export function describeEgressDenial(denial: EgressDenial): string {
       return `more than ${denial.limit} redirects`;
     case 'ResponseTooLarge':
       return `the response exceeds ${denial.limit} bytes`;
+    case 'HookDenied':
+      return `the egress hook "${denial.hook}" refused ${denial.method} https://${denial.host}${denial.path}: ${denial.reason}`;
   }
 }

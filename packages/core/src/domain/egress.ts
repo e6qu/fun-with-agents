@@ -1,7 +1,7 @@
 // Domain types for the egress proxy (design section 24). The matching,
 // scanning and redaction logic lives in the egress package.
 
-import type { Count, EffectId, ExecutionId, HostName, MicroUsd, RoleName, SecretId } from '../base/brand.ts';
+import type { Count, EffectId, ExecutionId, HookName, HostName, MicroUsd, RoleName, SecretId } from '../base/brand.ts';
 import type { Payload } from '../base/payload.ts';
 import type { NonEmptyArray } from '../base/result.ts';
 
@@ -110,7 +110,9 @@ export type EgressDenial =
   | { readonly kind: 'SecretUnavailable'; readonly secret: SecretId }
   | { readonly kind: 'BudgetExceeded'; readonly scope: 'Session' | 'Role'; readonly budget: 'Requests' | 'Bytes' | 'Spend' }
   | { readonly kind: 'TooManyRedirects'; readonly limit: number }
-  | { readonly kind: 'ResponseTooLarge'; readonly limit: number };
+  | { readonly kind: 'ResponseTooLarge'; readonly limit: number }
+  /** An egress hook refused the request before it reached the proxy (26.3). Nothing was sent. */
+  | { readonly kind: 'HookDenied'; readonly hook: HookName; readonly reason: string; readonly method: HttpMethod; readonly host: string; readonly path: string };
 
 export type EgressDisposition =
   | { readonly kind: 'Sent'; readonly status: number }

@@ -541,6 +541,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     }
 
     case 'egress_request':
+    case 'egress_hook':
     case 'limit_reached':
     case 'process_killed':
     case 'sandbox_notice':

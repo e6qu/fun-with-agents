@@ -5,7 +5,7 @@ import type { ActorId, EffectId, EventSeq, ExecutionId, HookName, LayerId, Milli
 import type { BudgetShare } from '../delegation/brief.ts';
 import type { EgressRecord } from '../domain/egress.ts';
 import type { DecisionFailure, DecisionRecord } from '../control/decisions.ts';
-import type { HookAnswer, HookEvent, HookRef, StopKind } from '../control/hooks.ts';
+import type { EgressHookEvent, HookAnswer, HookEvent, HookRef, StopKind } from '../control/hooks.ts';
 import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef, ModelUsage } from './model.ts';
 import type { BoundName, LoopPattern } from '../domain/params.ts';
 import type { Payload } from '../base/payload.ts';
@@ -120,6 +120,20 @@ export type AgentEventBody =
   | { readonly kind: 'tool_outcome_unknown'; readonly ref: CallRef }
   | { readonly kind: 'policy_denied'; readonly ref: CallRef; readonly denial: Denial }
   | { readonly kind: 'egress_request'; readonly record: EgressRecord }
+  /**
+   * An egress hook's verdict on the `index`-th request made inside `effect`
+   * (26.3, H7): a tool's, a model call's or a judge's request, which the core
+   * does not see one by one. Recorded before the request was sent, or before
+   * its response was handed on.
+   */
+  | {
+      readonly kind: 'egress_hook';
+      readonly effect: EffectId;
+      readonly index: number;
+      readonly hook: HookRef;
+      readonly event: EgressHookEvent;
+      readonly answer: HookAnswer;
+    }
   | { readonly kind: 'limit_reached'; readonly bound: BoundName; readonly limit: number; readonly value: number }
   | {
       readonly kind: 'loop_detected';

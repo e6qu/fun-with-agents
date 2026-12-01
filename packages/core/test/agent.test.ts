@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assembleRequest, fold, hashText, textPayload } from '../src/index.ts';
-import type { AgentEvent, Effect, FsReply } from '../src/index.ts';
-import { Driver, count, hookAt, layer, leadRole, lookup, millis, parameters, path, read, statted, text, tokens, tool, use, write } from './support.ts';
+import { assembleRequest, fold, hashText, recordedEgressAnswer, textPayload } from '../src/index.ts';
+import type { AgentEvent, Effect, EffectId, FsReply } from '../src/index.ts';
+import { Driver, count, hook, hookAt, layer, leadRole, lookup, millis, parameters, path, read, statted, text, tokens, tool, use, write } from './support.ts';
 
 const written = (file: string): FsReply => ({ kind: 'Written', change: { kind: 'Added', path: path(file), hash: hashText(file) } });
 
@@ -205,6 +205,42 @@ test('hooks: a failing hook before an action denies; after an action it stops th
   after.send({ kind: 'EffectFailed', at: after.at(), effect: after.last('RunHook').id, failure: { kind: 'DeadlineExceeded' } });
   assert.deepEqual(after.state.phase, { kind: 'Stopped', reason: { kind: 'HookFailed', hook: 'audit' } });
 });
+
+test('M7, H4, H7: an egress hook verdict on a request inside an effect is recorded in any state; one that fails after a request stops the agent', () => {
+  const driver = new Driver(parameters({ hooks: [hookAt('audit', 'BeforeEgress', 'AfterEgress')] }));
+  driver.user('go');
+  const call = driver.last('CallModel');
+  const about = { agent: driver.params.self, role: driver.params.role.name, method: 'POST', host: 'api.anthropic.com', path: '/v1/messages' } as const;
+  const before = driver.send({ kind: 'EgressHookVerdict', at: driver.at(), effect: call.id, index: 0, hook: { point: 'BeforeEgress', hook: hook('audit') }, event: { point: 'BeforeEgress', ...about }, answer: { kind: 'Threw', message: 'boom' } });
+  // Before a request the shell refused it; the core records the verdict and the failure, and waits for the call's answer.
+  assert.deepEqual(before.events.map((e) => e.kind), ['egress_hook', 'error']);
+  assert.equal(driver.state.phase.kind, 'AwaitingModel');
+  const after = driver.send({ kind: 'EgressHookVerdict', at: driver.at(), effect: call.id, index: 1, hook: { point: 'AfterEgress', hook: hook('audit') }, event: { point: 'AfterEgress', ...about, status: 200 }, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'may not' } } });
+  assert.deepEqual(after.events.map((e) => e.kind).slice(0, 3), ['egress_hook', 'error', 'stopped']);
+  assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'HookFailed', hook: 'audit' } });
+});
+
+test('M7: on a run after a restart, the recorded answer is taken only for the same request of the same effect, by the same hook', () => {
+  const effect = driver0Effect();
+  const ref = { point: 'BeforeEgress', hook: hook('audit') } as const;
+  const event = { point: 'BeforeEgress', agent: parameters().self, role: parameters().role.name, method: 'GET', host: 'example.com', path: '/a' } as const;
+  const answer = { kind: 'Verdict', verdict: { kind: 'Allow' } } as const;
+  const recorded = [{ effect, index: 0, hook: ref, event, answer }];
+  assert.deepEqual(recordedEgressAnswer(recorded, 0, ref, event), { kind: 'Some', value: answer });
+  assert.deepEqual(recordedEgressAnswer(recorded, 1, ref, event), { kind: 'None' }, 'another request of the effect');
+  assert.deepEqual(recordedEgressAnswer(recorded, 0, ref, { ...event, path: '/b' }), { kind: 'None' }, 'a different request in that place');
+  assert.deepEqual(recordedEgressAnswer(recorded, 0, { ...ref, hook: hook('other') }, event), { kind: 'None' }, 'another hook');
+  const afterRef = { point: 'AfterEgress', hook: hook('audit') } as const;
+  const afterEvent = { ...event, point: 'AfterEgress', status: 200 } as const;
+  const afterRecorded = [{ effect, index: 0, hook: afterRef, event: afterEvent, answer }];
+  assert.deepEqual(recordedEgressAnswer(afterRecorded, 0, afterRef, { ...afterEvent, status: 500 }), { kind: 'None' }, 'another status');
+});
+
+function driver0Effect(): EffectId {
+  const driver = new Driver(parameters());
+  driver.user('go');
+  return driver.last('CallModel').id;
+}
 
 test('hooks: a stopping hook may deny completion, a bounded number of times', () => {
   const driver = new Driver(parameters({ hooks: [hookAt('checks', 'BeforeStop')] }));

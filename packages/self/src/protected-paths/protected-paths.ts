@@ -58,6 +58,8 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   // Hooks.
   { pattern: 'packages/core/src/control/hooks.ts', covers: 'hooks', agent: 'NeedsOwner' },
   { pattern: 'packages/ext/src/hooks/hooks.ts', covers: 'hooks', agent: 'NeedsOwner' },
+  // The egress hooks on the requests a tool, a model call or a judge makes inside one effect (26.3, M7).
+  { pattern: 'packages/runtime/src/session/egress-hooks.ts', covers: 'hooks', agent: 'NeedsOwner' },
   // Decision hooks are hooks (27.4): what an answer may do, when it is acted on, and what the service is shown.
   { pattern: 'packages/core/src/control/decisions.ts', covers: 'hooks', agent: 'NeedsOwner' },
   { pattern: 'packages/core/src/control/decision-state.ts', covers: 'hooks', agent: 'NeedsOwner' },

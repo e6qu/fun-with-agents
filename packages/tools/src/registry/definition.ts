@@ -23,6 +23,7 @@ import type {
   WorkspacePath,
 } from '@fwa/core';
 import { parseJsonBytes } from '@fwa/codec';
+import type { EgressProxy } from '@fwa/egress';
 import type { Codec, ParseError } from '@fwa/codec';
 
 export interface ParseContext {
@@ -51,6 +52,12 @@ export interface CallContext {
   readonly recordEgress: (record: EgressRecord) => void;
   /** The egress proxy's fetch for this call (E1): what it sends is recorded as `recordEgress` records. */
   readonly fetch: typeof globalThis.fetch;
+  /**
+   * The egress proxy's buffered form for this call (E1). Like `fetch`, it asks
+   * the deployment's egress hooks about each request first (26.3); the caller
+   * passes what it sends to `recordEgress`.
+   */
+  readonly egress: Pick<EgressProxy, 'request'>;
 }
 
 /** A tool the core interprets: its parsed input becomes a typed invocation. */
