@@ -6,3 +6,4 @@ export * from './grade.ts';
 export * from './acceptance.ts';
 export * from './report.ts';
 export * from './regression.ts';
+export * from './verdict.ts';

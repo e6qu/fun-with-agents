@@ -18,7 +18,7 @@ function isStructure(input: unknown): input is Structure {
  * A structure of which only the named fields are read. The host adds fields to
  * its answers over time; they are ignored, where `fields` would refuse them.
  */
-function among<T>(codecs: FieldCodecs<T>): Codec<T> {
+export function among<T>(codecs: FieldCodecs<T>): Codec<T> {
   const strict = fields<T>(codecs);
   return {
     shape: strict.shape,

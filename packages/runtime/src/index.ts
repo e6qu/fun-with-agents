@@ -12,6 +12,8 @@ export * from './client/client.ts';
 export * from './client/client-http.ts';
 export * from './session/system-graphs.ts';
 export * from './improve/evaluation.ts';
+export * from './evaluation/github-actions.ts';
+export { among, hostError } from './improve/codecs.ts';
 export * from './improve/repository-host.ts';
 export * from './improve/record-book.ts';
 export * from './improve/service.ts';

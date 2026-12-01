@@ -658,7 +658,7 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
 
     if (state.ticket.kind === 'None') {
       // 18.3 step 5: the full evaluation runs in CI. The agent asks for it; it never runs it and never sees its tasks (X12).
-      const ticket = await deps.evaluation.value.request({ commit: pushed.commit, base: state.base, branch: pushed.branch }, call.signal);
+      const ticket = await deps.evaluation.value.request({ commit: pushed.commit, base: state.base, branch: pushed.branch }, { ...caller, egress });
       if (!ticket.ok) return failed(`the branch ${pushed.branch} is created, and the evaluation could not be requested: ${ticket.error}. Call proposal_push again to ask once more.`);
       state = append(state, { kind: 'EvaluationRequested', ticket: ticket.value });
     }
@@ -768,7 +768,7 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
       if (state.verdict.kind === 'Some') {
         evaluation = state.verdict.value;
       } else {
-        evaluation = await deps.evaluation.value.read(ticket, call.signal);
+        evaluation = await deps.evaluation.value.read(ticket, { ...callerOf(call), egress });
         if (evaluation.kind !== 'Pending') state = append(state, { kind: 'EvaluationRead', verdict: evaluation });
       }
       const violations = auditTrajectory({

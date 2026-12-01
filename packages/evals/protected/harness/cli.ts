@@ -5,6 +5,8 @@
 //   compare  applies the acceptance rule (17.3) to two result logs
 //   report   prints cost per solved task by arm (22.9, MA16) from a result log
 //   summary  writes the summary of failures on development tasks the agent may read (X12)
+//   verdict  writes the verdict a proposal reads, from two result logs (18.3)
+//   proposal evaluates one proposed change against its base on this machine (18.3)
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -17,6 +19,7 @@ import { describeConfigError, parseConfig } from '@fwa/runtime';
 import type { ModelProvider } from '@fwa/runtime';
 import { LAYERS, METRICS, armReport, count, decideAcceptance, describeDecision, failureSummary, renderArmReport, renderTotals, summariseFailures } from '../pure/index.ts';
 import type { Layer, Metric, TaskSet } from '../pure/index.ts';
+import { proposalCommand, verdictCommand } from './proposal.ts';
 import { readResults } from './results.ts';
 import { allArms, runEvaluation } from './run.ts';
 import type { AgentUser, DriverEnvironment, Launcher } from './run.ts';
@@ -196,7 +199,11 @@ export async function main(argv: readonly string[], command: CommandHost): Promi
       return report(rest, command);
     case 'summary':
       return summary(rest, command);
+    case 'verdict':
+      return verdictCommand(rest, command);
+    case 'proposal':
+      return proposalCommand(rest, command);
     default:
-      throw new Error('usage: <run | compare | report | summary> <options>; see packages/evals/protected/README.md');
+      throw new Error('usage: <run | compare | report | summary | verdict | proposal> <options>; see packages/evals/protected/README.md');
   }
 }

@@ -13,6 +13,14 @@ export interface RepositoryIdentity {
   readonly role: RoleName;
 }
 
+/**
+ * Where a proposal's evaluation evidence comes from, as far as the repository
+ * host is concerned (17.3, X12). `GitHubActions` starts the evaluation
+ * workflow on the host and reads its result; `Local` reads the candidate's
+ * changed files from the host and evaluates them on the session's machine.
+ */
+export type EvaluatorRequests = { readonly kind: 'GitHubActions'; readonly workflow: string } | { readonly kind: 'Local' };
+
 export interface AllowedRequest {
   readonly method: HttpMethod;
   readonly path: string;
@@ -30,7 +38,7 @@ export interface AllowedRequest {
  * `POST .../pulls/N/reviews`: none is here, and an exact path allows nothing
  * beneath it.
  */
-export function repositoryRequests(repository: RepositoryIdentity): readonly AllowedRequest[] {
+export function repositoryRequests(repository: RepositoryIdentity, evaluator: EvaluatorRequests): readonly AllowedRequest[] {
   const base = `/repos/${repository.owner}/${repository.name}`;
   return [
     { method: 'GET', path: `${base}/git/commits`, match: 'Beneath', what: 'read the running commit, for its tree' },
@@ -40,7 +48,32 @@ export function repositoryRequests(repository: RepositoryIdentity): readonly All
     { method: 'POST', path: `${base}/git/refs`, match: 'Exact', what: 'create the branch' },
     { method: 'POST', path: `${base}/pulls`, match: 'Exact', what: 'open the pull request' },
     { method: 'GET', path: `${base}/pulls`, match: 'Exact', what: 'find a pull request that was already opened' },
+    ...evaluatorRequests(base, evaluator),
   ];
+}
+
+/**
+ * What asking for and reading an evaluation sends. Starting the workflow is
+ * the one write, to one exact path; a dispatch names the workflow file, so no
+ * other workflow can be started this way. Everything else is reading.
+ */
+function evaluatorRequests(base: string, evaluator: EvaluatorRequests): readonly AllowedRequest[] {
+  switch (evaluator.kind) {
+    case 'GitHubActions': {
+      const workflow = `${base}/actions/workflows/${evaluator.workflow}`;
+      return [
+        { method: 'POST', path: `${workflow}/dispatches`, match: 'Exact', what: 'start the evaluation workflow' },
+        { method: 'GET', path: `${workflow}/runs`, match: 'Exact', what: 'find the evaluation run' },
+        { method: 'GET', path: `${base}/actions/runs`, match: 'Beneath', what: 'list the artifacts of the evaluation run' },
+        { method: 'GET', path: `${base}/actions/artifacts`, match: 'Beneath', what: 'download the evaluation result' },
+      ];
+    }
+    case 'Local':
+      return [
+        { method: 'GET', path: `${base}/compare`, match: 'Beneath', what: 'list the files the candidate changed' },
+        { method: 'GET', path: `${base}/git/blobs`, match: 'Beneath', what: 'read a file the candidate changed' },
+      ];
+  }
 }
 
 function isRead(method: HttpMethod): boolean {
@@ -54,9 +87,9 @@ function isRead(method: HttpMethod): boolean {
  * an exact path, and be one of `repositoryRequests`. The host's credential may
  * be bound to the repository role alone, so no agent's request carries it.
  */
-export function checkRepositoryRules(repository: RepositoryIdentity, rules: readonly EgressRule[], bindings: readonly SecretBinding[]): readonly string[] {
+export function checkRepositoryRules(repository: RepositoryIdentity, evaluator: EvaluatorRequests, rules: readonly EgressRule[], bindings: readonly SecretBinding[]): readonly string[] {
   const problems: string[] = [];
-  const allowed = repositoryRequests(repository);
+  const allowed = repositoryRequests(repository, evaluator);
   for (const rule of rules) {
     if (rule.host !== repository.host) continue;
     for (const method of rule.methods) {
