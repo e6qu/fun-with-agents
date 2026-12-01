@@ -37,7 +37,7 @@ jobs:
       - name: Install the Chromium that the pinned Playwright runs, for the browser host's budgets
         run: pnpm --filter @fwa/host-browser exec playwright install --with-deps --only-shell chromium
       # The budgets of design 3.8: each is within its limit, over it (which fails), or named as not measured.
-      - run: pnpm run budgets
+      - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run budgets
 
   # The same host package on the second runtime (P3): the realm under Deno's
   # permission model, the store, and the end-to-end sessions with the scripted model.
