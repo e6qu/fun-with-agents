@@ -6,6 +6,7 @@ import process from 'node:process';
 import { ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler } from '@fwa/runtime';
 import { openForCommandLine } from './cli-main.ts';
 import type { CommandLine } from './cli-main.ts';
+import type { HarnessLauncher } from '../evaluation/local.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import { startServer } from '../server/server.ts';
 import { webClientAssets } from '../server/ui-assets.ts';
@@ -25,8 +26,11 @@ WebSocket at /v2/channel, and the web client: the token every client must
 present is read from the environment variable named, and --follow-queue is
 how many frames may wait for one slow client before it is made to reattach.`;
 
-/** Serves until the process is told to end, and returns the exit code. */
-export async function serve(runtime: RuntimeHost, line: CommandLine): Promise<number> {
+/**
+ * Serves until the process is told to end, and returns the exit code.
+ * `harness` is how this entry point starts a `Local` evaluator's harness, as for every other command.
+ */
+export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line: CommandLine): Promise<number> {
   const address = line.listen.kind === 'Some' ? /^(.+):([0-9]{1,5})$/.exec(line.listen.value) : null;
   if (address === null || line.tokenEnv.kind === 'None' || line.followQueue.kind === 'None' || !/^[1-9][0-9]{0,8}$/.test(line.followQueue.value)) {
     process.stderr.write(`${SERVE_USAGE}\n`);
@@ -41,8 +45,7 @@ export async function serve(runtime: RuntimeHost, line: CommandLine): Promise<nu
   const fanout = new NoticeFanout();
   const opened = await openForCommandLine(
     runtime,
-    // `serve` is a Node command, so a `Local` evaluator's harness runs on this same binary.
-    { kind: 'Node', binary: process.execPath },
+    harness,
     line.config,
     line.directory,
     line.sandbox,

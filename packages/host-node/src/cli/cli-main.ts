@@ -59,7 +59,7 @@ configuration names, by the egress proxy alone.`;
  */
 export type ServeCommand =
   | { readonly kind: 'NoServer' }
-  | { readonly kind: 'Serves'; readonly usage: string; readonly serve: (host: RuntimeHost, line: CommandLine) => Promise<number> };
+  | { readonly kind: 'Serves'; readonly usage: string; readonly serve: (host: RuntimeHost, harness: HarnessLauncher, line: CommandLine) => Promise<number> };
 
 function text(bytes: Uint8Array): string {
   const decoded = utf8Decode(bytes);
@@ -206,7 +206,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
   const { command, rest } = parsed.value;
 
   if (command === 'serve') {
-    if (server.kind === 'Serves') return server.serve(host, parsed.value);
+    if (server.kind === 'Serves') return server.serve(host, harness, parsed.value);
     process.stderr.write(`the ${host.name} host has no \`serve\` command\n`);
     return 2;
   }
