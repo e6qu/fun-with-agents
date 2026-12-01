@@ -124,9 +124,12 @@ function browserTransport(): Transport {
   };
 }
 
-function egressFor(config: Config, browser: BrowserConfig, relayToken: string): (initialUsage: EgressUsageSnapshot) => EgressProxy {
+async function egressFor(config: Config, browser: BrowserConfig): Promise<(initialUsage: EgressUsageSnapshot) => EgressProxy> {
   if (browser.modelAccess.kind === 'relay') {
     const relay = browser.modelAccess.origin;
+    const relayToken = await readSecret(RELAY_TOKEN_NAME);
+    // It was asked for and kept before this is called: a token that is gone again is a fault, not an empty token.
+    if (relayToken === undefined) throw new Error('the relay token was given, and the app origin no longer holds it');
     return (initialUsage) => relayEgressProxy({ relay, token: () => relayToken, fetch: (input, init) => fetch(input, init), parameters: config.egress, initialUsage });
   }
   return (initialUsage) => createEgressProxy({ parameters: config.egress, secrets: appOriginSecrets(config.secrets.names), transport: browserTransport(), initialUsage });
@@ -143,9 +146,8 @@ function realmStarter(control: Port, config: Config, diagnostics: (text: string)
       diagnostics('the sandbox frame sent a message that does not parse');
       return;
     }
-    const end = ended.get(parsed.value.generation);
-    ended.delete(parsed.value.generation);
-    if (end !== undefined) end(parsed.value.detail);
+    // Each realm's `end` takes itself out of `ended`.
+    ended.get(parsed.value.generation)?.(parsed.value.detail);
   };
   return (events) => {
     generation += 1;
@@ -155,6 +157,7 @@ function realmStarter(control: Port, config: Config, diagnostics: (text: string)
     const end = (detail: string): void => {
       if (over) return;
       over = true;
+      ended.delete(mine);
       channel.port1.close();
       events.ended(detail);
     };
@@ -215,7 +218,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   // What a person has to give once: the relay's token, or the keys themselves.
   const needed = browser.modelAccess.kind === 'relay' ? [RELAY_TOKEN_NAME] : config.secrets.names.map((name) => name.variable);
   await ensureSecrets(needed, inbox);
-  const relayToken = browser.modelAccess.kind === 'relay' ? ((await readSecret(RELAY_TOKEN_NAME)) ?? '') : '';
+  const egress = await egressFor(config, browser);
 
   const pool = await openSqlitePool({ wasm: await ownBytes(PATHS.sqliteWasm), name: 'fwa-agent', files: 6, diagnostics });
   const store = sqlStore(storeConnection(pool.open('session.sqlite')), 'session.sqlite');
@@ -244,7 +247,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     self: { identity: self_.identity, packages: self_.packages, sources: self_.sources, design: self_.design },
     store,
     facts,
-    egress: egressFor(config, browser, relayToken),
+    egress,
     profile: RUN_TIME_PROFILE,
     quickjs: some(await compileQuickJs(quickjsWasm)),
     pyodideLock,
