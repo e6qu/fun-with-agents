@@ -6,6 +6,7 @@ import { describeDecisionFailure, hashText } from '@fwa/core';
 import type { ActorId, AgentError, AgentEvent, Identity, Millis } from '@fwa/core';
 import { fields, integer, list, oneOf, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
+import { buildIdentityCodec as build } from '../manifest/manifest.ts';
 
 /** Where a field of a record came from. */
 export type RecordOrigin = 'agent_observed' | 'user_reported' | 'from_untrusted_content';
@@ -79,7 +80,6 @@ function sourced<T>(value: Codec<T>): Codec<Sourced<T>> {
 }
 
 const text = sourced(string);
-const build: Codec<Identity> = fields<Identity>({ name: string, version: string, commit: string, host: string });
 
 export const reproductionCodec: Codec<Reproduction> = tagged<Reproduction, 'kind'>('kind', {
   CoreMessage: { actor: wire.actorId, foldThrough: integer, message: string },
@@ -188,19 +188,30 @@ interface Described {
   /** What distinguishes this failure from another of its kind. No number that changes from one occurrence to the next. */
   readonly what: string;
   readonly actual: string;
+  /** `from_untrusted_content` when `actual` quotes text a provider, a hook or a service wrote (18.1). */
+  readonly actualOrigin: RecordOrigin;
   readonly severity: Severity;
 }
 
 function describeError(error: AgentError): Described {
   switch (error.kind) {
     case 'UnexpectedMessage':
-      return { cause: 'error_event', component: 'core', what: `${error.message} in ${error.phase}`, actual: `unexpected ${error.message} in phase ${error.phase}: ${error.detail}`, severity: 'medium' };
+      return {
+        cause: 'error_event',
+        component: 'core',
+        what: `${error.message} in ${error.phase}`,
+        actual: `unexpected ${error.message} in phase ${error.phase}: ${error.detail}`,
+        actualOrigin: 'agent_observed',
+        severity: 'medium',
+      };
     case 'ModelFailed':
       return {
         cause: 'error_event',
         component: 'model-provider',
         what: error.failure.kind === 'ProviderError' ? `ProviderError ${error.failure.status}` : error.failure.kind,
         actual: error.failure.kind === 'ProviderError' ? `the provider answered ${error.failure.status}: ${error.failure.detail}` : `the model call failed: ${error.failure.kind}`,
+        // The detail of a provider's error is the provider's own text.
+        actualOrigin: error.failure.kind === 'ProviderError' ? 'from_untrusted_content' : 'agent_observed',
         severity: 'medium',
       };
     case 'EffectFailed':
@@ -209,22 +220,41 @@ function describeError(error: AgentError): Described {
         component: 'ports',
         what: error.failure.kind,
         actual: error.failure.kind === 'PortFault' ? `an effect failed in its port: ${error.failure.detail}` : 'an effect passed its deadline',
+        // A port's fault is the message it failed with, which can carry what a server or a program sent it.
+        actualOrigin: error.failure.kind === 'PortFault' ? 'from_untrusted_content' : 'agent_observed',
         severity: 'medium',
       };
     case 'HookFailed':
-      return { cause: 'error_event', component: 'hooks', what: error.hook, actual: `hook ${error.hook} failed: ${error.detail}`, severity: 'medium' };
+      // What a hook threw or returned is the hook's own text, and may quote the event it was given.
+      return { cause: 'error_event', component: 'hooks', what: error.hook, actual: `hook ${error.hook} failed: ${error.detail}`, actualOrigin: 'from_untrusted_content', severity: 'medium' };
     case 'ReplayMismatch':
-      return { cause: 'error_event', component: 'code-mode', what: 'ReplayMismatch', actual: `a replayed program asked for a different call at index ${error.index}`, severity: 'high' };
+      return {
+        cause: 'error_event',
+        component: 'code-mode',
+        what: 'ReplayMismatch',
+        actual: `a replayed program asked for a different call at index ${error.index}`,
+        actualOrigin: 'agent_observed',
+        severity: 'high',
+      };
     case 'LateAnswer':
-      return { cause: 'error_event', component: 'core', what: `late ${error.message}`, actual: `an answer of kind ${error.message} arrived for an effect no longer awaited`, severity: 'low' };
+      return {
+        cause: 'error_event',
+        component: 'core',
+        what: `late ${error.message}`,
+        actual: `an answer of kind ${error.message} arrived for an effect no longer awaited`,
+        actualOrigin: 'agent_observed',
+        severity: 'low',
+      };
     case 'LateModelAnswer':
-      return { cause: 'error_event', component: 'core', what: 'late model answer', actual: 'a model answered a call that was no longer awaited', severity: 'low' };
+      return { cause: 'error_event', component: 'core', what: 'late model answer', actual: 'a model answered a call that was no longer awaited', actualOrigin: 'agent_observed', severity: 'low' };
     case 'DecisionFailed':
       return {
         cause: 'error_event',
         component: 'decisions',
         what: error.failure.kind === 'Status' ? `Status ${error.failure.status}` : error.failure.kind,
         actual: `the decision service gave no usable answer: ${describeDecisionFailure(error.failure)}`,
+        // A status's detail, a malformed answer and the model it names are the service's text.
+        actualOrigin: error.failure.kind === 'Status' || error.failure.kind === 'Malformed' || error.failure.kind === 'WrongModel' ? 'from_untrusted_content' : 'agent_observed',
         severity: error.then === 'Stopped' ? 'medium' : 'low',
       };
   }
@@ -242,7 +272,7 @@ function automatic(identity: Identity, at: Millis, described: Described, reprodu
     cause: described.cause,
     summary: observed(`${described.component}: ${described.what}`),
     expected: observed('the operation completes without an error event'),
-    actual: observed(described.actual),
+    actual: { value: described.actual, origin: described.actualOrigin },
     severity: observed(described.severity),
     component: observed(described.component),
     build: identity,
@@ -258,7 +288,7 @@ export function errorRecord(identity: Identity, actor: ActorId, at: Millis, erro
 /** The record made automatically from a `process_killed` event. Digits are left out of its name: executions are numbered. */
 export function processKilledRecord(identity: Identity, actor: ActorId, at: Millis, detail: string, tail: readonly AgentEvent[]): BugRecord {
   const what = detail.replace(/[0-9]+/g, '#');
-  return automatic(identity, at, { cause: 'process_killed', component: 'workspace', what, actual: `a process was killed: ${detail}`, severity: 'medium' }, portInteractions(actor, tail));
+  return automatic(identity, at, { cause: 'process_killed', component: 'workspace', what, actual: `a process was killed: ${detail}`, actualOrigin: 'agent_observed', severity: 'medium' }, portInteractions(actor, tail));
 }
 
 /** What an evaluation run says about one task that failed. The text comes from a grader, so it is untrusted. */

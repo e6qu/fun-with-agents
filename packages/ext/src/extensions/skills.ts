@@ -96,7 +96,8 @@ export type IndexEntry =
 /**
  * Every skill under the configured roots the role may read, in path order.
  * A directory without a manifest is not a skill and is not listed; one with a
- * manifest that cannot be used is listed with the reason, never dropped.
+ * manifest that cannot be used, or a root that cannot be listed, is listed
+ * with the reason, never dropped.
  */
 export async function findSkills(host: SkillHost, parameters: AgentParameters, layer: LayerId): Promise<readonly IndexEntry[]> {
   const entries: IndexEntry[] = [];
@@ -104,8 +105,12 @@ export async function findSkills(host: SkillHost, parameters: AgentParameters, l
   for (const root of host.config.extensions.skills.roots) {
     if (!mayRead(parameters, root).ok) continue;
     const listed = await host.workspace.fs({ kind: 'List', layer, path: root, depth: ONE });
-    // A root that does not exist yet holds no skills.
-    if (listed.kind !== 'Listed') continue;
+    if (listed.kind === 'FsFailed') {
+      // A root that does not exist yet holds no skills; one that cannot be listed is shown with the reason, not passed over.
+      if (listed.error.kind !== 'NotFound') entries.push({ kind: 'Invalid', directory: root, problem: { kind: 'Unreadable', path: root, error: listed.error } });
+      continue;
+    }
+    if (listed.kind !== 'Listed') throw new Error(`the workspace answered a listing with ${listed.kind}`);
     for (const entry of listed.entries) {
       if (entry.kind !== 'Directory' || WorkspacePath.parent(entry.path) !== root || seen.has(entry.path)) continue;
       seen.add(entry.path);

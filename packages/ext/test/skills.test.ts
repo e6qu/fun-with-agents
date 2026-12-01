@@ -111,6 +111,20 @@ test('a skill that cannot be loaded is listed with the reason, never dropped; wi
   assert.equal(renderIndex([], []), 'No skills are installed (no directory is configured for them).');
 });
 
+test('A5, 18.5: a skills root that cannot be listed is shown with the reason; only one that does not exist yet holds no skills', async () => {
+  const workspace = fakeWorkspace({
+    '/workspace/skills': 'a file where the skills directory should be',
+  });
+  assert.equal(
+    await index(workspace),
+    [
+      'Skills are instructions for particular kinds of task, kept as files (they are the directories under /workspace/skills, /memory/skills). Before a task one of them covers, read it with skill_load.',
+      'These cannot be loaded:',
+      '- /workspace/skills: /workspace/skills could not be read: not a directory: /workspace/skills',
+    ].join('\n'),
+  );
+});
+
 test('skill_load reads the instruction files a manifest names, in order, when its needs are within the policy', async () => {
   const workspace = fakeWorkspace({
     '/workspace/skills/release-notes/skill.json': manifest({

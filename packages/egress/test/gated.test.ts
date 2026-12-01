@@ -83,3 +83,15 @@ test('26.3: a request the gate lets go is decided by the rules, and the gate is 
     'after 0',
   ]);
 });
+
+test('26.3: a request the proxy refuses after a hop of it was sent is not told about, as for web_fetch', async () => {
+  const { egress, sent, seen } = gated((hop) =>
+    hop.url.endsWith('/moved') ? { status: 302, headers: [{ name: 'location', value: 'https://elsewhere.example.com/' }] } : { status: 200 },
+  );
+  const redirected = await egress.request(request('GET', 'https://docs.example.com/moved'), never);
+  assert.ok(redirected.kind === 'Denied');
+  assert.deepEqual(redirected.records.map((record) => record.disposition.kind), ['Sent', 'Denied']);
+  await assert.rejects(egress.fetchFor(CODER, caller, () => undefined)('https://docs.example.com/moved'), (cause) => cause instanceof EgressDeniedError);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(seen, ['before GET docs.example.com/moved', 'before GET docs.example.com/moved']);
+});
