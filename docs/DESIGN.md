@@ -947,7 +947,14 @@ stripping types). The code runs in QuickJS inside the workspace and sees a gener
 
 - The browser deployment therefore needs two origins: the app and a sibling sandbox
   origin. This is mandatory, including in development.
-- The agent treats every message from the realm as untrusted input.
+- The agent treats every message from the realm as untrusted input. In particular,
+  the list of tools a program's `tools` object offers is held on the agent side as
+  well, and a call from code for any other tool is refused there: a program that
+  leaves Pyodide can write any request on the realm's channel.
+- On Node the realm may read only the packages the host depends on, the installed
+  modules, its binaries and its database directory, since Node's permission model
+  also governs loading modules. Not the rest of the repository: what the realm can
+  read, an escaped program can read.
 - Agents sharing a workspace share a trust domain (D15).
 - Subagents and plugins can never hold more policy grants than their parent.
 - Model access from the browser is configured as either `relay` or `local-key`. There
@@ -1462,8 +1469,8 @@ How the steps are carried out:
   a prefix (24.2): a prefix rule for opening a
   pull request would also allow the merge and the reviews beneath it. The
   configuration is refused unless the rules for the repository host allow that role
-  every request the flow makes, and allow nothing else there except reading. Those
-  requests are: read a commit, create a blob, a tree, a commit and a reference, and
+  every request the flow makes, and allow nothing else there except reading, and
+  unless the host's credential is bound to no other host. Those requests are: read a commit, create a blob, a tree, a commit and a reference, and
   list or open pull requests.
 
 ### 18.4 Protected paths (X8, X9)
@@ -2016,6 +2023,9 @@ A rule names: the roles it applies to, the exact host, the methods, and either a
 path prefix or one exact path. An exact path allows that path and nothing beneath
 it. A request must match a rule completely. There are no wildcards for hosts, no
 IP literals, and no plain HTTP. Redirects are followed only by re-entering the rules.
+A URL that arrives as parts, as in a relay call, is refused unless it is exactly
+what the proxy's parser makes of its own text, so the path the rules judge is the
+path that is sent.
 
 Method and path rules are how narrow authority is expressed. For the agent's own
 repository, for example, the rules allow creating a branch and opening a pull request
@@ -2120,7 +2130,9 @@ in its reply. It never needs an answer in order to be allowed to act.
 - There is no message, effect or tool that carries a change to them (L3). The closed
   sets in 8.2 contain nothing of the kind.
 - A child's parameters are computed as the intersection of the parent's and the
-  brief's (L4).
+  brief's (L4). Its requests leave as its catalogue role, so configuration is
+  refused when a role that can spawn can start another role with a tool and that
+  role is allowed a request, or bound a secret, that the spawning role is not.
 - The parameter files are outside every workspace layer and match no egress rule, so
   neither file tools nor network requests can reach them (L2).
 - Changing them means changing configuration or code in the repository, which is a
@@ -2269,7 +2281,7 @@ What published work found, and what the agent does with it:
   session asks as that role. Configuration is refused unless one rule allows that
   role `POST` on exactly the endpoint, no other rule allows it anything, no other
   role is allowed at the service's host, and the service's key is bound to that role
-  alone. No agent can therefore send to the service or carry its key.
+  alone, at that host alone. No agent can therefore send to the service or carry its key.
 - **In a browser** the service is reached only through the relay (24.4).
   Configuration refuses `decisions: On` with `modelAccess: local-key`, since the
   request would leave from the page to a service not known to accept one from a

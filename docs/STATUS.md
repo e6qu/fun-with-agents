@@ -221,6 +221,31 @@ Known limits left in place:
   event is numbered from an empty state, so writing it can fail. Start-up then ends
   with that error and no recorded halt.
 
+The security review (M7) is in `docs/SECURITY-REVIEW.md`. Fixed, each with a
+regression test that failed before the fix:
+
+- A Python program that left Pyodide could call, on the realm's channel, tools its
+  `tools` object does not offer (`git_fetch` went out with its credential). The
+  session now refuses a call from code for any tool the prelude does not list.
+- The Node realm could read the whole repository, the evaluation's graders and
+  held-out tasks and `.git` included. It now reads its own packages, the installed
+  modules, its binaries and its database directory.
+- A relay call's URL, given as parts, could carry dot segments past a path rule with
+  the secret attached. The proxy now refuses a URL that is not in normal form.
+- The repository's credential and the decision service's key could be bound a
+  second time to another host. Configuration now refuses that.
+- A spawned role sent requests under its own catalogue role's egress rules and
+  secrets, not narrowed to its parent's. Configuration now refuses a role that a
+  spawning role can start with tools and that may send what the spawner may not.
+
+Open, for the owner (details and what each would take are in the review):
+
+- A program that leaves Pyodide leaves code in the realm process, which then speaks
+  for every later program there, other agents' included (H1).
+- The protected-path list does not cover the code that applies the policy, such as
+  `packages/core/src/agent/agent.ts`, which a test asserts is ordinary source (M6).
+- Egress hooks run only for `web_fetch` (M7).
+
 ## Assumptions (design section 15)
 
 | # | Status | Evidence |
@@ -256,7 +281,7 @@ alone.
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: a judge on a real model. The cost comparison against a single-agent baseline (MA16) exists as three arms of the evaluation suite (single agent, delegation, workflow) and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). Not done: the Cloudflare host, so "the same task passes on every host" is shown for Node and Deno only; `serve` on Deno; a WebSocket transport; the file tree and an interactive terminal in the web client. |
 | M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
-| M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. Not done: the wasmtime build, the security review. |
+| M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. Not done: the wasmtime build. The security review is done (`docs/SECURITY-REVIEW.md`): five findings fixed with regression tests, three left open for the owner (a realm reused after Python escaped it, protected paths that miss the code applying the policy, egress hooks that see only `web_fetch`). |
 | M8 | Records, the three modes, the proposal flow, self-review and the protected-path check work on Node, and the flow's tests also pass on Deno, with the scripted model and a stand-in for the repository host under the real egress proxy. The exit criterion is a test with those stand-ins: given a seeded fault, the session records it with the sequence from its log and opens a pull request that four separate reviewers reviewed; a seeded change to the evaluator ends the proposal. Not done: a run with a live model, so no model has found a fault, written a fix or reviewed one; a call to a real repository host; the evaluation port is given by the embedding and the command line gives none, so a `propose` configuration does not open from the command line; running the repository's test suites in the sandbox. |
 
 ## Where the implementation departs from the design, or decided something it left open
