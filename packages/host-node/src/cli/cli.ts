@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The command line's entry on Node: `node packages/host-node/src/cli/cli.ts run|chat|log|serve|relay ...`.
+// The command line's entry on Node: `node packages/host-node/src/cli/cli.ts run|chat|log|serve|record|records|decisions|sandbox|relay ...`.
 
 import process from 'node:process';
 import { runCli } from './cli-main.ts';

@@ -3,7 +3,7 @@
 // variables that hold its secrets) and on where the session lives, so they are
 // worked out here and not typed by hand:
 //
-//   deno run --no-prompt --allow-read=<file> --allow-run=<path of deno> packages/host-node/src/cli/deno-launch.ts run|chat|log|serve --config <file> --dir <session directory> ...
+//   deno run --no-prompt --allow-read=<file> --allow-run=<path of deno> packages/host-node/src/cli/deno-launch.ts run|chat|log|serve|record|records|decisions --config <file> --dir <session directory> ...
 //
 // This process needs only to read the configuration file and to start the
 // runtime's own binary, as the permissions above say. It does nothing else: it

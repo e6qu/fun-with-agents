@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -27,9 +28,11 @@ test('only the user who made a sandbox can connect to it: its directories are 07
   chmodSync(root, 0o711);
   const sandbox = { sandboxes: join(root, 'sandboxes'), name: 'private' };
   const paths = sandboxPaths(sandbox.sandboxes, sandbox.name);
-  makeSandbox(sandbox, SETTINGS);
-  const child = await startSandbox(nodeHost(), sandbox, 'Attached');
+  let child: ChildProcess | undefined;
   try {
+    // Inside the try, so that the directory is removed even when making or starting the sandbox fails.
+    makeSandbox(sandbox, SETTINGS);
+    child = await startSandbox(nodeHost(), sandbox, 'Attached');
     assert.equal(statSync(sandbox.sandboxes).mode & 0o777, 0o700);
     assert.equal(statSync(paths.directory).mode & 0o777, 0o700);
     assert.equal(statSync(paths.socket).mode & 0o777, 0o600);
@@ -47,7 +50,7 @@ test('only the user who made a sandbox can connect to it: its directories are 07
     // Root, which the permission model of the platform does not bind, is the only exception, and is not another user here.
     assert.equal(connectAs(0, paths.socket), 'connected');
   } finally {
-    child.kill('SIGKILL');
+    child?.kill('SIGKILL');
     rmSync(root, { recursive: true, force: true });
   }
 });

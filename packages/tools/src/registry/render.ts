@@ -1,10 +1,9 @@
 // Renders typed workspace replies for whoever asked (the boundary's other
 // direction): readable text for a model, JSON for a program in code mode.
 
-import { describeFsError, textPayload, utf8Decode } from '@fwa/core';
-import type { EntryInfo, FileChange, FsReply, Payload, ProcessEnd } from '@fwa/core';
-import { encodeJsonBytes, wire } from '@fwa/codec';
-import { APPLICATION_JSON } from '@fwa/core';
+import { APPLICATION_JSON, describeFsError, textPayload, utf8Decode } from '@fwa/core';
+import type { EgressResponse, EntryInfo, FileChange, FsReply, Option, Payload, ProcessEnd } from '@fwa/core';
+import { encodeJsonBytes, fields, integer, list, string, wire } from '@fwa/codec';
 
 function describeEntry(entry: EntryInfo): string {
   return entry.kind === 'Directory' ? `d ${entry.path}/` : `f ${entry.path} (${entry.size} bytes)`;
@@ -112,11 +111,6 @@ export function renderProcessForModel(end: ProcessEnd, stdout: Uint8Array, stder
   if (lines.length === 0) lines.push('(no output)');
   return textPayload(lines.join('\n'));
 }
-
-import type { Option } from '@fwa/core';
-
-import type { EgressResponse } from '@fwa/core';
-import { fields, integer, list, string } from '@fwa/codec';
 
 /** What a model sees of an HTTP response: status, headers, then the body. */
 export function renderResponseForModel(response: EgressResponse): Payload {

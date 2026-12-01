@@ -85,7 +85,7 @@ On Node 26, from source:
   every epoch, with tools to keep notes in it; compaction to a summary with the
   latest rounds kept and the history searchable, or a handoff to a plan file.
 - The session directory: every conversation and the links between them.
-- A command line: `node packages/host-node/src/cli/cli.ts run|chat|log|serve`.
+- A command line: `node packages/host-node/src/cli/cli.ts run|chat|log|serve|record|records|decisions|sandbox|relay`.
 - The budgets of design 3.8 as a check: `pnpm run budgets` measures what can be
   measured today, fails when one is over its limit, and names the rest as not
   measured with the reason. CI runs it on every push.
