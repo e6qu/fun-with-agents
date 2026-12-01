@@ -40,7 +40,7 @@ Inside a package, `src/` holds `index.ts` and one directory per concern:
 | `workspace-core` | `paths`, `content`, `layers`, `shell` |
 | `workspace-host` | `fs`, `shell`, `realm` |
 | `host-node` | `cli`, `session`, `realm`, `hosts`, `sandbox` (named sandboxes and their process), `server`, `websocket`, `testing`, `evaluation` |
-| `host-browser` | `node` (the server and the build), `web` (what runs in the browser) |
+| `host-browser` | `node` (the server and the build), `web` (what runs in the browser), `messages` (what the page, the Workers and the frame say to each other) |
 | `host-cloudflare` | `agent` (the agent object), `workspace` (the facet), `egress` (the egress Worker), `store` (the journaled block store, the object's databases), `platform` (the platform's shapes), `bundle` (the build and local workerd) |
 | `host-wasmtime` | `guest` (what runs inside the components), `components` (the build); and `host/` beside `src/` for the Python host, `wit/` for the world |
 | `egress` | `pure`, `proxy`, `relay` |

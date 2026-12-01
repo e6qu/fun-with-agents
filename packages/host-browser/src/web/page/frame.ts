@@ -8,8 +8,8 @@
 // that is the hard kill (7.1). Nothing committed is lost, because the next
 // realm opens the same database.
 
-import { PATHS, REALM_INIT_BINARIES, fromFrame, readRealmInitTools } from '../../messages.ts';
-import type { FromFrame } from '../../messages.ts';
+import { PATHS, REALM_INIT_BINARIES, fromFrame, readRealmInitTools } from '../../messages/messages.ts';
+import type { FromFrame } from '../../messages/messages.ts';
 
 const meta = document.querySelector('meta[name="fwa-app-origin"]');
 const appOrigin = meta instanceof HTMLMetaElement ? meta.content : '';

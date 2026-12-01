@@ -27,7 +27,7 @@
   },
   "exports": {
     ".": "./src/node/index.ts",
-    "./messages": "./src/messages.ts",
+    "./messages": "./src/messages/messages.ts",
     "./client-serve": "./src/web/client-serve.ts",
     "./agent": "./src/web/agent.ts"
   },

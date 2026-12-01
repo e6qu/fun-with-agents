@@ -64,6 +64,24 @@ const browserParts: Plugin = {
   },
 };
 
+/**
+ * Pyodide's loader names Node's modules in branches it takes only on Node:
+ * those imports stay as written, and are never reached here. Any other
+ * module that imports one is an error of the build, not an import left for
+ * the platform to fail on: the browser bundles must not reach `node:`
+ * anything.
+ */
+const nodeOnlyInPyodide: Plugin = {
+  name: 'fwa-node-only-in-pyodide',
+  setup(build) {
+    build.onResolve({ filter: /^node:/ }, (args) =>
+      /[\\/]node_modules[\\/]\.pnpm[\\/]pyodide@[^\\/]+[\\/]node_modules[\\/]pyodide[\\/]/.test(args.importer)
+        ? { path: args.path, external: true }
+        : { errors: [{ text: `${args.importer} imports ${args.path}, which the browser does not have` }] },
+    );
+  },
+};
+
 async function bundle(entry: string): Promise<Uint8Array> {
   const result = await esbuild.build({
     entryPoints: [entry],
@@ -74,9 +92,8 @@ async function bundle(entry: string): Promise<Uint8Array> {
     target: 'es2023',
     logLevel: 'silent',
     legalComments: 'none',
-    plugins: [browserParts],
-    // Pyodide's loader names Node's modules in branches it takes only on Node. They stay as written and are never reached here.
-    external: ['node:*'],
+    // In this order: amaro's two imports of Node are given their browser parts first.
+    plugins: [browserParts, nodeOnlyInPyodide],
   });
   const file = result.outputFiles[0];
   if (file === undefined || result.outputFiles.length !== 1) throw new Error(`building ${entry} did not give one file`);
