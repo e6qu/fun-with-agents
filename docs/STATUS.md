@@ -360,7 +360,7 @@ Decided by the owner, or still open (details and what each would take are in the
 | V7 | Confirmed on Node | numpy imports from site-packages on the SQLite-backed filesystem in a fresh interpreter. |
 | V8 | Confirmed, cooperative only | Deadline through the interpreter's interrupt check and a ceiling on wasm memory growth, both from the same thread. Long C-level calls (`time.sleep`, large numpy operations) are not interrupted; the hard kill covers them, as 7.1 expects. Memory outside the wasm heap is not covered by the ceiling. |
 | V9 | **False on Node 24, true on Node 25 and later, true on Deno 2.9 with stated denials** | Node 24's permission model does not deny network access. The owner chose Node 26 as the minimum; P3 was changed. On Deno, withholding a permission is not enough: imports from Deno's default hosts work without network permission, a bare `--deny-import` has no effect, and `localStorage` and the Cache API need no permission. The realm is started with each denial stated and the import hosts named, and checks itself at start (S6). Deno still lets the process start worker threads; a worker has no more permissions than its parent. |
-| V10 | Decided; built and tested in local workerd; limits unverified | The owner decided (2026-12-01): the workspace Worker runs without Node compatibility with a stand-in global `location`; compiled packages load by a second path, as modules of the Worker fixed at deploy time, registered before a program runs and linked against the interpreter alone; the 128 MB and startup limits wait for a deployment. Built that way: `adoptCompiledPythonAssets` makes the interpreter's assets from the module the platform compiled, `runPython` registers the built-in libraries of installed wheels, and an agent installs numpy through the egress Worker and uses it, end to end with the scripted model. Workspace code with numpy: 9.28 MB of 10 MB gzipped. The 128 MB and startup limits are not enforced locally and are untested. |
+| V10 | Decided; built and tested in local workerd; limits unverified | The owner decided (2026-12-01): the workspace Worker runs without Node compatibility with a stand-in global `location`; compiled packages load by a second path, as modules of the Worker fixed at deploy time, registered before a program runs and linked against the interpreter alone; the 128 MB and startup limits wait for a deployment. Built that way: `adoptCompiledPythonAssets` makes the interpreter's assets from the module the platform compiled, `runPython` registers the built-in libraries of installed wheels, and an agent installs numpy through the egress Worker and uses it, end to end with the scripted model. Workspace code with numpy: 9.29 MB of 10 MB gzipped. The 128 MB and startup limits are not enforced locally and are untested. |
 | V11 | Half | Type-checking the core inside QuickJS works: 6 to 8 s and about 107 MiB of wasm memory for 27 files. The core's tests run inside QuickJS with the sandbox's test runner: 87 of 87 in about 11 s and 62 MiB of wasm memory, compiler loading included (`packages/wasm-tools/bench/tests-in-quickjs.ts`, on Node, on a busy machine). The agent cannot yet run them on its own checkout: `/self` holds no tests. That memory is tight for Cloudflare. |
 | V12 | Confirmed on Node | 1,000 generated files through the real path (`packages/evals/bench/v12.ts`): the TypeScript indexer takes 13.4 s alone and 17.6 s as a whole `facts_index` call; the Python indexer 4.6 s and 8.6 s. Both are inside the example configuration's limits (120 s for a program, 60 s for a tool call). About 1.8 KB of database for each fact. Not measured on any other host. |
 | V13 | Confirmed | Both SDKs take an injected `fetch` and a placeholder key. Neither sends an idempotency key by itself; the adapters add the header. Whether Anthropic's API deduplicates on it is not verified. Both also run in a browser's Worker; OpenAI's refuses to start there unless told to (see the departures). |
@@ -973,9 +973,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   | Recovery, from start to ready, 10,000 events, Node host | 0.79 s scaled (1.03 s on this machine); earlier 0.69 to 0.96 s | 1 s |
   | Recovery, the same, Deno host | 0.42 s scaled; earlier 0.28 to 0.44 s | 1 s |
   | Recovery, the same, browser host (Chromium) | 0.76 s scaled; earlier 0.55 to 0.67 s | 1 s |
-  | Startup heap before first request, Node host | 20.38 MiB, 98% of the limit | baseline 19.72 MiB + 5% |
-  | Startup heap, Deno host | 14.09 MiB, 97% of the limit | baseline 13.78 MiB + 5% |
-  | Startup heap, browser host, the agent's Worker | 3.71 MiB, 97% of the limit | baseline 3.62 MiB + 5% |
+  | Startup heap before first request, Node host | 20.61 MiB, 99.5% of the limit | baseline 19.72 MiB + 5% |
+  | Startup heap, Deno host | 14.26 MiB, 99% of the limit | baseline 13.78 MiB + 5% |
+  | Startup heap, browser host, the agent's Worker | 3.73 MiB, 98% of the limit | baseline 3.62 MiB + 5% |
   | Workspace code on Cloudflare | 9.29 MB gzipped, with numpy built in | 10 MB |
   | Agent Durable Object steady heap | not measured: local workerd reports no isolate heap, and nothing is deployed | 64 MB |
   | Workspace isolate heap | not measured: the same | 112 MB |
@@ -984,7 +984,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   with every branch merged, on a machine with nothing else running (calibration 0.45 s
   against 0.35 s on the reference machine, so times were scaled by 0.77); "earlier"
   gives the runs made while other jobs loaded the machine, where the scaling is least
-  trustworthy. **The startup heap is at 97 to 98% of its limit on all three hosts.**
+  trustworthy. The three startup heap rows are from a later run (2026-12-01, after named
+  sandboxes); a heap does not move with load. **The startup heap is at 98 to 99.5% of its limit on all three hosts.**
   Each host's baseline was recorded before the last merges (the scipy work, the
   evaluation port, the WebSocket transport and the Cloudflare and wasmtime hosts each
   added a little to what the agent loads), and where the growth came from was not
