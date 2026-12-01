@@ -18,6 +18,7 @@ import { openaiProvider } from '@fwa/provider-openai';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
 import { SANDBOX_USAGE } from './sandbox-usage.ts';
+import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 import { configuredEvaluation } from '../evaluation/evaluators.ts';
 import type { HarnessLauncher } from '../evaluation/local.ts';
 import { parseSessionConfig } from '../session/assemble-session.ts';
@@ -182,6 +183,9 @@ export function parseCommandLine(): Option<CommandLine> {
   if (command === undefined || values.config === undefined || values.dir === undefined || !['run', 'chat', 'log', 'serve', 'record', 'records', 'decisions'].includes(command)) return none;
   // A sandbox is named by both or by neither: one without the other is a mistake, not a default.
   if ((values.sandbox === undefined) !== (values.sandboxes === undefined)) return none;
+  // Checked here, before anything is worked out from it: the Deno launcher grants the sandbox's directory, and
+  // a name such as `../x` would name one outside the directory of sandboxes.
+  if (values.sandbox !== undefined && sandboxNameProblem(values.sandbox).kind === 'Some') return none;
   return some({
     command,
     config: values.config,

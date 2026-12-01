@@ -11,4 +11,6 @@ export const SANDBOX_USAGE = `named sandboxes (sessions allocated to one share i
 starts its process; \`start\` starts the process of one whose process has gone;
 \`stop\` kills its realm and ends its process. Give \`run\`, \`chat\`, \`serve\`
 (and the commands that read a session) --sandbox <name> --sandboxes <directory>
-to put a session in it; without them a session has a sandbox of its own.`;
+to put a session in it; without them a session has a sandbox of its own.
+A sandbox's name is 1 to 64 letters, digits, ".", "_" or "-", starting with a
+letter or digit.`;
