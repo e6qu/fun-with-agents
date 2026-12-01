@@ -241,6 +241,9 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
           }
         }
         break;
+      case 'sandbox_notice':
+        items.push({ kind: 'Note', text: `[sandbox] ${event.text}` });
+        break;
       case 'loop_detected':
         if (event.stage === 'Warned') {
           items.push({

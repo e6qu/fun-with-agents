@@ -430,3 +430,19 @@ test('the system prompt carries identity and the pointer to /self, and tools are
   void layer;
   void leadRole;
 });
+
+test('a notice of the sandbox is recorded at once, opens no turn, and is read by the model in its next request (section 28)', () => {
+  const driver = new Driver(parameters());
+  const joined = driver.send({ kind: 'SandboxNotice', at: driver.at(), text: 'This session joined sandbox "web".' });
+  assert.deepEqual(joined.events.map((e) => e.kind), ['sandbox_notice']);
+  assert.deepEqual(joined.effects, [], 'nothing is asked of the model for it');
+  assert.equal(driver.state.phase.kind, 'Idle');
+  driver.user('hello');
+  const notes = (): string[] => request(driver).items.flatMap((item) => (item.kind === 'Note' ? [item.text] : []));
+  assert.deepEqual(notes(), ['[sandbox] This session joined sandbox "web".']);
+  driver.reply([text('hi')]);
+  driver.send({ kind: 'SandboxNotice', at: driver.at(), text: 'Session "b" rewound the shared working tree.' });
+  assert.equal(driver.state.phase.kind, 'Stopped', 'a stopped turn stays stopped');
+  driver.user('again');
+  assert.ok(notes().includes('[sandbox] Session "b" rewound the shared working tree.'));
+});

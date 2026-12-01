@@ -370,6 +370,9 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
     case 'process_killed':
       notice('Warning', `A program was stopped: ${event.detail}`);
       return;
+    case 'sandbox_notice':
+      notice('Info', `Sandbox: ${event.text}`);
+      return;
     case 'stopped':
       draft.streaming = '';
       draft.activity = 'Stopped';

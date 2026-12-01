@@ -543,6 +543,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     case 'egress_request':
     case 'limit_reached':
     case 'process_killed':
+    case 'sandbox_notice':
       return next;
   }
 }
