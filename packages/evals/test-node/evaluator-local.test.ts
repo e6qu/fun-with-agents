@@ -44,6 +44,35 @@ function evaluatorOf(config: Config): EvaluationPort {
   return port.value;
 }
 
+/**
+ * Ends every harness the evaluator started for this test, with the processes it started. The evaluator starts the
+ * harness in a process group of its own and does not wait for it, so a test that fails early would leave it running.
+ * A harness is known by its `--heartbeat`, which is under this test's own directory.
+ */
+/** A process that ended while it was being looked at. */
+const gone = (cause: unknown): boolean => cause instanceof Error && 'code' in cause && (cause.code === 'ENOENT' || cause.code === 'ESRCH');
+
+function endHarnesses(): void {
+  if (!existsSync('/proc')) return;
+  for (const name of readdirSync('/proc')) {
+    if (!/^[0-9]+$/.test(name)) continue;
+    let args: string[];
+    try {
+      args = readFileSync(join('/proc', name, 'cmdline'), 'utf8').split('\u0000');
+    } catch (cause) {
+      if (gone(cause)) continue;
+      throw cause;
+    }
+    const heartbeat = args[args.indexOf('--heartbeat') + 1];
+    if (!args.includes('--heartbeat') || heartbeat === undefined || !heartbeat.startsWith(`${work}/`)) continue;
+    try {
+      process.kill(-Number(name), 'SIGKILL');
+    } catch (cause) {
+      if (!gone(cause)) throw cause;
+    }
+  }
+}
+
 async function until<T>(what: string, timeoutMs: number, probe: () => T | undefined): Promise<T> {
   const started = Date.now();
   for (;;) {
@@ -113,5 +142,6 @@ test('the Local evaluator evaluates the pushed commit against its base with the 
     assert.deepEqual(session.host.state().pullRequests, []);
   } finally {
     await session.opened.workspace.terminate();
+    endHarnesses();
   }
 });

@@ -67,6 +67,8 @@ const started: ChildProcess[] = [];
 process.on('exit', () => {
   for (const child of started) child.kill('SIGKILL');
 });
+// A test that gives up on this process ends it with SIGTERM, which would otherwise end it without 'exit'.
+process.on('SIGTERM', () => process.exit(143));
 
 /** A new directory of its own under the driver's root. */
 function place(label: string): string {
@@ -237,28 +239,25 @@ const scenarios: { readonly [name: string]: () => Promise<void> } = {
     quick.processLimits.wallMs = 1_000;
     const quickConfig = JSON.stringify(quick);
     const shared = await namedSandbox('kill', quickConfig);
-    // A WASI tool cannot be interrupted from inside the realm: only the hard kill ends it (7.1).
-    const looping: readonly ScriptedReply[] = [
-      reply(call('k1', 'run_command', { command: 'awk', args: ['BEGIN { while (1) {} }'] })),
+    // A WASI tool cannot be interrupted from inside the realm: only the hard kill ends it (7.1). Both sessions run
+    // one, so whichever reaches the sandbox first runs and the other waits behind it: the order does not matter.
+    const looping = (id: string): readonly ScriptedReply[] => [
+      reply(call(`${id}1`, 'run_command', { command: 'awk', args: ['BEGIN { while (1) {} }'] })),
       reply(say('It was killed.')),
-      reply(call('k2', 'run_code', { code: 'return 6 * 7;' })),
+      reply(call(`${id}2`, 'run_code', { code: 'return 6 * 7;' })),
       reply(say('Recovered.')),
     ];
-    const waiting: readonly ScriptedReply[] = [
-      reply(call('q1', 'run_code', { code: 'return "my turn";' })),
-      reply(say('Done or not.')),
-      reply(call('q2', 'run_code', { code: 'return 6 * 7;' })),
-      reply(say('Recovered too.')),
-    ];
-    const a = await openIn(shared.sandbox, join(place('kill-a'), 'session'), scriptedProvider('anthropic', looping).provider, quickConfig);
-    const b = await openIn(shared.sandbox, join(place('kill-b'), 'session'), scriptedProvider('anthropic', waiting).provider, quickConfig);
+    const a = await openIn(shared.sandbox, join(place('kill-a'), 'session'), scriptedProvider('anthropic', looping('k')).provider, quickConfig);
+    const b = await openIn(shared.sandbox, join(place('kill-b'), 'session'), scriptedProvider('anthropic', looping('q')).provider, quickConfig);
     try {
       const first = turn(a, 'Run the tool.');
-      // The loop is running; the second session's program waits behind it.
-      await eventually('the first program to start', () => log(a).some((event) => event.kind === 'tool_call' && event.invocation.tool === 'run_command'));
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      const second = turn(b, 'Run a program.');
-      await eventually('the second program to queue', () => log(b).some((event) => event.kind === 'tool_call' && event.invocation.tool === 'run_code'));
+      const second = turn(b, 'Run the tool too.');
+      // One program runs and the other waits for its turn, until the kill.
+      const paths = sandboxPaths(shared.sandbox.sandboxes, 'kill');
+      for (const started = Date.now(); (await sandboxStatus(paths, 2_000))?.waiting !== 1; ) {
+        if (Date.now() - started > 20_000) throw new Error('no program waited behind the other within 20 s');
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
       await Promise.all([first, second]);
       for (const session of [a, b]) {
         const outcome = log(session).find((event) => event.kind === 'tool_result' && event.ref.kind === 'Model');

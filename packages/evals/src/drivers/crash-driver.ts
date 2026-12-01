@@ -19,8 +19,7 @@ import { hostUnderTest } from '@fwa/host-node/testing';
 import { err, none } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { ModelProvider } from '@fwa/runtime';
-import { scriptedProvider, scriptedProviderByAgent } from '../scripted/scripted.ts';
-import type { ScriptedReply } from '../scripted/scripted.ts';
+import { isScript, isScriptsByAgent, scriptedProvider, scriptedProviderByAgent } from '../scripted/scripted.ts';
 
 const [directory, configFile, scriptFile, prompt, dieAt, model] = process.argv.slice(2);
 
@@ -41,12 +40,6 @@ if (directory === undefined || configFile === undefined || scriptFile === undefi
   throw new Error('usage: crash-driver <directory> <config file> <script file> <prompt> <die-at>');
 }
 
-function isScript(value: unknown): value is ScriptedReply[] {
-  return Array.isArray(value);
-}
-function isScriptsByAgent(value: unknown): value is { readonly [agent: string]: ScriptedReply[] } {
-  return typeof value === 'object' && value !== null && Object.values(value).every(isScript);
-}
 const script: unknown = JSON.parse(readFileSync(scriptFile, 'utf8'));
 if (!isScript(script) && !isScriptsByAgent(script)) throw new Error('the script file holds neither a list of replies nor lists of replies by agent');
 const provider =

@@ -18,3 +18,8 @@ test('X7, 17.2: a proposal\'s candidate runs with PATH alone, whatever the sessi
   const session = { PATH: '/usr/bin:/bin', HOME: '/home/operator', GITHUB_TOKEN: 'ghp_not-for-the-candidate', ANTHROPIC_API_KEY: 'sk-ant-not-for-the-candidate' };
   assert.deepEqual(agentEnvironment(session), { kind: 'Only', variables: { PATH: '/usr/bin:/bin' } });
 });
+
+test('principle 3, 17.2: a harness without PATH is refused, not given an empty one to pass on', () => {
+  assert.throws(() => agentEnvironment({ HOME: '/home/operator' }), /PATH is not set/);
+  assert.throws(() => agentEnvironment({ PATH: '' }), /PATH is not set/);
+});

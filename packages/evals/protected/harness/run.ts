@@ -11,9 +11,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } 
 import { join, resolve, sep } from 'node:path';
 import { isNonEmpty } from '@fwa/core';
 import type { Count, MicroUsd, NonEmptyArray } from '@fwa/core';
-import { nodeToolRegistry } from '@fwa/host-node';
 import type { RuntimeHost } from '@fwa/host-node';
-import { describeConfigError, parseConfig } from '@fwa/runtime';
 import type { Config, ModelProvider } from '@fwa/runtime';
 import { driverRequest } from '../../src/drivers/driver-request.ts';
 import type { DriverProvider } from '../../src/drivers/driver-request.ts';
@@ -23,6 +21,7 @@ import type { Arm, FailureReason, Layer, Outcome, ResultRecord, RunMeasures, Tas
 import { gradeSession, readLogs } from './grade-session.ts';
 import type { Graded, Judge } from './grade-session.ts';
 import { judgeOn, liveJudge, missingSecrets, startRelay } from './live.ts';
+import { parsedConfig } from './options.ts';
 import type { LiveAccess } from './live.ts';
 import { replayRegression, whyEnded } from './regression.ts';
 import { appendResult } from './results.ts';
@@ -96,12 +95,6 @@ export type EvaluationEnd =
   /** The budget ran out. The records made so far are in the log; the evaluation has failed (17.2). */
   | { readonly kind: 'BudgetExhausted'; readonly records: readonly ResultRecord[]; readonly spent: MicroUsd; readonly budget: MicroUsd };
 
-function parsedConfig(configText: string): Config {
-  const parsed = parseConfig(configText, nodeToolRegistry().descriptors);
-  if (!parsed.ok) throw new Error(describeConfigError(parsed.error));
-  return parsed.value;
-}
-
 function must<T>(result: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string }, what: string): T {
   if (!result.ok) throw new Error(`${what}: ${result.error}`);
   return result.value;
@@ -149,14 +142,18 @@ function runDriver(started: { readonly command: string; readonly args: readonly 
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill('SIGKILL');
+      // A process it started may still hold the pipes open; what it would write is not waited for.
+      child.stdout.destroy();
+      child.stderr.destroy();
     }, timeoutMs);
     child.on('error', (cause) => {
       clearTimeout(timer);
       reject(cause);
     });
-    child.on('exit', (code) => {
+    child.on('exit', () => endAgentProcesses(user));
+    // 'close', not 'exit': the process can end before what it wrote has all been read from the pipes.
+    child.on('close', (code) => {
       clearTimeout(timer);
-      endAgentProcesses(user);
       resolve({ code, timedOut, stdout, stderr });
     });
   });

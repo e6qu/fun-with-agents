@@ -5,14 +5,13 @@
 // once, every conversation completed, the same result.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { ActorId } from '@fwa/core';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProviderByAgent } from '../src/index.ts';
-import { open, settled, tempDirectory, text } from './support.ts';
+import { open, settled, tempDirectory, text, untilKilled } from './support.ts';
 
 const driver = fileURLToPath(new URL('../src/drivers/crash-driver.ts', import.meta.url));
 const config = exampleConfig(DEFAULT_EXAMPLE);
@@ -63,21 +62,7 @@ function runUntilKilled(directory: string, dieAt: string): Promise<string[]> {
   const scriptFile = join(directory, 'script.json');
   writeFileSync(configFile, config);
   writeFileSync(scriptFile, JSON.stringify(scripts));
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--no-warnings', driver, directory, configFile, scriptFile, 'Run the build as a workflow.', dieAt], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '';
-    let errors = '';
-    child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
-    child.stderr.on('data', (chunk: Buffer) => (errors += chunk.toString('utf8')));
-    const timer = setTimeout(() => child.kill('SIGKILL'), 90_000);
-    child.on('error', reject);
-    child.on('close', (_code, signal) => {
-      clearTimeout(timer);
-      const labels = out.split('\n').filter((line) => line !== '');
-      if (signal !== 'SIGKILL' || labels.at(-1) !== dieAt) reject(new Error(`the driver should die by SIGKILL at ${dieAt}; it ended with ${String(signal)} after ${labels.at(-1)}; stderr: ${errors}`));
-      else resolve(labels);
-    });
-  });
+  return untilKilled({ command: process.execPath, args: ['--no-warnings', driver, directory, configFile, scriptFile, 'Run the build as a workflow.', dieAt] }, dieAt, 90_000);
 }
 
 async function killedAt(dieAt: string): Promise<void> {

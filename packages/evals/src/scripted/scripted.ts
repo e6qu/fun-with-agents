@@ -19,6 +19,16 @@ export function reply(...parts: ScriptedPart[]): ScriptedReply {
   return { parts, inputTokens: 100 };
 }
 
+/** A script read from a file: a list of replies. Its replies are not checked; a wrong one fails when it is played. */
+export function isScript(value: unknown): value is ScriptedReply[] {
+  return Array.isArray(value);
+}
+
+/** A script read from a file: lists of replies by agent. */
+export function isScriptsByAgent(value: unknown): value is { readonly [agent: string]: ScriptedReply[] } {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.values(value).every(isScript);
+}
+
 export const say = (text: string): ScriptedPart => ({ say: text });
 export const call = (id: string, tool: string, args: object): ScriptedPart => ({ call: id, tool, args: JSON.stringify(args) });
 

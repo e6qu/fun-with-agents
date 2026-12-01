@@ -89,6 +89,85 @@ test('17.2: the relay attaches the evaluation credential itself, to requests the
   }
 });
 
+/** A vendor that answers nothing until the request is given up on, and counts the requests given up on. */
+function waitingVendor(arrived: () => void, ended: { count: number }): LiveAccess {
+  const fetchFn: typeof fetch = (_input, init) =>
+    new Promise((_resolve, reject) => {
+      arrived();
+      init?.signal?.addEventListener('abort', () => {
+        ended.count += 1;
+        reject(init.signal?.reason);
+      });
+    });
+  return { environment: { ANTHROPIC_API_KEY: SECRET }, fetch: fetchFn, providers: [anthropicProvider(), openaiProvider()] };
+}
+
+/** Waits until `holds`, and fails after ten seconds. */
+async function until(what: string, holds: () => boolean): Promise<void> {
+  for (const started = Date.now(); !holds(); await new Promise((resolve) => setTimeout(resolve, 10))) {
+    if (Date.now() - started > 10_000) throw new Error(`${what} did not happen within 10 s`);
+  }
+}
+
+function relayed(relay: { readonly url: string; readonly token: string }, signal?: AbortSignal): Promise<Response> {
+  return fetch(relay.url, {
+    method: 'POST',
+    headers: { [RELAY_TARGET]: 'https://api.anthropic.com/v1/messages', [RELAY_METHOD]: 'POST', [RELAY_TOKEN]: relay.token, 'content-type': 'application/json' },
+    body: '{}',
+    ...(signal === undefined ? {} : { signal }),
+  });
+}
+
+test('17.2: a request the agent\'s process stops waiting for, or one still open when the run ends, is ended at the vendor too: nothing paid for goes on unread', async () => {
+  const ended = { count: 0 };
+  let arrivals = 0;
+  const relay = await startRelay(config(), waitingVendor(() => (arrivals += 1), ended));
+  try {
+    const gaveUp = new AbortController();
+    const first = relayed(relay, gaveUp.signal);
+    await until('the first request reaching the vendor', () => arrivals === 1);
+    gaveUp.abort();
+    await assert.rejects(first);
+    await until('the vendor request given up on by the agent\'s process ending', () => ended.count === 1);
+
+    const second = relayed(relay);
+    await until('the second request reaching the vendor', () => arrivals === 2);
+    await relay.close();
+    await assert.rejects(second);
+    assert.equal(ended.count, 2, 'the request open when the run ended was ended');
+  } finally {
+    await relay.close();
+  }
+});
+
+test('17.2: a vendor answer that fails part way through reaches the agent\'s process as a cut connection, not with the relay\'s words appended to it', async () => {
+  const failing: LiveAccess = {
+    environment: { ANTHROPIC_API_KEY: SECRET },
+    fetch: async () => {
+      let sent = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent) {
+            controller.error(new Error('the vendor went away'));
+            return;
+          }
+          sent = true;
+          controller.enqueue(new TextEncoder().encode('event: message_start\n'));
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    },
+    providers: [anthropicProvider(), openaiProvider()],
+  };
+  const relay = await startRelay(config(), failing);
+  try {
+    // Whether the status line had left yet or not, what the agent's process reads fails.
+    await assert.rejects(relayed(relay).then((answer) => answer.text()));
+  } finally {
+    await relay.close();
+  }
+});
+
 test('17.2: a live run reaches the vendor only through the harness; the credential is in no file of the run and not in the agent\'s environment', async () => {
   const seen: Seen[] = [];
   const task = sessionTask(
