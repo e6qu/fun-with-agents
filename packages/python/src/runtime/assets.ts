@@ -88,7 +88,13 @@ function arePinned(assets: CheckedAssets, found: Hashes): assets is PythonAssets
  * parsed from bytes that did not match.
  */
 export async function loadPythonAssets(bytes: PythonAssetBytes): Promise<Result<PythonAssets, PythonAssetError>> {
-  const found: Hashes = { wasm: hashBytes(bytes.wasm), stdlib: hashBytes(bytes.stdlib), lock: hashBytes(bytes.lock) };
+  // Copies, hashed and then used, so that the caller changing its arrays
+  // after the check (the compilation below waits) cannot change what runs.
+  // (`new Uint8Array`, not `slice`: on a Node Buffer `slice` is a view of the
+  // same memory.)
+  const wasmBytes = new Uint8Array(bytes.wasm);
+  const stdlib = new Uint8Array(bytes.stdlib);
+  const found: Hashes = { wasm: hashBytes(wasmBytes), stdlib: hashBytes(stdlib), lock: hashBytes(bytes.lock) };
   const matched = firstMismatch(found);
   if (!matched.ok) return matched;
 
@@ -104,16 +110,12 @@ export async function loadPythonAssets(bytes: PythonAssetBytes): Promise<Result<
 
   let module: WasmModule;
   try {
-    // A copy, so that the compiled module cannot be affected by the caller
-    // changing its array while the compilation runs. (`new Uint8Array`, not
-    // `slice`: on a Node Buffer `slice` is a view of the same memory.)
-    module = await wasm.compile(new Uint8Array(bytes.wasm));
+    module = await wasm.compile(wasmBytes);
   } catch (cause) {
     return err({ kind: 'WasmRejected', detail: cause instanceof Error ? cause.message : 'compilation failed' });
   }
 
-  // The standard library is copied for the same reason: every run reads it.
-  const assets: CheckedAssets = { module, stdlib: new Uint8Array(bytes.stdlib), lockText: lockText.text, lock: lock.value, libraries: [] };
+  const assets: CheckedAssets = { module, stdlib, lockText: lockText.text, lock: lock.value, libraries: [] };
   if (!arePinned(assets, found)) throw new Error('unreachable: the hashes were compared above');
   return ok(assets);
 }
@@ -140,14 +142,16 @@ export interface CompiledPythonAssets {
  * the lock file are checked here as `loadPythonAssets` checks them.
  */
 export function adoptCompiledPythonAssets(compiled: CompiledPythonAssets): Result<PythonAssets, PythonAssetError> {
-  const found: Hashes = { wasm: compiled.wasmSha256, stdlib: hashBytes(compiled.stdlib), lock: hashBytes(compiled.lock) };
+  // A copy of the standard library, hashed and then kept, as in `loadPythonAssets`.
+  const stdlib = new Uint8Array(compiled.stdlib);
+  const found: Hashes = { wasm: compiled.wasmSha256, stdlib: hashBytes(stdlib), lock: hashBytes(compiled.lock) };
   const matched = firstMismatch(found);
   if (!matched.ok) return matched;
   const lockText = utf8Decode(compiled.lock);
   if (lockText.kind === 'NotUtf8') return err({ kind: 'LockMalformed', error: parseError('$', 'UTF-8 text', `an invalid byte at offset ${lockText.offset}`) });
   const lock = parsePyodideLock(lockText.text);
   if (!lock.ok) return err({ kind: 'LockMalformed', error: lock.error });
-  const assets: CheckedAssets = { module: compiled.module, stdlib: compiled.stdlib, lockText: lockText.text, lock: lock.value, libraries: compiled.libraries };
+  const assets: CheckedAssets = { module: compiled.module, stdlib, lockText: lockText.text, lock: lock.value, libraries: compiled.libraries };
   if (!arePinned(assets, found)) throw new Error('unreachable: the hashes were compared above');
   return ok(assets);
 }
