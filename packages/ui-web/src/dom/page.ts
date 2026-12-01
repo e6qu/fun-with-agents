@@ -181,7 +181,8 @@ export class Page {
     this.api = api;
     this.info = info;
     this.view = emptyView(info.main);
-    need('#identity', HTMLElement).textContent = `${info.identity.name} ${info.identity.version} (${info.identity.commit.slice(0, 7)}) on ${info.identity.host}`;
+    const sandbox = info.sandbox.kind === 'Own' ? 'its own sandbox' : `sandbox "${info.sandbox.name}", shared with any other session allocated to it`;
+    need('#identity', HTMLElement).textContent = `${info.identity.name} ${info.identity.version} (${info.identity.commit.slice(0, 7)}) on ${info.identity.host}, in ${sandbox}`;
 
     this.composer.addEventListener('submit', (event) => {
       event.preventDefault();

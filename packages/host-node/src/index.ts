@@ -12,3 +12,7 @@ export * from './session/self-sources.ts';
 export * from './session/self-mount.ts';
 export * from './server/server.ts';
 export * from './server/ui-assets.ts';
+export * from './sandbox/sandbox-client.ts';
+export * from './sandbox/sandbox-protocol.ts';
+export * from './sandbox/sandbox-launch.ts';
+export type { SandboxSettings } from './sandbox/pure/sandbox-rules.ts';

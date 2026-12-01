@@ -261,7 +261,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     evaluation: none,
   });
 
-  const service = new ClientService(opened.session, fanout, { followQueueLimit: boot.followQueue });
+  const service = new ClientService(opened.session, fanout, { followQueueLimit: boot.followQueue, sandbox: { kind: 'Own' } });
   const call = serveClient(service, (id, reply) => post({ kind: 'Reply', id, reply }));
   options.opened(opened.session, opened.workspace);
   return (message) => {

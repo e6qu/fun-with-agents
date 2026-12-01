@@ -61,6 +61,12 @@ export function conversationEventSeq(entry: ConversationEvent): EventSeq {
   return entry.event.seq;
 }
 
+/**
+ * Which sandbox the session's programs run in (section 28): its own, made and
+ * ended with it, or a named one that other sessions may share.
+ */
+export type SandboxPlacement = { readonly kind: 'Own' } | { readonly kind: 'Named'; readonly name: string };
+
 /** What a client learns first: which program serves the session, and where its conversations start. */
 export interface SessionInfo {
   readonly protocol: number;
@@ -69,15 +75,19 @@ export interface SessionInfo {
   readonly main: ActorId;
   /** The conversation whose events are the graph's changes. */
   readonly directory: ActorId;
+  readonly sandbox: SandboxPlacement;
 }
 
 const identity: Codec<Identity> = fields<Identity>({ name: string, version: string, commit: string, host: string });
+
+export const sandboxPlacement: Codec<SandboxPlacement> = tagged<SandboxPlacement, 'kind'>('kind', { Own: {}, Named: { name: string } });
 
 export const sessionInfo: Codec<SessionInfo> = fields<SessionInfo>({
   protocol: integer,
   identity,
   main: actorId,
   directory: actorId,
+  sandbox: sandboxPlacement,
 });
 
 export interface ConversationList {

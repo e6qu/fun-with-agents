@@ -26,4 +26,16 @@ export interface RuntimeHost {
   readonly environment: (realm: RealmOptions) => { readonly [name: string]: string };
   /** The commit checked out at `repository` (section 16), or nothing when there is none to be read. */
   readonly commit: (repository: string) => Option<string>;
+  /**
+   * How a named sandbox's process is started on this runtime (section 28):
+   * the program, its arguments and its whole environment, which holds no
+   * secret. It starts the sandbox's realm confined as `confinement` says.
+   */
+  readonly sandboxProcess: (sandboxes: string, name: string) => StartedProgram;
+}
+
+export interface StartedProgram {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env: { readonly [name: string]: string };
 }

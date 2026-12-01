@@ -27,7 +27,7 @@ const environment = { ANTHROPIC_API_KEY: 'sk-test-not-a-key', NO_COLOR: '1' };
 function access(sessionDirectory: string): ReturnType<typeof denoAgentAccess> {
   const config = parseConfig(readFileSync(configFile, 'utf8'), nodeToolRegistry().descriptors);
   assert.ok(config.ok);
-  return denoAgentAccess(config.value, configFile, sessionDirectory, none);
+  return denoAgentAccess(config.value, configFile, sessionDirectory, none, none);
 }
 
 /** Starts the command line as the launcher does, but with no host to connect to. */

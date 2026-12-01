@@ -49,7 +49,7 @@ export async function serve(name: string, provider: ModelProvider, options: Serv
     notify: fanout.publish,
     diagnostics: (text) => process.stderr.write(text),
   });
-  const service = new ClientService(opened.session, fanout, { followQueueLimit: options.followQueueLimit });
+  const service = new ClientService(opened.session, fanout, { followQueueLimit: options.followQueueLimit, sandbox: { kind: 'Own' } });
   const diagnostics = (text: string): void => {
     process.stderr.write(text);
   };

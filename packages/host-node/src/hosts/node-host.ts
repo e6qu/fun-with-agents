@@ -77,5 +77,9 @@ export function nodeHost(): RuntimeHost {
         return none;
       }
     },
+    // Not under the permission model: on Node it allows listening on a Unix-domain socket only together with every
+    // other kind of network access. The process holds no secret, runs no program itself, and starts its realm
+    // confined as above (section 28).
+    sandboxProcess: (sandboxes, name) => ({ command: process.execPath, args: ['--no-warnings', resolve(here, '../sandbox/sandbox-node.ts'), sandboxes, name], env: {} }),
   };
 }

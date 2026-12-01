@@ -88,6 +88,8 @@ test('A2, A4: a client follows a conversation live, detaches, and reattaches wit
     assert.equal(info.main, MAIN_AGENT);
     assert.equal(info.directory, DIRECTORY);
     assert.equal(info.identity.host, hostUnderTest().name);
+    // A session served without a named sandbox has one of its own, and the client is told so (section 28).
+    assert.deepEqual(info.sandbox, { kind: 'Own' });
 
     // Attached before anything is said: the stored events, then CaughtUp, then live ones.
     let attached: () => void = () => undefined;
@@ -274,7 +276,7 @@ test('a follower too far behind is ended with a reason, and can follow again', a
     assert.deepEqual(await again.value.next(), { kind: 'Frame', frame: { kind: 'Delta', conversation: MAIN_AGENT, text: 'here' } });
     again.value.close();
     assert.deepEqual(await again.value.next(), { kind: 'Ended', error: { kind: 'None' } });
-    assert.throws(() => new ClientService(served.opened.session, served.fanout, { followQueueLimit: 0 }), /followQueueLimit/);
+    assert.throws(() => new ClientService(served.opened.session, served.fanout, { followQueueLimit: 0, sandbox: { kind: 'Own' } }), /followQueueLimit/);
   } finally {
     await served.close();
   }
