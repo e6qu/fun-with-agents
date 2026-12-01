@@ -177,7 +177,7 @@ test('a plugin is not called from code, and a call that is cancelled stops the p
   });
   const made = callAs(parameters().role.name, 'main#6', parameters());
   const pending = call(workspace, 'count_words', { text: 'a' }, made.call);
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await workspace.whenStarted(1);
   assert.equal(workspace.started.length, 1);
   made.abort.abort();
   assert.deepEqual(workspace.killed, ['main#6']);
