@@ -182,3 +182,23 @@ test('the official numpy wheel unpacks to exactly the files its RECORD lists', a
   assert.equal(checked, installed.value.files - 1);
   assert.ok(disk.tally().largestRead === 0, 'installing reads nothing back');
 });
+
+test('an entry that inflates past the size its directory records is refused before more than that size is handed out (second review, W5)', async () => {
+  // 64 MiB of zeros deflate to about 64 KiB. The verdict of a CI evaluation is read with this reader from a
+  // downloaded archive, and only the size the directory states was checked before the whole entry was inflated.
+  const archive = buildZip([{ name: 'verdict.json', content: new Uint8Array(64 * 1024 * 1024), method: 'Deflated' }]);
+  const directoryAt = archive.length - 22 - (46 + 'verdict.json'.length);
+  new DataView(archive.buffer).setUint32(directoryAt + 24, 1000, true);
+  const directory = readZipDirectory(archive);
+  assert.ok(directory.ok);
+  const [entry] = directory.value;
+  assert.ok(entry !== undefined && entry.size === 1000);
+  let handed = 0;
+  const extracted = await extractZipEntry(archive, entry, (piece): Result<true, never> => {
+    handed += piece.length;
+    return ok(true);
+  });
+  assert.ok(!extracted.ok);
+  assert.equal(extracted.error.kind, 'Corrupt');
+  assert.ok(handed <= 1000, `${handed} bytes were handed out`);
+});
