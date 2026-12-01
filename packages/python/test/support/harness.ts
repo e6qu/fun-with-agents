@@ -92,6 +92,7 @@ export interface RunRequest {
   readonly code: string;
   readonly workspace: SyncFs;
   readonly sitePackages: SyncFs;
+  readonly sharedLibraries?: SyncFs;
   readonly cwd?: string;
   readonly wallMs?: number;
   readonly memoryBytes?: number;
@@ -104,6 +105,7 @@ export async function run(request: RunRequest): Promise<PythonRun> {
     assets: await pinnedAssets(),
     workspace: request.workspace,
     sitePackages: request.sitePackages,
+    sharedLibraries: request.sharedLibraries === undefined ? { kind: 'None' } : { kind: 'Some', value: request.sharedLibraries },
     code: request.code,
     cwd: workspacePath(request.cwd ?? '/'),
     limits: {

@@ -34,6 +34,12 @@ export interface PyodidePins {
   /** Where the interpreter looks for installed packages. */
   readonly sitePackages: string;
   /**
+   * Where the release puts the wheels its lock file marks as shared libraries
+   * (`install_dir: "dynlib"`), and the first directory of the `LD_LIBRARY_PATH`
+   * it sets, so the dynamic linker finds a library there by its bare name.
+   */
+  readonly sharedLibraries: string;
+  /**
    * Where the official release publishes its wheels. They are not in the npm
    * package. The file names and hashes come from `pyodide-lock.json`.
    */
@@ -49,5 +55,6 @@ export const PYODIDE_PINS: PyodidePins = {
   glue: pin('22514b8be6980e28a02c8b1d6387ce8dfe666fc4edf8d547cff5dce29ff4d972'),
   loader: pin('1bb8cc14f9405aaa7cd4e00c12edd0a8539de9cc026618d6ee5a9663f367dc70'),
   sitePackages: '/lib/python3.14/site-packages',
+  sharedLibraries: '/usr/lib',
   wheelBaseUrl: 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/',
 };

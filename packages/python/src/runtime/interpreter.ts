@@ -6,7 +6,9 @@
 //   computed from the clock when read. Past the deadline it reads as SIGINT and
 //   Python raises KeyboardInterrupt. No SharedArrayBuffer and no second thread.
 // - Memory: the interpreter's request to grow its WebAssembly memory is refused
-//   beyond the ceiling, so `malloc` fails and Python raises MemoryError.
+//   beyond the ceiling, so `malloc` fails and Python raises MemoryError. The
+//   shared libraries the program loads count against the same ceiling (see
+//   `libraries.ts`).
 // - Output: stdout and stderr are collected here and capped.
 //
 // Each limit is detected by its own mechanism; once one is hit the run is
@@ -22,6 +24,8 @@ import { concatBytes, utf8Encode } from '@fwa/core';
 import type { Option, ProcessLimits, SyncFs, WorkspacePath } from '@fwa/core';
 import type { PythonAssets } from './assets.ts';
 import { PYODIDE_PINS } from './pins.ts';
+import { createLibraries, gateLibraryOpens, gateWholeFileReads } from './libraries.ts';
+import type { Libraries } from './libraries.ts';
 import { mountSyncFs, parseEmscriptenFs, sealInMemoryTree } from './syncfs-backend.ts';
 import type { HeapAccess } from './syncfs-backend.ts';
 import { wasm } from './wasm-api.ts';
@@ -40,12 +44,19 @@ export interface PythonRunOptions {
   readonly workspace: SyncFs;
   /** The tree shown at the interpreter's `site-packages`. */
   readonly sitePackages: SyncFs;
+  /**
+   * The tree shown at the directory where the dynamic linker finds shared
+   * libraries by name (`PYODIDE_PINS.sharedLibraries`), or none when no
+   * shared library is installed.
+   */
+  readonly sharedLibraries: Option<SyncFs>;
   readonly code: string;
   /** The working directory, as a path inside `workspace`. */
   readonly cwd: WorkspacePath;
   /**
    * `wallMs` runs from the call, so it includes starting the interpreter.
-   * `memoryBytes` is the ceiling on the interpreter's WebAssembly memory.
+   * `memoryBytes` is the ceiling on the interpreter's WebAssembly memory and
+   * the shared libraries it loads, together.
    * `outputBytes` caps stdout and stderr together.
    */
   readonly limits: PythonLimits;
@@ -69,6 +80,9 @@ export type PythonEnd =
 export interface PythonUsage {
   /** The size the interpreter's WebAssembly memory reached. It never shrinks. */
   readonly memoryBytes: number;
+  /** How many shared libraries the dynamic linker loaded, and their size in bytes. */
+  readonly libraries: number;
+  readonly libraryBytes: number;
   /** From the call until the interpreter was ready to run the program. */
   readonly startMs: number;
   /** From the call until the run ended. */
@@ -246,6 +260,7 @@ function createSlot<T>(): Slot<T> {
 interface Started {
   readonly interpreter: Interpreter;
   readonly memory: WasmMemory;
+  readonly libraries: Libraries;
 }
 
 type StartFailure =
@@ -274,6 +289,13 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
   const memory = createSlot<WasmMemory>();
   const mountFailure = createSlot<string>();
   const heap = createSlot<HeapAccess>();
+  const libraries = createLibraries(
+    (counted) => {
+      const current = memory.get();
+      return ceilingBytes - counted - (current.kind === 'Some' ? current.value.buffer.byteLength : 0);
+    },
+    () => watch.hit('Memory'),
+  );
   let rejectInstantiation: (cause: unknown) => void = () => undefined;
   const instantiationFailed = new Promise<never>((_resolve, reject) => {
     rejectInstantiation = reject;
@@ -297,12 +319,18 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
     const resize = environment['emscripten_resize_heap'];
     if (!isHeapResize(resize)) throw new Error('the interpreter does not import emscripten_resize_heap');
     environment['emscripten_resize_heap'] = (requested: number): unknown => {
-      if (requested >>> 0 > ceilingBytes) {
+      if (requested >>> 0 > ceilingBytes - libraries.bytes()) {
         watch.hit('Memory');
         return 0;
       }
       return resize(requested);
     };
+    // Part three: the shared libraries a program loads count against the same ceiling.
+    gateLibraryOpens(environment, () => {
+      const access = heap.get();
+      if (access.kind === 'None') throw new Error('a library was opened before the interpreter heap was available');
+      return access.value.bytes();
+    }, libraries);
 
     wasm.instantiate(assets.module, imports).then((instance) => {
       const exported = instance.exports['memory'];
@@ -317,10 +345,11 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
         return;
       }
       // Part two: Emscripten grows by more than was asked for. A request within
-      // the ceiling is granted, but the memory never grows past the ceiling.
+      // the ceiling is granted, but the memory never grows past the ceiling
+      // less what the loaded libraries take.
       const grow = exported.grow.bind(exported);
       exported.grow = (pages: number): number =>
-        grow(Math.min(pages, ceilingPages - exported.buffer.byteLength / WASM_PAGE_BYTES));
+        grow(Math.min(pages, Math.floor((ceilingBytes - libraries.bytes()) / WASM_PAGE_BYTES) - exported.buffer.byteLength / WASM_PAGE_BYTES));
       receive(instance, assets.module);
     }, rejectInstantiation);
     return {};
@@ -402,6 +431,9 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
           }
           mountSyncFs(emscripten.value, WORKSPACE_MOUNT, options.workspace, access.value);
           mountSyncFs(emscripten.value, PYODIDE_PINS.sitePackages, options.sitePackages, access.value);
+          if (options.sharedLibraries.kind === 'Some') {
+            mountSyncFs(emscripten.value, PYODIDE_PINS.sharedLibraries, options.sharedLibraries.value, access.value);
+          }
         } catch (cause) {
           mountFailure.set(describe(cause));
         }
@@ -418,7 +450,12 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
   if (exported.kind === 'None') {
     return { ok: false, error: { kind: 'Failed', detail: 'the interpreter started without a memory', memory: exported } };
   }
-  return { ok: true, value: { interpreter, memory: exported.value } };
+  const emscripten = parseEmscriptenFs(interpreter.FS);
+  if (emscripten.kind === 'None') {
+    return { ok: false, error: { kind: 'Failed', detail: 'the interpreter filesystem is not the expected Emscripten FS', memory: exported } };
+  }
+  gateWholeFileReads(emscripten.value, interpreter.FS, libraries);
+  return { ok: true, value: { interpreter, memory: exported.value, libraries } };
 }
 
 // --- running -------------------------------------------------------------------
@@ -476,7 +513,7 @@ function runProgram(options: PythonRunOptions, interpreter: Interpreter, output:
     // After the streams are set, because setting them creates device files.
     const emscripten = parseEmscriptenFs(interpreter.FS);
     if (emscripten.kind === 'None') throw new Error('the interpreter filesystem is not the expected Emscripten FS');
-    sealInMemoryTree(emscripten.value, [WORKSPACE_MOUNT, PYODIDE_PINS.sitePackages, SPECIAL_FILES]);
+    sealInMemoryTree(emscripten.value, [WORKSPACE_MOUNT, PYODIDE_PINS.sitePackages, PYODIDE_PINS.sharedLibraries, SPECIAL_FILES]);
     interpreter.setInterruptBuffer(signals);
     const driver: unknown = interpreter.runPython(DRIVER);
     if (!isDriver(driver)) throw new Error('the driver did not evaluate to a function');
@@ -538,6 +575,12 @@ export async function runPython(options: PythonRunOptions): Promise<PythonRun> {
     end,
     stdout: collected.stdout,
     stderr: collected.stderr,
-    usage: { memoryBytes, startMs, totalMs: nowMs() - startedAt },
+    usage: {
+      memoryBytes,
+      libraries: started.ok ? started.value.libraries.count() : 0,
+      libraryBytes: started.ok ? started.value.libraries.bytes() : 0,
+      startMs,
+      totalMs: nowMs() - startedAt,
+    },
   };
 }
