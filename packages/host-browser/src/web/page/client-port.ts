@@ -73,6 +73,11 @@ export class PortApi implements ClientApi {
 
   readonly page = (conversation: ActorId, from: number, limit: number): Promise<client.EventPage> => this.read({ kind: 'Page', conversation, from, limit }, client.eventPage);
 
+  readonly files = (conversation: ActorId, path: string): Promise<client.WorkspaceListing> => this.read({ kind: 'Files', conversation, path }, client.workspaceListing);
+
+  readonly file = (conversation: ActorId, path: string, offset: number, length: number): Promise<client.FilePiece> =>
+    this.read({ kind: 'File', conversation, path, offset, length }, client.filePiece);
+
   readonly send = async (text: string, priority: Priority): Promise<void> => {
     await this.ask({ kind: 'Send', body: client.sendRequest.encode({ text, priority }) });
   };

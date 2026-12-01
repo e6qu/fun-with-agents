@@ -71,6 +71,18 @@ export function serveClient(service: ClientService, post: (id: number, reply: Cl
         service.stop();
         post(id, { kind: 'Ok', body: '' });
         return;
+      case 'Files':
+        void service.files(call.conversation, call.path).then(
+          (listing) => post(id, listing.ok ? { kind: 'Ok', body: client.workspaceListing.encode(listing.value) } : refused(listing.error)),
+          (cause: unknown) => post(id, refused({ kind: 'BadRequest', detail: `the workspace could not be read: ${cause instanceof Error ? cause.message : String(cause)}` })),
+        );
+        return;
+      case 'File':
+        void service.file(call.conversation, call.path, call.offset, call.length).then(
+          (piece) => post(id, piece.ok ? { kind: 'Ok', body: client.filePiece.encode(piece.value) } : refused(piece.error)),
+          (cause: unknown) => post(id, refused({ kind: 'BadRequest', detail: `the workspace could not be read: ${cause instanceof Error ? cause.message : String(cause)}` })),
+        );
+        return;
       case 'Follow': {
         if (follows.has(id) || call.credit < 1) {
           post(id, refused({ kind: 'BadRequest', detail: 'a follow needs an id of its own and credit for at least one frame' }));

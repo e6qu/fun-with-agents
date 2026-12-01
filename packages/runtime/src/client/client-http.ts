@@ -1,16 +1,19 @@
 // The client protocol over HTTP (design 21.4), written against the standard
 // Request and Response so that every host with an HTTP server can serve it.
-// Followed conversations are server-sent events.
+// Followed conversations are server-sent events. The path names the
+// protocol's version.
 //
-//   GET  /v1/session
-//   GET  /v1/conversations
-//   GET  /v1/graph
-//   GET  /v1/conversations/<id>/events?from=<seq>&limit=<count>
-//   GET  /v1/conversations/<id>/follow?from=<seq>      text/event-stream
-//   POST /v1/messages                                  { text, priority }
-//   POST /v1/stop
-//   GET  /v1/records
-//   POST /v1/records                                   a bug or an improvement candidate (18.1)
+//   GET  /v2/session
+//   GET  /v2/conversations
+//   GET  /v2/graph
+//   GET  /v2/conversations/<id>/events?from=<seq>&limit=<count>
+//   GET  /v2/conversations/<id>/follow?from=<seq>      text/event-stream
+//   GET  /v2/conversations/<id>/files?path=<path>      one directory of the agent's workspace
+//   GET  /v2/conversations/<id>/file?path=<path>&offset=<byte>&length=<bytes>
+//   POST /v2/messages                                  { text, priority }
+//   POST /v2/stop
+//   GET  /v2/records
+//   POST /v2/records                                   a bug or an improvement candidate (18.1)
 //
 // Every request carries `Authorization: Bearer <token>`. There are no cookies
 // and no cross-origin headers: a page on another origin can neither read a
@@ -20,10 +23,21 @@ import { client, parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { ClientService, Following } from './client.ts';
 
-export const CLIENT_API_PREFIX = '/v1/';
+export const CLIENT_API_PREFIX = `/v${client.CLIENT_PROTOCOL_VERSION}/`;
 
 /** The shortest token a server accepts as its secret. */
 export const MIN_TOKEN_LENGTH = 32;
+
+/** Whether `presented` is the token whose digest is `expected`. Every byte is compared, wherever the first difference is. */
+export async function tokenMatches(presented: string, expected: Uint8Array): Promise<boolean> {
+  return sameBytes(await digest(presented), expected);
+}
+
+/** The digest a presented token is compared by. The token itself is not kept. */
+export async function tokenDigest(token: string): Promise<Uint8Array> {
+  if (token.length < MIN_TOKEN_LENGTH) throw new Error(`the client token must be at least ${MIN_TOKEN_LENGTH} characters long`);
+  return digest(token);
+}
 
 /** The largest request body read. */
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -132,14 +146,13 @@ function eventStream(following: Following): Response {
  * must present; it is compared by digest, in constant time.
  */
 export async function clientHttpHandler(service: ClientService, token: string): Promise<(request: Request) => Promise<Response>> {
-  if (token.length < MIN_TOKEN_LENGTH) throw new Error(`the client token must be at least ${MIN_TOKEN_LENGTH} characters long`);
-  const expected = await digest(token);
+  const expected = await tokenDigest(token);
 
   return async (request) => {
     const url = new URL(request.url);
     const header = request.headers.get('authorization');
     const presented = header !== null && header.startsWith('Bearer ') ? header.slice('Bearer '.length) : undefined;
-    if (presented === undefined || !sameBytes(await digest(presented), expected)) {
+    if (presented === undefined || !(await tokenMatches(presented, expected))) {
       return refuse({ kind: 'Unauthorized', detail: 'this request needs "Authorization: Bearer <token>" with the token the server was started with' }, { 'www-authenticate': 'Bearer' });
     }
     if (!url.pathname.startsWith(CLIENT_API_PREFIX)) return refuse({ kind: 'NotFound', detail: `there is nothing at ${url.pathname}` });
@@ -165,6 +178,20 @@ export async function clientHttpHandler(service: ClientService, token: string): 
         if (from === undefined) return refuse({ kind: 'BadRequest', detail: '"from" is required, as a whole number' });
         const following = service.follow(conversationId(segments[1]), from);
         return following.ok ? eventStream(following.value) : refuse(following.error);
+      }
+      case 'GET conversations/*/files': {
+        const path = url.searchParams.get('path');
+        if (path === null) return refuse({ kind: 'BadRequest', detail: '"path" is required' });
+        const listing = await service.files(conversationId(segments[1]), path);
+        return listing.ok ? reply(client.workspaceListing, listing.value) : refuse(listing.error);
+      }
+      case 'GET conversations/*/file': {
+        const path = url.searchParams.get('path');
+        const offset = wholeNumber(url, 'offset');
+        const length = wholeNumber(url, 'length');
+        if (path === null || offset === undefined || length === undefined) return refuse({ kind: 'BadRequest', detail: '"path", "offset" and "length" are all required' });
+        const piece = await service.file(conversationId(segments[1]), path, offset, length);
+        return piece.ok ? reply(client.filePiece, piece.value) : refuse(piece.error);
       }
       case 'POST messages': {
         const text = await bodyText(request);

@@ -70,6 +70,10 @@ importers:
       '@fwa/ui-web':
         specifier: workspace:*
         version: link:../ui-web
+    devDependencies:
+      playwright:
+        specifier: 1.63.0
+        version: 1.63.0
 
   packages/ext:
     dependencies:

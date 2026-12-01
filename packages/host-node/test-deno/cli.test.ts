@@ -12,6 +12,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { none } from '@fwa/core';
 import { parseConfig } from '@fwa/runtime';
 import { DENO_IMPORT_HOSTS, denoAgentAccess, denoAgentPermissions, denoHost, nodeToolRegistry } from '../src/index.ts';
 import { repoRoot, tempDirectory } from '../test/support.ts';
@@ -26,7 +27,7 @@ const environment = { ANTHROPIC_API_KEY: 'sk-test-not-a-key', NO_COLOR: '1' };
 function access(sessionDirectory: string): ReturnType<typeof denoAgentAccess> {
   const config = parseConfig(readFileSync(configFile, 'utf8'), nodeToolRegistry().descriptors);
   assert.ok(config.ok);
-  return denoAgentAccess(config.value, configFile, sessionDirectory);
+  return denoAgentAccess(config.value, configFile, sessionDirectory, none);
 }
 
 /** Starts the command line as the launcher does, but with no host to connect to. */

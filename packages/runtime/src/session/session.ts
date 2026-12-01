@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, ExecutionId, JUDGE_QUESTION, absurd, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, none, programAccess, some, stopExchange, textPayload, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, Count, ExecutionId, JUDGE_QUESTION, absurd, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, none, programAccess, some, stopExchange, textPayload, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   InjectedData,
   MailBody,
@@ -24,6 +24,7 @@ import type {
   Effect,
   EffectId,
   EgressRecord,
+  FsReply,
   HookEvent,
   Identity,
   JudgeFile,
@@ -121,6 +122,16 @@ export interface SessionDeps {
   /** The writable layer a new session's main agent starts in. */
   readonly initialLayer: LayerId;
   readonly notify: (notice: SessionNotice) => void;
+}
+
+/** What a viewer of an agent's files may ask of its workspace (21.4): nothing that writes. */
+export type WorkspaceView =
+  | { readonly kind: 'List'; readonly path: WorkspacePath }
+  | { readonly kind: 'Read'; readonly path: WorkspacePath; readonly offset: number; readonly length: number };
+
+function count(value: number): Count {
+  if (Count.is(value)) return value;
+  throw new Error(`not a count: ${String(value)}`);
 }
 
 /** A record a user asks the session to keep (18.1), as the client protocol carries it. */
@@ -637,6 +648,22 @@ export class Session {
         return stored.map((entry) => ({ kind: 'Workflow', event: parse(wire.workflowEvent, entry) }));
       case 'Directory':
         return stored.map((entry) => ({ kind: 'Directory', event: parse(wire.directoryEvent, entry) }));
+    }
+  }
+
+  /**
+   * For a viewer of an agent's files (21.4): one directory listed, or bytes of
+   * one file read, in the layer the agent works in at this moment. Only these
+   * two requests can be made here, so nothing a viewer asks writes. The
+   * answer comes from the realm and was parsed as untrusted input.
+   */
+  viewWorkspace(actor: ActorId, view: WorkspaceView): Promise<FsReply> {
+    const layer = this.agent(actor).runner.state.layer;
+    switch (view.kind) {
+      case 'List':
+        return this.deps.workspace.fs({ kind: 'List', layer, path: view.path, depth: count(1) });
+      case 'Read':
+        return this.deps.workspace.fs({ kind: 'Read', layer, path: view.path, range: { kind: 'Bytes', offset: view.offset, length: view.length } });
     }
   }
 

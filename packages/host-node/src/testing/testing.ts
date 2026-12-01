@@ -5,6 +5,7 @@
 
 import { dirname, resolve } from 'node:path';
 import process from 'node:process';
+import { none } from '@fwa/core';
 import { fileURLToPath } from 'node:url';
 import { deno } from '../hosts/deno-api.ts';
 import { denoAgentPermissions, denoHost } from '../hosts/deno-host.ts';
@@ -26,6 +27,6 @@ export function hostUnderTest(): RuntimeHost {
  */
 export function agentProcess(module: string, args: readonly string[], sessionDirectory: string, configFile: string): { readonly command: string; readonly args: readonly string[] } {
   if (!onDeno) return { command: process.execPath, args: ['--no-warnings', module, ...args] };
-  const permissions = denoAgentPermissions({ repository, configFile, sessionDirectory, egressHosts: [], secretVariables: [] });
+  const permissions = denoAgentPermissions({ repository, configFile, sessionDirectory, egressHosts: [], secretVariables: [], serving: none });
   return { command: deno().execPath(), args: ['run', ...permissions, module, ...args] };
 }

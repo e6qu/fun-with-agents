@@ -24,6 +24,7 @@ const PURE_DIRECTORIES = [
   'packages/egress/src/pure',
   'packages/facts/src/pure',
   'packages/tools/src/git/pure',
+  'packages/host-node/src/websocket/pure',
   'packages/ui-web/src/pure',
   'packages/evals/protected/pure',
 ];

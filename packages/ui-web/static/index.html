@@ -29,6 +29,8 @@
     <div class="tabs" role="tablist">
       <button id="tab-conversation" type="button" role="tab" aria-selected="true">Conversation</button>
       <button id="tab-graph" type="button" role="tab" aria-selected="false">Graph</button>
+      <button id="tab-files" type="button" role="tab" aria-selected="false">Files</button>
+      <button id="tab-terminal" type="button" role="tab" aria-selected="false">Terminal</button>
     </div>
     <ul id="conversations"></ul>
   </nav>
@@ -44,6 +46,23 @@
         <pre id="streaming" hidden aria-live="off"></pre>
       </section>
       <section id="graph" aria-label="Graph" hidden></section>
+      <section id="files" aria-label="Files" hidden>
+        <div id="files-tree">
+          <div class="files-bar">
+            <span>The agent's workspace, read-only, as it is now.</span>
+            <button id="files-refresh" type="button">Refresh</button>
+          </div>
+          <ul id="tree" role="tree" aria-label="Files of the workspace"></ul>
+        </div>
+        <div id="viewer" aria-live="polite">
+          <p id="viewer-title"></p>
+          <pre id="viewer-content"></pre>
+        </div>
+      </section>
+      <section id="terminal" aria-label="Terminal" hidden>
+        <p class="terminal-note">The programs this agent ran, in order. A run's output is recorded when it ends.</p>
+        <div id="terminal-screen" role="log" aria-label="Program runs"></div>
+      </section>
       <aside id="side" hidden></aside>
     </div>
     <form id="composer" hidden>

@@ -1,0 +1,216 @@
+// The client protocol over a message channel (design 21.4), such as a
+// WebSocket: one call per message from the client, one reply per message from
+// the server, with the shapes and codecs of `client`. A host carries the
+// messages and nothing more; what they mean is decided here, the same on every
+// host that has such a channel.
+//
+// The token is the first message (`Hello`), never in an address or a cookie,
+// and it is compared by digest in constant time as over HTTP. Nothing but
+// `Hello` is read before it, and a client that does not send it in time is
+// disconnected.
+//
+// A followed conversation is sent as fast as the carrier takes it and no
+// faster: the next frame is taken only once the carrier has room. A client too
+// slow to take frames is ended by the service with the reason (TooSlow), as
+// over HTTP, and follows again from the last event it holds (A4). Nothing is
+// sent unasked: there are no keep-alive messages.
+
+import { none, some } from '@fwa/core';
+import { client, parseJson } from '@fwa/codec';
+import type { ClientService, Following } from './client.ts';
+import { CLIENT_API_PREFIX, tokenDigest, tokenMatches } from './client-http.ts';
+
+/** Where a host serves the channel, beside the HTTP routes: under the same versioned prefix. */
+export const CLIENT_CHANNEL_PATH = `${CLIENT_API_PREFIX}channel`;
+
+/** The largest message a client may send, as the largest body over HTTP. */
+export const MAX_CHANNEL_MESSAGE_BYTES = 1024 * 1024;
+
+/** How many calls may arrive behind `Hello` before the token is accepted. */
+const MAX_EARLY_CALLS = 64;
+
+/** How a channel is ended. The codes are WebSocket's (RFC 6455, 7.4.1). */
+export type ChannelClose =
+  /** The client broke the protocol: no `Hello`, the wrong token, or a message that does not parse. */
+  | { readonly kind: 'PolicyViolation'; readonly reason: string }
+  /** The server failed while answering; the diagnostics say how. */
+  | { readonly kind: 'ServerError'; readonly reason: string };
+
+/** What the host gives the channel: a way to send one message and a way to end the channel. */
+export interface ChannelCarrier {
+  /**
+   * Sends one message. Resolves once the carrier can take another without
+   * holding more than it should; after the channel ends it resolves at once
+   * and sends nothing.
+   */
+  readonly send: (text: string) => Promise<void>;
+  readonly close: (close: ChannelClose) => void;
+}
+
+/** What the host tells the channel. */
+export interface ChannelEnd {
+  /** One whole message from the client. */
+  readonly receive: (text: string) => void;
+  /** The carrier is gone, however that came about. Every follow ends. */
+  readonly closed: () => void;
+}
+
+export interface ClientChannelOptions {
+  /** How long a client has, from connecting, to send `Hello`. */
+  readonly helloDeadlineMs: number;
+  readonly diagnostics: (line: string) => void;
+}
+
+/**
+ * Serves `service` to clients that present `token`. What is returned is called
+ * once for each channel a client opens.
+ */
+export async function clientChannelHandler(service: ClientService, token: string, options: ClientChannelOptions): Promise<(carrier: ChannelCarrier) => ChannelEnd> {
+  const expected = await tokenDigest(token);
+  if (!Number.isSafeInteger(options.helloDeadlineMs) || options.helloDeadlineMs < 1) throw new Error(`helloDeadlineMs must be a positive whole number, not ${options.helloDeadlineMs}`);
+
+  return (carrier) => {
+    let state: 'Waiting' | 'Checking' | 'Open' | 'Gone' = 'Waiting';
+    const follows = new Map<number, Following>();
+    // A client may send calls right behind its Hello; they wait while the token is checked.
+    const early: string[] = [];
+
+    const end = (close: ChannelClose): void => {
+      if (state === 'Gone') return;
+      gone();
+      carrier.close(close);
+    };
+    const gone = (): void => {
+      if (state === 'Gone') return;
+      state = 'Gone';
+      clearTimeout(deadline);
+      for (const following of follows.values()) following.close();
+    };
+    const deadline = setTimeout(() => {
+      if (state === 'Waiting' || state === 'Checking') end({ kind: 'PolicyViolation', reason: `no Hello with the token within ${options.helloDeadlineMs} ms` });
+    }, options.helloDeadlineMs);
+
+    const send = (reply: client.ChannelReply): Promise<void> => (state === 'Gone' ? Promise.resolve() : carrier.send(client.channelReply.encode(reply)));
+    const answer = (id: number, value: client.ChannelAnswer): Promise<void> => send({ kind: 'Answer', id, answer: value });
+    const refuse = (id: number, error: client.ClientError): Promise<void> => send({ kind: 'Refused', id, error });
+    const failed = (cause: unknown): void => {
+      options.diagnostics(`! a client channel failed: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}\n`);
+      end({ kind: 'ServerError', reason: 'the server failed while answering; see its diagnostics' });
+    };
+
+    const pump = async (id: number, following: Following): Promise<void> => {
+      for (;;) {
+        const step = await following.next();
+        if (step.kind === 'Ended') {
+          follows.delete(id);
+          await send({ kind: 'Ended', id, error: step.error.kind === 'Some' ? some(step.error.value) : none });
+          return;
+        }
+        await send({ kind: 'Frame', id, frame: step.frame });
+      }
+    };
+
+    const call = async (request: Exclude<client.ChannelCall, { readonly kind: 'Hello' }>): Promise<void> => {
+      const id = request.id;
+      if (id < 1) {
+        await refuse(0, { kind: 'BadRequest', detail: 'a call needs an id of 1 or more' });
+        return;
+      }
+      switch (request.kind) {
+        case 'Session':
+          return answer(id, { kind: 'Session', info: service.info() });
+        case 'Conversations':
+          return answer(id, { kind: 'Conversations', list: service.conversations() });
+        case 'Graph':
+          return answer(id, { kind: 'Graph', graph: service.graph() });
+        case 'Page': {
+          const page = service.page(request.conversation, request.from, request.limit);
+          return page.ok ? answer(id, { kind: 'Page', page: page.value }) : refuse(id, page.error);
+        }
+        case 'Follow': {
+          if (follows.has(id)) return refuse(id, { kind: 'BadRequest', detail: `a follow with id ${id} is already open on this channel` });
+          const following = service.follow(request.conversation, request.from);
+          if (!following.ok) return refuse(id, following.error);
+          follows.set(id, following.value);
+          await answer(id, { kind: 'Following' });
+          void pump(id, following.value).catch(failed);
+          return;
+        }
+        case 'Unfollow':
+          // Its `Ended` is sent by the follow's own pump. A follow that has already ended is not an error.
+          follows.get(id)?.close();
+          return;
+        case 'Send': {
+          const sent = service.send(request.request);
+          return sent.ok ? answer(id, { kind: 'Sent' }) : refuse(id, sent.error);
+        }
+        case 'Stop':
+          service.stop();
+          return answer(id, { kind: 'Stopping' });
+        case 'Records':
+          return answer(id, { kind: 'Records', list: service.records() });
+        case 'Record': {
+          const kept = service.record(request.request);
+          return kept.ok ? answer(id, { kind: 'Recorded', receipt: kept.value }) : refuse(id, kept.error);
+        }
+        case 'Files': {
+          const listing = await service.files(request.conversation, request.path);
+          return listing.ok ? answer(id, { kind: 'Files', listing: listing.value }) : refuse(id, listing.error);
+        }
+        case 'File': {
+          const piece = await service.file(request.conversation, request.path, request.offset, request.length);
+          return piece.ok ? answer(id, { kind: 'File', piece: piece.value }) : refuse(id, piece.error);
+        }
+      }
+    };
+
+    const handle = (text: string): void => {
+      const parsed = parseJson(client.channelCall, text);
+      if (!parsed.ok) {
+        end({ kind: 'PolicyViolation', reason: `a message does not parse at ${parsed.error.path}: expected ${parsed.error.expected}` });
+        return;
+      }
+      if (parsed.value.kind === 'Hello') {
+        void refuse(0, { kind: 'BadRequest', detail: 'Hello is the first message only' });
+        return;
+      }
+      call(parsed.value).catch(failed);
+    };
+
+    return {
+      receive: (text) => {
+        if (state === 'Gone') return;
+        if (state === 'Checking') {
+          if (early.length >= MAX_EARLY_CALLS) end({ kind: 'PolicyViolation', reason: `more than ${MAX_EARLY_CALLS} calls were sent before the token was accepted` });
+          else early.push(text);
+          return;
+        }
+        if (state === 'Open') {
+          handle(text);
+          return;
+        }
+        // Before the token, one message is read, and only as `Hello`. Whatever comes next waits for the check.
+        state = 'Checking';
+        const parsed = parseJson(client.channelCall, text);
+        if (!parsed.ok || parsed.value.kind !== 'Hello') {
+          void refuse(0, { kind: 'Unauthorized', detail: 'the first message must be {"kind":"Hello","token":"<token>"} with the token the server was started with' }).then(() =>
+            end({ kind: 'PolicyViolation', reason: 'the first message was not Hello' }),
+          );
+          return;
+        }
+        tokenMatches(parsed.value.token, expected).then((matches) => {
+          if (state !== 'Checking') return;
+          if (!matches) {
+            void refuse(0, { kind: 'Unauthorized', detail: 'the server refused that token' }).then(() => end({ kind: 'PolicyViolation', reason: 'the token was refused' }));
+            return;
+          }
+          state = 'Open';
+          clearTimeout(deadline);
+          void send({ kind: 'Welcome', info: service.info() });
+          for (const waiting of early.splice(0)) if (state === 'Open') handle(waiting);
+        }, failed);
+      },
+      closed: gone,
+    };
+  };
+}

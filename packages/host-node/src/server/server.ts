@@ -1,12 +1,16 @@
-// The HTTP server of the Node host (design 21.4, A2, A4): the client protocol
-// under /v1/, and the web client's files under everything else. It adapts
-// node:http to the standard Request and Response the protocol handler is
-// written against.
+// The HTTP server of the Node and Deno host (design 21.4, A2, A4): the client
+// protocol under its versioned prefix, over HTTP and over a WebSocket, and the
+// web client's files under everything else. It adapts node:http to the
+// standard Request and Response the protocol handler is written against.
 
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import type { Socket } from 'node:net';
 import { Readable } from 'node:stream';
-import { CLIENT_API_PREFIX } from '@fwa/runtime';
+import { CLIENT_API_PREFIX, CLIENT_CHANNEL_PATH, MAX_CHANNEL_MESSAGE_BYTES } from '@fwa/runtime';
+import type { ChannelCarrier, ChannelClose, ChannelEnd } from '@fwa/runtime';
+import { acceptWebSocket } from '../websocket/websocket.ts';
+import { CLOSE_GOING_AWAY, CLOSE_POLICY_VIOLATION, CLOSE_SERVER_ERROR } from '../websocket/pure/frames.ts';
 
 /** One file of the web client, ready to send. */
 export interface Asset {
@@ -21,6 +25,8 @@ export interface ServerOptions {
   /** 0 asks the system for a free port. */
   readonly port: number;
   readonly api: (request: Request) => Promise<Response>;
+  /** The client protocol over a WebSocket at `CLIENT_CHANNEL_PATH`: called once for each connection. */
+  readonly channel: (carrier: ChannelCarrier) => ChannelEnd;
   /** The web client's files, by URL path. */
   readonly assets: ReadonlyMap<string, Asset>;
   readonly diagnostics: (line: string) => void;
@@ -102,16 +108,11 @@ export interface HttpServerOptions {
   readonly diagnostics: (line: string) => void;
 }
 
-/** One HTTP server that hands every request to `handler`: the session's server, the relay and the browser host's two origins are each one. */
-export function startHttpServer(options: HttpServerOptions): Promise<RunningServer> {
-  const open = new Set<AbortController>();
-  const server: Server = createServer((incoming, outgoing) => {
+/** An HTTP server whose every request goes to `handler`. */
+function handlerServer(options: HttpServerOptions): Server {
+  return createServer((incoming, outgoing) => {
     const abort = new AbortController();
-    open.add(abort);
-    outgoing.once('close', () => {
-      open.delete(abort);
-      abort.abort();
-    });
+    outgoing.once('close', () => abort.abort());
     options
       .handler(toRequest(incoming, incoming.headers.host ?? `${options.host}:${options.port}`, abort.signal))
       .then((response) => send(response, outgoing))
@@ -122,7 +123,10 @@ export function startHttpServer(options: HttpServerOptions): Promise<RunningServ
         outgoing.destroy();
       });
   });
+}
 
+/** Listens, and gives the running server. `beforeClose` ends what `closeAllConnections` does not reach. */
+function listen(server: Server, options: HttpServerOptions, beforeClose: () => void): Promise<RunningServer> {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(options.port, options.host, () => {
@@ -138,6 +142,7 @@ export function startHttpServer(options: HttpServerOptions): Promise<RunningServ
         close: () =>
           new Promise<void>((closed, failed) => {
             server.close((error) => (error === undefined ? closed() : failed(error)));
+            beforeClose();
             server.closeAllConnections();
           }),
       });
@@ -145,9 +150,18 @@ export function startHttpServer(options: HttpServerOptions): Promise<RunningServ
   });
 }
 
+/** One HTTP server that hands every request to `handler`: the session's server, the relay and the browser host's two origins are each one. */
+export function startHttpServer(options: HttpServerOptions): Promise<RunningServer> {
+  return listen(handlerServer(options), options, () => undefined);
+}
+
+function closeCode(close: ChannelClose): number {
+  return close.kind === 'PolicyViolation' ? CLOSE_POLICY_VIOLATION : CLOSE_SERVER_ERROR;
+}
+
 export function startServer(options: ServerOptions): Promise<RunningServer> {
   const plain = { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff' };
-  return startHttpServer({
+  const http: HttpServerOptions = {
     host: options.host,
     port: options.port,
     diagnostics: options.diagnostics,
@@ -159,5 +173,35 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
       if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(`${path} is read with GET\n`, { status: 405, headers: plain });
       return assetResponse(asset, request.method);
     },
+  };
+  const server = handlerServer(http);
+  // An upgraded socket has left the HTTP server's hands: closing the server does not end it.
+  const upgraded = new Map<Socket, (code: number, reason: string) => void>();
+  server.on('upgrade', (incoming: IncomingMessage, socket: Socket, head: Buffer) => {
+    const path = new URL(incoming.url ?? '/', 'http://upgrade').pathname;
+    if (path !== CLIENT_CHANNEL_PATH) {
+      socket.end(`HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nthere is no WebSocket at ${path}\n`);
+      return;
+    }
+    acceptWebSocket(incoming, socket, head, {
+      maxMessageBytes: MAX_CHANNEL_MESSAGE_BYTES,
+      open: (connection) => {
+        upgraded.set(socket, connection.close);
+        const end = options.channel({ send: connection.send, close: (close) => connection.close(closeCode(close), close.reason) });
+        return {
+          message: end.receive,
+          ended: () => {
+            upgraded.delete(socket);
+            end.closed();
+          },
+        };
+      },
+    });
+  });
+  return listen(server, http, () => {
+    for (const [socket, close] of upgraded) {
+      close(CLOSE_GOING_AWAY, 'the server is stopping');
+      socket.destroy();
+    }
   });
 }

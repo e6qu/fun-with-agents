@@ -1,11 +1,16 @@
-// The web client's side of the client protocol (design 21.4): requests with
-// the token in a header, answers parsed by the same codecs the server encodes
-// with, and followed conversations read as server-sent events.
+// The web client's side of the client protocol (design 21.4) over HTTP:
+// requests with the token in a header, answers parsed by the same codecs the
+// server encodes with, and followed conversations read as server-sent events.
+// The page a server sends uses the WebSocket (`channel-api.ts`); this is the
+// same protocol for a client that cannot open one.
 
 import type { ActorId, DirectoryState, Priority } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { sseFeed } from '../pure/sse.ts';
+
+/** The HTTP routes are under the protocol's version. */
+const PREFIX = `/v${client.CLIENT_PROTOCOL_VERSION}/`;
 
 /** A request the server refused, or an answer that is not what the protocol says. */
 export class ApiError extends Error {
@@ -36,6 +41,10 @@ export interface ClientApi {
    * is thrown.
    */
   readonly follow: (conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal) => Promise<FollowEnd>;
+  /** One directory of the layer the agent of `conversation` works in now. Read-only. */
+  readonly files: (conversation: ActorId, path: string) => Promise<client.WorkspaceListing>;
+  /** Up to `length` bytes of one file of that layer, from `offset`. Read-only. */
+  readonly file: (conversation: ActorId, path: string, offset: number, length: number) => Promise<client.FilePiece>;
 }
 
 /** The client protocol over HTTP. */
@@ -62,7 +71,7 @@ export class Api implements ClientApi {
   }
 
   async session(): Promise<client.SessionInfo> {
-    const info = await this.read('/v1/session', client.sessionInfo);
+    const info = await this.read(`${PREFIX}session`, client.sessionInfo);
     if (info.protocol !== client.CLIENT_PROTOCOL_VERSION) {
       throw new ApiError('Protocol', `the server speaks client protocol ${info.protocol} and this page speaks ${client.CLIENT_PROTOCOL_VERSION}; reload the page`);
     }
@@ -70,25 +79,33 @@ export class Api implements ClientApi {
   }
 
   graph(): Promise<DirectoryState> {
-    return this.read('/v1/graph', client.graph);
+    return this.read(`${PREFIX}graph`, client.graph);
   }
 
   page(conversation: ActorId, from: number, limit: number): Promise<client.EventPage> {
-    return this.read(`/v1/conversations/${encodeURIComponent(conversation)}/events?from=${from}&limit=${limit}`, client.eventPage);
+    return this.read(`${PREFIX}conversations/${encodeURIComponent(conversation)}/events?from=${from}&limit=${limit}`, client.eventPage);
+  }
+
+  files(conversation: ActorId, path: string): Promise<client.WorkspaceListing> {
+    return this.read(`${PREFIX}conversations/${encodeURIComponent(conversation)}/files?path=${encodeURIComponent(path)}`, client.workspaceListing);
+  }
+
+  file(conversation: ActorId, path: string, offset: number, length: number): Promise<client.FilePiece> {
+    return this.read(`${PREFIX}conversations/${encodeURIComponent(conversation)}/file?path=${encodeURIComponent(path)}&offset=${offset}&length=${length}`, client.filePiece);
   }
 
   async send(text: string, priority: Priority): Promise<void> {
-    await this.request('/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json' }, body: client.sendRequest.encode({ text, priority }) });
+    await this.request(`${PREFIX}messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: client.sendRequest.encode({ text, priority }) });
   }
 
   async stop(): Promise<void> {
-    await this.request('/v1/stop', { method: 'POST' });
+    await this.request(`${PREFIX}stop`, { method: 'POST' });
   }
 
   async follow(conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> {
     let response: Response;
     try {
-      response = await this.request(`/v1/conversations/${encodeURIComponent(conversation)}/follow?from=${from}`, { method: 'GET', signal });
+      response = await this.request(`${PREFIX}conversations/${encodeURIComponent(conversation)}/follow?from=${from}`, { method: 'GET', signal });
     } catch (cause) {
       if (signal.aborted) return { kind: 'Aborted' };
       if (cause instanceof ApiError) throw cause;

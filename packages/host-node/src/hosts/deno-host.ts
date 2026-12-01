@@ -4,6 +4,7 @@
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { none, some } from '@fwa/core';
+import type { Option } from '@fwa/core';
 import type { Config } from '@fwa/runtime';
 import { deno } from './deno-api.ts';
 import type { RuntimeHost } from './runtime-host.ts';
@@ -117,6 +118,13 @@ export interface DenoAgentAccess {
   readonly egressHosts: readonly string[];
   /** The environment variables the configuration names as holding secrets (24.4). */
   readonly secretVariables: readonly string[];
+  /** For `serve` (21.4): the one address it listens on, as `host:port`, and the variable that holds the client token. */
+  readonly serving: Option<Serving>;
+}
+
+export interface Serving {
+  readonly listen: string;
+  readonly tokenVariable: string;
 }
 
 /**
@@ -124,8 +132,9 @@ export interface DenoAgentAccess {
  * refuse cannot leave the process either: the hosts in the rules are the only
  * ones the runtime will connect to.
  */
-export function denoAgentAccess(config: Config, configFile: string, sessionDirectory: string): DenoAgentAccess {
+export function denoAgentAccess(config: Config, configFile: string, sessionDirectory: string, serving: Option<Serving>): DenoAgentAccess {
   return {
+    serving,
     repository: resolve(here, '../../../..'),
     configFile: resolve(configFile),
     sessionDirectory: resolve(sessionDirectory),
@@ -142,6 +151,7 @@ export function denoAgentAccess(config: Config, configFile: string, sessionDirec
  * the model's code, cannot start anything.
  */
 export function denoAgentPermissions(access: DenoAgentAccess): readonly string[] {
+  const net = [...access.egressHosts.map((host) => `${host}:443`), ...(access.serving.kind === 'Some' ? [access.serving.value.listen] : [])];
   return [
     '--no-prompt',
     ...NO_REMOTE_CODE,
@@ -150,7 +160,8 @@ export function denoAgentPermissions(access: DenoAgentAccess): readonly string[]
     // The realm is this same binary; `git` gives the commit in the agent's identity (section 16).
     `--allow-run=${listed([deno().execPath(), 'git'])}`,
     // `NODE_V8_COVERAGE` is read by Deno's own code each time a child process is started.
-    `--allow-env=${listed([...access.secretVariables, 'NODE_V8_COVERAGE'])}`,
-    ...(access.egressHosts.length === 0 ? [] : [`--allow-net=${listed(access.egressHosts.map((host) => `${host}:443`))}`]),
+    `--allow-env=${listed([...access.secretVariables, ...(access.serving.kind === 'Some' ? [access.serving.value.tokenVariable] : []), 'NODE_V8_COVERAGE'])}`,
+    // Deno's network permission covers both connecting and listening: the egress hosts are connected to, the one address of `serve` is listened on.
+    ...(net.length === 0 ? [] : [`--allow-net=${listed(net)}`]),
   ];
 }
