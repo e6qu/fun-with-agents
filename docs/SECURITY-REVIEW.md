@@ -289,8 +289,8 @@ be reviewed again once merged:
 Once merged (2026-12-01), one of these was settled at the merge: the WebSocket
 upgrade now refuses an `Origin` other than the server's own with 403 before the
 handshake, and the token is a first message, never in the URL
-(`packages/evals/test/server-channel.test.ts`). The others, and the Cloudflare and
-wasmtime hosts, have not yet been reviewed again.
+(`packages/evals/test/server-channel.test.ts`). All of them, and the Cloudflare and
+wasmtime hosts, were then reviewed again: see "Second pass (after the merge)" below.
 
 ## Checks run
 
@@ -311,3 +311,318 @@ about 24 to 29 on four cores):
 - The scripted evaluation: 19 of 19 solved.
 - `pnpm run budgets`: the first run exceeded the recovery budget under load; the
   second was within every limit (recovery 699 ms of 1000).
+
+## Second pass (after the merge)
+
+Reviewed on 2026-12-01, on `implement-design` at `dfc366e`, with the same threat and
+the same method as the first pass: what was merged after it and could not be
+reviewed then. The scope was the WebSocket transport, the shared-library Python
+wheels, the evaluation port, `run_tests`, the CI workflows, the Cloudflare host and
+the wasmtime host, and whether each new host restricts what its realm reads and
+passes the L4 check. Two threats beyond the first pass's model are named where they
+apply: anyone who can reach a server's port (W1, W8), and a candidate commit under
+evaluation, whose code the agent wrote (W3, W4, W6).
+
+### What was reviewed
+
+| Area | Design | Code read |
+|---|---|---|
+| WebSocket transport | 21.4 | `host-node/src/websocket`, `host-node/src/server/server.ts`, `runtime/src/client/client-channel.ts`, `host-node/src/cli/cli-serve.ts`, `ui-web/src/dom/main.ts` |
+| Shared-library wheels | 7.2, S10 | `python/src/runtime/libraries.ts`, `interpreter.ts`, `python/src/install/zip.ts`, `workspace-host/src/realm/wheels.ts`, `process-runner.ts` (the program view), `runtime/src/session/install.ts` |
+| Evaluation port | 17.2, 17.3, 18.3, D19, X12 | `runtime/src/evaluation/github-actions.ts`, `host-node/src/evaluation`, `evals/protected/harness/proposal.ts`, `run.ts`, `evals/protected/pure/acceptance.ts`, `verdict.ts`, `self/src/proposal/repository-rules.ts`, `.github/workflows/evaluate.yml` |
+| `run_tests` | 18.3 step 5 | `workspace-host/src/realm/test-runner.ts`, `process-runner.ts` (`runTests`) |
+| CI | 18.4 | `.github/workflows/ci.yml`, `protected-paths.yml`, `evaluate.yml` |
+| Cloudflare host | 7.3, 11, 24.4 | all of `host-cloudflare/src` |
+| wasmtime host | 7.3, P5 | `host-wasmtime/host/host.py`, `wit/world.wit`, `src/guest` |
+
+### Findings
+
+#### W1. One unauthenticated WebSocket could stall the server or fill its memory (medium, fixed)
+
+**The attack.** Three ways, each before `Hello`, so open to anyone who reaches the
+port. (1) A message may arrive in fragments, and the size limit counts payload
+bytes: empty continuation frames cost a client six bytes each and add nothing to
+it, while the reader copied its list of fragments for every new one. 80 000 of them
+(480 KB on the wire) held the event loop, and with it the session in the same
+process, for 22 seconds; the cost grows with the square of the count. (2) A ping was
+answered whatever the server already held for that client: a client that sent
+40 MB of pings and read nothing left 33 MB of pongs queued in the server. (3) A
+frame that arrived in pieces was joined to everything before it for each piece:
+200 000 one-byte pieces cost 2.3 s of copying.
+
+**Done.** A message may arrive in at most 64 frames (browsers send one); a ping is
+not answered while more than 64 KiB waits to be sent to that client, which RFC 6455
+5.5.3 allows; and unread bytes are gathered in a buffer that grows by doubling
+(`websocket/pure/inbox.ts`). Tests: `host-node/test/websocket-frames.test.ts`,
+`host-node/test/websocket-limits.test.ts`. Commit `9aa20e6`.
+
+**Not done, for the owner.** Nothing limits how many connections may wait for
+their `Hello` at once (ten seconds each), and each may hold up to 64 early calls of
+up to 1 MiB while its token is checked. The HTTP routes have no limit on
+connections either. A limit is a setting of the server, which is the owner's to
+add.
+
+#### W2. A program could leave code in `site-packages` that every later Python program ran (low, fixed)
+
+**The attack.** The realm shows a program `site-packages` (`/.agent/site-packages`
+of its layer) and lets it write there whenever the role's path rules allow, and the
+file tools follow the same rules. With a role allowed to write `/`, a Python program
+wrote `zz.pth` and `sitecustomize.py` into `site-packages`, and `write_file` added
+`usercustomize.py`; the next program, which only printed a line, first ran both
+planted files. Such code runs at the start of every later Python program in the
+layer, in every layer forked from it, and in the parent's after a merge, and it
+outlives the realm process, so the fixes proposed for H1 would not end it. A
+planted library under `.shared-libraries` (shown at `/usr/lib`, the first directory
+the linker searches) or a forged `.installed-wheels` record would do the same for
+`ctypes` and for `install`. S10 says packages are installed by the host-side tool,
+never by code in the sandbox. The shipped configurations grant no write there, so
+this needs a broad path rule.
+
+**Done.** `/.agent` is a read-only mount like `/self` and `/tools`: the policy
+refuses a write there from a file tool, and the realm's program view refuses one
+from a program. The host's own writes there (the installer, git's records,
+offloaded output) pass through neither. Test: `evals/test/site-packages.test.ts`.
+Commit `271cd32`.
+
+#### W3. A candidate can send held-out prompts back to the agent through its own metrics (medium, open: needs the owner)
+
+**The attack.** 17.2 hands a held-out task's prompts to the candidate's process
+and rests their secrecy on that process having no network. But the verdict comes
+back to the agent: every metric of both sides on the held-out set (solve rate, cost,
+tokens and wall time per solved run), as numbers in the summaries, and, in a
+rejection for a held-out regression, as an exact numerator and denominator in the
+reason the proposal's tools show the model. Tokens and cost are read from the
+session log the candidate's own code wrote (17.2 says so). A candidate the agent
+wrote can therefore read a held-out prompt and report, for one held-out run, an
+input token count that encodes its bytes: each integer up to 2^53 carries about six
+bytes, and four metrics on two shapes of verdict give some tens of bytes per
+evaluation, more with a deliberate failure pattern. The agent then reads the
+prompt in its verdict. This was not run end to end (it needs a live evaluation);
+the path was read: `harness/run.ts` takes usage from the copied session log
+(`measureRun`), `pure/verdict.ts` reports every held-out metric, and
+`describeRejection` prints numerators.
+
+**What it would take.** Any of: report held-out metrics to the agent only as
+"within threshold" or "regressed", with the numbers in the result log for people;
+measure tokens and money at the harness's relay, which sees every response, and
+wall time by the harness's clock, rather than from the candidate's log; or both. One
+bit per evaluation (accepted or not) cannot be closed. Each is a change to what the
+pull request and the agent are shown, so it is the owner's.
+
+#### W4. A proposal's candidate ran with the session's secrets in a Local evaluation (medium, fixed in part)
+
+**The attack.** The `Local` evaluator starts the harness with the environment of
+the session that asked (`cli-main.ts` passes `process.env`), which on Node is the
+secret store (24.4): the vendor's key and the repository's credential, which X7
+binds to the repository role alone. With the scripted provider the harness handed
+the candidate's driver its whole environment (`Inherit`), and the driver,
+`packages/evals/src/drivers/eval-driver.ts`, is a file a proposal may change. Code
+the agent wrote thus ran with the repository's credential and, since a Local
+evaluation restricts no network, could use it past every rule of 18.3.
+
+**Done.** The `proposal` command gives the agent's processes `PATH` and nothing
+else, scripted or live (`agentEnvironment`). Test:
+`evals/test/eval-proposal-environment.test.ts`; the Local evaluator's end-to-end
+test passes with it. Commit `00ec525`.
+
+**Not done.** With `SameUser` isolation the candidate runs as the operator's user,
+so it can still read the session process's environment (`/proc/<pid>/environ`) and
+the operator's files, and nothing restricts its network: 18.3 said only that it
+could read the held-out tasks, and now says this as well. With `OtherUser` the
+network is still for the machine to restrict (`run.ts` says so; 18.3 did not), so a
+held-out prompt can leave by it. Restricting the other user's network from the
+harness needs privileges the harness does not have; an operator who wants CI's
+guarantees runs the evaluation in CI.
+
+#### W5. The zip reader inflated an entry past the size it states before refusing it (low, fixed)
+
+**The attack.** The evaluator reads a CI run's verdict from the downloaded artifact
+and refuses an entry stated as larger than 1 MB, then collected every inflated
+piece; the size was compared only at the end. 64 MiB of zeros, 64 KiB deflated and
+stated as 1000 bytes, reached the sink whole. The artifact comes from the repository
+host, so this needs that host or the storage it redirects to; wheels are checked by
+hash before they are read.
+
+**Done.** An entry fails at the first piece past its stated size. Test:
+`python/test/wheel.test.ts`. Commit `145cfcf`.
+
+#### W6. The evaluation workflow installed the candidate before closing the protected checkout to it (low, fixed)
+
+**The attack.** In `evaluate.yml` the candidate's dependencies were installed as
+its user, with the network, before the step that closes the default branch's
+checkout (held-out tasks, graders) to that user. `--ignore-scripts` and
+`--ignore-pnpmfile` keep the candidate's scripts from running, but pnpm 10 runs the
+version of pnpm the project's `package.json` names (`manage-package-manager-versions`),
+downloading it if it must: a probe here with `"packageManager": "pnpm@10.27.0"`
+under the pinned 10.28.0 ran 10.27.0. So the candidate chose the program that ran
+as its user while the held-out tasks were readable. No published pnpm was shown to
+run a candidate's code; the order was the weakness.
+
+**Done.** The checkout is closed first, and the install passes
+`--config.manage-package-manager-versions=false`, which the same probe showed keeps
+the pinned pnpm. Test: `evals/test/evaluator-actions.test.ts` (the order of the
+steps and the flag; the workflow itself has not been run). Commit `116fd55`.
+
+#### W7. A branch's own workflow can post a passing check under the protected-path job's name (low, open: needs the owner)
+
+**The attack.** `ci.yml` runs on `push` to any branch, and a push runs the workflow
+files of the pushed commit, which may ask for `checks: write`. Such a workflow can
+post a check run named as the protected-path job, concluded as success, on the pull
+request's head, after the real one has failed; both come from the GitHub Actions
+app, so a required check pinned to that app does not tell them apart. A pull request
+touching a protected path would then show the check green to anyone with merge
+rights. The agent cannot do this: the proposal flow commits only `packages/*/src`
+and a regression case. It needs a person who can push a branch, or a holder of the
+repository credential (L3). Not tried: it needs GitHub.
+
+**What it would take.** A repository ruleset that requires the protected-path
+workflow itself to pass (a required workflow, run from the default branch), rather
+than a check by name; or restricting who may push branches. Repository settings are
+the owner's.
+
+#### W8. The Cloudflare host served every client with no token (high on a deployment, fixed)
+
+**The attack.** The agent object accepted any WebSocket to
+`/sessions/<name>/connect` and served every call on it: no token and no `Origin`
+check. In local workerd a socket that sent no `Hello` had its `Send` answered `Ok`,
+so the message reached the agent, which acts with its role's grants and spends the
+session's budget, and it read the session's information; any name opened a
+session, its realm included, before the socket was even accepted. On Node and Deno
+the same protocol needs the token first (21.4). Nothing is deployed, so this was
+latent; on a deployment it gives every session to anyone who finds the address.
+
+**Done.** The agent's Worker has a `CLIENT_TOKEN` binding (at least 32 characters).
+The first message must be `{"kind":"Hello","token":...}`, compared by digest;
+anything else closes the socket with 1008, and the session is opened only after the
+`Hello`. Whether a socket was admitted is in its attachment, so it outlives the
+instance. An upgrade from another origin is refused with 403. There is no deadline
+for the `Hello` here: the object's one alarm is its timers'. Test:
+`host-cloudflare/test-workerd/m5.test.ts` (it failed on the code before: the call
+without a token was answered). Commit `2b961ac`.
+
+#### W9. A wasmtime component could attach any SQLite file by its path (low, fixed)
+
+**The attack.** `host.py` lets each component open only its world's database names,
+but a component runs whole statements through the `sql` import, and SQLite's
+`ATTACH` opens any file the host's user can. On the realm's own connection, a probe
+attached the agent's `session.sqlite` by its path, read the event log and wrote a
+row into it; `VACUUM INTO` wrote a copy outside the realm's directory, and `ATTACH`
+of a relative name created a file in the host's working directory. No untrusted code
+runs in the realm on this host yet (it has no executors), so this was the
+containment claim failing, not a reachable hole.
+
+**Done.** Every connection has an authorizer that denies `ATTACH` and `DETACH`
+(`VACUUM INTO` needs the first) and a limit of no attached databases. Test:
+`host-wasmtime/test-wasmtime/wasmtime.test.ts`. Commit `359d9d1`.
+
+#### W10. A CI verdict is matched to the evaluation by its two commits only (low, open)
+
+The session takes a verdict from the newest run of `evaluate.yml` on the default
+branch, started by a dispatch, whose title names the candidate and the base, and
+checks that the verdict names them too. The title holds nothing else, and the run
+listing shows no inputs, so a run dispatched for the same two commits with another
+target metric or another selection is taken as this evaluation's. The session itself
+always sends its configured inputs; another run needs a person with the right to
+start workflows, or a holder of the repository credential (L3). Putting the target
+and the selection in the run's title and in the verdict, and checking both, would
+close it; it changes the workflow's inputs and the verdict's format, so it is left
+for the owner.
+
+### Claims tried and not broken
+
+- **The WebSocket framing.** Unmasked frames, reserved bits, unknown opcodes, binary
+  messages, fragmented or long control frames, continuations of nothing, 64-bit
+  lengths no message could have, close codes a peer may not send and text that is
+  not UTF-8 each end the connection with the right code (existing tests, read, and
+  the limits above).
+- **`Hello` and the token.** Nothing but `Hello` is read first; calls behind it wait,
+  at most 64; the token is compared by digest and must be at least 32 characters
+  (`tokenDigest` refuses a shorter one when `serve` starts); a client that says
+  nothing is closed after ten seconds. The web client keeps the token in session
+  storage and takes it out of the address. The `Origin` check compares the header
+  with the request's own `Host`, so a page that rebinds its own name to the
+  server's address passes it; the token is what stops that page, and it is the
+  control the design names.
+- **Wheels.** A wheel's hash is checked against the lock file on download and again
+  in the realm before anything is written; the lock file is checked against its pin
+  every time the interpreter loads; entry names that would leave `site-packages` fail
+  the install; a library opened by `dlopen` or named as needed is counted against the
+  memory limit before it is read, and one that does not fit is refused through the
+  linker's own error path (existing tests). Cloudflare refuses a shared-library
+  wheel and any compiled package not built in. Since W2, nothing but the installer
+  writes where the linker looks. A program can still load a library it wrote under
+  `/workspace` by its path with `ctypes`; that is code it could run anyway.
+- **The evaluation port's inputs.** Tickets and commits are matched as full ids;
+  the Local evaluator takes a candidate only as one commit on its base, takes only
+  paths a proposal may change (`isProposablePath` refuses `.` and `..` segments),
+  writes each file from its blob and has the harness check it against its object id,
+  builds the base from its own repository with `git archive`, and installs with the
+  base's lockfile, so nothing of the candidate's runs during the install. A symlink
+  in the candidate arrives as a file holding the link's text. The CI evaluator takes
+  a run only of the configured workflow file, dispatched, on the default branch, and
+  the artifact download is redirected to a host with no credential bound.
+- **D19 in the verdict's text.** The reasons drop held-out task and arm names
+  (`describeForAgent`); W3 is about the numbers, not the names.
+- **`run_tests`.** A test that called every host call it could name, looked for
+  timers, the network and processes, and read a path outside its role's rules found
+  only `read`, answered as not there for that path; the engine's asynchronous host
+  call exists and is never answered (`evals/test/run-tests.test.ts`, commit
+  `11d5a64`).
+- **CI jobs and tokens.** No job in `ci.yml` names a secret, and the workflow's
+  token can only read; the new `cloudflare`, `wasmtime`, browser and budget steps run
+  the pull request's code with that token and nothing else. The labelling job runs on
+  `pull_request_target` with the base branch's code and checks out nothing from the
+  pull request. The evaluation's key is used only in the two harness steps.
+- **The Cloudflare realm.** The facet is loaded with `globalOutbound: null` and no
+  bindings, and refuses to start unless it has no bindings and the platform refuses
+  its own request with the platform's message (S6); turning text into code is refused
+  by the platform, so the route out of Pyodide that H1 uses on Node is closed there
+  (existing test). The egress Worker serves one caller origin with its own token, has
+  no route, and is the only Worker with the secrets and the network. The journal's
+  undo of uncommitted writes is tested in workerd (`journal.test.ts`); read, not
+  attacked.
+- **The wasmtime components.** The realm imports its database, the channel and WASI
+  without `wasi:http` or sockets; only the agent imports `wasi:http`, and its global
+  `fetch` is replaced at start by one that refuses, the original held by the egress
+  proxy's transport alone. Neither component is given a directory, an environment
+  variable or arguments; secrets are only the variables named with `--secret`.
+- **What each new host's realm can read.** Cloudflare: its own modules and its
+  facet's storage. wasmtime: its own database, and since W9 nothing else. The
+  browser and Deno were covered by the first pass.
+- **L4 on every host.** `checkDelegatedEgress` runs inside `parseConfig`, which every
+  host uses (Node, Deno, the browser, the Cloudflare agent object and egress Worker,
+  the wasmtime agent and the evaluation harness), so no host opens a configuration
+  that fails it; the shipped examples pass.
+
+### Not tried
+
+- The workflows themselves: nothing was run on GitHub, so W6's order, W7 and W10 are
+  read, not exercised.
+- The Cloudflare host on the platform: hibernation with a socket not yet admitted,
+  the Cache API from a facet, and whether Pyodide's foreign-function interface
+  reaches the facet's globals without turning text into code.
+- Older pnpm releases a candidate could name, and whether any of them ignores
+  `--ignore-scripts` or `--ignore-pnpmfile` (W6 removes the choice instead).
+- A live evaluation, so W3 was not shown end to end.
+- DNS rebinding in a browser against `serve` (reasoned above).
+- Programs on the wasmtime host, which has no executors yet.
+
+### Checks run (second pass)
+
+
+On this branch at `11d5a64` (the documents aside), on a machine that was quiet for
+these runs (load average about 1):
+
+- `pnpm -s typecheck`: clean. `node scripts/check-core.ts`: 112 files, no violations.
+- `pnpm run test`: 1012 of 1012.
+- `pnpm run test:deno`: 378 passed, 0 failed.
+- `pnpm run test:browser`: 130 of 130.
+- `pnpm run test:cloudflare`: 13 of 13.
+- `pnpm run test:wasmtime`: 6 of 6.
+- The Local evaluator's end-to-end test (`evals/test-node/evaluator-local.test.ts`,
+  part of `pnpm run test`) also passed alone after W4.
+- The scripted evaluation: 19 of 19 solved.
+- Each regression test above was run against the code before its fix and failed
+  there, except W4's (a function that did not exist) and W6's, whose test reads the
+  workflow and failed on the workflow before the change.
+- `pnpm run budgets` was not run.

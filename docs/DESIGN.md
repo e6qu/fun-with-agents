@@ -1603,9 +1603,14 @@ How the steps are carried out:
     candidate that changes anything a proposal may not change, checks each file
     against its object id, installs and runs both sides in processes of their own and
     writes the verdict, which the session later reads. A harness that stops without a
-    verdict is started again, three times at most. With `SameUser` isolation the
+    verdict is started again, three times at most. The agent's processes are given
+    `PATH` and no other variable: the harness was started with the session's
+    environment, which holds the session's secrets. With `SameUser` isolation the
     agent's processes run as the operator's user during the evaluation and could read
-    the held-out tasks; `OtherUser` runs them as another user, as CI does.
+    the held-out tasks, the operator's files and the session process's environment,
+    the repository's credential among them; `OtherUser` runs them as another user, as
+    CI does. Neither restricts their network, which is for the machine to do: CI cuts
+    it, and only there is the condition of 17.2 on the prompts assured.
 - **Submission.** A pull request is opened only when every aspect has a completed
   review, no blocking finding is unresolved, the report's claims audit passed, the
   trajectory audit found nothing, and the evidence is accepted (17.3). Rejected or
