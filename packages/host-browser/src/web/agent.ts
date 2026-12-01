@@ -265,7 +265,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   });
 
   const service = new ClientService(opened.session, fanout, { followQueueLimit: boot.followQueue, sandbox: { kind: 'Own' } });
-  const call = serveClient(service, (id, reply) => post({ kind: 'Reply', id, reply }));
+  const call = serveClient(service, (id, reply) => post({ kind: 'Reply', id, reply }), diagnostics);
   options.opened(opened.session, opened.workspace);
   return (message) => {
     if (message.kind === 'Call') call(message.id, message.call);

@@ -20,8 +20,8 @@ function refused(error: client.ClientError): ClientReply {
   return { kind: 'Refused', error: client.clientError.encode(error) };
 }
 
-/** Serves `service`. What is returned takes each call the page sends. */
-export function serveClient(service: ClientService, post: (id: number, reply: ClientReply) => void): (id: number, call: ClientCall) => void {
+/** Serves `service`. What is returned takes each call the page sends. `diagnostics` is told why a follow failed. */
+export function serveClient(service: ClientService, post: (id: number, reply: ClientReply) => void, diagnostics: (text: string) => void): (id: number, call: ClientCall) => void {
   const follows = new Map<number, Follow>();
 
   const pump = async (id: number, follow: Follow): Promise<void> => {
@@ -96,7 +96,12 @@ export function serveClient(service: ClientService, post: (id: number, reply: Cl
         const follow: Follow = { following: following.value, credit: call.credit, closed: false, wake: undefined };
         follows.set(id, follow);
         post(id, { kind: 'Ok', body: '' });
-        void pump(id, follow);
+        // A follow that fails is ended like one the session ended: the page follows again from what it has (A4).
+        pump(id, follow).catch((cause: unknown) => {
+          follows.delete(id);
+          diagnostics(`follow ${id} failed: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}`);
+          post(id, { kind: 'FollowEnded', error: '' });
+        });
         return;
       }
       case 'Credit': {
