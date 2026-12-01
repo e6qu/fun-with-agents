@@ -623,7 +623,7 @@ alone.
   them (P7).
 - **Not WASI 0.2.** The host is preview 1 only, as D5 says for v1.
 - **What the budget check measures, and what it found** (`scripts/budgets.ts`, on Node
-  26.13.1, on a shared 4-core machine):
+  26.13.1, Deno 2.9.6 and Chrome Headless Shell 158, on a shared 4-core machine):
 
   | Budget | Measured | Limit |
   |---|---|---|
@@ -631,15 +631,24 @@ alone.
   | Agent Worker script, browser host | 652.7 KB gzipped, not minified | 1 MB |
   | Agent Worker script, as a Cloudflare host would carry it | 304.9 KB gzipped, minified | 1 MB |
   | Filesystem page cache | 8 MiB, the setting in both shipped configurations | 8 MiB |
-  | Recovery, from start to ready, 10,000 events | 0.69 to 0.80 s over repeated runs | 1 s |
-  | Startup heap before first request | 19.72 MiB | baseline 19.72 MiB + 5% |
+  | Recovery, from start to ready, 10,000 events, Node host | 0.69 to 0.80 s over repeated runs; 0.70, 0.96 and 0.92 s in three runs while five other jobs loaded the machine | 1 s |
+  | Recovery, the same, Deno host | 0.28, 0.44 and 0.36 s in the same three runs | 1 s |
+  | Recovery, the same, browser host (Chromium) | 0.58, 0.67 and 0.55 s in the same three runs | 1 s |
+  | Startup heap before first request, Node host | 19.72 MiB when recorded; 20.05 MiB in each of the three runs | baseline 19.72 MiB + 5% |
+  | Startup heap, Deno host | 13.77 to 13.78 MiB | baseline 13.78 MiB + 5% |
+  | Startup heap, browser host, the agent's Worker | 3.62 MiB | baseline 3.62 MiB + 5% |
   | Workspace code on Cloudflare | not measured: no Cloudflare host | 10 MB |
   | Agent Durable Object steady heap | not measured: no Cloudflare host, and local workerd reports no isolate heap | 64 MB |
   | Workspace isolate heap | not measured: the same | 112 MB |
 
-  Heap and recovery on Deno and in a browser are not measured either: the
-  measurements run on Node. No budget is exceeded. Recovery is the closest to its
-  limit.
+  No budget is exceeded. Recovery on Node is the closest to its limit. The three runs
+  with the other hosts were made while five other jobs used the same four cores:
+  the calibration took about 1.05 s there against 0.35 s on the reference machine,
+  so every time was scaled by about a third, and the scaled Node figure moved from
+  0.70 to 0.96 s between runs. The scaling is least trustworthy at such a load;
+  on a quiet machine it gave 0.69 to 0.80 s. The Node heap is 0.33 MiB (1.7%) above
+  its baseline in all three runs, within the tolerance; the baseline was left as it
+  was recorded, and where the growth came from was not looked into.
 - **How the budget check reads 3.8 where 3.8 does not say.**
   - Sizes that travel are decimal (150 KB is 150,000 bytes) and compressed means
     gzip at its highest level. Memory is binary (8 MB is 8 MiB), as V5 measured it.
@@ -667,7 +676,40 @@ alone.
     0.5 s, most of it waiting for the realm process to start.
   - Startup heap is the heap in use in the agent's Node process with a new session
     open and nothing asked of it, after a forced collection, the median of three
-    processes. The realm is another process and is not counted.
+    processes. The realm is another process and is not counted. On Deno it is the
+    same, measured the same way (`process.memoryUsage().heapUsed` after `gc()`, with
+    `--v8-flags=--expose-gc`), the probe running with the permissions the launcher
+    gives the agent. In the browser it is the V8 heap of the agent's Worker, read with
+    the DevTools protocol that Chromium gives Playwright: `HeapProfiler.collectGarbage`
+    twice with a pause between, then `Runtime.getHeapUsage`, whose `usedSize` is the
+    isolate's heap in use, what `heapUsed` is on Node. The Worker's `ArrayBuffer`
+    memory (2.1 MiB: the binaries it fetched, database pages) and the browser's own
+    objects for it (0.04 MiB) are reported beside it and not counted, as Node's
+    external memory is not. `performance.measureUserAgentSpecificMemory` was not used:
+    it needs cross-origin isolation, which the host does not ask for (V3). On all
+    three hosts the model is the scripted one, so neither vendor's SDK is loaded; the
+    shipped agent Worker, with both SDKs, measured once at 5.20 MiB. The heap of the
+    agent's Worker before its session is opened is not read.
+  - Each host's heap has a baseline of its own in `scripts/budgets-baseline.json`,
+    with its runtime's version: the heaps of three runtimes are not comparable with
+    each other. The Deno and browser baselines were recorded with
+    `--record-heap-baseline` on this machine; a new major version of Deno or of the
+    Chromium that the pinned Playwright runs fails the check until a new baseline is
+    reviewed, as a new Node does.
+  - Recovery on Deno is measured as on Node: a session written by the probe on Deno,
+    reopened by a new Deno process nine times. In the browser the session is written
+    by the browser host itself, through the agent's Worker with the scripted model and
+    the realm's Worker, into a Chromium profile on disk; each of the nine timed runs is
+    a new Chromium on that profile, the same two origins, and the time is from the
+    start of the agent's Worker (`performance.now()` in it) to its `opened` callback,
+    which is after the session is assembled, the realm's Worker included. The three
+    sessions are written side by side, since only the reopening is timed. Writing the
+    browser's session took about 8 minutes on the loaded machine, against under 2 for
+    Node and Deno, which makes `pnpm run budgets` take 12 to 15 minutes here. The
+    calibration is Node's, and its ratio scales the three hosts alike.
+  - `pnpm run budgets` needs `deno` on PATH and the Chromium that the pinned
+    Playwright runs; without either it fails and says which. The CI job that runs it
+    installs both.
 - **Recovery time is scaled to a reference machine.** A budget in seconds means
   seconds on some machine, and 3.8 names none. `scripts/budgets-baseline.json` names
   one by how long a fixed piece of work takes on it (JSON, hashing and starting Node
@@ -894,7 +936,7 @@ alone.
   tried.
 - Of the host's scripts only the agent Worker's is held to a budget (the budget table
   above). The realm's is 6.5 MB as served, without the binaries, and no budget covers
-  it. Heap and recovery time in a browser are not measured.
+  it. Heap and recovery are measured in Chromium only, for the agent's Worker.
 - A WASI tool that never ends. On Node and Deno a test shows that the hard kill ends
   it and that a `sqlite3` database it was writing is whole afterwards; in the browser
   the hard kill is tested with a JavaScript program only.
@@ -929,5 +971,4 @@ came out of the Cloudflare spikes. No Cloudflare host is built until they are de
 
 ## Not started
 
-Cloudflare and wasmtime hosts; an evaluation run on a real model; heap and recovery
-budgets on the Deno and browser hosts.
+Cloudflare and wasmtime hosts; an evaluation run on a real model.
