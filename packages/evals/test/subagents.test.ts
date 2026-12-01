@@ -79,3 +79,25 @@ test('M4: a parent hands a task to a subagent, waits for it, and merges its veri
     await opened.workspace.terminate();
   }
 });
+
+test('M7, L4: a role a parent can start with tools may reach no host and carry no secret its parent cannot', async () => {
+  // The child's tools are narrowed to the lead's, but its requests leave as its own role. Were the
+  // implementer allowed a host the lead is not, the lead could reach it by spawning one.
+  const widened = JSON.parse(config);
+  const implementer = widened.roles.find((role: { name: string }) => role.name === 'implementer');
+  implementer.tools.push('web_fetch');
+  widened.egress.rules.push({ id: 'internal', roles: ['implementer'], host: 'internal.example.org', methods: ['GET'], pathPrefix: '/' });
+  widened.egress.bindings.push({ secret: 'model-key', hosts: ['internal.example.org'], attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: ['implementer'] });
+  let opened: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    opened = await open(tempDirectory('widened'), JSON.stringify(widened), scriptedProviderByAgent('anthropic', {}).provider);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    assert.match(message, /egress rule "internal" allows role "implementer" GET at internal\.example\.org, which role "lead" may not send/);
+    assert.match(message, /secret "model-key" is bound to internal\.example\.org for role "implementer" and not for role "lead"/);
+    return;
+  } finally {
+    await opened?.workspace.terminate();
+  }
+  assert.fail('a configuration that lets a child reach more than its parent was accepted');
+});
