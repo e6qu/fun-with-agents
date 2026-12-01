@@ -360,7 +360,16 @@ export class ProcessRunner {
       this.nested = settled(inside);
       return inside;
     }
-    const result = this.queue.then(() => this.nested).then(() => this.start(request, prelude));
+    return this.inTurn(() => this.start(request, prelude));
+  }
+
+  /**
+   * Does `work` in a turn of its own among the programs, so that none runs
+   * while it does: a wheel being unpacked into a layer, which a program would
+   * otherwise see half written (S10).
+   */
+  inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(() => this.nested).then(work);
     this.queue = settled(result);
     return result;
   }
