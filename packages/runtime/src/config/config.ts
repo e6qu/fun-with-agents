@@ -169,8 +169,9 @@ export type EvaluationMetric = 'SolveRate' | 'CostPerSolved' | 'TokensPerSolved'
 export interface EvaluationSelection {
   /**
    * The configuration the harness evaluates with, as a path in the harness's
-   * checkout. It is the evaluator's, never the agent's: its budget, egress
-   * rules and acceptance thresholds decide the evaluation.
+   * checkout (for `Local`, also an absolute path). It is the evaluator's, never
+   * the agent's: its budget, egress rules and acceptance thresholds decide the
+   * evaluation.
    */
   readonly config: string;
   readonly layers: NonEmptyArray<EvaluationLayer>;
@@ -844,9 +845,11 @@ function checkSelfImprovement(config: Config): readonly string[] {
 function checkEvaluator(evaluator: EvaluatorSettings, repository: RepositorySettings, config: Config): readonly string[] {
   const problems: string[] = [];
   const { suite } = evaluator;
-  const segments = suite.config.split('/');
-  if (suite.config.startsWith('/') || segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
-    problems.push(`selfImprovement.evaluator.suite.config "${suite.config}" must be a path inside the harness's checkout, such as examples/config.claude.json`);
+  // On the session's machine the operator may keep the evaluation's configuration anywhere the agent cannot write; in CI it is the default branch's.
+  const absolute = evaluator.kind === 'Local' && suite.config.startsWith('/');
+  const segments = (absolute ? suite.config.slice(1) : suite.config).split('/');
+  if ((suite.config.startsWith('/') && !absolute) || segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    problems.push(`selfImprovement.evaluator.suite.config "${suite.config}" must be a path inside the harness's checkout, such as examples/config.claude.json${evaluator.kind === 'Local' ? ', or an absolute path' : ''}`);
   }
   if (suite.arms.kind === 'Named' && suite.arms.names.some((name) => !/^[A-Za-z0-9_-]+$/.test(name))) problems.push('selfImprovement.evaluator.suite.arms names an arm that is not a name');
   if (evaluator.kind === 'GitHubActions') {
