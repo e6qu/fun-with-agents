@@ -15,8 +15,8 @@
  * threw, or an engine fault.
  */
 
-import { wasm } from '../wasm-api.ts';
-import type { WasmExportDescriptor, WasmImportDescriptor, WasmInstance, WasmMemory, WasmModule } from '../wasm-api.ts';
+import { wasm } from '../wasm-api/wasm-api.ts';
+import type { WasmExportDescriptor, WasmImportDescriptor, WasmInstance, WasmMemory, WasmModule } from '../wasm-api/wasm-api.ts';
 
 // ---------------------------------------------------------------------------
 // Public types
