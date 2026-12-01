@@ -7,6 +7,8 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
 import { Readable } from 'node:stream';
+import { err, ok } from '@fwa/core';
+import type { Result } from '@fwa/core';
 import { CLIENT_API_PREFIX, CLIENT_CHANNEL_PATH, MAX_CHANNEL_MESSAGE_BYTES } from '@fwa/runtime';
 import type { ChannelCarrier, ChannelClose, ChannelEnd } from '@fwa/runtime';
 import { acceptWebSocket } from '../websocket/websocket.ts';
@@ -39,16 +41,35 @@ export interface RunningServer {
   readonly close: () => Promise<void>;
 }
 
-function toRequest(incoming: IncomingMessage, authority: string, abort: AbortSignal): Request {
-  const headers = new Headers();
-  for (const [name, value] of Object.entries(incoming.headers)) {
-    if (value === undefined) continue;
-    for (const one of Array.isArray(value) ? value : [value]) headers.append(name, one);
+/**
+ * The request's URL, or why none can be made. node:http passes on targets and
+ * Host headers (`//[`, `a b`) that `URL` refuses, from anyone who reaches the
+ * port: thrown inside its listener, that would end the process.
+ */
+function requestUrl(target: string, authority: string): Result<URL, string> {
+  try {
+    return ok(new URL(target, `http://${authority}`));
+  } catch {
+    return err(`the target ${JSON.stringify(target)} with the host ${JSON.stringify(authority)} is not a URL`);
   }
+}
+
+/** The standard Request for an incoming one, or why there is none: `Request` also refuses some methods node:http lets through, such as TRACE. */
+function toRequest(incoming: IncomingMessage, authority: string, abort: AbortSignal): Result<Request, string> {
+  const url = requestUrl(incoming.url ?? '/', authority);
+  if (!url.ok) return url;
   const method = incoming.method ?? 'GET';
-  const url = new URL(incoming.url ?? '/', `http://${authority}`);
-  if (method === 'GET' || method === 'HEAD') return new Request(url, { method, headers, signal: abort });
-  return new Request(url, { method, headers, body: Readable.toWeb(incoming), duplex: 'half', signal: abort });
+  try {
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(incoming.headers)) {
+      if (value === undefined) continue;
+      for (const one of Array.isArray(value) ? value : [value]) headers.append(name, one);
+    }
+    if (method === 'GET' || method === 'HEAD') return ok(new Request(url.value, { method, headers, signal: abort }));
+    return ok(new Request(url.value, { method, headers, body: Readable.toWeb(incoming), duplex: 'half', signal: abort }));
+  } catch (cause) {
+    return err(`a ${method} request cannot be served: ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
 }
 
 async function send(response: Response, outgoing: ServerResponse): Promise<void> {
@@ -113,8 +134,14 @@ function handlerServer(options: HttpServerOptions): Server {
   return createServer((incoming, outgoing) => {
     const abort = new AbortController();
     outgoing.once('close', () => abort.abort());
+    const request = toRequest(incoming, incoming.headers.host ?? `${options.host}:${options.port}`, abort.signal);
+    if (!request.ok) {
+      outgoing.writeHead(400, { 'content-type': 'text/plain; charset=utf-8', connection: 'close' });
+      outgoing.end(`${request.error}\n`);
+      return;
+    }
     options
-      .handler(toRequest(incoming, incoming.headers.host ?? `${options.host}:${options.port}`, abort.signal))
+      .handler(request.value)
       .then((response) => send(response, outgoing))
       .catch((cause: unknown) => {
         options.diagnostics(`! ${incoming.method ?? 'GET'} ${incoming.url ?? '/'} failed: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}\n`);
@@ -185,7 +212,13 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
   // An upgraded socket has left the HTTP server's hands: closing the server does not end it.
   const upgraded = new Map<Socket, (code: number, reason: string) => void>();
   server.on('upgrade', (incoming: IncomingMessage, socket: Socket, head: Buffer) => {
-    const path = new URL(incoming.url ?? '/', 'http://upgrade').pathname;
+    const url = requestUrl(incoming.url ?? '/', 'upgrade');
+    if (!url.ok) {
+      const body = `${url.error}\n`;
+      socket.end(`HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+      return;
+    }
+    const path = url.value.pathname;
     if (path !== CLIENT_CHANNEL_PATH) {
       socket.end(`HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nthere is no WebSocket at ${path}\n`);
       return;
