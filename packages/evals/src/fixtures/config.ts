@@ -415,7 +415,8 @@ export function exampleConfig(options: ExampleOptions): string {
           perRole: [...agentRoles, ...sendingRoles].map((role) => ({ role, budget: { requests: 2000, bytes: 500_000_000, spend: 50_000_000 } })),
         },
         maxRedirects: 3,
-        maxResponseBytes: 10_000_000,
+        // Room for the largest wheel a test installs: scipy's is 14 MB.
+        maxResponseBytes: 32_000_000,
       },
       secrets: {
         // In a browser that holds its own keys they are in the app origin's storage; everywhere else, in the environment of the process that runs the egress proxy.

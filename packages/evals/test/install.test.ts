@@ -6,8 +6,10 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { WorkspacePath } from '@fwa/core';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
-import { log, open, settled, tempDirectory, toolResults } from './support.ts';
+import { log, mainState, open, readFile, settled, tempDirectory, toolResults } from './support.ts';
+import type { Opened } from './support.ts';
 
 const config = exampleConfig(DEFAULT_EXAMPLE);
 const BASE = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
@@ -22,14 +24,15 @@ function cached(name: string): Uint8Array {
   return readFileSync(file);
 }
 
-/** A network that knows one wheel. Everything it is asked for is noted. */
-function wheelNetwork(body: (wheel: Uint8Array) => Uint8Array = (wheel) => wheel): { readonly fetch: typeof fetch; readonly seen: string[] } {
+/** A network that knows the wheels named. Everything it is asked for is noted. */
+function wheelNetwork(body: (wheel: Uint8Array) => Uint8Array = (wheel) => wheel, wheels: readonly string[] = [WHEEL]): { readonly fetch: typeof fetch; readonly seen: string[] } {
   const seen: string[] = [];
   const network: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     seen.push(`${request.method} ${request.url}`);
-    if (request.url !== `${BASE}${WHEEL}`) return new Response('not found', { status: 404 });
-    return new Response(body(cached(WHEEL)), { status: 200, headers: { 'content-type': 'application/zip' } });
+    const name = wheels.find((wheel) => request.url === `${BASE}${wheel}`);
+    if (name === undefined) return new Response('not found', { status: 404 });
+    return new Response(body(cached(name)), { status: 200, headers: { 'content-type': 'application/zip' } });
   };
   return { fetch: network, seen };
 }
@@ -64,6 +67,76 @@ test('S10, M2: the agent installs numpy through the egress proxy and uses it fro
     assert.equal(records[0]!.caller.kind, 'Tool');
     assert.deepEqual(records[0]!.rule, { kind: 'Matched', id: 'python-wheels' });
     assert.equal(records[0]!.host, 'cdn.jsdelivr.net');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+/** The size of a file in the main agent's layer. */
+async function stat(opened: Opened, path: string): Promise<number> {
+  const parsed = WorkspacePath.parse(path);
+  if (!parsed.ok) throw new Error(`not a path: ${path}`);
+  const reply = await opened.workspace.fs({ kind: 'Stat', layer: mainState(opened).layer, path: parsed.value });
+  if (reply.kind !== 'Statted') throw new Error(`could not stat ${path}: ${reply.kind}`);
+  return reply.info.size;
+}
+
+const SCIPY = 'scipy-1.18.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl';
+const OPENBLAS = 'libopenblas-0.3.31.zip';
+
+test('S10, M2: the agent installs scipy, whose compiled modules load the OpenBLAS its wheel carries, and solves a linear system', async () => {
+  const program = [
+    'import numpy as np, scipy.linalg',
+    'a = np.array([[3.0, 1.0], [1.0, 2.0]])',
+    'print([round(v, 9) for v in scipy.linalg.solve(a, np.array([9.0, 8.0])).tolist()])',
+    'print(np.allclose(scipy.linalg.inv(a) @ a, np.eye(2)), round(float(scipy.linalg.det(a)), 9))',
+  ].join('\n');
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('i1', 'install', { packages: ['scipy'] })),
+    reply(call('p1', 'run_python', { code: program })),
+    reply(say('Done.')),
+  ]);
+  const network = wheelNetwork(undefined, [WHEEL, SCIPY]);
+  const opened = await open(tempDirectory('install-scipy'), config, scripted.provider, network.fetch, KEYS);
+  try {
+    opened.session.send('Solve a linear system with scipy.', 'Next');
+    await settled(opened, 240_000);
+    assert.equal(toolResults(scripted.requests[1]!.items)[0], 'Ok: numpy 2.4.6: installed\nscipy 1.18.0: installed');
+    assert.equal(toolResults(scripted.requests[2]!.items)[1], 'Ok: stdout:\n[2.0, 3.0]\nTrue 5.0\n');
+    assert.deepEqual(network.seen, [`GET ${BASE}${WHEEL}`, `GET ${BASE}${SCIPY}`], 'numpy first, as scipy needs it');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('S10: a wheel the lock file marks as a shared library is installed where the linker finds it by name, and used through ctypes', async () => {
+  const program = [
+    'import ctypes',
+    'lib = ctypes.CDLL("libopenblas.so")',
+    'lib.cblas_ddot.restype = ctypes.c_double',
+    'x = (ctypes.c_double * 3)(1, 2, 3)',
+    'print(lib.cblas_ddot(3, x, 1, x, 1))',
+  ].join('\n');
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('p0', 'run_python', { code: program })),
+    reply(call('i1', 'install', { packages: ['libopenblas'] })),
+    reply(call('p1', 'run_python', { code: program })),
+    reply(call('i2', 'install', { packages: ['libopenblas'] })),
+    reply(say('Done.')),
+  ]);
+  const network = wheelNetwork(undefined, [OPENBLAS]);
+  const opened = await open(tempDirectory('install-library'), config, scripted.provider, network.fetch, KEYS);
+  try {
+    opened.session.send('Call OpenBLAS.', 'Next');
+    await settled(opened, 120_000);
+    assert.match(toolResults(scripted.requests[1]!.items)[0]!, /OSError: could not load dynamic lib: libopenblas\.so/, 'not there before it is installed');
+    assert.equal(toolResults(scripted.requests[2]!.items)[1], 'Ok: libopenblas 0.3.31: installed');
+    assert.equal(toolResults(scripted.requests[3]!.items)[2], 'Ok: stdout:\n14.0\n');
+    assert.equal(toolResults(scripted.requests[4]!.items)[3], 'Ok: libopenblas 0.3.31: already installed');
+    assert.deepEqual(network.seen, [`GET ${BASE}${OPENBLAS}`]);
+    // In the layer's site-packages, under its own directory, with the same record as any wheel.
+    assert.equal(await readFile(opened, `/.agent/site-packages/.installed-wheels/${OPENBLAS}`), '');
+    assert.ok((await stat(opened, '/.agent/site-packages/.shared-libraries/libopenblas.so')) > 6_000_000);
   } finally {
     await opened.workspace.terminate();
   }

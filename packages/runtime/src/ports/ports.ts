@@ -31,7 +31,7 @@ import type {
   Sha256,
   ToolInvocation,
 } from '@fwa/core';
-import type { WheelUnpackReply } from '@fwa/python/install';
+import type { WheelTarget, WheelUnpackReply } from '@fwa/python/install';
 import type { GitReply, GitRequest } from '@fwa/tools/git';
 
 // --- Store ----------------------------------------------------------------------
@@ -158,7 +158,7 @@ export interface Workspace {
   /** `order` is the result's place among those returned to this run (T6). */
   readonly hostReturn: (execution: ExecutionId, index: number, order: number, result: HostCallResult) => void;
   readonly kill: (execution: ExecutionId) => void;
-  /** Unpacks a wheel, already downloaded, into the layer's `site-packages` (S10). */
+  /** Unpacks a wheel, already downloaded, into the layer's `site-packages` or its directory of shared libraries (S10). */
   readonly installWheel: (request: WheelInstallRequest) => Promise<WheelUnpackReply>;
   /** The file side of the git tools: unpacks a fetched pack, or builds the commit a push sends (24.1). */
   readonly git: (request: GitRequest) => Promise<GitReply>;
@@ -169,6 +169,8 @@ export interface WheelInstallRequest {
   readonly fileName: string;
   /** The hash the interpreter's lock file gives for the wheel; the realm checks the bytes against it. */
   readonly sha256: Sha256;
+  /** Where the lock file says the wheel is unpacked. */
+  readonly target: WheelTarget;
   readonly wheel: Uint8Array;
 }
 

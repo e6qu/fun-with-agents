@@ -529,7 +529,7 @@
       ]
     },
     "maxRedirects": 3,
-    "maxResponseBytes": 10000000
+    "maxResponseBytes": 32000000
   },
   "secrets": {
     "store": "AppOriginStorage",
