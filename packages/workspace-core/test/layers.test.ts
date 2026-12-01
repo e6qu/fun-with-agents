@@ -7,6 +7,7 @@ import {
   owningLayer,
   planRemoval,
   planRewind,
+  planSharedRewind,
   planSquash,
   resolveEntry,
 } from '../src/index.ts';
@@ -143,4 +144,15 @@ test('rewind refuses to drop a layer that something else is built on', () => {
   // Forks from the target itself are no obstacle: the target stays.
   const forkedAtTarget = [shape(3, false, 0), shape(2, true, 1), shape(1, true, 4)];
   assert.deepEqual(planRewind(forkedAtTarget, key(1)), { kind: 'Drop', layers: [3, 2] });
+});
+
+test('a rewind of a shared working tree keeps, off its chain, the layers another session forked from (section 28)', () => {
+  // Layer 3 has a fork of its own besides the layer above it: the tree goes back to 1, and 3 and 2 stay for that fork.
+  const forkedBetween = [shape(4, false, 0), shape(3, true, 2), shape(2, true, 1), shape(1, true, 1)];
+  assert.deepEqual(planSharedRewind(forkedBetween, key(1)), { kind: 'Restore', dropped: [4], kept: [3, 2] });
+  // Nothing forked between: everything above the target goes, as an ordinary rewind would.
+  const plain = [shape(4, false, 0), shape(3, true, 1), shape(2, true, 1), shape(1, true, 1)];
+  assert.deepEqual(planSharedRewind(plain, key(2)), { kind: 'Restore', dropped: [4, 3], kept: [] });
+  assert.deepEqual(planSharedRewind(plain, key(4)), { kind: 'NotAnAncestor' });
+  assert.deepEqual(planSharedRewind(plain, key(9)), { kind: 'NotAnAncestor' });
 });

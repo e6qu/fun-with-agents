@@ -198,3 +198,28 @@ export function planRewind(chain: readonly LayerShape[], to: LayerKey): RewindPl
   }
   return { kind: 'Drop', layers: dropped.map((layer) => layer.key) };
 }
+
+export type SharedRewindPlan =
+  /**
+   * `dropped`, top first, go; `kept` stay in the database, off the tree's
+   * chain, because something else is built on them. Neither includes `to`.
+   */
+  | { readonly kind: 'Restore'; readonly dropped: readonly LayerKey[]; readonly kept: readonly LayerKey[] }
+  | { readonly kind: 'NotAnAncestor' };
+
+/**
+ * The rewind of a sandbox's shared working tree (section 28): it is never
+ * refused because another session's subagent forked from a layer above `to`.
+ * The tree moves back to `to` all the same; from the top down, each layer
+ * above `to` that nothing else is built on is dropped, and from the first one
+ * that has another child, it and the layers below it stay where they are for
+ * what was forked from them. `chain` is top first.
+ */
+export function planSharedRewind(chain: readonly LayerShape[], to: LayerKey): SharedRewindPlan {
+  const index = chain.findIndex((layer) => layer.key === to);
+  if (index < 1) return { kind: 'NotAnAncestor' };
+  const above = chain.slice(0, index);
+  const firstKept = above.findIndex((layer, position) => layer.children > (position === 0 ? 0 : 1));
+  const cut = firstKept < 0 ? above.length : firstKept;
+  return { kind: 'Restore', dropped: above.slice(0, cut).map((layer) => layer.key), kept: above.slice(cut).map((layer) => layer.key) };
+}

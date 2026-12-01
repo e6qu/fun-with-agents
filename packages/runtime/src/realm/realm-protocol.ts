@@ -30,6 +30,12 @@ export interface MountPiece {
 
 export type RealmRequestBody =
   | { readonly kind: 'Fs'; readonly request: FsRequest }
+  /**
+   * A `Snapshot` or `Rewind` of the working tree the sessions of a named
+   * sandbox share (section 28), done so the tree keeps its layer id. Sent by
+   * the sandbox process alone, in place of the `Fs` request a session made.
+   */
+  | { readonly kind: 'SharedTree'; readonly request: FsRequest }
   /** `prelude` is the script that defines the program's `tools` object (section 10). */
   | { readonly kind: 'Exec'; readonly request: ExecRequest; readonly prelude: string }
   /** `order` is the result's place among those returned to this run; the realm gives them to the program in that order (T6). */
@@ -64,6 +70,8 @@ export type RealmMessageBody =
   /** Sent once, when the realm has opened its database and checked its own containment (S6). */
   | { readonly kind: 'Ready'; readonly root: LayerId; readonly database: 'Created' | 'Opened' }
   | { readonly kind: 'FsDone'; readonly reply: FsReply }
+  /** The answer to `SharedTree`: the reply, and the paths a rewind changed back (at most some of them, and how many). */
+  | { readonly kind: 'SharedTreeDone'; readonly reply: FsReply; readonly undone: { readonly paths: readonly WorkspacePath[]; readonly total: number } }
   /** The program has started to run; until now it waited its turn. Its time limit counts from here. Not a final answer. */
   | { readonly kind: 'Started' }
   /** A running program asks for a tool call. Not a final answer to its request. */
@@ -93,6 +101,7 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
   id: integer,
   body: tagged<RealmRequestBody, 'kind'>('kind', {
     Fs: { request: wire.fsRequest },
+    SharedTree: { request: wire.fsRequest },
     Exec: { request: wire.execRequest, prelude: string },
     HostReturn: { execution: wire.effectId, index: integer, order: integer, result: wire.hostCallResult },
     Kill: { execution: wire.effectId },
@@ -110,6 +119,7 @@ export const realmMessage: Codec<RealmMessage> = fields<RealmMessage>({
   body: tagged<RealmMessageBody, 'kind'>('kind', {
     Ready: { root: wire.layerId, database: oneOf(['Created', 'Opened']) },
     FsDone: { reply: wire.fsReply },
+    SharedTreeDone: { reply: wire.fsReply, undone: fields({ paths: list(wire.workspacePath), total: integer }) },
     Started: {},
     HostCall: { index: integer, tool: string, args: payload },
     ProcessDone: {

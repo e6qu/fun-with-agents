@@ -8,7 +8,7 @@
 
 import { spawn } from 'node:child_process';
 import { RealmClient } from '@fwa/runtime';
-import type { OpenedRealm } from '@fwa/runtime';
+import type { OpenedRealm, RealmLinkEvents } from '@fwa/runtime';
 import { onLines } from './lines.ts';
 import { realmOptions } from './realm-options.ts';
 import type { RealmOptions } from './realm-options.ts';
@@ -30,6 +30,45 @@ export interface NodeWorkspaceOptions {
 export type NodeWorkspace = RealmClient;
 export type Opened = OpenedRealm;
 
+/** A realm process as its starter holds it: its input, and the kill. */
+export interface RealmProcess {
+  readonly send: (line: string) => void;
+  readonly kill: () => void;
+}
+
+/**
+ * Starts a realm process confined as the runtime says (section 11). A
+ * session starts its own this way, and so does a named sandbox's process
+ * (section 28): the realm and its confinement are the same in both.
+ */
+export function startRealmProcess(host: RuntimeHost, realm: RealmOptions, events: RealmLinkEvents, diagnostics: (text: string) => void): RealmProcess {
+  const args = [...host.confinement(realm), host.realmModule, realmOptions.encode(realm)];
+  // The realm inherits nothing from its starter's environment: no secret can reach it that way (section 11).
+  const child = spawn(host.binary, args, { env: host.environment(realm), stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stderr?.on('data', (chunk: Buffer) => diagnostics(chunk.toString('utf8')));
+  if (child.stdout === null) throw new Error('the realm has no output channel');
+  onLines(child.stdout, events.line, () => undefined);
+  let ended = false;
+  const end = (detail: string): void => {
+    if (ended) return;
+    ended = true;
+    events.ended(detail);
+  };
+  child.on('exit', (code, signal) => end(signal ?? `exit code ${code}`));
+  // The process could not be started at all.
+  child.on('error', (cause) => end(cause.message));
+  // A realm that has ended takes no more input; a write to its closed pipe is not an error of the starter's.
+  child.stdin?.on('error', () => undefined);
+  return {
+    send: (line) => {
+      if (!ended) child.stdin?.write(`${line}\n`);
+    },
+    kill: () => {
+      child.kill('SIGKILL');
+    },
+  };
+}
+
 export const NodeWorkspace = {
   /** Starts the realm and waits until it reports that it is contained and ready. */
   open(options: NodeWorkspaceOptions): Promise<Opened> {
@@ -38,30 +77,9 @@ export const NodeWorkspace = {
       hardKillGraceMs: options.hardKillGraceMs,
       diagnostics: options.diagnostics,
       start: (events) => {
-        const host = options.host;
-        const args = [...host.confinement(options.realm), host.realmModule, realmOptions.encode(options.realm)];
-        // The realm inherits nothing from the agent's environment: no secret can reach it that way (section 11).
-        const child = spawn(host.binary, args, { env: host.environment(options.realm), stdio: ['pipe', 'pipe', 'pipe'] });
-        child.stderr?.on('data', (chunk: Buffer) => options.diagnostics(chunk.toString('utf8')));
-        if (child.stdout === null) throw new Error('the realm has no output channel');
-        onLines(child.stdout, events.line, () => undefined);
-        let ended = false;
-        const end = (detail: string): void => {
-          if (ended) return;
-          ended = true;
-          events.ended(detail);
-        };
-        child.on('exit', (code, signal) => end(signal ?? `exit code ${code}`));
-        // The process could not be started at all.
-        child.on('error', (cause) => end(cause.message));
-        return {
-          send: (line) => {
-            child.stdin?.write(`${line}\n`);
-          },
-          kill: () => {
-            child.kill('SIGKILL');
-          },
-        };
+        const realm = startRealmProcess(options.host, options.realm, events, options.diagnostics);
+        // The realm is this session's own sandbox: leaving it is ending it.
+        return { send: realm.send, kill: realm.kill, leave: realm.kill };
       },
     });
   },

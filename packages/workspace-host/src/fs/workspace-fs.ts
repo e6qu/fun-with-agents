@@ -67,6 +67,7 @@ import {
   planReplace,
   planResize,
   planRewind,
+  planSharedRewind,
   planSquash,
   planWrite,
   rebasePath,
@@ -118,6 +119,22 @@ export interface WorkspaceFsOptions {
   /** Layers in a chain, the writable one included, before the oldest are squashed. At least 2. */
   readonly maxLayerDepth: number;
 }
+
+/**
+ * What a snapshot or a rewind of a sandbox's shared working tree answers
+ * (section 28): the reply its session sees, and, for a rewind, the paths it
+ * changed back, at most `SHARED_UNDONE_SHOWN` of them, and how many there were.
+ */
+export interface SharedTreeReply {
+  readonly reply: FsReply;
+  readonly undone: { readonly paths: readonly WorkspacePath[]; readonly total: number };
+}
+
+/** How many of the paths a rewind of a shared tree changed back are named to the sessions that share it. */
+export const SHARED_UNDONE_SHOWN = 50;
+
+/** A public id no layer can have (it is not a `LayerId`), held for an instant while two layers trade ids. */
+const TRADING = '~';
 
 export interface LayerInfo {
   readonly id: LayerId;
@@ -324,6 +341,38 @@ export class WorkspaceFs {
 
   /** Performs one request as one transaction and makes it durable. A failed request changes nothing. */
   handle(request: FsRequest): FsReply {
+    return this.once(request, () => this.perform(request));
+  }
+
+  /**
+   * A snapshot or a rewind of the working tree a sandbox's sessions share
+   * (section 28), done so that the tree keeps its layer id and no session's
+   * view of it moves. A snapshot seals what the tree holds under a new id and
+   * the tree goes on, empty, above it. A rewind puts the tree back on `to`
+   * whatever another session forked from in between: what nothing is built on
+   * is dropped, and the rest stays in the database off the tree's chain. Any
+   * other request is not one of these and throws.
+   */
+  handleShared(request: FsRequest): SharedTreeReply {
+    let undone: SharedTreeReply['undone'] = { paths: [], total: 0 };
+    const reply = this.once(request, () => {
+      switch (request.kind) {
+        case 'Snapshot':
+          return this.snapshotShared(request.layer, request.label);
+        case 'Rewind': {
+          const done = this.rewindShared(request.layer, request.to);
+          if (!done.ok) return done;
+          undone = done.value.undone;
+          return ok(done.value.reply);
+        }
+        default:
+          throw new Error(`${request.kind} is not an operation on a shared working tree`);
+      }
+    });
+    return { reply, undone };
+  }
+
+  private once(request: FsRequest, perform: () => FsResult<FsReply>): FsReply {
     this.flushDirty();
     let reply: FsReply;
     try {
@@ -334,7 +383,7 @@ export class WorkspaceFs {
           const before = this.repliedTo(key.value);
           if (before.kind === 'Some') return { kind: 'Commit', value: before.value };
         }
-        const result = this.perform(request);
+        const result = perform();
         if (!result.ok) return { kind: 'Rollback', value: { kind: 'FsFailed', error: result.error } };
         // The answer is stored in the transaction that does the work: both happen or neither does.
         if (key.kind === 'Some') this.remember(key.value, result.value);
@@ -1655,6 +1704,47 @@ export class WorkspaceFs {
   private flushDirty(): void {
     if (this.dirty.size === 0) return;
     for (const page of [...this.dirty.values()]) this.flushPage(page);
+  }
+
+  // ------------------------------------------------------- shared working tree
+
+  private snapshotShared(tree: LayerId, label: string): FsResult<FsReply> {
+    const chain = this.writableChain(tree);
+    if (!chain.ok) return chain;
+    this.seal(chain.value.top);
+    const opened = this.openLayer(chain.value.top, label);
+    if (!opened.ok) return opened;
+    // The layer that holds what was sealed answers to the new id, and the new writable one to the tree's.
+    this.renameLayer(tree, TRADING);
+    this.renameLayer(opened.value, tree);
+    this.renameLayer(TRADING, opened.value);
+    return ok({ kind: 'Snapshotted', sealed: opened.value, opened: tree });
+  }
+
+  private rewindShared(tree: LayerId, toId: LayerId): FsResult<SharedTreeReply> {
+    const chain = this.writableChain(tree);
+    if (!chain.ok) return chain;
+    const to = this.layerById(toId);
+    if (to.kind === 'None') return err({ kind: 'LayerNotFound', layer: toId });
+    const plan = planSharedRewind(this.shapes(chain.value), to.value.key);
+    if (plan.kind === 'NotAnAncestor') return err({ kind: 'NotAnAncestor', layer: toId, of: tree });
+    // A writable layer has no children, so the tree's own layer is always the first to go.
+    if (plan.dropped[0] !== chain.value.top) return err({ kind: 'LayerHasChildren', layer: tree });
+    const changed = this.changesSince(chain.value, to.value.key)
+      .flatMap(fileChanges)
+      .map((change) => change.path);
+    const label = this.layerByKey(chain.value.top).label;
+    const dropped = plan.dropped.map((key) => this.layerByKey(key).id).filter((id) => id !== tree);
+    for (const key of plan.dropped) this.dropLayer(key);
+    const opened = this.openLayer(to.value.key, label);
+    if (!opened.ok) return opened;
+    this.renameLayer(opened.value, tree);
+    return ok({ reply: { kind: 'Rewound', opened: tree, dropped }, undone: { paths: changed.slice(0, SHARED_UNDONE_SHOWN), total: changed.length } });
+  }
+
+  private renameLayer(from: string, to: string): void {
+    this.sql('UPDATE layers SET public_id = ? WHERE public_id = ?').run([to, from]);
+    this.chains.clear();
   }
 
   // ------------------------------------------------------------------ layers

@@ -191,10 +191,13 @@ function realmStarter(control: Port, config: Config, diagnostics: (text: string)
       control.postMessage({ kind: 'Start', generation: mine, init }, [channel.port2, sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, ...wasiTools.map((tool) => tool.wasm)]);
     };
     start().catch((cause: unknown) => end(cause instanceof Error ? cause.message : 'the realm could not be started'));
+    // The frame ends the Worker and says so; `ended` follows from its report.
+    const kill = (): void => control.postMessage({ kind: 'Kill', generation: mine });
     return {
       send: (line) => channel.port1.postMessage(line),
-      // The frame ends the Worker and says so; `ended` follows from its report.
-      kill: () => control.postMessage({ kind: 'Kill', generation: mine }),
+      kill,
+      // The realm is this session's own sandbox: leaving it is ending it.
+      leave: kill,
     };
   };
 }

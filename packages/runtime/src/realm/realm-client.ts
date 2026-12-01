@@ -31,6 +31,12 @@ export interface RealmLink {
   readonly send: (line: string) => void;
   /** Ends the realm at once, whatever it is doing. `ended` follows. */
   readonly kill: () => void;
+  /**
+   * Ends this client's link to the realm. Where the realm is the session's
+   * own, that is ending the realm, as `kill`; where it is a named sandbox's,
+   * other sessions use (section 28), the realm stays. `ended` follows.
+   */
+  readonly leave: () => void;
 }
 
 /** Starts a realm, confined as section 11 requires on this host. */
@@ -68,6 +74,8 @@ export interface OpenedRealm {
 export class RealmClient implements Workspace {
   private readonly options: RealmClientOptions;
   private realm: Promise<Realm>;
+  /** The last start failed: the next request starts one again, rather than every later one failing as it did. */
+  private retry = false;
   private nextId = 1;
 
   private constructor(options: RealmClientOptions, realm: Promise<Realm>) {
@@ -136,8 +144,20 @@ export class RealmClient implements Workspace {
 
   private async current(): Promise<Realm> {
     for (;;) {
+      if (this.retry) {
+        this.retry = false;
+        this.realm = RealmClient.spawn(this.options).then((ready) => ready.realm);
+      }
       const pending = this.realm;
-      const realm = await pending;
+      let realm: Realm;
+      try {
+        realm = await pending;
+      } catch (cause) {
+        // A realm that could not be started fails this request. A named sandbox's process can be started
+        // again by its user (section 28), so the next request tries again instead of failing as this one did.
+        if (this.realm === pending) this.retry = true;
+        throw cause;
+      }
       if (realm.alive) return realm;
       // Recovery of the realm is reopening its database (23.1). Several requests can find it dead at
       // once: only the first starts a new one, and the rest wait for that one.
@@ -248,14 +268,18 @@ export class RealmClient implements Workspace {
     void this.request({ kind: 'Kill', execution }, () => undefined).catch(() => undefined);
   }
 
-  /** Kills the realm. There is no gentler way to stop it (K1). */
+  /**
+   * Kills the realm when it is the session's own; there is no gentler way to
+   * stop it (K1). A named sandbox's realm is left running for the other
+   * sessions in it, and only this session's link to it ends (section 28).
+   */
   async terminate(): Promise<void> {
     const realm = await this.realm.catch(() => undefined);
     if (realm === undefined || !realm.alive) return;
-    // Resolves once the realm has gone, so nothing sent afterwards can reach the one that is ending.
+    // Resolves once the link has gone, so nothing sent afterwards can reach the realm that is ending.
     await new Promise<void>((resolve) => {
       realm.onEnd.push(resolve);
-      realm.link.kill();
+      realm.link.leave();
     });
   }
 }

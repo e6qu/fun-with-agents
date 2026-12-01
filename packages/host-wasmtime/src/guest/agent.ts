@@ -96,14 +96,17 @@ function realmStarter(config: Config): StartRealm {
       ),
       watched,
     );
+    const kill = (): void => {
+      killRealm();
+      queueMicrotask(() => watched.ended('the realm was killed'));
+    };
     return {
       send: (line) => {
         if (!over) deliver(sendToRealm(line), watched);
       },
-      kill: () => {
-        killRealm();
-        queueMicrotask(() => watched.ended('the realm was killed'));
-      },
+      kill,
+      // The realm is this session's own sandbox: leaving it is ending it.
+      leave: kill,
     };
   };
 }
