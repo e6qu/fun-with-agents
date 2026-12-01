@@ -252,3 +252,23 @@ test('requests made together after the realm ended are served by one new realm',
     await restarted.workspace.terminate();
   }
 });
+
+test('K1: telling an ended realm to kill a program, or a result for one, starts no new realm', async () => {
+  const other = tempDirectory('realm-ended');
+  const ended = await NodeWorkspace.open(workspaceOptions(other, prelude));
+  const realms = (): number =>
+    spawnSync('ps', ['--ppid', String(process.pid), '-o', 'args='], { encoding: 'utf8' })
+      .stdout.split('\n')
+      .filter((line) => line.includes(other)).length;
+  try {
+    await ended.workspace.terminate();
+    assert.equal(realms(), 0);
+    const execution = must(EffectId.parse(`main#${++execCounter}:exec`));
+    ended.workspace.kill(execution);
+    ended.workspace.hostReturn(execution, 0, 0, { kind: 'Returned', content: textPayload('"r"') });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(realms(), 0, 'a realm that has ended runs no program to tell');
+  } finally {
+    await ended.workspace.terminate();
+  }
+});
