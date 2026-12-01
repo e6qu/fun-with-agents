@@ -310,6 +310,7 @@ export const program: Codec<Program> = tagged<Program, 'kind'>('kind', {
   Shell: { command: string },
   Index: { language: oneOf(['TypeScript', 'Python']), files: list(workspacePath), within: optional(effectId) },
   Plugin: { module: workspacePath, tool: string, input: string },
+  Wasi: { tool: string, args: list(string), stdin: string },
 });
 
 export const processLimits: Codec<ProcessLimits> = fields<ProcessLimits>({

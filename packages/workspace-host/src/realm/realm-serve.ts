@@ -21,6 +21,8 @@ export interface RealmServeOptions {
   readonly fs: WorkspaceFs;
   readonly quickjs: WasmModule;
   readonly python: Option<PythonAssets>;
+  /** The WASI tools `run_command` may run, by command name. The host has checked each against its pin (S8). */
+  readonly wasiTools: ReadonlyMap<string, Uint8Array>;
   readonly sitePackages: WorkspacePath;
   readonly workspaceMount: WorkspacePath;
   readonly typescriptCompiler: Option<() => string>;
@@ -61,6 +63,7 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
     fs,
     quickjs: options.quickjs,
     python: options.python,
+    wasiTools: options.wasiTools,
     sitePackages,
     workspaceMount: options.workspaceMount,
     typescriptCompiler: options.typescriptCompiler,
@@ -133,6 +136,22 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
           send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the git request failed' });
           options.end();
         }
+        return;
+      // The host's own requests (design 16, X2). One that cannot be done throws, which is answered as a fault.
+      case 'StageMounts':
+        fs.stageMounts(body.mounts);
+        send(request.id, { kind: 'Done' });
+        return;
+      case 'StageFiles':
+        fs.stageFiles(body.pieces.map((piece) => ({ path: piece.path, offset: piece.offset, bytes: piece.content.bytes, end: piece.end })));
+        send(request.id, { kind: 'Done' });
+        return;
+      case 'CommitMounts':
+        fs.commitMounts();
+        send(request.id, { kind: 'Done' });
+        return;
+      case 'MountOverlays':
+        send(request.id, { kind: 'Overlays', paths: fs.mountOverlays(body.mounts, body.limit) });
         return;
     }
   };

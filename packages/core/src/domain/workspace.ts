@@ -166,7 +166,14 @@ export type Program =
    * in the workspace, `input` the call's arguments as JSON text. Only the
    * plugin tools start one, after the plugin's declared needs have been checked.
    */
-  | { readonly kind: 'Plugin'; readonly module: WorkspacePath; readonly tool: string; readonly input: string };
+  | { readonly kind: 'Plugin'; readonly module: WorkspacePath; readonly tool: string; readonly input: string }
+  /**
+   * One run of a WASI tool (D5, 7.4): `tool` names a binary of the host, never
+   * a file in the workspace. `args` are its arguments after its name, and
+   * `stdin` is what it reads as standard input. The shell runs the same tools
+   * by name; this is the same run without a command line to parse.
+   */
+  | { readonly kind: 'Wasi'; readonly tool: string; readonly args: readonly string[]; readonly stdin: string };
 
 export interface ProcessLimits {
   readonly wallMs: Count;

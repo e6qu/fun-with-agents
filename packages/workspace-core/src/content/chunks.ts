@@ -7,6 +7,13 @@ import { hashBytes, Sha256 } from '@fwa/core';
 
 export const CHUNK_SIZE = 262144;
 
+/**
+ * The most content one request may bring for a mount that is being replaced
+ * (design 16): what crosses to the realm at once is bounded, whatever the
+ * mounts hold in all.
+ */
+export const MOUNT_PIECE_BYTES = 4 * CHUNK_SIZE;
+
 export function chunkCount(size: number): number {
   return Math.ceil(size / CHUNK_SIZE);
 }
@@ -41,6 +48,15 @@ export function contentHash(chunkHashes: readonly Sha256[]): Sha256 {
     joined.set(digestBytes(hash), index * 32);
   });
   return hashBytes(joined);
+}
+
+/** The content hash a file has when it holds exactly `content`. */
+export function hashContent(content: Uint8Array): Sha256 {
+  const hashes: Sha256[] = [];
+  for (let start = 0; start < content.length; start += CHUNK_SIZE) {
+    hashes.push(hashBytes(content.subarray(start, Math.min(content.length, start + CHUNK_SIZE))));
+  }
+  return contentHash(hashes);
 }
 
 // Reading a byte range.

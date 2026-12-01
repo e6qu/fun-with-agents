@@ -17,7 +17,8 @@ import type { EgressProxy, EgressUsageSnapshot, Transport } from '@fwa/egress';
 import { SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import { ClientService, NoticeFanout, RealmClient, sqlStore } from '@fwa/runtime';
 import type { Config, ModelProvider, OpenedRealm, Session, StartRealm, Telemetry, Timers } from '@fwa/runtime';
-import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent } from '../messages.ts';
+import { wasiToolPins } from '@fwa/wasm-tools';
+import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPath } from '../messages.ts';
 import type { FromAgent, RealmInit, ToAgent } from '../messages.ts';
 import { serveClient } from './client-serve.ts';
 import { RELAY_TOKEN_NAME, appOriginSecrets, readSecret, writeSecret } from './secrets.ts';
@@ -169,6 +170,7 @@ function realmStarter(control: Port, config: Config, diagnostics: (text: string)
         ownBytes(PATHS.pyodideLock),
         ownBytes(PATHS.typescript),
       ]);
+      const wasiTools = await Promise.all(wasiToolPins.map(async (tool) => ({ name: tool.name, wasm: await ownBytes(wasiToolPath(tool.name)) })));
       const init: RealmInit = {
         pageCacheBytes: config.filesystem.pageCacheBytes,
         maxFileBytes: config.filesystem.maxFileBytes,
@@ -182,8 +184,9 @@ function realmStarter(control: Port, config: Config, diagnostics: (text: string)
         pyodideStdlib,
         pyodideLock,
         typescript,
+        wasiTools,
       };
-      control.postMessage({ kind: 'Start', generation: mine, init }, [channel.port2, sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript]);
+      control.postMessage({ kind: 'Start', generation: mine, init }, [channel.port2, sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, ...wasiTools.map((tool) => tool.wasm)]);
     };
     start().catch((cause: unknown) => end(cause instanceof Error ? cause.message : 'the realm could not be started'));
     return {
@@ -247,6 +250,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
       if (notice.kind === 'Fault') diagnostics(`core fault in ${notice.actor}: ${notice.detail}`);
       fanout.publish(notice);
     },
+    diagnostics,
     // Nothing in a page can ask for an evaluation, so a configuration in the `propose` mode does not open here.
     evaluation: none,
   });

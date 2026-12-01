@@ -1,0 +1,116 @@
+--- a/main.c
++++ b/main.c
+@@ -30,7 +30,9 @@
+ #include <locale.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifndef __wasi__
+ #include <signal.h>
++#endif
+ #include "awk.h"
+ 
+ extern	char	**environ;
+@@ -55,6 +57,12 @@
+ 
+ size_t	awk_mb_cur_max = 1;
+ 
++/*
++ * WASI 0.1 has no signals, so no handler is installed for SIGFPE. awk checks
++ * for division by zero itself ("division by zero"), and other floating point
++ * errors give inf or nan, as they do wherever the signal is not raised.
++ */
++#ifndef __wasi__
+ static noreturn void fpecatch(int n
+ #ifdef SA_SIGINFO
+ 	, siginfo_t *si, void *uc
+@@ -101,6 +109,7 @@
+ #endif
+ 	    );
+ }
++#endif /* !__wasi__ */
+ 
+ /* Can this work with recursive calls?  I don't think so.
+ void segvcatch(int n)
+@@ -146,7 +155,9 @@
+ 		  cmdname);
+ 		exit(1);
+ 	}
+-#ifdef SA_SIGINFO
++#ifdef __wasi__
++	/* no signals: see fpecatch above */
++#elif defined(SA_SIGINFO)
+ 	{
+ 		struct sigaction sa;
+ 		sa.sa_sigaction = fpecatch;
+--- a/run.c
++++ b/run.c
+@@ -36,7 +36,9 @@
+ #include <time.h>
+ #include <sys/types.h>
+ #include <sys/stat.h>
++#ifndef __wasi__
+ #include <sys/wait.h>
++#endif
+ #include "awk.h"
+ #include "awkgram.tab.h"
+ 
+@@ -2107,6 +2109,10 @@
+ 		break;
+ 	case FSYSTEM:
+ 		fflush(stdout);		/* in case something is buffered already */
++#ifdef __wasi__
++		/* WASI 0.1 cannot start a process. Failing is better than a status the program would trust. */
++		FATAL("system() is not available: this awk is a WebAssembly module and cannot run commands");
++#else
+ 		estatus = status = system(getsval(x));
+ 		if (status != -1) {
+ 			if (WIFEXITED(status)) {
+@@ -2121,6 +2127,7 @@
+ 				estatus = 0;
+ 		}
+ 		/* else estatus was set to -1 */
++#endif /* !__wasi__ */
+ 		u = estatus;
+ 		break;
+ 	case FRAND:
+@@ -2300,10 +2307,13 @@
+ 	} else if (a == APPEND) {
+ 		fp = fopen(s, "a");
+ 		m = GT;	/* so can mix > and >> */
+-	} else if (a == '|') {	/* output pipe */
+-		fp = popen(s, "w");
+-	} else if (a == LE) {	/* input pipe */
+-		fp = popen(s, "r");
++	} else if (a == '|' || a == LE) {	/* output pipe, input pipe */
++#ifdef __wasi__
++		/* WASI 0.1 cannot start a process, so there is nothing to pipe to or from. */
++		FATAL("pipes are not available: this awk is a WebAssembly module and cannot run \"%s\"", s);
++#else
++		fp = popen(s, a == '|' ? "w" : "r");
++#endif
+ 	} else if (a == LT) {	/* getline <file */
+ 		fp = strcmp(s, "-") == 0 ? stdin : fopen(s, "r");	/* "-" is stdin */
+ 	} else	/* can't happen */
+@@ -2354,8 +2364,10 @@
+ 		if (files[i].fp == stdin || files[i].fp == stdout ||
+ 		    files[i].fp == stderr)
+ 			stat = freopen("/dev/null", "r+", files[i].fp) == NULL;
++#ifndef __wasi__
+ 		else if (files[i].mode == '|' || files[i].mode == LE)
+ 			stat = pclose(files[i].fp) == -1;
++#endif
+ 		else
+ 			stat = fclose(files[i].fp) == EOF;
+ 		if (stat)
+@@ -2391,9 +2403,11 @@
+ 		if (files[i].fp == stdin || files[i].fp == stdout ||
+ 		    files[i].fp == stderr)
+ 			continue;
++#ifndef __wasi__
+ 		if (files[i].mode == '|' || files[i].mode == LE)
+ 			stat = pclose(files[i].fp) == -1;
+ 		else
++#endif
+ 			stat = fclose(files[i].fp) == EOF;
+ 		if (stat)
+ 			WARNING("i/o error occurred while closing %s", files[i].fname);

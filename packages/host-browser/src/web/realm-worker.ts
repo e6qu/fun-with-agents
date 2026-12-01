@@ -10,13 +10,13 @@
 // the agent's origin.
 
 import { transformSync } from 'amaro';
-import { LayerId, Millis, none, some } from '@fwa/core';
+import { LayerId, Millis, none, sha256Hex, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { wire } from '@fwa/codec';
 import { loadPythonAssets } from '@fwa/python';
 import { realmMessage } from '@fwa/runtime';
 import type { RealmMessageBody } from '@fwa/runtime';
-import { compileQuickJs } from '@fwa/wasm-tools';
+import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
 import { WorkspaceFs } from '@fwa/workspace-host';
 import { programStripper, serveRealm } from '@fwa/workspace-host/realm';
 import { PATHS, readRealmInit } from '../messages.ts';
@@ -129,6 +129,21 @@ async function main(init: RealmInit, appOrigin: string, send: (id: number, body:
   const assets = await loadPythonAssets({ wasm: new Uint8Array(init.pyodideWasm), stdlib: new Uint8Array(init.pyodideStdlib), lock: new Uint8Array(init.pyodideLock) });
   if (!assets.ok) throw new Error(`the Python interpreter could not be loaded: ${assets.error.kind}`);
 
+  // The tools are this build's own, each with the hash the build pins: a binary that is another, or one more
+  // or one fewer than the build has, stops the realm before any program runs (S8). Each is compiled when it
+  // is first run: the memory ceiling of that run is part of the compiled module.
+  const wasiTools = new Map<string, Uint8Array>();
+  for (const tool of init.wasiTools) {
+    const pin = wasiToolPins.find((entry) => entry.name === tool.name);
+    if (pin === undefined) throw new Error(`options: ${tool.name} is not a tool of this build`);
+    if (wasiTools.has(tool.name)) throw new Error(`options: the tool ${tool.name} is named twice`);
+    const bytes = new Uint8Array(tool.wasm);
+    const actual = sha256Hex(bytes);
+    if (actual !== pin.sha256) throw new Error(`the tool ${tool.name} is not the pinned binary: expected sha256 ${pin.sha256}, found ${actual}`);
+    wasiTools.set(tool.name, bytes);
+  }
+  for (const pin of wasiToolPins) if (!wasiTools.has(pin.name)) throw new Error(`options: the tool ${pin.name} was not given`);
+
   // The compiler's source is some megabytes and most sessions never index: it is decoded when first asked for.
   let compilerSource: Option<string> = none;
   const typescriptCompiler = (): string => {
@@ -142,6 +157,7 @@ async function main(init: RealmInit, appOrigin: string, send: (id: number, body:
     fs,
     quickjs,
     python: some(assets.value),
+    wasiTools,
     sitePackages: sitePackages.value,
     workspaceMount: workspaceMount.value,
     typescriptCompiler: some(typescriptCompiler),

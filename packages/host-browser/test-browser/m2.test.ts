@@ -78,6 +78,23 @@ test('M2 on the browser: the agent writes, runs and tests JavaScript; calls from
   assert.equal(log.filter((event) => event.kind === 'policy_denied' && ref(event).kind === 'Code').length, 1);
 });
 
+test("D5 on the browser: awk and sqlite3 run in the realm's Worker, directly and from the shell, on the workspace's files", { timeout: 180_000 }, async () => {
+  const { first } = await run([
+    reply(call('w1', 'write_file', { path: 'sales.csv', content: 'north,3\nsouth,4\nnorth,5\n' })),
+    // Without the shell: the awk program reaches the tool exactly as given.
+    reply(call('w2', 'run_command', { command: 'awk', args: ['-F,', '{ sum[$1] += $2 } END { print sum["north"], sum["south"] }', 'sales.csv'] })),
+    // The database is a file in the workspace, there for the next run.
+    reply(call('w3', 'run_command', { command: 'sqlite3', args: ['sales.db', "create table t(region, n); insert into t values ('north', 8), ('south', 4);"] })),
+    reply(call('w4', 'shell', { command: 'sqlite3 sales.db "select region from t order by n desc" | awk \'NR == 1 { print "top " $1 }\'' })),
+    reply(call('w5', 'run_command', { command: 'cc', args: [] })),
+    reply(say('Done.')),
+  ]);
+  assert.equal((await toolResults(page, first + 2))[1], 'Ok: stdout:\n8 4\n');
+  assert.equal((await toolResults(page, first + 4))[3], 'Ok: stdout:\ntop north\n');
+  // P7: a command this host does not have is refused by name, with the ones it has.
+  assert.match((await toolResults(page, first + 5))[4] ?? '', /cc.*awk, sqlite3/s);
+});
+
 test('M2 on the browser: the agent writes, runs and tests Python', { timeout: 180_000 }, async () => {
   const tests = [
     'import sys, unittest',

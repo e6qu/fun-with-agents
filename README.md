@@ -12,14 +12,14 @@ of truth; [docs/STATUS.md](docs/STATUS.md) says which parts are implemented.
 | Package | What it is |
 |---|---|
 | `core`, `codec` | The pure agent: domain types, `step` and `apply`, policy, run bounds, loop checks, context assembly, the directory and workflow actors; and the codecs for every wire shape |
-| `workspace-core`, `workspace-host` | The filesystem on SQLite with copy-on-write layers, and the process runner for QuickJS and Pyodide |
+| `workspace-core`, `workspace-host` | The filesystem on SQLite with copy-on-write layers, and the process runner for QuickJS, Pyodide and the WASI tools |
 | `egress` | The egress proxy: rules, secret attachment by destination, scanning, redaction, budgets |
 | `facts` | The fact graph: typed triples, a registered vocabulary, queries and the map view |
 | `codemode`, `self` | Code-mode stubs and prelude; the self-manifest and bug records |
 | `runtime` | The imperative shell every host shares: actor runner, session, configuration |
 | `tools`, `ext` | Built-in tools; the hook runner |
 | `provider-anthropic`, `provider-openai` | The two model adapters, each on its vendor's official SDK |
-| `python`, `wasm-tools` | Pyodide with a SQLite-backed filesystem; QuickJS built from source |
+| `python`, `wasm-tools` | Pyodide with a SQLite-backed filesystem; QuickJS and the WASI tools (`awk`, `sqlite3`) built from source, and the WASI host they run on |
 | `host-node` | The Node and Deno host: store, confined sandbox process, command line, HTTP server |
 | `host-cloudflare` | Spikes for the Cloudflare assumptions, run in local workerd. No host yet |
 | `ui-web` | The web client: a fold from events to what is shown, the graph layout, and the page |
@@ -44,7 +44,7 @@ Inside a package, `src/` holds `index.ts` and one directory per concern:
 | `ext` | `extensions`, `hooks`, `mcp` |
 | `self` | `manifest`, `protected-paths`, `proposal`, `review` |
 | `python` | `runtime`, `install` |
-| `wasm-tools` | `quickjs`, `plugin` |
+| `wasm-tools` | `quickjs`, `plugin`, `wasi` |
 | `facts` | `pure`, `indexers`, `store` |
 | `evals` | `scripted`, `fixtures`, `drivers`; and `protected/` beside `src/` for the harness, graders and tasks |
 | `ui-web` | `pure`, `dom` |

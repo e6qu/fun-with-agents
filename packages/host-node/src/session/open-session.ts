@@ -12,6 +12,7 @@ import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egre
 import { openNodeSqlStore } from '@fwa/facts/node';
 import type { Config, EvaluationPort, ModelProvider, Session, SessionNotice, SessionToolHost, Telemetry } from '@fwa/runtime';
 import type { ToolRegistry } from '@fwa/tools';
+import { wasiToolPins } from '@fwa/wasm-tools';
 import { SITE_PACKAGES, assembleSession, hostToolRegistry, parseSessionConfig } from './assemble-session.ts';
 import { NodeWorkspace } from '../realm/node-workspace.ts';
 import { nodeTimers } from './ports.ts';
@@ -98,6 +99,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
           quickjsWasm: quickjsPath,
           python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },
           typescript: { kind: 'Compiler', source: typescriptSource },
+          wasiTools: wasiToolPins.map((tool) => ({ name: tool.name, wasm: join(repoRoot, `packages/wasm-tools/dist/${tool.name}.wasm`), sha256: tool.sha256 })),
           sitePackages: SITE_PACKAGES,
           workspaceMount: config.workingDirectory,
         },
@@ -109,6 +111,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
     providers: options.providers,
     telemetry: options.telemetry,
     notify: options.notify,
+    diagnostics: options.diagnostics,
     evaluation: options.evaluation,
   });
 }

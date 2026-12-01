@@ -9,13 +9,13 @@
 // the next request starts a fresh realm on the same database.
 
 import { none, octetPayload, some } from '@fwa/core';
-import type { ExecRequest, FsReply, FsRequest, HostCallResult, LayerId } from '@fwa/core';
+import type { ExecRequest, FsReply, FsRequest, HostCallResult, LayerId, WorkspacePath } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import type { WheelUnpackReply } from '@fwa/python/install';
 import type { GitReply, GitRequest } from '@fwa/tools/git';
 import type { HostCallRequest, ProcessResult, WheelInstallRequest, Workspace } from '../ports/ports.ts';
 import { realmMessage, realmRequest } from './realm-protocol.ts';
-import type { RealmMessageBody, RealmRequestBody } from './realm-protocol.ts';
+import type { MountPiece, MountPlan, RealmMessageBody, RealmRequestBody } from './realm-protocol.ts';
 
 /** What the client is told about one realm it started. */
 export interface RealmLinkEvents {
@@ -77,12 +77,10 @@ export class RealmClient implements Workspace {
 
   /** Starts the realm and waits until it reports that it is contained and ready. */
   static async open(options: RealmClientOptions): Promise<OpenedRealm> {
-    const started = RealmClient.spawn(options);
-    const workspace = new RealmClient(
-      options,
-      started.then((ready) => ready.realm),
-    );
-    const ready = await started;
+    // Awaited before anything is built on it: a realm that refuses to start is this call's one
+    // failure, not also a second promise that nobody holds.
+    const ready = await RealmClient.spawn(options);
+    const workspace = new RealmClient(options, Promise.resolve(ready.realm));
     return { workspace, root: ready.root, database: ready.database };
   }
 
@@ -205,6 +203,40 @@ export class RealmClient implements Workspace {
     // itself where it can; it is killed from here as well, so that on every host the next request finds a
     // fresh realm on what was committed (K1).
     await this.terminate();
+    throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
+  }
+
+  // The four requests below are for the host that opens a session (design 16, X2). They are not part of the
+  // `Workspace` port, so nothing an agent asks for can reach them.
+
+  private async mountStep(body: RealmRequestBody): Promise<void> {
+    const reply = await this.request(body, () => undefined);
+    if (reply.kind === 'Done') return;
+    throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
+  }
+
+  /** Starts a replacement of these mounts. What an earlier one staged and did not commit is dropped. */
+  stageMounts(mounts: readonly MountPlan[]): Promise<void> {
+    return this.mountStep({ kind: 'StageMounts', mounts });
+  }
+
+  /** Brings content for the mounts being replaced, at most `MOUNT_PIECE_BYTES` of it. No layer shows it yet. */
+  stageFiles(pieces: readonly MountPiece[]): Promise<void> {
+    return this.mountStep({ kind: 'StageFiles', pieces });
+  }
+
+  /** Puts everything staged in place of what the base layer holds at the mounts, all of it or none. */
+  commitMounts(): Promise<void> {
+    return this.mountStep({ kind: 'CommitMounts' });
+  }
+
+  /**
+   * The paths at or under these mounts that a layer above the base holds, at
+   * most `limit` of them. None, when the mounts are read-only as they should be.
+   */
+  async mountOverlays(mounts: readonly WorkspacePath[], limit: number): Promise<readonly WorkspacePath[]> {
+    const reply = await this.request({ kind: 'MountOverlays', mounts, limit }, () => undefined);
+    if (reply.kind === 'Overlays') return reply.paths;
     throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
   }
 

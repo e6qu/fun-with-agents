@@ -5,7 +5,7 @@
 // the build is made of, from files on Node and Deno, from the app origin in
 // the browser. Nothing here touches a file, a process or the network.
 
-import { SessionId, WorkspacePath, none, some, textPayload } from '@fwa/core';
+import { SessionId, WorkspacePath, none, some } from '@fwa/core';
 import type { Identity, LayerId, Option } from '@fwa/core';
 import { generatePrelude, generateStubs } from '@fwa/codemode';
 import type { EgressProxy, EgressUsageSnapshot } from '@fwa/egress';
@@ -17,10 +17,11 @@ import { PYODIDE_PINS, parsePyodideLock } from '@fwa/python/install';
 import { DIRECTORY, Session, configCodec, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedUsage, systemGraphs, systemOneDecisions } from '@fwa/runtime';
 import type { Config, EvaluationPort, ModelProvider, OpenedRealm, RealmClient, SessionNotice, SessionToolHost, Store, Telemetry, Timers } from '@fwa/runtime';
 import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
-import type { SourceFile } from '@fwa/self';
+import type { DocumentFile, SourceFile } from '@fwa/self';
 import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, gitTools, installTools, memoryTools, toolSearch } from '@fwa/tools';
 import type { BuiltinTool, ToolRegistry } from '@fwa/tools';
-import { compileQuickJs, quickJsVersion, quickJsWasmSha256 } from '@fwa/wasm-tools';
+import { compileQuickJs, quickJsVersion, quickJsWasmSha256, wasiToolPins } from '@fwa/wasm-tools';
+import { settleBuildMounts } from './self-mount.ts';
 
 /** This build's own tools, apart from the search over the whole manifest. */
 function ownTools(): readonly BuiltinTool<SessionToolHost>[] {
@@ -58,6 +59,7 @@ const EXEC_TOOLS = [
   'run_code',
   'run_python',
   'shell',
+  'run_command',
   'install',
   'git_fetch',
   'git_push',
@@ -106,6 +108,8 @@ export interface AssembleOptions {
   readonly providers: readonly ModelProvider[];
   readonly telemetry: Telemetry;
   readonly notify: (notice: SessionNotice) => void;
+  /** Told what an operator should see and no agent does: here, that a session's mounts changed builds. */
+  readonly diagnostics: (text: string) => void;
   /**
    * Where a proposal's evaluation evidence comes from (17.3, X13). A session
    * whose `selfImprovement.mode` is `propose` does not open without one.
@@ -138,8 +142,12 @@ function workspacePath(text: string): WorkspacePath {
   throw new Error(`not a workspace path: ${text}`);
 }
 
-/** Fills a new workspace: the working tree's directories, the `/self` mount and the `/tools` stubs. */
-async function populate(workspace: RealmClient, layer: LayerId, config: Config, manifestJson: string, self: SelfSources, stubs: readonly { path: string; text: string }[]): Promise<void> {
+/**
+ * The directories a new workspace needs beside its read-only mounts: the
+ * working tree's, and those the core itself writes into or reads from, where a
+ * missing one would fail the first note or plan.
+ */
+async function makeDirectories(workspace: RealmClient, layer: LayerId, config: Config): Promise<void> {
   const made = new Set<string>(['/']);
   const ensure = async (directory: string): Promise<void> => {
     if (made.has(directory)) return;
@@ -148,20 +156,9 @@ async function populate(workspace: RealmClient, layer: LayerId, config: Config, 
     if (reply.kind === 'FsFailed' && reply.error.kind !== 'AlreadyExists') throw new Error(`could not create ${directory}: ${reply.error.kind}`);
     made.add(directory);
   };
-  const write = async (path: string, text: string): Promise<void> => {
-    await ensure(parentOf(path));
-    const reply = await workspace.fs({ kind: 'Write', layer, path: workspacePath(path), content: textPayload(text), mode: 'CreateOrOverwrite' });
-    if (reply.kind === 'FsFailed') throw new Error(`could not write ${path}: ${reply.error.kind}`);
-  };
-  for (const directory of [config.workingDirectory, '/.agent/offload', '/.agent/site-packages', '/self/runtime', '/tools']) await ensure(directory);
-  // The directories the core itself writes into or reads from: a missing one would fail the first note or plan.
+  for (const directory of [config.workingDirectory, '/.agent/offload', SITE_PACKAGES]) await ensure(directory);
   if (config.memory.kind === 'Directory') await ensure(config.memory.path);
   if (config.compaction.mode === 'Handoff') await ensure(config.compaction.planDirectory);
-  // Indented, so it can be read a part at a time.
-  await write('/self/manifest.json', JSON.stringify(JSON.parse(manifestJson), null, 2));
-  await write('/self/docs/DESIGN.md', self.design);
-  for (const source of self.sources) await write(`/self/src/${source.path}`, source.text);
-  for (const stub of stubs) await write(stub.path, stub.text);
 }
 
 /**
@@ -207,17 +204,20 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
   const egress = options.egress(withCatalogueUsage(recordedUsage(store, config), listed));
   const tools = sessionRegistry(mcpTools(await remoteTools(config, store, egress, identity), { name: identity.name, version: identity.version }), selfImprovementToolNames(config.selfImprovement.mode));
 
+  const documents: DocumentFile[] = [{ name: 'DESIGN.md', text: options.self.design }];
   const manifest = buildManifest({
     identity,
     packages: [...options.self.packages],
     executors: [
       { name: 'quickjs', version: quickJsVersion, sha256: quickJsWasmSha256 },
       { name: 'pyodide', version: PYODIDE_PINS.version, sha256: PYODIDE_PINS.wasm },
+      // The WASI tools (D5): each binary is part of what this build runs, so each is in its identity.
+      ...wasiToolPins.map((tool) => ({ name: tool.name, version: tool.version, sha256: tool.sha256 })),
     ],
     tools: tools.descriptors,
     pythonPackages: [],
     configShape: configCodec.shape,
-    documents: ['DESIGN.md'],
+    documents,
     sources: [...options.self.sources],
   });
   const manifestJson = selfManifestCodec.encode(manifest);
@@ -226,8 +226,17 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
   const prelude = generatePrelude(callable);
 
   const opened = await options.openWorkspace(() => prelude);
-  if (opened.database === 'Created') {
-    await populate(opened.workspace, opened.root, config, manifestJson, options.self, generateStubs(callable));
+  try {
+    // Before any agent runs, on every host: `/self` is the running build's, or the session is not opened (X2).
+    await settleBuildMounts(
+      { workspace: opened.workspace, root: opened.root, store, now: timers.now, diagnostics: options.diagnostics },
+      { manifest, manifestJson, documents, sources: options.self.sources, stubs: generateStubs(callable) },
+      () => makeDirectories(opened.workspace, opened.root, config),
+    );
+  } catch (cause) {
+    // Nothing else holds the realm yet, and a caller that is refused a session has nothing to close.
+    await opened.workspace.terminate();
+    throw cause;
   }
 
   const hooks = createHookRunner({

@@ -40,6 +40,7 @@ import type {
 import {
   applyEdit,
   CHUNK_SIZE,
+  MOUNT_PIECE_BYTES,
   chunkCount,
   chunkLength,
   commonAncestor,
@@ -125,6 +126,30 @@ export interface LayerInfo {
   readonly label: string;
   readonly createdAt: Millis;
 }
+
+/** A mount that is to be replaced: see `WorkspaceFs.stageMounts`. */
+export interface MountPlan {
+  /** The directory that is replaced. Its parent must exist. */
+  readonly path: WorkspacePath;
+  /** Directories to make that hold no file. The directories of a file are made as they are needed. */
+  readonly directories: readonly WorkspacePath[];
+}
+
+/** A run of the bytes of one file of a mount that is being replaced: see `WorkspaceFs.stageFiles`. */
+export interface MountPiece {
+  readonly path: WorkspacePath;
+  /** Where in the file the bytes start. */
+  readonly offset: number;
+  readonly bytes: Uint8Array;
+  /** Whether the file ends with these bytes. */
+  readonly end: 'More' | 'Last';
+}
+
+/**
+ * Where the rows of a mount that is being replaced wait. Layer keys are
+ * assigned by SQLite from 1, so no layer has this one and no chain names it.
+ */
+const STAGING = 0;
 
 const FILE_MODE = 0o644;
 const DIRECTORY_MODE = 0o755;
@@ -238,6 +263,8 @@ export class WorkspaceFs {
   private readonly chains = new Map<LayerId, Chain>();
   private readonly dirty = new Map<string, DirtyPage>();
   private zeroHash: Option<Sha256> = none;
+  /** The mounts being replaced, while a replacement is under way. */
+  private staged: Option<readonly WorkspacePath[]> = none;
 
   private constructor(options: WorkspaceFsOptions) {
     if (!Number.isSafeInteger(options.pageCacheBytes) || options.pageCacheBytes < 2 * CHUNK_SIZE) {
@@ -286,6 +313,11 @@ export class WorkspaceFs {
       if (found !== expected) throw new Error(`workspace database has ${key} = ${found}, this build needs ${expected}`);
     }
     if (fs.layers().length === 0) throw corrupt('it has no layers');
+    // A replacement of the mounts that was cut short left rows no layer shows. They are of no use to anyone now.
+    fs.store.transaction<true>(() => {
+      fs.clearStaging();
+      return { kind: 'Commit', value: true };
+    });
     fs.store.commit();
     return fs;
   }
@@ -358,6 +390,197 @@ export class WorkspaceFs {
 
   cacheStats(): PageCacheStats {
     return this.cache.stats();
+  }
+
+  /**
+   * Starts a replacement of what the base layer holds at each of these mounts
+   * (design 16, X2). The content follows in `stageFiles`, a bounded amount in
+   * each call, and `commitMounts` puts all of it in place at once: after a
+   * crash every mount is as it was, or every one is new.
+   *
+   * Until then the new trees are rows under `STAGING`, the key of no layer, so
+   * no layer shows them. Each call is one transaction, durable when it
+   * returns; what a replacement that was never committed left behind is
+   * dropped here and when the workspace is next opened.
+   *
+   * For the host that opens the workspace. No request of an agent leads here.
+   */
+  stageMounts(mounts: readonly MountPlan[]): void {
+    this.staging(() => {
+      this.clearStaging();
+      const roots: WorkspacePath[] = [];
+      for (const mount of mounts) {
+        const root = mount.path;
+        if (root === '/') throw new Error('the root of the workspace is not a mount');
+        for (const other of roots) {
+          if (other === root || WorkspacePath.within(root, other) || WorkspacePath.within(other, root)) {
+            throw new Error(`the mounts ${other} and ${root} are not apart`);
+          }
+        }
+        roots.push(root);
+        this.putEntry(STAGING, root, { kind: 'Directory', mode: DIRECTORY_MODE, mtime: this.now() });
+        for (const directory of mount.directories) this.stageDirectory(roots, directory);
+      }
+      return some(roots);
+    });
+  }
+
+  /**
+   * Adds content to the mounts being replaced: at most `MOUNT_PIECE_BYTES` in
+   * one call. A file comes whole, or as pieces in order, each but the last
+   * holding whole chunks. A piece that does not fit throws, and with it the
+   * replacement is over: nothing of it can be committed.
+   */
+  stageFiles(pieces: readonly MountPiece[]): void {
+    const total = pieces.reduce((sum, piece) => sum + piece.bytes.length, 0);
+    this.staging((mounts) => {
+      const roots = mounts();
+      if (total > MOUNT_PIECE_BYTES) throw new Error(`${total} bytes were given at once; a request may bring ${MOUNT_PIECE_BYTES} to a mount`);
+      for (const piece of pieces) this.stagePiece(roots, piece);
+      return some(roots);
+    });
+  }
+
+  /**
+   * Puts what was staged in place of what the base layer holds at the mounts,
+   * in one transaction that is durable when this returns.
+   *
+   * The base layer is the one every other layer is built on, so every layer
+   * shows the new trees. It is written whether or not it is sealed: such a
+   * mount holds what the running build brings, which is no part of what a
+   * snapshot keeps. No layer above the base may hold anything under it; the
+   * policy that makes a mount read-only sees to that, and this refuses when
+   * one does.
+   */
+  commitMounts(): void {
+    this.staging((mounts) => {
+      const roots = mounts();
+      const unfinished = this.sql(
+        `SELECT path FROM entry_chunks AS c WHERE layer_id = ? AND seq = 0
+         AND NOT EXISTS (SELECT 1 FROM entries AS e WHERE e.layer_id = c.layer_id AND e.path = c.path) LIMIT 1`,
+      ).get([STAGING]);
+      if (unfinished.kind === 'Some') throw new Error(`${textAt(unfinished.value, 0)} was not given to its end`);
+      const base = this.baseChain();
+      for (const root of roots) {
+        const [above] = this.mountOverlays([root], 1);
+        if (above !== undefined) throw new Error(`a layer above the base holds ${above}: the mount ${root} cannot be replaced beneath it`);
+        if (this.find(base, root).kind === 'Present') {
+          const removed = this.remove(base, root, true);
+          if (!removed.ok) throw new Error(`could not clear ${root}: ${removed.error.kind}`);
+        }
+        const parent = this.parentDirectory(base, root);
+        if (!parent.ok) throw new Error(`the mount ${root} has no directory to be in: ${parent.error.kind}`);
+      }
+      // The staged rows become the base layer's. A chunk's count of references does not change: its row only moves.
+      this.sql('UPDATE entries SET layer_id = ? WHERE layer_id = ?').run([base.top, STAGING]);
+      this.sql('UPDATE entry_chunks SET layer_id = ? WHERE layer_id = ?').run([base.top, STAGING]);
+      return none;
+    });
+  }
+
+  /**
+   * The paths at or under these mounts that a layer other than the base holds
+   * an entry for, in order, at most `limit` of them. A read-only mount has
+   * none: what an agent sees there is then exactly what the base holds.
+   */
+  mountOverlays(mounts: readonly WorkspacePath[], limit: number): readonly WorkspacePath[] {
+    const base = this.baseChain();
+    const found = new Set<WorkspacePath>();
+    for (const mount of mounts) {
+      // Every path beneath the mount sorts between "<mount>/" and "<mount>0": "0" is the character after "/".
+      const rows = this.sql(
+        'SELECT DISTINCT path FROM entries WHERE layer_id NOT IN (?, ?) AND (path = ? OR (path >= ? AND path < ?)) ORDER BY path LIMIT ?',
+      ).all([base.top, STAGING, mount, `${mount}/`, `${mount}0`, limit]);
+      for (const row of rows) {
+        const path = textAt(row, 0);
+        if (!WorkspacePath.is(path)) throw corrupt(`an entry is at "${path}", which is not a path`);
+        found.add(path);
+      }
+    }
+    return [...found].sort().slice(0, limit);
+  }
+
+  private baseChain(): Chain {
+    const rows = this.sql(`SELECT ${LAYER_COLUMNS} FROM layers WHERE parent_id IS NULL`).all([]).map(parseLayer);
+    const [base] = rows;
+    if (base === undefined || rows.length !== 1) throw corrupt(`it has ${rows.length} layers without a parent`);
+    const chain = this.chainOf(base.id);
+    if (!chain.ok) throw corrupt('its base layer cannot be read');
+    return chain.value;
+  }
+
+  /**
+   * Runs one step of a replacement as one transaction and makes it durable.
+   * A step that throws ends the replacement: what is staged stays where no
+   * layer shows it, and no later step can commit it.
+   */
+  private staging(step: (mounts: () => readonly WorkspacePath[]) => Option<readonly WorkspacePath[]>): void {
+    this.flushDirty();
+    const before = this.staged;
+    this.staged = none;
+    const mounts = (): readonly WorkspacePath[] => {
+      if (before.kind === 'Some') return before.value;
+      throw new Error('no replacement of the mounts is under way: it was not started, or a step of it failed');
+    };
+    const after = this.store.transaction<Option<readonly WorkspacePath[]>>(() => ({ kind: 'Commit', value: step(mounts) }));
+    this.store.commit();
+    this.staged = after;
+  }
+
+  /** Drops everything staged, releasing its chunks. */
+  private clearStaging(): void {
+    for (;;) {
+      const rows = this.sql('SELECT path, seq, hash FROM entry_chunks WHERE layer_id = ? ORDER BY path, seq LIMIT ?').all([STAGING, PAGE_ROWS]);
+      for (const row of rows) {
+        this.releaseChunk(hashAt(row, 2));
+        this.sql('DELETE FROM entry_chunks WHERE layer_id = ? AND path = ? AND seq = ?').run([STAGING, textAt(row, 0), intAt(row, 1)]);
+      }
+      if (rows.length < PAGE_ROWS) break;
+    }
+    this.sql('DELETE FROM entries WHERE layer_id = ?').run([STAGING]);
+  }
+
+  private stagedKind(path: WorkspacePath): Option<'File' | 'Directory'> {
+    const row = this.sql('SELECT kind FROM entries WHERE layer_id = ? AND path = ?').get([STAGING, path]);
+    if (row.kind === 'None') return none;
+    return some(textAt(row.value, 0) === 'Directory' ? 'Directory' : 'File');
+  }
+
+  /** Stages a directory of a mount being replaced, and those above it up to the mount. */
+  private stageDirectory(roots: readonly WorkspacePath[], directory: WorkspacePath): void {
+    const kind = this.stagedKind(directory);
+    if (kind.kind === 'Some') {
+      if (kind.value === 'File') throw new Error(`${directory} is given as a file and as a directory`);
+      return;
+    }
+    if (!roots.some((root) => WorkspacePath.within(directory, root))) throw new Error(`${directory} is not inside a mount that is being replaced`);
+    this.stageDirectory(roots, WorkspacePath.parent(directory));
+    this.putEntry(STAGING, directory, { kind: 'Directory', mode: DIRECTORY_MODE, mtime: this.now() });
+  }
+
+  private stagePiece(roots: readonly WorkspacePath[], piece: MountPiece): void {
+    const { path, offset, bytes } = piece;
+    if (!roots.some((root) => WorkspacePath.within(path, root))) throw new Error(`${path} is not inside a mount that is being replaced`);
+    if (this.stagedKind(path).kind === 'Some') throw new Error(`${path} is given twice, or is also a directory`);
+    const held = this.sql('SELECT COUNT(*) FROM entry_chunks WHERE layer_id = ? AND path = ?').get([STAGING, path]);
+    const chunks = held.kind === 'Some' ? intAt(held.value, 0) : 0;
+    if (offset !== chunks * CHUNK_SIZE) throw new Error(`a piece of ${path} starts at ${offset}, and ${chunks * CHUNK_SIZE} bytes of it were given`);
+    if (piece.end === 'More' && (bytes.length === 0 || bytes.length % CHUNK_SIZE !== 0)) {
+      throw new Error(`a piece of ${path} that is not its last holds ${bytes.length} bytes, which is not a number of whole chunks`);
+    }
+    const size = offset + bytes.length;
+    if (size > this.maxFileBytes) throw new Error(`${path} holds at least ${size} bytes; a file may hold ${this.maxFileBytes}`);
+    if (chunks === 0) this.stageDirectory(roots, WorkspacePath.parent(path));
+    for (let start = 0; start < bytes.length; start += CHUNK_SIZE) {
+      const data = bytes.subarray(start, Math.min(bytes.length, start + CHUNK_SIZE));
+      const hash = hashBytes(data);
+      this.putChunk(hash, data);
+      this.setChunkRow(STAGING, path, chunks + start / CHUNK_SIZE, hash);
+    }
+    if (piece.end === 'Last') {
+      const hash = contentHash(this.chunkHashes(STAGING, path));
+      this.putEntry(STAGING, path, { kind: 'File', mode: FILE_MODE, size, mtime: this.now(), hash: some(hash) });
+    }
   }
 
   // ---------------------------------------------------------------- requests
@@ -1079,7 +1302,7 @@ export class WorkspaceFs {
     if (rows.some((row) => row.layer === top && row.state.kind === 'File')) this.releaseFileChunks(top, path);
   }
 
-  private putEntry(layer: LayerKey, path: WorkspacePath, state: StoredState<StoredHash>): void {
+  private putEntry(layer: LayerKey | typeof STAGING, path: WorkspacePath, state: StoredState<StoredHash>): void {
     const parent = path === '/' ? '' : WorkspacePath.parent(path);
     const kind = state.kind === 'Directory' ? 'Directory' : 'File';
     const mode = state.kind === 'Tombstone' ? 0 : state.mode;
@@ -1221,7 +1444,7 @@ export class WorkspaceFs {
 
   // ---------------------------------------------------------------- content
 
-  private chunkHashes(layer: LayerKey, path: WorkspacePath): readonly Sha256[] {
+  private chunkHashes(layer: LayerKey | typeof STAGING, path: WorkspacePath): readonly Sha256[] {
     return this.sql('SELECT hash FROM entry_chunks WHERE layer_id = ? AND path = ? ORDER BY seq')
       .all([layer, path])
       .map((row) => hashAt(row, 0));
@@ -1236,7 +1459,7 @@ export class WorkspaceFs {
     return row.kind === 'Some' ? some(hashAt(row.value, 0)) : none;
   }
 
-  private setChunkRow(layer: LayerKey, path: WorkspacePath, seq: number, hash: Sha256): void {
+  private setChunkRow(layer: LayerKey | typeof STAGING, path: WorkspacePath, seq: number, hash: Sha256): void {
     this.sql(
       `INSERT INTO entry_chunks (layer_id, path, seq, hash) VALUES (?, ?, ?, ?)
        ON CONFLICT (layer_id, path, seq) DO UPDATE SET hash = excluded.hash`,

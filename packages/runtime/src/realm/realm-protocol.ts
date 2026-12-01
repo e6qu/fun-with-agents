@@ -2,12 +2,31 @@
 // 5). Everything the realm says is untrusted input and is parsed with these
 // codecs before anything looks at it (19.2).
 
-import type { ExecRequest, ExecutionId, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256 } from '@fwa/core';
+import type { ExecRequest, ExecutionId, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256, WorkspacePath } from '@fwa/core';
 import type { WheelUnpackReply } from '@fwa/python/install';
 import { gitReplyCodec, gitRequestCodec } from '@fwa/tools/git';
 import type { GitReply, GitRequest } from '@fwa/tools/git';
 import { fields, integer, list, oneOf, payload, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
+
+/** One read-only mount that is to be replaced (design 16). */
+export interface MountPlan {
+  readonly path: WorkspacePath;
+  /** Directories that hold no file. A file's own directories need not be named. */
+  readonly directories: readonly WorkspacePath[];
+}
+
+/**
+ * A run of one file's bytes, starting at `offset`. A file larger than one
+ * request may carry comes as several, in order; `end` says whether this is
+ * the last of them. A piece that is not the last holds whole chunks.
+ */
+export interface MountPiece {
+  readonly path: WorkspacePath;
+  readonly offset: number;
+  readonly content: Payload;
+  readonly end: 'More' | 'Last';
+}
 
 export type RealmRequestBody =
   | { readonly kind: 'Fs'; readonly request: FsRequest }
@@ -19,7 +38,20 @@ export type RealmRequestBody =
   /** Unpack a downloaded wheel into the layer's `site-packages` (S10). */
   | { readonly kind: 'InstallWheel'; readonly layer: LayerId; readonly fileName: string; readonly sha256: Sha256; readonly wheel: Payload }
   /** The file side of the git tools: unpack a fetched pack, or build the commit a push sends (24.1). */
-  | { readonly kind: 'Git'; readonly request: GitRequest };
+  | { readonly kind: 'Git'; readonly request: GitRequest }
+  /**
+   * The three requests that replace what the base layer holds at its read-only
+   * mounts (design 16, X2). Sent by the host when it opens a session, never for
+   * an agent: none is a filesystem request, so no effect of the core can become
+   * one. `StageMounts` starts a replacement and names the mounts; `StageFiles`
+   * brings content, at most `MOUNT_PIECE_BYTES` in one request, to where no
+   * layer shows it; `CommitMounts` puts all of it in place at once.
+   */
+  | { readonly kind: 'StageMounts'; readonly mounts: readonly MountPlan[] }
+  | { readonly kind: 'StageFiles'; readonly pieces: readonly MountPiece[] }
+  | { readonly kind: 'CommitMounts' }
+  /** Which paths at or under these mounts a layer above the base holds, at most `limit` of them (X2). Also the host's alone. */
+  | { readonly kind: 'MountOverlays'; readonly mounts: readonly WorkspacePath[]; readonly limit: number };
 
 export interface RealmRequest {
   readonly id: number;
@@ -45,6 +77,7 @@ export type RealmMessageBody =
       readonly changes: readonly FileChange[];
     }
   | { readonly kind: 'Done' }
+  | { readonly kind: 'Overlays'; readonly paths: readonly WorkspacePath[] }
   | { readonly kind: 'WheelDone'; readonly reply: WheelUnpackReply }
   | { readonly kind: 'GitDone'; readonly reply: GitReply }
   /** The realm could not do what was asked, or refused to start. */
@@ -65,6 +98,10 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
     Kill: { execution: wire.effectId },
     InstallWheel: { layer: wire.layerId, fileName: string, sha256: wire.sha256, wheel: payload },
     Git: { request: gitRequestCodec },
+    StageMounts: { mounts: list(fields<MountPlan>({ path: wire.workspacePath, directories: list(wire.workspacePath) })) },
+    StageFiles: { pieces: list(fields<MountPiece>({ path: wire.workspacePath, offset: integer, content: payload, end: oneOf(['More', 'Last']) })) },
+    CommitMounts: {},
+    MountOverlays: { mounts: list(wire.workspacePath), limit: integer },
   }),
 });
 
@@ -83,6 +120,7 @@ export const realmMessage: Codec<RealmMessage> = fields<RealmMessage>({
       changes: list(wire.fileChange),
     },
     Done: {},
+    Overlays: { paths: list(wire.workspacePath) },
     WheelDone: { reply: tagged<WheelUnpackReply, 'kind'>('kind', { Installed: { files: integer, bytes: integer }, AlreadyInstalled: {}, InstallFailed: { detail: string } }) },
     GitDone: { reply: gitReplyCodec },
     Fault: { detail: string },

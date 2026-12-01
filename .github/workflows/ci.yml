@@ -26,7 +26,12 @@ jobs:
       - name: Check that the committed QuickJS binary matches its pin
         run: sha256sum --check quickjs.wasm.sha256
         working-directory: packages/wasm-tools/dist
+      - name: Check that the committed WASI tool binaries match their pins
+        run: sha256sum --check awk.wasm.sha256 sqlite3.wasm.sha256
+        working-directory: packages/wasm-tools/dist
       - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test
+      # The budgets of design 3.8: each is within its limit, over it (which fails), or named as not measured.
+      - run: pnpm run budgets
 
   # The same host package on the second runtime (P3): the realm under Deno's
   # permission model, the store, and the end-to-end sessions with the scripted model.

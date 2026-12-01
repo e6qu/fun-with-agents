@@ -8,7 +8,7 @@
 // that is the hard kill (7.1). Nothing committed is lost, because the next
 // realm opens the same database.
 
-import { PATHS, REALM_INIT_BINARIES, fromFrame } from '../../messages.ts';
+import { PATHS, REALM_INIT_BINARIES, fromFrame, readRealmInitTools } from '../../messages.ts';
 import type { FromFrame } from '../../messages.ts';
 
 const meta = document.querySelector('meta[name="fwa-app-origin"]');
@@ -39,6 +39,7 @@ function buffersOf(init: unknown): ArrayBuffer[] {
     const value: unknown = Reflect.get(init, name);
     if (value instanceof ArrayBuffer) found.push(value);
   }
+  for (const tool of readRealmInitTools(Reflect.get(init, 'wasiTools')) ?? []) found.push(tool.wasm);
   return found;
 }
 

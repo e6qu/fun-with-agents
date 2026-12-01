@@ -1398,6 +1398,7 @@ const which: CommandRun = (context) => {
   let status = 0;
   for (const name of names) {
     if (COMMANDS.has(name)) put(context.out, context.name === 'type' ? `${name} is a shell builtin\n` : `${name}\n`);
+    else if (context.shell.tools.has(name)) put(context.out, context.name === 'type' ? `${name} is a WebAssembly tool of the sandbox\n` : `${name}\n`);
     else {
       if (context.name === 'type') complain(context, `${name}: not found`);
       status = 1;
@@ -1460,11 +1461,20 @@ const exit: CommandRun = (context) => {
 };
 
 const help: CommandRun = (context) => {
+  const tools = [...context.shell.tools.keys()].sort();
   put(
     context.out,
     [
-      'Built-in commands (there are no others, and no native binaries):',
+      'Built-in commands:',
       `  ${[...COMMANDS.keys()].sort().join(' ')}`,
+      ...(tools.length === 0
+        ? ['There are no other commands, and no native binaries.']
+        : [
+            'Tools, each a WebAssembly program (there are no other commands, and no native binaries):',
+            `  ${tools.join(' ')}`,
+            'A tool cannot start another program, and it is not stopped by the time limit of the',
+            'command line: one that never ends is ended with the whole sandbox, a while after that limit.',
+          ]),
       'The command language: pipes |, && || ; !, quotes, $NAME, $(command), NAME=value,',
       'redirections < > >> 2> 2>&1, here-documents <<WORD. No loops, conditions or functions:',
       'use run_code or run_python for those. Regular expressions are JavaScript regular expressions.',

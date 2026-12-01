@@ -41,6 +41,15 @@ export const PATHS = {
 } as const;
 
 /**
+ * Where the app origin serves a WASI tool that `run_command` runs (D5). Apart
+ * from `sqliteWasm` above, which is the database engine both Workers store
+ * with: the tool named `sqlite3` is the command an agent runs on a file.
+ */
+export function wasiToolPath(name: string): string {
+  return `/host/tools/${name}.wasm`;
+}
+
+/**
  * The SQLite build both Workers run: the official `@sqlite.org/sqlite-wasm`
  * package at this version, and the hash of its `sqlite3.wasm`. The server
  * checks the file it serves against it, and each Worker checks the bytes it is
@@ -184,6 +193,27 @@ export interface RealmInit {
   readonly pyodideLock: ArrayBuffer;
   /** The TypeScript compiler's source, for the TypeScript indexer (22.7). */
   readonly typescript: ArrayBuffer;
+  /** The WASI tools, by command name. The realm checks each against its pin and does not start with one that differs (S8). */
+  readonly wasiTools: readonly RealmInitTool[];
+}
+
+export interface RealmInitTool {
+  readonly name: string;
+  readonly wasm: ArrayBuffer;
+}
+
+/** The tools of a posted start message, or nothing when they are not a list of names and buffers. */
+export function readRealmInitTools(value: unknown): readonly RealmInitTool[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const tools: RealmInitTool[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null) return undefined;
+    const name: unknown = Reflect.get(entry, 'name');
+    const wasm: unknown = Reflect.get(entry, 'wasm');
+    if (typeof name !== 'string' || !(wasm instanceof ArrayBuffer)) return undefined;
+    tools.push({ name, wasm });
+  }
+  return tools;
 }
 
 /** The number fields of `RealmInit`, and its text and binary fields, for the realm's own check of what it was given. */
@@ -198,6 +228,7 @@ export function readRealmInit(value: unknown): RealmInit | string {
   for (const name of REALM_INIT_NUMBERS) if (!Number.isSafeInteger(field(name))) return `${name} is not a whole number`;
   for (const name of REALM_INIT_TEXTS) if (typeof field(name) !== 'string') return `${name} is not text`;
   for (const name of REALM_INIT_BINARIES) if (!(field(name) instanceof ArrayBuffer)) return `${name} is not a buffer`;
+  if (readRealmInitTools(field('wasiTools')) === undefined) return 'wasiTools is not a list of names and buffers';
   // Checked field by field above; the type says the same.
   return value as RealmInit;
 }
