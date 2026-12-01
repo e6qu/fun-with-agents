@@ -143,3 +143,14 @@ test('M6: the code that applies the policy to every call needs the owner, like t
   for (const path of enforcing) assert.equal(agentOf(path), 'NeedsOwner', path);
   for (const path of enforcing) assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes('policy enforcement'), path);
 });
+
+test('18.4: the code that builds the proxy, hands it the environment and the transport, and restores its budgets needs the owner as egress', () => {
+  const egress = [
+    'packages/host-node/src/session/open-session.ts',
+    'packages/host-node/src/cli/cli-main.ts',
+    'packages/host-node/src/cli/deno-environment.ts',
+    'packages/runtime/src/session/usage.ts',
+  ];
+  for (const path of egress) assert.equal(agentOf(path), 'NeedsOwner', path);
+  for (const path of egress) assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes('egress'), path);
+});
