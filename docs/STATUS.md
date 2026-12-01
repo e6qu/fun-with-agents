@@ -401,6 +401,17 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 
 ## Where the implementation departs from the design, or decided something it left open
 
+- **On Deno, an environment variable the launcher did not grant reads as unset in the
+  agent's process** (`host-node/src/cli/deno-environment.ts`). Both vendors' SDKs read
+  a few dozen variables of their own when a client is made, and on Deno an ungranted
+  read throws, so no real model call could be made from a Deno session; the scripted
+  model never showed it, and a worker found it on 2026-12-01. The SDKs now see only
+  what the launcher grants (the configuration's secrets and the serving token), as in
+  an environment that holds nothing else. On Node the agent's process still has the
+  whole environment, so variables such as `ANTHROPIC_LOG` reach the SDK there.
+  `host-node/test-deno/sdk-environment.test.ts` makes an SDK model call under the
+  launcher's permission.
+
 - **Egress hooks on requests made inside an effect (26.3, M7).** Decided here, where
   the design left it open, and written into 26.3:
   - The hooks judge each logical request as its caller made it. A redirect re-enters

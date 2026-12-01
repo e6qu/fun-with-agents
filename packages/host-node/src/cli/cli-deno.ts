@@ -1,6 +1,8 @@
 // The command line's entry on Deno. `deno-launch.ts` starts it with the
 // narrowest permissions it runs with (`denoAgentPermissions` in `deno-host.ts`).
 
+// First: before any vendor SDK makes a client.
+import './deno-environment.ts';
 import { runCli } from './cli-main.ts';
 import { SERVE_USAGE, serve } from './cli-serve.ts';
 import { denoHost } from '../hosts/deno-host.ts';

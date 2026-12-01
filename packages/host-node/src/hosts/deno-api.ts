@@ -9,7 +9,7 @@ export type DenoPermission =
   | { readonly name: 'net' }
   | { readonly name: 'run' }
   | { readonly name: 'ffi' }
-  | { readonly name: 'env' }
+  | { readonly name: 'env'; readonly variable?: string }
   | { readonly name: 'sys' }
   | { readonly name: 'read'; readonly path?: string }
   | { readonly name: 'write'; readonly path?: string }
@@ -30,6 +30,8 @@ export interface DenoCommand {
 
 export interface DenoApi {
   readonly execPath: () => string;
+  /** The environment. `get` throws for a variable this process may not read; it is replaced once, at start (deno-environment.ts). */
+  readonly env: { get: (name: string) => string | undefined };
   readonly permissions: { readonly querySync: (permission: DenoPermission) => { readonly state: DenoPermissionState } };
   /** Handles a signal in place of its default action, which would end this process. */
   readonly addSignalListener: (signal: 'SIGINT' | 'SIGTERM', handler: () => void) => void;
