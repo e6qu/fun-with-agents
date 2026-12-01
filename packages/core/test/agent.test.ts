@@ -303,6 +303,17 @@ test('a provider error is reported as it is and ends the turn; nothing else is t
   assert.deepEqual(out.effects.map((e) => e.body.kind), ['RecordLink']);
 });
 
+test('A8: a reply with two tool calls under one id is a provider error; neither call is run', () => {
+  const driver = new Driver(parameters());
+  driver.user('go');
+  const out = driver.reply([use('same', read('/workspace/a')), use('same', read('/workspace/b'))]);
+  assert.deepEqual(out.events.map((e) => e.kind), ['error', 'stopped']);
+  const error = out.events[0];
+  assert.ok(error?.kind === 'error' && error.error.kind === 'ModelFailed' && error.error.failure.kind === 'ResponseUnparseable' && error.error.failure.found === 'same');
+  assert.ok(!out.effects.some((e) => e.body.kind === 'WorkspaceOp'), 'no call is run');
+  assert.equal(driver.state.phase.kind, 'Stopped');
+});
+
 test('a message the current state does not expect is an error event, not a silent success', () => {
   const driver = new Driver(parameters());
   driver.user('go');

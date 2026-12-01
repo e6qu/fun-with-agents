@@ -29,8 +29,8 @@ import type { AgentMessage, CallRef, Effect, EffectBody, EffectMode, HostCallRes
 import { briefHash, describeFsError, invocationHash, renderBrief, renderLoadedTools } from './render.ts';
 import { RoleName } from '../base/brand.ts';
 import type { Workflow } from '../delegation/workflow.ts';
-import { absurd, err, ok } from '../base/result.ts';
-import type { Result } from '../base/result.ts';
+import { absurd, err, none, ok, some } from '../base/result.ts';
+import type { Option, Result } from '../base/result.ts';
 import type { AgentState, Gate, Slot } from './state.ts';
 import type { FileOp, ToolInvocation, WaitTarget } from '../domain/tools.ts';
 import type { ExecRequest, FileChange, FsReply, FsRequest, Program, ProgramAccess } from '../domain/workspace.ts';
@@ -256,11 +256,15 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     push(tx, id, 'Awaited', { kind: 'CallModel', purpose: 'Summary', model, fromSeq, throughSeq: seqOf(seq) });
   }
 
-  function beginModelCall(tx: Tx, loopHooks: readonly HookRef[], loopEvent: (ref: HookRef) => HookEvent): void {
+  /** `warned` is the loop pattern this round was warned about, if any: the OnLoopDetected hooks are told it. */
+  function beginModelCall(tx: Tx, warned: Option<LoopPattern>): void {
+    const loopHooks = warned.kind === 'Some' ? hooksAt(parameters.hooks, 'OnLoopDetected', subject(undefined)) : [];
     const before = hooksAt(parameters.hooks, 'BeforeModelCall', subject(undefined));
     const chain = [...loopHooks, ...before];
     const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'CallModel' } }, (ref) =>
-      ref.point === 'OnLoopDetected' ? loopEvent(ref) : beforeModelEvent(tx),
+      ref.point === 'OnLoopDetected' && warned.kind === 'Some'
+        ? { point: 'OnLoopDetected', agent: self, role: role.name, pattern: warned.value, stage: 'Warned' }
+        : beforeModelEvent(tx),
     );
     if (!started) issueModelCall(tx);
   }
@@ -349,27 +353,18 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       stopForLoop(tx, verdict.finding.pattern);
       return;
     }
-    let loopHooks: readonly HookRef[] = [];
-    let warnedPattern: LoopPattern = 'IdenticalCall';
     if (verdict.kind === 'Warn') {
       for (const finding of verdict.findings) {
         emit(tx, { kind: 'loop_detected', pattern: finding.pattern, stage: 'Warned', count: finding.count, detail: finding.detail });
-        warnedPattern = finding.pattern;
       }
-      loopHooks = hooksAt(parameters.hooks, 'OnLoopDetected', subject(undefined));
     }
     if (loadInstructions(tx)) return;
     if (options.compaction === 'Check' && tx.state.contextTokens >= parameters.compaction.thresholdTokens) {
       beginCompaction(tx);
       return;
     }
-    beginModelCall(tx, loopHooks, () => ({
-      point: 'OnLoopDetected',
-      agent: self,
-      role: role.name,
-      pattern: warnedPattern,
-      stage: 'Warned',
-    }));
+    // The hooks are told the first pattern found; every one is in the log.
+    beginModelCall(tx, verdict.kind === 'Warn' ? some(verdict.findings[0].pattern) : none);
   }
 
   /** The assistant message is recorded and its hooks have passed. */
@@ -419,13 +414,13 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     return { point: 'AfterToolCall', agent: self, role: role.name, invocation, outcome: outcome.kind };
   }
 
-  /** Returns a nested call's result to its program. Called after the result's event, which fixed its place in the order. */
   /** What the tool-call hooks are told once the egress hooks of the same call have passed. */
   function afterToolEvent(slot: Slot): HookEvent {
     const succeeded = (slot.stage.kind === 'AfterHooks' || slot.stage.kind === 'Done') && slot.stage.outcome.kind === 'Succeeded';
     return { point: 'AfterToolCall', agent: self, role: role.name, invocation: slot.invocation, outcome: succeeded ? 'Succeeded' : 'Failed' };
   }
 
+  /** Returns a nested call's result to its program. Called after the result's event, which fixed its place in the order. */
   function hostReturn(tx: Tx, ref: CallRef, seq: number, result: HostCallResult): void {
     if (ref.kind !== 'Code') return;
     const exec = execSlot(tx.state, ref);
@@ -1424,6 +1419,14 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       return;
     }
     const reply = message.result.message;
+    // Each call's result is matched to it by its id, so two calls with one id cannot both be answered.
+    const calls = reply.parts.flatMap((part) => (part.kind === 'ToolUse' ? [part.call] : []));
+    const repeated = calls.find((call, index) => calls.indexOf(call) !== index);
+    if (repeated !== undefined) {
+      fail(tx, { kind: 'ModelFailed', failure: { kind: 'ResponseUnparseable', path: '$.parts[].call', expected: 'a different id for each tool call', found: repeated } });
+      halt(tx, { kind: 'Failed', detail: 'the model call failed: ResponseUnparseable' });
+      return;
+    }
     emit(tx, { kind: 'assistant_message', effect: message.effect, message: reply });
     if (phase.kind === 'Compacting') {
       const summary = assistantText(reply);
