@@ -380,6 +380,8 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
       return;
     case 'hook_call':
     case 'hook_verdict':
+    // An egress hook's denial is seen through the request's record and the tool's result.
+    case 'egress_hook':
     // A decision changes what the reader sees only through its hook's verdict or the check's result.
     case 'decision':
     case 'host_call':

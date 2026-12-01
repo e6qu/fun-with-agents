@@ -4,6 +4,7 @@ export * from './pure/index.ts';
 export * from './proxy/secrets.ts';
 export * from './proxy/transport.ts';
 export * from './proxy/proxy.ts';
+export * from './proxy/gated.ts';
 export * from './relay/relay-protocol.ts';
 export * from './relay/relay-server.ts';
 export * from './relay/relay-client.ts';

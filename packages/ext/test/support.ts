@@ -88,6 +88,19 @@ export interface TestCall {
   readonly abort: AbortController;
 }
 
+/** A call's way out for a test whose tool sends nothing. */
+const NO_EGRESS: Pick<EgressProxy, 'request'> = {
+  request: () => {
+    throw new Error('this test reaches the network through the egress proxy it was given');
+  },
+};
+
+/** The context of one tool call whose requests go through `egress`, as a session's do. */
+export function callThrough(roleName: RoleName, effect: string, parameters: AgentParameters, egress: Pick<EgressProxy, 'request'>): TestCall {
+  const made = callAs(roleName, effect, parameters);
+  return { ...made, call: { ...made.call, egress } };
+}
+
 /** The context of one tool call. `parameters` is what the calling agent runs under. */
 export function callAs(roleName: RoleName, effect: string, parameters: AgentParameters, caller: CallContext['caller'] = { kind: 'Model', call: must(CallId.parse('c1')) }): TestCall {
   const records: EgressRecord[] = [];
@@ -109,6 +122,7 @@ export function callAs(roleName: RoleName, effect: string, parameters: AgentPara
       },
       signal: abort.signal,
       recordEgress: (record) => records.push(record),
+      egress: NO_EGRESS,
     },
   };
 }

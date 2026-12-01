@@ -36,6 +36,11 @@ const call: CallContext = {
   fetch: () => {
     throw new Error('the indexing tool does not use the network');
   },
+  egress: {
+    request: () => {
+      throw new Error('the indexing tool does not use the network');
+    },
+  },
   parameters: parameters(),
   signal: new AbortController().signal,
   recordEgress: () => undefined,

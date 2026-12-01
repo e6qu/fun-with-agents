@@ -231,10 +231,11 @@ export function withCatalogueUsage(usage: EgressUsageSnapshot, fetched: readonly
 
 // --- the tools ---------------------------------------------------------------------------
 
-/** What an MCP tool needs from its host: the one way out (E1). */
-export interface McpHost {
-  readonly egress: Pick<EgressProxy, 'request'>;
-}
+/**
+ * What an MCP tool needs from its host: nothing. Its one way out is the call's
+ * own egress (E1), which asks the egress hooks about each request (26.3).
+ */
+export type McpHost = Readonly<Record<never, never>>;
 
 function problem(error: ParseError): string {
   return `${error.path}: expected ${error.expected}, found ${error.found}`;
@@ -277,7 +278,7 @@ function mcpTool(entry: McpToolEntry, sessions: McpSessions): AgentTool<McpHost>
     run: async (args, host, call) => {
       const text = argumentsText(args.bytes);
       if (!text.ok) return { kind: 'Failed', message: `invalid arguments: ${text.error}` };
-      const via: McpVia = { egress: host.egress, role: call.role, caller: { kind: 'Tool', effect: call.effect }, signal: call.signal, record: call.recordEgress };
+      const via: McpVia = { egress: call.egress, role: call.role, caller: { kind: 'Tool', effect: call.effect }, signal: call.signal, record: call.recordEgress };
       const result = await sessions.call(server, via, tool.remote, text.value);
       if (result.ok) return callOutcome(entry, result.value);
       // E11: a request the proxy refused is a denial naming the missing rule, not a failure to retry.

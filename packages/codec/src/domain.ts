@@ -80,6 +80,7 @@ import type {
   EffectFailure,
   EgressCaller,
   EgressDenial,
+  EgressHookEvent,
   EgressDisposition,
   EgressOutcome,
   EgressRecord,
@@ -370,6 +371,7 @@ export const egressDenial: Codec<EgressDenial> = tagged<EgressDenial, 'kind'>('k
   BudgetExceeded: { scope: oneOf(['Session', 'Role']), budget: oneOf(['Requests', 'Bytes', 'Spend']) },
   TooManyRedirects: { limit: integer },
   ResponseTooLarge: { limit: integer },
+  HookDenied: { hook: hookName, reason: string, method: httpMethod, host: string, path: string },
 });
 
 const egressDisposition: Codec<EgressDisposition> = tagged<EgressDisposition, 'kind'>('kind', {
@@ -616,6 +618,12 @@ export const hookEvent: Codec<HookEvent> = tagged<HookEvent, 'point'>('point', {
   },
 });
 
+/** What an egress hook is told about a request made inside an effect (26.3). */
+const egressHookEvent: Codec<EgressHookEvent> = tagged<EgressHookEvent, 'point'>('point', {
+  BeforeEgress: { agent: actorId, role: roleName, method: httpMethod, host: string, path: string },
+  AfterEgress: { agent: actorId, role: roleName, method: httpMethod, host: string, path: string, status: integer },
+});
+
 /** What a hook function must return (H2). Anything else does not parse. */
 export const hookVerdict: Codec<HookVerdict> = tagged<HookVerdict, 'kind'>('kind', {
   Allow: {},
@@ -820,6 +828,7 @@ export const agentMessage: Codec<AgentMessage> = tagged<AgentMessage, 'kind'>('k
   JudgeResult: { at: millis, effect: effectId, decision: decisionReport, result: judgeResult, egress: list(egressRecord) },
   ToolResult: { at: millis, effect: effectId, outcome: toolRunOutcome, egress: list(egressRecord) },
   HookVerdict: { at: millis, effect: effectId, answer: hookAnswer, decision: decisionReport, egress: list(egressRecord) },
+  EgressHookVerdict: { at: millis, effect: effectId, index: integer, hook: hookRef, event: egressHookEvent, answer: hookAnswer },
   EgressResult: { at: millis, effect: effectId, outcome: egressOutcome, content: payload },
   WorkspaceResult: { at: millis, effect: effectId, body: workspaceResultBody },
   Mail: { at: millis, from: actorId, body: mailBody },
@@ -925,6 +934,7 @@ const messageKind = oneOf([
   'JudgeResult',
   'ToolResult',
   'HookVerdict',
+  'EgressHookVerdict',
   'EgressResult',
   'WorkspaceResult',
   'Mail',
@@ -1071,6 +1081,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
   tool_outcome_unknown: { ...base, ref: callRef },
   policy_denied: { ...base, ref: callRef, denial },
   egress_request: { ...base, record: egressRecord },
+  egress_hook: { ...base, effect: effectId, index: integer, hook: hookRef, event: egressHookEvent, answer: hookAnswer },
   limit_reached: { ...base, bound: boundName, limit: integer, value: integer },
   loop_detected: { ...base, pattern: loopPattern, stage: oneOf(['Warned', 'Stopped']), count: integer, detail: string },
   compaction: { ...base, summary: string, coversFrom: eventSeq, contextTokens: integer },
