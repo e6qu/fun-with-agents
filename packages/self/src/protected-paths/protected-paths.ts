@@ -32,6 +32,8 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/host-node/src/hosts/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/host-node/src/cli/deno-launch.ts', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/host-browser/**', covers: 'containment', agent: 'NeedsOwner' },
+  // The wasmtime host: which databases and which WASI interfaces each component is given, and the agent's one way out.
+  { pattern: 'packages/host-wasmtime/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/runtime/src/realm/realm-protocol.ts', covers: 'containment', agent: 'NeedsOwner' },
   // Sandbox parameters and bounds.
   { pattern: 'packages/core/src/domain/params.ts', covers: 'sandbox parameters', agent: 'NeedsOwner' },

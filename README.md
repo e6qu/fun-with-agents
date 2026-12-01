@@ -24,6 +24,7 @@ of truth; [docs/STATUS.md](docs/STATUS.md) says which parts are implemented.
 | `host-cloudflare` | Spikes for the Cloudflare assumptions, run in local workerd. No host yet |
 | `ui-web` | The web client: a fold from events to what is shown, the graph layout, and the page |
 | `host-browser` | The browser host: the agent in a Worker on the app origin, the sandbox on a second origin, and the server that builds and serves both |
+| `host-wasmtime` | The wasmtime host (stretch, P5): the agent and the realm built as two WebAssembly components, a WIT world for what each imports, and a Python host that runs them on SQLite |
 | `evals` | The scripted model, the end-to-end tests, and the evaluation suite with its harness (`protected/`) |
 
 The pure packages may not do I/O, read the clock, or use type assertions;
@@ -40,6 +41,7 @@ Inside a package, `src/` holds `index.ts` and one directory per concern:
 | `workspace-host` | `fs`, `shell`, `realm` |
 | `host-node` | `cli`, `session`, `realm`, `hosts`, `server`, `testing` |
 | `host-browser` | `node` (the server and the build), `web` (what runs in the browser) |
+| `host-wasmtime` | `guest` (what runs inside the components), `components` (the build); and `host/` beside `src/` for the Python host, `wit/` for the world |
 | `egress` | `pure`, `proxy`, `relay` |
 | `ext` | `extensions`, `hooks`, `mcp` |
 | `self` | `manifest`, `protected-paths`, `proposal`, `review` |

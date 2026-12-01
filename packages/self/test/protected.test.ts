@@ -50,6 +50,9 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
     'packages/host-node/src/cli/deno-launch.ts',
     'packages/host-browser/src/web/realm-worker.ts',
     'packages/host-browser/src/node/dev-server.ts',
+    'packages/host-wasmtime/host/host.py',
+    'packages/host-wasmtime/wit/world.wit',
+    'packages/host-wasmtime/src/guest/agent.ts',
     'packages/wasm-tools/src/quickjs/quickjs.ts',
     'packages/python/src/index.ts',
     // sandbox parameters

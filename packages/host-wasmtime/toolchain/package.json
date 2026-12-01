@@ -1,0 +1,10 @@
+{
+  "name": "fwa-host-wasmtime-toolchain",
+  "private": true,
+  "description": "The tools that turn the bundled agent and realm into WebAssembly components. Installed on their own, with npm and this lock file, only where the wasmtime host is built: they are large and nothing else in the repository needs them.",
+  "license": "MIT",
+  "dependencies": {
+    "@bytecodealliance/componentize-js": "0.24.0",
+    "@bytecodealliance/jco": "1.43.0"
+  }
+}
