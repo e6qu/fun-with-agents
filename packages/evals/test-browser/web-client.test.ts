@@ -15,6 +15,18 @@ import { call, reply, say, scriptedProvider } from '../src/index.ts';
 import { TOKEN, serve } from '../test/server-support.ts';
 import { settled } from '../test/support.ts';
 
+/**
+ * The page's document, as the functions passed to `waitForFunction` see it. They
+ * are functions, not strings: the page's policy allows no `eval`, which a string
+ * predicate needs. This test is compiled without the DOM's types.
+ */
+interface InPage {
+  readonly document: {
+    querySelectorAll(selector: string): { readonly length: number };
+    querySelector(selector: string): { readonly textContent: string | null } | null;
+  };
+}
+
 const WAIT_MS = 30_000;
 
 async function runs(page: Page): Promise<readonly { readonly source: string; readonly output: string; readonly end: string }[]> {
@@ -66,7 +78,7 @@ test('5.1, 21.4: the web client shows the terminal and the file tree over the We
 
     // The terminal: each run, what it wrote, and how it ended.
     await page.click('#tab-terminal');
-    await page.waitForFunction("document.querySelectorAll('#terminal-screen .run').length === 2", undefined, { timeout: WAIT_MS });
+    await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelectorAll('#terminal-screen .run').length === 2, undefined, { timeout: WAIT_MS });
     const before = await runs(page);
     assert.match(before[0]?.source ?? '', /^\$ mkdir -p src && printf/);
     assert.match(before[0]?.output ?? '', /written/);
@@ -79,7 +91,7 @@ test('5.1, 21.4: the web client shows the terminal and the file tree over the We
     // A message sent from the page starts a run, which the open terminal shows as it is recorded.
     await page.fill('#input', 'Once more.');
     await page.click('#composer button[type="submit"]');
-    await page.waitForFunction("document.querySelectorAll('#terminal-screen .run').length === 3 && document.querySelector('#terminal-screen .run:last-child .run-end')?.textContent === 'exit 0'", undefined, {
+    await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelectorAll('#terminal-screen .run').length === 3 && (globalThis as unknown as InPage).document.querySelector('#terminal-screen .run:last-child .run-end')?.textContent === 'exit 0', undefined, {
       timeout: WAIT_MS,
     });
     assert.match((await runs(page))[2]?.output ?? '', /live from the second turn/);
@@ -94,7 +106,7 @@ test('5.1, 21.4: the web client shows the terminal and the file tree over the We
     await page.click('#tree .entry:has(.entry-name:text-is("src"))');
     await page.waitForSelector('#tree .entry-name:text-is("words.txt")', { timeout: WAIT_MS });
     await page.click('#tree .entry:has(.entry-name:text-is("words.txt"))');
-    await page.waitForFunction("document.querySelector('#viewer-content')?.textContent === 'alpha\\nbeta\\n'", undefined, { timeout: WAIT_MS });
+    await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelector('#viewer-content')?.textContent === 'alpha\nbeta\n', undefined, { timeout: WAIT_MS });
     assert.match((await page.textContent('#viewer-title')) ?? '', /^\/workspace\/src\/words\.txt — 11 B$/);
     assert.equal(await page.getAttribute('#viewer-content', 'contenteditable'), null, 'the file is not editable');
     assert.equal(await page.isHidden('#composer'), true);
@@ -103,7 +115,7 @@ test('5.1, 21.4: the web client shows the terminal and the file tree over the We
     await page.reload();
     await page.waitForSelector('#app:not([hidden])', { timeout: WAIT_MS });
     await page.click('#tab-terminal');
-    await page.waitForFunction("document.querySelectorAll('#terminal-screen .run').length === 3", undefined, { timeout: WAIT_MS });
+    await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelectorAll('#terminal-screen .run').length === 3, undefined, { timeout: WAIT_MS });
     assert.deepEqual((await runs(page)).map((run) => run.end), ['exit 0', 'failed', 'exit 0']);
 
     // Everything went over the WebSocket; the page made no request to the HTTP routes.
