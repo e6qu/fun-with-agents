@@ -276,6 +276,9 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
 export function startAgent(options: AgentOptions): void {
   const inbox = new Inbox();
   let serve: ((message: ToAgent) => void) | undefined;
+  // Calls that come before the session is open. After this Worker was started again, the page's views
+  // follow again on a timer of their own (A4), which can be before it is open: they are answered once it is.
+  let early: ToAgent[] | undefined = [];
   self.addEventListener('message', (event) => {
     const parsed = typeof event.data === 'string' ? parseJson(toAgent, event.data) : undefined;
     if (parsed === undefined || !parsed.ok) {
@@ -284,12 +287,20 @@ export function startAgent(options: AgentOptions): void {
     }
     if (inbox.deliver(parsed.value, event.ports)) return;
     if (serve !== undefined) serve(parsed.value);
+    else if (early !== undefined && parsed.value.kind === 'Call') early.push(parsed.value);
   });
   run(options, inbox).then(
     (serving) => {
       serve = serving;
+      const held = early ?? [];
+      early = undefined;
+      for (const message of held) serving(message);
       post({ kind: 'Ready' });
     },
-    (cause: unknown) => post({ kind: 'Refused', detail: cause instanceof Error ? cause.message : String(cause) }),
+    (cause: unknown) => {
+      // The page shows why in place of the views, and starts nothing again: what they asked is not answered.
+      early = undefined;
+      post({ kind: 'Refused', detail: cause instanceof Error ? cause.message : String(cause) });
+    },
   );
 }

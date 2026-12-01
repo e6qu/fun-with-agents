@@ -65,7 +65,7 @@ test('M1 on the browser: the agent edits files in its sandbox, and the web clien
   assert.deepEqual(stops(log), ['Completed']);
   assert.deepEqual(await toolResults(page, first + 2), ['Ok: added /workspace/notes.txt', 'Ok: modified /workspace/notes.txt (1 replacement)', 'Ok: hello world']);
   // The views are the web client's own, fed by the client protocol over messages instead of HTTP.
-  await page.locator('#items', { hasText: 'Done with the notes.' }).waitFor({ timeout: 30_000 });
+  await page.locator('#items .item.assistant', { hasText: 'Done with the notes.' }).waitFor({ timeout: 30_000 });
   // The status line is drawn on its own frame after the conversation: wait for it rather than read it once.
   await page.locator('#meta', { hasText: /^lead · Completed/ }).waitFor({ timeout: 30_000 });
 });
@@ -141,10 +141,19 @@ test('M1 on the browser, K2: the page is reloaded in the middle of a tool call, 
   assert.equal(told[0], 'Ok: added /workspace/before-reload.txt');
   assert.match(told[1] ?? '', /outcome unknown/);
   assert.equal((await toolResults(page, 1))[2], 'Ok: one', 'what was written before the reload is there after it');
-  await page.locator('#items', { hasText: 'Recovered after the reload.' }).waitFor({ timeout: 30_000 });
+  await page.locator('#items .item.assistant', { hasText: 'Recovered after the reload.' }).waitFor({ timeout: 30_000 });
 });
 
-test("M1 on the browser, K1: the agent's Worker fails in the middle of a tool call; the page starts it again and the session resumes", { timeout: 240_000 }, async () => {
+test("M1 on the browser, K1, A4: the agent's Worker fails in the middle of a tool call; the page starts it again, the session resumes, and the views asked before it was open are answered", { timeout: 240_000 }, async () => {
+  // The new Worker is slower to open than the views are to follow again, as when the file system makes it wait:
+  // what they ask of it before it is open must be answered once it is, not dropped.
+  const boot = `${host.app}/host/boot.json`;
+  let delayed = 0;
+  await host.context.route(boot, async (route) => {
+    delayed += 1;
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    await route.continue();
+  });
   await send(
     page,
     JSON.stringify([
@@ -169,8 +178,11 @@ test("M1 on the browser, K1: the agent's Worker fails in the middle of a tool ca
   assert.match((await toolResults(page, 0))[1] ?? '', /outcome unknown/);
   assert.equal((await toolResults(page, 1))[2], 'Ok: two');
   // The page that was open all along shows the rest of the conversation: its views followed again by themselves (A4).
-  await page.locator('#items', { hasText: 'Recovered after the failure.' }).waitFor({ timeout: 30_000 });
+  // (The user's message holds the same text, in the script: only the agent's answer shows that they did.)
+  await page.locator('#items .item.assistant', { hasText: 'Recovered after the failure.' }).waitFor({ timeout: 30_000 });
   assert.ok(host.console.some((line) => line.includes('started again')), 'the page says that it started the agent again');
+  assert.equal(delayed, 1, 'the new Worker was the one made to wait');
+  await host.context.unroute(boot);
 });
 
 test('7.3 on the browser: a second tab does not get the session, says why, and takes nothing from the first', { timeout: 240_000 }, async () => {
