@@ -46,12 +46,21 @@ importers:
       '@fwa/codec':
         specifier: workspace:*
         version: link:../codec
+      '@fwa/codemode':
+        specifier: workspace:*
+        version: link:../codemode
       '@fwa/core':
         specifier: workspace:*
         version: link:../core
       '@fwa/egress':
         specifier: workspace:*
         version: link:../egress
+      '@fwa/ext':
+        specifier: workspace:*
+        version: link:../ext
+      '@fwa/facts':
+        specifier: workspace:*
+        version: link:../facts
       '@fwa/host-node':
         specifier: workspace:*
         version: link:../host-node
@@ -70,6 +79,9 @@ importers:
       '@fwa/ui-web':
         specifier: workspace:*
         version: link:../ui-web
+      '@fwa/wasm-tools':
+        specifier: workspace:*
+        version: link:../wasm-tools
 
   packages/ext:
     dependencies:
@@ -152,6 +164,9 @@ importers:
       '@fwa/evals':
         specifier: workspace:*
         version: link:../evals
+      '@fwa/ext':
+        specifier: workspace:*
+        version: link:../ext
       playwright:
         specifier: 1.63.0
         version: 1.63.0

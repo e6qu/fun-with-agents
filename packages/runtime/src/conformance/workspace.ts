@@ -1,0 +1,228 @@
+// The conformance suite of the Workspace port (5.2, sections 6 and 7): the
+// workspace realm reached over its one message channel. File operations come
+// back typed; JavaScript, Python, the shell and the WASI tools run with their
+// limits and path rules; a tool call from code leaves the realm as a host call
+// and its result goes back in the agent's order; and a program that will not
+// stop is ended by the hard kill, after which the realm opens the same
+// database and goes on (7.1, S4).
+//
+// The subject is a realm that is open, a writable layer of it, and a directory
+// in that layer to work under. The realm's prelude must define a tool named
+// `read_file` for programs to call (every session's does). The cases share the
+// realm, in the order given, each in a directory of its own; a host that runs
+// a session's realm here leaves that session's files alone.
+
+import { Count, EffectId, Millis, WorkspacePath, textPayload } from '@fwa/core';
+import type { ExecRequest, FsError, FsReply, LayerId, ProgramAccess } from '@fwa/core';
+import type { HostCallRequest, ProcessResult, Workspace } from '../ports/ports.ts';
+import { branded, caseList, check, equal, fail, show, text } from './expect.ts';
+import type { ConformanceCase } from './expect.ts';
+
+export interface WorkspaceUnderTest {
+  readonly workspace: Workspace;
+  /** A writable layer, with the directories every session has in it: the working directory and `site-packages` (7.2). */
+  readonly layer: LayerId;
+  /** A directory that exists in `layer`; each case makes a directory of its own inside it. */
+  readonly base: WorkspacePath;
+}
+
+/** The tool the realm's prelude must define for programs to call. */
+export const CONFORMANCE_HOST_TOOL = 'read_file';
+
+const path = (value: string): WorkspacePath => branded(WorkspacePath.parse, value);
+const count = (value: number): Count => branded(Count.parse, value);
+
+function expectReply<K extends FsReply['kind']>(reply: FsReply, kind: K): Extract<FsReply, { readonly kind: K }> {
+  if (reply.kind !== kind) fail(`expected reply ${kind}, got ${show(reply)}`);
+  return reply as Extract<FsReply, { readonly kind: K }>;
+}
+
+function expectError(reply: FsReply, kind: FsError['kind']): void {
+  const failed = expectReply(reply, 'FsFailed');
+  if (failed.error.kind !== kind) fail(`expected error ${kind}, got ${show(failed.error)}`);
+}
+
+function exited(result: ProcessResult, what: string): void {
+  if (result.end.kind !== 'Exited' || result.end.code !== 0) fail(`${what}: expected a clean exit, got ${show(result.end)}; stderr: ${text(result.stderr)}`);
+}
+
+export function workspaceConformanceCases(open: () => Promise<WorkspaceUnderTest>, unique: string): readonly ConformanceCase[] {
+  const { cases, add } = caseList();
+  let opened: Promise<WorkspaceUnderTest> | undefined;
+  let serial = 0;
+
+  /** The realm, opened once for the suite, and a new directory in it for the calling case. */
+  const subject = async (): Promise<WorkspaceUnderTest & { readonly dir: string; readonly fs: (request: FsRequestOf) => Promise<FsReply>; readonly run: Run }> => {
+    opened ??= open();
+    const realm = await opened;
+    serial += 1;
+    const dir = `${realm.base === '/' ? '' : realm.base}/conformance-${unique}-${serial}`;
+    const fs = (request: FsRequestOf): Promise<FsReply> => realm.workspace.fs({ ...request, layer: realm.layer } as Parameters<Workspace['fs']>[0]);
+    expectReply(await fs({ kind: 'MakeDirectory', path: path(dir) }), 'DirectoryMade');
+    const run: Run = (program, options = {}) => {
+      serial += 1;
+      const request: ExecRequest = {
+        execution: branded(EffectId.parse, `conformance-${unique}#${serial}:exec`),
+        layer: realm.layer,
+        cwd: path(dir),
+        program,
+        access: options.access ?? { readable: [path('/')], writable: [path(dir)] },
+        limits: { wallMs: count(30_000), memoryBytes: count(128 * 1024 * 1024), outputBytes: count(64 * 1024), hostCalls: count(50), ...options.limits },
+        seed: { time: branded(Millis.parse, 1_700_000_000_000), random: 42 },
+      };
+      return { request, result: realm.workspace.exec(request, (call) => (options.onHostCall ?? (() => undefined))(call, request)) };
+    };
+    return { ...realm, dir, fs, run };
+  };
+
+  add('Workspace: file operations reach the realm and come back typed (section 6)', async () => {
+    const { dir, fs } = await subject();
+    const file = path(`${dir}/notes.txt`);
+    equal(expectReply(await fs({ kind: 'Write', path: file, content: textPayload('one\ntwo\n'), mode: 'Create' }), 'Written').change.kind, 'Added', 'a new file');
+    expectError(await fs({ kind: 'Write', path: file, content: textPayload('again'), mode: 'Create' }), 'AlreadyExists');
+    const read = expectReply(await fs({ kind: 'Read', path: file, range: { kind: 'Whole' } }), 'ReadDone');
+    equal(text(read.content.bytes), 'one\ntwo\n', 'its content');
+    equal(read.info.size, 8, 'its size');
+    equal(expectReply(await fs({ kind: 'Edit', path: file, find: 'two', replace: 'three', occurrence: 'ExactlyOne' }), 'Edited').replacements, 1, 'an edit');
+    equal(text(expectReply(await fs({ kind: 'Read', path: file, range: { kind: 'Lines', from: 2, count: 1 } }), 'ReadDone').content.bytes), 'three\n', 'a line range');
+    expectReply(await fs({ kind: 'MakeDirectory', path: path(`${dir}/sub`) }), 'DirectoryMade');
+    expectReply(await fs({ kind: 'Move', from: file, to: path(`${dir}/sub/moved.txt`) }), 'Moved');
+    equal(expectReply(await fs({ kind: 'List', path: path(dir), depth: count(2) }), 'Listed').entries.map((entry) => entry.path), [`${dir}/sub`, `${dir}/sub/moved.txt`], 'a listing');
+    equal(expectReply(await fs({ kind: 'Glob', base: path(dir), pattern: '**/*.txt' }), 'Globbed').paths, [`${dir}/sub/moved.txt`], 'a glob');
+    const grep = expectReply(
+      await fs({ kind: 'Grep', base: path(dir), pattern: 'thr', caseSensitive: true, glob: { kind: 'AllFiles' }, limits: { maxMatches: count(10), maxLineLength: count(200) } }),
+      'Grepped',
+    );
+    equal(grep.matches.map((match) => [match.path, match.line, match.text]), [[`${dir}/sub/moved.txt`, 2, 'three']], 'a search');
+    expectError(await fs({ kind: 'Read', path: file, range: { kind: 'Whole' } }), 'NotFound');
+    expectError(await fs({ kind: 'Remove', path: path(`${dir}/sub`), recursive: false }), 'DirectoryNotEmpty');
+    expectReply(await fs({ kind: 'Remove', path: path(`${dir}/sub`), recursive: true }), 'Removed');
+    expectError(await fs({ kind: 'Stat', path: path(`${dir}/sub`) }), 'NotFound');
+  });
+
+  add('Workspace: JavaScript runs with its output, its value, TypeScript types removed, and the seed for clock and randomness (10, T6)', async () => {
+    const { run } = await subject();
+    const program = { kind: 'JavaScript' as const, code: 'console.log("hi"); const x: number = 20; return { sum: x + 22, now: Date.now(), r: Math.random() };' };
+    const first = await run(program).result;
+    const second = await run(program).result;
+    exited(first, 'the program');
+    equal(text(first.stdout), 'hi\n', 'its output');
+    if (first.value.kind !== 'Some' || second.value.kind !== 'Some') return fail('the program returned no value');
+    equal((JSON.parse(first.value.value) as { sum: number }).sum, 42, 'its value');
+    equal(second.value.value, first.value.value, 'the same seed gives the same clock and random values');
+  });
+
+  add('Workspace: a tool call from code leaves the realm as a host call; results reach the program in the agent\'s order (T6)', async () => {
+    const { workspace, run } = await subject();
+    const calls: string[] = [];
+    const code = `const [a, b] = await Promise.all([tools.${CONFORMANCE_HOST_TOOL}({ path: "one" }), tools.${CONFORMANCE_HOST_TOOL}({ path: "two" })]);
+let thrown = ""; try { await tools.${CONFORMANCE_HOST_TOOL}({ path: "fails" }); } catch (error) { thrown = error.message; }
+const denied = await tools.${CONFORMANCE_HOST_TOOL}({ path: "denied" });
+return { a, b, thrown, denied: denied.kind };`;
+    const answer = (call: HostCallRequest, request: ExecRequest): void => {
+      const args = text(call.args.bytes);
+      calls.push(`${call.index} ${call.tool} ${args}`);
+      if (args.includes('"fails"')) workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Failed', content: textPayload('it broke') });
+      else if (args.includes('"denied"')) workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Denied', denial: { kind: 'ToolNotInManifest', tool: CONFORMANCE_HOST_TOOL } });
+      // The second call's result arrives first, and is recorded first: the program is given it first.
+      else if (call.index === 1) {
+        workspace.hostReturn(request.execution, 1, 0, { kind: 'Returned', content: textPayload('"second"') });
+        workspace.hostReturn(request.execution, 0, 1, { kind: 'Returned', content: textPayload('"first"') });
+      }
+    };
+    const result = await run({ kind: 'JavaScript', code }, { onHostCall: answer }).result;
+    exited(result, 'the program');
+    equal(calls, [`0 ${CONFORMANCE_HOST_TOOL} {"path":"one"}`, `1 ${CONFORMANCE_HOST_TOOL} {"path":"two"}`, `2 ${CONFORMANCE_HOST_TOOL} {"path":"fails"}`, `3 ${CONFORMANCE_HOST_TOOL} {"path":"denied"}`], 'the calls, numbered');
+    if (result.value.kind !== 'Some') return fail('no value');
+    equal(JSON.parse(result.value.value), { a: 'first', b: 'second', thrown: 'it broke', denied: 'Denied' }, 'what the program was given');
+  });
+
+  add('Workspace: Python runs against the same files, and the run reports what it changed (7.2)', async () => {
+    const { dir, fs, run } = await subject();
+    expectReply(await fs({ kind: 'Write', path: path(`${dir}/in.txt`), content: textPayload('from the agent'), mode: 'Create' }), 'Written');
+    const result = await run({ kind: 'Python', code: 'import os\nprint(open("in.txt").read())\nopen("out.txt", "w").write("from python")\nprint(sorted(os.listdir(".")))' }).result;
+    exited(result, 'the program');
+    equal(text(result.stdout), "from the agent\n['in.txt', 'out.txt']\n", 'its output');
+    equal(result.changes.map((change) => [change.kind, change.path]), [['Added', `${dir}/out.txt`]], 'what it changed');
+    equal(text(expectReply(await fs({ kind: 'Read', path: path(`${dir}/out.txt`), range: { kind: 'Whole' } }), 'ReadDone').content.bytes), 'from python', 'the file, read through the port');
+  });
+
+  add('Workspace: the shell and the WASI tools run, with their exit status (7.4, D5)', async () => {
+    const { dir, fs, run } = await subject();
+    const shell = await run({ kind: 'Shell', command: 'printf "b,2\\na,1\\n" > data.csv && sort data.csv | awk -F, \'{ n += $2 } END { print n }\'; false || echo "status $?"' }).result;
+    exited(shell, 'the shell');
+    equal(text(shell.stdout), '3\nstatus 1\n', 'a pipeline through a built-in and a tool');
+    equal(text(expectReply(await fs({ kind: 'Read', path: path(`${dir}/data.csv`), range: { kind: 'Whole' } }), 'ReadDone').content.bytes), 'b,2\na,1\n', 'a redirection wrote a file');
+    const failing = await run({ kind: 'Shell', command: 'exit 3' }).result;
+    equal(failing.end, { kind: 'Exited', code: 3 }, 'an exit status');
+    const tool = await run({ kind: 'Wasi', tool: 'awk', args: ['{ print toupper($0) }'], stdin: 'hello\n' }).result;
+    exited(tool, 'awk run by name');
+    equal(text(tool.stdout), 'HELLO\n', 'its output');
+  });
+
+  add('Workspace: a program sees and writes only the paths its caller may (L1, O1)', async () => {
+    const { dir, fs, run } = await subject();
+    for (const sub of ['pub', 'pub/out', 'private']) expectReply(await fs({ kind: 'MakeDirectory', path: path(`${dir}/${sub}`) }), 'DirectoryMade');
+    expectReply(await fs({ kind: 'Write', path: path(`${dir}/pub/readme`), content: textPayload('public'), mode: 'Create' }), 'Written');
+    expectReply(await fs({ kind: 'Write', path: path(`${dir}/private/key`), content: textPayload('secret'), mode: 'Create' }), 'Written');
+    const access: ProgramAccess = { readable: [path(`${dir}/pub`)], writable: [path(`${dir}/pub/out`)] };
+    const code = [
+      'import os',
+      'def attempt(run):',
+      '    try:',
+      '        return run()',
+      '    except OSError as error:',
+      '        return type(error).__name__',
+      `print(open("${dir}/pub/readme").read())`,
+      `print(attempt(lambda: open("${dir}/private/key").read()))`,
+      `print(attempt(lambda: open("${dir}/pub/readme", "w").write("x")))`,
+      `print(open("${dir}/pub/out/result", "w").write("made"))`,
+    ].join('\n');
+    const result = await run({ kind: 'Python', code }, { access }).result;
+    exited(result, 'the program');
+    const lines = text(result.stdout).trim().split('\n');
+    equal(lines[0], 'public', 'a readable file');
+    equal(lines[1], 'FileNotFoundError', 'a path outside what it may read does not exist for it');
+    check((lines[2] ?? '').endsWith('Error'), `a readable path outside its write scope cannot be written (got ${lines[2] ?? ''})`);
+    equal(lines[3], '4', 'a writable path');
+    equal(result.changes.map((change) => change.path), [`${dir}/pub/out/result`], 'the one change');
+    equal(text(expectReply(await fs({ kind: 'Read', path: path(`${dir}/pub/readme`), range: { kind: 'Whole' } }), 'ReadDone').content.bytes), 'public', 'untouched');
+  });
+
+  add('Workspace: each limit ends a program with a reported end (S7)', async () => {
+    const { run } = await subject();
+    equal((await run({ kind: 'JavaScript', code: 'for (;;) {}' }, { limits: { wallMs: count(300) } }).result).end, { kind: 'LimitExceeded', limit: 'Time' }, 'time');
+    equal(
+      (await run({ kind: 'JavaScript', code: 'const a = []; for (;;) a.push(new Array(1e5).fill(1));' }, { limits: { memoryBytes: count(16 * 1024 * 1024) } }).result).end,
+      { kind: 'LimitExceeded', limit: 'Memory' },
+      'memory',
+    );
+    const noisy = await run({ kind: 'JavaScript', code: 'for (;;) console.log("x".repeat(1000));' }, { limits: { outputBytes: count(4096) } }).result;
+    equal(noisy.end, { kind: 'LimitExceeded', limit: 'Output' }, 'output');
+    equal(noisy.stdout.length, 4096, 'output is cut at the cap');
+  });
+
+  add('Workspace: a program that will not stop is ended by the hard kill; what was committed is there and the next request is served (7.1, S4)', async () => {
+    const { dir, fs, run } = await subject();
+    expectReply(await fs({ kind: 'Write', path: path(`${dir}/kept.txt`), content: textPayload('written before the kill'), mode: 'Create' }), 'Written');
+    // A Python sleep cannot be interrupted from inside the realm: only the hard kill ends it.
+    const stuck = await run({ kind: 'Python', code: 'import time\ntime.sleep(120)' }, { limits: { wallMs: count(8_000) } }).result;
+    equal(stuck.end.kind, 'Killed', 'the end');
+    equal(text(expectReply(await fs({ kind: 'Read', path: path(`${dir}/kept.txt`), range: { kind: 'Whole' } }), 'ReadDone').content.bytes), 'written before the kill', 'a new realm opened the same database');
+    exited(await run({ kind: 'JavaScript', code: 'return 1;' }).result, 'the next program');
+  });
+
+  return cases;
+}
+
+/** A file request without its layer: the suite works in the subject's one layer. */
+type FsRequestOf = DistributiveOmit<Parameters<Workspace['fs']>[0], 'layer'>;
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+interface RunOptions {
+  readonly access?: ProgramAccess;
+  readonly limits?: Partial<ExecRequest['limits']>;
+  readonly onHostCall?: (call: HostCallRequest, request: ExecRequest) => void;
+}
+
+type Run = (program: ExecRequest['program'], options?: RunOptions) => { readonly request: ExecRequest; readonly result: Promise<ProcessResult> };

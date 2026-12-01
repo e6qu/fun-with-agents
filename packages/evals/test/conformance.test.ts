@@ -1,0 +1,196 @@
+// The conformance suites of the ports (13, 17.1), against the implementations
+// of the Node and Deno hosts, on whichever of the two runtimes runs this file:
+// `pnpm run test` on Node, `pnpm run test:deno` on Deno. The browser host's are
+// run in Chromium by `host-browser/test-browser/conformance.test.ts`. The
+// workspace filesystem's suite, over the BlockStore, is run by
+// `workspace-host/test/node.test.ts` on both runtimes.
+//
+// Each implementation is made as the host makes it for a session
+// (`open-session.ts`, `assemble-session.ts`).
+
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import process from 'node:process';
+import { after, test } from 'node:test';
+import { WorkspacePath, none, some } from '@fwa/core';
+import { generatePrelude } from '@fwa/codemode';
+import { ZERO_USAGE, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
+import { createHookRunner } from '@fwa/ext';
+import { openNodeSqlStore } from '@fwa/facts/node';
+import { NodeWorkspace, lineTelemetry, nodeTimers, openSqliteStore, silentTelemetry } from '@fwa/host-node';
+import { nodeToolRegistry } from '@fwa/host-node';
+import { parseSessionConfig } from '@fwa/host-node/assemble';
+import { systemOneDecisions } from '@fwa/runtime';
+import {
+  CONFORMANCE_HOST_TOOL,
+  decisionsConformanceCases,
+  hooksConformanceCases,
+  secretsConformanceCases,
+  sqlStoreConformanceCases,
+  storeConformanceCases,
+  telemetryConformanceCases,
+  timersConformanceCases,
+  workspaceConformanceCases,
+} from '@fwa/runtime/conformance';
+import type { ConformanceCase, SpanRecord } from '@fwa/runtime/conformance';
+import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
+import { DEFAULT_EXAMPLE, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisionHooks } from '../src/index.ts';
+import { host, tempDirectory } from './support.ts';
+
+const runtime = host.name === 'deno' ? 'Deno' : 'Node';
+const repository = join(import.meta.dirname, '../../..');
+const directories: string[] = [];
+const scratch = (name: string): string => {
+  const directory = tempDirectory(`conformance-${name}`);
+  directories.push(directory);
+  return directory;
+};
+let databases = 0;
+const database = (directory: string, name: string): string => {
+  databases += 1;
+  return join(directory, `${name}-${databases}.sqlite`);
+};
+
+function run(port: string, cases: readonly ConformanceCase[]): void {
+  for (const { name, run: body } of cases) test(`${name} [${port} on ${runtime}]`, { timeout: 180_000 }, body);
+}
+
+// --- the stores: SQLite files, as a session keeps them ------------------------------------
+
+const stores = scratch('stores');
+run(
+  'openSqliteStore',
+  storeConformanceCases(() => {
+    const file = database(stores, 'session');
+    return { store: openSqliteStore(file), reopen: () => openSqliteStore(file) };
+  }),
+);
+
+const openFacts = (file: string) => {
+  const opened = openNodeSqlStore(file);
+  if (!opened.ok) throw new Error(`the fact store could not be opened: ${opened.error.kind}`);
+  return opened.value;
+};
+run(
+  'openNodeSqlStore',
+  sqlStoreConformanceCases(() => {
+    const file = database(stores, 'facts');
+    return { store: openFacts(file), reopen: () => openFacts(file) };
+  }),
+);
+
+// --- the small ports -----------------------------------------------------------------------
+
+run('nodeTimers', timersConformanceCases(nodeTimers));
+
+run(
+  'lineTelemetry',
+  telemetryConformanceCases(() => {
+    const lines: string[] = [];
+    // A line is read back as the record it stands for: what a collector of these lines would see.
+    const parse = (line: string): SpanRecord => {
+      const span = JSON.parse(line) as { name: string; startMs: number; durationMs: number; attributes: { [key: string]: string | number | boolean } };
+      return { name: span.name, startMs: span.startMs, endMs: span.startMs + span.durationMs, attributes: Object.entries(span.attributes) };
+    };
+    return { telemetry: lineTelemetry((line) => lines.push(line)), recorded: some(() => lines.map(parse)) };
+  }),
+);
+run('silentTelemetry', telemetryConformanceCases(() => ({ telemetry: silentTelemetry, recorded: none })));
+
+// The process's own environment, which is what both command lines give the egress proxy.
+const held: string[] = [];
+after(() => {
+  for (const name of held) delete process.env[name];
+});
+run(
+  'environmentSecrets',
+  secretsConformanceCases(
+    () => ({
+      hold: (variable, value) => {
+        held.push(variable);
+        process.env[variable] = value;
+        return Promise.resolve();
+      },
+      secrets: (names) => environmentSecrets(names, process.env),
+    }),
+    'FWA_CONFORMANCE',
+  ),
+);
+
+// The hook runner as `assembleSession` makes it: QuickJS read from the build, 16 MiB, 256 KiB of stack.
+const quickjsPath = join(repository, 'packages/wasm-tools/dist/quickjs.wasm');
+const quickjs = await compileQuickJs(readFileSync(quickjsPath));
+run(
+  'createHookRunner',
+  hooksConformanceCases((programs) => createHookRunner({ quickjs, hooks: programs, memoryBytes: 16 * 1024 * 1024, stackBytes: 256 * 1024, now: () => Date.now() })),
+);
+
+// The decision service's adapter through the egress proxy as the session makes it, with a configuration
+// whose decision service is on; the stand-in is the network under the proxy.
+const decisionsConfig = parseSessionConfig(
+  exampleConfig({ ...DEFAULT_EXAMPLE, decisions: { kind: 'On', ...HOSTED_DECISION_SERVICE, baseUrl: 'https://decisions.conformance.test', hooks: exampleDecisionHooks({ kind: 'Shadow' }, ['read_file']), decideFirst: { kind: 'Off' } } }),
+);
+const decisionKeys = { FWA_DECISIONS_KEY: 'sk-decisions-conformance-5d1e', ANTHROPIC_API_KEY: 'sk-ant-conformance-77aa' };
+run(
+  'systemOneDecisions',
+  decisionsConformanceCases((service) => {
+    if (decisionsConfig.decisions.kind !== 'On') throw new Error('the configuration has no decision service');
+    const egress = createEgressProxy({
+      parameters: decisionsConfig.egress,
+      secrets: environmentSecrets(decisionsConfig.secrets.names, decisionKeys),
+      transport: fetchTransport(service),
+      initialUsage: { session: ZERO_USAGE, perRole: [] },
+    });
+    return { decisions: systemOneDecisions(egress, decisionsConfig.decisions.service), model: decisionsConfig.decisions.service.model };
+  }),
+);
+
+// --- the workspace realm: a confined process of this runtime --------------------------------
+
+const realms: NodeWorkspace[] = [];
+after(async () => {
+  for (const realm of realms) await realm.terminate();
+  for (const directory of directories) rmSync(directory, { recursive: true, force: true });
+});
+run(
+  'NodeWorkspace',
+  workspaceConformanceCases(async () => {
+    const directory = scratch('realm');
+    mkdirSync(join(directory, 'workspace'), { recursive: true });
+    const tool = nodeToolRegistry().descriptors.filter((descriptor) => descriptor.name === CONFORMANCE_HOST_TOOL);
+    const prelude = generatePrelude(tool);
+    // The realm as `openNodeSession` starts it, with the shipped configuration's limits.
+    const pyodide = dirname(createRequire(join(repository, 'packages/python/package.json')).resolve('pyodide/package.json'));
+    const opened = await NodeWorkspace.open({
+      host,
+      realm: {
+        database: join(directory, 'workspace', 'workspace.sqlite'),
+        pageCacheBytes: 8 * 1024 * 1024,
+        maxFileBytes: 64 * 1024 * 1024,
+        maxLayerDepth: 16,
+        stackBytes: 256 * 1024,
+        quickjsWasm: quickjsPath,
+        python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },
+        typescript: { kind: 'Compiler', source: createRequire(join(repository, 'package.json')).resolve('typescript/lib/typescript.js') },
+        wasiTools: wasiToolPins.map((pin) => ({ name: pin.name, wasm: join(repository, `packages/wasm-tools/dist/${pin.name}.wasm`), sha256: pin.sha256 })),
+        sitePackages: '/.agent/site-packages',
+        workspaceMount: '/workspace',
+      },
+      prelude: () => prelude,
+      hardKillGraceMs: 2_000,
+      diagnostics: (text) => process.stderr.write(text),
+    });
+    realms.push(opened.workspace);
+    // The directories a session makes before its first agent runs.
+    for (const made of ['/workspace', '/.agent', '/.agent/site-packages']) {
+      const directory = WorkspacePath.parse(made);
+      if (!directory.ok) throw new Error(`not a path: ${made}`);
+      const reply = await opened.workspace.fs({ kind: 'MakeDirectory', layer: opened.root, path: directory.value });
+      if (reply.kind !== 'DirectoryMade') throw new Error(`${made} could not be made: ${reply.kind}`);
+    }
+    const base = WorkspacePath.parse('/workspace');
+    if (!base.ok) throw new Error('not a path');
+    return { workspace: opened.workspace, layer: opened.root, base: base.value };
+  }, runtime.toLowerCase()),
+);
