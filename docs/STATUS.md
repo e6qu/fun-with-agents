@@ -590,11 +590,12 @@ alone.
 
   | Budget | Measured | Limit |
   |---|---|---|
-  | Core bundle, browser | 41.5 KB gzipped | 150 KB |
-  | Agent Worker script | 268.7 KB gzipped | 1 MB |
+  | Core bundle, browser | 41.6 KB gzipped | 150 KB |
+  | Agent Worker script, browser host | 652.7 KB gzipped, with both vendors' SDKs | 1 MB |
+  | Agent Worker script, as a Cloudflare host would carry it | 304.9 KB gzipped | 1 MB |
   | Filesystem page cache | 8 MiB, the setting in both shipped configurations | 8 MiB |
-  | Recovery, from start to ready, 10,000 events | 0.69 to 0.79 s over repeated runs | 1 s |
-  | Startup heap before first request | 18.48 MiB | baseline 18.48 MiB + 5% |
+  | Recovery, from start to ready, 10,000 events | 0.69 to 0.80 s over repeated runs | 1 s |
+  | Startup heap before first request | 19.72 MiB | baseline 19.72 MiB + 5% |
   | Workspace code on Cloudflare | not measured: no Cloudflare host | 10 MB |
   | Agent Durable Object steady heap | not measured: no Cloudflare host, and local workerd reports no isolate heap | 64 MB |
   | Workspace isolate heap | not measured: the same | 112 MB |
@@ -647,7 +648,10 @@ alone.
   or when Node's major version is not the baseline's. A new baseline is recorded with
   `node scripts/budgets.ts --record-heap-baseline` and is a reviewed change to
   `scripts/budgets-baseline.json`; `--record-reference-machine` does the same for the
-  reference machine.
+  reference machine. The baseline was recorded at 18.48 MiB before the browser host,
+  self-improvement and WASI tools were merged, and recorded again at 19.72 MiB after
+  them (7% more): the check catches growth from here on, and says nothing about
+  whether that 7% was needed.
 - **A new required section, `git`**: `maxPackBytes` (the most of one answer from a
   remote and of one pack sent; it may not exceed `egress.maxResponseBytes`),
   `fetchDepth`, `maxDeltaDepth`, `maxUnpackedBytes` and `identity` (name and email of
