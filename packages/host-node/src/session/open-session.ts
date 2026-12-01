@@ -7,6 +7,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { openNodeSqlStore } from '@fwa/facts/node';
@@ -85,7 +86,7 @@ export async function openNodeSession(options: NodeSessionOptions): Promise<Node
         transport: fetchTransport(options.fetch),
         initialUsage,
       }),
-    quickjsWasm: readFileSync(quickjsPath),
+    quickjsWasm: some(readFileSync(quickjsPath)),
     pyodideLock: readFileSync(join(pyodide, 'pyodide-lock.json'), 'utf8'),
     openWorkspace: (prelude) =>
       NodeWorkspace.open({

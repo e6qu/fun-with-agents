@@ -9,7 +9,7 @@
 // Starting is also how a session comes back (K2): after a reload, or after
 // this Worker ended, the same code opens the same databases.
 
-import { Millis, none } from '@fwa/core';
+import { Millis, none, some } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { createEgressProxy, fetchTransport, relayEgressProxy } from '@fwa/egress';
@@ -240,7 +240,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     store,
     facts,
     egress: egressFor(config, browser, relayToken),
-    quickjsWasm,
+    quickjsWasm: some(quickjsWasm),
     pyodideLock,
     openWorkspace: (prelude): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, diagnostics }),
     timers,

@@ -54,12 +54,17 @@ export type SearchTerms = NonEmptyArray<SearchTerm>;
 const MAX_TERMS = 16;
 const MAX_TERM_LENGTH = 64;
 
-/** Splits text into lower-case words of letters and digits. */
+/**
+ * Splits text into lower-case words of letters and digits. The pattern is
+ * made when called, not written as a literal: an engine without Unicode
+ * property escapes (the component build for wasmtime) then fails here, when
+ * text is searched, and not when the module loads.
+ */
 export function searchWords(text: string): readonly string[] {
   return text
     .normalize('NFC')
     .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
+    .split(new RegExp('[^\\p{L}\\p{N}]+', 'u'))
     .filter((word) => word !== '');
 }
 

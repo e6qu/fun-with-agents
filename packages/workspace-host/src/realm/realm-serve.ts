@@ -19,7 +19,8 @@ import type { WorkspaceFs } from '../fs/workspace-fs.ts';
 
 export interface RealmServeOptions {
   readonly fs: WorkspaceFs;
-  readonly quickjs: WasmModule;
+  /** Absent where the realm cannot run WebAssembly (a component under wasmtime). */
+  readonly quickjs: Option<WasmModule>;
   readonly python: Option<PythonAssets>;
   /** The WASI tools `run_command` may run, by command name. The host has checked each against its pin (S8). */
   readonly wasiTools: ReadonlyMap<string, Uint8Array>;

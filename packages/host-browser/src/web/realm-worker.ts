@@ -155,7 +155,7 @@ async function main(init: RealmInit, appOrigin: string, send: (id: number, body:
 
   const receive = serveRealm({
     fs,
-    quickjs,
+    quickjs: some(quickjs),
     python: some(assets.value),
     wasiTools,
     sitePackages: sitePackages.value,
