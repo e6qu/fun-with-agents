@@ -20,7 +20,11 @@
     "@fwa/provider-openai": "workspace:*",
     "@fwa/self": "workspace:*",
     "@fwa/egress": "workspace:*",
-    "@fwa/ui-web": "workspace:*"
+    "@fwa/ui-web": "workspace:*",
+    "@fwa/ext": "workspace:*",
+    "@fwa/facts": "workspace:*",
+    "@fwa/wasm-tools": "workspace:*",
+    "@fwa/codemode": "workspace:*"
   },
   "devDependencies": {
     "playwright": "1.63.0"

@@ -22,25 +22,33 @@
 //   the code. A slow or busy CI runner therefore neither fails the check nor
 //   hides a real regression. Naming a new reference machine is
 //   `--record-reference-machine`, also a reviewed edit.
+//
+// Startup heap and recovery are measured on each host this repository has:
+// Node, Deno (which must be on PATH) and the browser host in Chromium (the one
+// the pinned Playwright runs, which must be installed), each by the same
+// method and against the same limits. Each host's heap has a baseline of its
+// own: three runtimes' heaps are not comparable with each other.
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { cpus, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { fields, integer, number, parseJson, string } from '../packages/codec/src/index.ts';
 import type { Codec } from '../packages/codec/src/index.ts';
 import { ENTRIES, buildBrowserHost } from '../packages/host-browser/src/node/build.ts';
-import { nodeToolRegistry } from '../packages/host-node/src/index.ts';
+import { NO_REMOTE_CODE, nodeToolRegistry } from '../packages/host-node/src/index.ts';
 import { describeConfigError, parseConfig } from '../packages/runtime/src/index.ts';
 import { AGENT_BUNDLE, CORE_BUNDLE, measureBundle } from './measure-bundles.ts';
 import { measureCloudflareHost } from '../packages/host-cloudflare/src/bundle/measure.ts';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const probe = join(repository, 'scripts/budget-probe.ts');
+const browserProbe = join(repository, 'packages/host-browser/test-browser/budget.ts');
 const baselineFile = join(repository, 'scripts/budgets-baseline.json');
 
 // --- the limits of 3.8 ----------------------------------------------------------------
@@ -74,6 +82,19 @@ interface Baseline {
     /** How far above the baseline a measurement may be before it is a regression. */
     readonly tolerancePercent: number;
   };
+  /** The same on the Deno host. */
+  readonly startupHeapDeno: {
+    readonly deno: string;
+    readonly loadedBytes: number;
+    readonly readyBytes: number;
+    readonly tolerancePercent: number;
+  };
+  /** The same for the agent's Worker of the browser host, with the browser as it names itself. Its heap before the session is opened is not read. */
+  readonly startupHeapBrowser: {
+    readonly browser: string;
+    readonly readyBytes: number;
+    readonly tolerancePercent: number;
+  };
   readonly referenceMachine: {
     readonly description: string;
     /** The best time of the calibration on it. */
@@ -83,6 +104,8 @@ interface Baseline {
 
 const baselineCodec: Codec<Baseline> = fields<Baseline>({
   startupHeap: fields({ node: string, loadedBytes: integer, readyBytes: integer, tolerancePercent: number }),
+  startupHeapDeno: fields({ deno: string, loadedBytes: integer, readyBytes: integer, tolerancePercent: number }),
+  startupHeapBrowser: fields({ browser: string, readyBytes: integer, tolerancePercent: number }),
   referenceMachine: fields({ description: string, calibrationMs: number }),
 });
 
@@ -98,13 +121,87 @@ function writeBaseline(baseline: Baseline): void {
 
 // --- measurements in a process of their own -------------------------------------------
 
-function runProbe<T>(codec: Codec<T>, nodeOptions: readonly string[], args: readonly string[]): T {
-  const ran = spawnSync(process.execPath, ['--no-warnings', ...nodeOptions, probe, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 16 * 1024 * 1024 });
+type Runtime = 'node' | 'deno';
+
+interface Command {
+  readonly command: string;
+  readonly args: readonly string[];
+}
+
+/** Deno, from PATH. The Deno host is measured as the others are: without it the command cannot do what it says. */
+function denoExecutable(): string {
+  for (const directory of (process.env['PATH'] ?? '').split(delimiter)) {
+    if (directory !== '' && existsSync(join(directory, 'deno'))) return join(directory, 'deno');
+  }
+  throw new Error('pnpm run budgets measures the Deno host as well, and there is no `deno` on PATH. Install Deno 2.9.6 (CI uses denoland/setup-deno).');
+}
+
+/**
+ * The probe on `runtime`, for a session in `directory`. On Deno it has the
+ * permissions the launcher gives the agent (`denoAgentPermissions`): read the
+ * repository and the session, write the session, start Deno for the realm and
+ * the version-control tool for the identity, and nothing else.
+ */
+function probeCommand(runtime: Runtime, directory: string, args: readonly string[], heap: boolean): Command {
+  if (runtime === 'node') return { command: process.execPath, args: ['--no-warnings', ...(heap ? ['--expose-gc'] : []), probe, 'node', ...args] };
+  const deno = denoExecutable();
+  const permissions = ['--no-prompt', ...NO_REMOTE_CODE, `--allow-read=${repository},${directory}`, `--allow-write=${directory}`, `--allow-run=${deno},git`, '--allow-env=NODE_V8_COVERAGE'];
+  return { command: deno, args: ['run', ...(heap ? ['--v8-flags=--expose-gc'] : []), ...permissions, probe, 'deno', ...args] };
+}
+
+/** The browser host's probe: Chromium through Playwright, the session in the profile `profile`, its two origins at these ports. */
+function browserCommand(mode: 'build' | 'recover' | 'heap', profile: string, ports: readonly [number, number], events: number): Command {
+  return { command: process.execPath, args: ['--no-warnings', browserProbe, mode, profile, String(ports[0]), String(ports[1]), ...(mode === 'heap' ? [] : [String(events)])] };
+}
+
+function parsed<T>(codec: Codec<T>, what: Command, output: string): T {
+  const result = parseJson(codec, output.trim());
+  if (!result.ok) throw new Error(`the measurement "${what.args.join(' ')}" printed something that does not parse at ${result.error.path}`);
+  return result.value;
+}
+
+function runProbe<T>(codec: Codec<T>, what: Command): T {
+  const ran = spawnSync(what.command, what.args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 16 * 1024 * 1024 });
   if (ran.error !== undefined) throw ran.error;
-  if (ran.status !== 0) throw new Error(`the measurement "${args.join(' ')}" ended with status ${String(ran.status)}`);
-  const parsed = parseJson(codec, ran.stdout.trim());
-  if (!parsed.ok) throw new Error(`the measurement "${args.join(' ')}" printed something that does not parse at ${parsed.error.path}`);
-  return parsed.value;
+  if (ran.status !== 0) throw new Error(`the measurement "${what.args.join(' ')}" ended with status ${String(ran.status)}`);
+  return parsed(codec, what, ran.stdout);
+}
+
+/** As `runProbe`, without waiting: for the work that is not timed, so that it can run side by side. */
+function runProbeLater<T>(codec: Codec<T>, what: Command): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(what.command, what.args, { stdio: ['ignore', 'pipe', 'inherit'] });
+    let output = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (piece: string) => {
+      output += piece;
+    });
+    child.once('error', reject);
+    child.once('close', (status) => {
+      if (status !== 0) {
+        reject(new Error(`the measurement "${what.args.join(' ')}" ended with status ${String(status)}`));
+        return;
+      }
+      try {
+        resolve(parsed(codec, what, output));
+      } catch (cause) {
+        reject(cause instanceof Error ? cause : new Error(String(cause)));
+      }
+    });
+  });
+}
+
+/** A port nothing listens on now. A browser's storage belongs to an origin, so a session is opened again at the same ports. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address !== null ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
 }
 
 const built = fields<{ events: number; buildMs: number }>({ events: integer, buildMs: number });
@@ -115,7 +212,20 @@ const recovered = fields<{ readyMs: number; sinceProcessStartMs: number; events:
   seq: integer,
   phase: string,
 });
-const heapMeasured = fields<{ loadedHeapBytes: number; readyHeapBytes: number; node: string }>({ loadedHeapBytes: integer, readyHeapBytes: integer, node: string });
+const browserRecovered = fields<{ readyMs: number; sinceWorkerStartMs: number; events: number; seq: number; phase: string }>({
+  readyMs: number,
+  sinceWorkerStartMs: number,
+  events: integer,
+  seq: integer,
+  phase: string,
+});
+const heapMeasured = fields<{ loadedHeapBytes: number; readyHeapBytes: number; runtime: string }>({ loadedHeapBytes: integer, readyHeapBytes: integer, runtime: string });
+const browserHeapMeasured = fields<{ usedBytes: number; embedderBytes: number; backingStoreBytes: number; browser: string }>({
+  usedBytes: integer,
+  embedderBytes: integer,
+  backingStoreBytes: integer,
+  browser: string,
+});
 
 // --- the calibration ---------------------------------------------------------------
 
@@ -221,35 +331,80 @@ function pageCacheLine(): Line {
   ]);
 }
 
-function recoveryLines(recorded: Baseline['referenceMachine'], record: boolean): { lines: Line[]; reference: Baseline['referenceMachine'] } {
-  const directory = mkdtempSync(join(tmpdir(), 'fwa-budget-recovery-'));
+/** One host's recovery: what its start is, and one timed reopening of the session it built. */
+interface RecoveryTarget {
+  readonly host: string;
+  readonly built: { readonly events: number; readonly buildMs: number };
+  /** The moment every run is counted from on this host. */
+  readonly start: string;
+  /** What the rest of the time is, besides the call that opens the session. */
+  readonly rest: string;
+  readonly recover: () => { readonly sinceStartMs: number; readonly readyMs: number; readonly events: number; readonly seq: number };
+}
+
+async function recoveryLines(recorded: Baseline['referenceMachine'], record: boolean): Promise<{ lines: Line[]; reference: Baseline['referenceMachine'] }> {
+  const scratch = mkdtempSync(join(tmpdir(), 'fwa-budget-recovery-'));
   try {
-    const session = runProbe(built, [], ['build', directory, String(RECOVERY_EVENTS)]);
-    let ready = Number.POSITIVE_INFINITY;
-    let sinceStart = Number.POSITIVE_INFINITY;
+    const [nodeDirectory, denoDirectory, profile] = ['node', 'deno', 'browser'].map((name) => join(scratch, name)) as [string, string, string];
+    for (const directory of [nodeDirectory, denoDirectory]) mkdirSync(directory);
+    const ports: [number, number] = [await freePort(), await freePort()];
+    // Writing the sessions is not timed, so the three hosts write theirs side by side.
+    const [nodeBuilt, denoBuilt, browserBuilt] = await Promise.all([
+      runProbeLater(built, probeCommand('node', nodeDirectory, ['build', nodeDirectory, String(RECOVERY_EVENTS)], false)),
+      runProbeLater(built, probeCommand('deno', denoDirectory, ['build', denoDirectory, String(RECOVERY_EVENTS)], false)),
+      runProbeLater(built, browserCommand('build', profile, ports, RECOVERY_EVENTS)),
+    ]);
+    const onRuntime = (runtime: Runtime, directory: string) => () => {
+      const opened = runProbe(recovered, probeCommand(runtime, directory, ['recover', directory, String(RECOVERY_EVENTS)], false));
+      return { sinceStartMs: opened.sinceProcessStartMs, readyMs: opened.readyMs, events: opened.events, seq: opened.seq };
+    };
+    const targets: readonly RecoveryTarget[] = [
+      { host: 'Node host', built: nodeBuilt, start: "the start of the agent's process", rest: "Node loading the agent's source, which is not bundled", recover: onRuntime('node', nodeDirectory) },
+      { host: 'Deno host', built: denoBuilt, start: "the start of the agent's process, with the permissions the launcher gives it", rest: "Deno loading the agent's source, which is not bundled", recover: onRuntime('deno', denoDirectory) },
+      {
+        host: 'browser host',
+        built: browserBuilt,
+        start: "the start of the agent's Worker, in a new Chromium on the same profile",
+        rest: "the Worker fetching and compiling its script; the call that opens the session is counted from when the script runs, and includes fetching the host's files and the realm's Worker starting on the sandbox origin",
+        recover: () => {
+          const opened = runProbe(browserRecovered, browserCommand('recover', profile, ports, RECOVERY_EVENTS));
+          return { sinceStartMs: opened.sinceWorkerStartMs, readyMs: opened.readyMs, events: opened.events, seq: opened.seq };
+        },
+      },
+    ];
+    const best = targets.map(() => ({ sinceStart: Number.POSITIVE_INFINITY, ready: Number.POSITIVE_INFINITY, all: [] as number[] }));
     let calibration = Number.POSITIVE_INFINITY;
     for (let run = 0; run < TIMED_RUNS; run++) {
       calibration = Math.min(calibration, calibrationRound());
-      const opened = runProbe(recovered, [], ['recover', directory, String(RECOVERY_EVENTS)]);
-      if (opened.events !== session.events || opened.seq !== session.events) {
-        throw new Error(`recovery gave a session of ${opened.events} events at sequence ${opened.seq}; the one written has ${session.events}`);
-      }
-      ready = Math.min(ready, opened.readyMs);
-      sinceStart = Math.min(sinceStart, opened.sinceProcessStartMs);
+      targets.forEach((target, index) => {
+        const opened = target.recover();
+        if (opened.events !== target.built.events || opened.seq !== target.built.events) {
+          throw new Error(`recovery on the ${target.host} gave a session of ${opened.events} events at sequence ${opened.seq}; the one written has ${target.built.events}`);
+        }
+        const kept = best[index];
+        if (kept === undefined) throw new Error('no record for a host');
+        kept.sinceStart = Math.min(kept.sinceStart, opened.sinceStartMs);
+        kept.ready = Math.min(kept.ready, opened.readyMs);
+        kept.all.push(opened.sinceStartMs);
+      });
     }
     // Recording makes this machine the reference: its scale is then one by definition.
     const reference = record ? { description: machineDescription(), calibrationMs: Math.round(calibration * 10) / 10 } : recorded;
     const scale = reference.calibrationMs / calibration;
-    // "Start" is the start of the agent's process, the one moment every host has: what is counted is
-    // loading the agent's code, then opening the session until every actor's state is folded from its log.
-    const notes = [
-      `A session of ${session.events} events in its main log, written by the scripted model through the real agent, then opened by a new process; from the start of that process to the session being ready; best of ${TIMED_RUNS}.`,
-      `On this machine: ${ms(sinceStart)}. Calibration here ${ms(calibration)}, on the reference machine ${ms(reference.calibrationMs)} (${reference.description}): scaled by ${scale.toFixed(2)}.`,
-      `Of it, the call that opens the session takes ${ms(ready)} here, ${ms(ready * scale)} scaled; the rest is Node loading the agent's source, which is not bundled.`,
-    ];
-    return { lines: [measuredLine(`Recovery, from start to ready, ${RECOVERY_EVENTS.toLocaleString('en')} events`, sinceStart * scale, RECOVERY_LIMIT_MS, ms, notes)], reference };
+    const lines = targets.map((target, index): Line => {
+      const kept = best[index];
+      if (kept === undefined) throw new Error('no record for a host');
+      const spread = [...kept.all].sort((a, b) => a - b);
+      const notes = [
+        `A session of ${target.built.events} events in its main log, written by the scripted model through the real agent on this host, then opened again; from ${target.start} to the session being ready; best of ${TIMED_RUNS}.`,
+        `On this machine: ${ms(kept.sinceStart)} (all runs ${ms(spread[0] ?? 0)} to ${ms(spread[spread.length - 1] ?? 0)}). Calibration here ${ms(calibration)}, on the reference machine ${ms(reference.calibrationMs)} (${reference.description}): scaled by ${scale.toFixed(2)}.`,
+        `Of it, the call that opens the session takes ${ms(kept.ready)} here, ${ms(kept.ready * scale)} scaled; the rest is ${target.rest}.`,
+      ];
+      return measuredLine(`Recovery, from start to ready, ${RECOVERY_EVENTS.toLocaleString('en')} events, ${target.host}`, kept.sinceStart * scale, RECOVERY_LIMIT_MS, ms, notes);
+    });
+    return { lines, reference };
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -260,30 +415,77 @@ function median(values: readonly number[]): number {
   return middle;
 }
 
-function measureHeap(): { loadedBytes: number; readyBytes: number; node: string } {
-  const runs = [0, 1, 2].map(() => runProbe(heapMeasured, ['--expose-gc'], ['heap']));
-  return { loadedBytes: median(runs.map((run) => run.loadedHeapBytes)), readyBytes: median(runs.map((run) => run.readyHeapBytes)), node: process.version };
+/** One host's startup heap: the median of three new sessions, each in a process (or a browser) of its own. */
+interface Heap {
+  readonly version: string;
+  /** Once the agent's code is loaded; not read in a browser. */
+  readonly loadedBytes: number | undefined;
+  readonly readyBytes: number;
+  readonly runs: readonly number[];
+  readonly notes: readonly string[];
+}
+
+function measureRuntimeHeap(runtime: Runtime): Heap {
+  const runs = [0, 1, 2].map(() => {
+    const directory = mkdtempSync(join(tmpdir(), 'fwa-budget-heap-'));
+    try {
+      return runProbe(heapMeasured, probeCommand(runtime, directory, ['heap', directory], true));
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+  const first = runs[0];
+  if (first === undefined) throw new Error('no heap was measured');
+  return { version: first.runtime, loadedBytes: median(runs.map((run) => run.loadedHeapBytes)), readyBytes: median(runs.map((run) => run.readyHeapBytes)), runs: runs.map((run) => run.readyHeapBytes), notes: [] };
+}
+
+async function measureBrowserHeap(): Promise<Heap> {
+  const runs = [];
+  for (let run = 0; run < 3; run++) {
+    const profile = mkdtempSync(join(tmpdir(), 'fwa-budget-browser-heap-'));
+    try {
+      runs.push(runProbe(browserHeapMeasured, browserCommand('heap', profile, [await freePort(), await freePort()], 0)));
+    } finally {
+      rmSync(profile, { recursive: true, force: true });
+    }
+  }
+  const first = runs[0];
+  if (first === undefined) throw new Error('no heap was measured');
+  return {
+    version: first.browser,
+    loadedBytes: undefined,
+    readyBytes: median(runs.map((run) => run.usedBytes)),
+    runs: runs.map((run) => run.usedBytes),
+    notes: [
+      `Outside the V8 heap, and not in the figure: ${mib(median(runs.map((run) => run.backingStoreBytes)))} of ArrayBuffer memory (the binaries the Worker fetched and the database pages) and ${mib(median(runs.map((run) => run.embedderBytes)))} of the browser's own objects.`,
+    ],
+  };
 }
 
 const major = (version: string): string => version.split('.')[0] ?? version;
 
-function heapLine(baseline: Baseline['startupHeap'], heap: { loadedBytes: number; readyBytes: number; node: string }): Line {
-  const budget = 'Startup heap before first request';
+interface HeapBaseline {
+  readonly version: string;
+  readonly loadedBytes: number | undefined;
+  readonly readyBytes: number;
+  readonly tolerancePercent: number;
+}
+
+function heapLine(host: string, method: string, baseline: HeapBaseline, heap: Heap): Line {
+  const budget = `Startup heap before first request, ${host}`;
   const limit = Math.floor(baseline.readyBytes * (1 + baseline.tolerancePercent / 100));
   const limitText = `${mib(limit)} (baseline ${mib(baseline.readyBytes)} + ${baseline.tolerancePercent}%)`;
-  if (major(heap.node) !== major(baseline.node)) {
+  if (major(heap.version) !== major(baseline.version)) {
     return {
       budget,
       verdict: 'Exceeded',
-      measured: `${mib(heap.readyBytes)} on Node ${heap.node}`,
+      measured: `${mib(heap.readyBytes)} on ${heap.version}`,
       limit: limitText,
-      notes: [`The baseline was recorded on Node ${baseline.node}. A heap on another major version is not comparable: record a new baseline with --record-heap-baseline and have it reviewed.`],
+      notes: [`The baseline was recorded on ${baseline.version}. A heap on another major version is not comparable: record a new baseline with --record-heap-baseline and have it reviewed.`],
     };
   }
-  const notes = [
-    `Node ${heap.node}, the agent process with a new session open and nothing asked of it yet, after a forced collection; the median of 3. ${mib(heap.loadedBytes)} of it is in use once the agent's code is loaded (baseline ${mib(baseline.loadedBytes)}).`,
-    'The realm is another process and is not in this figure.',
-  ];
+  const loaded = heap.loadedBytes === undefined || baseline.loadedBytes === undefined ? '' : ` ${mib(heap.loadedBytes)} of it is in use once the agent's code is loaded (baseline ${mib(baseline.loadedBytes)}).`;
+  const notes = [`${heap.version}, ${method}, after a forced collection; the median of 3 (${heap.runs.map(mib).join(', ')}).${loaded}`, ...heap.notes, 'The realm is not in this figure.'];
   if (heap.readyBytes < baseline.readyBytes * (1 - baseline.tolerancePercent / 100)) notes.push('The heap is below the baseline by more than the tolerance: the baseline can be lowered with --record-heap-baseline.');
   return { budget, verdict: heap.readyBytes <= limit ? 'Within' : 'Exceeded', measured: `${mib(heap.readyBytes)} (${share(heap.readyBytes, limit)})`, limit: limitText, notes };
 }
@@ -293,8 +495,6 @@ function unmeasuredLines(): Line[] {
   return [
     notMeasured('Agent Durable Object steady heap', '64 MB', noCloudflare),
     notMeasured('Workspace isolate heap, including the running process', '112 MB', noCloudflare),
-    notMeasured('Startup heap and recovery on the Deno host', 'as on Node', 'The measurements above are made on Node. The Deno host runs the same code; its heap and its recovery time are not measured.'),
-    notMeasured('Startup heap and recovery on the browser host', 'as on Node', 'The measurements above are made on Node. The browser host runs the same agent code in a Worker; its heap and its recovery time are not measured.'),
   ];
 }
 
@@ -317,14 +517,30 @@ async function main(): Promise<number> {
   let baseline = readBaseline();
 
   const lines: Line[] = [...(await bundleLines()), pageCacheLine()];
-  const recovery = recoveryLines(baseline.referenceMachine, flags.has('--record-reference-machine'));
+  const recovery = await recoveryLines(baseline.referenceMachine, flags.has('--record-reference-machine'));
   lines.push(...recovery.lines);
   baseline = { ...baseline, referenceMachine: recovery.reference };
-  const heap = measureHeap();
+  const heaps = { node: measureRuntimeHeap('node'), deno: measureRuntimeHeap('deno'), browser: await measureBrowserHeap() };
   if (flags.has('--record-heap-baseline')) {
-    baseline = { ...baseline, startupHeap: { ...baseline.startupHeap, node: heap.node, loadedBytes: heap.loadedBytes, readyBytes: heap.readyBytes } };
+    baseline = {
+      ...baseline,
+      startupHeap: { ...baseline.startupHeap, node: heaps.node.version, loadedBytes: heaps.node.loadedBytes ?? 0, readyBytes: heaps.node.readyBytes },
+      startupHeapDeno: { ...baseline.startupHeapDeno, deno: heaps.deno.version, loadedBytes: heaps.deno.loadedBytes ?? 0, readyBytes: heaps.deno.readyBytes },
+      startupHeapBrowser: { ...baseline.startupHeapBrowser, browser: heaps.browser.version, readyBytes: heaps.browser.readyBytes },
+    };
   }
-  lines.push(heapLine(baseline.startupHeap, heap), ...unmeasuredLines());
+  const agentProcess = "the agent's process with a new session open and nothing asked of it yet";
+  lines.push(
+    heapLine('Node host', agentProcess, { ...baseline.startupHeap, version: baseline.startupHeap.node }, heaps.node),
+    heapLine('Deno host', agentProcess, { ...baseline.startupHeapDeno, version: baseline.startupHeapDeno.deno }, heaps.deno),
+    heapLine(
+      'browser host',
+      "the V8 heap of the agent's Worker, with the scripted model as on Node and Deno, a new session open and nothing asked of it yet, read with the DevTools protocol (Runtime.getHeapUsage after HeapProfiler.collectGarbage)",
+      { ...baseline.startupHeapBrowser, version: baseline.startupHeapBrowser.browser, loadedBytes: undefined },
+      heaps.browser,
+    ),
+    ...unmeasuredLines(),
+  );
   print(lines);
 
   if (flags.size > 0) {

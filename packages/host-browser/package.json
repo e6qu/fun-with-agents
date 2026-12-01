@@ -22,7 +22,8 @@
   },
   "devDependencies": {
     "playwright": "1.63.0",
-    "@fwa/evals": "workspace:*"
+    "@fwa/evals": "workspace:*",
+    "@fwa/ext": "workspace:*"
   },
   "exports": {
     ".": "./src/node/index.ts",

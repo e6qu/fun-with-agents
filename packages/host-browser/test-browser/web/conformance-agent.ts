@@ -1,0 +1,166 @@
+// The agent's Worker for the conformance tests (13, 17.1): the same
+// `startAgent` as the shipped entry, with a model that is never asked, and the
+// conformance suites of the ports whose browser implementations run in this
+// Worker, on the app origin. The test calls them one case at a time through
+// `fwaConformance` on this Worker's global.
+//
+// The stores are the host's own (`sqlite.ts`): SQLite on this origin's private
+// files, in a pool of their own so that the session's databases are left
+// alone. The other suites make each port as `agent.ts` and `assembleSession`
+// do. The decision service's adapter is given an egress proxy over a stand-in
+// network, as on Node: what is checked here is that it runs in a browser's
+// Worker. The workspace is the session's realm, reached as the session
+// reaches it, through the frame on the sandbox origin.
+
+import { WorkspacePath, none } from '@fwa/core';
+import { ZERO_USAGE, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
+import { DEFAULT_EXAMPLE, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisionHooks } from '@fwa/evals';
+import { createHookRunner } from '@fwa/ext';
+import { parseSessionConfig } from '@fwa/host-node/assemble';
+import { MAIN_AGENT, sqlStore, systemOneDecisions } from '@fwa/runtime';
+import type { ModelProvider, Session, Workspace } from '@fwa/runtime';
+import {
+  decisionsConformanceCases,
+  hooksConformanceCases,
+  modelProviderConformanceCases,
+  secretsConformanceCases,
+  sqlStoreConformanceCases,
+  storeConformanceCases,
+  telemetryConformanceCases,
+  timersConformanceCases,
+  workspaceConformanceCases,
+} from '@fwa/runtime/conformance';
+import type { ConformanceCase } from '@fwa/runtime/conformance';
+import { PLACEHOLDER_KEY as ANTHROPIC_PLACEHOLDER, anthropicProvider } from '@fwa/provider-anthropic';
+import { PLACEHOLDER_KEY as OPENAI_PLACEHOLDER, openaiProvider } from '@fwa/provider-openai';
+import { compileQuickJs } from '@fwa/wasm-tools';
+import type { WasmModule } from '@fwa/wasm-tools';
+import type { Database } from '@sqlite.org/sqlite-wasm';
+import { PATHS } from '../../src/messages.ts';
+import { browserTelemetry, browserTimers, startAgent } from '../../src/web/agent.ts';
+import { appOriginSecrets, writeSecret } from '../../src/web/secrets.ts';
+import { factStore, openSqlitePool, storeConnection } from '../../src/web/sqlite.ts';
+import type { SqlitePool } from '../../src/web/sqlite.ts';
+import { installConformance } from './conformance-hooks.ts';
+
+const refusing: ModelProvider = {
+  name: 'anthropic',
+  call: () => Promise.reject(new Error('the conformance tests never ask the model')),
+};
+
+async function bytes(path: string): Promise<ArrayBuffer> {
+  const response = await fetch(path, { cache: 'no-cache', credentials: 'omit' });
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return response.arrayBuffer();
+}
+
+// The pool is opened when the first case asks for it; a case's database is a new file in it.
+let pool: SqlitePool | undefined;
+let databases = 0;
+
+function newDatabase(prefix: string): { readonly name: string; readonly open: () => Database } {
+  const opened = pool;
+  if (opened === undefined) throw new Error('the pool is not open');
+  databases += 1;
+  const name = `${prefix}-${databases}.sqlite`;
+  return { name, open: () => opened.open(name) };
+}
+
+/** Runs each case of a suite on the stores once the pool is open. */
+function onPool(suite: readonly ConformanceCase[]): readonly ConformanceCase[] {
+  return suite.map((one) => ({
+    name: one.name,
+    run: async () => {
+      pool ??= await openSqlitePool({ wasm: await bytes(PATHS.sqliteWasm), name: 'fwa-conformance-agent', files: 96, diagnostics: (text) => console.warn(`[sqlite] ${text}`) });
+      await one.run();
+    },
+  }));
+}
+
+let quickjs: Promise<WasmModule> | undefined;
+let compiled: WasmModule | undefined;
+
+/** Runs each case of the hooks suite once QuickJS is compiled, from the binary the host serves. */
+function onQuickJs(suite: readonly ConformanceCase[]): readonly ConformanceCase[] {
+  return suite.map((one) => ({
+    name: one.name,
+    run: async () => {
+      quickjs ??= bytes(PATHS.quickjsWasm).then((wasm) => compileQuickJs(new Uint8Array(wasm)));
+      compiled ??= await quickjs;
+      await one.run();
+    },
+  }));
+}
+
+const decisionsConfig = parseSessionConfig(
+  exampleConfig({
+    ...DEFAULT_EXAMPLE,
+    decisions: { kind: 'On', ...HOSTED_DECISION_SERVICE, baseUrl: 'https://decisions.conformance.test', hooks: exampleDecisionHooks({ kind: 'Shadow' }, ['read_file']), decideFirst: { kind: 'Off' } },
+  }),
+);
+const decisionKeys = { FWA_DECISIONS_KEY: 'sk-decisions-conformance-5d1e', ANTHROPIC_API_KEY: 'sk-ant-conformance-77aa' };
+
+const register = installConformance();
+
+register(
+  'Store on OPFS',
+  onPool(
+    storeConformanceCases(() => {
+      const database = newDatabase('store');
+      return { store: sqlStore(storeConnection(database.open()), database.name), reopen: () => sqlStore(storeConnection(database.open()), database.name) };
+    }),
+  ),
+);
+register(
+  'SqlStore on OPFS',
+  onPool(
+    sqlStoreConformanceCases(() => {
+      const database = newDatabase('facts');
+      return { store: factStore(database.open()), reopen: () => factStore(database.open()) };
+    }),
+  ),
+);
+register('browserTimers', timersConformanceCases(browserTimers));
+register('browserTelemetry', telemetryConformanceCases(() => ({ telemetry: browserTelemetry, recorded: none })));
+register('appOriginSecrets', secretsConformanceCases(() => ({ hold: writeSecret, secrets: appOriginSecrets }), 'FWA_CONFORMANCE'));
+register(
+  'createHookRunner',
+  onQuickJs(
+    hooksConformanceCases((programs) => {
+      if (compiled === undefined) throw new Error('QuickJS is not compiled yet');
+      // As `assembleSession` makes it.
+      return createHookRunner({ quickjs: compiled, hooks: programs, memoryBytes: 16 * 1024 * 1024, stackBytes: 256 * 1024, now: () => Date.now() });
+    }),
+  ),
+);
+register(
+  'systemOneDecisions',
+  decisionsConformanceCases((service) => {
+    if (decisionsConfig.decisions.kind !== 'On') throw new Error('the configuration has no decision service');
+    const egress = createEgressProxy({
+      parameters: decisionsConfig.egress,
+      secrets: environmentSecrets(decisionsConfig.secrets.names, decisionKeys),
+      transport: fetchTransport(service),
+      initialUsage: { session: ZERO_USAGE, perRole: [] },
+    });
+    return { decisions: systemOneDecisions(egress, decisionsConfig.decisions.service), model: decisionsConfig.decisions.service.model };
+  }),
+);
+// The vendors' SDKs as the shipped entry gives them (`agent-main.ts`), in this Worker.
+register('anthropicProvider', modelProviderConformanceCases(anthropicProvider(), ANTHROPIC_PLACEHOLDER));
+register('openaiProvider', modelProviderConformanceCases(openaiProvider(), OPENAI_PLACEHOLDER));
+
+startAgent({
+  providers: [refusing],
+  opened: (session: Session, workspace: Workspace) => {
+    register(
+      'the realm Worker on the sandbox origin',
+      workspaceConformanceCases(() => {
+        const base = WorkspacePath.parse('/workspace');
+        if (!base.ok) throw new Error('not a path');
+        // The main agent's own layer: the session is idle, and each case works in a directory of its own.
+        return Promise.resolve({ workspace, layer: session.stateOf(MAIN_AGENT).layer, base: base.value });
+      }, 'browser'),
+    );
+  },
+});

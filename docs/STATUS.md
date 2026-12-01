@@ -148,6 +148,19 @@ On Node 26, from source:
   tokens and cost counted against the agent's bounds; and `fwa decisions`, the report
   that thresholds are fitted from (`packages/evals/test/decisions.test.ts`,
   `packages/core/test/decisions.test.ts`).
+- Conformance (13, 17.1: "every port and storage backend on every host"): one
+  host-neutral suite per port, in `@fwa/runtime/conformance`, for the Store, the fact
+  graph's SQL store, Secrets, Timers, Telemetry, Hooks, Decisions, ModelProvider and
+  the Workspace realm, beside the workspace filesystem's suite over the BlockStore
+  (`@fwa/workspace-host`). Each is run against every implementation of its port on
+  Node and on Deno (`packages/evals/test/conformance.test.ts`, 64 cases on each; the
+  BlockStore suite's 38 in `packages/workspace-host/test/node.test.ts`) and in
+  Chromium (`packages/host-browser/test-browser/conformance.test.ts`, 100 cases): the
+  Store and the fact store on OPFS, the timers, telemetry, the secrets in the app
+  origin's storage, the hook runner, the decision adapter and both vendors' adapters
+  in the agent's Worker on the app origin; the Workspace suite against the session's
+  realm through the frame, its hard kill included; and the BlockStore suite in the
+  realm's Worker on the sandbox origin, under that origin's policy.
 
 In a browser (Chromium), served from Node:
 
@@ -325,7 +338,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: a judge on a real model. The cost comparison against a single-agent baseline (MA16) exists as three arms of the evaluation suite (single agent, delegation, workflow) and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. Its terminal and file tree are in the suite: a Playwright test drives the served page in Chromium against a real server and a scripted session, with every call over the WebSocket and no console errors (`packages/evals/test-browser/web-client.test.ts`, in `pnpm run test:browser`). The client protocol is also served over a WebSocket, with the same follow semantics, tested against a real server (`packages/evals/test/server-channel.test.ts`). The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). `serve` runs on Deno too, started by the launcher, and the server's tests run on both runtimes. The Cloudflare host runs in local workerd: its end-to-end tests with the scripted model pass there (`pnpm run test:cloudflare`: files, code mode, the shell, Python and its tests, numpy installed and used, a compiled package refused, an egress denial, containment, a live follow over the WebSocket, the runtime killed while a program waits on a tool call, and the shipped entry's SDK call through the egress Worker), and its size budgets are measured. It is deployed nowhere, so the platform's memory, CPU and startup limits are unverified, and the agent object's heap is not measured. Not done: a deployment, so "the same task passes on every host" is shown for Node, Deno and local workerd only; a way for a user to run a command (the design has none: the terminal is a view). |
 | M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
-| M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. The wasmtime build exists as a spike that holds (P5): the agent and the realm run as components under wasmtime, a scripted session edits a file and is reopened, and the workspace conformance suite passes there (38 of 38); programs do not run there, and the fact graph's word index does not. The security review is done (`docs/SECURITY-REVIEW.md`): five findings fixed with regression tests, three left open for the owner (a realm reused after Python escaped it, protected paths that miss the code applying the policy, egress hooks that see only `web_fetch`). The exit criterion, "conformance suite passes on every target", is met on wasmtime for the workspace suite only. |
+| M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. Conformance: every port that has an implementation on a host has a host-neutral suite, and each suite passes against every implementation on Node, on Deno and in Chromium (see the departures for what is not in a suite). The wasmtime build exists as a spike that holds (P5): the agent and the realm run as components under wasmtime, a scripted session edits a file and is reopened, and the workspace conformance suite passes there (38 of 38); programs do not run there, and the fact graph's word index does not. The security review is done (`docs/SECURITY-REVIEW.md`): five findings fixed with regression tests, three left open for the owner (a realm reused after Python escaped it, protected paths that miss the code applying the policy, egress hooks that see only `web_fetch`). The exit criterion "conformance suite passes on every target" holds for Node, Deno and Chromium; on wasmtime for the workspace suite only; on the Cloudflare host in local workerd only through its own end-to-end tests and the BlockStore suite (V1), not the port suites; Firefox and Safari were not run. |
 | M8 | Records, the three modes, the proposal flow, self-review and the protected-path check work on Node, and the flow's tests also pass on Deno, with the scripted model and a stand-in for the repository host under the real egress proxy. The exit criterion is a test with those stand-ins: given a seeded fault, the session records it with the sequence from its log and opens a pull request that four separate reviewers reviewed; a seeded change to the evaluator ends the proposal. The command line builds the evaluation port from the required setting `selfImprovement.evaluator`, so a `propose` configuration opens there: `GitHubActions` starts `evaluate.yml`, which now compares the candidate with its base and uploads the verdict, and is tested against a stand-in for the Actions API under the real egress proxy; `Local` runs this checkout's harness on the pushed commit in a process of its own, and is tested end to end with the scripted model and the repository host's stand-in. `run_tests` runs test files written for `node:test` in the sandbox's JavaScript engine; a proposal's regression case and the checked-out core run there, and the pure packages' own suites pass there (219 of 220 tests, measured with the bench script). Not done: a run with a live model, so no model has found a fault, written a fix or reviewed one; a call to a real repository host or to GitHub Actions, so `evaluate.yml` has still never run; the repository's suites are not in `/self`, so the agent cannot run them on its checkout. |
 
 ## Where the implementation departs from the design, or decided something it left open
@@ -856,7 +869,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   them (P7).
 - **Not WASI 0.2.** The host is preview 1 only, as D5 says for v1.
 - **What the budget check measures, and what it found** (`scripts/budgets.ts`, on Node
-  26.13.1, on a shared 4-core machine):
+  26.13.1, Deno 2.9.6 and Chrome Headless Shell 158, on a shared 4-core machine):
 
   | Budget | Measured | Limit |
   |---|---|---|
@@ -864,15 +877,24 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   | Agent Worker script, browser host | 652.7 KB gzipped, not minified | 1 MB |
   | Agent Worker script, Cloudflare host | 345.3 KB gzipped, minified, with both SDKs | 1 MB |
   | Filesystem page cache | 8 MiB, the setting in both shipped configurations | 8 MiB |
-  | Recovery, from start to ready, 10,000 events | 0.69 to 0.80 s over repeated runs | 1 s |
-  | Startup heap before first request | 19.72 MiB | baseline 19.72 MiB + 5% |
+  | Recovery, from start to ready, 10,000 events, Node host | 0.69 to 0.80 s over repeated runs; 0.70, 0.96 and 0.92 s in three runs while five other jobs loaded the machine | 1 s |
+  | Recovery, the same, Deno host | 0.28, 0.44 and 0.36 s in the same three runs | 1 s |
+  | Recovery, the same, browser host (Chromium) | 0.58, 0.67 and 0.55 s in the same three runs | 1 s |
+  | Startup heap before first request, Node host | 19.72 MiB when recorded; 20.05 MiB in each of the three runs | baseline 19.72 MiB + 5% |
+  | Startup heap, Deno host | 13.77 to 13.78 MiB | baseline 13.78 MiB + 5% |
+  | Startup heap, browser host, the agent's Worker | 3.62 MiB | baseline 3.62 MiB + 5% |
   | Workspace code on Cloudflare | 9.28 MB gzipped, with numpy built in | 10 MB |
   | Agent Durable Object steady heap | not measured: local workerd reports no isolate heap, and nothing is deployed | 64 MB |
   | Workspace isolate heap | not measured: the same | 112 MB |
 
-  Heap and recovery on Deno and in a browser are not measured either: the
-  measurements run on Node. No budget is exceeded. Recovery is the closest to its
-  limit.
+  No budget is exceeded. Recovery on Node is the closest to its limit. The three runs
+  with the other hosts were made while five other jobs used the same four cores:
+  the calibration took about 1.05 s there against 0.35 s on the reference machine,
+  so every time was scaled by about a third, and the scaled Node figure moved from
+  0.70 to 0.96 s between runs. The scaling is least trustworthy at such a load;
+  on a quiet machine it gave 0.69 to 0.80 s. The Node heap is 0.33 MiB (1.7%) above
+  its baseline in all three runs, within the tolerance; the baseline was left as it
+  was recorded, and where the growth came from was not looked into.
 - **How the budget check reads 3.8 where 3.8 does not say.**
   - Sizes that travel are decimal (150 KB is 150,000 bytes) and compressed means
     gzip at its highest level. Memory is binary (8 MB is 8 MiB), as V5 measured it.
@@ -904,7 +926,40 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     0.5 s, most of it waiting for the realm process to start.
   - Startup heap is the heap in use in the agent's Node process with a new session
     open and nothing asked of it, after a forced collection, the median of three
-    processes. The realm is another process and is not counted.
+    processes. The realm is another process and is not counted. On Deno it is the
+    same, measured the same way (`process.memoryUsage().heapUsed` after `gc()`, with
+    `--v8-flags=--expose-gc`), the probe running with the permissions the launcher
+    gives the agent. In the browser it is the V8 heap of the agent's Worker, read with
+    the DevTools protocol that Chromium gives Playwright: `HeapProfiler.collectGarbage`
+    twice with a pause between, then `Runtime.getHeapUsage`, whose `usedSize` is the
+    isolate's heap in use, what `heapUsed` is on Node. The Worker's `ArrayBuffer`
+    memory (2.1 MiB: the binaries it fetched, database pages) and the browser's own
+    objects for it (0.04 MiB) are reported beside it and not counted, as Node's
+    external memory is not. `performance.measureUserAgentSpecificMemory` was not used:
+    it needs cross-origin isolation, which the host does not ask for (V3). On all
+    three hosts the model is the scripted one, so neither vendor's SDK is loaded; the
+    shipped agent Worker, with both SDKs, measured once at 5.20 MiB. The heap of the
+    agent's Worker before its session is opened is not read.
+  - Each host's heap has a baseline of its own in `scripts/budgets-baseline.json`,
+    with its runtime's version: the heaps of three runtimes are not comparable with
+    each other. The Deno and browser baselines were recorded with
+    `--record-heap-baseline` on this machine; a new major version of Deno or of the
+    Chromium that the pinned Playwright runs fails the check until a new baseline is
+    reviewed, as a new Node does.
+  - Recovery on Deno is measured as on Node: a session written by the probe on Deno,
+    reopened by a new Deno process nine times. In the browser the session is written
+    by the browser host itself, through the agent's Worker with the scripted model and
+    the realm's Worker, into a Chromium profile on disk; each of the nine timed runs is
+    a new Chromium on that profile, the same two origins, and the time is from the
+    start of the agent's Worker (`performance.now()` in it) to its `opened` callback,
+    which is after the session is assembled, the realm's Worker included. The three
+    sessions are written side by side, since only the reopening is timed. Writing the
+    browser's session took about 8 minutes on the loaded machine, against under 2 for
+    Node and Deno, which makes `pnpm run budgets` take 12 to 15 minutes here. The
+    calibration is Node's, and its ratio scales the three hosts alike.
+  - `pnpm run budgets` needs `deno` on PATH and the Chromium that the pinned
+    Playwright runs; without either it fails and says which. The CI job that runs it
+    installs both.
 - **Recovery time is scaled to a reference machine.** A budget in seconds means
   seconds on some machine, and 3.8 names none. `scripts/budgets-baseline.json` names
   one by how long a fixed piece of work takes on it (JSON, hashing and starting Node
@@ -1073,6 +1128,42 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   tests only. The CI job `browser` installs the Chromium headless shell that version
   is built for, so the lockfile pins the browser.
 
+- **Where the conformance suites are, and what they cover** (13, 17.1). The design
+  names the ports of 5.2 and asks for one suite per port; the build has more ports
+  than that table, and some of its names have one implementation shared by every host.
+  - The suites are in `packages/runtime/src/conformance/`, behind a separate entry
+    (`@fwa/runtime/conformance`) so that no host ships them, except the workspace
+    filesystem's, which stays in `@fwa/workspace-host`. Each takes a way to make the
+    implementation and returns named cases that throw; it imports nothing of a
+    runtime, so any host's test runner can run it (the wasmtime build can import it as
+    it is).
+  - A suite per port with an implementation per host: Store (`openSqliteStore`;
+    `sqlStore` over SQLite on OPFS), the fact graph's `SqlStore` (`openNodeSqlStore`;
+    `factStore` on OPFS), BlockStore (Node's built-in SQLite; OPFS), Secrets
+    (`environmentSecrets`; `appOriginSecrets`), Timers and Telemetry (Node's; the
+    browser's), and the Workspace realm (a confined process of Node or Deno; the
+    realm's Worker behind the frame). A suite per port whose one implementation runs
+    on every host, run on each: Hooks (`createHookRunner`), Decisions
+    (`systemOneDecisions`) and ModelProvider (both vendors' adapters, replaying each
+    vendor's recorded stream, as section 13 asks).
+  - Not in a suite of their own: the Egress port (one implementation, whose own tests
+    run on Node; the relay and `local-key` in Chromium are covered by the browser
+    tests), Transport (server-sent events on Node, messages in the browser; each tested
+    where it runs, not by one suite), and the PackageInstaller (one implementation over
+    the Workspace port, whose `installWheel` is in the Workspace suite; the install
+    over the network is tested on Node and in Chromium with numpy). The Workspace
+    port's `git` request is not in the suite: it needs a remote.
+  - On Deno the implementations are the Node host's modules, run by Deno: that is
+    what the Deno host is.
+  - In the browser the Store and fact-store suites open their databases in a pool of
+    their own in the agent's Worker, and the BlockStore suite in a pool of its own in
+    the realm's Worker. "A second connection" there is a second database handle in the
+    same Worker; a restart across Workers is what the M1 browser tests show. The
+    Workspace suite runs against the test session's own realm, on its main agent's
+    layer, each case in a directory of its own: the agent's Worker now tells the
+    entry's `opened` the workspace as well as the session. The decision adapter is
+    given an egress proxy over a stand-in network on every host, as the Node tests do:
+    what the browser run shows is that it works in the Worker.
 - **Cloudflare: the project memory is in the agent object's database** (22.8 says it
   is a Durable Object of its own). Its store is synchronous and another object is
   reached only by an asynchronous call, so its tables are in the agent object's
@@ -1147,7 +1238,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   tried.
 - Of the host's scripts only the agent Worker's is held to a budget (the budget table
   above). The realm's is 6.5 MB as served, without the binaries, and no budget covers
-  it. Heap and recovery time in a browser are not measured.
+  it. Heap and recovery are measured in Chromium only, for the agent's Worker.
 - A WASI tool that never ends. On Node and Deno a test shows that the hard kill ends
   it and that a `sqlite3` database it was writing is whole afterwards; in the browser
   the hard kill is tested with a JavaScript program only.
@@ -1170,4 +1261,4 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 ## Not started
 
 A deployment of the Cloudflare host to an account; programs on the wasmtime host; an
-evaluation run on a real model; heap and recovery budgets on the Deno and browser hosts.
+evaluation run on a real model.

@@ -16,7 +16,7 @@ import { createEgressProxy, fetchTransport, relayEgressProxy } from '@fwa/egress
 import type { EgressProxy, EgressUsageSnapshot, Transport } from '@fwa/egress';
 import { RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import { ClientService, NoticeFanout, RealmClient, sqlStore } from '@fwa/runtime';
-import type { Config, ModelProvider, OpenedRealm, Session, StartRealm, Telemetry, Timers } from '@fwa/runtime';
+import type { Config, ModelProvider, OpenedRealm, Session, StartRealm, Telemetry, Timers, Workspace } from '@fwa/runtime';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
 import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPath } from '../messages.ts';
 import type { FromAgent, RealmInit, ToAgent } from '../messages.ts';
@@ -31,13 +31,14 @@ const self = workerScope();
 export interface AgentOptions {
   /** The model providers: the vendors' SDKs, or a scripted model in a test. */
   readonly providers: readonly ModelProvider[];
-  /** Told the session once it is open. The shipped entry does nothing with it; a test reads the event log through it. */
-  readonly opened: (session: Session) => void;
+  /** Told the session and its workspace once it is open. The shipped entry does nothing with them; a test reads the event log, or runs the workspace's conformance suite, through them. */
+  readonly opened: (session: Session, workspace: Workspace) => void;
 }
 
 type BrowserConfig = Extract<Config['browser'], { readonly kind: 'Browser' }>;
 
-const timers: Timers = {
+/** The clock and wakeups of the agent's Worker: timers while the page is open (7.3). */
+export const browserTimers: Timers = {
   now: () => {
     const value = Date.now();
     if (Millis.is(value)) return value;
@@ -49,7 +50,8 @@ const timers: Timers = {
   },
 };
 
-const noTelemetry: Telemetry = { span: () => undefined };
+/** Spans are not kept in a browser: there is nowhere to send them that is not the network. */
+export const browserTelemetry: Telemetry = { span: () => undefined };
 
 function post(message: FromAgent, transfer: readonly unknown[] = []): void {
   self.postMessage(fromAgent.encode(message), transfer);
@@ -244,9 +246,9 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     quickjs: some(await compileQuickJs(quickjsWasm)),
     pyodideLock,
     openWorkspace: (prelude): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, diagnostics }),
-    timers,
+    timers: browserTimers,
     providers: options.providers,
-    telemetry: noTelemetry,
+    telemetry: browserTelemetry,
     notify: (notice) => {
       if (notice.kind === 'Fault') diagnostics(`core fault in ${notice.actor}: ${notice.detail}`);
       fanout.publish(notice);
@@ -258,7 +260,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
 
   const service = new ClientService(opened.session, fanout, { followQueueLimit: boot.followQueue });
   const call = serveClient(service, (id, reply) => post({ kind: 'Reply', id, reply }));
-  options.opened(opened.session);
+  options.opened(opened.session, opened.workspace);
   return (message) => {
     if (message.kind === 'Call') call(message.id, message.call);
   };
