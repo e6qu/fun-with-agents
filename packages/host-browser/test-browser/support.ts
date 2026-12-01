@@ -12,7 +12,7 @@ import { nodeHost } from '@fwa/host-node';
 import type { RunningServer } from '@fwa/host-node';
 import { startRelay } from '@fwa/host-node/relay';
 import { ENTRIES, startBrowserHost } from '../src/node/index.ts';
-import type { RunningBrowserHost } from '../src/node/index.ts';
+import type { BuildEntries, RunningBrowserHost } from '../src/node/index.ts';
 import type { TestHooks } from './web/hooks.ts';
 
 /** The model key of these tests. With a relay it is in the relay's environment and nowhere else. */
@@ -33,8 +33,11 @@ export interface EditableConfig {
 
 export interface HostOptions {
   readonly access: 'relay' | 'local-key';
-  /** `scripted`: the model is a script, which is the text of the first user message. `sdk`: the vendors' SDKs, as shipped. */
-  readonly agent: 'scripted' | 'sdk';
+  /**
+   * `scripted`: the model is a script, which is the text of the first user message. `sdk`: the vendors' SDKs, as shipped.
+   * `conformance`: the agent's and the realm's Workers each carry the conformance suites of the ports that run there.
+   */
+  readonly agent: 'scripted' | 'sdk' | 'conformance';
   readonly provider: 'anthropic' | 'openai';
   readonly configure: (config: EditableConfig) => void;
   /** The network under the relay. A test without a relay passes `offline`. */
@@ -83,6 +86,12 @@ export function browserConfig(options: Pick<HostOptions, 'access' | 'provider' |
   return JSON.stringify(config);
 }
 
+function entriesFor(agent: HostOptions['agent']): BuildEntries {
+  const entry = (file: string): string => fileURLToPath(new URL(file, import.meta.url));
+  if (agent === 'conformance') return { ...ENTRIES, agent: entry('./web/conformance-agent.ts'), realm: entry('./web/conformance-realm.ts') };
+  return { ...ENTRIES, agent: entry(agent === 'scripted' ? './web/scripted-agent.ts' : './web/sdk-agent.ts') };
+}
+
 export async function startHost(options: HostOptions): Promise<Host> {
   const [appPort, sandboxPort, relayPort] = [await freePort(), await freePort(), await freePort()];
   const app = `http://127.0.0.1:${appPort}`;
@@ -104,7 +113,7 @@ export async function startHost(options: HostOptions): Promise<Host> {
       followQueue: 1000,
       app: { host: '127.0.0.1', port: appPort },
       sandbox: { host: '127.0.0.1', port: sandboxPort },
-      entries: { ...ENTRIES, agent: fileURLToPath(new URL(options.agent === 'scripted' ? './web/scripted-agent.ts' : './web/sdk-agent.ts', import.meta.url)) },
+      entries: entriesFor(options.agent),
       commit: nodeHost().commit,
       diagnostics,
     });
