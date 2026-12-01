@@ -23,7 +23,8 @@ import { parseSessionConfig } from '@fwa/host-node/assemble';
 import { readSelfSources, repoRoot, startHttpServer } from '@fwa/host-node';
 import type { RunningServer } from '@fwa/host-node';
 import type { Config } from '@fwa/runtime';
-import { PATHS, SQLITE_WASM, bootInfo, selfBundle } from '../messages.ts';
+import { wasiToolPins } from '@fwa/wasm-tools';
+import { PATHS, SQLITE_WASM, bootInfo, selfBundle, wasiToolPath } from '../messages.ts';
 import { buildBrowserHost } from './build.ts';
 import type { BuildEntries } from './build.ts';
 
@@ -202,6 +203,12 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
     [PATHS.pyodideLock, served(JSON_TYPE, readFileSync(join(pyodide, 'pyodide-lock.json')))],
     [PATHS.typescript, served(JS, readFileSync(typescript))],
   ]);
+  // The WASI tools `run_command` runs (D5), as this build pins them. The realm checks each again when it starts.
+  for (const tool of wasiToolPins) {
+    const wasm = readFileSync(join(repoRoot, `packages/wasm-tools/dist/${tool.name}.wasm`));
+    if (createHash('sha256').update(wasm).digest('hex') !== tool.sha256) throw new Error(`packages/wasm-tools/dist/${tool.name}.wasm is not the pinned binary (${tool.version})`);
+    app.set(wasiToolPath(tool.name), served(WASM, wasm));
+  }
   const policies = sandboxPolicies(browser);
   const sandbox = new Map<string, Served>([
     [PATHS.frame, served(HTML, TEXT.encode(frameDocument(browser.appOrigin)))],

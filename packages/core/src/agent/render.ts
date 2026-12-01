@@ -77,6 +77,15 @@ export function describeTypeShape(shape: TypeShape): string {
   return describeShape(shape, 0);
 }
 
+/**
+ * A command and its arguments as one line a POSIX shell would read back as
+ * the same words: an argument that is not plainly a word is quoted.
+ */
+export function describeCommandLine(command: string, args: readonly string[]): string {
+  const quoted = (word: string): string => (/^[A-Za-z0-9_\/.,:=+@%-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
+  return [command, ...args].map(quoted).join(' ');
+}
+
 function describeProgram(program: Program): string {
   switch (program.kind) {
     case 'JavaScript':
@@ -89,6 +98,8 @@ function describeProgram(program: Program): string {
       return `${program.language} indexer over:\n${program.files.join('\n')}`;
     case 'Plugin':
       return `plugin ${program.module}, tool ${program.tool}:\n${program.input}`;
+    case 'Wasi':
+      return `${describeCommandLine(program.tool, program.args)}${program.stdin === '' ? '' : `\nwith standard input:\n${program.stdin}`}`;
   }
 }
 

@@ -486,6 +486,33 @@ that moment, so a program that waited still gets its whole time. The hard kill c
 a configured grace period after the cooperative limit. A program whose output passed
 the cap is reported as such however it ended.
 
+How the three limits fall on a WASI tool (D5):
+
+- **Time.** A tool is one synchronous call into its module, and nothing can interrupt
+  running WebAssembly from inside the realm. The hard kill is the only time limit: a
+  tool that never ends is ended with the realm a grace period after its time limit and
+  the run is reported as killed. The shell's cooperative limit is checked between and
+  inside built-in commands, not inside a tool. The descriptions of the tools the model
+  sees say so.
+- **Memory.** The ceiling is written into the module before it is compiled: the
+  maximum of its memory is set to the ceiling of the run. Growth past it fails inside
+  the module, as `memory.grow` defines, and the tool reports that in its own words and
+  with its own exit status, as a C program does when `malloc` fails. That is not
+  reported as the limit: the host cannot tell a refused growth the tool recovered from
+  from one that ended it. A module that starts above the ceiling ends the run as the
+  memory limit without running. A module whose memory cannot be bounded this way
+  (imported, shared, 64-bit, more than one, or none) is not a command of this host and
+  is refused.
+- **Output.** One cap for both streams. A tool that writes past it is stopped at that
+  write, since it cannot be asked to stop, and the run ends as the output limit.
+
+A tool that breaks ends as a typed failure, never as a fault of the realm. Every
+pointer and length a module passes is checked against its memory; one outside it ends
+the run. Statuses follow the usual shell convention: 134 for a tool that trapped or
+passed a bad pointer, 126 for a module that is not a command of this host (an import
+the host does not have or with another type, no `_start`, no exported memory), 127 for
+a name that is no tool. The reason is on standard error.
+
 A program reaches files only through a view narrowed to what its agent's rules allow:
 the readable and writable path prefixes travel with the request to run it, and the
 realm enforces them on every file operation the program makes (L1). The agent's
@@ -586,8 +613,9 @@ The browser profile, as built:
 ### 7.4 The shell
 
 The shell is one more executor on the workspace thread, written in TypeScript. It has
-no native binaries: every command is built in. It is on only when configuration turns
-it on (T8); a role that lists `shell` while it is off is a start-up error.
+no native binaries: a command is either built in or one of the WASI tools the build
+ships (D5). It is on only when configuration turns it on (T8); a role that lists
+`shell` while it is off is a start-up error.
 
 - **Command language:** words with single and double quotes and backslash escapes;
   `$NAME`, `${NAME}`, `$?` and `$(command)`; `NAME=value` before a command or alone;
@@ -606,6 +634,31 @@ it on (T8); a role that lists `shell` while it is off is a start-up error.
   `unset`, `env`, `basename`, `dirname`, `which`, `type`, `command -v`, `exit` and
   `help`. Each is a familiar subset of its POSIX namesake. An option a command does
   not have is an error, never ignored. Regular expressions are JavaScript's.
+- **Tools:** a command name is looked up among the built-in commands first, then in
+  the table of WASI tools the host gave the realm when it started. There is no
+  `PATH`, and nothing in the workspace is run by name: a file the agent wrote is data,
+  whatever it is called and whatever it contains. The table is fixed by the build:
+  each binary is built from pinned source by a recipe in the repository, committed
+  with its hash (S8), named in the build's manifest (section 16), and checked against
+  its hash when the realm starts; a binary that does not match stops the realm from
+  starting. The agent cannot add to the table. v1 ships `awk` and `sqlite3`. A tool
+  gets the command's arguments, the shell's variables with `PWD` as its environment, the
+  command's standard input, and the two output streams, so it takes its place in a
+  pipeline or under a redirection like a built-in command. It runs to its end before
+  the shell goes on. `which`, `type` and `help` name the tools.
+- **A tool without the shell:** the `run_command` tool runs one WASI tool as a program
+  of its own (`Program` kind `Wasi`: tool name, arguments, standard input). Each
+  argument reaches the tool as given, so an awk program or an SQL statement needs no
+  shell quoting. It does not need the shell to be on.
+- **What a tool is given (WASI 0.1):** arguments, environment, the three standard
+  streams, one preopened directory `/` that is the same narrowed view as any program
+  has (L1), `/dev/null`, and a clock and random numbers taken from the run's seed. The
+  working directory is `PWD`: the tools are built with a small shim that enters it
+  before `main`, and one that cannot enter it exits with status 126. File data moves
+  in pieces of at most 64 KiB whatever length the module asks for. An open file is its
+  path. There are no sockets, no processes, no signals, no links and no waiting: those
+  calls answer "not supported", and the tools are patched so that what needs them
+  (`system()` and command pipes in awk, `.shell` and `.system` in sqlite3) says so.
 - **Files:** a command reads a file a piece at a time and a redirection writes
   straight to the file, so a file is never held whole unless the command needs all
   of it (`sort`, `sed`, `tail`), and then the memory ceiling bounds it. What passes
@@ -613,7 +666,8 @@ it on (T8); a role that lists `shell` while it is off is a start-up error.
 - **Limits:** the same three as any program. A run past its time limit, its memory
   ceiling or its output cap ends as such. The shell runs to its end on the
   workspace thread without waiting on anything, so a kill takes effect only between
-  programs; its time limit is what ends a long run.
+  programs; its time limit is what ends a long run. A WASI tool is the exception to
+  the time limit (7.1): once one runs, only the hard kill ends it.
 - **Paths:** the same narrowed view as any program (L1).
 
 ### 7.5 Git over HTTPS
@@ -1021,6 +1075,17 @@ If any is false, work stops and the design is revised with the owner.
   - `/self/docs/`: this document, decision records, changelog.
   - `/self/runtime/`: live views of configuration, agent tree, budgets, metrics and
     recent errors.
+- **Opening an existing session (X2):** a session can outlive the build that created
+  it, so every open compares `/self` and `/tools` with what the running build puts
+  there, before any agent runs. The manifest holds a hash for every file under `/self`.
+  - The same manifest with different content, or anything on either mount in a layer
+    above the base, is an error: the session is not opened and nothing is repaired.
+  - Another build's manifest means both mounts are replaced in the base layer, all or
+    nothing, and the replacement is then recorded as a `self_installed` event in the
+    session's `self` log. The new content reaches the workspace in bounded pieces and
+    is kept where no layer shows it until one transaction puts it in the place of the
+    old. A kill leaves the old mounts or the new ones, and the next open finishes
+    whichever step is missing.
 - **`self` tools:** `describe`, `config`, `state`, `events(query)`, `metrics`,
   `traces`. They are ordinary effects answered with data.
 - **Host differences are explicit.** A runtime fact a host cannot provide is absent

@@ -1,4 +1,5 @@
 export * from './manifest/manifest.ts';
+export * from './manifest/mount.ts';
 export * from './review/records.ts';
 export * from './protected-paths/protected-paths.ts';
 export * from './protected-paths/protected.ts';

@@ -16,6 +16,13 @@ On Node 26, from source:
 - The shell: a command language with pipes, redirections, here-documents, variables
   and command substitution, and about forty built-in commands, all working on the
   SQLite filesystem under the caller's path rules and the program limits.
+- WASI tools (D5): a WASI 0.1 host over the same filesystem view, and two tools built
+  from source in this repository, `awk` and `sqlite3`. The shell finds them by name
+  after its built-in commands, and the `run_command` tool runs one without the shell.
+  Each binary is pinned like QuickJS: source, patch, flags, imports and output hash in
+  `packages/wasm-tools/pins.json`, rebuilt bit for bit by
+  `packages/wasm-tools/build/wasi/build.sh`, and checked against its hash in CI and
+  when the realm starts.
 - Python packages: the `install` tool resolves names against the pinned Pyodide lock
   file, downloads wheels through the egress proxy, checks their hashes and unpacks
   them into the calling layer. numpy installed and used by an agent is an end-to-end
@@ -65,6 +72,9 @@ On Node 26, from source:
   latest rounds kept and the history searchable, or a handoff to a plan file.
 - The session directory: every conversation and the links between them.
 - A command line: `node packages/host-node/src/cli/cli.ts run|chat|log|serve`.
+- The budgets of design 3.8 as a check: `pnpm run budgets` measures what can be
+  measured today, fails when one is over its limit, and names the rest as not
+  measured with the reason. CI runs it on every push.
 - Server mode and the web client: `serve` runs a session behind the client protocol
   (21.4) over HTTP, with followed conversations as server-sent events and a bearer
   token on every request. The page it serves shows the conversation list as a tree,
@@ -231,12 +241,12 @@ alone.
 |---|---|
 | M0 | Repo and CI workflow in place. Spikes done for V1, V2 and V10 (local workerd), V3 (Chromium), V4, V5, V6 (size), V7, V8, V9, V11 (half), V12, V13. The CI workflow runs both jobs on every push. |
 | M1 | Done on Node, with a scripted model: edits files, survives a real `SIGKILL` mid-tool-call, answers from `/self`. Done in the browser (Chromium), with a scripted model: edits files, answers from `/self`, and resumes after the realm's Worker is terminated, after a page reload and after the agent's Worker fails, each in the middle of a tool call. The relay exists, and both vendors' SDKs call a stand-in for their service through it from the agent's Worker. The evaluation harness exists (see below). Not done: a run against live models, Firefox and Safari. |
-| M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. In the browser (Chromium) the same executors run in the realm's Worker: the agent writes, runs and tests JavaScript (TypeScript included) and Python, installs numpy from the real wheel through the relay and uses it, a program that was running when the page was reloaded resumes by replay without repeating its effects, and the containment tests pass. Not done: WASI tools, wheels that are shared libraries (so scipy cannot be installed). |
+| M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. In the browser (Chromium) the same executors run in the realm's Worker: the agent writes, runs and tests JavaScript (TypeScript included) and Python, installs numpy from the real wheel through the relay and uses it, a program that was running when the page was reloaded resumes by replay without repeating its effects, and the containment tests pass. WASI tools work on Node, on Deno and in the browser (Chromium): the host, `awk` and `sqlite3`, from the shell and through `run_command`, under the path rules and the limits of 7.1, with the hard kill as their only time limit. Not done: wheels that are shared libraries (so scipy cannot be installed). |
 | M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), the fact graph with its tools, vocabulary and map view, the two code indexers behind `facts_index`, and the system graph (F8) work on Node. Not done: prompt-cache measurements. The with/without-facts cost comparison exists as two arms of the evaluation suite and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: a judge on a real model. The cost comparison against a single-agent baseline (MA16) exists as three arms of the evaluation suite (single agent, delegation, workflow) and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). Not done: the Cloudflare host, so "the same task passes on every host" is shown for Node and Deno only; `serve` on Deno; a WebSocket transport; the file tree and an interactive terminal in the web client. |
 | M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
-| M7 | Not started. |
+| M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. Not done: the wasmtime build, the security review. |
 | M8 | Records, the three modes, the proposal flow, self-review and the protected-path check work on Node, and the flow's tests also pass on Deno, with the scripted model and a stand-in for the repository host under the real egress proxy. The exit criterion is a test with those stand-ins: given a seeded fault, the session records it with the sequence from its log and opens a pull request that four separate reviewers reviewed; a seeded change to the evaluator ends the proposal. Not done: a run with a live model, so no model has found a fault, written a fix or reviewed one; a call to a real repository host; the evaluation port is given by the embedding and the command line gives none, so a `propose` configuration does not open from the command line; running the repository's test suites in the sandbox. |
 
 ## Where the implementation departs from the design, or decided something it left open
@@ -256,9 +266,72 @@ alone.
   failure, so it is not retried.
 - **`self_describe` returns the manifest in brief.** The whole manifest is too large
   for context; it is `/self/manifest.json`.
-- **`/self` is written when a workspace is created.** It is not refreshed when the
-  agent is upgraded under an existing session, and its hash is not re-checked on open
-  (X2).
+- **`/self` and `/tools` are checked every time a session is opened (X2).** Both are
+  written into the workspace's base layer. On every open, before any agent runs, the
+  host lists them there and compares each entry, by content hash, with what the running
+  build would write. No file is read for this.
+  - The manifest is the running build's and everything matches: nothing is done.
+  - The manifest is the running build's and anything else differs, or a layer above the
+    base holds an entry under either mount: the open fails and names up to five paths.
+    Nothing is repaired.
+  - The manifest is another build's: the new content of both mounts is brought to the
+    workspace a bounded piece at a time and kept where no layer shows it, one
+    workspace transaction then puts it in the place of the old in the base layer, and
+    then a `self_installed` event (the build, and the build it replaced) is appended to
+    a log named `self` in the session store. Killed before that transaction commits,
+    the session holds the old mounts, the next open drops what had been brought and
+    replaces them from the start. Killed after it and before the event, it holds the
+    new mounts and the next open writes the event. The kills are tests with a real
+    `SIGKILL` (`packages/evals/test/self-upgrade.test.ts`,
+    `packages/workspace-host/test/mounts.test.ts`).
+  - No manifest is there (a new workspace, or a creation that was killed): the mounts
+    are installed and recorded the same way.
+
+  What this decided, and its limits:
+  - "The same build" means the same manifest. The manifest now holds the hash of
+    each document as well as of each source file, so it covers all of `/self`. It also
+    holds the tool list, so a configuration change that changes the tools makes a
+    different manifest and is recorded as a replacement. A changed working tree at the
+    same commit is a different build as well: its source hash differs.
+  - A `/self/manifest.json` that was altered cannot be told from another build's, so it
+    is replaced and recorded, not refused. The record then names whatever build the
+    altered file claims, or says the manifest could not be read.
+  - `/self/manifest.json` is 6.7 MB, because it is indented; as its codec writes it the
+    manifest is 1.0 MB. Making and hashing the indented text took about 140 ms of every
+    open. So a `self_installed` event keeps two hashes:
+    of the manifest as its codec writes it, which names the build, and the one the
+    workspace gives the file. An open whose build is the last one recorded compares the
+    file with the second and does not make the text. The check then takes about 30 ms
+    of an open on the machine the budgets were recorded on. If the file differs and the
+    recorded hash turns out not to be that of the build's manifest, the open fails:
+    replacing would not help, and would happen again on every open.
+  - The workspace and the session store are two databases, so the replacement and its
+    record cannot be one transaction. The order is apply, then record: the log never
+    says something happened that did not.
+  - When the mounts hold the running build and the log has no record at all, the event
+    written says that what was replaced is `Unknown`. This is the state after a kill
+    between the two steps on a new workspace.
+  - The base layer is rewritten even when a snapshot has sealed it. A snapshot keeps
+    the agent's work, not the build's files, so `rewind` does not bring an earlier
+    build's `/self` back.
+  - The `self` log belongs to no agent. `fwa log` and the system graphs do not show it.
+    A replacement writes two lines to the diagnostics stream, which the CLI sends to
+    standard error.
+  - The content of the mounts, about 8.4 MB of which the manifest is 6.7 MB, goes to
+    the realm in requests of at most 1 MiB of content each (four chunks): small files
+    are gathered into one request, and a larger file is sent in runs of whole chunks.
+    The realm refuses a request that brings more, so a replacement that succeeded was
+    brought in bounded pieces. Each request is one workspace transaction that writes
+    rows under a layer number no layer has (0), so no layer's view holds them; the
+    commit removes the old mounts from the base layer and gives the staged rows to it.
+    A step that fails ends the replacement, and nothing of it can then be committed.
+    Staged rows left by a kill are deleted, with their content, when the workspace is
+    next opened. The stored manifest is read back in ranges of the same size. Limits:
+    the agent's process still makes the 6.7 MB text of the manifest in memory to hash
+    and send it, as it did before, and the kill between two staged pieces is tested on
+    the filesystem (`mounts.test.ts`), not through a whole session.
+  - `/self/src` is still read from the checkout the agent runs from, not from a
+    content-addressed archive as section 16 says.
 - **The project memory is one database per session directory** (`facts.sqlite`), not
   yet one per project shared between sessions, and it is a store with an event log
   rather than an actor with a mailbox.
@@ -439,6 +512,146 @@ alone.
 - **A new required setting, `processKillGraceMs`**, and two start-up checks: the
   deadlines for running a program and for a file operation must exceed the program
   time limit plus that grace period.
+- **Which WASI tools, and why these.** The shell's built-in commands already cover
+  reading, searching and rewriting text by line. Two things a coding agent does often
+  were missing and are not small to write again: a field and record language, and a
+  database.
+  - `awk`: the One True Awk, second edition, version 20251225 (Lucent's permissive
+    notice). Columns, sums, joins and reports over text in one line, which the
+    built-in `cut`, `sed` and `sort` do not do. Chosen over gawk and mawk, which are
+    GPL.
+  - `sqlite3`: the SQLite shell, 3.54.1 (public domain), with FTS5 and the math
+    functions. Opening, querying and building SQLite databases, CSV import and
+    export, and SQL over data too large to handle a line at a time.
+  - Not shipped: `diff`. The candidate with the smallest port was OpenBSD's, and its
+    `diffreg.c` carries the four-clause BSD licence with the advertising clause, which
+    the task's "permissive licences only" was read to exclude. `git diff` is not in a
+    WASI tool's reach at all (it starts processes). A diff tool is still missing.
+  - No other tool was tried.
+- **`awk`'s source is pinned from Debian's snapshot archive**, the upstream tarball
+  Debian keeps for its `original-awk` package, by URL and hash. The project's own
+  release archives are on a host this build environment could not reach. The content
+  is the upstream release; the pin names the origin.
+- **Rebuilding the WASI tools needs two host programs besides the pinned wasi-sdk**:
+  `bison` (awk's grammar; the recipe refuses any version but the pinned 3.8.2, because
+  its output is compiled into the binary) and a C compiler for the build machine
+  (awk's `maketab`, which writes a table and is not part of the binary). CI does not
+  rebuild; it checks the committed binaries against their hashes, as for QuickJS.
+- **What the tools cannot do, said by the tool and not passed over.** WASI 0.1 has no
+  processes and no signals. In `awk`, `system()`, `cmd | getline` and `print | cmd`
+  fail with a message that names the reason, and no signal handler is installed. In
+  `sqlite3`, `.shell` and `.system` and everything else that starts a program are
+  compiled out (SQLite's own `SQLITE_NOHAVE_SYSTEM` and `SQLITE_OMIT_POPEN`), so they
+  are unknown commands; extensions cannot be loaded; there is no interrupt handler,
+  no process id and no host name; `.timer` reports wall time only. The source changes
+  are patch files with pinned hashes, and the flags are pinned with the build.
+- **`sqlite3` runs without file locks and without WAL.** The realm runs one program at
+  a time, so there is nobody to lock against, and the lock files of the default
+  locking would be left behind by a hard kill. Journal mode is the rollback journal;
+  a killed run leaves a journal that the next open rolls back. Temporary tables are
+  in memory.
+- **A WASI tool's clock and random numbers are the run's seed.** The clock advances by
+  one tick for each reading, so a tool sees time move but a run is replayable.
+  Neither shipped tool asks the host for random numbers: `sqlite3` seeds its own from
+  the clock and `awk`'s `srand()` uses the clock, so both are the seed's too.
+- **A tool that runs out of memory says so itself.** The ceiling is the maximum of the
+  module's memory, so growth past it fails inside the tool (`awk: out of memory`, exit
+  status 2). The run is reported as exceeding the memory limit only when the module
+  cannot start under the ceiling. DESIGN 7.1 says which is which.
+- **A WASI tool has no cooperative time limit**, as 7.1 has it. A tool that never ends
+  holds the realm until the hard kill, `processKillGraceMs` after the time limit, and
+  the run is `Killed`. Nothing committed is lost, and a `sqlite3` database it was
+  writing is whole on the next open (a test does this). The shell's own time limit
+  does not reach inside a tool. The `shell` and `run_command` tool descriptions say
+  so.
+- **A new agent tool, `run_command`**, and a `Program` kind `Wasi`. The design names
+  the shell as the way to a WASI tool and leaves a direct way open. It is in the
+  example roles that have `shell`. It does not depend on the `shell` setting.
+- **Command names resolve to built-in commands, then to the host's tool table, and to
+  nothing else** (7.4). A file in the workspace is never run by name, and the agent
+  cannot add a tool: the table is part of the build, and the realm refuses to start
+  with a binary whose hash is not the pinned one.
+- **A shell run whose working directory does not exist** works for built-in commands
+  that take absolute paths, but a WASI tool exits with status 126: it cannot enter the
+  directory.
+- **WASI tools are not on Cloudflare** (7.1, 7.3). They run on Node, on Deno and in
+  the browser host.
+- **How the browser host comes by the tools.** Its server serves each pinned binary
+  at `/host/tools/<name>.wasm` on the app origin, after checking it against its pin at
+  start. The agent's Worker fetches them and gives them to the realm's Worker in the
+  message that starts it, since the sandbox origin's policy lets the realm fetch
+  nothing. The realm's Worker hashes each one and stops if a tool is not in the pin
+  table, is given twice, is missing or differs. So the manifest of the browser host
+  lists the two tools, and `run_command` is offered there, because the host can run
+  them (P7).
+- **Not WASI 0.2.** The host is preview 1 only, as D5 says for v1.
+- **What the budget check measures, and what it found** (`scripts/budgets.ts`, on Node
+  26.13.1, on a shared 4-core machine):
+
+  | Budget | Measured | Limit |
+  |---|---|---|
+  | Core bundle, browser | 41.6 KB gzipped | 150 KB |
+  | Agent Worker script, browser host | 652.7 KB gzipped, not minified | 1 MB |
+  | Agent Worker script, as a Cloudflare host would carry it | 304.9 KB gzipped, minified | 1 MB |
+  | Filesystem page cache | 8 MiB, the setting in both shipped configurations | 8 MiB |
+  | Recovery, from start to ready, 10,000 events | 0.69 to 0.80 s over repeated runs | 1 s |
+  | Startup heap before first request | 19.72 MiB | baseline 19.72 MiB + 5% |
+  | Workspace code on Cloudflare | not measured: no Cloudflare host | 10 MB |
+  | Agent Durable Object steady heap | not measured: no Cloudflare host, and local workerd reports no isolate heap | 64 MB |
+  | Workspace isolate heap | not measured: the same | 112 MB |
+
+  Heap and recovery on Deno and in a browser are not measured either: the
+  measurements run on Node. No budget is exceeded. Recovery is the closest to its
+  limit.
+- **How the budget check reads 3.8 where 3.8 does not say.**
+  - Sizes that travel are decimal (150 KB is 150,000 bytes) and compressed means
+    gzip at its highest level. Memory is binary (8 MB is 8 MiB), as V5 measured it.
+  - "Agent Worker script" is read as a budget of every host whose agent runs in a
+    Worker. For the browser host it is measured on the script its server builds and
+    serves, which is not minified; compressed means gzip, which that server does not
+    apply itself. The realm Worker's script has no budget in 3.8 outside Cloudflare;
+    its size is printed with the agent's.
+  - Two bundles are stand-ins. The browser host carries the core inside its agent
+    script and serves no file of the core alone, so the core bundle is the core with
+    its codecs bundled by itself. No Cloudflare host exists, so its agent bundle is
+    everything on the agent side but a host package; Node's SQLite module, which the
+    fact store's wrapper names, is left out, as a host would bring its own store. The
+    sizes in the V6 row above are the spike's, from before the code added since.
+  - The page cache budget is checked as the setting in the five shipped configurations.
+    That the cache holds no more than its setting is a test of the workspace suite.
+    SQLite's own page cache for the workspace database is at SQLite's default (about
+    2 MiB) and is not part of the setting or of this check.
+  - "Start" in the recovery budget is the start of the agent's process, and "ready"
+    is the session open with every actor's state folded from its log. The session is
+    written by the scripted model through the real agent (10,642 events, 5,000 small
+    files) with the shipped configuration, two run bounds lifted, and the shipped
+    checkpoint interval. About a third of the measured time is Node loading the
+    agent's source, which is not bundled; the call that opens the session takes about
+    0.5 s, most of it waiting for the realm process to start.
+  - Startup heap is the heap in use in the agent's Node process with a new session
+    open and nothing asked of it, after a forced collection, the median of three
+    processes. The realm is another process and is not counted.
+- **Recovery time is scaled to a reference machine.** A budget in seconds means
+  seconds on some machine, and 3.8 names none. `scripts/budgets-baseline.json` names
+  one by how long a fixed piece of work takes on it (JSON, hashing and starting Node
+  processes, none of it this repository's code). Each run times that work where it
+  runs and scales its measurement by the ratio, and takes the best of nine for both,
+  since other load can only add time. So a slow or busy CI runner does not fail the
+  check, and a real regression is not hidden by a fast one. The reference machine is
+  the one this was written on (four cores of a 2.3 GHz Xeon, shared with other work);
+  the owner may want to name another. The cost is that the
+  check is as exact as the calibration: repeated runs on a machine shared with other
+  work differed by about a tenth. If the limit is ever approached, that spread is
+  what to look at first.
+- **The startup heap baseline is a committed file.** 3.8 gives no limit, only "regression
+  fails the build". The check fails when the heap is more than 5% above the baseline,
+  or when Node's major version is not the baseline's. A new baseline is recorded with
+  `node scripts/budgets.ts --record-heap-baseline` and is a reviewed change to
+  `scripts/budgets-baseline.json`; `--record-reference-machine` does the same for the
+  reference machine. The baseline was recorded at 18.48 MiB before the browser host,
+  self-improvement and WASI tools were merged, and recorded again at 19.72 MiB after
+  them (7% more): the check catches growth from here on, and says nothing about
+  whether that 7% was needed.
 - **A new required section, `git`**: `maxPackBytes` (the most of one answer from a
   remote and of one pack sent; it may not exceed `egress.maxResponseBytes`),
   `fetchDepth`, `maxDeltaDepth`, `maxUnpackedBytes` and `identity` (name and email of
@@ -605,9 +818,15 @@ alone.
 - Two tabs beyond what the test covers: a second tab is refused and the first goes
   on. Closing the first tab and then opening the session in the second was not
   tried.
-- Bundle sizes are not held to a budget: the agent's bundle is 3.3 MB and the realm's
-  6.4 MB, before compression and without the binaries.
-- WASI tools, which are not built on any host.
+- Of the host's scripts only the agent Worker's is held to a budget (the budget table
+  above). The realm's is 6.5 MB as served, without the binaries, and no budget covers
+  it. Heap and recovery time in a browser are not measured.
+- A WASI tool that never ends. On Node and Deno a test shows that the hard kill ends
+  it and that a `sqlite3` database it was writing is whole afterwards; in the browser
+  the hard kill is tested with a JavaScript program only.
+- A replacement of `/self` by another build. The check on open is the shared code
+  that every host runs, and every browser test opens a session through it; a session
+  that one build made and another build opens was not run in a browser.
 
 ## Questions for the owner
 
@@ -636,5 +855,5 @@ came out of the Cloudflare spikes. No Cloudflare host is built until they are de
 
 ## Not started
 
-Cloudflare and wasmtime hosts; an evaluation run on a real model;
-bundle-size and heap budgets in CI.
+Cloudflare and wasmtime hosts; an evaluation run on a real model; heap and recovery
+budgets on the Deno and browser hosts.

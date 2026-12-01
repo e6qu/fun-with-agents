@@ -1,0 +1,73 @@
+--- a/shell.c
++++ b/shell.c
+@@ -170,7 +170,12 @@
+ #endif
+ 
+ #if !defined(_WIN32) && !defined(WIN32)
+-# include <signal.h>
++/* WASI 0.1 has no signals: without the header, SIGINT, SIGTERM and SIGHUP are
++** not defined and the code below installs no handler. A run is ended by its
++** host, not by a signal. */
++# if !defined(SQLITE_WASI)
++#  include <signal.h>
++# endif
+ # if !defined(__RTP__) && !defined(_WRS_KERNEL) && !defined(SQLITE_WASI)
+ #  include <pwd.h>
+ # endif
+@@ -178,7 +183,13 @@
+ #if (!defined(_WIN32) && !defined(WIN32)) || defined(__MINGW32__)
+ # include <unistd.h>
+ # include <dirent.h>
+-# define GETPID getpid
++# if defined(SQLITE_WASI)
++/* WASI 0.1 has no process identifiers. The library itself uses 1 (osGetpid). */
++static int shellWasiPid(void){ return 1; }
++#  define GETPID shellWasiPid
++# else
++#  define GETPID getpid
++# endif
+ # if defined(__MINGW32__)
+ #  define DIRENT dirent
+ #  ifndef S_ISLNK
+@@ -25792,7 +25803,12 @@
+   return z;
+ #else
+   static char zHost[256];
++#if defined(SQLITE_WASI)
++  /* WASI 0.1 has no host name: the prompt shows "?", as it does when the call fails. */
++  if( 1 ){
++#else
+   if( gethostname(zHost, sizeof(zHost)) ){
++#endif
+     zHost[0] = '?';
+     zHost[1] = 0;
+   }
+@@ -26653,9 +26669,13 @@
+ /************************* BEGIN PERFORMANCE TIMER *****************************/
+ #if !defined(_WIN32) && !defined(WIN32) && !defined(__minux)
+ #include <sys/time.h>
++#if !defined(SQLITE_WASI)
+ #include <sys/resource.h>
++#endif
+ /* VxWorks does not support getrusage() as far as we can determine */
+-#if defined(_WRS_KERNEL) || defined(__RTP__)
++/* Nor does WASI 0.1, which has no process clocks: ".timer on" reports the
++** wall-clock time and zero for the user and system times. */
++#if defined(_WRS_KERNEL) || defined(__RTP__) || defined(SQLITE_WASI)
+ struct rusage {
+   struct timeval ru_utime; /* user CPU time used */
+   struct timeval ru_stime; /* system CPU time used */
+@@ -38746,8 +38766,13 @@
+   if( sqliterc == NULL ){
+     home_dir = find_home_dir(0);
+     if( home_dir==0 ){
++#if !defined(SQLITE_WASI)
++      /* A WASI command has no user and no home directory: that there is no
++      ** ~/.sqliterc to read is the normal case there, not one to warn about
++      ** on every run. */
+       eputz("-- warning: cannot find home directory;"
+             " cannot read ~/.sqliterc\n");
++#endif
+       return;
+     }
+     sqliterc = sqlite3_mprintf("%s/.sqliterc",home_dir);

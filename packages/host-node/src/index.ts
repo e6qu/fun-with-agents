@@ -7,5 +7,6 @@ export * from './realm/node-workspace.ts';
 export * from './realm/realm-options.ts';
 export * from './session/open-session.ts';
 export * from './session/self-sources.ts';
+export * from './session/self-mount.ts';
 export * from './server/server.ts';
 export * from './server/ui-assets.ts';

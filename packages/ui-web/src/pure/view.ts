@@ -3,7 +3,7 @@
 // later, and events arriving live: the view is a fold over the log, so a
 // reloaded tab shows what the tab before it showed (A3).
 
-import { callKey, describeDenial, utf8Decode } from '@fwa/core';
+import { callKey, describeCommandLine, describeDenial, utf8Decode } from '@fwa/core';
 import type {
   ActorId,
   AgentError,
@@ -136,6 +136,8 @@ export function describeInvocation(invocation: ToolInvocation): { readonly title
           return { title: 'Run a shell command', detail: { kind: 'Terminal', language: 'Shell', source: program.command } };
         case 'Plugin':
           return { title: `Plugin tool ${program.tool}`, detail: plain(`${program.module}\n${program.input}`) };
+        case 'Wasi':
+          return { title: `Run ${program.tool}`, detail: { kind: 'Terminal', language: 'Shell', source: describeCommandLine(program.tool, program.args) } };
         case 'Index':
           return { title: `Index ${program.files.length} ${program.language} files`, detail: plain(program.files.join('\n')) };
       }
