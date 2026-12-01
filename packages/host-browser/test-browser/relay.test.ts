@@ -14,6 +14,7 @@ import type { Page, Request as BrowserRequest } from 'playwright';
 import { parseJson } from '@fwa/codec';
 import { RELAY_PATH, relayFrame } from '@fwa/egress';
 import { KEY, NOTE_MESSAGES, RELAY_TOKEN, agentWorker, realmWorker, send, settled, startHost, stops, stored } from './support.ts';
+import type { TestHooks } from './web/hooks.ts';
 import type { Host, LoggedEvent } from './support.ts';
 
 function sse(events: readonly { readonly type: string }[]): Response {
@@ -111,6 +112,18 @@ async function turnThroughRelay(vendor: Vendor): Promise<Ran> {
     // Everything the browser sends and receives, and every message between its pages, frames and Workers.
     const requests: BrowserRequest[] = [];
     host.context.on('request', (request) => requests.push(request));
+    // A response's body is read as soon as the response has finished: the browser keeps bodies in a buffer of
+    // limited size and may have let one go by the time the test looks.
+    const bodies = new Map<BrowserRequest, Promise<string>>();
+    host.context.on('requestfinished', (request) => {
+      const read = request.response().then(async (response) => {
+        if (response === null) throw new Error(`${request.url()} was not answered`);
+        return (await response.body()).toString('latin1');
+      });
+      // Looked at below, where a failure to read names the request.
+      read.catch(() => undefined);
+      bodies.set(request, read);
+    });
     await host.context.addInitScript(NOTE_MESSAGES);
     const page: Page = await host.open();
     await agentWorker(page).evaluate(NOTE_MESSAGES);
@@ -152,13 +165,28 @@ async function turnThroughRelay(vendor: Vendor): Promise<Ran> {
     assert.ok(messages.frame.some((message) => message.startsWith('from a port:') && message.includes('"Start"')), 'the messages of the frame were noted');
     assert.ok(messages.agent.some((message) => message.startsWith('from this Worker:')), 'the messages of the agent were noted');
     for (const [where, noted] of Object.entries(messages)) assert.ok(!noted.join('\n').includes(KEY), `no message of the ${where} holds the key`);
-    // The network, as the browser saw it: what it sent, and what came back.
+    // The network, as the browser saw it: what it sent, and what came back. What the relay answered is read in
+    // the agent's Worker, which is where it arrived: the body of a Worker's request cannot be asked for from
+    // outside on every build of the browser.
+    const fromRelay = (await agentWorker(page).evaluate(() => (globalThis as unknown as { fwaTest: TestHooks }).fwaTest.received())).filter((answer) => answer.url === `${host.relay}${RELAY_PATH}`);
     const calls: string[] = [];
     for (const request of requests) {
       const sent = `${request.method()} ${request.url()}\n${JSON.stringify(await request.allHeaders())}\n${request.postData() ?? ''}`;
       const response = await request.response();
       assert.ok(response !== null, `${request.url()} was answered`);
-      const body = (await response.body()).toString('latin1');
+      let body: string;
+      if (request.url() === `${host.relay}${RELAY_PATH}` && request.method() === 'POST') {
+        const answer = fromRelay[calls.length];
+        assert.ok(answer !== undefined && answer.complete, 'the Worker received the whole answer of the relay');
+        assert.equal(answer.status, response.status());
+        body = answer.body;
+      } else {
+        const read = bodies.get(request);
+        assert.ok(read !== undefined, `${request.method()} ${request.url()} finished`);
+        body = await read.catch((cause: unknown) => {
+          throw new Error(`the body of the answer to ${request.method()} ${request.url()} (${response.status()}) could not be read: ${cause instanceof Error ? cause.message : String(cause)}`);
+        });
+      }
       const received = `${JSON.stringify(await response.allHeaders())}\n${body}`;
       assert.ok(!sent.includes(KEY) && !received.includes(KEY), `${request.url()} does not carry the key`);
       if (request.url() === `${host.relay}${RELAY_PATH}` && request.method() === 'POST') {
