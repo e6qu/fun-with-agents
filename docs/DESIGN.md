@@ -1389,6 +1389,12 @@ The rule is a pure function, `decideAcceptance` in `@fwa/evals`, from the result
 records of the unchanged agent and of the candidate, the target metric and the
 `evaluation` settings, to accepted or rejected with every reason.
 
+What the agent is told of the outcome (the verdict) gives numbers for the development
+tasks only. For the held-out tasks it says whether a metric regressed and which, and
+no number: those numbers are measured from the session log the candidate's own code
+wrote, so a candidate could encode a held-out prompt in them (owner's decision of
+2026-12-01, W3 of the security review). People read every number in the result logs.
+
 - The metrics are the solve rate, and money, tokens and wall time per solved task. A
   per-solved metric divides the total over every run, failed ones included, by the
   number of solved runs.

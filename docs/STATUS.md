@@ -306,7 +306,7 @@ regression test that failed before the fix:
   secrets, not narrowed to its parent's. Configuration now refuses a role that a
   spawning role can start with tools and that may send what the spawner may not.
 
-Open, for the owner (details and what each would take are in the review):
+Decided by the owner, or still open (details and what each would take are in the review):
 
 - H1 is closed in part and the rest is accepted: the Node realm now allows no code
   generation from text, so a program cannot leave code behind; values a Python program
@@ -318,6 +318,9 @@ Open, for the owner (details and what each would take are in the review):
   client and the relay). A proposal touching any of it is labelled and needs the
   owner. This widens the list; nothing was removed from it.
 - Egress hooks run only for `web_fetch` (M7).
+- W3 is fixed in the main by the owner's decision: the verdict the agent reads gives
+  no number measured on a held-out task, only whether a held-out metric regressed and
+  which. People read the numbers in the result logs.
 
 ## Assumptions (design section 15)
 

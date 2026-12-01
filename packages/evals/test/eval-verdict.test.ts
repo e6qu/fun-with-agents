@@ -14,7 +14,7 @@ function side(commit: string, devSolved: number, heldOutTask: string): ResultRec
   return [...runsOf({ commit, set: 'dev', task: 'dev-one' }, 2, devSolved), ...runsOf({ commit, set: 'held-out', task: heldOutTask }, 2, 2)];
 }
 
-test('an accepted change becomes a verdict with both sides summarised on both sets of tasks (17.3)', () => {
+test('an accepted change becomes a verdict with both sides summarised on the development tasks only (17.3, W3)', () => {
   const baseline = side('base', 1, 'secret-task');
   const candidate = side('cand', 2, 'secret-task');
   const verdict = verdictOf(decideAcceptance({ baseline, candidate, target: 'SolveRate', settings }), { records: baseline, reference: 'base.jsonl' }, { records: candidate, reference: 'cand.jsonl' });
@@ -26,8 +26,20 @@ test('an accepted change becomes a verdict with both sides summarised on both se
   assert.equal(verdict.before.runs, baseline[0]?.runs);
   assert.deepEqual(
     verdict.after.metrics.map((metric) => `${metric.name}=${String(metric.value)}`),
-    ['SolveRate on dev tasks=1', 'CostPerSolved on dev tasks=1000', 'TokensPerSolved on dev tasks=1000', 'WallMsPerSolved on dev tasks=1000', 'SolveRate on held-out tasks=1', 'CostPerSolved on held-out tasks=1000', 'TokensPerSolved on held-out tasks=1000', 'WallMsPerSolved on held-out tasks=1000'],
+    ['SolveRate on dev tasks=1', 'CostPerSolved on dev tasks=1000', 'TokensPerSolved on dev tasks=1000', 'WallMsPerSolved on dev tasks=1000'],
   );
+});
+
+test('W3: no number measured on a held-out task reaches the agent, and a held-out regression names its metric only', () => {
+  const baseline = side('base', 1, 'secret-task');
+  const candidate = side('cand', 2, 'secret-task');
+  const verdict = verdictOf(decideAcceptance({ baseline, candidate, target: 'SolveRate', settings }), { records: baseline, reference: 'b' }, { records: candidate, reference: 'c' });
+  if (verdict.kind === 'Failed') assert.fail(verdict.message);
+  for (const summary of [verdict.before, verdict.after]) assert.ok(summary.metrics.every((metric) => !metric.name.includes('held-out')), JSON.stringify(summary.metrics));
+  const change = { metric: 'TokensPerSolved' as const, set: 'held-out' as const, baseline: { numerator: 123456789, denominator: 1 }, candidate: { numerator: 987654321, denominator: 1 }, threshold: count(1000) };
+  const text = describeForAgent({ kind: 'HeldOutRegressed', change });
+  assert.equal(text, 'a held-out metric regressed beyond its threshold: TokensPerSolved');
+  assert.doesNotMatch(text, /123456789|987654321/);
 });
 
 test('X12: the reasons of a rejection name no held-out task, and still say what went wrong', () => {

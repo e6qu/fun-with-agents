@@ -404,7 +404,7 @@ from a program. The host's own writes there (the installer, git's records,
 offloaded output) pass through neither. Test: `evals/test/site-packages.test.ts`.
 Commit `271cd32`.
 
-#### W3. A candidate can send held-out prompts back to the agent through its own metrics (medium, open: needs the owner)
+#### W3. A candidate can send held-out prompts back to the agent through its own metrics (medium, fixed in the main by the owner's decision)
 
 **The attack.** 17.2 hands a held-out task's prompts to the candidate's process
 and rests their secrecy on that process having no network. But the verdict comes
@@ -428,6 +428,14 @@ measure tokens and money at the harness's relay, which sees every response, and
 wall time by the harness's clock, rather than from the candidate's log; or both. One
 bit per evaluation (accepted or not) cannot be closed. Each is a change to what the
 pull request and the agent are shown, so it is the owner's.
+
+**What was done (2026-12-01).** The first option, by the owner's decision: the
+verdict (`pure/verdict.ts`) gives numbers for the development tasks only, and a
+held-out regression is described by its metric's name with no numbers
+(`evals/test/eval-verdict.test.ts`). The held-out numbers stay in the result logs for
+people. What is left: one bit per evaluation (accepted or not), the metric's name
+when one regresses, and the count of held-out runs when there are too few, which the
+harness counts and the candidate does not write.
 
 #### W4. A proposal's candidate ran with the session's secrets in a Local evaluation (medium, fixed in part)
 
