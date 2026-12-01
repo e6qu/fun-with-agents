@@ -1,0 +1,33 @@
+{
+  "id": "codemode-line-counts",
+  "layer": "Tasks",
+  "type": "CodeMode",
+  "title": "Count lines of several files in one program",
+  "prompts": [
+    "Using one run_code program that calls tools, count the lines of every .txt file under /workspace/data and write /workspace/counts.json: a JSON object from file name to its number of lines, for example {\"a.txt\": 3}."
+  ],
+  "files": [
+    {
+      "kind": "Text",
+      "path": "/workspace/data/a.txt",
+      "content": "one\ntwo\nthree\n"
+    },
+    {
+      "kind": "Text",
+      "path": "/workspace/data/b.txt",
+      "content": "only\n"
+    },
+    {
+      "kind": "Text",
+      "path": "/workspace/data/c.txt",
+      "content": "1\n2\n3\n4\n5\n"
+    }
+  ],
+  "config": [],
+  "limits": {
+    "wallMsPerPrompt": 600000,
+    "tokens": 400000,
+    "spend": 2000000,
+    "modelTurnsPerUserTurn": 30
+  }
+}

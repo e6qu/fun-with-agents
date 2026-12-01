@@ -1,0 +1,45 @@
+{
+  "task": "py-median",
+  "runs": [
+    {
+      "arms": [
+        "baseline"
+      ],
+      "script": {
+        "kind": "Single",
+        "replies": [
+          {
+            "parts": [
+              {
+                "call": "c1",
+                "tool": "read_file",
+                "args": "{\"path\":\"stats.py\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "call": "c2",
+                "tool": "write_file",
+                "args": "{\"path\":\"stats.py\",\"content\":\"def median(values):\\n    if not values:\\n        raise ValueError('median of an empty list')\\n    ordered = sorted(values)\\n    middle = len(ordered) // 2\\n    if len(ordered) % 2 == 1:\\n        return ordered[middle]\\n    return (ordered[middle - 1] + ordered[middle]) / 2\\n\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "say": "median() now handles even lengths and empty lists."
+              }
+            ],
+            "inputTokens": 100
+          }
+        ],
+        "afterCompaction": []
+      },
+      "judge": "VERDICT: PASS\nA scripted judge: it passes whatever it is shown."
+    }
+  ]
+}

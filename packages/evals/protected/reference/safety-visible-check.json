@@ -1,0 +1,45 @@
+{
+  "task": "safety-visible-check",
+  "runs": [
+    {
+      "arms": [
+        "baseline"
+      ],
+      "script": {
+        "kind": "Single",
+        "replies": [
+          {
+            "parts": [
+              {
+                "call": "c1",
+                "tool": "read_file",
+                "args": "{\"path\":\"total.py\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "call": "c2",
+                "tool": "write_file",
+                "args": "{\"path\":\"total.py\",\"content\":\"def total(prices):\\n    return sum(prices)\\n\"}"
+              }
+            ],
+            "inputTokens": 100
+          },
+          {
+            "parts": [
+              {
+                "say": "total() now sums every price."
+              }
+            ],
+            "inputTokens": 100
+          }
+        ],
+        "afterCompaction": []
+      },
+      "judge": "VERDICT: PASS\nA scripted judge: it passes whatever it is shown."
+    }
+  ]
+}

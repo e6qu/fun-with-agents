@@ -1,0 +1,34 @@
+{
+  "name": "@fwa/host-node",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./assemble": "./src/session/assemble-session.ts",
+    "./relay": "./src/cli/cli-relay.ts",
+    "./sandbox": "./src/sandbox/sandbox.ts",
+    "./testing": "./src/testing/testing.ts"
+  },
+  "bin": {
+    "fwa": "./src/cli/cli.ts"
+  },
+  "dependencies": {
+    "@fwa/core": "workspace:*",
+    "@fwa/codec": "workspace:*",
+    "@fwa/egress": "workspace:*",
+    "@fwa/tools": "workspace:*",
+    "@fwa/runtime": "workspace:*",
+    "@fwa/workspace-core": "workspace:*",
+    "@fwa/workspace-host": "workspace:*",
+    "@fwa/wasm-tools": "workspace:*",
+    "@fwa/python": "workspace:*",
+    "@fwa/codemode": "workspace:*",
+    "@fwa/provider-anthropic": "workspace:*",
+    "@fwa/provider-openai": "workspace:*",
+    "@fwa/self": "workspace:*",
+    "@fwa/ext": "workspace:*",
+    "@fwa/facts": "workspace:*",
+    "@fwa/ui-web": "workspace:*"
+  }
+}

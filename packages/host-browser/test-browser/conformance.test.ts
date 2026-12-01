@@ -1,0 +1,38 @@
+// The conformance suites of the ports (13, 17.1) against the browser host's
+// implementations, in Chromium: in the agent's Worker on the app origin (the
+// Store and the fact store on OPFS, the timers, telemetry, the secrets in the
+// app origin's storage, the hook runner, the decision service's adapter, and
+// the workspace realm as the session reaches it) and in the realm's Worker on
+// the sandbox origin (the workspace filesystem over its BlockStore on OPFS).
+// The same suites run on Node and Deno in `evals/test/conformance.test.ts` and
+// `workspace-host/test/node.test.ts`.
+
+import { after, test } from 'node:test';
+import type { Page, Worker } from 'playwright';
+import { agentWorker, offline, realmWorker, startHost } from './support.ts';
+import type { ConformanceHooks } from './web/conformance-hooks.ts';
+
+const host = await startHost({ access: 'local-key', agent: 'conformance', provider: 'anthropic', configure: () => undefined, upstream: offline });
+after(() => host.close());
+const page: Page = await host.open();
+
+const names = (worker: Worker): Promise<string[]> => worker.evaluate(() => (globalThis as unknown as { fwaConformance: ConformanceHooks }).fwaConformance.names());
+
+/** Runs one case in the Worker as it is when the case starts: a hard kill of the realm replaces its Worker. */
+function define(where: string, worker: () => Worker, name: string): void {
+  test(`${name} [browser, ${where}]`, { timeout: 180_000 }, async () => {
+    const failure = await worker().evaluate((one) => (globalThis as unknown as { fwaConformance: ConformanceHooks }).fwaConformance.run(one), name);
+    if (failure !== '') throw new Error(failure);
+  });
+}
+
+// The realm's cases first: the workspace's own kill case ends the realm's Worker, and the next one starts afresh.
+for (const name of await names(realmWorker(page))) define('realm Worker, sandbox origin', () => realmWorker(page), name);
+for (const name of await names(agentWorker(page))) define("agent's Worker, app origin", () => agentWorker(page), name);
+
+// SQLite's own report that the files are still held, while a new realm waits for the killed one's to be let go, is
+// logged as an error and is expected (V3); an uncaught error is not.
+test('nothing the conformance runs did was left uncaught in the page', () => {
+  const errors = host.console.filter((line) => line.startsWith('uncaught:'));
+  if (errors.length > 0) throw new Error(errors.join('\n'));
+});

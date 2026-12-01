@@ -1,0 +1,118 @@
+// The wasmtime host (design P5, 7.3): the agent and the workspace realm are
+// two WebAssembly components, and the host gives each only what this file
+// says it imports. The agent reaches the realm through the host, as one
+// message channel; the realm has no network and no database but its own.
+// Clocks, random numbers, standard error and outbound HTTP are WASI 0.2's
+// own interfaces: the build adds them to a component that uses them, and
+// the host links wasi:http for the agent alone.
+
+package fwa:host@0.1.0;
+
+/// SQLite databases kept by the host, opened by name. A component may open
+/// only the names the host gives it: the agent its event log and its project
+/// memory, the realm its workspace.
+interface sql {
+  variant value {
+    null,
+    integer(s64),
+    real(f64),
+    text(string),
+    blob(list<u8>),
+  }
+
+  record rows {
+    columns: list<string>,
+    values: list<list<value>>,
+  }
+
+  /// A handle for the database called `name`; the same name gives the same handle.
+  open: func(name: string) -> result<u32, string>;
+  /// Runs statements that take no parameters and return nothing.
+  exec: func(db: u32, statements: string) -> result<_, string>;
+  /// Runs one statement and returns how many rows it changed.
+  run: func(db: u32, statement: string, params: list<value>) -> result<u64, string>;
+  /// Runs one statement and returns its rows.
+  query: func(db: u32, statement: string, params: list<value>) -> result<rows, string>;
+}
+
+/// What the realm said while handling one message: its replies, in order,
+/// encoded as the realm protocol encodes them, and whether it ended.
+interface channel {
+  record delivery {
+    messages: list<string>,
+    /// Why the realm ended, if it did; nothing more reaches it after that.
+    ended: option<string>,
+  }
+}
+
+/// The workspace realm, as the agent reaches it. The host starts a realm
+/// component on the workspace database and carries each line both ways.
+interface realm {
+  use channel.{delivery};
+
+  /// Starts a realm, ending the one before if there was one.
+  start: func(options: string) -> delivery;
+  /// Hands one request line to the running realm.
+  send: func(line: string) -> delivery;
+  /// Ends the running realm at once, as a hard kill would (7.1).
+  kill: func();
+}
+
+/// What the realm component offers the host.
+interface serve {
+  use channel.{delivery};
+
+  start: func(options: string) -> delivery;
+  deliver: func(line: string) -> delivery;
+}
+
+/// Secret values, by the name of the variable that holds them (24.3). Read by
+/// the egress proxy alone; the host gives only the names it was told to.
+interface secrets {
+  get: func(variable: string) -> option<string>;
+}
+
+/// The session, as the host drives it.
+interface session {
+  record opening {
+    session: string,
+    /// The configuration, as text; parsed inside the component (19.2).
+    config: string,
+    /// What the build is made of (section 16), as `self.json` encodes it.
+    self-bundle: string,
+    /// The Python interpreter's lock file, the one the realm would load.
+    pyodide-lock: string,
+  }
+
+  /// Opens the session from the host's databases: a new one, or one that is recovered (K2).
+  open: func(opening: opening) -> result<_, string>;
+  /// Gives the main agent a message and runs the session until the main agent stops.
+  /// Returns how it stopped.
+  send: func(text: string) -> result<string, string>;
+  /// The main agent's events from sequence number `start`, each as the event log stores it.
+  events: func(start: u32) -> list<string>;
+}
+
+world agent {
+  import sql;
+  import realm;
+  import secrets;
+  export session;
+}
+
+world workspace-realm {
+  import sql;
+  export serve;
+}
+
+/// A host-neutral conformance suite, run inside a component on the host's
+/// databases (tests only). Each case opens databases of its own.
+interface conformance {
+  names: func() -> list<string>;
+  run: func(index: u32) -> result<_, string>;
+}
+
+world conformance-suite {
+  import sql;
+  export conformance;
+}

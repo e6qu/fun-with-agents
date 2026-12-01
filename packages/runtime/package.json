@@ -1,0 +1,19 @@
+{
+  "name": "@fwa/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./conformance": "./src/conformance/conformance.ts"
+  },
+  "dependencies": {
+    "@fwa/core": "workspace:*",
+    "@fwa/codec": "workspace:*",
+    "@fwa/egress": "workspace:*",
+    "@fwa/tools": "workspace:*",
+    "@fwa/self": "workspace:*",
+    "@fwa/facts": "workspace:*",
+    "@fwa/python": "workspace:*"
+  }
+}

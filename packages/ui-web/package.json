@@ -1,0 +1,15 @@
+{
+  "name": "@fwa/ui-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/pure/index.ts",
+    "./api": "./src/dom/api.ts",
+    "./page": "./src/dom/page.ts"
+  },
+  "dependencies": {
+    "@fwa/core": "workspace:*",
+    "@fwa/codec": "workspace:*"
+  }
+}

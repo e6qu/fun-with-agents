@@ -1,0 +1,16 @@
+{
+  "name": "@fwa/facts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node": "./src/store/node-sql.ts",
+    "./pure": "./src/pure/index.ts",
+    "./indexers": "./src/indexers/index.ts"
+  },
+  "dependencies": {
+    "@fwa/core": "workspace:*",
+    "@fwa/codec": "workspace:*"
+  }
+}

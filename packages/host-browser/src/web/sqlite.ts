@@ -1,0 +1,265 @@
+// SQLite in a Worker of the browser, on the origin's private file system
+// (7.3, V3). The VFS used keeps a pool of files open with synchronous access
+// handles, so every call is synchronous, as the Store and BlockStore ports
+// are, and it needs neither cross-origin isolation nor shared memory.
+//
+// The SQLite binary is handed in as bytes: the workspace realm may fetch
+// nothing (section 11), and the agent's Worker is given it the same way.
+//
+// There is no in-memory mode (S3): a database is a file in the pool, and
+// opening fails if the pool cannot be had.
+
+import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
+import type { Database, PreparedStatement, Sqlite3Static } from '@sqlite.org/sqlite-wasm';
+import { hashBytes, none, some } from '@fwa/core';
+import type { Option } from '@fwa/core';
+import type { SqlStore } from '@fwa/facts';
+import { sqliteTransactions } from '@fwa/runtime';
+import type { SqlConnection } from '@fwa/runtime';
+import type { BlockStore, SqlRow, SqlValue, Statement, TransactionEnd } from '@fwa/workspace-host';
+import { SQLITE_WASM } from '../messages.ts';
+
+/** How long a new Worker waits for the files of the one it replaces, in all. */
+const HANDLE_WAIT_MS = 6000;
+const HANDLE_RETRY_MS = 100;
+
+export interface SqlitePoolOptions {
+  /** The SQLite WebAssembly binary. */
+  readonly wasm: ArrayBuffer;
+  /** The pool's name. It is also its directory in the origin's private file system. */
+  readonly name: string;
+  /** How many files the pool holds: each database is one, and its journal another. */
+  readonly files: number;
+  readonly diagnostics: (text: string) => void;
+}
+
+export interface SqlitePool {
+  /** Whether a database of this name was there before this call. */
+  readonly exists: (name: string) => boolean;
+  /** Opens, or creates, the database of this name. */
+  readonly open: (name: string) => Database;
+}
+
+type InitModule = (options: { readonly wasmBinary: ArrayBuffer; readonly print: (text: string) => void; readonly printErr: (text: string) => void }) => Promise<Sqlite3Static>;
+
+function databasePath(name: string): string {
+  if (!/^[a-z][a-z0-9-]*\.sqlite$/.test(name)) throw new Error(`a database name is lower-case letters, digits and "-" ending in .sqlite, not "${name}": there is no in-memory mode`);
+  return `/${name}`;
+}
+
+/**
+ * Opens the pool. A Worker that was just ended, by a hard kill or a reload,
+ * gives its files up a moment after it is gone, so this waits a bounded time
+ * for them. A pool another live Worker holds is never had, and that is an
+ * error: one session is run from one place.
+ */
+export async function openSqlitePool(options: SqlitePoolOptions): Promise<SqlitePool> {
+  // The binary is third-party code handed over as bytes: it is the pinned one or it is not run.
+  if (hashBytes(new Uint8Array(options.wasm)) !== SQLITE_WASM.sha256) throw new Error(`the SQLite binary is not the pinned one (${SQLITE_WASM.version})`);
+  // The module's own declaration leaves out the options every Emscripten module takes.
+  const init = sqlite3InitModule as unknown as InitModule;
+  const sqlite3 = await init({ wasmBinary: options.wasm, print: options.diagnostics, printErr: options.diagnostics });
+  const started = Date.now();
+  // Both of the last two matter. Without the first, a failure to open deletes the pool's files: a Worker
+  // that started a moment too early would erase the session. Without the second, a failure is remembered
+  // and never tried again. (The module's declaration leaves the second out.)
+  const install = { name: options.name, directory: `/${options.name}`, initialCapacity: options.files, clearOnInit: false, preserveOnInitFailure: true, forceReinitIfPreviouslyFailed: true };
+  for (;;) {
+    try {
+      const pool = await sqlite3.installOpfsSAHPoolVfs(install);
+      await pool.reserveMinimumCapacity(options.files);
+      return {
+        exists: (name) => pool.getFileNames().includes(databasePath(name)),
+        open: (name) => {
+          const db = new pool.OpfsSAHPoolDb(databasePath(name));
+          // The pool has no shared memory for a write-ahead log; the rollback journal is synchronised at each commit.
+          db.exec('PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL;');
+          return db;
+        },
+      };
+    } catch (cause) {
+      if (Date.now() - started > HANDLE_WAIT_MS) {
+        throw new Error(`the database files of "${options.name}" could not be opened in this origin's private file system: ${cause instanceof Error ? cause.message : String(cause)}. Another tab may have the session open`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, HANDLE_RETRY_MS));
+    }
+  }
+}
+
+type Bound = string | number | bigint | Uint8Array | null;
+
+/** Prepared statements, kept by their text. */
+function statements(db: Database): (sql: string) => PreparedStatement {
+  const known = new Map<string, PreparedStatement>();
+  return (sql) => {
+    let statement = known.get(sql);
+    if (statement === undefined) {
+      statement = db.prepare(sql);
+      known.set(sql, statement);
+    }
+    return statement;
+  };
+}
+
+function runStatement(statement: PreparedStatement, params: readonly Bound[]): void {
+  try {
+    if (params.length > 0) statement.bind([...params]);
+    while (statement.step()) {
+      // A statement that returns rows is run to its end all the same.
+    }
+  } finally {
+    statement.reset(true);
+  }
+}
+
+function rowsByName(statement: PreparedStatement, params: readonly Bound[]): { [column: string]: Bound }[] {
+  const rows: { [column: string]: Bound }[] = [];
+  try {
+    if (params.length > 0) statement.bind([...params]);
+    const names = statement.getColumnNames();
+    while (statement.step()) {
+      const row: { [column: string]: Bound } = {};
+      names.forEach((name, index) => {
+        row[name] = cell(statement.get(index));
+      });
+      rows.push(row);
+    }
+  } finally {
+    statement.reset(true);
+  }
+  return rows;
+}
+
+function cell(value: unknown): Bound {
+  if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint' || value instanceof Uint8Array) return value;
+  throw new Error('SQLite returned a value that is not text, a number, a blob or null');
+}
+
+/** The connection the session's Store runs on. */
+export function storeConnection(db: Database): SqlConnection {
+  db.exec('PRAGMA foreign_keys = ON;');
+  const prepare = statements(db);
+  const base: Pick<SqlConnection, 'exec' | 'all'> = {
+    exec: (sql) => {
+      db.exec(sql);
+    },
+    all: (sql, params) => rowsByName(prepare(sql), params),
+  };
+  return { ...base, run: (sql, params) => runStatement(prepare(sql), params), ...sqliteTransactions(base) };
+}
+
+/** The SQL store the project memory runs on. */
+export function factStore(db: Database): SqlStore {
+  const prepare = statements(db);
+  let inTransaction = false;
+  return {
+    exec: (sql) => {
+      db.exec(sql);
+    },
+    run: (sql, params) => runStatement(prepare(sql), params),
+    all: (sql, params) => rowsByName(prepare(sql), params),
+    transaction: (fn) => {
+      if (inTransaction) throw new Error('a transaction is already open on this store');
+      db.exec('BEGIN IMMEDIATE');
+      inTransaction = true;
+      try {
+        const value = fn();
+        db.exec('COMMIT');
+        return value;
+      } catch (cause) {
+        db.exec('ROLLBACK');
+        throw cause;
+      } finally {
+        inTransaction = false;
+      }
+    },
+  };
+}
+
+function blockValue(value: unknown): SqlValue {
+  if (value === null || typeof value === 'string' || typeof value === 'number' || value instanceof Uint8Array) return value;
+  throw new Error('SQLite returned a row that is not a list of text, number, blob and null values');
+}
+
+/** The BlockStore the workspace filesystem runs on: the same batching as on Node (`node-store.ts`). */
+export function blockStore(db: Database): BlockStore {
+  // A batch is the SQLite transaction that holds everything since the last commit.
+  let batchOpen = false;
+  let inTransaction = false;
+
+  const ensureBatch = (): void => {
+    if (batchOpen) return;
+    db.exec('BEGIN');
+    batchOpen = true;
+  };
+
+  const rows = (statement: PreparedStatement, params: readonly SqlValue[], limit: number): SqlRow[] => {
+    const found: SqlRow[] = [];
+    try {
+      if (params.length > 0) statement.bind([...params]);
+      while (found.length < limit && statement.step()) {
+        const row: SqlValue[] = [];
+        for (let index = 0; index < statement.columnCount; index += 1) row.push(blockValue(statement.get(index)));
+        found.push(row);
+      }
+    } finally {
+      statement.reset(true);
+    }
+    return found;
+  };
+
+  const prepare = (sql: string): Statement => {
+    const statement = db.prepare(sql);
+    return {
+      run: (params) => {
+        ensureBatch();
+        runStatement(statement, params);
+        return db.changes();
+      },
+      all: (params) => {
+        ensureBatch();
+        return rows(statement, params, Number.MAX_SAFE_INTEGER);
+      },
+      get: (params): Option<SqlRow> => {
+        ensureBatch();
+        const first = rows(statement, params, 1)[0];
+        return first === undefined ? none : some(first);
+      },
+    };
+  };
+
+  const transaction = <T>(fn: () => TransactionEnd<T>): T => {
+    if (inTransaction) throw new Error('transactions do not nest');
+    ensureBatch();
+    db.exec('SAVEPOINT fwa_unit');
+    inTransaction = true;
+    let end: TransactionEnd<T>;
+    try {
+      end = fn();
+    } catch (cause) {
+      db.exec('ROLLBACK TO fwa_unit');
+      db.exec('RELEASE fwa_unit');
+      inTransaction = false;
+      throw cause;
+    }
+    if (end.kind === 'Rollback') db.exec('ROLLBACK TO fwa_unit');
+    db.exec('RELEASE fwa_unit');
+    inTransaction = false;
+    return end.value;
+  };
+
+  return {
+    exec: (sql) => {
+      ensureBatch();
+      db.exec(sql);
+    },
+    prepare,
+    transaction,
+    commit: () => {
+      if (inTransaction) throw new Error('commit inside a transaction');
+      if (!batchOpen) return;
+      db.exec('COMMIT');
+      batchOpen = false;
+    },
+  };
+}

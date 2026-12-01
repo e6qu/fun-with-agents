@@ -1,0 +1,12 @@
+{
+  "name": "@fwa/wasm-tools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "build:quickjs": "bash build/quickjs/build.sh",
+    "bench:typescript": "node bench/typescript-in-quickjs.ts"
+  },
+  "dependencies": { "@fwa/core": "workspace:*" }
+}

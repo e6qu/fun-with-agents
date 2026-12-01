@@ -1,0 +1,4 @@
+# The repository ignores dist/ and build/ everywhere. Here they hold the pinned
+# wasm artefact (requirement S8) and its build recipe, which are committed.
+!dist/
+!build/

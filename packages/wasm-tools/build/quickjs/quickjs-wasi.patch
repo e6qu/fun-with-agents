@@ -1,0 +1,50 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -34,7 +34,7 @@
+ #include <math.h>
+ #if defined(__APPLE__)
+ #include <malloc/malloc.h>
+-#elif defined(__linux__) || defined(__GLIBC__)
++#elif defined(__linux__) || defined(__GLIBC__) || defined(__wasi__)
+ #include <malloc.h>
+ #elif defined(__FreeBSD__)
+ #include <malloc_np.h>
+@@ -49,7 +49,8 @@
+ 
+ #define OPTIMIZE         1
+ #define SHORT_OPCODES    1
+-#if defined(__EMSCRIPTEN__)
++#if defined(__EMSCRIPTEN__) || defined(__wasi__)
++/* wasm has no computed goto: a switch gives smaller and faster code */
+ #define DIRECT_DISPATCH  0
+ #else
+ #define DIRECT_DISPATCH  1
+@@ -68,7 +69,7 @@
+ 
+ /* define to include Atomics.* operations which depend on the OS
+    threads */
+-#if !defined(__EMSCRIPTEN__)
++#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+ #define CONFIG_ATOMICS
+ #endif
+ 
+@@ -7867,6 +7868,9 @@
+     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+     if (rt->interrupt_handler) {
+         if (rt->interrupt_handler(rt, rt->interrupt_opaque)) {
++            /* poll again at the next jump or call: an async function turns
++               this abort into a rejection and its caller keeps running */
++            ctx->interrupt_counter = 0;
+             JS_ThrowInterrupted(ctx);
+             return -1;
+         }
+--- a/dtoa.c
++++ b/dtoa.c
+@@ -30,7 +30,6 @@
+ #include <ctype.h>
+ #include <sys/time.h>
+ #include <math.h>
+-#include <setjmp.h>
+ 
+ #include "cutils.h"
+ #include "dtoa.h"

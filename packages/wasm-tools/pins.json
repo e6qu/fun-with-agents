@@ -1,0 +1,114 @@
+{
+  "quickjs": {
+    "source": {
+      "name": "QuickJS (Fabrice Bellard, Charlie Gordon)",
+      "version": "2026-06-04",
+      "url": "https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz",
+      "sha256": "b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a",
+      "license": "MIT"
+    },
+    "toolchain": {
+      "name": "wasi-sdk",
+      "version": "25.0",
+      "host": "x86_64-linux",
+      "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/wasi-sdk-25.0-x86_64-linux.tar.gz",
+      "sha256": "52640dde13599bf127a95499e61d6d640256119456d1af8897ab6725bcf3d89c",
+      "directory": "wasi-sdk-25.0-x86_64-linux",
+      "treeSha256": "c0b13aaebf1c13bfe5948bb79163c1f319140411e04e8c328fcf5c12376cbb0e",
+      "clang": "19.1.5",
+      "wasiLibc": "574b88da4815",
+      "license": "Apache-2.0 WITH LLVM-exception"
+    },
+    "patch": {
+      "file": "build/quickjs/quickjs-wasi.patch",
+      "sha256": "c734adc030fd611b951014b48718b2be1a45d9fc04fd81294faaabc264c71c39"
+    },
+    "shim": {
+      "file": "build/quickjs/shim.c",
+      "sha256": "40d70626e6ee9efc4cda4c74213924961d8dff65951c1f22bc6477034fc89f67"
+    },
+    "build": {
+      "target": "wasm32-wasip1",
+      "execModel": "reactor",
+      "sources": "quickjs.c libregexp.c libunicode.c cutils.c dtoa.c shim.c",
+      "cflags": "--target=wasm32-wasip1 -Oz -flto -g0 -mcpu=mvp -mmutable-globals -msign-ext -mnontrapping-fptoint -mbulk-memory -fvisibility=hidden -funsigned-char -fno-ident -D_GNU_SOURCE -DCONFIG_VERSION=\"2026-06-04\" -Wall -Wno-unused-parameter -Wno-sign-compare",
+      "ldflags": "--target=wasm32-wasip1 -Oz -mexec-model=reactor -lc-printscan-long-double -Wl,--lto-O2 -Wl,--gc-sections -Wl,--strip-all -Wl,--stack-first -Wl,-z,stack-size=1048576 -Wl,--max-memory=1073741824"
+    },
+    "output": {
+      "file": "dist/quickjs.wasm",
+      "sha256": "5fb6f2969aba6fd1d2e3ca7abd93932b471cf02271e681d7f395be15b773d69a",
+      "bytes": 591337,
+      "gzipBytes": 248814
+    }
+  },
+  "wasi": {
+    "toolchain": {
+      "pin": "quickjs.toolchain",
+      "note": "The WASI tools are built with the wasi-sdk pinned for QuickJS."
+    },
+    "hostTools": {
+      "bison": "3.8.2"
+    },
+    "shim": {
+      "file": "build/wasi/cwd.c",
+      "sha256": "9827b8eba20908617501d568dccaa828aa3df42a7af3e870006f9ad5cd6df073"
+    },
+    "tools": {
+      "awk": {
+        "source": {
+          "name": "The One True Awk (Aho, Weinberger, Kernighan), second edition",
+          "version": "20251225",
+          "url": "https://snapshot.debian.org/file/a0b637901522bbdf9bc8cdb82e6cfa0072c72b6b/original-awk_2025-12-25.orig.tar.gz",
+          "sha256": "5eb8bb449848b2860ecff1fba09a0429853f849277c7e8fa2825ba4a553af920",
+          "origin": "https://github.com/onetrue-awk/awk, version 20251225, as archived by Debian for its package original-awk",
+          "license": "Permissive notice of Lucent Technologies 1997 (SPDX: SMLNJ family), file LICENSE in the source"
+        },
+        "patch": {
+          "file": "build/wasi/awk-wasi.patch",
+          "sha256": "b64154c349d48ab465940e52fbda2c2ab5da9b873bbe33d669ea817720e679bd"
+        },
+        "build": {
+          "target": "wasm32-wasip1",
+          "execModel": "command",
+          "sources": "awkgram.tab.c b.c main.c parse.c proctab.c tran.c lib.c run.c lex.c cwd.c",
+          "cflags": "--target=wasm32-wasip1 -g0 -mcpu=mvp -mmutable-globals -msign-ext -mnontrapping-fptoint -mbulk-memory -fno-ident -O2 -mllvm -wasm-enable-sjlj -Wno-deprecated-non-prototype",
+          "ldflags": "--target=wasm32-wasip1 -Wl,--gc-sections -Wl,--strip-all -Wl,--stack-first -Wl,-z,stack-size=1048576 -lsetjmp -lm",
+          "imports": "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_renumber fd_seek fd_write path_filestat_get path_open proc_exit"
+        },
+        "output": {
+          "file": "dist/awk.wasm",
+          "sha256": "30ac89d130c3f3c15c18b54f4fda9ba080c8e98d2e15a4952bac823e3b85be74",
+          "bytes": 222639,
+          "gzipBytes": 80415
+        }
+      },
+      "sqlite3": {
+        "source": {
+          "name": "SQLite amalgamation with the command-line shell",
+          "version": "3.54.1",
+          "url": "https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip",
+          "sha256": "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9",
+          "license": "Public domain (blessing in place of a notice)"
+        },
+        "patch": {
+          "file": "build/wasi/sqlite3-wasi.patch",
+          "sha256": "2830d0e5384e461499ac6c91ac8bdd1c247164db3257fae2a311839e69809e8f"
+        },
+        "build": {
+          "target": "wasm32-wasip1",
+          "execModel": "command",
+          "sources": "sqlite3.c shell.c cwd.c",
+          "cflags": "--target=wasm32-wasip1 -g0 -mcpu=mvp -mmutable-globals -msign-ext -mnontrapping-fptoint -mbulk-memory -fno-ident -Os -DSQLITE_WASI -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL -DSQLITE_DEFAULT_UNIX_VFS=\"unix-none\" -DSQLITE_TEMP_STORE=3 -DSQLITE_NOHAVE_SYSTEM -DSQLITE_OMIT_POPEN -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_FTS5",
+          "ldflags": "--target=wasm32-wasip1 -Wl,--gc-sections -Wl,--strip-all -Wl,--stack-first -Wl,-z,stack-size=1048576 -lm",
+          "imports": "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_filestat_set_size fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_sync fd_write path_create_directory path_filestat_get path_filestat_set_times path_open path_readlink path_remove_directory path_symlink path_unlink_file poll_oneoff proc_exit"
+        },
+        "output": {
+          "file": "dist/sqlite3.wasm",
+          "sha256": "1d0890d1194dc395258047d5921b30bfe5c8c06a61605a9fb6c6ca16d5cc9d81",
+          "bytes": 1263784,
+          "gzipBytes": 529630
+        }
+      }
+    }
+  }
+}

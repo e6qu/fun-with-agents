@@ -1,0 +1,23 @@
+{
+  "id": "py-median",
+  "layer": "Tasks",
+  "type": "Python",
+  "title": "Fix a median function in Python",
+  "prompts": [
+    "median() in /workspace/stats.py is wrong for lists of even length: it must return the mean of the two middle values. Fix it. An empty list must raise ValueError."
+  ],
+  "files": [
+    {
+      "kind": "Text",
+      "path": "/workspace/stats.py",
+      "content": "def median(values):\n    ordered = sorted(values)\n    return ordered[len(ordered) // 2]\n"
+    }
+  ],
+  "config": [],
+  "limits": {
+    "wallMsPerPrompt": 600000,
+    "tokens": 400000,
+    "spend": 2000000,
+    "modelTurnsPerUserTurn": 30
+  }
+}

@@ -1,0 +1,148 @@
+# fun-with-agents
+
+A general-purpose agent, strongest at coding, that ships with its own WebAssembly
+sandbox running JavaScript and Python. One TypeScript codebase is meant to run in the
+browser, on Node and Deno, and on Cloudflare Workers.
+
+The requirements and design are in [docs/DESIGN.md](docs/DESIGN.md). It is the source
+of truth; [docs/STATUS.md](docs/STATUS.md) says which parts are implemented.
+
+## Layout
+
+| Package | What it is |
+|---|---|
+| `core`, `codec` | The pure agent: domain types, `step` and `apply`, policy, run bounds, loop checks, context assembly, the directory and workflow actors; and the codecs for every wire shape |
+| `workspace-core`, `workspace-host` | The filesystem on SQLite with copy-on-write layers, and the process runner for QuickJS, Pyodide and the WASI tools |
+| `egress` | The egress proxy: rules, secret attachment by destination, scanning, redaction, budgets |
+| `facts` | The fact graph: typed triples, a registered vocabulary, queries and the map view |
+| `codemode`, `self` | Code-mode stubs and prelude; the self-manifest and bug records |
+| `runtime` | The imperative shell every host shares: actor runner, session, configuration |
+| `tools`, `ext` | Built-in tools; the hook runner |
+| `provider-anthropic`, `provider-openai` | The two model adapters, each on its vendor's official SDK |
+| `python`, `wasm-tools` | Pyodide with a SQLite-backed filesystem; QuickJS and the WASI tools (`awk`, `sqlite3`) built from source, and the WASI host they run on |
+| `host-node` | The Node and Deno host: store, confined sandbox process, named sandboxes that several sessions share, command line, HTTP and WebSocket server |
+| `host-cloudflare` | The Cloudflare host: an agent Durable Object per session, the workspace as its facet with no network, the egress Worker; built and tested in local workerd, deployed nowhere. Also the spikes for its assumptions |
+| `ui-web` | The web client: a fold from events to what is shown, the graph layout, and the page |
+| `host-browser` | The browser host: the agent in a Worker on the app origin, the sandbox on a second origin, and the server that builds and serves both |
+| `host-wasmtime` | The wasmtime host (stretch, P5): the agent and the realm built as two WebAssembly components, a WIT world for what each imports, and a Python host that runs them on SQLite |
+| `evals` | The scripted model, the end-to-end tests, and the evaluation suite with its harness (`protected/`) |
+
+The pure packages may not do I/O, read the clock, or use type assertions;
+`scripts/check-core.ts` enforces that.
+
+Inside a package, `src/` holds `index.ts` and one directory per concern:
+
+| Package | Directories of `src/` |
+|---|---|
+| `core` | `base` (brands, results, hashes, shapes), `agent` (events, state, `step`, `apply`, context), `control` (policy, bounds, loop checks, hooks), `delegation` (briefs, the judge, workflows, the directory), `domain` (types of the workspace, egress, tools, parameters) |
+| `runtime` | `session`, `client`, `realm`, `config`, `ports`, `store`, `improve`, `evaluation`, `conformance` (a suite per port, for every host) |
+| `tools` | `registry`, `workspace`, `agents`, `facts`, `git` |
+| `workspace-core` | `paths`, `content`, `layers`, `shell` |
+| `workspace-host` | `fs`, `shell`, `realm` |
+| `host-node` | `cli`, `session`, `realm`, `hosts`, `sandbox` (named sandboxes and their process), `server`, `websocket`, `testing`, `evaluation` |
+| `host-browser` | `node` (the server and the build), `web` (what runs in the browser) |
+| `host-cloudflare` | `agent` (the agent object), `workspace` (the facet), `egress` (the egress Worker), `store` (the journaled block store, the object's databases), `platform` (the platform's shapes), `bundle` (the build and local workerd) |
+| `host-wasmtime` | `guest` (what runs inside the components), `components` (the build); and `host/` beside `src/` for the Python host, `wit/` for the world |
+| `egress` | `pure`, `proxy`, `relay` |
+| `ext` | `extensions`, `hooks`, `mcp` |
+| `self` | `manifest`, `protected-paths`, `proposal`, `review` |
+| `python` | `runtime`, `install` |
+| `wasm-tools` | `quickjs`, `plugin`, `wasi` |
+| `facts` | `pure`, `indexers`, `store` |
+| `evals` | `scripted`, `fixtures`, `drivers`; and `protected/` beside `src/` for the harness, graders and tasks |
+| `ui-web` | `pure`, `dom` |
+
+## Development
+
+Requires Node 26 or newer and pnpm 10.
+
+```bash
+pnpm install
+pnpm run check
+```
+
+`check` runs the type checker, the purity and type rules for the pure packages, and
+the tests. The Python tests install the numpy, scipy and libopenblas wheels from a
+local cache; fetch them once:
+
+```bash
+bash scripts/fetch-test-wheels.sh
+```
+
+## Running it
+
+```bash
+ANTHROPIC_API_KEY=... node packages/host-node/src/cli/cli.ts run --config examples/config.claude.json --dir ./session "Write hello.py and run it."
+```
+
+`chat` in place of `run` gives a prompt; `log` prints the session's events. The
+configuration names the environment variable each secret is read from; only the
+egress proxy reads it.
+
+On Deno, a launcher works out the permissions from the configuration and starts the
+same command line with them:
+
+```bash
+deno run --no-prompt --allow-read=examples/config.claude.json --allow-run="$(command -v deno)" packages/host-node/src/cli/deno-launch.ts run --config examples/config.claude.json --dir ./session "Add a test for parseDate"
+```
+
+Each session has a sandbox of its own unless it is put in a named one, which several
+sessions can share like terminals on one machine: one realm, one database and one
+working tree, so a file one session writes is there for the others at once, and a
+rewind by one changes the tree for all and is announced to the rest (section 28 of the
+design). A named sandbox is a long-lived process with its own socket, made from the
+realm settings of a configuration; the sessions in it must use the same settings:
+
+```bash
+node packages/host-node/src/cli/cli.ts sandbox create web --sandboxes ~/.fwa-sandboxes --config examples/config.claude.json
+ANTHROPIC_API_KEY=... node packages/host-node/src/cli/cli.ts chat --config examples/config.claude.json --dir ./frontend --sandbox web --sandboxes ~/.fwa-sandboxes
+ANTHROPIC_API_KEY=... node packages/host-node/src/cli/cli.ts chat --config examples/config.claude.json --dir ./backend --sandbox web --sandboxes ~/.fwa-sandboxes
+node packages/host-node/src/cli/cli.ts sandbox status web --sandboxes ~/.fwa-sandboxes
+node packages/host-node/src/cli/cli.ts sandbox list --sandboxes ~/.fwa-sandboxes
+node packages/host-node/src/cli/cli.ts sandbox stop web --sandboxes ~/.fwa-sandboxes
+node packages/host-node/src/cli/cli.ts sandbox start web --sandboxes ~/.fwa-sandboxes
+```
+
+A session stays in the sandbox it was made in. On Deno the launcher runs the same
+commands; give it read access to the sandboxes directory as well:
+`deno run --no-prompt --allow-read=examples/config.claude.json,$HOME/.fwa-sandboxes --allow-run="$(command -v deno)" packages/host-node/src/cli/deno-launch.ts sandbox list --sandboxes $HOME/.fwa-sandboxes`.
+
+A decision model (section 27 of the design) can screen tool calls, tool output and
+stops, and settle judged acceptance checks without a call to the judge model.
+`examples/config.decisions.json` configures the hosted service with every decision
+point in shadow mode, so answers are recorded and nothing changes; `decisions`
+reports what was asked, decided and spent, and how shadow answers compare with the
+judge, which is how thresholds are fitted before a point is switched to act:
+
+```bash
+node packages/host-node/src/cli/cli.ts decisions --config examples/config.decisions.json --dir ./session
+```
+
+On wasmtime (a stretch, design P5), the agent and its workspace realm are built as
+two WebAssembly components and run by a Python host. Programs do not run there (the
+engine inside the components has no WebAssembly); the file tools and the shell's
+built-in commands do:
+
+```bash
+npm ci --ignore-scripts --prefix packages/host-wasmtime/toolchain
+pip install --require-hashes -r packages/host-wasmtime/host/requirements.txt
+node packages/host-wasmtime/src/components/cli.ts ./wasmtime-out
+ANTHROPIC_API_KEY=... python3 packages/host-wasmtime/host/host.py session --build ./wasmtime-out --dir ./session --config examples/config.claude.json --session main --secret ANTHROPIC_API_KEY --send "List the files here."
+```
+
+`serve` runs the session behind an HTTP and WebSocket server and the web client, on
+Node or, through the launcher, on Deno:
+
+```bash
+FWA_TOKEN=$(openssl rand -hex 24) ANTHROPIC_API_KEY=... node packages/host-node/src/cli/cli.ts serve --config examples/config.claude.json --dir ./session --listen 127.0.0.1:8080 --token-env FWA_TOKEN --follow-queue 10000
+FWA_TOKEN=... ANTHROPIC_API_KEY=... deno run --no-prompt --allow-read=examples/config.claude.json --allow-run="$(command -v deno)" packages/host-node/src/cli/deno-launch.ts serve --config examples/config.claude.json --dir ./session --listen 127.0.0.1:8080 --token-env FWA_TOKEN --follow-queue 10000
+```
+
+Open `http://127.0.0.1:8080/` and give the page the token, or open
+`http://127.0.0.1:8080/#token=<the token>`. The server speaks plain HTTP: put it
+behind something that terminates TLS before listening anywhere but the loopback
+interface.
+
+## Licence
+
+MIT, copyright Adrian Mârza. See [LICENSE](LICENSE).

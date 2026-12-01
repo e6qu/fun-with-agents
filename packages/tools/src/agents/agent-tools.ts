@@ -1,0 +1,113 @@
+// Tools the imperative shell runs on the agent side: recall over stored
+// history (C2, 9.2) and the `self` tools (X3, X4, section 16). They are
+// ordinary effects answered with data.
+
+import { jsonPayload, textPayload } from '@fwa/core';
+import type { ActorId, Option, ToolRunOutcome } from '@fwa/core';
+import { fields, integer, optional, string } from '@fwa/codec';
+import { agentTool, describe } from '../registry/definition.ts';
+import type { AgentTool } from '../registry/definition.ts';
+
+export interface HistoryHit {
+  readonly conversation: string;
+  readonly seq: number;
+  readonly kind: string;
+  readonly excerpt: string;
+}
+
+/** What the agent-side tools need from their host. Every answer is data, already serialised at the edge. */
+export interface ToolHost {
+  readonly searchHistory: (agent: ActorId, query: string, limit: number) => readonly HistoryHit[];
+  /** The self-manifest as JSON text (X1). */
+  readonly selfManifest: () => string;
+  /** The running configuration as JSON text. It holds secret ids, never values (X3, L5). */
+  readonly selfConfig: () => string;
+  readonly selfState: (agent: ActorId) => string;
+  /** Events of the agent's own conversation as JSON text, one per line (G7). */
+  readonly selfEvents: (agent: ActorId, fromSeq: number, limit: number, kind: Option<string>) => string;
+  readonly selfMetrics: () => string;
+  readonly selfTraces: (limit: number) => string;
+}
+
+const succeeded = (json: string): ToolRunOutcome => ({ kind: 'Succeeded', content: jsonPayload(json) });
+
+interface RecallInput {
+  readonly query: string;
+  readonly limit: Option<number>;
+}
+
+const recall = agentTool<RecallInput, ToolHost>(
+  describe(
+    'recall',
+    'ReadOnly',
+    'Search the stored history of this conversation, including what was compacted away. Returns matching events with their sequence numbers; read one in full with self_events.',
+  ),
+  fields<RecallInput>({ query: string, limit: optional(integer) }, { query: 'Words to search for.', limit: 'At most this many hits; 10 when omitted.' }),
+  async (input, host, call) => {
+    const limit = input.limit.kind === 'Some' ? input.limit.value : 10;
+    if (limit < 1 || limit > 100) return { kind: 'Failed', message: 'limit must be between 1 and 100' };
+    const hits = host.searchHistory(call.agent, input.query, limit);
+    if (hits.length === 0) return { kind: 'Succeeded', content: textPayload('(no matches)') };
+    return { kind: 'Succeeded', content: textPayload(hits.map((hit) => `#${hit.seq} ${hit.kind}: ${hit.excerpt}`).join('\n')) };
+  },
+);
+
+type NoInput = { readonly [key in never]: never };
+const noInput = fields<NoInput>({});
+
+const selfDescribe = agentTool<NoInput, ToolHost>(
+  describe('self_describe', 'ReadOnly', 'Your own build in brief: identity, version, commit, host, packages, executors, tool names, budgets. The complete manifest, with every schema and source file hash, is /self/manifest.json.'),
+  noInput,
+  async (_input, host) => succeeded(host.selfManifest()),
+);
+
+const selfConfig = agentTool<NoInput, ToolHost>(
+  describe('self_config', 'ReadOnly', 'Your running configuration, read-only: roles, policy, bounds, loop thresholds, egress rules. Secrets appear by id and hooks by name.'),
+  noInput,
+  async (_input, host) => succeeded(host.selfConfig()),
+);
+
+const selfState = agentTool<NoInput, ToolHost>(
+  describe('self_state', 'ReadOnly', 'Your current runtime state: phase, counters against each bound, todo list, children, epoch.'),
+  noInput,
+  async (_input, host, call) => succeeded(host.selfState(call.agent)),
+);
+
+interface EventsInput {
+  readonly from: Option<number>;
+  readonly limit: Option<number>;
+  readonly kind: Option<string>;
+}
+
+const selfEvents = agentTool<EventsInput, ToolHost>(
+  describe('self_events', 'ReadOnly', 'Read your own event log: everything you have done, including errors and killed processes. One JSON event per line.'),
+  fields<EventsInput>(
+    { from: optional(integer), limit: optional(integer), kind: optional(string) },
+    { from: 'First sequence number; 0 when omitted.', limit: 'At most this many events; 50 when omitted.', kind: 'Only events of this kind, such as "error" or "tool_call".' },
+  ),
+  async (input, host, call) => {
+    const from = input.from.kind === 'Some' ? input.from.value : 0;
+    const limit = input.limit.kind === 'Some' ? input.limit.value : 50;
+    if (from < 0 || limit < 1 || limit > 500) return { kind: 'Failed', message: 'from must be at least 0 and limit between 1 and 500' };
+    const text = host.selfEvents(call.agent, from, limit, input.kind);
+    return { kind: 'Succeeded', content: textPayload(text === '' ? '(no events)' : text) };
+  },
+);
+
+const selfMetrics = agentTool<NoInput, ToolHost>(
+  describe('self_metrics', 'ReadOnly', 'Token, cost and timing counters for this session.'),
+  noInput,
+  async (_input, host) => succeeded(host.selfMetrics()),
+);
+
+interface TracesInput {
+  readonly limit: Option<number>;
+}
+
+const selfTraces = agentTool<TracesInput, ToolHost>(
+  describe('self_traces', 'ReadOnly', 'Recent spans (model calls, tool calls, egress requests) with durations.'),
+  fields<TracesInput>({ limit: optional(integer) }),
+  async (input, host) => succeeded(host.selfTraces(input.limit.kind === 'Some' ? input.limit.value : 50)),
+);
+
+export const agentTools: readonly AgentTool<ToolHost>[] = [recall, selfDescribe, selfConfig, selfState, selfEvents, selfMetrics, selfTraces];

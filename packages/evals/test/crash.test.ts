@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { agentProcess } from '@fwa/host-node/testing';
+import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
+import type { ScriptedReply } from '../src/index.ts';
+import { log, open, readFile, settled, tempDirectory } from './support.ts';
+
+const driver = fileURLToPath(new URL('../src/drivers/crash-driver.ts', import.meta.url));
+// No memory directory here: these tests name kill points by event, and an index read at the start of the epoch would be one more.
+const config = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory' });
+
+/** Runs the session in another process until it kills itself at `dieAt`. Returns the events it committed. */
+function runUntilKilled(directory: string, script: readonly ScriptedReply[], dieAt: string): string[] {
+  const configFile = join(directory, 'config.json');
+  const scriptFile = join(directory, 'script.json');
+  writeFileSync(configFile, config);
+  writeFileSync(scriptFile, JSON.stringify(script));
+  // On Deno the driver runs with the permissions the launcher gives the agent, so this also shows they are enough.
+  const started = agentProcess(driver, [directory, configFile, scriptFile, 'Do the work.', dieAt], directory, configFile);
+  const result = spawnSync(started.command, started.args, { encoding: 'utf8', timeout: 60_000 });
+  assert.equal(result.signal, 'SIGKILL', `the driver should die by SIGKILL at ${dieAt}; stderr: ${result.stderr}`);
+  return result.stdout.split('\n').filter((line) => line !== '');
+}
+
+test('M1: the session survives a kill mid-tool-call; the interrupted call is reported as outcome unknown', async () => {
+  const script = [reply(say('Writing.'), call('c1', 'write_file', { path: 'a.txt', content: 'one' })), reply(call('c2', 'read_file', { path: 'a.txt' })), reply(say('Recovered and done.'))];
+  const directory = tempDirectory('kill-tool');
+  // Killed the instant the tool call is committed: the write was never sent to the workspace.
+  const before = runUntilKilled(directory, script, 'tool_call');
+  assert.deepEqual(before, ['user_message', 'model_call', 'assistant_message', 'tool_call']);
+
+  const scripted = scriptedProvider('anthropic', script);
+  const opened = await open(directory, config, scripted.provider);
+  try {
+    const state = await settled(opened);
+    assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const kinds = log(opened).map((event) => event.kind);
+    assert.deepEqual(kinds.slice(0, 6), ['user_message', 'model_call', 'assistant_message', 'tool_call', 'tool_outcome_unknown', 'model_call']);
+    // The model was told the outcome is unknown and to verify, and it did.
+    const told = scripted.requests[0]!.items.find((item) => item.kind === 'ToolResults');
+    assert.ok(told?.kind === 'ToolResults');
+    assert.equal(told.results[0].status, 'Error');
+    assert.match(new TextDecoder().decode(told.results[0].content.bytes), /outcome unknown/);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('M2 and T6: a code-mode run resumes after a kill by replay, without repeating applied effects', async () => {
+  const program = [
+    'await tools.write_file({ path: "first.txt", content: "one", });',
+    'const before = await tools.list_dir({ path: "." });',
+    'await tools.write_file({ path: "second.txt", content: "entries seen: " + before.entries.length });',
+    'return "finished";',
+  ].join('\n');
+  const script = [reply(call('c1', 'run_code', { code: program })), reply(say('All done.'))];
+  const directory = tempDirectory('kill-code');
+  // Killed right after the first write's result is committed, before the program is told.
+  const before = runUntilKilled(directory, script, 'tool_result:0');
+  assert.deepEqual(before.slice(-3), ['host_call', 'tool_call:0', 'tool_result:0']);
+
+  const scripted = scriptedProvider('anthropic', script);
+  const opened = await open(directory, config, scripted.provider);
+  try {
+    const state = await settled(opened);
+    assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const events = log(opened);
+    const firstWrites = events.filter((event) => event.kind === 'tool_call' && event.ref.kind === 'Code' && event.ref.index === 0);
+    assert.equal(firstWrites.length, 1, 'the first write was applied once and not repeated on replay');
+    assert.ok(events.some((event) => event.kind === 'process_killed'), 'the lost process is on record');
+    assert.equal(await readFile(opened, '/workspace/first.txt'), 'one');
+    assert.equal(await readFile(opened, '/workspace/second.txt'), 'entries seen: 1');
+    const result = events.find((event) => event.kind === 'tool_result' && event.ref.kind === 'Model');
+    assert.ok(result?.kind === 'tool_result' && result.outcome.kind === 'Succeeded');
+    assert.equal(new TextDecoder().decode(result.outcome.content.bytes), 'returned: "finished"');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});

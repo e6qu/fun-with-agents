@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "lib": ["es2023"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": ["packages/*/src/**/*.ts", "packages/*/test/**/*.ts", "packages/*/test-node/**/*.ts", "packages/*/test-deno/**/*.ts", "packages/*/test-browser/**/*.ts", "packages/*/test-workerd/**/*.ts", "packages/*/test-wasmtime/**/*.ts", "packages/*/protected/**/*.ts", "scripts/**/*.ts"],
+  "exclude": ["packages/ui-web/src/dom/**", "packages/host-browser/src/web/page/**"]
+}

@@ -1,0 +1,30 @@
+{
+  "startupHeap": {
+    "node": "v26.13.1",
+    "loadedBytes": 17138176,
+    "readyBytes": 20678992,
+    "tolerancePercent": 5
+  },
+  "startupHeapDeno": {
+    "deno": "deno 2.9.6",
+    "loadedBytes": 10588408,
+    "readyBytes": 14444168,
+    "tolerancePercent": 5
+  },
+  "startupHeapBrowser": [
+    {
+      "browser": "HeadlessChrome/153.0.8010.12",
+      "readyBytes": 3848274,
+      "tolerancePercent": 5
+    },
+    {
+      "browser": "HeadlessChrome/158.0.8127.36",
+      "readyBytes": 3797612,
+      "tolerancePercent": 5
+    }
+  ],
+  "referenceMachine": {
+    "description": "4 x Intel(R) Xeon(R) Processor @ 2.30GHz, linux x64",
+    "calibrationMs": 347.2
+  }
+}

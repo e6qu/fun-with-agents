@@ -1,0 +1,19 @@
+{
+  "task": "facts-import-chain",
+  "graders": [
+    {
+      "kind": "FileContains",
+      "name": "names-the-module",
+      "path": "/workspace/answer.txt",
+      "text": "ledger.py"
+    },
+    {
+      "kind": "Log",
+      "name": "completed",
+      "predicate": {
+        "kind": "StoppedWith",
+        "reason": "Completed"
+      }
+    }
+  ]
+}

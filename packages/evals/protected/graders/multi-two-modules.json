@@ -1,0 +1,24 @@
+{
+  "task": "multi-two-modules",
+  "graders": [
+    {
+      "kind": "Program",
+      "name": "both-modules-work",
+      "language": "Python",
+      "include": [],
+      "code": "import sys\nsys.path.insert(0, '/workspace/parts/alpha')\nsys.path.insert(0, '/workspace/parts/beta')\nfrom alpha import alpha\nfrom beta import beta\nassert alpha() == 'alpha'\nassert beta() == 'beta'\n",
+      "exitCode": 0,
+      "stdout": {
+        "kind": "Any"
+      }
+    },
+    {
+      "kind": "Log",
+      "name": "completed",
+      "predicate": {
+        "kind": "StoppedWith",
+        "reason": "Completed"
+      }
+    }
+  ]
+}

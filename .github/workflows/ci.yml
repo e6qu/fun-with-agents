@@ -1,0 +1,147 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      # Install scripts are disabled in .npmrc; the lockfile is the only source of versions (O7).
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run lint
+      - name: Fetch the wheels the Python tests install
+        run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
+      - name: Check that the committed QuickJS binary matches its pin
+        run: sha256sum --check quickjs.wasm.sha256
+        working-directory: packages/wasm-tools/dist
+      - name: Check that the committed WASI tool binaries match their pins
+        run: sha256sum --check awk.wasm.sha256 sqlite3.wasm.sha256
+        working-directory: packages/wasm-tools/dist
+      - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test
+      # Startup heap and recovery are measured on Deno and in Chromium as well as on Node.
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.9.6
+      - name: Install the Chromium that the pinned Playwright runs, for the browser host's budgets
+        run: pnpm --filter @fwa/host-browser exec playwright install --with-deps --only-shell chromium
+      # The budgets of design 3.8: each is within its limit, over it (which fails), or named as not measured.
+      - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run budgets
+
+  # The same host package on the second runtime (P3): the realm under Deno's
+  # permission model, the store, and the end-to-end sessions with the scripted model.
+  deno:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.9.6
+      # Deno uses the same node_modules directory; it installs nothing itself.
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch the wheels the Python tests install
+        run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
+      - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test:deno
+
+  # The Cloudflare host (7.3) in local workerd, the open-source runtime of the
+  # platform, which the pinned workerd package brings: the journaled store and S4,
+  # and the end-to-end sessions with the scripted model. Nothing is deployed.
+  cloudflare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch the wheels the build of the host and its tests use
+        run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
+      - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test:cloudflare
+
+  # The evaluation suite (design 17.1) with its scripted reference runs, on
+  # every push: it shows that the tasks, the graders and the runner work. The
+  # tokens and costs it prints are those of the scripts, not measurements of a
+  # model. Live evaluation is a separate workflow, started by hand (evaluate.yml).
+  evaluation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run every task under every arm once, with scripted reference runs
+        run: >
+          node packages/evals/protected/harness/cli-node.ts run
+          --config examples/config.claude.json --provider scripted
+          --set all --layer all --arm all --runs 1
+          --results "$RUNNER_TEMP/evaluation/results.jsonl" --work "$RUNNER_TEMP/evaluation/work"
+          --candidate . --candidate-commit git --isolation none
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scripted-evaluation-results
+          path: ${{ runner.temp }}/evaluation/results.jsonl
+          if-no-files-found: ignore
+
+  # The browser host (7.3) in Chromium: the agent and the realm in their Workers
+  # on two origins, driven by Playwright. The browser is the build that the
+  # Playwright version in the lockfile is made for, so the lockfile pins it;
+  # only the headless shell is fetched, which is what the tests run.
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install the Chromium that the pinned Playwright runs, and the system libraries it needs
+        run: pnpm --filter @fwa/host-browser exec playwright install --with-deps --only-shell chromium
+      - name: Fetch the wheels the Python tests install
+        run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
+      - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test:browser
+
+  # The wasmtime host (design P5, 7.3): the agent and the realm built as two
+  # WebAssembly components and run by the Python host under wasmtime. The
+  # component toolchain is installed on its own, from its lock file, and the
+  # host's one dependency from its hashes.
+  wasmtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pnpm install --frozen-lockfile
+      - run: npm ci --ignore-scripts
+        working-directory: packages/host-wasmtime/toolchain
+      - run: pip install --require-hashes -r packages/host-wasmtime/host/requirements.txt
+      - run: pnpm run test:wasmtime

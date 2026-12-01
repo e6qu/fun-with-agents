@@ -1,0 +1,24 @@
+{
+  "task": "py-wordfreq",
+  "graders": [
+    {
+      "kind": "Program",
+      "name": "wordfreq-cases",
+      "language": "Python",
+      "include": [],
+      "code": "import sys\nsys.path.insert(0, '/workspace')\nfrom wordfreq import top_words\nassert [tuple(pair) for pair in top_words('the cat and the hat. The END', 2)] == [('the', 3), ('and', 1)]\nassert [tuple(pair) for pair in top_words('b a B a', 5)] == [('a', 2), ('b', 2)]\nassert list(top_words('', 3)) == []\nassert [tuple(pair) for pair in top_words(\"don't stop\", 3)] == [('don', 1), ('stop', 1), ('t', 1)]\n",
+      "exitCode": 0,
+      "stdout": {
+        "kind": "Any"
+      }
+    },
+    {
+      "kind": "Log",
+      "name": "completed",
+      "predicate": {
+        "kind": "StoppedWith",
+        "reason": "Completed"
+      }
+    }
+  ]
+}
