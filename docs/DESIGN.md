@@ -2219,6 +2219,10 @@ origin. Requests reach it three ways, all as effects:
 - **Sandboxed code**, through the `fetch` host function. The request arrives over the
   untrusted channel and is parsed like any other input from the realm.
 
+Before a request an agent's work makes reaches the proxy, the deployment's egress
+hooks judge it, on the agent side (26.3). So in the browser's `relay` mode they run
+in the browser, before the call to the relay; the relay does not run them.
+
 ### 24.2 Rules (E2, E3)
 
 A rule names: the roles it applies to, the exact host, the methods, and either a
@@ -2306,7 +2310,9 @@ files of its own and cannot name these. Three limits follow from running in a pa
 ### 24.5 Record and budgets (E8, E9)
 
 Each request is an `egress_request` event. Bodies are not recorded. Budgets are checked
-before sending; a request over budget is denied and logged as `policy_denied`.
+before sending; a request over budget is denied and logged as `policy_denied`. A
+request an egress hook refused before it reached the proxy (26.3) is recorded too, as
+not sent, with the denial `HookDenied` naming the hook and no rule.
 
 ## 25. Unattended operation and sandbox parameters
 
@@ -2416,6 +2422,63 @@ result hash) and tests:
   deployment-specific rules on top, and can only restrict.
 - **Typical uses.** Refusing commands that match a pattern; refusing to let the agent
   stop while its acceptance checks are failing; adding a reminder after a denied call.
+
+**Egress hooks (H5) for every request an agent's work sends.** `web_fetch` and a
+program's `fetch` are effects of their own, and the core runs `BeforeEgress` and
+`AfterEgress` around them through its gate, as above. Every other request leaves
+inside an effect the shell performs: a tool's (`git_fetch`, `git_push`, `install`, an
+MCP tool), a model call's, a judge's. The core does not see those requests one by
+one, so the egress the session gives such an effect runs the hooks for each request.
+A hook is a pure function of its event (H2), so running it there is the same decision
+the core would ask for.
+
+- **When.** Before the request is handed to the proxy, the hooks at `BeforeEgress`
+  that match it run in declared order, by the same hook port and deadline as a
+  `RunHook` effect; the first `Deny` refuses it and nothing is sent. Once its status
+  is known (the response's status line, or 0 when the transport failed) the hooks at
+  `AfterEgress` run, before the response reaches the caller. A request the proxy
+  refused has no `AfterEgress`, as for `web_fetch`. The hooks judge the request as
+  its caller made it: a redirect re-enters the egress rules (24.2), not the hooks,
+  as for `web_fetch` (in `relay` mode the relay follows redirects, and only the first
+  hop is the agent's to see).
+- **What the hook is told.** The events of `web_fetch`: the agent whose effect it
+  is, the role the request is made as, the method, the host and the path; and after
+  it, the status. The filter's host is the request's; its tool is the tool of a tool
+  call, and none for a model or judge call, so a hook filtered to a tool does not
+  see model calls.
+- **A denial** is an egress denial, `HookDenied`, naming the hook and its reason,
+  recorded as an `egress_request` that was not sent (24.5). The tool reports it as it
+  reports a rule's denial: `git_fetch`, `git_push` and `install` as an error naming
+  the hook, an MCP tool as a denial. A model call that is refused fails, and its turn
+  with it (A8). A hook that fails before a request counts as `Deny`; one that fails
+  after a request stops the agent with `Stopped(HookFailed)` (H4). A hook at
+  `AfterEgress` cannot deny; its `AddContext` is placed in the agent's next turn.
+- **The record (H7, crash-only).** Each verdict is an `egress_hook` event in the
+  agent's log: the effect, the request's place among the effect's requests, the hook,
+  the event and the answer. It is committed before the request is sent (for
+  `BeforeEgress`) or before the response is handed on (for `AfterEgress`): the shell
+  commits it to the agent's mailbox as a message that is not the effect's answer, as
+  a program's tool call is, and the core turns it into the event. So a kill never
+  leaves a request sent without its decision in the log. An effect that runs again
+  after a restart (a model call or a judge, asked again under its key, 8.5) takes the
+  recorded verdict for its n-th request when that request's event is the same one,
+  and asks the hook only when it is not: a decision is neither asked twice nor
+  skipped. A tool call is not run again after a kill (23.2); its verdicts stay in the
+  log with the outcome unknown.
+- **Exempt, and why.** Requests made as the session's own roles, which no agent runs
+  as and whose destination the configuration fixes: filing a record (X6), the
+  repository role's requests for a proposal and the evaluation it asks for (17.3),
+  and a question to the decision service (DM3, which also guarantees that role sends
+  that one request and nothing else; it is asked while a hook or a judged check runs,
+  and a hook's own question is not put to hooks). Fetching an MCP server's tool list
+  when the session opens is exempt because no agent exists yet. Everything else that
+  leaves through the proxy for an agent passes the hooks, model calls included: a
+  deployer whose egress hook should not judge model calls filters it by host.
+- **Decision hooks** do not attach at `BeforeEgress` or `AfterEgress` (27.4), here or
+  for `web_fetch`: configuration refuses one there. A program hook at these points
+  can only deny before a request and add context after it, as everywhere.
+- **Cost.** A hook runs once per request it matches. A tool that makes many requests
+  runs it that many times, within the tool's own deadline.
 
 ## 27. Decision models (DM1 to DM9)
 
