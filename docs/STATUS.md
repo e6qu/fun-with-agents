@@ -215,8 +215,35 @@ The examples in `examples/` are written by `scripts/write-examples.ts` from the 
 builder the tests use. The model named in `config.openai.json` is a placeholder to
 edit.
 
-No run against a live model has been made from this repository yet: every test uses
-a scripted model or a fake network transport, so nothing here needed a key.
+Every test uses a scripted model or a fake network transport, so nothing in the
+suites needs a key. One live spot check has been made by hand (2026-12-01), below; it
+is not part of CI, and the key it used is for occasional spot checks only.
+
+### Live spot check, 2026-12-01 (Claude Haiku 5.5)
+
+The evaluation suite run once against the real API with `examples/config.haiku.json`,
+every role on `claude-haiku-5-5`, capped at $3 in all and $0.50 per session, with the
+harness's own command (`run --provider live --set all --layer all --arm all --runs 1`)
+on commit 7ccfcb6. The key was organization-scoped, so the model key's binding sent
+`anthropic-workspace-id` with it (the `HeaderAndFixed` attachment).
+
+- **Result: 18 of 19 runs solved**, for 34,096 micro-dollars (about $0.034) by the agent
+  and 294 by the graders, 1,659,921 tokens, 2 min 37 s of wall time. A smoke run of the
+  six dev tasks before it solved 6 of 6 for 19,441 micro-dollars.
+- **The one failure** is `cost-one-word`: the answer was right, but the run used 73,240
+  tokens against the task's limit of 60,000.
+- **Comparisons, one task each, one run each** (so they show the mechanism works, and
+  measure nothing): with facts 1,240 micro-dollars and 98,855 tokens against 2,216 and
+  49,715 without; single agent 3,407, delegated 3,945, workflow 4,045.
+- **What the first attempts found.** The first live call failed before it was sent:
+  the JSON Schema writer produced invalid JSON for a described field of unknown shape
+  (`plugin_call`'s input), and the scripted model never reads tool schemas. Fixed in
+  377bbf7 with two regression tests. The second attempt reached the API and was refused
+  for the missing workspace header, which led to `HeaderAndFixed` (7ccfcb6).
+- **The key was in none of the 385 files the run left**, the session logs included.
+- Not verified by this run: OpenAI; any model but Claude Haiku 5.5; more than one run
+  per task, so no rate; the self-improvement flow against a live model; the browser,
+  Deno, Cloudflare and wasmtime hosts with a live model.
 
 ## Review
 
@@ -1068,8 +1095,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   process, and the harness decides from the events it reports. The one case in the
   suite was recorded from a scripted session after the fix; it was not replayed
   against the core as it was before the fix, so it is not shown to fail there.
-- **Evaluation, what is not verified.** No live evaluation has been made: there was
-  no key. The live path was run end to end against a stand-in for the vendor (the real
+- **Evaluation, what is not verified.** One live spot check has been made, on Claude
+  Haiku 5.5, once per task (see "Live spot check" above); no live evaluation at the
+  configured run count has. The live path was also run end to end against a stand-in for the vendor (the real
   adapter, a separate agent process, the relay and the egress proxy), and the key was
   in no file the run left. Running the agent's process as another user was tried by
   hand as root with the user `nobody` and scripted runs; it is not in the test suite.
