@@ -5,8 +5,8 @@
 
 import { err, isNonEmpty, ok } from '@fwa/core';
 import type { FieldShape, Result, TypeShape } from '@fwa/core';
-import { parseError } from './codec.ts';
-import type { ParseError } from './codec.ts';
+import { parseError } from '../combinators/codec.ts';
+import type { ParseError } from '../combinators/codec.ts';
 
 export function toJsonSchema(shape: TypeShape): string {
   // Built as a value and written once, so the text is always well-formed JSON.

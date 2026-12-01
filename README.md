@@ -35,6 +35,8 @@ Inside a package, `src/` holds `index.ts` and one directory per concern:
 | Package | Directories of `src/` |
 |---|---|
 | `core` | `base` (brands, results, hashes, shapes), `agent` (events, state, `step`, `apply`, context), `control` (policy, bounds, loop checks, hooks), `delegation` (briefs, the judge, workflows, the directory), `domain` (types of the workspace, egress, tools, parameters) |
+| `codec` | `combinators` (the codec type and its combinators), `wire` (the codecs of the domain types, exported as `wire`), `client` (the client protocol), `json-schema` (writing and reading JSON Schema) |
+| `codemode` | `stubs` (the typed `.d.ts` stubs), `prelude` (the `tools` object a program is given) |
 | `runtime` | `session`, `client`, `realm`, `config`, `ports`, `store`, `improve`, `evaluation`, `conformance` (a suite per port, for every host) |
 | `tools` | `registry`, `workspace`, `agents`, `facts`, `git` |
 | `workspace-core` | `paths`, `content`, `layers`, `shell` |

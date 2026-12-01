@@ -156,9 +156,9 @@ import {
   refine,
   string,
   tagged,
-} from './codec.ts';
-import type { Codec } from './codec.ts';
-import { parseError } from './codec.ts';
+} from '../combinators/codec.ts';
+import type { Codec } from '../combinators/codec.ts';
+import { parseError } from '../combinators/codec.ts';
 
 // --- branded values -----------------------------------------------------------
 

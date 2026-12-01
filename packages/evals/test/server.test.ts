@@ -186,7 +186,7 @@ test('the server refuses what it should, and serves the web client without a tok
     assert.doesNotMatch(policy, /unsafe/);
     assert.match(html, /<script type="importmap">\{"imports":\{"@fwa\/core":"\/ui\/core\/index\.ts","@fwa\/codec":"\/ui\/codec\/index\.ts"\}\}<\/script>/);
     assert.ok(!html.includes(TOKEN));
-    for (const path of ['/ui/app/dom/main.ts', '/ui/app/pure/view.ts', '/ui/core/index.ts', '/ui/codec/client.ts']) {
+    for (const path of ['/ui/app/dom/main.ts', '/ui/app/pure/view.ts', '/ui/core/index.ts', '/ui/codec/client/client.ts']) {
       const script = await fetch(`${served.base}${path}`);
       assert.equal(script.status, 200, path);
       assert.equal(script.headers.get('content-type'), 'text/javascript; charset=utf-8');

@@ -36,7 +36,7 @@ const PURE_PACKAGES = new Set(['@fwa/core', '@fwa/codec', '@fwa/workspace-core',
 const BOUNDARY = (file: string): boolean => file.startsWith('packages/codec/src/') || file.endsWith('/codec.ts') || file.endsWith('/codecs.ts');
 
 /** The one file where type assertions are permitted: the generic codec combinators. */
-const ASSERTIONS_ALLOWED = new Set(['packages/codec/src/codec.ts']);
+const ASSERTIONS_ALLOWED = new Set(['packages/codec/src/combinators/codec.ts']);
 
 const BANNED_GLOBALS = new Set([
   'Date',
