@@ -1059,6 +1059,11 @@ stripping types). The code runs in QuickJS inside the workspace and sees a gener
   modules, its binaries and its database directory, since Node's permission model
   also governs loading modules. Not the rest of the repository: what the realm can
   read, an escaped program can read.
+- No role writes `/self`, `/tools` or `/.agent`, whatever its path rules say: the
+  last holds what the host's own tools write (installed packages, where fetched
+  directories came from, offloaded output). A program that could write
+  `site-packages` could leave code that every later Python program in the layer
+  runs at start, and S10 keeps installing to the host-side tool.
 - Agents sharing a workspace share a trust domain (D15).
 - Subagents and plugins can never hold more policy grants than their parent.
 - Model access from the browser is configured as either `relay` or `local-key`. There

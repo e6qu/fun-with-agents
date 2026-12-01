@@ -11,8 +11,14 @@ import type { Result } from '../base/result.ts';
 import type { FileOp, ToolAccess, ToolInvocation } from '../domain/tools.ts';
 import type { ProgramAccess } from '../domain/workspace.ts';
 
-/** Mounts no role may write to, whatever its rules say (X2, section 10). */
-const READ_ONLY_MOUNTS: readonly string[] = ['/self', '/tools'];
+/**
+ * Paths no role may write to, whatever its rules say (X2, section 10). `/.agent`
+ * holds what the host's own tools write: installed packages (S10), where
+ * fetched directories came from, offloaded output. A program that could write
+ * there could leave a `.pth` file in `site-packages` that every later Python
+ * program in the layer runs, and in every layer that forks from it or merges it.
+ */
+const READ_ONLY_MOUNTS: readonly string[] = ['/self', '/tools', '/.agent'];
 
 export interface PathUse {
   readonly path: WorkspacePath;
