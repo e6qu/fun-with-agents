@@ -121,6 +121,19 @@ On Node 26, from source:
   tokens and cost counted against the agent's bounds; and `fwa decisions`, the report
   that thresholds are fitted from (`packages/evals/test/decisions.test.ts`,
   `packages/core/test/decisions.test.ts`).
+- Conformance (13, 17.1: "every port and storage backend on every host"): one
+  host-neutral suite per port, in `@fwa/runtime/conformance`, for the Store, the fact
+  graph's SQL store, Secrets, Timers, Telemetry, Hooks, Decisions, ModelProvider and
+  the Workspace realm, beside the workspace filesystem's suite over the BlockStore
+  (`@fwa/workspace-host`). Each is run against every implementation of its port on
+  Node and on Deno (`packages/evals/test/conformance.test.ts`, 64 cases on each; the
+  BlockStore suite's 38 in `packages/workspace-host/test/node.test.ts`) and in
+  Chromium (`packages/host-browser/test-browser/conformance.test.ts`, 100 cases): the
+  Store and the fact store on OPFS, the timers, telemetry, the secrets in the app
+  origin's storage, the hook runner, the decision adapter and both vendors' adapters
+  in the agent's Worker on the app origin; the Workspace suite against the session's
+  realm through the frame, its hard kill included; and the BlockStore suite in the
+  realm's Worker on the sandbox origin, under that origin's policy.
 
 In a browser (Chromium), served from Node:
 
@@ -256,7 +269,7 @@ alone.
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: a judge on a real model. The cost comparison against a single-agent baseline (MA16) exists as three arms of the evaluation suite (single agent, delegation, workflow) and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). Not done: the Cloudflare host, so "the same task passes on every host" is shown for Node and Deno only; `serve` on Deno; a WebSocket transport; the file tree and an interactive terminal in the web client. |
 | M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
-| M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. Not done: the wasmtime build, the security review. |
+| M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. Conformance: every port that has an implementation on a host has a host-neutral suite, and each suite passes against every implementation on Node, on Deno and in Chromium (see "What runs today" and the departures for what is not in a suite). The exit criterion "conformance suite passes on every target" holds for those three targets only: the Cloudflare host is not built (the BlockStore suite passed once in local workerd, V1), Firefox and Safari were not run, and the wasmtime target is not built here. Not done: the wasmtime build, the security review. |
 | M8 | Records, the three modes, the proposal flow, self-review and the protected-path check work on Node, and the flow's tests also pass on Deno, with the scripted model and a stand-in for the repository host under the real egress proxy. The exit criterion is a test with those stand-ins: given a seeded fault, the session records it with the sequence from its log and opens a pull request that four separate reviewers reviewed; a seeded change to the evaluator ends the proposal. Not done: a run with a live model, so no model has found a fault, written a fix or reviewed one; a call to a real repository host; the evaluation port is given by the embedding and the command line gives none, so a `propose` configuration does not open from the command line; running the repository's test suites in the sandbox. |
 
 ## Where the implementation departs from the design, or decided something it left open
@@ -822,6 +835,43 @@ alone.
 - **Playwright 1.63.0 is a development dependency of `host-browser`**, for the browser
   tests only. The CI job `browser` installs the Chromium headless shell that version
   is built for, so the lockfile pins the browser.
+
+- **Where the conformance suites are, and what they cover** (13, 17.1). The design
+  names the ports of 5.2 and asks for one suite per port; the build has more ports
+  than that table, and some of its names have one implementation shared by every host.
+  - The suites are in `packages/runtime/src/conformance/`, behind a separate entry
+    (`@fwa/runtime/conformance`) so that no host ships them, except the workspace
+    filesystem's, which stays in `@fwa/workspace-host`. Each takes a way to make the
+    implementation and returns named cases that throw; it imports nothing of a
+    runtime, so any host's test runner can run it (the wasmtime build can import it as
+    it is).
+  - A suite per port with an implementation per host: Store (`openSqliteStore`;
+    `sqlStore` over SQLite on OPFS), the fact graph's `SqlStore` (`openNodeSqlStore`;
+    `factStore` on OPFS), BlockStore (Node's built-in SQLite; OPFS), Secrets
+    (`environmentSecrets`; `appOriginSecrets`), Timers and Telemetry (Node's; the
+    browser's), and the Workspace realm (a confined process of Node or Deno; the
+    realm's Worker behind the frame). A suite per port whose one implementation runs
+    on every host, run on each: Hooks (`createHookRunner`), Decisions
+    (`systemOneDecisions`) and ModelProvider (both vendors' adapters, replaying each
+    vendor's recorded stream, as section 13 asks).
+  - Not in a suite of their own: the Egress port (one implementation, whose own tests
+    run on Node; the relay and `local-key` in Chromium are covered by the browser
+    tests), Transport (server-sent events on Node, messages in the browser; each tested
+    where it runs, not by one suite), and the PackageInstaller (one implementation over
+    the Workspace port, whose `installWheel` is in the Workspace suite; the install
+    over the network is tested on Node and in Chromium with numpy). The Workspace
+    port's `git` request is not in the suite: it needs a remote.
+  - On Deno the implementations are the Node host's modules, run by Deno: that is
+    what the Deno host is.
+  - In the browser the Store and fact-store suites open their databases in a pool of
+    their own in the agent's Worker, and the BlockStore suite in a pool of its own in
+    the realm's Worker. "A second connection" there is a second database handle in the
+    same Worker; a restart across Workers is what the M1 browser tests show. The
+    Workspace suite runs against the test session's own realm, on its main agent's
+    layer, each case in a directory of its own: the agent's Worker now tells the
+    entry's `opened` the workspace as well as the session. The decision adapter is
+    given an egress proxy over a stand-in network on every host, as the Node tests do:
+    what the browser run shows is that it works in the Worker.
 
 ## Not verified on the browser host
 
