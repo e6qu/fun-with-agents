@@ -66,7 +66,8 @@ test('M1 on the browser: the agent edits files in its sandbox, and the web clien
   assert.deepEqual(await toolResults(page, first + 2), ['Ok: added /workspace/notes.txt', 'Ok: modified /workspace/notes.txt (1 replacement)', 'Ok: hello world']);
   // The views are the web client's own, fed by the client protocol over messages instead of HTTP.
   await page.locator('#items', { hasText: 'Done with the notes.' }).waitFor({ timeout: 30_000 });
-  assert.match(await page.locator('#meta').innerText(), /^lead · Completed/);
+  // The status line is drawn on its own frame after the conversation: wait for it rather than read it once.
+  await page.locator('#meta', { hasText: /^lead · Completed/ }).waitFor({ timeout: 30_000 });
 });
 
 test('M1 on the browser: the agent answers questions about its own build from /self (section 16)', { timeout: 180_000 }, async () => {
