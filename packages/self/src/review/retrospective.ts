@@ -114,7 +114,7 @@ function candidate(identity: Identity, at: Millis, what: string, summary: string
     // Automatic, so the limit on automatic records applies; named by what was seen, so a repeat is a count.
     id: `${AUTOMATIC_PREFIX}waste-${hashText(what).slice(0, 16)}`,
     at,
-    cause: 'agent',
+    cause: 'retrospective',
     summary: observed(summary),
     rationale: observed(rationale),
     component: observed('agent'),
