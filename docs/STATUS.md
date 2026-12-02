@@ -416,6 +416,12 @@ On Node 26, from source:
   - `typecheck`: the TypeScript compiler run in the realm over named files or a
     tsconfig, with structured diagnostics. A check of one small file took about 4
     seconds and 56 MB here, most of it loading the compiler.
+  - `diff`: what the calling agent changed in its own layer, against its base (the
+    import, the empty workspace, or a subagent's parent at the fork), a turn or a
+    snapshot it took, as a patch or a stat, narrowed by `paths` and bounded by the
+    `diff` section (`packages/evals/evals/test/diff-tool.test.ts`,
+    `packages/agent/tools/test/diff-tool.test.ts`). In the scripted session the
+    agent reverses its own patch and `apply_patch` puts the files back.
   - Read before write (PJ5), decided in core from the log, for `write_file`,
     `edit_file` and `apply_patch`.
   - The notice at the end of a `chat` turn: none, the bell, or a command of the
@@ -2013,6 +2019,18 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
       also logged there as a warning, for an operator.
     - Its time must fit under `deadlines.runTool`. The examples give it 50 seconds and
       512 MiB.
+  - `diff`:
+    - It is an agent tool run by the session, like `typecheck`; the event schema is
+      unchanged, so there is no wire upgrade.
+    - `Snapshot` takes the id `snapshot` returned or its label; snapshots are found
+      in the agent's own log. A comparison with one that a rewind dropped is
+      expected to be refused with the workspace's reason; no test covers it.
+    - Hidden files, and files the role may not read, are counted in the notes and
+      never named. Binary files are named in the notes, so that a patch stays one
+      `apply_patch` parses; their bytes are never shown.
+    - An offloaded answer is kept in `/.agent/offload`, as any tool's is, outside
+      the working directory, so a later `diff` does not see it.
+    - The examples allow 200 files and 100 kB in one answer.
   - The notice at the end of a turn:
     - Only `chat` gives it.
     - The Deno launcher grants running the command's program.

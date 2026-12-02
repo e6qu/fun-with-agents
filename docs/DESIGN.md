@@ -3832,6 +3832,37 @@ signals.
     the tools, with the same name and input (P7). Its description begins with why it
     does not run on that host, and every call fails with that reason. The host's
     profile (`HostProfile.typecheck`) gives the reason.
+- **`diff`**. What the calling agent changed in its own layer, for it to review
+  before it says a task is done or before work is merged. It compares with the same
+  functions as `fwa diff`, the turn diffs and the client's layer diff: the session
+  walks the two layers one changed file at a time (`Project.eachPair`) and core's
+  `fileDiff` gives each file's hunks and counts. There is no second differ.
+  - `against` is `Base`, `Turn` n or `Snapshot` name. `Base` is where the agent's
+    layer started. For the main agent that is the latest import, or the empty
+    workspace when nothing was imported, so every file under the working directory
+    counts as added. For an agent that was spawned, it is its parent's layer at the
+    fork, the layer the agents view compares it with (32.3). `Turn` n is the
+    workspace as turn n opened, for the main agent only. A turn with no held
+    snapshot is refused with the reason and the nearest turns that have one, as
+    `fwa rewind` refuses it (30.4). `Snapshot` is a snapshot the agent took with
+    `snapshot`, named by the id it returned or by its label. A label given to more
+    than one is refused, with their ids. The snapshots come from the agent's own log.
+  - `paths` narrows the answer to files matching workspace globs, relative to the
+    working directory; an absolute pattern must be under it. `format` is `Stat`,
+    one line per file as `fwa diff --stat` prints it, or `Patch`, a unified diff.
+    Each file of a patch is one `apply_patch` takes, so the reverse of it undoes
+    the change. Notes come first, as lines starting with `#`, which the patch parser
+    passes over.
+  - Binary files are named in the notes, not printed. Files that a `Hidden` entry of
+    `project.protectedPaths` matches are never named or shown, only counted. Files
+    the role may not read (the rule `read_file` is held to) are counted too.
+  - The configuration's `diff` section bounds one answer: `maxFiles` files and
+    `maxBytes` bytes of them, both required and at least 1. Past either, each file
+    left out is listed in the notes with its change and line counts, and the totals
+    still count every file. An answer over `offloadBytes` is offloaded like any
+    tool's output (C4).
+  - It is a `ReadOnly` tool and goes through the policy path of the read tools. It
+    writes nothing, and asks the workspace only to stat, read and compare layers.
 - **Read before write** (PJ5). An edit, write or patch of an existing file is refused
   when the agent has not read it in its layer, or the file changed since that read.
   The refusal says which. When the agent's own record shows the cause, the refusal
