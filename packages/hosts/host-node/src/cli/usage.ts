@@ -118,6 +118,7 @@ export const SANDBOX_USAGE = `named sandboxes (sessions allocated to one share i
   fwa sandbox stop   <name> --sandboxes <directory>
   fwa sandbox status <name> --sandboxes <directory>
   fwa sandbox list          --sandboxes <directory>
+  fwa sandbox verify        --sandboxes <directory> --config <file>
   fwa sandbox help
 
 \`create\` makes the sandbox with the realm settings in the file (processKillGraceMs,
@@ -125,6 +126,14 @@ filesystem, workingDirectory, and no other section) and starts its process; \`st
 \`stop\` kills its realm and ends its process. Give \`run\`, \`chat\`, \`serve\`
 and \`record\` --sandbox <name> --sandboxes <directory> to put a session in it;
 without them a session has a sandbox of its own.
+\`verify\` starts a realm on this host exactly as a session opened with the
+configuration file starts its own, with a probe in place of the realm's code,
+and reports each containment check: no network, no process, no file outside its
+directory (the configuration and this repository included), no environment and
+no secret, no code made from text, and a refusal to start when not confined. A
+check passes only when the permission model refused the attempt. It exits 0
+when every check passed and 1 otherwise. Its realm is made in the directory of
+sandboxes and removed.
 A sandbox's name is 1 to 64 letters, digits, ".", "_" or "-", starting with a
 letter or digit.`;
 

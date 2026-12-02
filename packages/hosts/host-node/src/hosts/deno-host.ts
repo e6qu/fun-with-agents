@@ -78,6 +78,8 @@ export function denoSandboxCommandPermissions(repository: string, sandboxes: str
     `--allow-run=${listed([deno().execPath()])}`,
     ...(sockets.length === 0 ? [] : [`--allow-net=${listed(sockets.map((socket) => `unix:${socket}`))}`]),
     '--allow-env=NODE_V8_COVERAGE',
+    // Its user's id, to check that a sandbox's directory is that user's alone before its socket is believed (C1).
+    '--allow-sys=uid',
   ];
 }
 
@@ -96,6 +98,8 @@ export function denoSandboxPermissions(repository: string, sandboxDirectory: str
     `--allow-net=${listed([`unix:${socket}`])}`,
     // Read by Deno's own code each time a child process is started.
     '--allow-env=NODE_V8_COVERAGE',
+    // Its user's id, to check that the directory it serves is that user's alone (C1).
+    '--allow-sys=uid',
   ];
 }
 
@@ -239,5 +243,7 @@ export function denoAgentPermissions(access: DenoAgentAccess): readonly string[]
     `--allow-env=${listed([...access.secretVariables, ...(access.serving.kind === 'Some' ? [access.serving.value.tokenVariable] : []), 'NODE_V8_COVERAGE'])}`,
     // Deno's network permission covers both connecting and listening: the egress hosts are connected to, the one address of `serve` is listened on.
     ...(net.length === 0 ? [] : [`--allow-net=${listed(net)}`]),
+    // In a named sandbox: its user's id, to check that the sandbox's directory is that user's alone before joining (C1).
+    ...(sandbox.length === 0 ? [] : ['--allow-sys=uid']),
   ];
 }

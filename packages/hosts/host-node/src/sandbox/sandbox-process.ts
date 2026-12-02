@@ -33,6 +33,7 @@ import { REALM_LINE, SANDBOX_LINE, SANDBOX_PROTOCOL, fromSandbox, toSandbox } fr
 import type { FromSandbox, SandboxPaths, SandboxStatus, ToSandbox } from './sandbox-protocol.ts';
 import { takeProcessLock } from './process-lock.ts';
 import { openSandboxRecords } from './sandbox-records.ts';
+import { sandboxDirectoryProblem } from './sandbox-ownership.ts';
 import type { Member } from './sandbox-records.ts';
 
 /** One connection: a session once it has joined, or the command line asking for status or a stop. */
@@ -85,6 +86,9 @@ function log(text: string): void {
 
 /** Runs a named sandbox's process. `paths` is where the sandbox is; its records were written when it was made. */
 export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, sandboxes: string): Promise<void> {
+  // A process serving a directory other users can reach would hand them its socket (C1).
+  const unsafe = sandboxDirectoryProblem(paths.directory);
+  if (unsafe.kind === 'Some') throw new Error(unsafe.value);
   const records = openSandboxRecords(paths.records);
   const settings = records.settings;
   const realmOptions = realmOptionsFor(paths.database, settings);

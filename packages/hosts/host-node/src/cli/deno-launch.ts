@@ -12,7 +12,8 @@
 // `fwa policy --config <file>` (30.7) is given the configuration file to read
 // and nothing else. `fwa sandbox ...` (section 28) is launched the same way; for `sandbox list` this
 // process must also be allowed to read the directory of sandboxes, to find their
-// sockets.
+// sockets. `sandbox verify` is given the same as the others, with the
+// configuration it reads, and starts Deno for the realm it checks.
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';

@@ -38,6 +38,7 @@ export function sandboxDriverProcess(module: string, args: readonly string[], ro
     `--allow-run=${deno().execPath()},git`,
     '--allow-env=NODE_V8_COVERAGE',
     `--allow-net=${sockets.map((socket) => `unix:${socket}`).join(',')}`,
+    '--allow-sys=uid',
   ];
   return { command: deno().execPath(), args: ['run', ...permissions, module, ...args] };
 }
