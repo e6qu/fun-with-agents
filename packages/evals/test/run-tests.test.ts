@@ -43,10 +43,14 @@ const PASSING = [
   '  assert.equal(double(2), 5);',
   '});',
   '',
+  "test('skips itself', (t) => {",
+  '  t.skip();',
+  '});',
+  '',
 ].join('\n');
 const UNLOADABLE = "import { readFileSync } from 'node:fs';\nimport { test } from 'node:test';\ntest('never runs', () => { readFileSync('x'); });\n";
 
-test('V11, 18.3: run_tests runs node:test files in the sandbox, with their imports from the checkout, and says what failed and what could not load', async () => {
+test('V11, 18.3: run_tests runs node:test files in the sandbox, with their imports from the checkout, and says what failed, what skipped itself and what could not load', async () => {
   const opened = await session('run-tests');
   try {
     await turn(opened, 'Run the tests.', [
@@ -61,9 +65,9 @@ test('V11, 18.3: run_tests runs node:test files in the sandbox, with their impor
       reply(say('Done.')),
     ]);
     const result = told(opened).at(-1) ?? '';
-    assert.match(result, /\/workspace\/repo\/packages\/demo\/test\/double\.test\.ts\n {2}ok doubles\n {2}ok is still waited for when it is async\n {2}FAIL fails with its message: AssertionError: Expected values to be strictly equal:\n4 !== 5\n/);
+    assert.match(result, /\/workspace\/repo\/packages\/demo\/test\/double\.test\.ts\n {2}ok doubles\n {2}ok is still waited for when it is async\n {2}FAIL fails with its message: AssertionError: Expected values to be strictly equal:\n4 !== 5\n {2}skipped skips itself\n/);
     assert.match(result, /\/workspace\/repo\/packages\/demo\/test\/files\.test\.ts\n {2}not loaded: Error: cannot import "node:fs" in the sandbox: only relative paths, @fwa\/<package>, node:test and node:assert are there\n/);
-    assert.match(result, /2 passed, 1 failed, 0 skipped, in 2 files; 1 could not be loaded/);
+    assert.match(result, /2 passed, 1 failed, 1 skipped, in 2 files; 1 could not be loaded/);
     // The run failed, as a test did; nothing was written.
     assert.match(result, /exit code 1|exited with 1|code: 1/);
   } finally {
