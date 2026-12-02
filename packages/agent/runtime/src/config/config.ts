@@ -394,12 +394,21 @@ export interface ExtensionSettings {
   readonly extensions: ExtensionsConfig;
 }
 
-/** Working on a project (30.2, PJ2): nothing is looked for unless it is named here. */
+/** Working on a project (30.1, 30.2, 30.4, PJ2): nothing is looked for unless it is named here. */
 export interface ProjectSettings {
   /** Instruction files found by name, walking up from the working directory; read like `projectInstructions`, after them. */
   readonly instructionFiles: InstructionFiles;
   /** The directory of prompt templates, the user's `/name` commands. */
   readonly promptTemplates: PromptTemplates;
+  /** Imports and rewinds of the session's working tree (30.1, 30.4). */
+  readonly project: ProjectConfig;
+}
+
+export interface ProjectConfig {
+  /** `On`: the root agent seals its layer as each turn opens, so the user can rewind the session to that turn (30.4). */
+  readonly turnSnapshots: 'On' | 'Off';
+  /** The bounds of `fwa import` (30.1): more files, a larger file, or more bytes in all, and the import is refused. */
+  readonly import: { readonly maxFiles: Count; readonly maxFileBytes: Count; readonly maxTotalBytes: Count };
 }
 
 /** What `fwa relay` takes: the egress settings, the browser settings, and where the relay's own signals go. */
@@ -694,6 +703,10 @@ const instructionFileName: Codec<string> = refine(
 const projectFields: FieldCodecs<ProjectSettings> = {
   instructionFiles: tagged<InstructionFiles, 'kind'>('kind', { None: {}, WalkUp: { names: nonEmptyList(instructionFileName), root: wire.workspacePath } }),
   promptTemplates: tagged<PromptTemplates, 'kind'>('kind', { None: {}, Directory: { path: wire.workspacePath } }),
+  project: fields<ProjectConfig>({
+    turnSnapshots: oneOf(['On', 'Off']),
+    import: fields({ maxFiles: wire.count, maxFileBytes: wire.count, maxTotalBytes: wire.count }),
+  }),
 };
 
 const observabilityFields: FieldCodecs<ObservabilitySettings> = { observability: observabilityConfig };
@@ -1208,5 +1221,6 @@ export function agentParameters(config: Config, manifest: readonly ToolDescripto
     workingDirectory: config.workingDirectory,
     projectInstructions: instructionPaths(config),
     memory: config.memory,
+    turnSnapshots: config.project.turnSnapshots,
   };
 }

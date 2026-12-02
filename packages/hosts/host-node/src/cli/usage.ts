@@ -46,6 +46,12 @@ export const USAGE = `usage:
   fwa record  --config <file> --dir <session directory> '<record as JSON>'
   fwa records --config <file> --dir <session directory>
   fwa decisions --config <file> --dir <session directory>
+  fwa import <directory> --config <file> --dir <session directory>
+  fwa diff   [--stat] --config <file> --dir <session directory>
+  fwa export --patch <file> --config <file> --dir <session directory>
+  fwa export --to <directory> --config <file> --dir <session directory>
+  fwa turns  [<turn>] --config <file> --dir <session directory>
+  fwa rewind <turn> --config <file> --dir <session directory>
   fwa help (or --help, -h)
 
 Each takes --sandbox <name> --sandboxes <directory> (both, or neither) for a
@@ -93,6 +99,22 @@ the agent is never instructed by one.
 \`decisions\` prints what the session's log holds about its decision models
 (section 27 of the design): how often each decision point was asked, what was
 decided, what it cost, and how shadow answers compare with the judge's.
+
+\`import\` copies a directory into the session's workspace, under its working
+directory, as a layer of its own: the files git would track (each
+.gitignore is honoured, .git is left out), regular files only, within the
+limits of project.import. A symbolic link that leads out of the directory
+refuses the import. Only this command reads the directory; the agent never
+reads the host's files. \`diff\` shows what the session changed since the
+latest import, as a unified diff (--stat: a line per file). \`export
+--patch\` writes those changes as a patch that \`git apply\` takes, binary
+files included; \`export --to\` writes them into a directory, and refuses,
+naming the files, when that directory changed since the import.
+\`turns\` lists the session's turns, each with what it changed (with
+project.turnSnapshots "On"); \`turns <turn>\` shows one turn's diff.
+\`rewind <turn>\` puts the files back as they were when that turn started and
+cuts the conversation there; it is refused while a turn, a subagent or a
+workflow of the session is running.
 
 Every option is required, apart from those in brackets and --trace. Secrets are read from the environment variables the
 configuration names, by the egress proxy alone.

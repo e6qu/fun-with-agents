@@ -205,6 +205,16 @@ export interface Serving {
 }
 
 /**
+ * Adds to an agent process's permissions the user's paths that `fwa import`
+ * reads and `fwa export` writes (30.1). Those commands alone are given them,
+ * and only the paths named on their command line.
+ */
+export function withHostPaths(permissions: readonly string[], read: readonly string[], write: readonly string[]): readonly string[] {
+  const widen = (flag: string, paths: readonly string[]): string => (paths.length === 0 ? flag : `${flag},${listed(paths)}`);
+  return permissions.map((flag) => (flag.startsWith('--allow-read=') ? widen(flag, read) : flag.startsWith('--allow-write=') ? widen(flag, write) : flag));
+}
+
+/**
  * What a configuration lets the agent reach. A request the egress rules would
  * refuse cannot leave the process either: the hosts in the rules are the only
  * ones the runtime will connect to.

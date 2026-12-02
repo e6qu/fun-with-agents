@@ -23,6 +23,7 @@ import { describeDenial } from '../control/policy-types.ts';
 import { judgeHookAnswer, verdictOf } from '../control/hooks.ts';
 import { isNonEmpty } from '../base/result.ts';
 import type { TodoItem, ToolDescriptor } from '../domain/tools.ts';
+import type { WorkspaceMove } from '../domain/workspace.ts';
 import type { ToolName } from '../base/brand.ts';
 import { instructionLabel } from '../domain/project.ts';
 
@@ -128,6 +129,8 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
   const results = new Map<string, ToolResultItem>();
   const summaryCalls = new Set<EffectId>();
   let lead: readonly ContextItem[] = [];
+  // 30.4: what a rewind undid is no longer part of the conversation, from the input that opened the turn to the rewind.
+  const undone: { readonly from: number; readonly to: number }[] = [];
 
   for (const event of input.events) {
     switch (event.kind) {
@@ -151,6 +154,9 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
           results.set(event.ref.call, { call: event.ref.call, status: 'Error', content: textPayload(UNKNOWN_OUTCOME) });
         }
         break;
+      case 'workspace_moved':
+        if (event.move.kind === 'Rewound') undone.push({ from: event.move.fromSeq, to: event.seq });
+        break;
       case 'epoch_start': {
         const items: ContextItem[] = [];
         if (event.summary !== '') items.push({ kind: 'Note', text: epochLead(parameters, event.summary) });
@@ -164,7 +170,9 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
   }
 
   const items: ContextItem[] = [...lead];
+  const first = input.events[0]?.seq ?? 0;
   for (const event of input.events) {
+    if (undone.some((range) => event.seq >= range.from && event.seq < range.to)) continue;
     switch (event.kind) {
       case 'user_message':
         items.push({ kind: 'User', text: event.text });
@@ -262,6 +270,9 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
       case 'sandbox_notice':
         items.push({ kind: 'Note', text: `[sandbox] ${event.text}` });
         break;
+      case 'workspace_moved':
+        items.push({ kind: 'Note', text: `[workspace] ${describeMove(parameters, event.move, first)}` });
+        break;
       case 'goal_set':
         items.push({ kind: 'Note', text: renderGoal(event.goal) });
         break;
@@ -324,6 +335,20 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
     items,
     injected: input.purpose === 'Summary' ? [] : input.injected,
   };
+}
+
+/** What the model is told of a move of its workspace that the user made (30.1, 30.4). */
+function describeMove(parameters: AgentParameters, move: WorkspaceMove, first: number): string {
+  switch (move.kind) {
+    case 'Imported':
+      return `The user imported ${move.files} files (${move.bytes} bytes) from their directory ${move.source} into ${parameters.workingDirectory}.`;
+    case 'ImportAbandoned':
+      return `An import from ${move.source} was cut short and dropped (${move.detail}); the files are as they were before it.`;
+    case 'Rewound': {
+      const summary = move.fromSeq < first ? ' The summary of earlier history above may describe work that was undone.' : '';
+      return `The user rewound the session to the start of turn ${move.turn}: the files are as they were then, and what was asked and done since is undone.${summary}`;
+    }
+  }
 }
 
 function toolResultsFor(message: AssistantMessage, results: ReadonlyMap<string, ToolResultItem>): ToolResultItem[] {

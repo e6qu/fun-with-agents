@@ -66,6 +66,8 @@ export class ActorRunner<S, M, E> {
   private halted = false;
   /** False until `start` has rebuilt the state: a message that arrives earlier waits in the mailbox. */
   private started = false;
+  /** True while the session's shell moves this actor's workspace (30.4): a message that arrives waits in the mailbox. */
+  private held = false;
   private readonly open = new Map<string, () => void>();
 
   constructor(binding: ActorBinding<S, M, E>, host: RunnerHost<E>) {
@@ -168,6 +170,16 @@ export class ActorRunner<S, M, E> {
     this.pump();
   }
 
+  /** Takes no message from the mailbox until `release`; what is delivered meanwhile is committed and waits. */
+  hold(): void {
+    this.held = true;
+  }
+
+  release(): void {
+    this.held = false;
+    this.pump();
+  }
+
   /**
    * Commits the answer to an effect. `final` is false for a message that is
    * not the effect's last word (a running program asking for a tool call).
@@ -242,7 +254,7 @@ export class ActorRunner<S, M, E> {
   }
 
   private pump(): void {
-    if (!this.started || this.pumping || this.halted) return;
+    if (!this.started || this.pumping || this.halted || this.held) return;
     this.pumping = true;
     const { store, timers } = this.host;
     try {

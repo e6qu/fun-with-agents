@@ -6,14 +6,14 @@
 // the scripted model or a scripted far end of the network.
 
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { CORRELATION, EffectId, RoleName, SIGNAL_COMPONENTS, attributeOf, formatTraceparent, none, some, textPayload } from '@fwa/core';
 import type { EgressRequest, Option, Signal, SignalQuery, TraceContext } from '@fwa/core';
 import { client, otlp, parseJson } from '@fwa/codec';
 import { environmentSecrets, fetchTransport, parseHttpsUrl, relayEgressProxy, relayHandler, signalRedactor } from '@fwa/egress';
-import { readSignalDirectory, silentTelemetry } from '@fwa/host-node';
+import { readListed, readSignalDirectory, scanDirectory, silentTelemetry } from '@fwa/host-node';
 import { startRelay } from '@fwa/host-node/relay';
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { MAIN_AGENT, RELAY_SECTIONS, consoleTelemetry, newSpanId, newTraceId, observed, observer, parseRelaySettings, relayObserver } from '@fwa/runtime';
@@ -221,6 +221,43 @@ test("a workflow's node agents continue the trace of the turn that started the w
       assert.equal(nodeTurn.context.traceId, main.context.traceId, `${id} is in the trace of the turn that started its workflow`);
       assert.equal(nodeTurn.parent.kind, 'Some');
     }
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('an import and a rewind are spans of the session, and a refused rewind is an error that says why (31, OB2, PJ1, PJ6)', async () => {
+  const scripted = scriptedProvider('anthropic', [reply(call('a1', 'write_file', { path: 'a.txt', content: 'one\n' })), reply(say('Written.'))]);
+  const directory = tempDirectory('signals-project');
+  const source = tempDirectory('signals-project-source');
+  writeFileSync(join(source, 'README.md'), 'hello\n');
+  const opened = await open(directory, exampleConfig({ ...DEFAULT_EXAMPLE, turnSnapshots: 'On' }), scripted.provider);
+  try {
+    const scan = scanDirectory(source, { maxFiles: 100, maxFileBytes: 1_000_000, maxTotalBytes: 1_000_000 });
+    assert.ok(scan.ok);
+    const { root, entries, digest, bytes } = scan.value;
+    assert.ok((await opened.session.project.importFiles({ source: root, entries, digest, bytes, read: async (path) => readListed(root, path) })).ok);
+    opened.session.send('Write a file.', 'Next');
+    assert.deepEqual((await settled(opened)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    assert.deepEqual(await opened.session.project.rewind(9), { ok: false, error: 'there is no turn 9; `fwa turns` lists them' });
+    assert.ok((await opened.session.project.rewind(1)).ok);
+
+    const spans = spansOf(readSignalDirectory(join(directory, 'signals'), everything(['Span'])));
+    const imported = the(
+      spans.find((span) => span.name === 'import'),
+      'import span',
+    );
+    assert.deepEqual(imported.status, { kind: 'Ok' });
+    assert.deepEqual(attributeOf(imported.attributes, 'fwa.import.files'), some(1));
+    assert.deepEqual(text(imported, CORRELATION.session), some('test'));
+    const rewinds = spans.filter((span) => span.name === 'rewind');
+    assert.deepEqual(
+      rewinds.map((span) => [span.status, attributeOf(span.attributes, 'fwa.rewind.turn')]),
+      [
+        [{ kind: 'Error', message: 'there is no turn 9; `fwa turns` lists them' }, some(9)],
+        [{ kind: 'Ok' }, some(1)],
+      ],
+    );
   } finally {
     await opened.workspace.terminate();
   }

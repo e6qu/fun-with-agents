@@ -9,12 +9,12 @@
 
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { WorkspacePath, none, some, utf8Decode } from '@fwa/core';
 import type { AgentEvent, ModelRequest, Signal, SignalQuery } from '@fwa/core';
-import { openNodeSession, openNodeSessionInSandbox, readSignalDirectory, silentTelemetry } from '@fwa/host-node';
+import { openNodeSession, openNodeSessionInSandbox, readListed as readListedFile, readSignalDirectory, scanDirectory, silentTelemetry } from '@fwa/host-node';
 import type { NodeSession } from '@fwa/host-node';
 import { makeSandbox, sandboxPaths, sandboxSettingsOf, sandboxStatus, startSandbox } from '@fwa/host-node/sandbox';
 import type { NamedSandbox } from '@fwa/host-node/sandbox';
@@ -344,6 +344,39 @@ const scenarios: { readonly [name: string]: () => Promise<void> } = {
       assert.equal(status?.members.length, 2);
     } finally {
       await reopened.workspace.terminate();
+    }
+  },
+
+  // 30.1, 30.4: an import into a session in a named sandbox goes into the shared tree; a rewind rewinds it for every member.
+  project: async () => {
+    const turns = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory', turnSnapshots: 'On' });
+    const shared = await namedSandbox('project', turns);
+    const source = place('host');
+    writeFileSync(join(source, 'notes.txt'), 'from the host\n');
+    const a = await openIn(shared.sandbox, join(place('project-a'), 'session'), scriptedProvider('anthropic', [reply(call('a1', 'write_file', { path: 'notes.txt', content: 'changed\n' })), reply(say('Changed.'))]).provider, turns);
+    const b = await openIn(shared.sandbox, join(place('project-b'), 'session'), scriptedProvider('anthropic', []).provider, turns);
+    try {
+      const scan = scanDirectory(source, a.config.project.import);
+      if (!scan.ok) throw new Error(scan.error);
+      const root = scan.value.root;
+      const imported = await a.session.project.importFiles({ ...scan.value, source: root, read: async (path) => readListedFile(root, path) });
+      assert.ok(imported.ok, imported.ok ? '' : imported.error);
+      assert.equal(await readFile(b, '/workspace/notes.txt'), 'from the host\n');
+      await turn(a, 'Change the notes.');
+      assert.equal(await readFile(b, '/workspace/notes.txt'), 'changed\n');
+      const base = a.session.project.importBase();
+      assert.ok(base.ok);
+      const diff = await a.session.project.unified(base.value.layer, base.value.move.sealed);
+      assert.ok(diff.ok && /-from the host\n\+changed\n/.test(diff.value), JSON.stringify(diff));
+      const rewound = await a.session.project.rewind(1);
+      assert.ok(rewound.ok, rewound.ok ? '' : rewound.error);
+      // The tree is back for both sessions, and the other one is told.
+      assert.equal(await readFile(b, '/workspace/notes.txt'), 'from the host\n');
+      assert.equal(a.session.stateOf(MAIN_AGENT).layer, b.session.stateOf(MAIN_AGENT).layer);
+      await eventually('the notice to the other session', () => notices(b).some((notice) => /rewound the working tree/.test(notice)));
+    } finally {
+      await a.workspace.terminate();
+      await b.workspace.terminate();
     }
   },
 

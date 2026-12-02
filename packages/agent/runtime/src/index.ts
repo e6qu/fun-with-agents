@@ -25,4 +25,5 @@ export * from './observability/observer.ts';
 export * from './observability/console.ts';
 export * from './observability/egress-signals.ts';
 export * from './observability/trace-book.ts';
+export * from './project/project.ts';
 export * from './project/templates.ts';

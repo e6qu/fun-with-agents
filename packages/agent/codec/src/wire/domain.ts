@@ -147,6 +147,7 @@ import type {
   SkillTools,
   TypeShape,
   WaitTarget,
+  WorkspaceMove,
   WorkspaceOpBody,
   WorkspaceResultBody,
   YesNoThresholds,
@@ -783,7 +784,7 @@ export const priority = oneOf(['Interrupt', 'Next', 'Later']);
 export const callRef: Codec<CallRef> = tagged<CallRef, 'kind'>('kind', {
   Model: { call: callId },
   Code: { execution: effectId, index: integer, argHash: sha256 },
-  System: { purpose: oneOf(['ProjectInstructions', 'MemoryIndex', 'PlanFile', 'SkillIndex', 'AcceptanceCheck']), index: integer },
+  System: { purpose: oneOf(['ProjectInstructions', 'MemoryIndex', 'PlanFile', 'SkillIndex', 'AcceptanceCheck', 'TurnSnapshot']), index: integer },
 });
 
 const provenance: Codec<Provenance> = tagged<Provenance, 'kind'>('kind', { Verified: { checks: list(string) }, Unverified: {} });
@@ -883,6 +884,12 @@ const judgeResult = tagged<Extract<AgentMessage, { kind: 'JudgeResult' }>['resul
   NotAsked: {},
 });
 
+export const workspaceMove: Codec<WorkspaceMove> = tagged<WorkspaceMove, 'kind'>('kind', {
+  Imported: { id: string, source: string, digest: sha256, files: integer, bytes: integer, before: layerId, sealed: layerId, layer: layerId },
+  ImportAbandoned: { id: string, source: string, detail: string, before: layerId, sealed: layerId, layer: layerId },
+  Rewound: { id: string, turn: integer, fromSeq: eventSeq, before: layerId, sealed: layerId, layer: layerId },
+});
+
 export const agentMessage: Codec<AgentMessage> = tagged<AgentMessage, 'kind'>('kind', {
   UserMessage: { at: millis, text: string, priority },
   UserGoal: { at: millis, goal, priority },
@@ -890,6 +897,7 @@ export const agentMessage: Codec<AgentMessage> = tagged<AgentMessage, 'kind'>('k
   CancelRequested: { at: millis, by: actorId },
   ModelChanged: { at: millis, model: modelRef },
   SandboxNotice: { at: millis, text: string },
+  WorkspaceMoved: { at: millis, move: workspaceMove },
   DeletionRequested: { at: millis },
   ModelResult: { at: millis, effect: effectId, result: modelResult, egress: list(egressRecord) },
   JudgeResult: { at: millis, effect: effectId, decision: decisionReport, result: judgeResult, egress: list(egressRecord) },
@@ -1006,6 +1014,7 @@ const messageKind = oneOf([
   'ModelChanged',
   'DeletionRequested',
   'SandboxNotice',
+  'WorkspaceMoved',
   'ModelResult',
   'JudgeResult',
   'ToolResult',
@@ -1141,6 +1150,7 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   lastReply: string,
   instructions: oneOf(['NotLoaded', 'Loaded']),
   unseen: tagged<AgentState['unseen'], 'kind'>('kind', { None: {}, Since: { seq: eventSeq } }),
+  snapshotTurn: integer,
   skills: skillScope,
 });
 
@@ -1181,6 +1191,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
   mail_out: { ...base, effect: effectId, to: actorId, body: mailBody },
   layer_changed: { ...base, layer: layerId, sealed: layerId, cause: oneOf(['Snapshot', 'Rewind']) },
   sandbox_notice: { ...base, text: string },
+  workspace_moved: { ...base, move: workspaceMove },
   checkpoint: { ...base, state: agentState },
   process_killed: { ...base, execution: effectId, detail: string },
   stopped: { ...base, reason: stopReason },
@@ -1188,7 +1199,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
 });
 
 /** The version of the event wire shape (X16). Older logs load through `EVENT_UPGRADES`. */
-export const EVENT_SCHEMA_VERSION = 3;
+export const EVENT_SCHEMA_VERSION = 4;
 
 /**
  * Version 2 adds `skills` to the agent state a checkpoint holds (30.2). A
@@ -1215,10 +1226,26 @@ function addAsides(text: string): string {
 }
 
 /**
+ * Version 4 gave the agent's state the user turn whose opening layer it last
+ * sealed (30.4). A checkpoint written before then sealed none; it is given its
+ * own turn, so that a turn under way is not sealed halfway through and offered
+ * as a point to rewind to. The next turn is sealed as it opens.
+ */
+function addSnapshotTurn(text: string): string {
+  const event: unknown = JSON.parse(text);
+  if (typeof event !== 'object' || event === null || !('kind' in event) || event.kind !== 'checkpoint' || !('state' in event)) return text;
+  const state = event.state;
+  if (typeof state !== 'object' || state === null || 'snapshotTurn' in state || !('counters' in state)) return text;
+  const counters = state.counters;
+  if (typeof counters !== 'object' || counters === null || !('userTurns' in counters)) return text;
+  return JSON.stringify({ ...event, state: { ...state, snapshotTurn: counters.userTurns } });
+}
+
+/**
  * Pure upgrade functions, one per past version: each turns the JSON text of an
  * event at version N into the text at version N + 1.
  */
-export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [addSkillScope, addAsides];
+export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [addSkillScope, addAsides, addSnapshotTurn];
 
 /** The text of a stored event of `version`, upgraded to the current version. */
 export function upgradedEventText(text: string, version: number): string {

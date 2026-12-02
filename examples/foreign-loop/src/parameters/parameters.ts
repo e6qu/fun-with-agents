@@ -86,5 +86,7 @@ export function foreignLoopParameters(layer: string): AgentParameters {
     workingDirectory: path('/workspace'),
     projectInstructions: [],
     memory: { kind: 'NoMemory' },
+    // This host has no rewind, so its turns are not sealed.
+    turnSnapshots: 'Off',
   };
 }

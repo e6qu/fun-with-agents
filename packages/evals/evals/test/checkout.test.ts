@@ -1,0 +1,490 @@
+// A local checkout and rewind (design 30.1, 30.4): a directory of the user's
+// imported into a session, what the agent changed shown and exported, and a
+// session rewound to an earlier turn. Real components throughout: the
+// session, its workspace realm, real directories and real `git`; the model is
+// scripted.
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import type { WorkspaceMove } from '@fwa/core';
+import { exportPatch, exportTo, readListed, scanDirectory } from '@fwa/host-node';
+import type { ImportLimits, Scan } from '@fwa/host-node';
+import { agentProcess, letGoOfSessionDirectory } from '@fwa/host-node/testing';
+import { ClientService, NoticeFanout } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
+import { client, parseJson } from '@fwa/codec';
+import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider, scriptedProviderByAgent } from '../src/index.ts';
+import type { ScriptedReply } from '../src/index.ts';
+import { log, mainState, open, readFile, settled, tempDirectory, toolResults, untilKilled } from './support.ts';
+import type { Opened } from './support.ts';
+
+const config = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory', turnSnapshots: 'On' });
+const LIMITS: ImportLimits = { maxFiles: 10_000, maxFileBytes: 16_777_216, maxTotalBytes: 268_435_456 };
+
+function write(root: string, path: string, content: string | Uint8Array): void {
+  mkdirSync(join(root, path, '..'), { recursive: true });
+  writeFileSync(join(root, path), content);
+}
+
+function scanned(directory: string, limits: ImportLimits = LIMITS): Scan {
+  const scan = scanDirectory(directory, limits);
+  if (!scan.ok) throw new Error(scan.error);
+  return scan.value;
+}
+
+async function importInto(opened: Opened, directory: string): Promise<Scan> {
+  const scan = scanned(directory);
+  const imported = await opened.session.project.importFiles({ source: scan.root, entries: scan.entries, digest: scan.digest, bytes: scan.bytes, read: async (path) => readListed(scan.root, path) });
+  if (!imported.ok) throw new Error(imported.error);
+  return scan;
+}
+
+/** Every regular file under `root`, but `.git`, by path, with its bytes. */
+function tree(root: string): Map<string, string> {
+  const files = new Map<string, string>();
+  const walk = (dir: string): void => {
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name);
+      const stats = lstatSync(full);
+      if (name === '.git') continue;
+      if (stats.isDirectory()) walk(full);
+      else if (stats.isFile()) files.set(relative(root, full), readFileSync(full).toString('base64'));
+    }
+  };
+  walk(root);
+  return files;
+}
+
+function git(directory: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', directory, ...args], { encoding: 'utf8', env: { PATH: process.env['PATH'] ?? '', GIT_CONFIG_NOSYSTEM: '1', HOME: directory } });
+}
+
+/** A small repository: nested `.gitignore` files, a binary file, a link that stays inside it, and `.git` itself. */
+function repository(root: string): void {
+  write(root, 'README.md', 'hello\n');
+  write(root, '.gitignore', 'build/\n*.log\n!keep.log\n');
+  write(root, 'build/out.txt', 'built\n');
+  write(root, 'debug.log', 'noise\n');
+  write(root, 'keep.log', 'kept\n');
+  write(root, 'sub/.gitignore', 'secret.txt\n/local/\n');
+  write(root, 'sub/secret.txt', 'do not copy\n');
+  write(root, 'sub/local/x.txt', 'local\n');
+  write(root, 'sub/code.ts', 'export const one = 1;\n');
+  write(root, 'deep/local/y.txt', 'not under sub, so kept\n');
+  write(root, 'image.bin', new Uint8Array(Array.from({ length: 256 }, (_, index) => index)));
+  symlinkSync('README.md', join(root, 'readme-link'));
+  git(root, 'init', '-q');
+}
+
+test('PJ1: an import copies the files git would track, records its source and hash summary, and the agent sees them and nothing else of the host', async () => {
+  const parent = tempDirectory('import');
+  const source = join(parent, 'repo');
+  repository(source);
+  const scan = scanned(source);
+  // What git itself would add, but the link: an import copies regular files only.
+  git(source, 'add', '-A');
+  const tracked = git(source, 'ls-files').split('\n').filter((path) => path !== '' && path !== 'readme-link').sort();
+  assert.deepEqual(scan.entries.map((entry) => entry.path).sort(), tracked);
+  assert.deepEqual(scan.skipped, ['readme-link (a symbolic link)']);
+
+  const outside = join(source, 'README.md');
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('r1', 'read_file', { path: 'sub/code.ts' }), call('r2', 'read_file', { path: outside }), call('r3', 'read_file', { path: 'debug.log' })),
+    reply(say('Read.')),
+  ]);
+  const opened = await open(join(parent, 'session'), config, scripted.provider);
+  try {
+    await importInto(opened, source);
+    const moved = log(opened).filter((event) => event.kind === 'workspace_moved');
+    assert.equal(moved.length, 1);
+    const move = moved[0]!.kind === 'workspace_moved' ? moved[0]!.move : undefined;
+    assert.ok(move?.kind === 'Imported');
+    assert.equal(move.source, scan.root);
+    assert.equal(move.digest, scan.digest);
+    assert.equal(move.files, tracked.length);
+
+    opened.session.send('Look at the code.', 'Next');
+    await settled(opened);
+    const results = toolResults(scripted.requests[1]!.items);
+    assert.equal(results[0], 'Ok: export const one = 1;\n');
+    // The host's path is not the agent's to read: the workspace is all it reaches. An ignored file was never copied.
+    assert.match(results[1]!, /^Error: denied: no policy rule allows role "lead" to read /);
+    assert.match(results[2]!, /^Error: no such file or directory: \/workspace\/debug\.log/);
+    // The agent was told of the import in its context.
+    assert.ok(scripted.requests[0]!.items.some((item) => item.kind === 'Note' && item.text.includes(`imported ${tracked.length} files`)));
+    assert.equal(await readFile(opened, '/workspace/README.md'), 'hello\n');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('PJ1: a symbolic link that leaves the directory refuses the import, and the size and count limits are enforced', () => {
+  const parent = tempDirectory('import-refused');
+  const source = join(parent, 'repo');
+  write(source, 'a.txt', 'a\n');
+  write(source, 'b.txt', 'bb\n');
+  write(parent, 'secret', 'outside\n');
+  symlinkSync(join(parent, 'secret'), join(source, 'escape'));
+  const escaped = scanDirectory(source, LIMITS);
+  assert.ok(!escaped.ok);
+  assert.match(escaped.error, /^escape is a symbolic link that leads out of the directory/);
+  // A link through a link inside the tree that ends outside it is refused too.
+  write(parent, 'other/secret', 'outside\n');
+  const second = join(parent, 'second');
+  write(second, 'a.txt', 'a\n');
+  symlinkSync(join(parent, 'other'), join(second, 'hop-target'));
+  const hop = scanDirectory(second, LIMITS);
+  assert.ok(!hop.ok && /hop-target is a symbolic link that leads out/.test(hop.error));
+
+  const plain = join(parent, 'plain');
+  write(plain, 'a.txt', 'a\n');
+  write(plain, 'b.txt', 'bb\n');
+  const files = scanDirectory(plain, { ...LIMITS, maxFiles: 1 });
+  assert.ok(!files.ok && /more than project\.import\.maxFiles \(1\)/.test(files.error));
+  const big = scanDirectory(plain, { ...LIMITS, maxFileBytes: 2 });
+  assert.ok(!big.ok && /^b\.txt is 3 bytes, over project\.import\.maxFileBytes \(2\)/.test(big.error));
+  const total = scanDirectory(plain, { ...LIMITS, maxTotalBytes: 4 });
+  assert.ok(!total.ok && /more than project\.import\.maxTotalBytes \(4\)/.test(total.error));
+  assert.ok(scanDirectory(plain, { ...LIMITS, maxFiles: 2, maxTotalBytes: 5 }).ok);
+});
+
+test('PJ1: `diff` shows the changes since the import; the patch, binary files included, applies with `git apply`; `export --to` writes them and refuses a directory changed since', async () => {
+  const parent = tempDirectory('export');
+  const source = join(parent, 'repo');
+  repository(source);
+  const scripted = scriptedProvider('anthropic', [
+    reply(
+      call('w1', 'write_file', { path: 'README.md', content: 'hello\nworld\n' }),
+      call('w0', 'make_dir', { path: 'docs' }),
+      call('w2', 'write_file', { path: 'docs/new.txt', content: 'new\n' }),
+      call('w3', 'remove', { path: 'keep.log' }),
+      call('w4', 'write_file', { path: 'image.bin', content: 'x\u0000y' }),
+      call('w5', 'write_file', { path: 'data.bin', content: 'a\u0000b\u0001' }),
+      call('w6', 'remove', { path: 'sub/code.ts' }),
+    ),
+    reply(say('Changed.')),
+  ]);
+  const opened = await open(join(parent, 'session'), config, scripted.provider);
+  try {
+    await importInto(opened, source);
+    const pristine = join(parent, 'pristine');
+    cpSync(source, pristine, { recursive: true, verbatimSymlinks: true });
+    const before = opened.session.project.importBase();
+    assert.ok(before.ok);
+    const empty = await opened.session.project.unified(before.value.layer, before.value.move.sealed);
+    assert.deepEqual(empty, { ok: true, value: '' });
+
+    opened.session.send('Change the files.', 'Next');
+    await settled(opened);
+    assert.ok(toolResults(scripted.requests[1]!.items).every((result) => result.startsWith('Ok')), toolResults(scripted.requests[1]!.items).join('\n'));
+
+    const base = opened.session.project.importBase();
+    assert.ok(base.ok);
+    const diff = await opened.session.project.unified(base.value.layer, base.value.move.sealed);
+    assert.ok(diff.ok);
+    assert.match(diff.value, /diff --git a\/README\.md b\/README\.md\n--- a\/README\.md\n\+\+\+ b\/README\.md\n@@ -1 \+1,2 @@\n hello\n\+world\n/);
+    assert.match(diff.value, /Binary files a\/image\.bin and b\/image\.bin differ/);
+    assert.match(diff.value, /--- a\/keep\.log\n\+\+\+ \/dev\/null\n@@ -1 \+0,0 @@\n-kept\n/);
+
+    // The patch applies to a copy of the directory as it was imported, with git's own `apply`.
+    const copy = join(parent, 'copy');
+    cpSync(source, copy, { recursive: true, verbatimSymlinks: true });
+    const patch = join(parent, 'changes.patch');
+    const files = await exportPatch(opened.session.project, patch);
+    assert.deepEqual(files, { ok: true, value: 6 });
+    assert.match(readFileSync(patch, 'utf8'), /GIT binary patch\nliteral 3\n/);
+    git(copy, 'apply', '--check', patch);
+    git(copy, 'apply', patch);
+    assert.equal(readFileSync(join(copy, 'README.md'), 'utf8'), 'hello\nworld\n');
+    assert.deepEqual([...readFileSync(join(copy, 'image.bin'))], [0x78, 0, 0x79]);
+    assert.deepEqual([...readFileSync(join(copy, 'data.bin'))], [0x61, 0, 0x62, 1]);
+    assert.equal(existsSync(join(copy, 'keep.log')), false);
+    assert.equal(existsSync(join(copy, 'sub/code.ts')), false);
+
+    // Written into the directory itself, the changes give what the patch gave; written again, nothing changes.
+    assert.deepEqual(await exportTo(opened.session.project, source, LIMITS), { ok: true, value: 6 });
+    assert.deepEqual(tree(source), tree(copy));
+    assert.deepEqual(await exportTo(opened.session.project, source, LIMITS), { ok: true, value: 6 });
+    assert.deepEqual(tree(source), tree(copy));
+
+    // A directory the user changed since the import is refused, the files named, and nothing is written.
+    write(pristine, 'README.md', 'my own edit\n');
+    write(pristine, 'sub/code.ts', 'export const one = 2;\n');
+    write(pristine, 'docs/new.txt', 'mine\n');
+    write(pristine, 'build/out.txt', 'ignored, so not compared\n');
+    const untouched = tree(pristine);
+    const refused = await exportTo(opened.session.project, pristine, LIMITS);
+    assert.ok(!refused.ok);
+    assert.match(refused.error, /changed since it was imported .*; nothing was written\. Changed:\n  README\.md \(changed\)\n  docs\/new\.txt \(added\)\n  sub\/code\.ts \(changed\)$/);
+    assert.deepEqual(tree(pristine), untouched);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+function service(opened: Opened): ClientService {
+  return new ClientService(opened.session, new NoticeFanout(), { followQueueLimit: 16, sandbox: { kind: 'Own' } });
+}
+
+/** Waits until the main agent has stopped `count` times: each turn ends with a stop. */
+async function stops(opened: Opened, count: number): Promise<void> {
+  const deadline = Date.now() + 60_000;
+  while (log(opened).filter((event) => event.kind === 'stopped').length < count) {
+    if (Date.now() > deadline) throw new Error(`the agent did not stop ${count} times`);
+    await new Promise((done) => setTimeout(done, 10));
+  }
+}
+
+test('PJ6: each turn is listed with what it changed; a rewind, asked as a client asks, puts the files back and cuts the conversation at that turn', async () => {
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('a1', 'write_file', { path: 'a.txt', content: 'one\n' })),
+    reply(say('One.')),
+    reply(call('b1', 'write_file', { path: 'a.txt', content: 'two\n' }), call('b2', 'write_file', { path: 'b.txt', content: 'bee\n' })),
+    reply(say('Two.')),
+    reply(call('c1', 'remove', { path: 'a.txt' })),
+    reply(say('Three.')),
+  ]);
+  const opened = await open(tempDirectory('rewind'), config, scripted.provider);
+  try {
+    for (const [index, prompt] of ['First.', 'Second.', 'Third.'].entries()) {
+      opened.session.send(prompt, 'Next');
+      await stops(opened, index + 1);
+    }
+    const clients = service(opened);
+    const listed = await clients.turns();
+    assert.deepEqual(
+      listed.turns.map((turn) => [turn.turn, turn.state, turn.opening, turn.rewindable, turn.changes]),
+      [
+        [1, 'Kept', 'First.', true, { kind: 'Known', files: [{ path: '/workspace/a.txt', change: 'Added' }] }],
+        [2, 'Kept', 'Second.', true, { kind: 'Known', files: [{ path: '/workspace/a.txt', change: 'Modified' }, { path: '/workspace/b.txt', change: 'Added' }] }],
+        [3, 'Kept', 'Third.', true, { kind: 'Known', files: [{ path: '/workspace/a.txt', change: 'Removed' }] }],
+      ],
+    );
+    const diff = await clients.turnDiff(2);
+    assert.ok(diff.ok);
+    assert.equal(diff.value.complete, true);
+    assert.match(diff.value.diff, /--- a\/a\.txt\n\+\+\+ b\/a\.txt\n@@ -1 \+1 @@\n-one\n\+two\n/);
+    assert.match(diff.value.diff, /--- \/dev\/null\n\+\+\+ b\/b\.txt\n@@ -0,0 \+1 @@\n\+bee\n/);
+    assert.deepEqual(await clients.turnDiff(9), { ok: false, error: { kind: 'NotFound', detail: 'there is no turn 9; `fwa turns` lists them' } });
+
+    // The client's call and its answer, as they travel over the channel.
+    const sent = parseJson(client.channelCall, client.channelCall.encode({ kind: 'Rewind', id: 7, turn: 2 }));
+    assert.ok(sent.ok && sent.value.kind === 'Rewind');
+    const rewound = await clients.rewind(sent.value.turn);
+    assert.deepEqual(rewound, { ok: true, value: 2 });
+    for (const answer of [{ kind: 'Rewound', turn: 2 } as const, { kind: 'Turns', list: listed } as const, { kind: 'TurnDiff', diff: diff.value } as const]) {
+      const read = parseJson(client.channelReply, client.channelReply.encode({ kind: 'Answer', id: 7, answer }));
+      assert.ok(read.ok && read.value.kind === 'Answer');
+      assert.deepEqual(read.value.answer, answer);
+    }
+
+    // The files are as they were when turn 2 began, in the layer the agent writes now.
+    assert.equal(await readFile(opened, '/workspace/a.txt'), 'one\n');
+    await assert.rejects(readFile(opened, '/workspace/b.txt'), /NotFound/);
+    const moved = log(opened).filter((event) => event.kind === 'workspace_moved');
+    assert.equal(moved.length, 1);
+    assert.ok(moved[0]!.kind === 'workspace_moved' && moved[0]!.move.kind === 'Rewound' && moved[0]!.move.turn === 2);
+    const after = await clients.turns();
+    assert.deepEqual(after.turns.map((turn) => [turn.turn, turn.state, turn.rewindable]), [[1, 'Kept', true], [2, 'Undone', false], [3, 'Undone', false]]);
+    assert.deepEqual(await clients.rewind(3), { ok: false, error: { kind: 'BadRequest', detail: 'turn 3 was undone by an earlier rewind' } });
+
+    // The conversation goes on from turn 1: what turns 2 and 3 asked and did is not in the context; the rewind is.
+    opened.session.send('Fourth.', 'Next');
+    await stops(opened, 4);
+    const asked = scripted.requests.at(-2)!;
+    const shown = JSON.stringify(asked.items);
+    assert.ok(shown.includes('First.') && shown.includes('Fourth.'));
+    assert.ok(!shown.includes('Second.') && !shown.includes('Third.') && !shown.includes('Two.'), shown);
+    assert.ok(asked.items.some((item) => item.kind === 'Note' && item.text.includes('rewound the session to the start of turn 2')));
+    // The script is chosen by the assistant messages a request holds: after the rewind, the third reply comes again.
+    assert.equal(await readFile(opened, '/workspace/b.txt'), 'bee\n');
+    const final = await clients.turns();
+    assert.deepEqual(final.turns.map((turn) => [turn.turn, turn.state, turn.opening]), [[1, 'Kept', 'First.'], [2, 'Undone', 'Second.'], [3, 'Undone', 'Third.'], [4, 'Kept', 'Fourth.']]);
+    assert.deepEqual(final.turns[3]!.changes, { kind: 'Known', files: [{ path: '/workspace/a.txt', change: 'Modified' }, { path: '/workspace/b.txt', change: 'Added' }] });
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('PJ6: a rewind is refused while a turn is running, and while a subagent of the session is', async () => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((done) => {
+    release = done;
+  });
+  const scripted = scriptedProvider('anthropic', [reply(call('a1', 'write_file', { path: 'a.txt', content: 'one\n' })), reply(say('One.')), reply(say('Two.'))]);
+  // The second turn's model call waits, so the turn is running when the rewind is asked.
+  const gated: ModelProvider = {
+    name: 'anthropic',
+    call: async (request, context) => {
+      if (scripted.requests.length >= 2) await gate;
+      return scripted.provider.call(request, context);
+    },
+  };
+  const opened = await open(tempDirectory('rewind-busy'), config, gated);
+  try {
+    opened.session.send('First.', 'Next');
+    await stops(opened, 1);
+    opened.session.send('Second.', 'Next');
+    while (mainState(opened).phase.kind === 'Stopped' || mainState(opened).phase.kind === 'Idle') await new Promise((done) => setTimeout(done, 5));
+    assert.deepEqual(await opened.session.project.rewind(1), { ok: false, error: 'the session is in the middle of a turn; stop it or wait for it to end' });
+    release();
+    await stops(opened, 2);
+    assert.ok((await opened.session.project.rewind(1)).ok);
+  } finally {
+    release();
+    await opened.workspace.terminate();
+  }
+
+  const brief = {
+    role: 'implementer',
+    objective: 'Write /workspace/lib/x.txt.',
+    context: [{ kind: 'Note', text: 'Plain text.' }],
+    boundaries: { kind: 'WriteScope', paths: ['/workspace/lib'] },
+    output: { kind: 'Text' },
+    acceptance: [{ kind: 'Executable', name: 'exists', language: 'Python', code: 'open("lib/x.txt")' }],
+    step_cap: 4,
+    budget: { tokens: 100000, spend_micro_usd: 2000000, wall_ms: 120000 },
+  };
+  let releaseChild: () => void = () => undefined;
+  const childGate = new Promise<void>((done) => {
+    releaseChild = done;
+  });
+  const byAgent = scriptedProviderByAgent('anthropic', {
+    main: [reply(call('m1', 'spawn', brief)), reply(say('Started it.')), reply(say('Noted.')), reply(say('Noted.'))],
+    'main.1': [reply(call('s1', 'write_file', { path: 'lib/x.txt', content: 'x\n' })), reply(say('Done.'))],
+  });
+  // The subagent's model call waits, so it is still running when its parent's turn has ended.
+  const withChild: ModelProvider = {
+    name: 'anthropic',
+    call: async (request, context) => {
+      if (request.system.includes('as agent "main.1"')) await childGate;
+      return byAgent.provider.call(request, context);
+    },
+  };
+  const parent = await open(tempDirectory('rewind-child'), config, withChild);
+  try {
+    parent.session.send('Start a subagent.', 'Next');
+    await stops(parent, 1);
+    assert.equal(mainState(parent).children.find((child) => child.id === 'main.1')?.status.kind, 'Running');
+    assert.deepEqual(await parent.session.project.rewind(1), {
+      ok: false,
+      error: 'subagents or workflows of this session are still running: main.1; wait for them, or stop the session, and ask again',
+    });
+    // Once the subagent has reported and its parent has taken the report, the session is at rest again.
+    releaseChild();
+    await stops(parent, 2);
+    assert.ok((await parent.session.project.rewind(1)).ok);
+  } finally {
+    releaseChild();
+    await parent.workspace.terminate();
+  }
+});
+
+const projectDriver = fileURLToPath(new URL('../src/drivers/project-driver.ts', import.meta.url));
+
+/** Runs a move in another process on the session in `directory` until that process kills itself at `dieAt`. */
+function moveUntilKilled(directory: string, script: readonly ScriptedReply[], action: 'import' | 'rewind', argument: string, dieAt: string): Promise<string[]> {
+  const configFile = join(directory, 'config.json');
+  const scriptFile = join(directory, 'script.json');
+  writeFileSync(configFile, config);
+  writeFileSync(scriptFile, JSON.stringify(script));
+  return untilKilled(agentProcess(projectDriver, [directory, configFile, scriptFile, action, argument, dieAt], directory, configFile), dieAt, 90_000);
+}
+
+async function moves(opened: Opened, count: number): Promise<readonly WorkspaceMove[]> {
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    const found = log(opened).flatMap((event) => (event.kind === 'workspace_moved' ? [event.move] : []));
+    if (found.length >= count) return found;
+    if (Date.now() > deadline) throw new Error(`the agent took ${found.length} workspace moves, not ${count}`);
+    await new Promise((done) => setTimeout(done, 10));
+  }
+}
+
+for (const dieAt of ['before:Snapshot:1', 'after:Snapshot:1', 'after:Fork:1', 'workspace_moved']) {
+  test(`PJ6, K2: a rewind killed at ${dieAt} is finished when the session is next opened, once, and the session goes on`, async () => {
+    const script = [
+      reply(call('a1', 'write_file', { path: 'a.txt', content: 'one\n' })),
+      reply(say('One.')),
+      reply(call('b1', 'write_file', { path: 'b.txt', content: 'bee\n' })),
+      reply(say('Two.')),
+    ];
+    const directory = join(tempDirectory('rewind-kill'), 'session');
+    const first = await open(directory, config, scriptedProvider('anthropic', script).provider);
+    try {
+      for (const [index, prompt] of ['First.', 'Second.'].entries()) {
+        first.session.send(prompt, 'Next');
+        await stops(first, index + 1);
+      }
+    } finally {
+      await first.workspace.terminate();
+      letGoOfSessionDirectory(directory);
+    }
+
+    const reached = await moveUntilKilled(directory, script, 'rewind', '1', dieAt);
+    assert.equal(reached.at(-1), dieAt);
+
+    const scripted = scriptedProvider('anthropic', script);
+    const opened = await open(directory, config, scripted.provider);
+    try {
+      await opened.session.settled();
+      const [move, ...more] = await moves(opened, 1);
+      assert.deepEqual(more, []);
+      assert.ok(move?.kind === 'Rewound' && move.turn === 1);
+      assert.equal(mainState(opened).layer, move.layer);
+      await assert.rejects(readFile(opened, '/workspace/a.txt'), /NotFound/);
+      await assert.rejects(readFile(opened, '/workspace/b.txt'), /NotFound/);
+      const turns = await opened.session.project.turns();
+      assert.deepEqual(turns.map((turn) => turn.state), ['Undone', 'Undone']);
+
+      // The agent takes messages again, and its conversation starts afresh: the first reply of the script comes again.
+      opened.session.send('Again.', 'Next');
+      await stops(opened, 3);
+      assert.equal(await readFile(opened, '/workspace/a.txt'), 'one\n');
+      assert.equal((await moves(opened, 1)).length, 1);
+    } finally {
+      await opened.workspace.terminate();
+    }
+  });
+}
+
+for (const [dieAt, kept] of [
+  ['after:Write:1', false],
+  ['before:Snapshot:2', true],
+  ['after:Fork:1', true],
+] as const) {
+  test(`PJ1, K2: an import killed at ${dieAt} is ${kept ? 'finished' : 'dropped'} when the session is next opened`, async () => {
+    const directory = join(tempDirectory('import-kill'), 'session');
+    // Inside the session's directory, so that on Deno the driver may read it with the permissions the agent has.
+    const source = join(directory, 'host');
+    write(source, 'one.txt', 'one\n');
+    write(source, 'two/two.txt', 'two\n');
+    const reached = await moveUntilKilled(directory, [], 'import', source, dieAt);
+    assert.equal(reached.at(-1), dieAt);
+
+    const opened = await open(directory, config, scriptedProvider('anthropic', []).provider);
+    try {
+      await opened.session.settled();
+      const [move, ...more] = await moves(opened, 1);
+      assert.deepEqual(more, []);
+      assert.equal(mainState(opened).layer, move?.layer);
+      if (kept) {
+        assert.ok(move?.kind === 'Imported' && move.files === 2);
+        assert.equal(await readFile(opened, '/workspace/two/two.txt'), 'two\n');
+        const base = opened.session.project.importBase();
+        assert.ok(base.ok);
+        assert.deepEqual(await opened.session.project.unified(base.value.layer, base.value.move.sealed), { ok: true, value: '' });
+      } else {
+        assert.ok(move?.kind === 'ImportAbandoned');
+        await assert.rejects(readFile(opened, '/workspace/one.txt'), /NotFound/);
+        assert.ok(!opened.session.project.importBase().ok);
+      }
+    } finally {
+      await opened.workspace.terminate();
+    }
+  });
+}

@@ -32,6 +32,7 @@ import {
   conversationEntry,
   directoryEvent,
   directoryState,
+  eventSeq,
   priority,
   workflowEvent,
   workspacePath,
@@ -49,7 +50,8 @@ import {
  *      page a server sends asks for them, and it is always that server's own.
  *   3  adds the session's signals (`Signals`), and a message may carry the
  *      W3C traceparent of the request that sent it (`SendRequest.trace`), as may a
- *      command (`CommandRequest.trace`)
+ *      command (`CommandRequest.trace`); the channel's turns and rewind
+ *      (`Turns`, `TurnDiff`, `Rewind`), added within 2 and merged here, are part of it
  */
 export const CLIENT_PROTOCOL_VERSION = 3;
 
@@ -268,6 +270,62 @@ export interface FilePiece {
 
 export const filePiece: Codec<FilePiece> = fields<FilePiece>({ conversation: actorId, path: workspacePath, size: integer, offset: integer, bytes });
 
+// --- the turns of the main agent, and a rewind (30.4) ---------------------------------------------
+
+/** The most characters of one turn's diff an answer holds; a longer one is cut, and says so. */
+export const MAX_TURN_DIFF_CHARS = 256 * 1024;
+
+/** What one turn changed, by file, or why that is not known (its layers were merged away, or a snapshot failed). */
+export type TurnChanges =
+  | { readonly kind: 'Known'; readonly files: readonly { readonly path: WorkspacePath; readonly change: 'Added' | 'Modified' | 'Removed' }[] }
+  | { readonly kind: 'NotKnown'; readonly reason: string };
+
+/** One turn of the main agent, as `fwa turns` lists it. */
+export interface TurnSummary {
+  readonly turn: number;
+  /** The input that opened it: a rewind to it undoes the conversation from here. */
+  readonly fromSeq: EventSeq;
+  readonly at: number;
+  readonly opening: string;
+  /** `Undone` once a rewind went back to it or to a turn before it; only a `Kept` turn can be rewound to. */
+  readonly state: 'Kept' | 'Undone';
+  /** Whether its start was sealed, so that it can be gone back to. */
+  readonly rewindable: boolean;
+  readonly changes: TurnChanges;
+}
+
+export interface TurnList {
+  readonly turns: readonly TurnSummary[];
+}
+
+/** One turn's changes as a unified diff, binary files named; `complete` is false when it was cut at `MAX_TURN_DIFF_CHARS`. */
+export interface TurnDiff {
+  readonly turn: number;
+  readonly diff: string;
+  readonly complete: boolean;
+}
+
+const turnChanges: Codec<TurnChanges> = tagged<TurnChanges, 'kind'>('kind', {
+  Known: { files: list(fields<{ readonly path: WorkspacePath; readonly change: 'Added' | 'Modified' | 'Removed' }>({ path: workspacePath, change: oneOf(['Added', 'Modified', 'Removed']) })) },
+  NotKnown: { reason: string },
+});
+
+export const turnList: Codec<TurnList> = fields<TurnList>({
+  turns: list(
+    fields<TurnSummary>({
+      turn: integer,
+      fromSeq: eventSeq,
+      at: integer,
+      opening: string,
+      state: oneOf(['Kept', 'Undone']),
+      rewindable: boolean,
+      changes: turnChanges,
+    }),
+  ),
+});
+
+export const turnDiff: Codec<TurnDiff> = fields<TurnDiff>({ turn: integer, diff: string, complete: boolean });
+
 // --- prompt templates as user commands (30.2) ------------------------------------------------------
 
 /**
@@ -342,6 +400,10 @@ export type ChannelCall =
   | { readonly kind: 'Record'; readonly id: number; readonly request: RecordRequest }
   | { readonly kind: 'Files'; readonly id: number; readonly conversation: string; readonly path: string }
   | { readonly kind: 'File'; readonly id: number; readonly conversation: string; readonly path: string; readonly offset: number; readonly length: number }
+  | { readonly kind: 'Turns'; readonly id: number }
+  | { readonly kind: 'TurnDiff'; readonly id: number; readonly turn: number }
+  /** Rewinds the session to the start of `turn` (30.4). Refused, with the reason, while the session is not at rest. */
+  | { readonly kind: 'Rewind'; readonly id: number; readonly turn: number }
   | { readonly kind: 'Commands'; readonly id: number }
   | { readonly kind: 'Command'; readonly id: number; readonly request: CommandRequest }
   | { readonly kind: 'Signals'; readonly id: number; readonly query: SignalQuery };
@@ -361,6 +423,9 @@ export const channelCall: Codec<ChannelCall> = tagged<ChannelCall, 'kind'>('kind
   Files: { id: integer, conversation: string, path: string },
   File: { id: integer, conversation: string, path: string, offset: integer, length: integer },
   Signals: { id: integer, query: signalQuery },
+  Turns: { id: integer },
+  TurnDiff: { id: integer, turn: integer },
+  Rewind: { id: integer, turn: integer },
   Commands: { id: integer },
   Command: { id: integer, request: commandRequest },
 });
@@ -379,6 +444,10 @@ export type ChannelAnswer =
   | { readonly kind: 'Recorded'; readonly receipt: RecordReceipt }
   | { readonly kind: 'Files'; readonly listing: WorkspaceListing }
   | { readonly kind: 'File'; readonly piece: FilePiece }
+  | { readonly kind: 'Turns'; readonly list: TurnList }
+  | { readonly kind: 'TurnDiff'; readonly diff: TurnDiff }
+  /** The rewind is done: the files are as they were at the start of `turn`, and the agent has been told. */
+  | { readonly kind: 'Rewound'; readonly turn: number }
   | { readonly kind: 'Commands'; readonly list: CommandList }
   | { readonly kind: 'CommandSent'; readonly sent: CommandSent }
   | { readonly kind: 'Signals'; readonly list: SignalList };
@@ -396,6 +465,9 @@ const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>('kind'
   Files: { listing: workspaceListing },
   File: { piece: filePiece },
   Signals: { list: signalList },
+  Turns: { list: turnList },
+  TurnDiff: { diff: turnDiff },
+  Rewound: { turn: integer },
   Commands: { list: commandList },
   CommandSent: { sent: commandSent },
 });

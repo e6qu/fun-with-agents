@@ -38,6 +38,8 @@ export interface ExampleOptions {
   readonly browser: ExampleBrowser;
   /** Whether a decision model is asked anything (section 27), and then where it is and at which points. */
   readonly decisions: ExampleDecisions;
+  /** Whether the root agent seals its layer as each turn opens, so the session can be rewound to it (30.4). */
+  readonly turnSnapshots: 'On' | 'Off';
 }
 
 /**
@@ -266,6 +268,7 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   evaluator: { kind: 'GitHubActions' },
   browser: { kind: 'NoBrowser' },
   decisions: { kind: 'Off' },
+  turnSnapshots: 'Off',
 };
 
 const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat', 'facts_query', 'facts_neighbours', 'facts_path', 'facts_map', 'facts_search', 'facts_vocabulary'];
@@ -604,6 +607,8 @@ export function exampleConfig(options: ExampleOptions): string {
         skills: { roots: ['/workspace/skills', '/memory/skills'] },
         plugins: { wallMs: 10_000, memoryBytes: 67_108_864, outputBytes: 200_000 },
       },
+      // 30.1: an import of up to ten thousand files, none over 16 MiB, 256 MiB in all.
+      project: { turnSnapshots: options.turnSnapshots, import: { maxFiles: 10_000, maxFileBytes: 16_777_216, maxTotalBytes: 268_435_456 } },
       instructionFiles: options.instructionFiles,
       promptTemplates: options.promptTemplates,
       // Signal files in a directory of their own beside each process's state, every kind written, logs from info up (31).

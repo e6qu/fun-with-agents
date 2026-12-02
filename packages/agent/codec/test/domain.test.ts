@@ -237,11 +237,27 @@ test('X16, 26.4: a checkpoint written at event version 2 loads with no hooks bes
   const { asides: _asides, ...olderState } = current.state;
   const older = JSON.stringify({ ...current, state: olderState });
   assert.ok(!parseJson(wire.agentEvent, older).ok, 'the version 2 text does not parse as version 3');
-  assert.equal(wire.EVENT_SCHEMA_VERSION, 3);
+  assert.equal(wire.EVENT_SCHEMA_VERSION, 4);
   const upgrade = (text: string): string => wire.upgradedEventText(text, 2);
   const upgraded = parseJson(wire.agentEvent, upgrade(older));
   assert.ok(upgraded.ok);
   assert.deepEqual(upgraded.value, checkpoint);
+  const other = wire.agentEvent.encode(driver.log[0]!);
+  assert.equal(upgrade(other), other);
+});
+
+test('X16, 30.4: a checkpoint written at event version 3 loads with its own turn as the last one sealed, so a turn under way is not sealed halfway', () => {
+  const driver = session();
+  const checkpoint = driver.log.find((event) => event.kind === 'checkpoint');
+  assert.ok(checkpoint?.kind === 'checkpoint');
+  const current: { state: Record<string, unknown> } = JSON.parse(wire.agentEvent.encode(checkpoint));
+  const { snapshotTurn: _snapshotTurn, ...olderState } = current.state;
+  const older = JSON.stringify({ ...current, state: olderState });
+  assert.ok(!parseJson(wire.agentEvent, older).ok, 'the version 3 text does not parse as version 4');
+  const upgrade = (text: string): string => wire.upgradedEventText(text, 3);
+  const upgraded = parseJson(wire.agentEvent, upgrade(older));
+  assert.ok(upgraded.ok && upgraded.value.kind === 'checkpoint');
+  assert.deepEqual(upgraded.value, { ...checkpoint, state: { ...checkpoint.state, snapshotTurn: checkpoint.state.counters.userTurns } });
   const other = wire.agentEvent.encode(driver.log[0]!);
   assert.equal(upgrade(other), other);
 });
