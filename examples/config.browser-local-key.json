@@ -422,6 +422,9 @@
     }
   },
   "hooks": [],
+  "hooksFile": {
+    "kind": "None"
+  },
   "egress": {
     "rules": [
       {

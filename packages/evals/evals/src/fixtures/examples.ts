@@ -6,6 +6,7 @@
 import { REALM_SECTIONS, RELAY_SECTIONS } from '@fwa/runtime';
 import { DEFAULT_EXAMPLE, EXTENSION_TOOLS, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisionHooks, exampleSections } from './config.ts';
 import type { ExampleDecisionMode } from './config.ts';
+import { EXAMPLE_HOOKS } from './example-hooks.ts';
 
 export interface ExampleFile {
   /** The file's name under `examples/`. */
@@ -33,8 +34,11 @@ export function exampleFiles(): readonly ExampleFile[] {
     ['config.self-improvement.json', exampleConfig({ ...shipped, selfImprovement: 'propose' })],
     [
       'config.decisions.json',
+      // The example of hooks: beside the decision hooks, one hook of each kind section 26.4 added. They are kept out of
+      // the other files, whose agent the evaluation's recorded regression cases replay event for event.
       exampleConfig({
         ...shipped,
+        extraHooks: EXAMPLE_HOOKS,
         decisions: { kind: 'On', ...HOSTED_DECISION_SERVICE, hooks: exampleDecisionHooks(shadow, ['web_fetch', 'git_fetch']), decideFirst: { kind: 'On', passAtLeast: 0.9, failAtMost: 0.1, mode: shadow } },
       }),
     ],

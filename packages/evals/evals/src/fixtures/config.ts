@@ -6,6 +6,10 @@ export interface ExampleOptions {
   readonly model: string;
   readonly tools: readonly string[];
   readonly hooks: readonly { readonly name: string; readonly points: readonly string[]; readonly source: string }[];
+  /** Hooks written out in full, after `hooks`, as configuration JSON (26.4): command hooks, filtered hooks, hooks that rewrite. */
+  readonly extraHooks: readonly object[];
+  /** A file of command hooks in another harness's form (26.4), or none. */
+  readonly hooksFile: { readonly kind: 'None' } | { readonly kind: 'File'; readonly path: string };
   readonly compactionThreshold: number;
   readonly keepRecentRounds: number;
   /** How a full context is cut down (9.2). A handoff keeps no rounds and writes a plan under /plans. */
@@ -243,6 +247,8 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   model: 'claude-opus-5-5',
   tools: ALL_TOOLS,
   hooks: [],
+  extraHooks: [],
+  hooksFile: { kind: 'None' },
   compactionThreshold: 150_000,
   keepRecentRounds: 2,
   compactionMode: 'SummariseWithRecall',
@@ -482,7 +488,9 @@ export function exampleConfig(options: ExampleOptions): string {
               mode: hook.mode,
             }))
           : []),
+        ...options.extraHooks,
       ],
+      hooksFile: options.hooksFile,
       egress: {
         rules: [
           { id: 'model', roles: agentRoles, host, methods: ['POST'], pathPrefix: path },

@@ -76,6 +76,8 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
     'packages/agent/core/src/control/decision-state.ts',
     'packages/agent/runtime/src/decisions/systemone.ts',
     'packages/agent/runtime/src/config/decisions-config.ts',
+    'packages/agent/runtime/src/config/hooks-config.ts',
+    'packages/hosts/host-node/src/session/node-config.ts',
     // egress
     'packages/egress/egress/src/pure/rules.ts',
     // D53: the whole egress component, so a package added beside the proxy is covered too.
