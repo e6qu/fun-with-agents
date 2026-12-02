@@ -18,6 +18,7 @@ import type {
   HookEvent,
   HookName,
   HostCallResult,
+  ImageRef,
   LayerId,
   Millis,
   ModelFailure,
@@ -117,7 +118,15 @@ export interface Store {
 
   /** Full-text search over one actor's stored history (C2, G7): the limit applies to its hits alone. */
   readonly search: (query: string, limit: number, actor: ActorId) => readonly SearchHit[];
-  /** Removes an actor's conversation. Only an explicit user action leads here (G6). */
+  /**
+   * Keeps bytes an actor's log names by their hash (PJ3): an image the model
+   * was shown. Stored once, however many actors and events name it.
+   */
+  readonly putBlob: (actor: ActorId, hash: Sha256, bytes: Uint8Array) => void;
+  /** The bytes kept under `hash`, while some actor still names them. */
+  readonly getBlob: (hash: Sha256) => Option<Uint8Array>;
+
+  /** Removes an actor's conversation, and the blobs only it named. Only an explicit user action leads here (G6). */
   readonly deleteActor: (id: ActorId) => void;
 }
 
@@ -133,6 +142,8 @@ export interface ModelCallContext {
   readonly parseToolCall: (name: string, args: Payload) => ToolInvocation;
   /** Streamed text, for clients. Only the final message is persisted (8.1). */
   readonly onDelta: (text: string) => void;
+  /** The bytes of an image the request names (PJ3). The log holds only the hash; the adapter puts the bytes in the request. */
+  readonly image: (image: ImageRef) => Uint8Array;
 }
 
 export interface ModelProvider {

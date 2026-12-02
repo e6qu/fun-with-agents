@@ -78,7 +78,8 @@ function place(label: string): string {
 /** A named sandbox made with `configText`'s settings, its process started and attached to this test. */
 async function namedSandbox(name: string, configText: string = config): Promise<{ readonly sandbox: NamedSandbox; readonly process: () => ChildProcess; readonly restart: () => Promise<void> }> {
   const sandbox = { sandboxes: join(root, 'sandboxes'), name };
-  makeSandbox(sandbox, sandboxSettingsOf(parseSessionConfig(configText)), parseSessionConfig(configText).observability);
+  const parsed = parseSessionConfig(configText);
+  makeSandbox(sandbox, sandboxSettingsOf(parsed), parsed.sandboxIdleStopMs, parsed.observability);
   let child = await startSandbox(host, sandbox, 'Attached');
   started.push(child);
   return {
@@ -353,7 +354,7 @@ const scenarios: { readonly [name: string]: () => Promise<void> } = {
     const shared = await namedSandbox('project', turns);
     const source = place('host');
     writeFileSync(join(source, 'notes.txt'), 'from the host\n');
-    const a = await openIn(shared.sandbox, join(place('project-a'), 'session'), scriptedProvider('anthropic', [reply(call('a1', 'write_file', { path: 'notes.txt', content: 'changed\n' })), reply(say('Changed.'))]).provider, turns);
+    const a = await openIn(shared.sandbox, join(place('project-a'), 'session'), scriptedProvider('anthropic', [reply(call('a0', 'read_file', { path: 'notes.txt' }), call('a1', 'write_file', { path: 'notes.txt', content: 'changed\n' })), reply(say('Changed.'))]).provider, turns);
     const b = await openIn(shared.sandbox, join(place('project-b'), 'session'), scriptedProvider('anthropic', []).provider, turns);
     try {
       const scan = scanDirectory(source, a.config.project.import);

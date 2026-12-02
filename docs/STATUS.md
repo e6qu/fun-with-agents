@@ -357,6 +357,24 @@ On Node 26, from source:
   asked or served (C1 of the security review;
   `host-node/test-node/sandbox-socket.test.ts`).
 
+- The model-facing tools of 30.3, on Node and Deno, with the scripted model
+  (`packages/evals/evals/test/project-tools.test.ts`,
+  `packages/hosts/host-node/test-node/cli-images.test.ts`):
+  - Images (PJ3) with a user message (`run` and `chat --image`, a client `send`) and
+    from `read_file` of an image file. They are logged by hash, their bytes stored
+    once, and sent as each SDK's own content blocks through the egress proxy; the
+    adapter tests check both vendors' request bodies. Type, size and count are
+    limited by the configuration's `images` section.
+  - `apply_patch` (PJ4): a multi-file unified diff applied in one transaction, or not
+    at all, with the file and hunk that failed named.
+  - `typecheck`: the TypeScript compiler run in the realm over named files or a
+    tsconfig, with structured diagnostics. A check of one small file took about 4
+    seconds and 56 MB here, most of it loading the compiler.
+  - Read before write (PJ5), decided in core from the log, for `write_file`,
+    `edit_file` and `apply_patch`.
+  - The notice at the end of a `chat` turn: none, the bell, or a command of the
+    user's.
+
 In a browser (Chromium), served from Node:
 
 - The same agent in a Worker on the app origin, with the workspace realm in a Worker
@@ -517,6 +535,36 @@ Decided by the owner, or still open (details and what each would take are in the
 - W3 is fixed in the main by the owner's decision: the verdict the agent reads gives
   no number measured on a held-out task, only whether a held-out metric regressed and
   which. People read the numbers in the result logs.
+
+Hardening, 2026-12-02:
+
+- W3 is fixed in full. The verdict gives each held-out metric as within threshold or
+  regressed, and no number (17.3). Tokens and money are counted by the harness: at
+  the live relay, from the vendor's answers, and in a scripted run by the harness,
+  which now plays the script and no longer hands it to the candidate. Wall time is
+  the harness's clock (17.2). A candidate that writes crafted counts in its own log
+  gets the same records and verdict as an honest one; a test shows it. Verdicts
+  written before this change do not parse: they lack `heldOut`.
+- On Cloudflare the agent's Worker created a Durable Object for any
+  `/sessions/<name>/connect` before any token was checked. It now names an object
+  only for a request that carries the session's ticket, an HMAC of its name keyed
+  with the client token (21.4); without one it answers 401, 426 or 403 and the
+  namespace is not touched. A workerd test counts what the Worker asks of the
+  namespace. A client of a deployed host must now make the ticket; no client in the
+  repository connects to Cloudflare yet.
+- A named sandbox stops itself once no session has been joined for
+  `sandboxIdleStopMs`, a new required realm setting (28.4). Before, a sandbox nobody
+  used ran until stopped: a test run that was killed left one running for hours. The
+  tests that make a sandbox from the command line now make it inside their `try`, and
+  their `finally` removes the directory as well as stopping it. `scripts/with-temp.ts`
+  runs the command in a process group of its own and kills what is left of the group
+  when it ends.
+- The server test that failed now and then with ECONNRESET rebuilt the web client's
+  files for every import it checked, which held the event loop it shares with the
+  server for seconds on a loaded machine. Past the server's keep-alive timeout, the
+  server's idle timer closed the connection the next fetch had already sent on. It
+  builds them once now. The race itself belongs to HTTP keep-alive; it needs a client
+  and a server in one blocked process to show.
 
 ## Assumptions (design section 15)
 
@@ -1266,6 +1314,34 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   (what needs it reads `/self/manifest.json`), and the check gives Node 19.04 MiB (88%)
   and Deno 12.64 MiB (84%); the browser host's Worker did not keep it and is
   unchanged at 3.85 MiB (98%). The baselines were not recorded again.
+- **What the browser Worker's startup heap held, and what was dropped (2026-12-02).**
+  With observability merged the agent's Worker was at 4.04 MiB (102% of its limit),
+  and the tools of 30.3 added about 0.06 MiB more. A heap snapshot of the Worker
+  (taken over the DevTools protocol, dominator tree computed from it) showed what a
+  session just opened kept without needing it:
+  - the parsed Pyodide lock file, 128 KiB, kept by the package installer
+  - the facts of the `self` graph, 100 KiB, built when the session opened
+  - the code-mode prelude, 66 KiB of text
+  - the session's assembly options, which held the build's sources, kept by a closure
+  - codecs built when the bundle loads, for steps that come later
+
+  The 'self' graph's facts are now built at its first query, and the prelude for the
+  first program. The lock file is parsed when the session opens, so one that does not
+  parse still stops the open, then read again for each installation. A new codec
+  combinator, `deferred`, builds a codec and its shape at first use. It is used for:
+  - the typecheck tool's answer and output
+  - the OTLP export requests, which the browser never writes
+  - a proposal's journal events
+  - a fact indexing run
+  - the facts tools' outputs
+  - the retrospective
+  - the code host's requests and answers
+
+  Each such codec costs 320 bytes until it is used. What is left is mostly the
+  codecs a session uses at open (0.46 MiB in module scope), the bundle's top-level
+  bytecode (0.25 MiB), baseline code and V8's maps. The check now gives the browser
+  3.72 MiB (94%), Node 19.40 MiB (89%) and Deno 13.04 MiB (86%). The baselines were
+  not recorded again.
 - **How the budget check reads 3.8 where 3.8 does not say.**
   - Sizes that travel are decimal (150 KB is 150,000 bytes) and compressed means
     gzip at its highest level. Memory is binary (8 MB is 8 MiB), as V5 measured it.
@@ -1720,6 +1796,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     the budget check fails. implement-design alone measured 3.85 MiB there, so about
     0.2 MiB of the Worker's heap is this branch's: the signal code, the OTLP codec and
     the larger client protocol. The baselines were not recorded again.
+  - The browser's Worker now passes, at 3.72 MiB (94%), with what a just-opened
+    session does not need loaded on first use; see "What the browser Worker's
+    startup heap held".
 - **Turn snapshot modes, chunks cut by content and retention** (6.2, 6.3, 30.4):
   - `project.turnSnapshots` is now `{"kind": "Off"}`, `{"kind": "EachTurn"}` or
     `{"kind": "Interval", "minIntervalMs": n}`; the old `"On"` and `"Off"` strings do
@@ -1738,13 +1817,11 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   - The client protocol was not given a new version: a turn in `Turns` gains
     `snapshot` and `through`. The sandbox protocol is at 3, and a sandbox made
     before this change is refused by name, to be made again.
-  - The event wire shape is at 5: a checkpoint carries `turnSnapshotAt`, the logged
-    time of the last turn snapshot, and an older checkpoint is upgraded with none.
+  - The event wire shape is at 6, after the model-facing tools' 5: a checkpoint
+    carries `turnSnapshotAt`, the logged time of the last turn snapshot, and an older
+    checkpoint is upgraded with none.
   - A `/self` build record made before this change has no chunking, and the build is
     mounted again on the next start.
-  - The budget check still fails on the browser's agent Worker heap: 4.06 MiB against
-    its limit of 3.94 (103%), from 4.04 MiB before this change; the turn and snapshot
-    records add about 0.02 MiB. The baselines were not recorded again.
 
 ## Not verified for observability
 
@@ -1766,6 +1843,59 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 - The proxy under load, or with many clients at once beyond `--max-concurrent`.
 - The two servers have had no security pass of their own.
 
+- **The tools of 30.3: decisions the design left open, and limits.**
+  - Images:
+    - The event wire version is now 5; versions 2, 3 and 4 added skill scopes, asides
+      and the last sealed turn. Logs and agent messages at an earlier version are
+      upgraded when read, through one chain of steps in `codec/src/wire/domain.ts`;
+      the step to 5 is in `codec/src/wire/upgrades.ts`. A user message held for its
+      hooks in a checkpoint is upgraded to one with no images.
+    - Outbox effects stored before the upgrade are not upgraded, and do not parse.
+    - `grade-session.ts`, a protected file, reads logs without the upgrade.
+    - The store's layout version was not raised: the two blob tables are made with
+      `IF NOT EXISTS` when a store opens.
+    - A client's request body and a channel message are limited to 1 MiB, so an
+      image sent through the client protocol is limited below `images.maxBytes`.
+    - `live.ts`, a protected file of the evaluation harness, has an `image` that throws.
+    - The web client sends no images yet (`images: []`). In the client protocol's
+      version 3, `images` is a field of a send beside `trace`.
+    - Each image kept is counted in the metrics `fwa.images.kept` and
+      `fwa.images.bytes`. An image a request names whose bytes the store lacks is
+      logged as an error before the effect fails.
+    - `chat` sends `--image` files with its first message only. `run` refuses
+      `--image` with `--goal`, since a goal carries no images.
+    - The Deno launcher grants read access to each `--image` file, as it does to
+      `run`'s goal and schema files.
+    - The Cloudflare host's blob storage is not covered by a test.
+  - Read before write:
+    - A partial read counts as a read, and so does a read the system made for the
+      agent.
+    - A file a command made is unread.
+    - A rewind clears the agent's records, whether the agent's own `rewind` or the
+      user's (`fwa rewind`), and so does an import.
+    - Removing and moving a file are not guarded.
+    - A write guarded by what the agent read goes through if the file was deleted
+      since.
+  - `apply_patch` makes the directories a new file needs.
+  - `typecheck`:
+    - It runs on the Node and Deno hosts only. The browser, Cloudflare and Wasmtime
+      realms are given no library files, so the check fails there.
+    - The compiler reads its library files under a name that is no workspace path,
+      `/__fwa_typescript_lib__`.
+    - With `files`, the compiler options are fixed (strict, ES2022, bundler
+      resolution, no ambient types). Only `project` takes options from the workspace.
+    - It is marked `ReadOnly`.
+    - It runs in its tool call's span. A checker that ends without its answer is
+      also logged there as a warning, for an operator.
+    - Its time must fit under `deadlines.runTool`. The examples give it 50 seconds and
+      512 MiB.
+  - The notice at the end of a turn:
+    - Only `chat` gives it.
+    - The Deno launcher grants running the command's program.
+    - A command that cannot start, or ends with an error, is a warning in the `cli`
+      component's log, which standard error shows. Its exit is not waited for.
+    - `host-node/src/cli/turn-end.ts`, which starts the command, is a new protected
+      path (containment).
 - **A local checkout and rewind (30.1, 30.4) decided these:**
   - A rewind or an import is refused while the root agent is in a turn, waits on a
     hook, or has subagents or workflows running or being cancelled, which it names.
@@ -1888,7 +2018,6 @@ programs on the wasmtime host; an evaluation run on a real model at the configur
 count (one spot check was made once per task).
 
 Designed on 2026-12-02 and not built yet: the entry points of section 29 (`fwa rpc`,
-`run --events jsonl`, `fwa acp`, pi's RPC dialect, export to pi); section 30 (images,
-`apply_patch`, `typecheck`, read before write, chat parity, notifications); the
-agents, workflows and navigation views (32.3); and the Pages site (32.4), which is
-to publish the Storybook build.
+`run --events jsonl`, `fwa acp`, pi's RPC dialect, export to pi); section 30 (chat
+parity); the agents, workflows and navigation views (32.3); and the Pages site
+(32.4), which is to publish the Storybook build.

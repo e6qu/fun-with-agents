@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { wasiToolPins } from '@fwa/wasm-tools';
 import type { Chunking } from '@fwa/workspace-core';
 import type { RealmOptions } from './realm-options.ts';
+import { typescriptCompiler } from './typescript-files.ts';
 import { QUICKJS_STACK_BYTES, SITE_PACKAGES } from '../session/assemble-session.ts';
 import { repoRoot } from '../session/self-sources.ts';
 
@@ -26,8 +27,7 @@ export function realmBinaries(): Pick<RealmOptions, 'quickjsWasm' | 'python' | '
   return {
     quickjsWasm: join(repoRoot, 'packages/sandbox/wasm-tools/dist/quickjs.wasm'),
     python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },
-    // The TypeScript indexer parses with the compiler this repository is itself checked with (22.7).
-    typescript: { kind: 'Compiler', source: createRequire(join(repoRoot, 'package.json')).resolve('typescript/lib/typescript.js') },
+    typescript: typescriptCompiler(repoRoot),
     wasiTools: wasiToolPins.map((tool) => ({ name: tool.name, wasm: join(repoRoot, `packages/sandbox/wasm-tools/dist/${tool.name}.wasm`), sha256: tool.sha256 })),
   };
 }

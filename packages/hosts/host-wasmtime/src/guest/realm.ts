@@ -124,6 +124,7 @@ function open(text: string): void {
     sitePackages: sitePackages.value,
     workspaceMount: workspaceMount.value,
     typescriptCompiler: none,
+    typescriptLibrary: none,
     // Only JavaScript programs have their types removed, and there are none here.
     stripTypes: () => ({ ok: false, message: 'this host has no JavaScript executor' }),
     stackBytes: options.stackBytes,

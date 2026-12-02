@@ -57,7 +57,7 @@ function tree(): Tree {
       const parents = name.split('/').slice(1, -1);
       parents.forEach((_segment, index) => view.makeDirectory(path(`/${parents.slice(0, index + 1).join('/')}`), 0o755));
       fs.commit();
-      const reply = fs.handle({ kind: 'Write', layer: root, path: path(name), content: textPayload(content), mode: 'CreateOrOverwrite' });
+      const reply = fs.handle({ kind: 'Write', layer: root, path: path(name), content: textPayload(content), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } });
       assert.equal(reply.kind, 'Written', `${name} was not written`);
     },
     text: (name) => {

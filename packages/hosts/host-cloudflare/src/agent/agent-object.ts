@@ -6,7 +6,8 @@
 // egress Worker, which alone holds the secrets (24.4), by service binding.
 // Clients speak the protocol of 21.4 over hibernating WebSockets, each of
 // which presents the client token first, and timers are backed by the
-// object's alarm.
+// object's alarm. The Worker routes a socket to its object only with a ticket
+// made with that token, so no object is created for a caller without it.
 //
 // There is no start other than recovery (K2): the first request, socket
 // message or alarm that reaches a new instance opens the session from its log.
@@ -28,6 +29,7 @@ import { objectStoreConnection, projectMemoryStore } from '../store/object-sql.t
 import { alarmTimers } from './alarm-timers.ts';
 import { CLOSE_POLICY_VIOLATION, admit, attach, attachmentOf, closeSocket, serveSocket, socketHello } from './client-socket.ts';
 import { facetRealm } from './facet-realm.ts';
+import { ticketMatches } from './session-ticket.ts';
 import { EGRESS_CALLER_ORIGIN, EGRESS_ORIGIN } from '../egress/egress-names.ts';
 import { deployment } from './fwa-deployment.js';
 
@@ -157,7 +159,6 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
       if (config.browser.kind !== 'NoBrowser') throw new Error('this configuration is for the browser host (browser.kind is "Browser"); on Cloudflare it must be "NoBrowser"');
       const self = parseJson(selfBundle, deployment.self);
       if (!self.ok) throw new Error(`what the build is made of does not parse at ${self.error.path}`);
-      const lock = new TextDecoder('utf-8', { fatal: true }).decode(bytes(deployment.pyodideLock, 'the lock file'));
       const telemetry = observed(consoleTelemetry(console, SIGNALS_KEPT), config.observability, NO_SECRETS_HERE);
       const log = observer(telemetry, 'host', Date.now).with([['fwa.session', name]]);
       // The event log first: its layout check counts the database's tables, and the project memory adds its own.
@@ -210,7 +211,7 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
           }),
         profile: CLOUDFLARE_PROFILE,
         quickjs: some(wasmModuleFrom(deployment.quickjs)),
-        pyodideLock: lock,
+        pyodideLock: async () => new TextDecoder('utf-8', { fatal: true }).decode(bytes(deployment.pyodideLock, 'the lock file')),
         openWorkspace: (prelude, realmLog): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog }),
         timers,
         providers: providers(),
@@ -336,9 +337,25 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
   };
 }
 
-/** Sends a request for a session to its object. */
+/**
+ * Sends a request for a session to its object, once the Worker has checked
+ * what it can without one. Naming an object is what creates it, so a request
+ * is refused here, before `idFromName`, unless it is an upgrade from no other
+ * origin that carries the session's ticket (21.4): without the client token
+ * no object is created, whatever names are asked for. The object checks the
+ * upgrade and the origin again, and the token itself in the socket's first
+ * message.
+ */
 export async function routeToSession(request: Request, env: AgentEnv): Promise<Response> {
-  const match = SESSION_PATH.exec(new URL(request.url).pathname);
+  const url = new URL(request.url);
+  const match = SESSION_PATH.exec(url.pathname);
   if (match === null || match[1] === undefined) return new Response('not found', { status: 404 });
-  return env.AGENT.get(env.AGENT.idFromName(match[1])).fetch(request);
+  if (request.headers.get('upgrade') !== 'websocket') return new Response('the client protocol is spoken over a WebSocket here', { status: 426 });
+  if (crossOrigin(request)) return new Response("a WebSocket is accepted only from a page of this deployment's own origin", { status: 403 });
+  const name = match[1];
+  const ticket = url.searchParams.get('ticket');
+  if (ticket === null || !(await ticketMatches(env.CLIENT_TOKEN, name, ticket))) {
+    return new Response(`a session's socket is opened at /sessions/${name}/connect?ticket=<its ticket>, made with the client token (21.4)`, { status: 401 });
+  }
+  return env.AGENT.get(env.AGENT.idFromName(name)).fetch(request);
 }

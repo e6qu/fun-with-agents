@@ -118,7 +118,7 @@ function requestFor(provider: ProviderName): ModelRequest {
     system: 'You are a conformance test.',
     injected: [],
     items: [
-      { kind: 'User', text: 'read a.txt' },
+      { kind: 'User', text: 'read a.txt', images: [] },
       {
         kind: 'Assistant',
         message: {
@@ -127,7 +127,7 @@ function requestFor(provider: ProviderName): ModelRequest {
           usage: { input: branded(TokenCount.parse, 1), output: branded(TokenCount.parse, 1), cacheRead: branded(TokenCount.parse, 0), cacheWrite: branded(TokenCount.parse, 0) },
         },
       },
-      { kind: 'ToolResults', results: [{ call: branded(CallId.parse, 'call_1'), status: 'Ok', content: textPayload('hello') }] },
+      { kind: 'ToolResults', results: [{ call: branded(CallId.parse, 'call_1'), status: 'Ok', content: textPayload('hello'), images: [] }] },
     ],
   };
 }
@@ -157,6 +157,7 @@ function replaying(answer: () => Response): { readonly context: ModelCallContext
       return { kind: 'Opaque', tool: branded(ToolName.parse, name), args };
     },
     onDelta: (delta) => deltas.push(delta),
+    image: () => fail('the conformance requests name no image'),
   };
   return { context, sent, deltas, parsed };
 }

@@ -8,6 +8,7 @@ import type { Payload } from '../base/payload.ts';
 import type { NonEmptyArray } from '../base/result.ts';
 import type { TypeShape } from '../base/shape.ts';
 import type { EditOccurrence, GrepLimits, Program, ReadRange, WriteMode } from './workspace.ts';
+import type { FilePatch } from './patch.ts';
 import type { Brief } from '../delegation/brief.ts';
 import type { Workflow } from '../delegation/workflow.ts';
 
@@ -50,6 +51,8 @@ export type FileOp =
       readonly replace: string;
       readonly occurrence: EditOccurrence;
     }
+  /** A multi-file unified diff, parsed (PJ4). */
+  | { readonly kind: 'Patch'; readonly files: NonEmptyArray<FilePatch> }
   | { readonly kind: 'List'; readonly path: WorkspacePath; readonly depth: Count }
   | { readonly kind: 'Glob'; readonly base: WorkspacePath; readonly pattern: string }
   | {

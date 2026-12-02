@@ -5,7 +5,7 @@
 
 import { err, none, ok, some } from '@fwa/core';
 import type { NonEmptyArray, Option, Result } from '@fwa/core';
-import { fields, integer, list, literal, nonEmptyList, parseError, parseJson, string } from '@fwa/codec';
+import { deferred, fields, integer, list, literal, nonEmptyList, parseError, parseJson, string } from '@fwa/codec';
 import type { Codec, FieldCodecs, ParseError } from '@fwa/codec';
 
 type Structure = { readonly [key: string]: unknown };
@@ -41,31 +41,33 @@ export interface CommitAnswer {
   readonly tree: { readonly sha: string };
 }
 
+// The codecs of what is sent and answered are built at the first request to the code host, not when the session opens (3.8).
+
 /** `GET /repos/{owner}/{repo}/git/commits/{sha}`. */
-export const commitAnswer: Codec<CommitAnswer> = among<CommitAnswer>({ sha: string, tree: among<{ readonly sha: string }>({ sha: string }) });
+export const commitAnswer: Codec<CommitAnswer> = deferred(() => among<CommitAnswer>({ sha: string, tree: among<{ readonly sha: string }>({ sha: string }) }));
 
 export interface CreatedObject {
   readonly sha: string;
 }
 
 /** The answer to creating a blob, a tree or a commit. */
-export const createdObject: Codec<CreatedObject> = among<CreatedObject>({ sha: string });
+export const createdObject: Codec<CreatedObject> = deferred(() => among<CreatedObject>({ sha: string }));
 
 export interface PullRequestAnswer {
   readonly number: number;
   readonly html_url: string;
 }
 
-export const pullRequestAnswer: Codec<PullRequestAnswer> = among<PullRequestAnswer>({ number: integer, html_url: string });
+export const pullRequestAnswer: Codec<PullRequestAnswer> = deferred(() => among<PullRequestAnswer>({ number: integer, html_url: string }));
 
-export const pullRequestList: Codec<readonly PullRequestAnswer[]> = list(pullRequestAnswer);
+export const pullRequestList: Codec<readonly PullRequestAnswer[]> = deferred(() => list(pullRequestAnswer));
 
 export interface HostError {
   readonly message: string;
 }
 
 /** What the host sends with a status that is not a success. */
-export const hostError: Codec<HostError> = among<HostError>({ message: string });
+export const hostError: Codec<HostError> = deferred(() => among<HostError>({ message: string }));
 
 // --- what is sent to the host -------------------------------------------------------------
 
@@ -74,7 +76,7 @@ export interface BlobRequest {
   readonly encoding: 'utf-8';
 }
 
-export const blobRequest: Codec<BlobRequest> = fields<BlobRequest>({ content: string, encoding: literal('utf-8') });
+export const blobRequest: Codec<BlobRequest> = deferred(() => fields<BlobRequest>({ content: string, encoding: literal('utf-8') }));
 
 export interface TreeEntry {
   readonly path: string;
@@ -101,10 +103,12 @@ export interface TreeRequest {
   readonly tree: NonEmptyArray<TreeEntry>;
 }
 
-export const treeRequest: Codec<TreeRequest> = fields<TreeRequest>({
-  base_tree: string,
-  tree: nonEmptyList(fields<TreeEntry>({ path: string, mode: literal('100644'), type: literal('blob'), sha: shaOrNull })),
-});
+export const treeRequest: Codec<TreeRequest> = deferred(() =>
+  fields<TreeRequest>({
+    base_tree: string,
+    tree: nonEmptyList(fields<TreeEntry>({ path: string, mode: literal('100644'), type: literal('blob'), sha: shaOrNull })),
+  }),
+);
 
 export interface Signature {
   readonly name: string;
@@ -123,14 +127,14 @@ export interface CommitRequest {
 
 const signature: Codec<Signature> = fields<Signature>({ name: string, email: string, date: string });
 
-export const commitRequest: Codec<CommitRequest> = fields<CommitRequest>({ message: string, tree: string, parents: nonEmptyList(string), author: signature, committer: signature });
+export const commitRequest: Codec<CommitRequest> = deferred(() => fields<CommitRequest>({ message: string, tree: string, parents: nonEmptyList(string), author: signature, committer: signature }));
 
 export interface RefRequest {
   readonly ref: string;
   readonly sha: string;
 }
 
-export const refRequest: Codec<RefRequest> = fields<RefRequest>({ ref: string, sha: string });
+export const refRequest: Codec<RefRequest> = deferred(() => fields<RefRequest>({ ref: string, sha: string }));
 
 export interface PullRequestRequest {
   readonly title: string;
@@ -139,7 +143,7 @@ export interface PullRequestRequest {
   readonly body: string;
 }
 
-export const pullRequestRequest: Codec<PullRequestRequest> = fields<PullRequestRequest>({ title: string, head: string, base: string, body: string });
+export const pullRequestRequest: Codec<PullRequestRequest> = deferred(() => fields<PullRequestRequest>({ title: string, head: string, base: string, body: string }));
 
 // --- redaction of JSON on its way out (X6) ---------------------------------------------------
 

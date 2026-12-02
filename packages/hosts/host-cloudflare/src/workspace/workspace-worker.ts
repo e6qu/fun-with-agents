@@ -167,6 +167,7 @@ export class Workspace extends DurableObject {
       workspaceMount: workspaceMount.value,
       // The compiler's source would not fit in this Worker beside the interpreter (3.8): no TypeScript indexer here.
       typescriptCompiler: none,
+      typescriptLibrary: none,
       stripTypes: programStripper((source) => transformSync(source, { mode: 'strip-only' }).code),
       stackBytes: init.stackBytes,
       send,

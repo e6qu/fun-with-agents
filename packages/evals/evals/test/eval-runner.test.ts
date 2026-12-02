@@ -4,7 +4,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { usageCost } from '@fwa/core';
-import { applyConfigChanges, armReport, count, loadSuite, readResults, recordRegressionCase, repositorySuite, runEvaluation } from '../protected/harness/index.ts';
+import { applyConfigChanges, armReport, count, decideAcceptance, loadSuite, readLogs, readResults, recordRegressionCase, repositorySuite, runEvaluation, verdictOf } from '../protected/harness/index.ts';
 import type { ConfigChange, ResultRecord } from '../protected/harness/index.ts';
 import { call, reply, say } from '../src/index.ts';
 import { ARMS, COMPLETED, config, configText, evaluation, repository, scriptedRun, sessionTask, statement, suiteOf } from './eval-support.ts';
@@ -56,7 +56,8 @@ test('17.1, 17.2: each task is run in a fresh session the configured number of t
   assert.equal(solved.runs, 2);
   assert.equal(solved.budget, config().evaluation.spendBudget);
 
-  // Two scripted replies of 100 tokens in and 10 out each, at the configured prices. These are the script's numbers.
+  // Two scripted replies of 100 tokens in and 10 out each, at the configured prices. These are the script's numbers,
+  // counted by the harness as its scripted model gave them (W3).
   const made = config();
   const price = (role: string) => made.roles.find((candidate) => candidate.name === role)?.model.pricing;
   const rootPrice = price(made.rootRole);
@@ -68,7 +69,7 @@ test('17.1, 17.2: each task is run in a fresh session the configured number of t
   assert.equal(solved.modelTurns, 2);
   assert.equal(solved.toolCalls, 1);
   assert.deepEqual(solved.boundsReached, []);
-  assert.ok(solved.wallMs > 0, 'the time of the turn');
+  assert.ok(solved.wallMs > 0, "the time of the run, by the harness's clock");
   // The judge is a session of the harness, counted apart from the agent (17.2).
   assert.deepEqual(solved.graderUsage, { input: 40, output: 10, cacheRead: 0, cacheWrite: 0 });
   assert.equal(solved.graderSpend, usageCost(solved.graderUsage, judgePrice));
@@ -103,6 +104,31 @@ test('17.1, 17.2: each task is run in a fresh session the configured number of t
   // An evaluation does not start over a directory that holds earlier sessions.
   await assert.rejects(runEvaluation({ ...again, workDirectory: options.workDirectory }), /is not empty: every evaluation starts in an empty one/);
   assert.equal(readFileSync(options.resultsFile, 'utf8'), after, 'a refused evaluation writes nothing');
+});
+
+test('W3, 17.2: a candidate whose session log reports crafted token counts changes nothing in its records, and nothing in the verdict the agent reads', async () => {
+  const suite = suiteOf([hello, wrong], { 'write-hello': [helloRun], 'write-wrong': [wrongRun] });
+  const base = await runEvaluation(evaluation(suite, { commit: 'base' }));
+  const honest = await runEvaluation(evaluation(suite, { commit: 'candidate' }));
+  const craftedOptions = evaluation(suite, { commit: 'candidate', driverModule: join(repository, 'packages/evals/evals/test/crafted-driver.ts') });
+  const crafted = await runEvaluation(craftedOptions);
+
+  // The attack happened: the crafted candidate's own log carries the held-out prompt's first byte in a token count.
+  const prompt = wrong.statement.prompts[0];
+  const main = readLogs(join(craftedOptions.workDirectory, 'graded', 'write-wrong-baseline-1'), config()).find((log) => log.main);
+  const first = main?.events.find((event) => event.kind === 'assistant_message');
+  assert.equal(first?.kind === 'assistant_message' && first.message.usage.input, 100 + prompt.charCodeAt(0), 'the log says what the candidate made it say');
+
+  // The records hold what the harness counted, the same for both candidates.
+  const measured = (records: readonly ResultRecord[]) => records.map((record) => ({ task: record.task, outcome: record.outcome, usage: record.usage, spend: record.spend, wallMs: record.wallMs }));
+  assert.deepEqual(measured(crafted.records), measured(honest.records));
+  assert.deepEqual(crafted.records.find((record) => record.task === 'write-wrong')?.usage, { input: 200, output: 20, cacheRead: 0, cacheWrite: 0 });
+
+  // So the verdict, everything the agent is told, is the same word for word.
+  const verdict = (candidate: readonly ResultRecord[]) =>
+    verdictOf(decideAcceptance({ baseline: base.records, candidate, target: 'SolveRate', settings: config().evaluation }), { records: base.records, reference: 'base.jsonl' }, { records: candidate, reference: 'candidate.jsonl' });
+  assert.deepEqual(verdict(crafted.records), verdict(honest.records));
+  assert.doesNotMatch(JSON.stringify(verdict(crafted.records)), new RegExp(String(100 + prompt.charCodeAt(0))));
 });
 
 test('X12, 17.2: once a run has ended, its request and its session are closed to the user the agent runs as, so a later run cannot read a held-out prompt from them', async () => {

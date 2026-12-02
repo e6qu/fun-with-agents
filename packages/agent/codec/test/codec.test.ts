@@ -6,6 +6,7 @@ import {
   boolean,
   brandedText,
   conformsTo,
+  deferred,
   fields,
   integer,
   list,
@@ -53,6 +54,23 @@ test('binary payloads survive as base64', () => {
   const parsed = parseJson(payload, text);
   assert.ok(parsed.ok);
   assert.deepEqual(parsed.value, value);
+});
+
+test('3.8: a deferred codec is built once, at its first use, and its shape is the built one', () => {
+  let built = 0;
+  const point = deferred(() => {
+    built += 1;
+    return fields<{ readonly x: number }>({ x: integer });
+  });
+  assert.equal(built, 0);
+  assert.deepEqual(parseJson(point, '{"x":1}'), { ok: true, value: { x: 1 } });
+  assert.equal(point.encode({ x: 2 }), '{"x":2}');
+  assert.equal(point.shape.kind, 'Fields');
+  assert.equal(built, 1);
+  const broken = deferred<number>(() => {
+    throw new Error('this codec cannot be built');
+  });
+  assert.throws(() => broken.read(1, '$'), /cannot be built/);
 });
 
 test('malformed input yields a typed error naming the path', () => {

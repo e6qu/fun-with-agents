@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -29,15 +29,21 @@ function fwa(args: readonly string[]): { readonly status: number | null; readonl
 }
 
 test('a named sandbox is made, listed, stopped and started from the command line, and a session opened with --sandbox joins it (section 28)', () => {
-  const sandboxes = join(tempDirectory('cli-sandbox'), 'sandboxes');
+  const directory = tempDirectory('cli-sandbox');
+  const sandboxes = join(directory, 'sandboxes');
   const where = ['--sandboxes', sandboxes];
   const session = ['--config', CONFIG, '--dir', join(tempDirectory('cli-sandbox-session'), 'session'), '--sandbox', 'cli', ...where];
-  const made = fwa(['sandbox', 'create', 'cli', ...where, '--config', REALM]);
-  assert.equal(made.status, 0, made.stderr);
+  // The example's realm settings with a shorter idle stop: should this test be killed before its own stop runs, the
+  // sandbox it started ends by itself within two minutes. No step here leaves the sandbox with no session that long.
+  const realm = join(directory, 'sandbox.json');
+  writeFileSync(realm, JSON.stringify({ ...(JSON.parse(readFileSync(REALM, 'utf8')) as object), sandboxIdleStopMs: 120_000 }));
   try {
+    // Made inside the try: a create that fails or times out after starting the process still has it stopped below.
+    const made = fwa(['sandbox', 'create', 'cli', ...where, '--config', realm]);
+    assert.equal(made.status, 0, made.stderr);
     assert.match(made.stdout, /sandbox "cli" is made and running/);
-    assert.equal(fwa(['sandbox', 'create', 'cli', ...where, '--config', REALM]).status, 1, 'a sandbox is made once');
-    assert.match(fwa(['sandbox', 'create', '../out', ...where, '--config', REALM]).stderr, /is not a sandbox name/);
+    assert.equal(fwa(['sandbox', 'create', 'cli', ...where, '--config', realm]).status, 1, 'a sandbox is made once');
+    assert.match(fwa(['sandbox', 'create', '../out', ...where, '--config', realm]).stderr, /is not a sandbox name/);
 
     // A session opened in it: its log says it joined; the sandbox then knows it, though it has gone again.
     const joined = fwa(['record', ...session, RECORD]);
@@ -87,6 +93,8 @@ test('a named sandbox is made, listed, stopped and started from the command line
     assert.equal(again.stdout, first.stdout, 'the session joins as the member it was, and is not told it joined twice');
   } finally {
     fwa(['sandbox', 'stop', 'cli', ...where]);
+    // Whether or not the stop reached it: a sandbox's process whose records are gone ends within five seconds.
+    rmSync(sandboxes, { recursive: true, force: true });
   }
 });
 
@@ -107,9 +115,9 @@ test("29.2: `sandbox create` takes a file of the realm settings alone: a session
   const where = ['--sandboxes', join(directory, 'sandboxes')];
   const whole = fwa(['sandbox', 'create', 'whole', ...where, '--config', CONFIG]);
   assert.equal(whole.status, 1);
-  assert.match(whole.stderr, /"roles" is not one of the realm settings, and this file takes only those: processKillGraceMs, filesystem, workingDirectory/);
+  assert.match(whole.stderr, /"roles" is not one of the realm settings, and this file takes only those: processKillGraceMs, filesystem, workingDirectory, sandboxIdleStopMs/);
   const realm = JSON.parse(readFileSync(REALM, 'utf8')) as { [key: string]: { [key: string]: unknown } };
-  for (const [section, key] of [['processKillGraceMs', ''], ['filesystem', ''], ['workingDirectory', ''], ['filesystem', 'pageCacheBytes'], ['filesystem', 'maxLayerDepth']] as const) {
+  for (const [section, key] of [['processKillGraceMs', ''], ['filesystem', ''], ['workingDirectory', ''], ['filesystem', 'pageCacheBytes'], ['filesystem', 'maxLayerDepth'], ['sandboxIdleStopMs', '']] as const) {
     const missing = structuredClone(realm);
     if (key === '') delete missing[section];
     else delete missing[section]?.[key];

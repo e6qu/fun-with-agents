@@ -427,7 +427,7 @@ export class Project {
       // The host directory is the user's and may change under the import: what goes in is what was listed.
       const hash = hashBytes(bytes);
       if (hash !== entry.hash) return err(`${entry.path} changed while it was being imported`);
-      const reply = await this.host.workspace.fs({ kind: 'Write', layer, path: path.value, content: { mediaType: OCTET_STREAM, bytes }, mode: 'CreateOrOverwrite' });
+      const reply = await this.host.workspace.fs({ kind: 'Write', layer, path: path.value, content: { mediaType: OCTET_STREAM, bytes }, mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } });
       if (reply.kind === 'FsFailed') return err(`${entry.path}: ${describeFsError(reply.error)}`);
     }
     return ok(null);

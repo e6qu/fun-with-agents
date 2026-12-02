@@ -4,8 +4,8 @@
 // correctly after a restart.
 
 import { CallId, TokenCount, err, jsonPayload, ok } from '@fwa/core';
-import type { AssistantPart, ModelRequest, ProviderName } from '@fwa/core';
-import type { ModelProvider } from '@fwa/ports';
+import type { AssistantMessage, AssistantPart, ModelRequest, ProviderName } from '@fwa/core';
+import type { ModelCallContext, ModelProvider } from '@fwa/ports';
 
 export type ScriptedPart = { readonly say: string } | { readonly call: string; readonly tool: string; readonly args: string };
 
@@ -48,6 +48,66 @@ const COMPACTED = 'Earlier history was compacted.';
 /** The same, after a handoff. */
 const HANDED_OFF = 'Earlier work was handed off';
 
+/** What the scripted judge answers when it is told nothing else. */
+export const PASSING_JUDGE = 'VERDICT: PASS\nThe scripted judge passes whatever it is shown.';
+/** The summary a scripted model writes when the context is compacted. */
+export const SCRIPTED_SUMMARY = 'Goal: scripted. Decisions: none. Files touched: none. Open work: none. State: none.';
+/** The token counts a scripted model reports for a judgment and for a summary, and the output of every turn. */
+export const SCRIPTED_USAGE = { judge: { input: 40, output: 10 }, summary: { input: 50, output: 20 }, turnOutput: 10 } as const;
+
+/** Where a request stands in a script: how many replies it already holds, and whether its context was compacted. */
+export interface ScriptPosition {
+  readonly turn: number;
+  readonly compacted: boolean;
+}
+
+/** The position of a request. The count of assistant messages starts again after a compaction, so the replies do too. */
+export function positionOf(request: ModelRequest): ScriptPosition {
+  return {
+    turn: request.items.filter((item) => item.kind === 'Assistant').length,
+    compacted: request.items.some((item) => item.kind === 'Note' && (item.text.startsWith(COMPACTED) || item.text.startsWith(HANDED_OFF))),
+  };
+}
+
+/** The agent a request is for, as its system prompt names it, for scripts by agent. */
+export function agentNamedIn(system: string): string | undefined {
+  const match = /running on the \S+ host as agent "([^"]+)"/.exec(system);
+  return match === null ? undefined : match[1];
+}
+
+/** The reply a script gives at a position, or why it has none. */
+export function replyAt(
+  script: readonly ScriptedReply[],
+  afterCompaction: readonly ScriptedReply[],
+  position: ScriptPosition,
+): { readonly ok: true; readonly value: ScriptedReply } | { readonly ok: false; readonly error: string } {
+  const scripted = (position.compacted ? afterCompaction : script)[position.turn];
+  return scripted === undefined ? { ok: false, error: `the script has no reply number ${position.turn + 1}` } : { ok: true, value: scripted };
+}
+
+/** A scripted reply as the model's message: text is streamed as it is said, and each call is parsed by the session. */
+export function assistantMessage(parts: readonly ScriptedPart[], usage: { readonly input: number; readonly output: number }, context: ModelCallContext): AssistantMessage {
+  const said: AssistantPart[] = [];
+  let calls = 0;
+  for (const part of parts) {
+    if ('say' in part) {
+      context.onDelta(part.say);
+      said.push({ kind: 'Text', text: part.say });
+    } else {
+      const id = CallId.parse(part.call);
+      if (!id.ok) throw new Error(`script: bad call id ${part.call}`);
+      const args = jsonPayload(part.args);
+      said.push({ kind: 'ToolUse', call: id.value, name: part.tool, args, invocation: context.parseToolCall(part.tool, args) });
+      calls++;
+    }
+  }
+  return {
+    parts: said,
+    stop: calls > 0 ? { kind: 'ToolUse' } : { kind: 'EndTurn' },
+    usage: { input: tokens(usage.input), output: tokens(usage.output), cacheRead: tokens(0), cacheWrite: tokens(0) },
+  };
+}
+
 /**
  * `afterCompaction` is the script used once the context has been compacted: the
  * count of assistant messages starts again there, so the replies do too.
@@ -56,7 +116,7 @@ export function scriptedProvider(
   name: ProviderName,
   script: readonly ScriptedReply[],
   afterCompaction: readonly ScriptedReply[] = [],
-  judge: (request: ModelRequest) => string = () => 'VERDICT: PASS\nThe scripted judge passes whatever it is shown.',
+  judge: (request: ModelRequest) => string = () => PASSING_JUDGE,
 ): Scripted {
   const requests: ModelRequest[] = [];
   return {
@@ -65,45 +125,11 @@ export function scriptedProvider(
       name,
       call: async (request, context) => {
         requests.push(request);
-        if (request.purpose === 'Judge') {
-          return ok({
-            parts: [{ kind: 'Text', text: judge(request) }],
-            stop: { kind: 'EndTurn' },
-            usage: { input: tokens(40), output: tokens(10), cacheRead: tokens(0), cacheWrite: tokens(0) },
-          });
-        }
-        if (request.purpose === 'Summary') {
-          return ok({
-            parts: [{ kind: 'Text', text: 'Goal: scripted. Decisions: none. Files touched: none. Open work: none. State: none.' }],
-            stop: { kind: 'EndTurn' },
-            usage: { input: tokens(50), output: tokens(20), cacheRead: tokens(0), cacheWrite: tokens(0) },
-          });
-        }
-        const turn = request.items.filter((item) => item.kind === 'Assistant').length;
-        const compacted = request.items.some((item) => item.kind === 'Note' && (item.text.startsWith(COMPACTED) || item.text.startsWith(HANDED_OFF)));
-        const scripted = (compacted ? afterCompaction : script)[turn];
-        if (scripted === undefined) {
-          return err({ kind: 'ProviderError', status: 500, detail: `the script has no reply number ${turn + 1}`, retried: 0 });
-        }
-        const parts: AssistantPart[] = [];
-        let calls = 0;
-        for (const part of scripted.parts) {
-          if ('say' in part) {
-            context.onDelta(part.say);
-            parts.push({ kind: 'Text', text: part.say });
-          } else {
-            const id = CallId.parse(part.call);
-            if (!id.ok) throw new Error(`script: bad call id ${part.call}`);
-            const args = jsonPayload(part.args);
-            parts.push({ kind: 'ToolUse', call: id.value, name: part.tool, args, invocation: context.parseToolCall(part.tool, args) });
-            calls++;
-          }
-        }
-        return ok({
-          parts,
-          stop: calls > 0 ? { kind: 'ToolUse' } : { kind: 'EndTurn' },
-          usage: { input: tokens(scripted.inputTokens), output: tokens(10), cacheRead: tokens(0), cacheWrite: tokens(0) },
-        });
+        if (request.purpose === 'Judge') return ok(assistantMessage([{ say: judge(request) }], SCRIPTED_USAGE.judge, context));
+        if (request.purpose === 'Summary') return ok(assistantMessage([{ say: SCRIPTED_SUMMARY }], SCRIPTED_USAGE.summary, context));
+        const scripted = replyAt(script, afterCompaction, positionOf(request));
+        if (!scripted.ok) return err({ kind: 'ProviderError', status: 500, detail: scripted.error, retried: 0 });
+        return ok(assistantMessage(scripted.value.parts, { input: scripted.value.inputTokens, output: SCRIPTED_USAGE.turnOutput }, context));
       },
     },
   };
@@ -128,8 +154,7 @@ export function scriptedProviderByAgent(
       call: async (request, context) => {
         requests.push(request);
         if (request.purpose === 'Judge') return judging.provider.call(request, context);
-        const match = /running on the \S+ host as agent "([^"]+)"/.exec(request.system);
-        const agent = match === null ? undefined : match[1];
+        const agent = agentNamedIn(request.system);
         const scripted = agent === undefined ? undefined : providers.get(agent);
         if (scripted === undefined) return err({ kind: 'ProviderError', status: 500, detail: `there is no script for agent ${String(agent)}`, retried: 0 });
         return scripted.provider.call(request, context);
@@ -151,7 +176,7 @@ export function respondingProvider(name: ProviderName, steps: readonly ((request
     provider: {
       name,
       call: (request, context) => {
-        const turn = request.items.filter((item) => item.kind === 'Assistant').length;
+        const { turn } = positionOf(request);
         const step = steps[turn];
         if (step !== undefined && request.purpose !== 'Judge' && request.purpose !== 'Summary') replies[turn] = step(request);
         return scripted.provider.call(request, context);

@@ -131,6 +131,17 @@ export interface ChildRecord {
   readonly status: ChildStatus;
 }
 
+/**
+ * What the agent knows of one file in its layer, for read before write (PJ5):
+ * the content it last read or wrote itself, and whether a change it did not
+ * make that way has been seen since, and whose.
+ */
+export interface FileRecord {
+  readonly path: WorkspacePath;
+  readonly hash: Sha256;
+  readonly changed: { readonly kind: 'NotChanged' } | { readonly kind: 'ChangedBy'; readonly tool: string; readonly seq: EventSeq };
+}
+
 export interface Epoch {
   readonly index: number;
   /** The first event the model is shown verbatim in this epoch. */
@@ -174,6 +185,8 @@ export interface AgentState {
    * yet (A2). A turn does not end, and a summary does not cut, while this is set.
    */
   readonly unseen: { readonly kind: 'None' } | { readonly kind: 'Since'; readonly seq: EventSeq };
+  /** The files the agent has read or written in its layer (PJ5). Emptied when the layer is rewound, or the user moves the workspace. */
+  readonly files: readonly FileRecord[];
   /** The user turn whose opening layer was last sealed (30.4): a root agent seals each turn's once. */
   readonly snapshotTurn: number;
   /** When the last turn snapshot was asked for, as logged: what `Interval` measures from (30.4). */

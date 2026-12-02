@@ -8,6 +8,7 @@
 // ends, or in a named sandbox that other sessions may share (section 28).
 
 import { mkdirSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { none, some } from '@fwa/core';
@@ -203,7 +204,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
       }),
     profile: RUN_TIME_PROFILE,
     quickjs: some(await compileQuickJs(readFileSync(quickjsPath))),
-    pyodideLock: readFileSync(join(pyodide, 'pyodide-lock.json'), 'utf8'),
+    pyodideLock: () => readFile(join(pyodide, 'pyodide-lock.json'), 'utf8'),
     openWorkspace,
     timers: nodeTimers,
     providers: options.providers,

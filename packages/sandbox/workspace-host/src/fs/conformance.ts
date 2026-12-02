@@ -6,10 +6,13 @@
 
 import {
   Count,
+  err,
   hashBytes,
   LayerId,
   Millis,
   OCTET_STREAM,
+  ok,
+  parseUnifiedDiff,
   TEXT_PLAIN,
   textPayload,
   utf8Decode,
@@ -19,14 +22,18 @@ import {
 import type {
   EntryInfo,
   FileChange,
+  FilePatch,
   FsError,
   FsReply,
+  NonEmptyArray,
+  PathGuard,
   Payload,
   ReadRange,
   Retention,
   Sha256,
   SnapshotState,
   SyncFsResult,
+  WriteGuard,
   WriteMode,
 } from '@fwa/core';
 import { chunkLengths, contentHash, hashContent, subtreeFs } from '@fwa/workspace-core';
@@ -225,7 +232,7 @@ function start(makeStore: () => ConformanceStore, limits: Limits): Fixture {
 }
 
 function write(fs: WorkspaceFs, layer: LayerId, path: string, content: string, mode: WriteMode = 'CreateOrOverwrite'): FsReply {
-  return fs.handle({ kind: 'Write', layer, path: p(path), content: textPayload(content), mode });
+  return fs.handle({ kind: 'Write', layer, path: p(path), content: textPayload(content), mode, guard: { kind: 'Unguarded' } });
 }
 
 function put(fs: WorkspaceFs, layer: LayerId, path: string, content: string): FileChange {
@@ -465,7 +472,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     put(fs, root, '/t', 'one\n');
     mkdir(fs, root, '/d');
     expectReply(
-      fs.handle({ kind: 'Write', layer: root, path: p('/bin'), content: binaryPayload(Uint8Array.of(0xff, 0xfe, 10, 0x80)), mode: 'Create' }),
+      fs.handle({ kind: 'Write', layer: root, path: p('/bin'), content: binaryPayload(Uint8Array.of(0xff, 0xfe, 10, 0x80)), mode: 'Create', guard: { kind: 'Unguarded' } }),
       'Written',
     );
     expectError(read(fs, root, '/t', { kind: 'Lines', from: 0, count: 1 }), 'InvalidRange');
@@ -484,7 +491,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     const { fs, root } = start(makeStore, ROOMY);
     const before = put(fs, root, '/e', 'a b a\n');
     const one = expectReply(
-      fs.handle({ kind: 'Edit', layer: root, path: p('/e'), find: 'b', replace: 'B$&', occurrence: 'ExactlyOne' }),
+      fs.handle({ kind: 'Edit', layer: root, path: p('/e'), find: 'b', replace: 'B$&', occurrence: 'ExactlyOne', guard: { kind: 'Unguarded' } }),
       'Edited',
     );
     equal(one.replacements, 1, 'replacements');
@@ -492,7 +499,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     equal(one.change.kind, 'Modified', 'change kind');
     if (one.change.kind === 'Modified' && before.kind === 'Added') equal(one.change.before, before.hash, 'hash before');
     const all = expectReply(
-      fs.handle({ kind: 'Edit', layer: root, path: p('/e'), find: 'a', replace: 'xy', occurrence: 'All' }),
+      fs.handle({ kind: 'Edit', layer: root, path: p('/e'), find: 'a', replace: 'xy', occurrence: 'All', guard: { kind: 'Unguarded' } }),
       'Edited',
     );
     equal(all.replacements, 2, 'replacements');
@@ -502,15 +509,93 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
   add('Edit fails on no match, ambiguity, empty find and non-text', () => {
     const { fs, root } = start(makeStore, ROOMY);
     put(fs, root, '/e', 'a b a\n');
-    fs.handle({ kind: 'Write', layer: root, path: p('/bin'), content: binaryPayload(Uint8Array.of(0xc0, 0x20)), mode: 'Create' });
+    fs.handle({ kind: 'Write', layer: root, path: p('/bin'), content: binaryPayload(Uint8Array.of(0xc0, 0x20)), mode: 'Create', guard: { kind: 'Unguarded' } });
     const edit = (path: string, find: string, occurrence: 'ExactlyOne' | 'All'): FsReply =>
-      fs.handle({ kind: 'Edit', layer: root, path: p(path), find, replace: 'z', occurrence });
+      fs.handle({ kind: 'Edit', layer: root, path: p(path), find, replace: 'z', occurrence, guard: { kind: 'Unguarded' } });
     equal(expectError(edit('/e', 'q', 'All'), 'EditNoMatch').path, '/e', 'no match');
     equal(expectError(edit('/e', 'a', 'ExactlyOne'), 'EditAmbiguous').matches, 2, 'ambiguous');
     expectError(edit('/e', '', 'All'), 'InvalidPattern');
     equal(expectError(edit('/bin', 'a', 'All'), 'NotText').path, '/bin', 'binary');
     equal(expectError(edit('/nope', 'a', 'All'), 'NotFound').path, '/nope', 'missing');
     equal(readText(fs, root, '/e'), 'a b a\n', 'failed edits changed nothing');
+  });
+
+  // ---- read before write (PJ5) and patches (PJ4)
+
+  add('a guarded write or edit of an existing file needs the hash the agent read; a new file needs none', () => {
+    const { fs, root } = start(makeStore, ROOMY);
+    put(fs, root, '/g', 'one\n');
+    const read = expectedHash(utf8Encode('one\n'));
+    const guarded = (guard: WriteGuard, path = '/g'): FsReply =>
+      fs.handle({ kind: 'Write', layer: root, path: p(path), content: textPayload('two\n'), mode: 'CreateOrOverwrite', guard });
+    equal(expectError(guarded({ kind: 'Unread' }), 'NotReadBeforeWrite').path, '/g', 'not read');
+    expectReply(guarded({ kind: 'Unread' }, '/new'), 'Written');
+    const stale = expectError(guarded({ kind: 'ReadAs', hash: expectedHash(utf8Encode('zero\n')) }), 'ChangedSinceRead');
+    equal([stale.path, stale.current], ['/g', read], 'the refusal names the file and its hash now');
+    const edit = (guard: WriteGuard): FsReply =>
+      fs.handle({ kind: 'Edit', layer: root, path: p('/g'), find: 'one', replace: 'uno', occurrence: 'ExactlyOne', guard });
+    expectError(edit({ kind: 'Unread' }), 'NotReadBeforeWrite');
+    equal(readText(fs, root, '/g'), 'one\n', 'refused writes changed nothing');
+    expectReply(edit({ kind: 'ReadAs', hash: read }), 'Edited');
+    equal(readText(fs, root, '/g'), 'uno\n', 'the edit with the right hash applied');
+  });
+
+  const patchOf = (diff: string): NonEmptyArray<FilePatch> => {
+    const parsed = parseUnifiedDiff(diff, (path) => (WorkspacePath.is(`/${path}`) ? ok(p(`/${path}`)) : err(`bad path ${path}`)));
+    if (!parsed.ok) fail(parsed.error);
+    return parsed.value;
+  };
+  const applyPatch = (fs: WorkspaceFs, layer: LayerId, diff: string, guards: readonly PathGuard[]): FsReply => {
+    const files = patchOf(diff);
+    return fs.handle({ kind: 'Patch', layer, files, guards });
+  };
+  const fresh = (path: string, content: string): PathGuard => ({ path: p(path), guard: { kind: 'ReadAs', hash: expectedHash(utf8Encode(content)) } });
+
+  add('a patch creates, deletes, renames and modifies files in one request', () => {
+    const { fs, root } = start(makeStore, ROOMY);
+    put(fs, root, '/m.txt', 'a\nb\nc\n');
+    put(fs, root, '/gone.txt', 'bye\n');
+    put(fs, root, '/old.txt', 'x\ny\n');
+    const diff = [
+      '--- a/m.txt', '+++ b/m.txt', '@@ -1,3 +1,3 @@', ' a', '-b', '+B', ' c',
+      '--- /dev/null', '+++ b/dir/new.txt', '@@ -0,0 +1 @@', '+fresh',
+      '--- a/gone.txt', '+++ /dev/null', '@@ -1 +0,0 @@', '-bye',
+      'diff --git a/old.txt b/moved/old.txt', 'rename from old.txt', 'rename to moved/old.txt',
+      '--- a/old.txt', '+++ b/moved/old.txt', '@@ -1,2 +1,2 @@', ' x', '-y', '+why',
+    ].join('\n');
+    const guards = [fresh('/m.txt', 'a\nb\nc\n'), fresh('/gone.txt', 'bye\n'), fresh('/old.txt', 'x\ny\n')];
+    const patched = expectReply(applyPatch(fs, root, diff, guards), 'Patched');
+    equal(readText(fs, root, '/m.txt'), 'a\nB\nc\n', 'modified');
+    equal(readText(fs, root, '/dir/new.txt'), 'fresh\n', 'created, with its directory');
+    check(!exists(fs, root, '/gone.txt') && !exists(fs, root, '/old.txt'), 'deleted and renamed away');
+    equal(readText(fs, root, '/moved/old.txt'), 'x\nwhy\n', 'renamed and changed');
+    const moved = patched.changes.find((change) => change.path === '/moved/old.txt');
+    equal(moved, { kind: 'Added', path: '/moved/old.txt', hash: expectedHash(utf8Encode('x\nwhy\n')) }, 'the renamed file is reported with its new content');
+    equal(patched.changes.map((change) => `${change.kind} ${change.path}`).sort(), [
+      'Added /dir/new.txt', 'Added /moved/old.txt', 'DirectoryAdded /dir', 'DirectoryAdded /moved', 'Modified /m.txt', 'Removed /gone.txt', 'Removed /old.txt',
+    ], 'changes');
+  });
+
+  add('a patch with a hunk that does not apply, or a file not read, changes nothing', () => {
+    const { fs, root } = start(makeStore, ROOMY);
+    put(fs, root, '/one.txt', '1\n2\n');
+    put(fs, root, '/two.txt', 'a\nb\n');
+    const diff = [
+      '--- /dev/null', '+++ b/made/new.txt', '@@ -0,0 +1 @@', '+n',
+      '--- a/one.txt', '+++ b/one.txt', '@@ -1,2 +1,2 @@', ' 1', '-2', '+two',
+      '--- a/two.txt', '+++ b/two.txt', '@@ -1 +1 @@', '-a', '+A', '@@ -5 +5 @@', '-q', '+Q',
+    ].join('\n');
+    const guards = [fresh('/one.txt', '1\n2\n'), fresh('/two.txt', 'a\nb\n')];
+    const failed = expectError(applyPatch(fs, root, diff, guards), 'PatchFailed');
+    equal([failed.path, failed.hunk], ['/two.txt', 2], 'the failure names the file and the hunk');
+    equal(readText(fs, root, '/one.txt'), '1\n2\n', 'the file before it is unchanged');
+    check(!exists(fs, root, '/made'), 'nothing was created');
+    const unread = expectError(applyPatch(fs, root, diff, [fresh('/one.txt', '1\n2\n')]), 'NotReadBeforeWrite');
+    equal(unread.path, '/two.txt', 'a file with no guard counts as not read');
+    expectError(applyPatch(fs, root, ['--- /dev/null', '+++ b/one.txt', '@@ -0,0 +1 @@', '+x'].join('\n'), []), 'AlreadyExists');
+    const deleting = ['--- a/one.txt', '+++ /dev/null', '@@ -1 +0,0 @@', '-1'].join('\n');
+    equal(expectError(applyPatch(fs, root, deleting, guards), 'PatchFailed').path, '/one.txt', 'a delete that leaves lines');
+    check(exists(fs, root, '/one.txt'), 'and the file is still there');
   });
 
   add('List walks to the asked depth in path order', () => {
@@ -578,7 +663,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     put(fs, root, '/src/a.ts', 'const one = 1;\nconst TWO = 2;\r\nlet three = 3;');
     put(fs, root, '/src/b.md', 'one more\n');
     put(fs, root, '/top.ts', 'const top = one;\n');
-    fs.handle({ kind: 'Write', layer: root, path: p('/src/bin'), content: binaryPayload(Uint8Array.of(111, 110, 101, 10, 0xff)), mode: 'Create' });
+    fs.handle({ kind: 'Write', layer: root, path: p('/src/bin'), content: binaryPayload(Uint8Array.of(111, 110, 101, 10, 0xff)), mode: 'Create', guard: { kind: 'Unguarded' } });
 
     const found = expectReply(grep(fs, root, { base: '/', pattern: 'const \\w+ =' }), 'Grepped');
     equal(
@@ -685,7 +770,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     const requests: readonly FsReply[] = [
       read(fs, ghost, '/a'),
       write(fs, ghost, '/a', 'x'),
-      fs.handle({ kind: 'Edit', layer: ghost, path, find: 'a', replace: 'b', occurrence: 'All' }),
+      fs.handle({ kind: 'Edit', layer: ghost, path, find: 'a', replace: 'b', occurrence: 'All', guard: { kind: 'Unguarded' } }),
       fs.handle({ kind: 'List', layer: ghost, path, depth: count(1) }),
       fs.handle({ kind: 'Glob', layer: ghost, base: path, pattern: '*' }),
       grep(fs, ghost, { base: '/', pattern: 'x' }),
@@ -718,7 +803,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     seal(fs, root);
     const replies: readonly FsReply[] = [
       write(fs, root, '/b', 'x'),
-      fs.handle({ kind: 'Edit', layer: root, path: p('/a'), find: 'x', replace: 'y', occurrence: 'All' }),
+      fs.handle({ kind: 'Edit', layer: root, path: p('/a'), find: 'x', replace: 'y', occurrence: 'All', guard: { kind: 'Unguarded' } }),
       fs.handle({ kind: 'MakeDirectory', layer: root, path: p('/e') }),
       fs.handle({ kind: 'Remove', layer: root, path: p('/a'), recursive: false }),
       fs.handle({ kind: 'Move', layer: root, from: p('/a'), to: p('/b') }),
@@ -1055,7 +1140,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     const { fs, root, store } = start(makeStore, ROOMY);
     const body = pattern(5 * MAX_CHUNK, 3);
     const writeBinary = (path: string, bytes: Uint8Array): void => {
-      expectReply(fs.handle({ kind: 'Write', layer: root, path: p(path), content: binaryPayload(bytes), mode: 'CreateOrOverwrite' }), 'Written');
+      expectReply(fs.handle({ kind: 'Write', layer: root, path: p(path), content: binaryPayload(bytes), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } }), 'Written');
     };
     writeBinary('/one', body);
     const chunks = distinctChunks(body);
@@ -1432,7 +1517,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     for (let turn = 0; turn < 7; turn++) {
       const body = pattern(size, 100 + turn);
       versions.push(body);
-      expectReply(fs.handle({ kind: 'Write', layer, path: p('/big'), content: binaryPayload(body), mode: 'CreateOrOverwrite' }), 'Written');
+      expectReply(fs.handle({ kind: 'Write', layer, path: p('/big'), content: binaryPayload(body), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } }), 'Written');
       const reply = retained(fs, layer, retention);
       sealed.push(reply.sealed);
       layer = reply.opened;
@@ -1486,12 +1571,12 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     const fixture = start(makeStore, ROOMY);
     const { fs, root } = fixture;
     const body = pattern(6 * MAX_CHUNK + 123, 21);
-    expectReply(fs.handle({ kind: 'Write', layer: root, path: p('/big'), content: binaryPayload(body), mode: 'Create' }), 'Written');
+    expectReply(fs.handle({ kind: 'Write', layer: root, path: p('/big'), content: binaryPayload(body), mode: 'Create', guard: { kind: 'Unguarded' } }), 'Written');
     put(fs, root, '/small', 'small');
     const top = snapshot(fs, root, 's').opened;
     const changed = body.slice();
     changed[100] = 7;
-    expectReply(fs.handle({ kind: 'Write', layer: top, path: p('/big'), content: binaryPayload(changed), mode: 'Overwrite' }), 'Written');
+    expectReply(fs.handle({ kind: 'Write', layer: top, path: p('/big'), content: binaryPayload(changed), mode: 'Overwrite', guard: { kind: 'Unguarded' } }), 'Written');
     const other: Chunking = { minBytes: 2048, averageBytes: 8192, maxBytes: 32_768 };
     const second = fixture.reopen();
     const reopened = WorkspaceFs.open({ ...fixture.optionsFor(second), chunking: other });

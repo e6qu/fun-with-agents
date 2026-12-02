@@ -7,7 +7,7 @@
 // from the shell or as a program of their own.
 
 import { APPLICATION_JSON, Millis, WorkspacePath, describeDenial, describeFsError, jsonPayload, none, programMayWrite, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
-import type { EntryInfo, ExecRequest, ExecutionId, FileChange, FsError, HostCallResult, Option, Payload, ProcessEnd, ProgramAccess, Sha256, SyncFs, SyncFsResult } from '@fwa/core';
+import type { EntryInfo, ExecRequest, ExecutionId, FileChange, FsError, HostCallResult, Option, Payload, ProcessEnd, ProgramAccess, Sha256, SyncFs, SyncFsResult, TypecheckTarget } from '@fwa/core';
 import { parseJson, string, list } from '@fwa/codec';
 import { encodeHostReturn } from '@fwa/codemode';
 import { testReportCodec, writeTestReport } from './test-report.ts';
@@ -21,6 +21,7 @@ import type { HostCallSettlement, StreamAnswer, WasiProgram, WasmModule } from '
 import { beneath, rebasePath, subtreeFs } from '@fwa/workspace-core';
 import { LimitHit, put, runShell } from '../shell/shell.ts';
 import { TEST_RUNNER_PROGRAM } from './test-runner.ts';
+import { TYPECHECK_PROGRAM, TYPESCRIPT_LIBRARY_FILE } from './typecheck.ts';
 import type { ShellTool, Sink } from '../shell/shell.ts';
 import type { WorkspaceFs } from '../fs/workspace-fs.ts';
 import { SHARED_LIBRARIES } from './wheels.ts';
@@ -59,6 +60,12 @@ export interface ProcessRunnerOptions {
    * Absent on a host without that indexer; asking for it there is an error (P7).
    */
   readonly typescriptCompiler: Option<() => string>;
+  /**
+   * The compiler's library files (lib.es2023.d.ts and the rest), by file
+   * name, for the type checker (30.3): none for a name the host does not
+   * have. Absent on a host that does not check types.
+   */
+  readonly typescriptLibrary: Option<(fileName: string) => Option<string>>;
   /**
    * The WASI tools of this host, by command name (D5, 7.4): the bytes of each
    * binary, which the host has checked against its pinned hash. A tool is
@@ -462,6 +469,115 @@ export class ProcessRunner {
         return this.runWasiProgram(request, program.tool, program.args, program.stdin);
       case 'Tests':
         return this.runTests(request, program.root, program.files);
+      case 'Typecheck':
+        return this.runTypecheck(request, program.target, program.maxFiles, program.maxDiagnostics);
+    }
+  }
+
+  /**
+   * The TypeScript type check (30.3): the compiler is loaded into a fresh
+   * engine, then the checker, which reads each file it needs through a
+   * synchronous host call: `read` and `entries` for the workspace, with the
+   * caller's path rules, and `library` for the compiler's own declaration
+   * files. It writes nothing. Its answer is handed back unparsed, as the
+   * program's value: the agent side parses it.
+   */
+  private runTypecheck(request: ExecRequest, target: TypecheckTarget, maxFiles: number, maxDiagnostics: number): ProcessDone {
+    const { options } = this;
+    const limits = request.limits;
+    const deadline = options.now() + limits.wallMs;
+    // What the compiler logs, if anything: a check reports through its answer, not its output.
+    let logged = '';
+    const done = (end: ProcessEnd, value: Option<string>): ProcessDone => ({ end, stdout: NO_OUTPUT, stderr: utf8Encode(logged.slice(0, limits.outputBytes)), value, changes: [] });
+    if (options.typescriptCompiler.kind === 'None' || options.typescriptLibrary.kind === 'None') return done({ kind: 'Killed', detail: 'this host has no TypeScript compiler to check types with' }, none);
+    if (options.quickjs.kind === 'None') return done({ kind: 'Killed', detail: 'this host has no JavaScript executor' }, none);
+    const library = options.typescriptLibrary.value;
+    const fs = this.indexerView(request);
+    const running: Running = { execution: request.execution, pending: new Map(), returned: new Map(), nextOrder: 0, wake: () => undefined, killed: false };
+    this.running = running;
+    // Module resolution looks in several places for each import: a generous bound on host calls, past the bound on files.
+    const maxCalls = maxFiles * 50 + 1_000;
+    let calls = 0;
+    const answer = (value: unknown): { readonly kind: 'Returned'; readonly json: string } => ({ kind: 'Returned', json: JSON.stringify(value) });
+    const engine = QuickJs.instantiate(
+      options.quickjs.value,
+      { memoryBytes: limits.memoryBytes, stackBytes: options.stackBytes },
+      {
+        shouldInterrupt: () => (running.killed || options.now() > deadline ? 'Interrupt' : 'Continue'),
+        callSync: (name, argsJson) => {
+          const args = parseJson(list(string), argsJson);
+          const asked = args.ok ? args.value[0] : undefined;
+          if (asked === undefined) return { kind: 'Threw', message: `${name} takes one string` };
+          calls += 1;
+          if (calls > maxCalls) return { kind: 'Threw', message: 'the check looked for more files than it may' };
+          if (name === 'library') {
+            const found = TYPESCRIPT_LIBRARY_FILE.test(asked) ? library(asked) : none;
+            return answer(found.kind === 'Some' ? { kind: 'Text', text: found.value } : { kind: 'Unreadable' });
+          }
+          const path = WorkspacePath.parse(asked);
+          // A relative or malformed name is no file of the workspace.
+          if (!path.ok) return answer({ kind: 'Unreadable' });
+          if (name === 'read') {
+            const source = sourceFor(fs, path.value);
+            return answer(source.kind === 'Source' ? { kind: 'Text', text: source.text } : { kind: 'Unreadable' });
+          }
+          if (name === 'entries') {
+            const listed = fs.list(path.value);
+            if (!listed.ok) {
+              failOnHostFault(listed.error);
+              return answer({ kind: 'Missing' });
+            }
+            const named = (kind: EntryInfo['kind']): string[] => listed.value.filter((entry) => entry.kind === kind).map((entry) => entry.path.slice(entry.path.lastIndexOf('/') + 1));
+            return answer({ kind: 'Directory', files: named('File'), directories: named('Directory') });
+          }
+          return { kind: 'Threw', message: `the type checker has no host call "${name}"` };
+        },
+        callAsync: () => undefined,
+        log: (_level, text) => {
+          if (logged.length < limits.outputBytes) logged += `${text}\n`;
+        },
+        nowMs: () => request.seed.time + calls,
+        random: seededRandom(request.seed.random),
+      },
+    );
+    const aborted = (kind: 'Interrupted' | 'OutOfMemory' | 'StackOverflow'): ProcessDone => {
+      if (kind === 'OutOfMemory') return done({ kind: 'LimitExceeded', limit: 'Memory' }, none);
+      if (kind === 'StackOverflow') return done({ kind: 'Killed', detail: 'the type checker overflowed its stack' }, none);
+      if (running.killed) return done(KILLED, none);
+      return done({ kind: 'LimitExceeded', limit: 'Time' }, none);
+    };
+    try {
+      const compiler = engine.evalScript(`${options.typescriptCompiler.value()}\n;void 0;`, 'typescript.js');
+      if (compiler.kind === 'Interrupted' || compiler.kind === 'OutOfMemory' || compiler.kind === 'StackOverflow') return aborted(compiler.kind);
+      if (compiler.kind !== 'Returned') return done({ kind: 'Killed', detail: 'the TypeScript compiler did not load in the sandbox' }, none);
+      const loaded = engine.evalScript(TYPECHECK_PROGRAM, 'typecheck.js');
+      if (loaded.kind === 'Interrupted' || loaded.kind === 'OutOfMemory' || loaded.kind === 'StackOverflow') return aborted(loaded.kind);
+      if (loaded.kind !== 'Returned') return done({ kind: 'Killed', detail: 'the type checker did not start' }, none);
+      const started = engine.startAsyncMain(
+        `return __fwaTypecheck(${JSON.stringify(target)}, ${JSON.stringify(request.cwd)}, ${String(maxFiles)}, ${String(maxDiagnostics)});`,
+        'check.js',
+      );
+      if (started.kind === 'Threw') return done({ kind: 'Killed', detail: `the type checker did not start: ${started.error.message}` }, none);
+      if (started.kind !== 'Started') return aborted(started.kind);
+      const jobs = engine.runJobs();
+      if (jobs.kind === 'Threw') return done({ kind: 'Killed', detail: `the type checker failed: ${jobs.error.name}: ${jobs.error.message}` }, none);
+      if (jobs.kind !== 'Idle') return aborted(jobs.kind);
+      const state = engine.mainState();
+      switch (state.kind) {
+        case 'Fulfilled':
+          return state.value.kind === 'Json' ? done({ kind: 'Exited', code: 0 }, some(state.value.json)) : done({ kind: 'Killed', detail: 'the type checker returned nothing' }, none);
+        case 'Rejected':
+          return done({ kind: 'Killed', detail: `the type checker failed: ${state.error.name}: ${state.error.message}` }, none);
+        case 'Pending':
+          return done({ kind: 'Killed', detail: 'the type checker did not finish' }, none);
+        case 'Interrupted':
+        case 'OutOfMemory':
+        case 'StackOverflow':
+          return aborted(state.kind);
+      }
+    } finally {
+      engine.dispose();
+      this.running = undefined;
     }
   }
 

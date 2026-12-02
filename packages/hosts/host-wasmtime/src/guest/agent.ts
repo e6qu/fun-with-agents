@@ -172,7 +172,7 @@ export function sessionExport(providers: readonly ModelProvider[]): {
       // No executors run here (7.3): no WASI tools, and no compiled Python package can load.
       profile: { wasiTools: 'NotOnThisHost', compiledPython: { kind: 'Bundled', wheels: [] } },
       quickjs: none,
-      pyodideLock: opening.pyodideLock,
+      pyodideLock: async () => opening.pyodideLock,
       openWorkspace: (prelude, realmLog): Promise<OpenedRealm> => RealmClient.open({ start: realmStarter(config), prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog }),
       timers,
       providers,

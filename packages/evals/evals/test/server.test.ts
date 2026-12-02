@@ -102,7 +102,7 @@ test('A2, A4: a client follows a conversation live, detaches, and reattaches wit
       return isAgentEvent(frame, 'tool_call');
     });
     await caughtUpSeen;
-    assert.equal(await post(served, '/v3/messages', client.sendRequest.encode({ text: 'Write the note.', priority: 'Next', trace: none })), 204);
+    assert.equal(await post(served, '/v3/messages', client.sendRequest.encode({ text: 'Write the note.', images: [], priority: 'Next', trace: none })), 204);
     const before = await first;
     const caughtUp = before.findIndex((frame) => frame.kind === 'CaughtUp');
     assert.notEqual(caughtUp, -1);
@@ -134,7 +134,7 @@ test('A2, A4: a client follows a conversation live, detaches, and reattaches wit
 
     // A second turn, followed live: streamed text arrives before the message that holds it, and is not stored.
     const live = follow(served, MAIN_AGENT, stored.length, (frame, frames) => isAgentEvent(frame, 'stopped') && frames.some((earlier) => earlier.kind === 'CaughtUp'));
-    assert.equal(await post(served, '/v3/messages', client.sendRequest.encode({ text: 'And again.', priority: 'Next', trace: none })), 204);
+    assert.equal(await post(served, '/v3/messages', client.sendRequest.encode({ text: 'And again.', images: [], priority: 'Next', trace: none })), 204);
     const second = await live;
     const delta = second.findIndex((frame) => frame.kind === 'Delta' && frame.text === 'Again.');
     const messageAt = second.findIndex((frame) => isAgentEvent(frame, 'assistant_message'));
@@ -161,7 +161,7 @@ test('the server refuses what it should, and serves the web client without a tok
     assert.equal((await refusal(served, '/v3/session', { headers: { authorization: 'Bearer not-the-token-not-the-token-not-the-token' } })).error.kind, 'Unauthorized');
     assert.equal((await refusal(served, '/v3/session', { headers: { authorization: `Basic ${TOKEN}` } })).status, 401);
     // Without the token a request changes nothing.
-    assert.equal((await refusal(served, '/v3/messages', { method: 'POST', body: client.sendRequest.encode({ text: 'hi', priority: 'Next', trace: none }) })).status, 401);
+    assert.equal((await refusal(served, '/v3/messages', { method: 'POST', body: client.sendRequest.encode({ text: 'hi', images: [], priority: 'Next', trace: none }) })).status, 401);
     assert.equal(served.opened.session.logEnd(MAIN_AGENT), 0);
 
     const withAuth = (path: string, init: RequestInit = {}) => refusal(served, path, { ...init, headers: auth });
@@ -176,7 +176,12 @@ test('the server refuses what it should, and serves the web client without a tok
     assert.equal((await withAuth('/v3/session', { method: 'POST' })).status, 404);
     assert.equal((await withAuth('/v3/messages', { method: 'POST', body: '{"text":"hi"}' })).status, 400);
     assert.equal((await withAuth('/v3/messages', { method: 'POST', body: 'not json' })).status, 400);
-    assert.equal((await withAuth('/v3/messages', { method: 'POST', body: client.sendRequest.encode({ text: '  ', priority: 'Next', trace: none }) })).error.kind, 'BadRequest');
+    assert.equal((await withAuth('/v3/messages', { method: 'POST', body: client.sendRequest.encode({ text: '  ', images: [], priority: 'Next', trace: none }) })).error.kind, 'BadRequest');
+    // PJ3: a message's images are checked against the configured limits before it is delivered.
+    assert.deepEqual(await withAuth('/v3/messages', { method: 'POST', body: client.sendRequest.encode({ text: 'Look.', images: [Uint8Array.of(1, 2, 3)], priority: 'Next', trace: none }) }), {
+      status: 400,
+      error: { kind: 'BadRequest', detail: 'image 1: not a PNG, JPEG, GIF or WebP image' },
+    });
     assert.equal(served.opened.session.logEnd(MAIN_AGENT), 0);
 
     const page = await fetch(`${served.base}/`);
@@ -188,6 +193,10 @@ test('the server refuses what it should, and serves the web client without a tok
     assert.doesNotMatch(policy, /unsafe/);
     assert.match(html, /<script type="importmap">\{"imports":\{"@fwa\/core":"\/ui\/core\/index\.ts","@fwa\/codec":"\/ui\/codec\/index\.ts","@fwa\/design":"\/ui\/design\/index\.ts"\}\}<\/script>/);
     assert.ok(!html.includes(TOKEN));
+    // Built once: building them takes about 50 ms, and building them for each import blocked the event loop that also runs the server for
+    // seconds on a loaded machine. Past the server's keep-alive timeout, its idle timer then closed the connection the next fetch had
+    // already written its request to, and the fetch failed with ECONNRESET.
+    const known = webClientAssets();
     for (const path of ['/ui/app/dom/main.ts', '/ui/app/pure/view.ts', '/ui/core/index.ts', '/ui/codec/client/client.ts', '/ui/design/index.ts', '/ui/design/components/tree.ts']) {
       const script = await fetch(`${served.base}${path}`);
       assert.equal(script.status, 200, path);
@@ -197,7 +206,7 @@ test('the server refuses what it should, and serves the web client without a tok
       // Every module the page asks for by path is one the server has.
       for (const match of code.matchAll(/from '(\.[^']+)'/g)) {
         const target = new URL(match[1] ?? '', `${served.base}${path}`).pathname;
-        assert.ok(webClientAssets().has(target), `${path} imports ${target}`);
+        assert.ok(known.has(target), `${path} imports ${target}`);
       }
     }
     for (const path of ['/ui/style.css', '/ui/design/tokens.css', '/ui/design/components.css']) assert.equal((await fetch(`${served.base}${path}`)).headers.get('content-type'), 'text/css; charset=utf-8', path);
@@ -312,7 +321,7 @@ test('M5: after a workflow run every conversation and every link is viewable, an
   });
   const served = await serve('server-graph', scripted.provider);
   try {
-    assert.equal(await post(served, '/v3/messages', client.sendRequest.encode({ text: 'Run the build as a workflow.', priority: 'Next', trace: none })), 204);
+    assert.equal(await post(served, '/v3/messages', client.sendRequest.encode({ text: 'Run the build as a workflow.', images: [], priority: 'Next', trace: none })), 204);
     assert.deepEqual((await settled(served.opened, 120_000)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
 
     // The graph a client reads is the directory's state.

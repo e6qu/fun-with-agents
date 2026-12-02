@@ -272,7 +272,7 @@ test('a client request\'s trace context is the trace of the turn it starts, over
     const sent = await fetch(`${served.base}/v3/messages`, {
       method: 'POST',
       headers: { ...auth, traceparent: formatTraceparent(byHeader) },
-      body: client.sendRequest.encode({ text: 'Say one.', priority: 'Next', trace: none }),
+      body: client.sendRequest.encode({ text: 'Say one.', images: [], priority: 'Next', trace: none }),
     });
     assert.equal(sent.status, 204);
     await settled(served.opened);
@@ -292,7 +292,7 @@ test('a client request\'s trace context is the trace of the turn it starts, over
     // Over the WebSocket the trace is the message's own field.
     const byField: TraceContext = { traceId: newTraceId(), spanId: newSpanId(), sampled: true };
     const { channel } = await welcomedChannel(served.channel);
-    channel.send({ kind: 'Send', id: 1, request: { text: 'Say two.', priority: 'Next', trace: some(formatTraceparent(byField)) } });
+    channel.send({ kind: 'Send', id: 1, request: { text: 'Say two.', images: [], priority: 'Next', trace: some(formatTraceparent(byField)) } });
     assert.deepEqual(await answerTo(channel, 1), { kind: 'Answer', id: 1, answer: { kind: 'Sent' } });
     for (const started = Date.now(); spansOf(await served.opened.session.signals(everything(['Span']))).filter((span) => span.name === 'invoke_agent').length < 2; ) {
       if (Date.now() - started > 30_000) throw new Error('the second turn did not end');
@@ -309,7 +309,7 @@ test('a client request\'s trace context is the trace of the turn it starts, over
     assert.deepEqual(second.parent, some(byField.spanId));
 
     // A trace that is not a traceparent is the client's mistake, said as one.
-    const refused = await fetch(`${served.base}/v3/messages`, { method: 'POST', headers: auth, body: client.sendRequest.encode({ text: 'x', priority: 'Next', trace: some('not-a-traceparent') }) });
+    const refused = await fetch(`${served.base}/v3/messages`, { method: 'POST', headers: auth, body: client.sendRequest.encode({ text: 'x', images: [], priority: 'Next', trace: some('not-a-traceparent') }) });
     assert.equal(refused.status, 400);
   } finally {
     await served.close();

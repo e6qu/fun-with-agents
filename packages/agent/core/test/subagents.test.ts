@@ -189,6 +189,6 @@ test('recovery holds for the multi-agent states too: the fold of the log is the 
   assert.deepEqual(fold(actor.apply, actor.initial, events), driver.state);
   const sent = driver.effects.find((e) => e.body.kind === 'SendMail');
   assert.ok(sent?.body.kind === 'SendMail' && sent.body.body.kind === 'Text');
-  const message: AgentMessage = { kind: 'UserMessage', at: driver.at(), text: 'x', priority: 'Next' };
+  const message: AgentMessage = { kind: 'UserMessage', at: driver.at(), text: 'x', images: [], priority: 'Next' };
   assert.doesNotThrow(() => actor.step(driver.state, message));
 });

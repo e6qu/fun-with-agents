@@ -276,8 +276,12 @@ export class ClientService {
     if (request.text.trim() === '') return err({ kind: 'BadRequest', detail: 'the message has no text' });
     const trace = requestTrace(request.trace);
     if (!trace.ok) return trace;
-    this.session.sendIn(trace.value, request.text, request.priority);
-    return ok(null);
+    if (request.images.length === 0) {
+      this.session.sendIn(trace.value, request.text, request.priority);
+      return ok(null);
+    }
+    const sent = this.session.sendWithImages(trace.value, request.text, request.images, request.priority);
+    return sent.ok ? sent : err({ kind: 'BadRequest', detail: sent.error });
   }
 
   /** The signals a query picks (design 31): what a web view of the session's logs, traces and metrics reads. */
