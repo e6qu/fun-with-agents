@@ -10,6 +10,7 @@
 // this Worker ended, the same code opens the same databases.
 
 import { Millis, none, some } from '@fwa/core';
+import type { Option } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { createEgressProxy, fetchTransport, relayEgressProxy, signalRedactor } from '@fwa/egress';
@@ -20,7 +21,7 @@ import type { Config, Observer, OpenedRealm, Redact, Session, StartRealm, TraceB
 import type { ModelProvider, Telemetry, Timers, Workspace } from '@fwa/ports';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
 import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPath } from '../messages/messages.ts';
-import type { FromAgent, RealmInit, ToAgent } from '../messages/messages.ts';
+import type { FromAgent, REALM_INIT_BINARIES, RealmInit, ToAgent } from '../messages/messages.ts';
 import { serveClient } from './client-serve.ts';
 import { RELAY_TOKEN_NAME, appOriginSecrets, readSecret, writeSecret } from './secrets.ts';
 import { factStore, openSqlitePool, storeConnection } from './sqlite.ts';
@@ -173,8 +174,48 @@ async function browserRedactor(config: Config, browser: BrowserConfig): Promise<
   return (text) => keys(text).split(relayToken).join('[REDACTED:relay-token]');
 }
 
-/** Starts realms through the sandbox frame. Each start fetches the binaries the realm cannot fetch itself and hands them over. */
-function realmStarter(control: Port, config: Config, log: Observer): StartRealm {
+/** The binaries a realm cannot fetch itself. They are handed over, so each realm needs its own. */
+type RealmFiles = Pick<RealmInit, (typeof REALM_INIT_BINARIES)[number] | 'wasiTools'>;
+
+async function fetchRealmFiles(): Promise<RealmFiles> {
+  const [sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, wasiTools] = await Promise.all([
+    ownBytes(PATHS.sqliteWasm),
+    ownBytes(PATHS.quickjsWasm),
+    ownBytes(PATHS.pyodideWasm),
+    ownBytes(PATHS.pyodideStdlib),
+    ownBytes(PATHS.pyodideLock),
+    ownBytes(PATHS.typescript),
+    Promise.all(wasiToolPins.map(async (tool) => ({ name: tool.name, wasm: await ownBytes(wasiToolPath(tool.name)) }))),
+  ]);
+  return { sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, wasiTools };
+}
+
+/**
+ * The first realm's files, fetched when the agent starts (3.8). Fetched when
+ * the realm was asked for, they were taken in only once the making of the
+ * session, which holds this Worker's thread for a few hundred milliseconds,
+ * let go of it, and the realm started that much later. Later realms fetch
+ * their own.
+ */
+class EarlyRealmFiles {
+  private first: Option<Promise<RealmFiles>>;
+
+  constructor() {
+    const fetched = fetchRealmFiles();
+    // A failure is reported to the realm that takes these; a start that fails before then has its own cause.
+    void fetched.catch(() => undefined);
+    this.first = some(fetched);
+  }
+
+  take(): Promise<RealmFiles> {
+    const first = this.first;
+    this.first = none;
+    return first.kind === 'Some' ? first.value : fetchRealmFiles();
+  }
+}
+
+/** Starts realms through the sandbox frame, handing each the binaries it cannot fetch itself. */
+function realmStarter(control: Port, config: Config, log: Observer, early: EarlyRealmFiles): StartRealm {
   let generation = 0;
   const ended = new Map<number, (detail: string) => void>();
   control.onmessage = (event: PortMessage) => {
@@ -204,16 +245,10 @@ function realmStarter(control: Port, config: Config, log: Observer): StartRealm 
       if (typeof event.data === 'string') events.line(event.data);
       else log.warn('the realm sent a message that is not text');
     };
+    // Taken before the first await, so that a second realm never gets the files handed to the first.
+    const files = early.take();
     const start = async (): Promise<void> => {
-      const [sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript] = await Promise.all([
-        ownBytes(PATHS.sqliteWasm),
-        ownBytes(PATHS.quickjsWasm),
-        ownBytes(PATHS.pyodideWasm),
-        ownBytes(PATHS.pyodideStdlib),
-        ownBytes(PATHS.pyodideLock),
-        ownBytes(PATHS.typescript),
-      ]);
-      const wasiTools = await Promise.all(wasiToolPins.map(async (tool) => ({ name: tool.name, wasm: await ownBytes(wasiToolPath(tool.name)) })));
+      const { sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, wasiTools } = await files;
       const init: RealmInit = {
         pageCacheBytes: config.filesystem.pageCacheBytes,
         maxFileBytes: config.filesystem.maxFileBytes,
@@ -247,6 +282,7 @@ function realmStarter(control: Port, config: Config, log: Observer): StartRealm 
 }
 
 async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAgent) => void> {
+  const early = new EarlyRealmFiles();
   const boot = await ownJson(PATHS.boot, bootInfo);
   const config = parseSessionConfig(boot.config);
   const browser = config.browser;
@@ -279,7 +315,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   if ('failed' in control) throw new Error(`the sandbox frame could not be opened: ${control.failed}`);
   const port = control.port;
   if (port === undefined) throw new Error('the page said the sandbox frame is open and sent no port to it');
-  const start = realmStarter(port, config, log.as('realm'));
+  const start = realmStarter(port, config, log.as('realm'), early);
 
   const fanout = new NoticeFanout();
   const opened = await assembleSession({

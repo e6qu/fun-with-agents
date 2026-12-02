@@ -9,8 +9,8 @@
 
 import { parseError } from '@fwa/codec';
 import type { ParseError } from '@fwa/codec';
-import { err, hashBytes, ok, utf8Decode } from '@fwa/core';
-import type { Brand, Result, Sha256 } from '@fwa/core';
+import { Sha256, err, hashBytes, ok, toHex, utf8Decode } from '@fwa/core';
+import type { Brand, Result } from '@fwa/core';
 import { parsePyodideLock } from '../install/lock.ts';
 import type { PyodideLock } from '../install/lock.ts';
 import { PYODIDE_PINS } from './pins.ts';
@@ -83,6 +83,19 @@ function arePinned(assets: CheckedAssets, found: Hashes): assets is PythonAssets
 }
 
 /**
+ * SHA-256 by the platform's Web Crypto, which every host that loads the
+ * interpreter from bytes has (Node, Deno, a browser's Worker on its secure
+ * origin). The interpreter and its library are about twelve megabytes, which
+ * the core's own hash takes a tenth of a second over, and the realm is not
+ * ready until they are checked (3.8).
+ */
+async function platformSha256(bytes: Uint8Array<ArrayBuffer>): Promise<Sha256> {
+  const hex = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+  if (!Sha256.is(hex)) throw new Error('the platform gave a SHA-256 digest that is not 32 bytes');
+  return hex;
+}
+
+/**
  * Checks the three files against the pinned hashes, parses the lock file and
  * compiles the interpreter. A mismatch is an error; nothing is compiled or
  * parsed from bytes that did not match.
@@ -94,11 +107,13 @@ export async function loadPythonAssets(bytes: PythonAssetBytes): Promise<Result<
   // same memory.)
   const wasmBytes = new Uint8Array(bytes.wasm);
   const stdlib = new Uint8Array(bytes.stdlib);
-  const found: Hashes = { wasm: hashBytes(wasmBytes), stdlib: hashBytes(stdlib), lock: hashBytes(bytes.lock) };
+  const lockBytes = new Uint8Array(bytes.lock);
+  const [wasmHash, stdlibHash, lockHash] = await Promise.all([platformSha256(wasmBytes), platformSha256(stdlib), platformSha256(lockBytes)]);
+  const found: Hashes = { wasm: wasmHash, stdlib: stdlibHash, lock: lockHash };
   const matched = firstMismatch(found);
   if (!matched.ok) return matched;
 
-  const lockText = utf8Decode(bytes.lock);
+  const lockText = utf8Decode(lockBytes);
   if (lockText.kind === 'NotUtf8') {
     return err({
       kind: 'LockMalformed',
