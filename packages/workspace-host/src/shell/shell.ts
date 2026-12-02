@@ -160,25 +160,54 @@ export class Shell {
   readonly tools: ReadonlyMap<string, ShellTool>;
   cwd: WorkspacePath;
   status = 0;
+  private readonly run: ShellRun;
   private readonly now: () => number;
   private readonly deadline: number;
   private readonly outputFull: () => boolean;
+  /** The status of the last command substitution of the command being expanded, if it had one. */
+  private substituted: number | undefined = undefined;
 
-  constructor(run: ShellRun, outputFull: () => boolean) {
+  constructor(run: ShellRun, outputFull: () => boolean, deadline: number) {
+    this.run = run;
     this.fs = run.fs;
     this.cwd = run.cwd;
     this.limits = run.limits;
     this.tools = run.tools;
     this.now = run.now;
     this.outputFull = outputFull;
-    this.deadline = run.now() + run.limits.wallMs;
+    this.deadline = deadline;
     this.env.set('PWD', run.cwd);
     this.env.set('HOME', run.cwd);
   }
 
-  /** The cooperative time limit (7.1): called between commands and between pieces of work inside one. */
+  /**
+   * The cooperative limits (7.1), called between commands and between pieces of
+   * work inside one: the time limit, and the output cap, so a built-in that
+   * keeps writing past it ends then rather than at the time limit.
+   */
   tick(): void {
+    if (this.outputFull()) throw new LimitHit('Output');
     if (this.now() > this.deadline) throw new LimitHit('Time');
+  }
+
+  /**
+   * Runs a script as a subshell does, as `$(...)` and the commands of a pipeline
+   * run: it starts with this shell's variables, directory and status, and what it
+   * changes, `exit` included, stays inside it. Returns its status.
+   */
+  subshell(script: Script, stdin: Uint8Array, out: Sink, err: Sink): number {
+    const child = new Shell(this.run, this.outputFull, this.deadline);
+    child.env.clear();
+    for (const [name, value] of this.env) child.env.set(name, value);
+    child.cwd = this.cwd;
+    child.status = this.status;
+    try {
+      child.runScript(script, stdin, out, err);
+      return child.status;
+    } catch (cause) {
+      if (cause instanceof ExitRequested) return cause.code;
+      throw cause;
+    }
   }
 
   resolve(text: string): WorkspacePath | undefined {
@@ -251,7 +280,7 @@ export class Shell {
   // --- expansion -------------------------------------------------------------------
 
   /** A word as one string: no splitting, no file-name matching. */
-  expandToText(word: Word): string {
+  expandToText(word: Word, err: Sink): string {
     let text = '';
     for (const part of word.parts) {
       switch (part.kind) {
@@ -266,25 +295,23 @@ export class Shell {
           text += String(this.status);
           break;
         case 'Substitution':
-          text += this.substitute(part.script);
+          text += this.substitute(part.script, err);
           break;
       }
     }
     return text;
   }
 
-  private substitute(script: Script): string {
+  private substitute(script: Script, err: Sink): string {
     const buffer = new BufferSink(this.limits.memoryBytes);
-    const before = this.status;
-    this.runScript(script, new Uint8Array(0), buffer, NULL_SINK);
-    this.status = before;
+    this.substituted = this.subshell(script, new Uint8Array(0), buffer, err);
     const decoded = utf8Decode(buffer.bytes());
-    if (decoded.kind !== 'Text') return '';
+    if (decoded.kind !== 'Text') throw new ExpansionFailed('the output of a command substitution `$(...)` is not UTF-8 text');
     return decoded.text.replace(/\n+$/, '');
   }
 
   /** A word as the arguments it becomes: unquoted values split at white space, unquoted patterns match file names. */
-  expand(word: Word): string[] {
+  expand(word: Word, err: Sink): string[] {
     interface Field {
       /** The text, and for each character whether it was quoted. */
       text: string;
@@ -343,7 +370,7 @@ export class Shell {
           quoted(String(this.status));
           break;
         case 'Substitution': {
-          const value = this.substitute(part.script);
+          const value = this.substitute(part.script, err);
           if (part.quoted) quoted(value);
           else split(value);
           break;
@@ -422,11 +449,21 @@ export class Shell {
 
   private runCommand(command: Command, stdin: Uint8Array, out: Sink, err: Sink): number {
     this.tick();
-    const assigned = command.assignments.map((assignment) => ({ name: assignment.name, value: this.expandToText(assignment.value) }));
-    const argv = command.words.flatMap((word) => this.expand(word));
+    this.substituted = undefined;
+    let assigned: { readonly name: string; readonly value: string }[];
+    let argv: string[];
+    try {
+      assigned = command.assignments.map((assignment) => ({ name: assignment.name, value: this.expandToText(assignment.value, err) }));
+      argv = command.words.flatMap((word) => this.expand(word, err));
+    } catch (cause) {
+      if (!(cause instanceof ExpansionFailed)) throw cause;
+      put(err, `sh: ${cause.detail}\n`);
+      return 1;
+    }
+    // A command with no name has the status of its last command substitution, or 0 (POSIX 2.9.1).
     if (argv.length === 0 && command.redirects.length === 0) {
       for (const { name, value } of assigned) this.env.set(name, value);
-      return 0;
+      return this.substituted ?? 0;
     }
 
     const streams = { stdin, out, err };
@@ -437,7 +474,7 @@ export class Shell {
         return 1;
       }
     }
-    if (argv.length === 0) return 0;
+    if (argv.length === 0) return this.substituted ?? 0;
 
     // `NAME=value command`: the value holds for this command only.
     const saved = assigned.map(({ name }) => ({ name, value: this.env.get(name) }));
@@ -453,6 +490,16 @@ export class Shell {
   }
 
   private redirect(redirect: Redirect, streams: { stdin: Uint8Array; out: Sink; err: Sink }): string | undefined {
+    try {
+      return this.openRedirect(redirect, streams);
+    } catch (cause) {
+      if (cause instanceof ExpansionFailed) return cause.detail;
+      throw cause;
+    }
+  }
+
+  private openRedirect(redirect: Redirect, streams: { stdin: Uint8Array; out: Sink; err: Sink }): string | undefined {
+    const err = streams.err;
     switch (redirect.kind) {
       case 'ErrToOut':
         streams.err = streams.out;
@@ -461,10 +508,10 @@ export class Shell {
         streams.out = streams.err;
         return undefined;
       case 'Text':
-        streams.stdin = utf8Encode(this.expandToText(redirect.text));
+        streams.stdin = utf8Encode(this.expandToText(redirect.text, err));
         return undefined;
       case 'In': {
-        const name = this.expandToText(redirect.from);
+        const name = this.expandToText(redirect.from, err);
         if (name === '/dev/null') {
           streams.stdin = new Uint8Array(0);
           return undefined;
@@ -477,7 +524,7 @@ export class Shell {
         return undefined;
       }
       case 'Out': {
-        const name = this.expandToText(redirect.to);
+        const name = this.expandToText(redirect.to, err);
         const sink = this.fileSink(name, redirect.mode);
         if (!sink.ok) return sink.problem;
         if (redirect.stream === 'Stdout') streams.out = sink.sink;
@@ -522,6 +569,14 @@ export class Shell {
   }
 }
 
+/** A word could not be expanded: the command it belongs to fails, and is not run. */
+class ExpansionFailed {
+  readonly detail: string;
+  constructor(detail: string) {
+    this.detail = detail;
+  }
+}
+
 /** A write to a redirected file failed after the file was opened. */
 class WriteFailed {
   readonly detail: string;
@@ -536,7 +591,8 @@ export function runShell(run: ShellRun): ShellResult {
   const stdout = new CappedSink(budget);
   const stderr = new CappedSink(budget);
   const finish = (end: ProcessEnd): ShellResult => ({
-    end: end.kind === 'Exited' && budget.exceeded ? { kind: 'LimitExceeded', limit: 'Output' } : end,
+    // Output past the cap was dropped: the run is reported as cut short, however it ended itself (S7, 7.1).
+    end: budget.exceeded && (end.kind === 'Exited' || (end.kind === 'LimitExceeded' && end.limit === 'Time')) ? { kind: 'LimitExceeded', limit: 'Output' } : end,
     stdout: stdout.bytes(),
     stderr: stderr.bytes(),
   });
@@ -546,7 +602,7 @@ export function runShell(run: ShellRun): ShellResult {
     put(stderr, `sh: ${describeShellSyntaxError(parsed.error)}\n`);
     return finish({ kind: 'Exited', code: 2 });
   }
-  const shell = new Shell(run, () => budget.exceeded);
+  const shell = new Shell(run, () => budget.exceeded, run.now() + run.limits.wallMs);
   try {
     shell.runScript(parsed.value, new Uint8Array(0), stdout, stderr);
     return finish({ kind: 'Exited', code: shell.status });

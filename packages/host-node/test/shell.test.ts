@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { Count, EffectId, Millis, WorkspacePath, textPayload, utf8Decode } from '@fwa/core';
+import { Count, EffectId, Millis, WorkspacePath, octetPayload, textPayload, utf8Decode } from '@fwa/core';
 import type { ExecRequest, LayerId } from '@fwa/core';
 import { NodeWorkspace } from '../src/index.ts';
 import { tempDirectory, workspaceOptions } from './support.ts';
@@ -104,6 +104,13 @@ test('T8: here-documents expand variables unless the word is quoted', async () =
   assert.equal((await sh('echo to-stderr >&2')).err, 'to-stderr\n');
 });
 
+test('T8: an unquoted here-document keeps \\" as written, and every line after it', async () => {
+  assert.equal(
+    await out('W=x; cat <<EOF\nsay \\"hi\\" to $W\nline2 "quoted" \\$W \\\\\nEOF\necho after'),
+    'say \\"hi\\" to x\nline2 "quoted" $W \\\nafter\n',
+  );
+});
+
 test('T8: cp, mv, rm, touch, ls and find', async () => {
   await out('mkdir -p tree/sub && echo x > tree/one.txt && echo y > tree/sub/two.md && touch tree/.hidden');
   assert.equal(await out('ls tree'), 'one.txt\nsub\n');
@@ -167,6 +174,63 @@ test('T8: command substitution and tests', async () => {
   assert.equal(await out('cat $(find g -type f)'), 'pear\napple\nfig\napple\n');
 });
 
+test('T8: a command substitution runs in a subshell: its directory, variables and exit stay inside it', async () => {
+  await out('mkdir -p subshell');
+  assert.equal(await out('x=$(cd subshell && pwd); echo $x; pwd'), '/workspace/subshell\n/workspace\n');
+  assert.equal(await out('y=$(Z=1; echo); echo "[$Z]"'), '[]\n');
+  assert.equal(await out('echo before $(exit 3) after; echo still'), 'before after\nstill\n');
+  assert.equal(await out('false; echo $(echo $?)'), '1\n', 'the subshell starts with the status as it stands');
+  const loud = await sh('echo "[$(cat no-such-file)]"');
+  assert.equal(loud.out, '[]\n');
+  assert.match(loud.err, /no-such-file/, 'what a substitution writes to stderr is not dropped');
+});
+
+test('T8: a command of assignments alone has the status of its last command substitution', async () => {
+  assert.equal(await out('x=$(false) || echo fallback'), 'fallback\n');
+  assert.equal(await out('x=$(exit 5); echo $?'), '5\n');
+  assert.equal(await out('x=$(false) y=$(true); echo $?'), '0\n');
+  assert.equal(await out('false; x=plain; echo $?'), '0\n');
+  assert.equal(await out('echo text > subst.txt; v=$(grep -q nope subst.txt) && echo found || echo absent'), 'absent\n');
+});
+
+test('principle 1: a command substitution whose output is not text fails the command, and says so', async () => {
+  const written = await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/binary.bin'), content: octetPayload(new Uint8Array([0xff, 0xfe, 0x00])), mode: 'Create' });
+  assert.equal(written.kind, 'Written');
+  const ran = await sh('echo "[$(cat binary.bin)]"; echo next');
+  assert.equal(ran.out, 'next\n');
+  assert.match(ran.err, /not UTF-8/);
+});
+
+test('T8: find -path matches the path as find spells it', async () => {
+  await out('mkdir -p fp/src/deep && touch fp/src/a.ts fp/src/deep/b.ts fp/top.ts');
+  assert.equal(await out('cd fp && find . -path "./src/*" -type f | sort'), './src/a.ts\n./src/deep/b.ts\n');
+  assert.equal(await out('find fp -path "fp/*.ts" | sort'), 'fp/src/a.ts\nfp/src/deep/b.ts\nfp/top.ts\n');
+  const refused = await sh('find fp -path "fp/[st]*"');
+  assert.equal(refused.code, 2, 'a bracket expression is refused, not taken as text');
+  assert.match(refused.err, /-path knows only/);
+});
+
+test('principle 1: a repeated -e keeps every value, and a repeat of any other valued option is refused', async () => {
+  assert.equal(await out('printf "ab\\nc\\n" | sed -e s/a/X/ -e s/b/Y/'), 'XY\nc\n');
+  assert.equal(await out('printf "a\\nb\\nc\\n" | grep -e a -e b'), 'a\nb\n');
+  assert.equal(await out('printf "a\\nb\\nc\\n" | grep -c -e a -e c'), '2\n');
+  const repeated = await sh('echo a:b,c | cut -d : -d , -f 1');
+  assert.equal(repeated.code, 2);
+  assert.match(repeated.err, /-d is given more than once/);
+});
+
+test('T8: uniq writes to its output operand', async () => {
+  await out('printf "a\\na\\nb\\n" > uniq-in.txt');
+  assert.equal(await out('uniq uniq-in.txt uniq-out.txt'), '');
+  assert.equal(await read('/workspace/uniq-out.txt'), 'a\nb\n');
+  const same = await sh('uniq uniq-in.txt uniq-in.txt');
+  assert.equal(same.code, 2, 'writing to the input would empty it');
+  assert.equal(await read('/workspace/uniq-in.txt'), 'a\na\nb\n');
+  assert.equal((await sh('uniq uniq-in.txt one two')).code, 2);
+  assert.equal((await sh('uniq missing.txt never-made.txt')).code, 1);
+  assert.equal((await sh('test -e never-made.txt')).code, 1, 'a missing input leaves the output untouched');
+});
+
 test('principle 1: a command or option that does not exist is an error that says so', async () => {
   const missing = await sh('git status');
   assert.equal(missing.code, 127);
@@ -228,6 +292,9 @@ test('S7: the time limit, the memory ceiling and the output cap end a run', asyn
   const noisy = await workspace.exec(request(root, 'seq 100000', { outputBytes: count(4096) }), () => undefined);
   assert.deepEqual(noisy.end, { kind: 'LimitExceeded', limit: 'Output' });
   assert.ok(noisy.stdout.length <= 4096);
+  // A built-in that keeps writing past the cap ends there, not at the time limit (7.1).
+  const endless = await workspace.exec(request(root, 'seq 1 100000000', { outputBytes: count(4096), wallMs: count(3000) }), () => undefined);
+  assert.deepEqual(endless.end, { kind: 'LimitExceeded', limit: 'Output' });
   assert.equal(await out('echo the realm still answers'), 'the realm still answers\n');
 });
 
