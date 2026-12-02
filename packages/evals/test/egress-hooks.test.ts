@@ -17,6 +17,8 @@ import { ALL_TOOLS, DEFAULT_EXAMPLE, EXTENSION_TOOLS, call, exampleConfig, reply
 import { git, gitText, remote, repository } from '../../tools/test/support/git-remote.ts';
 import { DEFAULT_MCP, ISSUE_TOOLS, fakeMcp } from '../../ext/test/fake-mcp.ts';
 import { log, open, settled, tempDirectory, toolResults, untilKilled } from './support.ts';
+// The release the python package pins: a test that names another would look in the wrong cache.
+import { PYODIDE_PINS } from '../../python/src/runtime/pins.ts';
 
 const COMPLETED = { kind: 'Stopped', reason: { kind: 'Completed' } };
 const MODEL_KEY = 'sk-ant-test-4f9c2e7a1b8d';
@@ -279,9 +281,9 @@ test('M7, K1: a verdict committed before a kill is in the log, and the model cal
 
 // --- install --------------------------------------------------------------------------------
 
-const WHEELS = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
+const WHEELS = PYODIDE_PINS.wheelBaseUrl;
 const WHEEL = 'numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl';
-const CACHE = process.env['FWA_PYODIDE_WHEEL_CACHE'] ?? '/opt/toolchains/pyodide-cache/v314.0.8';
+const CACHE = process.env['FWA_PYODIDE_WHEEL_CACHE'] ?? `/opt/toolchains/pyodide-cache/v${PYODIDE_PINS.version}`;
 
 test('M7, H5: an AfterEgress hook sees the status of the wheel an install downloads, and what it adds reaches the next turn', async () => {
   const cached = join(CACHE, WHEEL);

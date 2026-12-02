@@ -12,7 +12,7 @@
 // checkout of a commit: run it after committing.
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -129,9 +129,11 @@ test('the Local evaluator evaluates the pushed commit against its base with the 
     assert.equal(readFileSync(join(run, 'candidate', SOURCE), 'utf8'), changed);
     assert.equal(readFileSync(join(run, 'candidate', `packages/tools/test/regressions/${record}.test.ts`), 'utf8'), REGRESSION);
     assert.equal(existsSync(join(run, 'base', `packages/tools/test/regressions/${record}.test.ts`)), false);
-    // Each side has its own result log, naming its own commit and the harness that ran it.
+    // Each side has its own result log, naming its own commit and the harness that ran it, where the user the agent's
+    // processes run as cannot read why a held-out run failed (X12).
+    assert.equal(statSync(join(run, 'results')).mode & 0o777, 0o700);
     for (const [side, named] of [['base', base], ['candidate', commit]] as const) {
-      const lines = readFileSync(join(run, `results-${side}.jsonl`), 'utf8').trim().split('\n');
+      const lines = readFileSync(join(run, 'results', `results-${side}.jsonl`), 'utf8').trim().split('\n');
       assert.equal(lines.length, 4);
       for (const line of lines) assert.match(line, new RegExp(`"commit":"${named}"`));
     }

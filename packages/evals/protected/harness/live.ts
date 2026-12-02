@@ -148,14 +148,17 @@ export async function startRelay(config: Config, access: LiveAccess): Promise<Re
 /**
  * A judge on the given providers. `fetchFor` gives the connection for one
  * call: the harness's own egress proxy for a live run, none for a scripted one.
+ * `run` names the run it judges, and no other judge's: each call's id is sent
+ * as the vendor's idempotency key, and a vendor that remembers a key would
+ * answer a call of another run with that run's judgment.
  */
-export function judgeOn(providers: readonly ModelProvider[], fetchFor: (call: EffectId) => typeof fetch, deadlineMs: number): Judge {
+export function judgeOn(providers: readonly ModelProvider[], fetchFor: (call: EffectId) => typeof fetch, deadlineMs: number, run: string): Judge {
   let calls = 0;
   return async (request) => {
     const provider = providers.find((candidate) => candidate.name === request.model.provider);
     if (provider === undefined) return err(`no provider "${request.model.provider}" is available to the harness`);
     calls += 1;
-    const call = effect(`evaluation-judge-${calls}`);
+    const call = effect(`evaluation-judge-${run}-${calls}`);
     const answer = await provider.call(request, {
       idempotencyKey: call,
       signal: AbortSignal.timeout(deadlineMs),
@@ -171,7 +174,7 @@ export function judgeOn(providers: readonly ModelProvider[], fetchFor: (call: Ef
 }
 
 /** The judge of a live run: the configured judge role's model, called from this process through this process's egress proxy. */
-export function liveJudge(config: Config, access: LiveAccess): Judge {
+export function liveJudge(config: Config, access: LiveAccess, run: string): Judge {
   const proxy = proxyFor(config, access);
-  return judgeOn(access.providers, (call) => proxy.fetchFor(config.acceptanceJudge.role, { kind: 'Model', effect: call }, () => undefined), config.deadlines.callModel);
+  return judgeOn(access.providers, (call) => proxy.fetchFor(config.acceptanceJudge.role, { kind: 'Model', effect: call }, () => undefined), config.deadlines.callModel, run);
 }

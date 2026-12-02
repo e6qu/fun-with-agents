@@ -249,7 +249,9 @@ test('a model call nobody waits for any more is abandoned: stopping the agent en
     opened.session.stop();
     const state = await settled(opened);
     assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'UserStopped' } });
-    await new Promise((resolve) => setTimeout(resolve, 700));
+    // The session records the ended call's answer only once it has decided not to send it again: from then on nothing can repeat it.
+    const late = (): boolean => log(opened).some((event) => event.kind === 'error' && event.error.kind === 'LateAnswer');
+    while (!late() && calls === 1) await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal(aborted, 1, 'the request was ended');
     assert.equal(calls, 1, 'and was not sent again');
     assert.equal(mainState(opened).phase.kind, 'Stopped');

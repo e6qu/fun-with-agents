@@ -27,7 +27,7 @@ file of `/self` and proves it.
 Keeping this directory, the harness's tests (`packages/evals/test/eval-*`,
 `packages/evals/test-node/eval-*`) and `.github/workflows/` out of the agent's
 reach in a self-improvement flow is the job of the protected-paths list of
-section 17.4, which is not part of this directory.
+section 18.4, which is not part of this directory.
 
 ## What belongs to the agent
 
@@ -98,7 +98,8 @@ A proposal's evidence (18.3) is made by two more commands:
 A scripted run replays replies written by hand. Its tokens, money and time are
 those of the script and of the machine, not of a model. They show that the
 suite, the graders and the runner work, and they measure nothing. Every report
-made from scripted records says so. No live run has been made.
+made from scripted records says so. One live run has been made, by hand, as a
+spot check; `docs/STATUS.md` records it.
 
 ## The result log
 

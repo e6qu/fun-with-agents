@@ -134,13 +134,13 @@ test('17.2, principle 3: every option of a run is required, and a live run witho
   assert.throws(() => readFileSync(results), /ENOENT/, 'nothing was recorded');
 });
 
-test('17.2: in the harness\'s source, only results.ts writes to the result log, and only by appending; nothing removes, shortens or replaces a file', () => {
+test('17.2: in the harness\'s source, only results.ts writes to the result log, and only by appending, and no module of it calls a function that removes, truncates, renames or reopens a file', () => {
   const harness = join(repository, 'packages/evals/protected/harness');
   const sources = readdirSync(harness).map((name) => ({ name, text: readFileSync(join(harness, name), 'utf8') }));
   assert.ok(sources.length >= 9);
   for (const { name, text } of sources) {
-    // Nothing in the harness can remove, shorten, move or reopen a file for rewriting.
-    assert.equal(/\b(rmSync|rmdirSync|unlinkSync|truncateSync|ftruncateSync|renameSync|copyFileSync|createWriteStream|openSync|writeSync)\b|node:fs\/promises/.test(text), false, `${name} has no way to rewrite or delete a file`);
+    // A check of the names called, not of what each call does: `writeFileSync` replaces a file, and is allowed outside results.ts.
+    assert.equal(/\b(rmSync|rmdirSync|unlinkSync|truncateSync|ftruncateSync|renameSync|copyFileSync|createWriteStream|openSync|writeSync)\b|node:fs\/promises/.test(text), false, `${name} calls none of the functions that remove, truncate, rename or reopen a file`);
     assert.equal(/appendFileSync/.test(text), name === 'results.ts', `${name}: only results.ts appends`);
     if (name === 'results.ts') assert.equal(/writeFileSync/.test(text), false, 'results.ts never replaces a file');
   }

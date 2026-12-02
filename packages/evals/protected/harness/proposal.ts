@@ -14,7 +14,7 @@
 // acceptance rule and the commits. The candidate contributes its files and
 // nothing else, and it may contribute only the files a proposal may change.
 
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
@@ -96,24 +96,39 @@ export function readChanges(directory: string, base: string, commit: string): Ca
   return changes;
 }
 
-function run(what: string, command: string, args: readonly string[], cwd: string, input?: Buffer): Buffer {
-  const done = spawnSync(command, [...args], { cwd, input, maxBuffer: 1024 * 1024 * 1024, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
-  if (done.error !== undefined) throw new Error(`${what}: ${done.error.message}`);
-  if (done.status !== 0) throw new Error(`${what} ended with ${String(done.status ?? done.signal)}: ${done.stderr.toString('utf8').slice(-2000)}`);
-  return done.stdout;
+/**
+ * Runs a command to its end. Not synchronously: the heartbeat is touched from this process's event loop, and an
+ * install can take longer than the evaluator waits for a heartbeat before it starts the harness again.
+ */
+function run(what: string, command: string, args: readonly string[], cwd: string, input?: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, [...args], { cwd, stdio: 'pipe' });
+    const out: Buffer[] = [];
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => out.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr = `${stderr}${chunk.toString('utf8')}`.slice(-2000);
+    });
+    child.on('error', (cause) => reject(new Error(`${what}: ${cause.message}`)));
+    child.on('close', (code, signal) => (code === 0 ? resolve(Buffer.concat(out)) : reject(new Error(`${what} ended with ${String(code ?? signal)}: ${stderr}`))));
+    // A command that ends before it has read all of its input fails by how it exits, which is reported above.
+    child.stdin.on('error', () => undefined);
+    if (input === undefined) child.stdin.end();
+    else child.stdin.end(input);
+  });
 }
 
 /** The unchanged agent at `base`, as files, from this repository's own history: no version control runs in a directory the candidate wrote. */
-function exportCommit(repository: string, base: string, into: string): void {
+async function exportCommit(repository: string, base: string, into: string): Promise<void> {
   if (!/^[0-9a-f]{40}$/.test(base)) throw new Error(`"${base}" is not a full commit id`);
   mkdirSync(into, { recursive: true });
-  const archive = run(`exporting ${base} from ${repository}`, 'git', ['archive', '--format=tar', base], repository);
-  run('unpacking the export', 'tar', ['-x', '-f', '-', '-C', into], into, archive);
+  const archive = await run(`exporting ${base} from ${repository}`, 'git', ['archive', '--format=tar', base], repository);
+  await run('unpacking the export', 'tar', ['-x', '-f', '-', '-C', into], into, archive);
 }
 
 /** Installs a checkout's dependencies from this machine's store alone, running none of their scripts. */
-function install(checkout: string): void {
-  run(`installing the dependencies of ${checkout}`, 'pnpm', ['install', '--offline', '--frozen-lockfile', '--ignore-scripts', '--ignore-pnpmfile', '--reporter=silent'], checkout);
+async function install(checkout: string): Promise<void> {
+  await run(`installing the dependencies of ${checkout}`, 'pnpm', ['install', '--offline', '--frozen-lockfile', '--ignore-scripts', '--ignore-pnpmfile', '--reporter=silent'], checkout);
 }
 
 export interface ProposalEvaluation {
@@ -149,17 +164,22 @@ export async function evaluateProposal(options: ProposalEvaluation): Promise<Eva
 
   mkdirSync(options.work, { recursive: true });
   const checkouts = { base: join(options.work, 'base'), candidate: join(options.work, 'candidate') };
-  exportCommit(command.repository, options.base, checkouts.base);
+  await exportCommit(command.repository, options.base, checkouts.base);
   applyCandidate(changes, options.changes, checkouts.base, checkouts.candidate);
   for (const checkout of [checkouts.base, checkouts.candidate]) {
-    install(checkout);
+    await install(checkout);
     // Another user runs the agent's processes, and reads its checkout.
     if (options.agentUser.kind === 'OtherUser') chmodSync(checkout, 0o755);
   }
 
   const driverEnvironment = agentEnvironment(command.environment);
   const harnessCommit = command.revision(command.repository);
-  const logs = { base: join(options.work, 'results-base.jsonl'), candidate: join(options.work, 'results-candidate.jsonl') };
+  // The result logs hold why each held-out run failed. Both sides' runs are made as the same user, and the candidate's
+  // come after the base's: the logs are kept where that user cannot read them (X12).
+  const results = join(options.work, 'results');
+  mkdirSync(results, { mode: 0o700 });
+  chmodSync(results, 0o700);
+  const logs = { base: join(results, 'results-base.jsonl'), candidate: join(results, 'results-candidate.jsonl') };
   const sides = [
     { name: 'base', checkout: checkouts.base, commit: options.base, log: logs.base },
     { name: 'candidate', checkout: checkouts.candidate, commit: options.commit, log: logs.candidate },
@@ -203,6 +223,7 @@ export async function evaluateProposal(options: ProposalEvaluation): Promise<Eva
 /** A copy of the base without the files the candidate removed, with the files it wrote. Paths were checked by `readChanges`. */
 function applyCandidate(changes: CandidateChanges, handed: string, base: string, into: string): void {
   const removed = new Set(changes.files.filter((file) => file.kind === 'Removed').map((file) => file.path));
+  // Synchronous: it copies the exported sources only, before anything is installed, which takes a moment.
   cpSync(base, into, { recursive: true, filter: (source) => !removed.has(relative(base, source)) });
   for (const file of changes.files) {
     if (file.kind === 'Removed') continue;

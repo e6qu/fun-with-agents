@@ -6,9 +6,9 @@
 // going over ends the evaluation as failed. Nothing waits for a person.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import { isNonEmpty } from '@fwa/core';
 import type { Count, MicroUsd, NonEmptyArray } from '@fwa/core';
 import type { RuntimeHost } from '@fwa/host-node';
@@ -80,9 +80,10 @@ export interface EvaluationOptions {
   readonly resultsFile: string;
   /**
    * An empty or absent directory. The harness makes three directories in it:
-   * `requests` (what each agent process is handed), `sessions` (where the
-   * agent's processes make their sessions; the only one they can write to)
-   * and `graded` (the harness's own copies, closed to everyone else).
+   * `requests` (what each agent process is handed), `sessions` (a directory
+   * for each run, where its process makes its session; the only place it can
+   * write to) and `graded` (the harness's own copies, closed to everyone
+   * else). A run's request and its directory are closed too once it has ended.
    */
   readonly workDirectory: string;
   readonly provider: ProviderMode;
@@ -110,6 +111,46 @@ interface DriverEnd {
 /** Where the parts of an evaluation are kept under its work directory. */
 function layout(workDirectory: string): { readonly requests: string; readonly sessions: string; readonly graded: string } {
   return { requests: join(workDirectory, 'requests'), sessions: join(workDirectory, 'sessions'), graded: join(workDirectory, 'graded') };
+}
+
+/**
+ * Closes what a run was handed, or the directory of what it left, to everyone but the harness, once the run has ended
+ * and, as another user, every process of it has been ended (X12). A later run, of this side or of the other side of a
+ * proposal, runs as the same user: it must read neither the held-out prompts in an earlier request nor an earlier
+ * held-out session.
+ */
+function closeToAgent(path: string, mode: number): void {
+  // A process of the same user may have removed it; another user cannot write the directory it is in.
+  if (existsSync(path)) chmodSync(path, mode);
+}
+
+type SessionCopy = { readonly kind: 'Copied' } | { readonly kind: 'Absent' } | { readonly kind: 'Refused'; readonly detail: string };
+
+/**
+ * Copies a finished run's session into a directory of the harness's own, for grading. The session was made, and
+ * is owned, by the agent's user, so only directories and files with one name are copied: the harness reads and
+ * writes the copy with its own rights, and through a symbolic or hard link that would be whatever the link names,
+ * such as an earlier run's graded copy.
+ */
+function copyForGrading(from: string, into: string): SessionCopy {
+  if (lstatSync(from, { throwIfNoEntry: false }) === undefined) return { kind: 'Absent' };
+  const refused: string[] = [];
+  // Asked of every entry, the top one included, before it is copied; a link is never followed to ask.
+  const plain = (source: string): boolean => {
+    const entry = lstatSync(source);
+    // A realm's runtime directory on Deno (its DENO_DIR, which holds a link Deno makes to itself) is a cache grading never reads: it is left out.
+    if (entry.isDirectory() && source !== from && basename(source).endsWith('.runtime')) return false;
+    if (entry.isDirectory() || (entry.isFile() && entry.nlink === 1)) return true;
+    refused.push(`${relative(from, source) || '.'} is ${entry.isSymbolicLink() ? 'a symbolic link' : entry.isFile() ? 'a file with more than one name' : 'not a file or a directory'}`);
+    return false;
+  };
+  try {
+    cpSync(from, into, { recursive: true, errorOnExist: true, force: false, filter: plain });
+  } catch (cause) {
+    return { kind: 'Refused', detail: `the session could not be copied for grading: ${cause instanceof Error ? cause.message : String(cause)}` };
+  }
+  if (refused.length > 0) return { kind: 'Refused', detail: `the session is not a plain directory of files: ${refused.slice(0, 5).join(', ')}` };
+  return lstatSync(join(into, 'session.sqlite'), { throwIfNoEntry: false })?.isFile() === true ? { kind: 'Copied' } : { kind: 'Absent' };
 }
 
 /**
@@ -161,12 +202,12 @@ function runDriver(started: { readonly command: string; readonly args: readonly 
 
 const ZERO_MEASURES: RunMeasures = { usage: NO_USAGE, spend: microUsd(0), modelTurns: count(0), toolCalls: count(0), wallMs: millis(0), boundsReached: [], stop: 'NotStopped' };
 
-const scriptedJudge = (verdict: string): Judge => {
+const scriptedJudge = (verdict: string, run: string): Judge => {
   const providers: readonly ModelProvider[] = [scriptedProvider('anthropic', [], [], () => verdict).provider, scriptedProvider('openai', [], [], () => verdict).provider];
   const offline: typeof fetch = async () => {
     throw new Error('a scripted judge does not reach the network');
   };
-  return judgeOn(providers, () => offline, 60_000);
+  return judgeOn(providers, () => offline, 60_000, run);
 };
 
 interface RunResult {
@@ -182,6 +223,8 @@ async function runSessionTask(options: EvaluationOptions, config: Config, task: 
   const configText = must(narrowBounds(armed, statement.limits, remaining), `task "${statement.id}"`);
   // Refuse a changed configuration here, by name, and not as a failed run of the agent.
   parsedConfig(configText);
+  // The label repeats in every evaluation, and on both sides of a proposal: what names this run's judge must not.
+  const judged = `${label}.${randomUUID()}`;
 
   let provider: DriverProvider;
   let judge: Judge;
@@ -190,16 +233,20 @@ async function runSessionTask(options: EvaluationOptions, config: Config, task: 
     const found = referenceFor(options.suite, statement.id, arm.name);
     if (found === undefined) throw new Error(`there is no scripted reference run of task "${statement.id}" under arm "${arm.name}"`);
     provider = { kind: 'Scripted', script: found.script };
-    judge = scriptedJudge(found.judge);
+    judge = scriptedJudge(found.judge, judged);
   } else {
     const relay = await startRelay(config, options.provider.access);
     closeRelay = relay.close;
     provider = { kind: 'Live', relay: relay.url, token: relay.token, secretVariables: config.secrets.names.map((entry) => entry.variable) };
-    judge = liveJudge(config, options.provider.access);
+    judge = liveJudge(config, options.provider.access, judged);
   }
 
   const places = layout(options.workDirectory);
-  const directory = join(places.sessions, label);
+  // The run's own directory is the harness's, so the harness can close it; while the run lasts, the agent's user may write in it.
+  const runDirectory = join(places.sessions, label);
+  mkdirSync(runDirectory);
+  chmodSync(runDirectory, 0o777);
+  const directory = join(runDirectory, 'session');
   const requestFile = join(places.requests, `${label}.request.json`);
   writeFileSync(
     requestFile,
@@ -218,19 +265,22 @@ async function runSessionTask(options: EvaluationOptions, config: Config, task: 
   let ended: DriverEnd;
   try {
     // The driver holds each prompt to its limit itself; the margin is for starting and stopping the process.
-    ended = await runDriver(started, options.driverEnvironment, options.agentUser, places.sessions, statement.prompts.length * statement.limits.wallMsPerPrompt + 60_000);
+    ended = await runDriver(started, options.driverEnvironment, options.agentUser, runDirectory, statement.prompts.length * statement.limits.wallMsPerPrompt + 60_000);
   } finally {
     await closeRelay();
+    closeToAgent(requestFile, 0o600);
+    closeToAgent(runDirectory, 0o700);
   }
 
   // Grade a copy this process owns, in a directory only it can enter: nothing of the agent's can change what is graded.
   const graded = join(places.graded, label);
-  const exists = existsSync(join(directory, 'session.sqlite'));
-  if (exists) cpSync(directory, graded, { recursive: true });
+  const copied = copyForGrading(directory, graded);
+  const noGrader = { graderUsage: NO_USAGE, graderSpend: microUsd(0) };
+  if (copied.kind === 'Refused') return { outcome: { kind: 'Failed', reasons: [{ kind: 'RunFailed', detail: copied.detail }] }, measures: ZERO_MEASURES, graded: noGrader };
   if (ended.code !== 0) {
     const detail = ended.timedOut ? 'the run was killed: it outlived its time' : `the agent's process ended with ${ended.code === null ? 'a signal' : `exit code ${ended.code}`}: ${whyEnded(ended.stderr)}`;
     // What the run spent before it failed still counts against the budget.
-    return { outcome: { kind: 'Failed', reasons: [{ kind: 'RunFailed', detail }] }, measures: exists ? measureRun(readLogs(graded, config)) : ZERO_MEASURES, graded: { graderUsage: NO_USAGE, graderSpend: microUsd(0) } };
+    return { outcome: { kind: 'Failed', reasons: [{ kind: 'RunFailed', detail }] }, measures: copied.kind === 'Copied' ? measureRun(readLogs(graded, config)) : ZERO_MEASURES, graded: noGrader };
   }
   const result = await gradeSession({ host: options.host, directory: graded, configText, task, judge, diagnostics: () => undefined });
   return { outcome: decideOutcome(result.results), measures: result.measures, graded: result };
@@ -260,9 +310,10 @@ export async function runEvaluation(options: EvaluationOptions): Promise<Evaluat
   const places = layout(options.workDirectory);
   for (const place of [places.requests, places.sessions, places.graded]) mkdirSync(place);
   chmodSync(places.graded, 0o700);
-  // Another user must be able to make its session directories here, and only here. The sticky bit keeps one run's
-  // leftovers from renaming or removing what is not theirs.
-  if (options.agentUser.kind === 'OtherUser') chmodSync(places.sessions, 0o1777);
+  // Another user may open the request, and enter the run's directory, that it is named, and may not list the others:
+  // their names are the tasks'. Nor can it make, rename or remove anything in either.
+  chmodSync(places.requests, 0o711);
+  chmodSync(places.sessions, 0o711);
   const root = config.roles.find((role) => role.name === config.rootRole);
   if (root === undefined) throw new Error(`rootRole "${config.rootRole}" is not in the role catalogue`);
   const shared = {
@@ -325,8 +376,12 @@ export async function runEvaluation(options: EvaluationOptions): Promise<Evaluat
     for (const kase of options.suite.cases) {
       for (let run = 1; run <= runs; run++) {
         const requestFile = join(places.requests, `${kase.id}-${REPLAY_ARM}-${run}.request.json`);
-        const outcome = await replayRegression(options.configText, kase, requestFile, (file) => {
-          return runDriver(options.launch(options.replayModule, [file], places.sessions, file), options.driverEnvironment, options.agentUser, places.sessions, REPLAY_TIME_MS);
+        const outcome = await replayRegression(options.configText, kase, requestFile, async (file) => {
+          try {
+            return await runDriver(options.launch(options.replayModule, [file], places.sessions, file), options.driverEnvironment, options.agentUser, places.sessions, REPLAY_TIME_MS);
+          } finally {
+            closeToAgent(file, 0o600);
+          }
         });
         record('held-out', 'Regression', kase.id, REPLAY_ARM, run, { outcome, measures: ZERO_MEASURES, graded: { graderUsage: NO_USAGE, graderSpend: microUsd(0) } });
       }
