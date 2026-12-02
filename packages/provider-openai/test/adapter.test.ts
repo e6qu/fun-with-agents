@@ -174,6 +174,30 @@ test('a response cut off at the output limit: its tool call is never run', async
   assert.deepEqual(parsed, []);
 });
 
+test('E10: when the egress proxy cannot complete a request, the failure says why, not only that the connection failed', async () => {
+  class EgressTransportError extends Error {
+    override name = 'EgressTransportError';
+  }
+  const failing: typeof fetch = async () => {
+    throw new EgressTransportError('egress failed: the relay refused the call (401): the relay token is missing or wrong');
+  };
+  const result = await openaiProvider().call(request, context(failing, [], []));
+  assert.deepEqual(result.ok ? result : result.error, {
+    kind: 'ProviderError',
+    status: 0,
+    detail: 'egress failed: the relay refused the call (401): the relay token is missing or wrong',
+    retried: 0,
+  });
+
+  // Any other error without a status keeps its causes' messages.
+  const unreachable: typeof fetch = async () => {
+    throw new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND') });
+  };
+  const lost = await openaiProvider().call(request, context(unreachable, [], []));
+  assert.ok(!lost.ok && lost.error.kind === 'ProviderError' && lost.error.status === 0, JSON.stringify(lost));
+  assert.match(lost.error.detail, /fetch failed: getaddrinfo ENOTFOUND/);
+});
+
 test('F7: injected results are the last input, after the conversation', async () => {
   const seen: { [key: string]: unknown }[] = [];
   const fakeFetch: typeof fetch = async (input, init) => {

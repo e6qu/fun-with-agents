@@ -12,6 +12,7 @@ import type { ResponseInputItem, FunctionTool, Response as ApiResponse } from 'o
 import { CallId, TokenCount, err, jsonPayload, ok, utf8Decode } from '@fwa/core';
 import type { AssistantMessage, AssistantPart, ContextItem, ModelFailure, ModelRequest, Payload, Result, StopCause } from '@fwa/core';
 import { toJsonSchema } from '@fwa/codec';
+import { providerFailureOf } from '@fwa/runtime';
 import type { ModelCallContext, ModelProvider } from '@fwa/runtime';
 
 /** What the SDK is told its key is. The egress proxy replaces it on the way out. */
@@ -165,23 +166,10 @@ function parseResponse(response: ApiResponse, context: ModelCallContext): Result
   });
 }
 
-function denialIn(cause: unknown): string | undefined {
-  let current: unknown = cause;
-  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
-    if (current.name === 'EgressDeniedError') return current.message;
-    current = current.cause;
-  }
-  return undefined;
-}
-
 function failureOf(cause: unknown): ModelFailure {
-  const denied = denialIn(cause);
-  if (denied !== undefined) return { kind: 'ProviderError', status: 403, detail: denied, retried: 0 };
-  if (cause instanceof OpenAI.APIConnectionError) return { kind: 'ProviderError', status: 0, detail: cause.message, retried: 0 };
-  if (cause instanceof OpenAI.APIError) {
-    return { kind: 'ProviderError', status: typeof cause.status === 'number' ? cause.status : 0, detail: cause.message, retried: 0 };
-  }
-  return { kind: 'ProviderError', status: 0, detail: cause instanceof Error ? cause.message : 'the request failed', retried: 0 };
+  // A connection error has no status; its cause, often the egress proxy's, says what went wrong.
+  const status = cause instanceof OpenAI.APIError && typeof cause.status === 'number' ? cause.status : undefined;
+  return providerFailureOf(cause, status);
 }
 
 export function openaiProvider(): ModelProvider {

@@ -1,4 +1,5 @@
 export * from './ports/ports.ts';
+export * from './ports/provider-failure.ts';
 export * from './session/runner.ts';
 export * from './config/config.ts';
 export * from './decisions/systemone.ts';

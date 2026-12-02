@@ -100,6 +100,53 @@ test('E2, E11: a model call to a host no rule allows is denied with a typed erro
   }
 });
 
+test('E4: a key read with a line break stops the model call by name, is not retried, and is never sent or trimmed', async () => {
+  let connections = 0;
+  const network: typeof fetch = async () => {
+    connections++;
+    return textReply('unreachable');
+  };
+  // As a CRLF `.env` file leaves it.
+  const opened = await open(tempDirectory('egress-crlf'), exampleConfig(DEFAULT_EXAMPLE), anthropicProvider(), network, { ANTHROPIC_API_KEY: `${SECRET}\r` });
+  try {
+    opened.session.send('Say hello.', 'Next');
+    const state = await settled(opened);
+    assert.equal(connections, 0);
+    assert.equal(state.phase.kind === 'Stopped' && state.phase.reason.kind, 'Failed');
+    const events = log(opened);
+    const failure = events.find((event) => event.kind === 'error');
+    assert.ok(failure?.kind === 'error' && failure.error.kind === 'ModelFailed' && failure.error.failure.kind === 'ProviderError', JSON.stringify(failure));
+    assert.equal(failure.error.failure.status, 403);
+    assert.equal(failure.error.failure.retried, 0, 'a denial is not retried');
+    assert.match(failure.error.failure.detail, /secret model-key .*line break/);
+    const record = events.find((event) => event.kind === 'egress_request');
+    assert.ok(record?.kind === 'egress_request' && record.record.disposition.kind === 'Denied');
+    assert.deepEqual(record.record.disposition.denial, { kind: 'SecretUnavailable', secret: 'model-key' });
+    assert.equal(JSON.stringify(events).includes(SECRET), false);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('E10: a model call the egress proxy could not complete fails with the reason the proxy gave', async () => {
+  const network: typeof fetch = async () => {
+    throw new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND api.anthropic.com') });
+  };
+  const config = JSON.parse(exampleConfig(DEFAULT_EXAMPLE));
+  config.modelRetries = 0;
+  const opened = await open(tempDirectory('egress-unreachable'), JSON.stringify(config), anthropicProvider(), network, { ANTHROPIC_API_KEY: SECRET });
+  try {
+    opened.session.send('Say hello.', 'Next');
+    await settled(opened);
+    const failure = log(opened).find((event) => event.kind === 'error');
+    assert.ok(failure?.kind === 'error' && failure.error.kind === 'ModelFailed' && failure.error.failure.kind === 'ProviderError', JSON.stringify(failure));
+    assert.equal(failure.error.failure.status, 0);
+    assert.match(failure.error.failure.detail, /^egress failed: .*getaddrinfo ENOTFOUND api\.anthropic\.com/);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
 test('E9: a reopened session continues against the egress budget it had already used', async () => {
   const network: typeof fetch = async () => textReply('Hello.');
   // One request is all the session may make.
