@@ -6,36 +6,30 @@
 // and it writes nothing to the workspace. The session is reached through a
 // `ClientApi`: over a WebSocket when a server runs it, over messages to a
 // Worker when the browser does (7.3).
+//
+// The views are built from the design system's components and tokens (DESIGN
+// 32.1, 32.2): the tabs, the tree and the graph follow their WAI-ARIA
+// patterns, a redraw keeps the focus where it was, and what changes while the
+// reader is elsewhere is said through live regions.
 
-import type { ActorId, DirectoryState, Priority } from '@fwa/core';
+import type { ActorId, DirectoryState, LinkKind, Priority } from '@fwa/core';
 import { ActorId as ActorIdBrand } from '@fwa/core';
 import { client } from '@fwa/codec';
+import { Announcer, GraphView, Tabs, TerminalSurface, TreeView, button, codeBlock, diffBlock, el, focusedWithin, keepFocus, scrollable, statusBadge, tag, themeToggle, visuallyHidden, wireSkipLink, dataTable } from '@fwa/design';
+import type { GraphEdge as DrawnEdge, GraphNode as DrawnNode, TerminalRun as DrawnRun, Tone, TreeNode } from '@fwa/design';
 import { emptyView, foldFrames } from '../pure/view.ts';
-import type { ChatItem, ConversationView, ToolCard } from '../pure/view.ts';
+import type { ChatItem, ConversationView, ToolCard, ToolStatus } from '../pure/view.ts';
 import { EMPTY_GRAPH, foldGraph, layoutGraph } from '../pure/graph.ts';
 import { describeRunEnd, terminalRuns } from '../pure/terminal.ts';
+import type { RunEnd } from '../pure/terminal.ts';
 import { describeSize, entryName, nextPiece, showFile, workspaceOf } from '../pure/files.ts';
 import { ApiError } from './api.ts';
 import type { ClientApi } from './api.ts';
 
 const RETRY_MS = 1000;
-const SVG = 'http://www.w3.org/2000/svg';
-
-type Attributes = { readonly [name: string]: string };
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, attributes: Attributes = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-  node.append(...children);
-  return node;
-}
-
-function svg<K extends keyof SVGElementTagNameMap>(tag: K, attributes: Attributes = {}, ...children: (Node | string)[]): SVGElementTagNameMap[K] {
-  const node = document.createElementNS(SVG, tag);
-  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-  node.append(...children);
-  return node;
-}
+/** The most of an agent's message that is read out when it arrives; the whole is in the conversation. */
+const ANNOUNCED_CHARACTERS = 300;
+const APP_NAME = 'fun-with-agents';
 
 export function need<T extends Element>(selector: string, type: { new (): T }): T {
   const found = document.querySelector(selector);
@@ -52,7 +46,100 @@ function selectedInAddress(): string | undefined {
   return fragment.get('c') ?? undefined;
 }
 
+/**
+ * What every host's page does once, before it shows anything: a theme toggle
+ * in each place the page keeps for one, and the skip link moving the focus
+ * itself, since the page's address holds its own state.
+ */
+export function preparePage(): void {
+  for (const slot of document.querySelectorAll('.theme-slot')) slot.replaceChildren(themeToggle());
+  const skip = document.querySelector('.fwa-skip-link');
+  if (skip instanceof HTMLAnchorElement) wireSkipLink(skip, 'main');
+}
+
+/**
+ * Shows the gate (what is needed to open the session, or why it is not open)
+ * or the session's views. The skip link leads to the views, so it is there
+ * only while they are.
+ */
+export function showScreen(which: 'Gate' | 'App'): void {
+  need('#gate', HTMLElement).hidden = which !== 'Gate';
+  need('#app', HTMLElement).hidden = which !== 'App';
+  const skip = document.querySelector('.fwa-skip-link');
+  if (skip instanceof HTMLElement) skip.hidden = which !== 'App';
+  if (which === 'Gate') document.title = APP_NAME;
+}
+
+// --- tones: the status of a thing, said in words and repeated by colour -----------------------------
+
+/** The tone of a conversation's or a node's state. States are the agents' own words, so they are matched loosely. */
+function stateTone(state: string): Tone {
+  if (/fail|denied|cancel|error/i.test(state)) return 'danger';
+  if (/complete|succe|done/i.test(state)) return 'success';
+  if (/unknown|retry/i.test(state)) return 'warning';
+  if (/run|work|start|prepar/i.test(state)) return 'running';
+  return 'neutral';
+}
+
+function toolTone(status: ToolStatus): Tone {
+  switch (status) {
+    case 'Proposed':
+      return 'neutral';
+    case 'Running':
+      return 'running';
+    case 'Succeeded':
+      return 'success';
+    case 'Failed':
+    case 'Denied':
+      return 'danger';
+    case 'OutcomeUnknown':
+      return 'warning';
+  }
+}
+
+function runTone(end: RunEnd): DrawnRun['tone'] {
+  switch (end.kind) {
+    case 'Running':
+      return 'neutral';
+    case 'Succeeded':
+      return 'success';
+    case 'Failed':
+    case 'Denied':
+      return 'danger';
+    case 'OutcomeUnknown':
+      return 'warning';
+  }
+}
+
+/** The design system's kinds of line, by the links they draw. */
+function edgeKind(link: LinkKind): string {
+  switch (link) {
+    case 'spawned':
+    case 'node_of':
+      return 'structural';
+    case 'data':
+      return 'data';
+    case 'mail':
+      return 'mail';
+    case 'workspace_base':
+      return 'workspace';
+    case 'reviewed':
+    case 'reported':
+      return 'review';
+    case 'continued_as':
+    case 'forked_from':
+      return 'lineage';
+  }
+}
+
 // --- rendering one conversation --------------------------------------------------------------------
+
+/** A block of text a reader may need to scroll, reachable by the keyboard while it does. */
+function scrolled(text: string, className: string, label: string): HTMLPreElement {
+  const pre = el('pre', { class: className }, text);
+  scrollable(pre, label);
+  return pre;
+}
 
 /** Text with fenced code shown as code. Nothing is interpreted as markup. */
 function prose(text: string): HTMLElement {
@@ -61,7 +148,7 @@ function prose(text: string): HTMLElement {
   parts.forEach((part, index) => {
     const body = index % 2 === 1 ? part.replace(/^\n/, '').replace(/\n$/, '') : part.trim();
     if (body === '') return;
-    box.append(index % 2 === 1 ? el('pre', { class: 'code' }, body) : el('p', {}, body));
+    box.append(index % 2 === 1 ? codeBlock(body, 'Code') : el('p', {}, body));
   });
   return box;
 }
@@ -71,36 +158,45 @@ function renderCard(card: ToolCard): HTMLElement {
   // What needs a reader's eye is shown open; what the agent core did for itself is not.
   if (card.origin !== 'System' && (card.status === 'Failed' || card.status === 'Denied' || card.status === 'OutcomeUnknown' || card.detail.kind === 'Diff')) box.setAttribute('open', '');
   const status = card.status === 'OutcomeUnknown' ? 'outcome unknown' : card.status.toLowerCase();
-  const origin = card.origin === 'Code' ? el('span', { class: 'tag' }, 'from code') : card.origin === 'System' ? el('span', { class: 'tag' }, 'by the agent core') : '';
-  box.append(el('summary', {}, el('span', { class: 'dot' }), el('span', { class: 'card-title' }, card.title), origin, el('span', { class: 'card-status' }, status)));
+  const origin = card.origin === 'Code' ? tag('from code') : card.origin === 'System' ? tag('by the agent core') : '';
+  box.append(el('summary', {}, el('span', { class: 'card-title' }, card.title), origin, el('span', { class: 'card-status' }, statusBadge(status, toolTone(card.status)))));
   const detail = card.detail;
   switch (detail.kind) {
     case 'Plain':
-      if (detail.text !== '') box.append(el('pre', { class: 'plain' }, detail.text));
+      if (detail.text !== '') box.append(scrolled(detail.text, 'plain', `What ${card.title} was given`));
       break;
-    case 'Diff': {
-      const diff = el('div', { class: 'diff', role: 'figure', 'aria-label': `Changes to ${detail.path}` });
-      for (const line of detail.lines) {
-        diff.append(el('div', { class: `diff-line diff-${line.kind}` }, el('span', { class: 'diff-mark' }, line.kind === 'Added' ? '+' : line.kind === 'Removed' ? '−' : ' '), el('span', {}, line.text)));
-      }
-      box.append(diff);
+    case 'Diff':
+      box.append(diffBlock(detail.path, detail.lines));
+      break;
+    case 'Terminal': {
+      const language = detail.language === 'Shell' ? 'shell' : detail.language;
+      const source = el('pre', { class: 'terminal' }, el('span', { class: 'terminal-language', 'aria-hidden': 'true' }, detail.language === 'Shell' ? '$ ' : `${detail.language}\n`), visuallyHidden(`${language} program: `), detail.source);
+      scrollable(source, `The ${language} program`);
+      box.append(source);
       break;
     }
-    case 'Terminal':
-      box.append(el('pre', { class: 'terminal' }, el('span', { class: 'terminal-language' }, detail.language === 'Shell' ? '$ ' : `${detail.language}\n`), detail.source));
-      break;
     case 'Todo':
       box.append(renderTodo(detail.items));
       break;
   }
-  if (card.output !== '') box.append(el('pre', { class: detail.kind === 'Terminal' ? 'terminal output' : 'output' }, card.output));
+  if (card.output !== '') box.append(scrolled(card.output, detail.kind === 'Terminal' ? 'terminal output' : 'output', `What ${card.title} wrote`));
   if (card.changed.length > 0) box.append(el('p', { class: 'changed' }, `Changed: ${card.changed.join(', ')}`));
   return box;
 }
 
+const TODO_WORDS: { readonly [status: string]: { readonly mark: string; readonly said: string } } = {
+  Done: { mark: '✓', said: 'done' },
+  InProgress: { mark: '▸', said: 'in progress' },
+  Pending: { mark: '○', said: 'not started' },
+};
+
 function renderTodo(items: readonly { readonly text: string; readonly status: string }[]): HTMLElement {
   const list = el('ul', { class: 'todo' });
-  for (const item of items) list.append(el('li', { class: `todo-${item.status}` }, el('span', { class: 'todo-mark' }, item.status === 'Done' ? '✓' : item.status === 'InProgress' ? '▸' : '○'), item.text));
+  for (const item of items) {
+    const words = TODO_WORDS[item.status] ?? { mark: '○', said: item.status };
+    // The mark is drawn for the eye and the state said in words (A9).
+    list.append(el('li', { class: `todo-${item.status}` }, el('span', { class: 'todo-mark', 'aria-hidden': 'true' }, words.mark), visuallyHidden(`${words.said}: `), item.text));
+  }
   return list;
 }
 
@@ -114,17 +210,21 @@ function renderItem(item: ChatItem, open: (conversation: ActorId) => void): HTML
       return el('article', { class: 'item tool' }, renderCard(item));
     case 'Notice':
       return el('p', { class: `item notice tone-${item.tone}` }, item.text);
-    case 'Link': {
-      const button = el('button', { class: 'link', type: 'button' }, item.conversation);
-      button.addEventListener('click', () => open(item.conversation));
-      return el('p', { class: 'item notice tone-Info' }, `${item.label} `, button, item.text === '' ? '' : ` ${item.text}`);
-    }
+    case 'Link':
+      return el('p', { class: 'item notice tone-Info' }, `${item.label} `, button(item.conversation, { variant: 'link', onClick: () => open(item.conversation) }), item.text === '' ? '' : ` ${item.text}`);
     case 'Stopped':
       return el('p', { class: `item stopped ${item.completed ? 'completed' : 'not-completed'}` }, item.text);
   }
 }
 
+/** The controls of an element, in order, for giving the focus back to the same one after a redraw. */
+function controls(root: Element): Element[] {
+  return [...root.querySelectorAll('button, summary, a[href], [tabindex]')];
+}
+
 type Showing = 'Conversation' | 'Graph' | 'Files' | 'Terminal';
+
+const TAB_IDS: { readonly [view in Showing]: string } = { Conversation: 'tab-conversation', Graph: 'tab-graph', Files: 'tab-files', Terminal: 'tab-terminal' };
 
 interface Status {
   readonly text: string;
@@ -166,6 +266,13 @@ export class Page {
    */
   private conversationStatus: Status = { text: '', problem: false };
   private graphStatus: Status = { text: '', problem: false };
+  /** Whether the open conversation has caught up once, after which what it adds is read out. */
+  private live = false;
+  private sending = false;
+  /** The paths of the directories in the tree as last drawn, so that choosing one opens it. */
+  private directories = new Set<string>();
+  /** The conversation whose event made each line of the graph, by the line's id. */
+  private edgeActors = new Map<string, ActorId>();
 
   private readonly list = need('#conversations', HTMLElement);
   private readonly items = need('#items', HTMLElement);
@@ -178,18 +285,21 @@ export class Page {
   private readonly input = need('#input', HTMLTextAreaElement);
   private readonly priority = need('#priority', HTMLSelectElement);
   private readonly stopButton = need('#stop', HTMLButtonElement);
+  private readonly sendButton = need('#composer button[type="submit"]', HTMLButtonElement);
   private readonly graphPane = need('#graph', HTMLElement);
   private readonly conversationPane = need('#conversation', HTMLElement);
-  private readonly tabConversation = need('#tab-conversation', HTMLButtonElement);
-  private readonly tabGraph = need('#tab-graph', HTMLButtonElement);
-  private readonly tabFiles = need('#tab-files', HTMLButtonElement);
-  private readonly tabTerminal = need('#tab-terminal', HTMLButtonElement);
   private readonly filesPane = need('#files', HTMLElement);
-  private readonly treeList = need('#tree', HTMLElement);
+  private readonly treeBox = need('#tree', HTMLElement);
+  private readonly viewer = need('#viewer', HTMLElement);
   private readonly viewerTitle = need('#viewer-title', HTMLElement);
   private readonly viewerContent = need('#viewer-content', HTMLElement);
   private readonly terminalPane = need('#terminal', HTMLElement);
-  private readonly terminalScreen = need('#terminal-screen', HTMLElement);
+  private readonly tabs: Tabs;
+  private readonly announcer = new Announcer();
+  private readonly graphView: GraphView;
+  private readonly legend = el('ul', { class: 'legend', 'aria-label': 'What the lines are' });
+  private readonly treeView: TreeView;
+  private readonly terminal: TerminalSurface;
 
   constructor(api: ClientApi, info: client.SessionInfo) {
     this.api = api;
@@ -197,6 +307,42 @@ export class Page {
     this.view = emptyView(info.main);
     const sandbox = info.sandbox.kind === 'Own' ? 'its own sandbox' : `sandbox "${info.sandbox.name}", shared with any other session allocated to it`;
     need('#identity', HTMLElement).textContent = `${info.identity.name} ${info.identity.version} (${info.identity.commit.slice(0, 7)}) on ${info.identity.host}, in ${sandbox}`;
+    document.body.append(this.announcer.element);
+
+    this.tabs = new Tabs(need('#main [role="tablist"]', HTMLElement), {
+      onSelect: (id) => {
+        const chosen = (Object.keys(TAB_IDS) as Showing[]).find((view) => TAB_IDS[view] === id);
+        if (chosen !== undefined) this.show(chosen);
+      },
+    });
+
+    this.graphView = new GraphView({
+      label: 'The conversations of this session',
+      onOpenNode: (id) => this.openFrom(id),
+      onOpenEdge: (id) => {
+        const actor = this.edgeActors.get(id);
+        if (actor !== undefined) this.openFrom(actor);
+      },
+      linksLabel: 'The links, as a list',
+    });
+    this.graphPane.replaceChildren(
+      el('p', { class: 'graph-summary' }, 'Choose a box to open its conversation, or a line, or a link in the list under the drawing, to open the conversation whose event made the link. The arrow keys move between the boxes.'),
+      this.legend,
+      this.graphView.element,
+    );
+
+    this.treeView = new TreeView({
+      label: 'Files of the workspace',
+      classes: { row: 'entry', label: 'entry-name', meta: 'entry-size' },
+      onActivate: (id) => {
+        if (this.directories.has(id)) this.toggleDirectory(id, !this.tree.expanded.has(id));
+        else void this.openFile(this.view.conversation, id);
+      },
+      onToggle: (id, expand) => this.toggleDirectory(id, expand),
+    });
+    this.terminal = new TerminalSurface('Program runs', { run: 'run', source: 'run-source', output: 'run-output', end: 'run-end' }, need('#terminal-screen', HTMLElement));
+    scrollable(this.viewer, 'The file shown');
+    scrollable(this.side, 'Todo and nodes');
 
     this.composer.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -209,12 +355,11 @@ export class Page {
       }
     });
     this.stopButton.addEventListener('click', () => {
-      this.api.stop().catch((cause: unknown) => this.say(`Stop was refused: ${message(cause)}`, true));
+      this.api.stop().then(
+        () => this.announcer.say('Stop requested.', 'polite'),
+        (cause: unknown) => this.say(`Stop was refused: ${message(cause)}`, true),
+      );
     });
-    this.tabConversation.addEventListener('click', () => this.show('Conversation'));
-    this.tabGraph.addEventListener('click', () => this.show('Graph'));
-    this.tabFiles.addEventListener('click', () => this.show('Files'));
-    this.tabTerminal.addEventListener('click', () => this.show('Terminal'));
     need('#files-refresh', HTMLButtonElement).addEventListener('click', () => this.readTree());
     window.addEventListener('hashchange', () => {
       const wanted = selectedInAddress();
@@ -235,11 +380,13 @@ export class Page {
 
   /** Says something about the open conversation. */
   private say(text: string, problem: boolean): void {
+    if (problem && text !== '' && text !== this.conversationStatus.text) this.announcer.say(text, 'assertive');
     this.conversationStatus = { text, problem };
     this.renderStatus();
   }
 
   private sayGraph(text: string, problem: boolean): void {
+    if (problem && text !== '' && text !== this.graphStatus.text) this.announcer.say(text, 'assertive');
     this.graphStatus = { text, problem };
     this.renderStatus();
   }
@@ -253,14 +400,7 @@ export class Page {
   private show(what: Showing): void {
     const was = this.showing;
     this.showing = what;
-    this.conversationPane.hidden = what !== 'Conversation';
-    this.graphPane.hidden = what !== 'Graph';
-    this.filesPane.hidden = what !== 'Files';
-    this.terminalPane.hidden = what !== 'Terminal';
-    this.tabConversation.setAttribute('aria-selected', String(what === 'Conversation'));
-    this.tabGraph.setAttribute('aria-selected', String(what === 'Graph'));
-    this.tabFiles.setAttribute('aria-selected', String(what === 'Files'));
-    this.tabTerminal.setAttribute('aria-selected', String(what === 'Terminal'));
+    this.tabs.select(TAB_IDS[what]);
     if (what === 'Graph') this.renderGraph();
     // The files are read when the tab is opened: nothing announces a change to them.
     if (what === 'Files' && was !== 'Files') this.readTree();
@@ -269,15 +409,23 @@ export class Page {
   }
 
   private async send(): Promise<void> {
+    if (this.sending) return;
     const text = this.input.value;
     if (text.trim() === '') return;
     const priority: Priority = this.priority.value === 'Interrupt' ? 'Interrupt' : this.priority.value === 'Later' ? 'Later' : 'Next';
+    // One message at a time: a second press while the first is on its way does nothing (A11).
+    this.sending = true;
+    this.sendButton.setAttribute('aria-disabled', 'true');
     try {
       await this.api.send(text, priority);
       this.input.value = '';
+      this.announcer.say('Message sent.', 'polite');
       if (this.view.conversation !== this.info.main) this.open(this.info.main);
     } catch (cause) {
       this.say(`The message was not sent: ${message(cause)}`, true);
+    } finally {
+      this.sending = false;
+      this.sendButton.removeAttribute('aria-disabled');
     }
   }
 
@@ -340,22 +488,25 @@ export class Page {
 
   private renderList(): void {
     const layout = layoutGraph(this.graph);
-    const rows = layout.nodes.map((node) => {
-      const button = el(
-        'button',
-        { type: 'button', class: `conversation state-${node.entry.state}`, 'aria-current': String(node.id === this.view.conversation) },
-        el('span', { class: 'conversation-id' }, node.id),
-        el('span', { class: 'conversation-role' }, node.entry.conversation === 'Workflow' ? 'workflow' : node.entry.role),
-        el('span', { class: 'conversation-state' }, node.entry.state),
-      );
-      // Set through the style object: the page's policy allows no style written into markup.
-      button.style.paddingLeft = `${0.75 + node.column * 1.1}rem`;
-      button.addEventListener('click', () => this.open(node.id));
-      return el('li', {}, button);
+    keepFocus(this.list, () => {
+      const rows = layout.nodes.map((node) => {
+        const role = node.entry.conversation === 'Workflow' ? 'workflow' : node.entry.role;
+        const row = button([el('span', { class: 'conversation-id' }, node.id), el('span', { class: 'conversation-role' }, role), el('span', { class: 'conversation-state' }, statusBadge(node.entry.state, stateTone(node.entry.state)))], {
+          attributes: { 'data-key': node.id, 'aria-current': String(node.id === this.view.conversation) },
+          onClick: () => this.open(node.id),
+        });
+        row.className = `conversation state-${node.entry.state}`;
+        // Set through the style object: the page's policy allows no style written into markup.
+        row.style.paddingLeft = `${1 + node.column * 1.1}rem`;
+        return el('li', {}, row);
+      });
+      const directory = button([el('span', { class: 'conversation-id' }, this.info.directory), el('span', { class: 'conversation-role' }, "the graph's own log")], {
+        attributes: { 'data-key': this.info.directory, 'aria-current': String(this.view.conversation === this.info.directory) },
+        onClick: () => this.open(this.info.directory),
+      });
+      directory.className = 'conversation';
+      this.list.replaceChildren(...rows, el('li', { class: 'apart' }, directory));
     });
-    const directory = el('button', { type: 'button', class: 'conversation', 'aria-current': String(this.view.conversation === this.info.directory) }, el('span', { class: 'conversation-id' }, this.info.directory), el('span', { class: 'conversation-role' }, 'the graph\'s own log'));
-    directory.addEventListener('click', () => this.open(this.info.directory));
-    this.list.replaceChildren(...rows, el('li', { class: 'apart' }, directory));
   }
 
   private renderGraph(): void {
@@ -369,9 +520,10 @@ export class Page {
     const width = Math.max(1, layout.columns) * (W / 2 + GX) + W / 2 + 200;
     const height = Math.max(1, layout.rows) * (H + GY) + 16;
     const at = new Map(layout.nodes.map((node) => [node.id as string, node]));
-    const picture = svg('svg', { viewBox: `0 0 ${width} ${height}`, width: String(width), height: String(height), role: 'img', 'aria-label': 'The conversations of this session and the links between them' });
 
     const others = layout.edges.filter((edge) => !edge.structural);
+    const edges: DrawnEdge[] = [];
+    this.edgeActors = new Map();
     for (const edge of layout.edges) {
       const from = at.get(edge.source);
       const to = at.get(edge.target);
@@ -389,36 +541,46 @@ export class Page {
         const bend = Math.max(sx, tx) + 30 + 14 * (others.indexOf(edge) % 6);
         path = `M ${sx} ${y(from.row) + H / 2} C ${bend} ${y(from.row) + H / 2}, ${bend} ${y(to.row) + H / 2}, ${tx + 6} ${y(to.row) + H / 2}`;
       }
-      const line = svg('path', { d: path, class: `edge edge-${edge.link}`, fill: 'none', ...(edge.structural ? {} : { 'marker-end': 'url(#arrow)' }) }, svg('title', {}, `${edge.source} ${edge.link} ${edge.target}${edge.detail === '' ? '' : ` (${edge.detail})`}: event ${edge.event.seq} of ${edge.event.actor}`));
-      line.addEventListener('click', () => this.open(edge.event.actor));
-      picture.append(line);
-    }
-    picture.prepend(svg('defs', {}, svg('marker', { id: 'arrow', viewBox: '0 0 8 8', refX: '7', refY: '4', markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse' }, svg('path', { d: 'M 0 0 L 8 4 L 0 8 z', class: 'arrowhead' }))));
-    for (const node of layout.nodes) {
-      const group = svg('g', { class: `node state-${node.entry.state} kind-${node.entry.conversation}`, transform: `translate(${x(node.column)} ${y(node.row)})`, tabindex: '0', role: 'button', 'aria-label': `Open ${node.id}` });
-      group.append(
-        svg('rect', { width: String(W), height: String(H), rx: '6' }),
-        svg('text', { x: '10', y: '21', class: 'node-id' }, node.id.length > 24 ? `…${node.id.slice(-23)}` : node.id),
-        svg('text', { x: '10', y: '40', class: 'node-role' }, `${node.entry.conversation === 'Workflow' ? 'workflow' : node.entry.role} · ${node.entry.state}`),
-        svg('title', {}, node.id),
-      );
-      const open = (): void => this.open(node.id);
-      group.addEventListener('click', open);
-      group.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') open();
+      const id = `${edge.event.actor}#${edge.event.seq}#${edge.link}#${edge.source}#${edge.target}`;
+      this.edgeActors.set(id, edge.event.actor);
+      edges.push({
+        id,
+        path,
+        kind: edgeKind(edge.link),
+        arrow: !edge.structural,
+        description: `${edge.source} ${edge.link.replace('_', ' ')} ${edge.target}${edge.detail === '' ? '' : ` (${edge.detail})`}: event ${edge.event.seq} of ${edge.event.actor}`,
       });
-      picture.append(group);
     }
+    const nodes: DrawnNode[] = layout.nodes.map((node) => {
+      const role = node.entry.conversation === 'Workflow' ? 'workflow' : node.entry.role;
+      return {
+        id: node.id,
+        x: x(node.column),
+        y: y(node.row),
+        width: W,
+        height: H,
+        title: node.id.length > 24 ? `…${node.id.slice(-23)}` : node.id,
+        subtitle: `${role} · ${node.entry.state}`,
+        tone: stateTone(node.entry.state),
+        // The whole name is said, as the box may show only its end (A8).
+        description: `Opens the conversation ${node.id}.`,
+        dashed: node.entry.conversation === 'Workflow',
+      };
+    });
+    this.graphView.update(width, height, nodes, edges);
     const kinds = [...new Set(layout.edges.map((edge) => edge.link))];
-    const legend = el('ul', { class: 'legend' }, ...kinds.map((kind) => el('li', {}, el('span', { class: `swatch edge-${kind}` }), kind)));
-    this.graphPane.replaceChildren(
-      el('p', { class: 'graph-summary' }, 'Select a box to open its conversation, or a line to open the conversation whose event made the link.'),
-      legend,
-      el('div', { class: 'graph-scroll' }, picture),
-    );
+    this.legend.replaceChildren(...kinds.map((kind) => el('li', {}, el('span', { class: `fwa-graph-swatch fwa-edge-${edgeKind(kind)}`, 'aria-hidden': 'true' }), kind.replace('_', ' '))));
+    this.legend.hidden = kinds.length === 0;
   }
 
   // --- one conversation, followed while it is open ---
+
+  /** Opens a conversation the reader chose in a view that then gives way to it, and moves the focus to its title (A3). */
+  private openFrom(id: string): void {
+    if (!ActorIdBrand.is(id)) return;
+    this.open(id);
+    this.title.focus();
+  }
 
   open(conversation: ActorId): void {
     this.selection.abort();
@@ -426,11 +588,12 @@ export class Page {
     this.view = emptyView(conversation);
     this.rendered = [];
     this.pending = [];
+    this.live = false;
     this.items.replaceChildren();
     this.streaming.textContent = '';
-    this.terminalScreen.replaceChildren();
+    this.terminal.update([], 'Nothing has run yet.');
     this.tree = emptyTree(this.tree.generation + 1);
-    this.treeList.replaceChildren();
+    this.treeBox.replaceChildren();
     this.viewerTitle.textContent = '';
     this.viewerContent.textContent = '';
     const fragment = new URLSearchParams(location.hash.startsWith('#') ? location.hash.slice(1) : '');
@@ -504,11 +667,13 @@ export class Page {
     if (status.kind === 'Clear') this.say('', false);
     else if (status.kind === 'Fault') this.say(`A fault in the agent core: ${status.detail}`, true);
     this.render();
+    // What came before the first catch-up is the conversation as it was; what comes after is news, and is read out.
+    if (status.kind === 'Clear') this.live = true;
   }
 
   private render(): void {
     const nearEnd = this.conversationPane.scrollHeight - this.conversationPane.scrollTop - this.conversationPane.clientHeight < 160;
-    const open = (conversation: ActorId): void => this.open(conversation);
+    const open = (conversation: ActorId): void => this.openFrom(conversation);
     const items = this.view.items;
     for (let index = 0; index < items.length; index += 1) {
       const item = items[index];
@@ -517,12 +682,17 @@ export class Page {
       const existing = this.items.children[index];
       if (existing === undefined) {
         this.items.append(node);
+        if (this.live) this.announce(item);
       } else {
-        // A card keeps the open or closed state its reader gave it.
+        // A card keeps the open or closed state its reader gave it, and the focus stays on the control that had it (A3).
         const was = existing.querySelector('details');
         const now = node.querySelector('details');
         if (was !== null && now !== null && was.open) now.open = true;
+        const focused = focusedWithin(existing);
+        const at = focused === undefined ? -1 : controls(existing).indexOf(focused);
         existing.replaceWith(node);
+        const again = at < 0 ? undefined : controls(node)[at];
+        if (again instanceof HTMLElement) again.focus();
       }
     }
     this.rendered = [...items];
@@ -533,17 +703,32 @@ export class Page {
     if (nearEnd) this.conversationPane.scrollTop = this.conversationPane.scrollHeight;
   }
 
+  /** Reads out what a conversation that is followed live has just said or done (A6). */
+  private announce(item: ChatItem): void {
+    if (item.kind === 'Assistant') {
+      const text = item.text.length > ANNOUNCED_CHARACTERS ? `${item.text.slice(0, ANNOUNCED_CHARACTERS)}…` : item.text;
+      this.announcer.say(`The agent said: ${text}`, 'polite');
+    } else if (item.kind === 'Stopped') {
+      this.announcer.say(item.text, 'polite');
+    } else if (item.kind === 'Notice' && item.tone === 'Error') {
+      this.announcer.say(item.text, 'assertive');
+    }
+  }
+
   private renderMeta(): void {
+    const tabName = this.showing === 'Conversation' ? '' : `${this.showing} · `;
     if (this.showing === 'Graph') {
       this.title.textContent = 'The session graph';
       this.meta.textContent = `${this.graph.conversations.length} conversations, ${this.graph.links.length} links`;
-      this.composer.hidden = true;
+      this.hideComposer(true);
       this.side.hidden = true;
+      document.title = `The session graph · ${APP_NAME}`;
       return;
     }
     const id = this.view.conversation;
     const entry = this.graph.conversations.find((candidate) => candidate.id === id);
     this.title.textContent = id;
+    document.title = `${tabName}${id} · ${APP_NAME}`;
     const tokens = this.view.tokens;
     const parts = [
       entry === undefined ? (id === this.info.directory ? 'the session directory' : '') : `${entry.conversation === 'Workflow' ? 'workflow' : entry.role} · ${entry.state}`,
@@ -552,28 +737,47 @@ export class Page {
     ];
     this.meta.textContent = parts.filter((part) => part !== '').join(' — ');
     const isMain = id === this.info.main;
-    this.composer.hidden = !isMain || this.showing === 'Files';
+    this.hideComposer(!isMain || this.showing === 'Files');
 
-    const side: HTMLElement[] = [];
-    if (this.view.todo.length > 0) side.push(el('section', {}, el('h2', {}, 'Todo'), renderTodo(this.view.todo)));
-    if (this.view.nodes.length > 0) {
-      const table = el('table', { class: 'nodes' }, el('thead', {}, el('tr', {}, el('th', {}, 'Node'), el('th', {}, 'State'), el('th', {}, 'Conversation'))));
-      const body = el('tbody');
-      for (const row of this.view.nodes) {
-        const cell = el('td');
-        if (row.agent.kind === 'Some') {
-          const agent = row.agent.value;
-          const button = el('button', { type: 'button', class: 'link' }, agent);
-          button.addEventListener('click', () => this.open(agent));
-          cell.append(button);
-        }
-        body.append(el('tr', { class: `node-${row.state}`, title: row.detail }, el('td', {}, row.node), el('td', {}, row.state), cell));
+    keepFocus(this.side, () => {
+      const side: HTMLElement[] = [];
+      if (this.view.todo.length > 0) side.push(el('section', { 'aria-labelledby': 'side-todo' }, el('h2', { id: 'side-todo' }, 'Todo'), renderTodo(this.view.todo)));
+      if (this.view.nodes.length > 0) {
+        const rows = this.view.nodes.map((row) => {
+          const agent = row.agent.kind === 'Some' ? row.agent.value : undefined;
+          return {
+            key: row.node,
+            className: `node-${row.state}`,
+            cells: [
+              // The detail is shown under the node, not in a tooltip (A8).
+              el('span', {}, row.node, row.detail === '' ? '' : el('span', { class: 'node-detail' }, el('br'), row.detail)),
+              statusBadge(row.state, stateTone(row.state)),
+              agent === undefined ? '' : button(agent, { variant: 'link', attributes: { 'data-key': `agent:${agent}` }, onClick: () => this.openFrom(agent) }),
+            ],
+          };
+        });
+        const table = dataTable(
+          'Nodes of this workflow',
+          [
+            { key: 'node', label: 'Node' },
+            { key: 'state', label: 'State' },
+            { key: 'agent', label: 'Conversation' },
+          ],
+          rows,
+          { captionHidden: true },
+        );
+        table.classList.add('nodes');
+        side.push(el('section', { 'aria-labelledby': 'side-nodes' }, el('h2', { id: 'side-nodes' }, 'Nodes'), table));
       }
-      table.append(body);
-      side.push(el('section', {}, el('h2', {}, 'Nodes'), table));
-    }
-    this.side.replaceChildren(...side);
-    this.side.hidden = side.length === 0;
+      this.side.replaceChildren(...side);
+      this.side.hidden = side.length === 0;
+    });
+  }
+
+  /** Hides or shows the composer. A composer hidden while it has the focus gives it to the title (A11). */
+  private hideComposer(hide: boolean): void {
+    if (hide && !this.composer.hidden && focusedWithin(this.composer) !== undefined) this.title.focus();
+    this.composer.hidden = hide;
   }
 
   // --- the terminal: the program runs of the open conversation ---
@@ -581,26 +785,28 @@ export class Page {
   private renderTerminal(jump: boolean): void {
     const screen = this.terminalPane;
     const nearEnd = jump || screen.scrollHeight - screen.scrollTop - screen.clientHeight < 160;
-    const runs = terminalRuns(this.view);
-    if (runs.length === 0) {
-      this.terminalScreen.replaceChildren(el('p', { class: 'terminal-empty' }, this.view.next === 0 ? 'Nothing has run yet.' : 'No program has run in this conversation.'));
-      return;
-    }
-    this.terminalScreen.replaceChildren(
-      ...runs.map((run) =>
-        el(
-          'div',
-          { class: `run end-${run.end.kind}`, 'data-seq': String(run.seq) },
-          el('pre', { class: 'run-source' }, el('span', { class: 'run-prompt' }, run.language === 'Shell' ? '$ ' : `${run.language.toLowerCase()}> `), run.source, run.origin === 'Code' ? el('span', { class: 'run-from' }, '  (from code)') : ''),
-          run.output === '' ? '' : el('pre', { class: 'run-output' }, run.output),
-          el('div', { class: `run-end end-${run.end.kind}` }, describeRunEnd(run.end)),
-        ),
-      ),
+    const runs = terminalRuns(this.view).map(
+      (run): DrawnRun => ({
+        key: String(run.seq),
+        prompt: run.language === 'Shell' ? '$ ' : `${run.language.toLowerCase()}> `,
+        source: run.source,
+        ...(run.origin === 'Code' ? { note: '(from code)' } : {}),
+        output: run.output,
+        end: describeRunEnd(run.end),
+        tone: runTone(run.end),
+        className: `end-${run.end.kind}`,
+      }),
     );
+    this.terminal.update(runs, this.view.next === 0 ? 'Nothing has run yet.' : 'No program has run in this conversation.');
     if (nearEnd) screen.scrollTop = screen.scrollHeight;
   }
 
   // --- the files of the open conversation's agent, read-only ---
+
+  /** A sentence in place of the tree: why there is none, or that it is being read. */
+  private treeNote(text: string): void {
+    keepFocus(this.treeBox, () => this.treeBox.replaceChildren(el('p', { class: 'tree-note' }, text)));
+  }
 
   /**
    * Reads afresh every directory that is open, and the file that is shown.
@@ -613,10 +819,10 @@ export class Page {
     this.tree = { ...emptyTree(previous.generation + 1), expanded: previous.expanded, selected: previous.selected };
     const workspace = workspaceOf(this.graph, this.info.directory, conversation);
     if (workspace !== 'Read') {
-      this.treeList.replaceChildren(el('li', { class: 'tree-note' }, workspace === 'Directory' ? 'The session directory has no workspace.' : 'A workflow has no workspace of its own; open one of its nodes.'));
+      this.treeNote(workspace === 'Directory' ? 'The session directory has no workspace.' : 'A workflow has no workspace of its own; open one of its nodes.');
       return;
     }
-    this.treeList.replaceChildren(el('li', { class: 'tree-note' }, 'Reading…'));
+    if (!this.treeBox.contains(this.treeView.element)) this.treeNote('Reading…');
     void this.readDirectory(conversation, '/', this.tree.generation);
     if (previous.selected !== undefined) void this.openFile(conversation, previous.selected);
   }
@@ -634,7 +840,7 @@ export class Page {
       if (generation !== this.tree.generation || conversation !== this.view.conversation) return;
       if (path === '/') {
         // Nothing of the tree is shown yet: the reason takes the place of "Reading…". Refresh reads it again.
-        this.treeList.replaceChildren(el('li', { class: 'tree-note' }, `The workspace cannot be read: ${message(cause)}`));
+        this.treeNote(`The workspace cannot be read: ${message(cause)}`);
         return;
       }
       // Shown closed, so that opening it reads it again. A directory gone since it was listed needs no more said.
@@ -644,44 +850,45 @@ export class Page {
     }
   }
 
+  private toggleDirectory(path: string, expand: boolean): void {
+    if (!expand) {
+      this.tree.expanded.delete(path);
+    } else {
+      this.tree.expanded.add(path);
+      if (!this.tree.listings.has(path)) void this.readDirectory(this.view.conversation, path, this.tree.generation);
+    }
+    this.renderTree();
+  }
+
   private renderTree(): void {
     const root = this.tree.listings.get('/');
     if (root === undefined) return;
-    this.treeList.replaceChildren(...this.treeItems(root));
+    this.directories = new Set();
+    const nodes = this.treeNodes(root);
+    if (!this.treeBox.contains(this.treeView.element)) {
+      const hadFocus = focusedWithin(this.treeBox) !== undefined;
+      this.treeBox.replaceChildren(this.treeView.element);
+      this.treeView.update(nodes);
+      if (hadFocus) this.treeView.focus(this.treeView.data()[0]?.id);
+      return;
+    }
+    this.treeView.update(nodes);
   }
 
-  private treeItems(listing: client.WorkspaceListing): HTMLElement[] {
-    const conversation = this.view.conversation;
-    const items = listing.entries.map((entry) => {
-      const open = entry.kind === 'Directory' && this.tree.expanded.has(entry.path);
-      const button = el(
-        'button',
-        { type: 'button', class: `entry entry-${entry.kind}`, 'aria-current': String(this.tree.selected === entry.path), title: entry.path },
-        el('span', { class: 'entry-mark' }, entry.kind === 'Directory' ? (open ? '▾' : '▸') : ''),
-        el('span', { class: 'entry-name' }, entryName(entry.path)),
-        entry.kind === 'File' ? el('span', { class: 'entry-size' }, describeSize(entry.size)) : '',
-      );
-      const item = el('li', { role: 'treeitem', ...(entry.kind === 'Directory' ? { 'aria-expanded': String(open) } : {}) }, button);
+  private treeNodes(listing: client.WorkspaceListing): TreeNode[] {
+    const nodes: TreeNode[] = listing.entries.map((entry): TreeNode => {
       if (entry.kind === 'Directory') {
-        button.addEventListener('click', () => {
-          if (this.tree.expanded.has(entry.path)) {
-            this.tree.expanded.delete(entry.path);
-          } else {
-            this.tree.expanded.add(entry.path);
-            if (!this.tree.listings.has(entry.path)) void this.readDirectory(conversation, entry.path, this.tree.generation);
-          }
-          this.renderTree();
-        });
+        this.directories.add(entry.path);
+        const open = this.tree.expanded.has(entry.path);
         const inner = this.tree.listings.get(entry.path);
-        if (open && inner !== undefined) item.append(el('ul', { role: 'group' }, ...this.treeItems(inner)));
-      } else {
-        button.addEventListener('click', () => void this.openFile(conversation, entry.path));
+        const children = inner === undefined ? [{ id: `${entry.path}\u0000reading`, label: 'Reading…', kind: 'note' as const }] : this.treeNodes(inner);
+        return { id: entry.path, label: entryName(entry.path), kind: 'branch', expanded: open, children, className: 'entry-Directory' };
       }
-      return item;
+      return { id: entry.path, label: entryName(entry.path), kind: 'leaf', meta: describeSize(entry.size), selected: this.tree.selected === entry.path, className: 'entry-File' };
     });
-    if (!listing.complete) items.push(el('li', { class: 'tree-note' }, `Only the first ${listing.entries.length} entries are shown.`));
-    if (listing.entries.length === 0) items.push(el('li', { class: 'tree-note' }, 'Empty.'));
-    return items;
+    if (!listing.complete) nodes.push({ id: `${listing.path}\u0000partial`, label: `Only the first ${listing.entries.length} entries are shown.`, kind: 'note', className: 'tree-note' });
+    if (listing.entries.length === 0) nodes.push({ id: `${listing.path}\u0000empty`, label: 'Empty.', kind: 'note', className: 'tree-note' });
+    return nodes;
   }
 
   /** Reads one file in pieces, up to what is shown, and shows it as text, read-only. */

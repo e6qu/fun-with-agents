@@ -33,7 +33,7 @@ test('section 11 on the browser: served from an origin other than the one the co
     assert.ok((await page.locator('#gate').innerText()).includes(`this page is served from ${origin(served)}, and the configuration says the app origin is ${origin(named)}`));
     assert.equal(await page.locator('#app').isHidden(), true);
     // Nothing was asked for and nothing was started: no key, no frame, no realm.
-    assert.equal(await page.locator('#gate input').count(), 0);
+    assert.equal(await page.locator('#gate-form input').count(), 0);
     assert.deepEqual(page.frames().map((frame) => frame.url()), [`${origin(served)}/`]);
   } finally {
     await browser.close();

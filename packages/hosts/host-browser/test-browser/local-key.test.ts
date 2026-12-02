@@ -9,6 +9,7 @@
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { describe, violations } from '@fwa/design/a11y-testing';
 import { KEY, NOTE_MESSAGES, agentWorker, offline, realmWorker, send, settled, shown, startHost, stops, stored } from './support.ts';
 
 const host = await startHost({ access: 'local-key', agent: 'sdk', provider: 'anthropic', configure: () => undefined, upstream: offline });
@@ -98,6 +99,11 @@ test('24.4 on the browser: the stored key can be forgotten from the page, which 
   await page.click('#forget-secrets');
   const input = page.locator('#gate input[name="ANTHROPIC_API_KEY"]');
   await input.waitFor({ timeout: 60_000 });
+  // The gate puts the focus in the field it asks for, and meets WCAG 2.2 AA (A14, DESIGN 32.2).
+  const focusedName = await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(name: string): string | null } | null } }).document.activeElement?.getAttribute('name') ?? '');
+  assert.equal(focusedName, 'ANTHROPIC_API_KEY');
+  const found = await violations(page);
+  assert.equal(found.length, 0, describe(found));
   assert.equal(await page.evaluate<string>(READ_KEY), 'not there: NotFoundError', 'the file that held the key is gone');
   await input.fill(KEY);
   await page.click('#gate button[type="submit"]');

@@ -8,7 +8,7 @@
 // agent without reading it.
 
 import { parseJson } from '@fwa/codec';
-import { Page, message, need } from '@fwa/ui-web/page';
+import { Page, message, need, preparePage, showScreen } from '@fwa/ui-web/page';
 import { PATHS, SECRETS_DIRECTORY, fromAgent, toAgent } from '../../messages/messages.ts';
 import type { ToAgent } from '../../messages/messages.ts';
 import { PortApi } from './client-port.ts';
@@ -25,9 +25,7 @@ const MAX_FAILED_STARTS = 3;
  */
 const STEADY_MS = 60_000;
 
-const gate = need('#gate', HTMLElement);
 const gateForm = need('#gate-form', HTMLFormElement);
-const app = need('#app', HTMLElement);
 
 let worker: Worker | undefined;
 let frame: HTMLIFrameElement | undefined;
@@ -43,10 +41,13 @@ const api = new PortApi((id, call) => tell({ kind: 'Call', id, call }));
 /** Shows one thing in place of the session: why it is not open, or what is needed to open it. */
 function showGate(...content: (Node | string)[]): void {
   const heading = document.createElement('h1');
+  heading.id = 'gate-heading';
+  heading.tabIndex = -1;
   heading.textContent = 'fun-with-agents';
   gateForm.replaceChildren(heading, ...content);
-  gate.hidden = false;
-  app.hidden = true;
+  showScreen('Gate');
+  // The focus goes to the first field to fill, or else to the heading, so that what the gate now says is read from its start (A14).
+  (gateForm.querySelector('input') ?? heading).focus();
 }
 
 function paragraph(text: string, role?: string): HTMLParagraphElement {
@@ -88,6 +89,7 @@ function askForSecrets(names: readonly string[]): void {
     const label = document.createElement('label');
     label.textContent = name;
     const input = document.createElement('input');
+    input.className = 'fwa-input';
     input.type = 'password';
     input.autocomplete = 'off';
     input.required = true;
@@ -98,6 +100,7 @@ function askForSecrets(names: readonly string[]): void {
   });
   const submit = document.createElement('button');
   submit.type = 'submit';
+  submit.className = 'fwa-button fwa-button--primary';
   submit.textContent = 'Keep these and open the session';
   showGate(
     paragraph('This browser runs the agent itself. It needs the values below once; they are kept in this site’s own storage and are given to nothing else in the page.'),
@@ -108,7 +111,7 @@ function askForSecrets(names: readonly string[]): void {
     event.preventDefault();
     gateForm.onsubmit = null;
     tell({ kind: 'Secrets', values: inputs.map((entry) => ({ name: entry.name, value: entry.input.value.trim() })) });
-    showGate(paragraph('Opening the session.'));
+    showGate(paragraph('Opening the session.', 'status'));
   };
 }
 
@@ -148,8 +151,7 @@ function openSandbox(origin: string, asked: Worker): void {
 }
 
 async function openViews(): Promise<void> {
-  gate.hidden = true;
-  app.hidden = false;
+  showScreen('App');
   // After the agent was started again the views are already there, and follow again by themselves (A4).
   if (shown !== undefined) return;
   const info = await api.session();
@@ -227,7 +229,7 @@ async function forgetSecrets(): Promise<void> {
   frame?.remove();
   frame = undefined;
   api.lost('the stored keys were forgotten, and the agent is started again');
-  showGate(paragraph('Forgetting the stored keys.'));
+  showGate(paragraph('Forgetting the stored keys.', 'status'));
   try {
     await (await navigator.storage.getDirectory()).removeEntry(SECRETS_DIRECTORY, { recursive: true });
   } catch (cause) {
@@ -244,10 +246,11 @@ async function forgetSecrets(): Promise<void> {
 const forget = document.createElement('button');
 forget.type = 'button';
 forget.id = 'forget-secrets';
-forget.className = 'link';
+forget.className = 'fwa-button fwa-button--link';
 forget.textContent = 'Forget stored keys';
 forget.addEventListener('click', () => void forgetSecrets());
 need('#identity', HTMLElement).after(forget);
 
-showGate(paragraph('Opening the session.'));
+preparePage();
+showGate(paragraph('Opening the session.', 'status'));
 startAgent();

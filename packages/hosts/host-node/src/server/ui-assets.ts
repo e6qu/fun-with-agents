@@ -16,9 +16,24 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../.
 const PACKAGES: readonly { readonly name: string; readonly directory: string; readonly mount: string; readonly entry: string }[] = [
   { name: '@fwa/core', directory: 'packages/agent/core/src', mount: '/ui/core', entry: 'index.ts' },
   { name: '@fwa/codec', directory: 'packages/agent/codec/src', mount: '/ui/codec', entry: 'index.ts' },
+  { name: '@fwa/design', directory: 'packages/ui/design/src', mount: '/ui/design', entry: 'index.ts' },
 ];
 const APP = { directory: 'packages/ui/ui-web/src', mount: '/ui/app' };
 const STATIC = 'packages/ui/ui-web/static';
+/** The design system's stylesheets (DESIGN 32.1): its tokens, and the styles of its components. */
+const DESIGN_STYLES = { directory: 'packages/ui/design/styles', mount: '/ui/design', files: ['tokens.css', 'components.css'] };
+
+const INLINE_SCRIPT = /<script>([\s\S]*?)<\/script>/g;
+
+/**
+ * The CSP hash of each inline script of a page that has no attributes: the
+ * theme's boot script, which must run before the first paint and so cannot
+ * wait for a file (DESIGN 32.1). A page's policy names each by its hash, so
+ * that no other inline script runs.
+ */
+export function inlineScriptHashes(html: string): string[] {
+  return [...html.matchAll(INLINE_SCRIPT)].map((match) => `'sha256-${createHash('sha256').update(match[1] ?? '').digest('base64')}'`);
+}
 
 const IMPORT = /\b(?:import|export)\b[^'"`;]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*['"]([^'"]+)['"]/g;
 
@@ -54,6 +69,9 @@ export function webClientAssets(): ReadonlyMap<string, Asset> {
     }
   }
   assets.set('/ui/style.css', { contentType: 'text/css; charset=utf-8', body: readFileSync(join(repoRoot, STATIC, 'style.css')), headers: [] });
+  for (const file of DESIGN_STYLES.files) {
+    assets.set(`${DESIGN_STYLES.mount}/${file}`, { contentType: 'text/css; charset=utf-8', body: readFileSync(join(repoRoot, DESIGN_STYLES.directory, file)), headers: [] });
+  }
 
   const importMap = JSON.stringify({ imports: Object.fromEntries(PACKAGES.map((entry) => [entry.name, `${entry.mount}/${entry.entry}`])) });
   const placeholder = '<!--IMPORT_MAP-->';
@@ -65,8 +83,8 @@ export function webClientAssets(): ReadonlyMap<string, Asset> {
     headers: [
       [
         'content-security-policy',
-        // Scripts and styles from this server only; the one inline script is the import map, named by its hash.
-        `default-src 'none'; script-src 'self' 'sha256-${createHash('sha256').update(importMap).digest('base64')}'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        // Scripts and styles from this server only; the inline scripts (the theme's boot script and the import map) are named by their hashes.
+        `default-src 'none'; script-src 'self' ${inlineScriptHashes(template).join(' ')} 'sha256-${createHash('sha256').update(importMap).digest('base64')}'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       ],
     ],
   };

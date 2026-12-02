@@ -9,7 +9,7 @@
 import { client } from '@fwa/codec';
 import { ApiError } from './api.ts';
 import { ChannelApi } from './channel-api.ts';
-import { Page, message, need } from './page.ts';
+import { Page, message, need, preparePage, showScreen } from './page.ts';
 
 const TOKEN_KEY = 'fwa.token';
 /** The first wait before a server that could not be reached is tried again; each failure doubles it, up to the most. */
@@ -34,13 +34,16 @@ function takeToken(): string | undefined {
 // --- starting ----------------------------------------------------------------------------------------
 
 const gate = need('#gate', HTMLElement);
-const app = need('#app', HTMLElement);
 const problem = need('#gate-problem', HTMLElement);
+const tokenInput = need('#gate-token', HTMLInputElement);
 
+preparePage();
+
+/** Shows the gate, with the focus in its field unless the reader is already in the gate (A14). */
 function showGate(text: string): void {
-  gate.hidden = false;
-  app.hidden = true;
+  showScreen('Gate');
   problem.textContent = text;
+  if (!gate.contains(document.activeElement)) tokenInput.focus();
 }
 
 /** The server refused the token: it is forgotten, and asked for again. Whatever was trying is over. */
@@ -70,8 +73,7 @@ async function begin(token: string, waitMs: number): Promise<void> {
       location.reload();
       return;
     }
-    gate.hidden = true;
-    app.hidden = false;
+    showScreen('App');
     problem.textContent = '';
     if (shown === undefined) shown = { page: new Page(api, info), info };
     shown.page.start();
@@ -93,7 +95,7 @@ async function begin(token: string, waitMs: number): Promise<void> {
 
 need('#gate-form', HTMLFormElement).addEventListener('submit', (event) => {
   event.preventDefault();
-  const token = need('#gate-token', HTMLInputElement).value.trim();
+  const token = tokenInput.value.trim();
   if (token === '') return;
   sessionStorage.setItem(TOKEN_KEY, token);
   void begin(token, FIRST_RETRY_MS);
@@ -101,7 +103,7 @@ need('#gate-form', HTMLFormElement).addEventListener('submit', (event) => {
 
 const token = takeToken();
 if (token === undefined) {
-  gate.hidden = false;
+  showGate('');
 } else {
   void begin(token, FIRST_RETRY_MS);
 }
