@@ -94,6 +94,17 @@ test('24.4, section 11 on the browser: the key is readable on the app origin and
   assert.equal(await frame.evaluate<string>("(() => { try { return 'read: ' + window.parent.localStorage.length; } catch (error) { return 'not reachable: ' + error.name; } })()"), 'not reachable: SecurityError');
 });
 
+test('24.4 on the browser: the stored key can be forgotten from the page, which asks for it again and goes on with the one given (third review, G1)', { timeout: 240_000 }, async () => {
+  await page.click('#forget-secrets');
+  const input = page.locator('#gate input[name="ANTHROPIC_API_KEY"]');
+  await input.waitFor({ timeout: 60_000 });
+  assert.equal(await page.evaluate<string>(READ_KEY), 'not there: NotFoundError', 'the file that held the key is gone');
+  await input.fill(KEY);
+  await page.click('#gate button[type="submit"]');
+  await shown(page, host.console);
+  assert.equal(await agentWorker(page).evaluate<string>(READ_KEY), `read: ${KEY}`, 'the key given again is kept');
+});
+
 test('24.4 on the browser: the key is asked for once; after a reload the session goes on with the key the app origin kept', { timeout: 240_000 }, async () => {
   await page.reload();
   await shown(page, host.console);

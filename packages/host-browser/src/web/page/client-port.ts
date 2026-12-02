@@ -1,6 +1,6 @@
 // The client protocol (21.4) over messages: the page's side. The views are
-// given this where a server's page is given the protocol over HTTP; the
-// answers are parsed with the same codecs.
+// given this where a server's page is given the protocol over its WebSocket
+// channel; the answers are parsed with the same codecs.
 
 import { client, parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';

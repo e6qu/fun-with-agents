@@ -206,3 +206,35 @@ test('7.3 on the browser: a second tab does not get the session, says why, and t
   await shown(page, host.console);
   assert.equal(stops(await settled(page, 6)).length, 6);
 });
+
+// Last, since it leaves the page with no agent.
+test("K1 on the browser: an agent's Worker that fails each time soon after the session opens is started again three times, and then the page stops and says why (third review, B7)", { timeout: 240_000 }, async () => {
+  // Each agent's Worker from now on fails as soon as it has said the session is open.
+  const script = `${host.app}/agent.js`;
+  await host.context.route(script, async (route) => {
+    const served = await route.fetch();
+    const failing = `{ const post = globalThis.postMessage.bind(globalThis); globalThis.postMessage = (data, transfer) => { post(data, transfer); if (typeof data === 'string' && data.includes('"kind":"Ready"')) setTimeout(() => { throw new Error('the test made the agent fail after Ready'); }, 0); }; }\n`;
+    await route.fulfill({ response: served, body: failing + (await served.text()) });
+  });
+  let started = 0;
+  const counting = (worker: { url: () => string }): void => {
+    if (new URL(worker.url()).pathname === '/agent.js') started += 1;
+  };
+  page.on('worker', counting);
+  try {
+    await agentWorker(page).evaluate(() => {
+      setTimeout(() => {
+        throw new Error('the test made the agent fail');
+      }, 0);
+    });
+    await page.locator('#gate', { hasText: /The agent failed 4 times in a row, .* and is not started again\. The last failure: .*the test made the agent fail after Ready/ }).waitFor({ timeout: 200_000 });
+    // Three starts after the first failure, each of which opened the session and failed; none after the fourth failure.
+    assert.equal(started, 3);
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    assert.equal(started, 3, 'nothing is started after the page has stopped');
+    assert.equal(await page.locator('#app').isHidden(), true);
+  } finally {
+    page.off('worker', counting);
+    await host.context.unroute(script);
+  }
+});
