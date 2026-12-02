@@ -1756,7 +1756,11 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     - A client's request body and a channel message are limited to 1 MiB, so an
       image sent through the client protocol is limited below `images.maxBytes`.
     - `live.ts`, a protected file of the evaluation harness, has an `image` that throws.
-    - The web client sends no images yet (`images: []`).
+    - The web client sends no images yet (`images: []`). In the client protocol's
+      version 3, `images` is a field of a send beside `trace`.
+    - Each image kept is counted in the metrics `fwa.images.kept` and
+      `fwa.images.bytes`. An image a request names whose bytes the store lacks is
+      logged as an error before the effect fails.
     - `chat` sends `--image` files with its first message only. `run` refuses
       `--image` with `--goal`, since a goal carries no images.
     - The Deno launcher grants read access to each `--image` file, as it does to
@@ -1780,11 +1784,15 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     - With `files`, the compiler options are fixed (strict, ES2022, bundler
       resolution, no ambient types). Only `project` takes options from the workspace.
     - It is marked `ReadOnly`.
+    - It runs in its tool call's span. A checker that ends without its answer is
+      also logged there as a warning, for an operator.
     - Its time must fit under `deadlines.runTool`. The examples give it 50 seconds and
       512 MiB.
   - The notice at the end of a turn:
     - Only `chat` gives it.
     - The Deno launcher grants running the command's program.
+    - A command that cannot start, or ends with an error, is a warning in the `cli`
+      component's log, which standard error shows. Its exit is not waited for.
     - `host-node/src/cli/turn-end.ts`, which starts the command, is a new protected
       path (containment).
 - **A local checkout and rewind (30.1, 30.4) decided these:**
