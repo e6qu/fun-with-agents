@@ -196,3 +196,13 @@ test('V4 on wasmtime: the workspace conformance suite passes on the BlockStore t
   assert.deepEqual(failed, [], failed.map((entry) => `${entry.name}: ${entry.error ?? ''}`).join('\n'));
   process.stderr.write(`wasmtime conformance: ${cases.length} of ${cases.length} cases passed\n`);
 });
+
+test('24.3 on wasmtime: a secret named with --secret and not set is refused before anything starts, not left out', () => {
+  const directory = tempDirectory('unset-secret');
+  const name = 'FWA_TEST_SECRET_THAT_IS_NOT_SET';
+  assert.equal(process.env[name], undefined);
+  // Refused while the arguments are read: no build is opened, so none is needed here.
+  const failed = hostFails(['session', '--build', directory, '--dir', directory, '--config', writeConfig(directory, config), '--session', 'test', '--secret', name]);
+  assert.equal(failed.status, 2);
+  assert.match(failed.stderr, /--secret names a variable that is not set: FWA_TEST_SECRET_THAT_IS_NOT_SET\n$/);
+});

@@ -360,7 +360,7 @@ def run_session(arguments):
     realm = RealmHost(shared, realm_component, os.path.join(arguments.dir, 'workspace'), timings)
 
     # Only the variables named on the command line are passed, and only to the agent's egress proxy (24.3).
-    secrets = {name: os.environ[name] for name in arguments.secret if name in os.environ}
+    secrets = {name: os.environ[name] for name in arguments.secret}
 
     linker = cm.Linker(shared)
     linker.add_wasip2()
@@ -455,6 +455,10 @@ def main():
     imports.add_argument('--component', required=True)
     arguments = parser.parse_args()
     if arguments.command == 'session':
+        # A secret named on the command line and not set is refused before anything starts, not left out (24.3).
+        unset = [name for name in arguments.secret if name not in os.environ]
+        if unset:
+            parser.error(f"--secret names a variable that is not set: {', '.join(unset)}")
         run_session(arguments)
     elif arguments.command == 'conformance':
         run_conformance(arguments)
