@@ -162,3 +162,22 @@ test('an indexer run is a program: its language, its files and the program it ru
   assert.ok(!parseJson(wire.program, '{"kind":"Index","language":"Python","files":["src/a.py"],"within":null}').ok);
   assert.ok(!parseJson(wire.program, '{"kind":"Index","language":"Python","files":[],"within":"not an id"}').ok);
 });
+
+test('X16, 30.2: a checkpoint written before skills narrowed tools reads as one with none in use; a narrowed one round-trips', () => {
+  const log = session().log;
+  const checkpoint = log.find((event) => event.kind === 'checkpoint');
+  assert.ok(checkpoint !== undefined && checkpoint.kind === 'checkpoint');
+  const scoped: AgentEvent = { ...checkpoint, state: { ...checkpoint.state, skills: { kind: 'Scoped', skills: ['review'], tools: [tool('read_file')] } } };
+  assert.deepEqual(parseJson(wire.agentEvent, wire.agentEvent.encode(scoped)), { ok: true, value: scoped });
+
+  const current = wire.agentEvent.encode(checkpoint);
+  const old = current.replace(/,"skills":\{"kind":"Unscoped"\}/, '');
+  assert.notEqual(old, current, 'the version 1 text has no skills field');
+  assert.ok(!parseJson(wire.agentEvent, old).ok, 'it does not parse as version 2');
+  assert.deepEqual(parseJson(wire.agentEvent, wire.upgradedEventText(old, 1)), { ok: true, value: checkpoint });
+  // Current text, and events other than checkpoints, are left as they are.
+  assert.equal(wire.upgradedEventText(current, wire.EVENT_SCHEMA_VERSION), current);
+  const stopped = log.find((event) => event.kind === 'stopped');
+  assert.ok(stopped !== undefined);
+  assert.equal(wire.upgradedEventText(wire.agentEvent.encode(stopped), 1), wire.agentEvent.encode(stopped));
+});

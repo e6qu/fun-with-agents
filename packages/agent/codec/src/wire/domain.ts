@@ -134,6 +134,8 @@ import type {
   ToolOutcome,
   ToolPolling,
   ToolRunOutcome,
+  SkillScope,
+  SkillTools,
   TypeShape,
   WaitTarget,
   WorkspaceOpBody,
@@ -716,6 +718,7 @@ export const denial: Codec<Denial> = tagged<Denial, 'kind'>('kind', {
   UnknownChild: { child: actorId },
   NotSupported: { feature: string },
   ExtensionNeedsExceedPolicy: { extension: string, role: roleName, need: extensionNeed },
+  ToolNotAllowedBySkill: { tool: string, skills: nonEmptyList(string) },
 });
 
 // --- protocol ---------------------------------------------------------------------------------
@@ -792,10 +795,15 @@ export const directoryRecord: Codec<DirectoryRecord> = tagged<DirectoryRecord, '
   State: { id: actorId, state: string, at: millis },
 });
 
+const skillTools: Codec<SkillTools> = tagged<SkillTools, 'kind'>('kind', { AllOfRole: {}, Only: { tools: list(toolName) } });
+
+const skillScope: Codec<SkillScope> = tagged<SkillScope, 'kind'>('kind', { Unscoped: {}, Scoped: { skills: nonEmptyList(string), tools: list(toolName) } });
+
 const toolRunOutcome: Codec<ToolRunOutcome> = tagged<ToolRunOutcome, 'kind'>('kind', {
   Succeeded: { content: payload },
   Failed: { message: string },
   Denied: { denial },
+  SkillLoaded: { content: payload, skill: string, tools: skillTools },
 });
 
 const effectFailure: Codec<EffectFailure> = tagged<EffectFailure, 'kind'>('kind', {
@@ -1067,6 +1075,7 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   lastReply: string,
   instructions: oneOf(['NotLoaded', 'Loaded']),
   unseen: tagged<AgentState['unseen'], 'kind'>('kind', { None: {}, Since: { seq: eventSeq } }),
+  skills: skillScope,
 });
 
 const base = { seq: eventSeq, at: millis };
@@ -1082,6 +1091,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
   tool_call: { ...base, effect: effectId, ref: callRef, invocation: toolInvocation },
   host_call: { ...base, execution: effectId, index: integer, argHash: sha256, invocation: toolInvocation },
   tool_result: { ...base, ref: callRef, outcome: toolOutcome },
+  skill_loaded: { ...base, ref: callRef, skill: string, tools: skillTools },
   tool_outcome_unknown: { ...base, ref: callRef },
   policy_denied: { ...base, ref: callRef, denial },
   egress_request: { ...base, record: egressRecord },
@@ -1110,14 +1120,35 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
 });
 
 /** The version of the event wire shape (X16). Older logs load through `EVENT_UPGRADES`. */
-export const EVENT_SCHEMA_VERSION = 1;
+export const EVENT_SCHEMA_VERSION = 2;
+
+/**
+ * Version 2 adds `skills` to the agent state a checkpoint holds (30.2). A
+ * checkpoint written before then was written with no skill in use.
+ */
+function addSkillScope(text: string): string {
+  const event: unknown = JSON.parse(text);
+  if (typeof event !== 'object' || event === null || !('kind' in event) || event.kind !== 'checkpoint') return text;
+  if (!('state' in event) || typeof event.state !== 'object' || event.state === null || 'skills' in event.state) return text;
+  return JSON.stringify({ ...event, state: { ...event.state, skills: { kind: 'Unscoped' } } });
+}
 
 /**
  * Pure upgrade functions, one per past version: each turns the JSON text of an
- * event at version N into the text at version N + 1. Empty while there is only
- * one version.
+ * event at version N into the text at version N + 1.
  */
-export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [];
+export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [addSkillScope];
+
+/** The text of a stored event of `version`, upgraded to the current version. */
+export function upgradedEventText(text: string, version: number): string {
+  let out = text;
+  for (let at = version; at < EVENT_SCHEMA_VERSION; at++) {
+    const upgrade = EVENT_UPGRADES[at - 1];
+    if (upgrade === undefined) throw new Error(`no upgrade from event version ${at}`);
+    out = upgrade(out);
+  }
+  return out;
+}
 
 // --- the session directory actor ---------------------------------------------------------------------
 

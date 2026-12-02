@@ -111,6 +111,8 @@ function describe(event: AgentEvent): string | undefined {
       return event.reason.kind === 'Completed' ? undefined : `! stopped: ${describeStop(event.reason)}`;
     case 'sandbox_notice':
       return `# sandbox: ${event.text}`;
+    case 'skill_loaded':
+      return `# skill ${event.skill}${event.tools.kind === 'Only' ? `, allowed tools until the turn ends: ${event.tools.tools.join(', ') || 'none'}` : ''}`;
     default:
       return undefined;
   }

@@ -23,6 +23,7 @@ import { hashText, jsonPayload, payloadHash, payloadSize, textPayload } from '..
 import type { Payload } from '../base/payload.ts';
 import { childParameters, findRole } from '../domain/params.ts';
 import { authorize, invocationAccess, mayWrite, programAccess } from '../control/policy.ts';
+import { scopeAllows } from '../domain/project.ts';
 import type { Denial } from '../control/policy-types.ts';
 import { callKey } from './protocol.ts';
 import type { AgentMessage, CallRef, Effect, EffectBody, EffectMode, HostCallResult, MailBody, Priority, Provenance, TaskOutcome } from './protocol.ts';
@@ -1020,6 +1021,12 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       denySlot(tx, slot, allowed.error);
       return;
     }
+    // 30.2: a skill in use narrows the role's tools further; it never adds one.
+    const scope = tx.state.skills;
+    if (scope.kind === 'Scoped' && slot.invocation.kind !== 'Invalid' && !scopeAllows(scope, slot.invocation.tool)) {
+      denySlot(tx, slot, { kind: 'ToolNotAllowedBySkill', tool: slot.invocation.tool, skills: scope.skills });
+      return;
+    }
     const chain = slot.invocation.kind === 'Invalid' ? [] : beforeChain(slot.invocation);
     const started = startGate(tx, chain, { kind: 'Slot', ref: slot.ref, when: 'Before' }, (ref) => beforeEvent(slot.invocation, ref));
     if (!started) run(tx, slot);
@@ -1185,6 +1192,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
             return;
           case 'Denied':
             denySlot(tx, slot, message.outcome.denial);
+            return;
+          case 'SkillLoaded':
+            // 30.2: recorded before the result, so the narrowing holds for every call that follows it.
+            emit(tx, { kind: 'skill_loaded', ref: slot.ref, skill: message.outcome.skill, tools: message.outcome.tools });
+            completeSlot(tx, slot, message.outcome.content, true, [], 0);
             return;
         }
         return;

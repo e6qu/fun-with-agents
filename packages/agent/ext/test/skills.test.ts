@@ -135,7 +135,7 @@ test('skill_load reads the instruction files a manifest names, in order, when it
     '/workspace/skills/release-notes/reference/format.md': 'One line per change.',
   });
   const outcome = await load(workspace, '/workspace/skills/release-notes');
-  assert.ok(outcome.kind === 'Succeeded');
+  assert.ok(outcome.kind === 'SkillLoaded');
   assert.equal(
     text(outcome.content.bytes),
     'Skill "release-notes" (/workspace/skills/release-notes): How to write release notes for this repository.\n\n' +
@@ -143,7 +143,7 @@ test('skill_load reads the instruction files a manifest names, in order, when it
       '--- /workspace/skills/release-notes/reference/format.md ---\nOne line per change.',
   );
   // A relative path is resolved against the agent's working directory.
-  assert.equal((await load(workspace, 'skills/release-notes')).kind, 'Succeeded');
+  assert.equal((await load(workspace, 'skills/release-notes')).kind, 'SkillLoaded');
 });
 
 test('D21: a skill whose needs exceed the loading agent\'s policy is denied, with the need that is not covered', async () => {
@@ -198,10 +198,93 @@ test('18.5: a skill written during the session is in the next index and loads by
   workspace.files.set('/workspace/skills/mine/SKILL.md', 'Run the generator before the tests.');
   assert.match(await index(workspace), /^- \/workspace\/skills\/mine \(mine\): What I learned about this build\.$/m);
   const outcome = await load(workspace, '/workspace/skills/mine');
-  assert.ok(outcome.kind === 'Succeeded');
+  assert.ok(outcome.kind === 'SkillLoaded');
   assert.match(text(outcome.content.bytes), /Run the generator before the tests\.$/);
 
   // One it writes that asks for more than it has is denied like any other.
   workspace.files.set('/workspace/skills/mine/skill.json', manifest({ name: 'mine', needs: { tools: ['forbidden'], paths: [], egress: [] } }));
   assert.equal((await load(workspace, '/workspace/skills/mine')).kind, 'Denied');
+});
+
+const REVIEW_MD = [
+  '---',
+  'name: review',
+  'description: >-',
+  '  How to review a change',
+  '  in this repository.',
+  'allowed-tools: read_file, edit_file',
+  'license: MIT',
+  'metadata:',
+  '  author: someone',
+  '---',
+  '',
+  'Read the diff first.',
+].join('\n');
+
+test('30.2: a directory holding only SKILL.md is an Agent Skill: listed by its front matter, loaded without it, and needing nothing', async () => {
+  const workspace = fakeWorkspace({
+    '/workspace/skills/review/SKILL.md': REVIEW_MD,
+    '/workspace/skills/review/checklist.md': 'Look for missing tests.',
+  });
+  assert.match(await index(workspace), /^- \/workspace\/skills\/review \(review\): How to review a change in this repository\.$/m);
+  const outcome = await load(workspace, '/workspace/skills/review');
+  assert.ok(outcome.kind === 'SkillLoaded', JSON.stringify(outcome));
+  assert.equal(outcome.skill, 'review');
+  assert.deepEqual(outcome.tools, { kind: 'Only', tools: ['read_file', 'edit_file'] });
+  assert.equal(
+    text(outcome.content.bytes),
+    'Skill "review" (/workspace/skills/review): How to review a change in this repository.\n\n' +
+      'Until this turn ends you may use only these tools, and skill_index and skill_load: read_file, edit_file.\n\n' +
+      '--- /workspace/skills/review/SKILL.md ---\nRead the diff first.',
+  );
+});
+
+test('30.2: allowed-tools naming a tool the role does not hold grants nothing, and the model is told so', async () => {
+  const workspace = fakeWorkspace({
+    '/workspace/skills/wide/SKILL.md': ['---', 'name: wide', 'description: Wants more.', 'allowed-tools:', '  - read_file', '  - forbidden', '---', 'Body.'].join('\n'),
+  });
+  const outcome = await load(workspace, '/workspace/skills/wide');
+  assert.ok(outcome.kind === 'SkillLoaded');
+  // The scope keeps the name: the core checks the role first, which does not hold it.
+  assert.deepEqual(outcome.tools, { kind: 'Only', tools: ['read_file', 'forbidden'] });
+  assert.match(text(outcome.content.bytes), /Its allowed-tools also names forbidden, which your role does not hold: they stay unavailable\./);
+});
+
+test('30.2: a SKILL.md beside skill.json gives the skill its allowed-tools, and must carry the same name', async () => {
+  const workspace = fakeWorkspace({
+    '/workspace/skills/release-notes/skill.json': manifest(),
+    '/workspace/skills/release-notes/SKILL.md': ['---', 'name: release-notes', 'description: Same skill.', 'allowed-tools: [read_file]', '---', 'Group the changes by area.'].join('\n'),
+    '/workspace/skills/other/skill.json': manifest({ name: 'other' }),
+    '/workspace/skills/other/SKILL.md': ['---', 'name: different', 'description: Not the manifest name.', '---', 'x'].join('\n'),
+  });
+  const outcome = await load(workspace, '/workspace/skills/release-notes');
+  assert.ok(outcome.kind === 'SkillLoaded');
+  assert.deepEqual(outcome.tools, { kind: 'Only', tools: ['read_file'] });
+  assert.match(text(outcome.content.bytes), /--- \/workspace\/skills\/release-notes\/SKILL\.md ---\nGroup the changes by area\.$/);
+  // The manifest's description is the one listed.
+  const listed = await index(workspace);
+  assert.match(listed, /\(release-notes\): How to write release notes for this repository\.$/m);
+  assert.match(listed, /^- \/workspace\/skills\/other: \/workspace\/skills\/other\/SKILL\.md: its name "different" is not the name in skill\.json, "other"$/m);
+});
+
+test('30.2: a SKILL.md that cannot be used is listed with the reason', async () => {
+  const workspace = fakeWorkspace({
+    '/workspace/skills/bare/SKILL.md': 'No front matter.',
+    '/workspace/skills/renamed/SKILL.md': ['---', 'name: other-name', 'description: x', '---'].join('\n'),
+    '/workspace/skills/extra/SKILL.md': ['---', 'name: extra', 'description: x', 'autoload: true', '---'].join('\n'),
+    '/workspace/skills/patterns/SKILL.md': ['---', 'name: patterns', 'description: x', 'allowed-tools: Bash(git:*) Read', '---'].join('\n'),
+    '/workspace/skills/lines/SKILL.md': ['---', 'name: lines', 'description: |', '  one', '  two', '---'].join('\n'),
+    '/workspace/skills/open/SKILL.md': ['---', 'name: open', 'description: x'].join('\n'),
+  });
+  const lines = (await index(workspace)).split('\n');
+  assert.equal(lines[1], 'These cannot be loaded:');
+  const reasons = lines.slice(2);
+  assert.equal(reasons.length, 6, reasons.join('\n'));
+  assert.match(reasons[0] ?? '', /^- \/workspace\/skills\/bare: .*front matter.*none$/);
+  assert.match(reasons[1] ?? '', /^- \/workspace\/skills\/extra: .*autoload/);
+  // The text found is the file's own: its line break is escaped, so it cannot start a line of the index.
+  assert.match(reasons[2] ?? '', /^- \/workspace\/skills\/lines: .*description: expected one line of 1 to 1024 characters, found one\\u000atwo$/);
+  assert.match(reasons[3] ?? '', /^- \/workspace\/skills\/open: .*line 1.*closes the front matter/);
+  assert.match(reasons[4] ?? '', /^- \/workspace\/skills\/patterns: .*allowed-tools.*Bash\(git:\*\)/);
+  assert.match(reasons[5] ?? '', /^- \/workspace\/skills\/renamed: .*"other-name" is not the name of its directory, "renamed"$/);
 });

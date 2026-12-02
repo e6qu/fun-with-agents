@@ -374,6 +374,9 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
     case 'sandbox_notice':
       notice('Info', `Sandbox: ${event.text}`);
       return;
+    case 'skill_loaded':
+      notice('Info', `Skill ${event.skill} loaded${event.tools.kind === 'Only' ? `; until this turn ends only these tools may be used: ${event.tools.tools.join(', ') || 'none'}` : ''}`);
+      return;
     case 'stopped':
       draft.streaming = '';
       draft.activity = 'Stopped';

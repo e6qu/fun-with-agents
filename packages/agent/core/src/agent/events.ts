@@ -14,6 +14,7 @@ import type { CallRef, EffectFailure, MailBody, MessageKind, Priority } from './
 import type { AgentState } from './state.ts';
 import type { TodoItem, ToolInvocation } from '../domain/tools.ts';
 import type { FileChange } from '../domain/workspace.ts';
+import type { SkillTools } from '../domain/project.ts';
 
 export type StopReason =
   | { readonly kind: 'Completed' }
@@ -117,6 +118,12 @@ export type AgentEventBody =
       readonly invocation: ToolInvocation;
     }
   | { readonly kind: 'tool_result'; readonly ref: CallRef; readonly outcome: ToolOutcome }
+  /**
+   * A skill was loaded by the call `ref` (30.2). When it lists `allowed-tools`,
+   * the agent's calls are narrowed to them, with any other skill's, until the
+   * turn ends.
+   */
+  | { readonly kind: 'skill_loaded'; readonly ref: CallRef; readonly skill: string; readonly tools: SkillTools }
   | { readonly kind: 'tool_outcome_unknown'; readonly ref: CallRef }
   | { readonly kind: 'policy_denied'; readonly ref: CallRef; readonly denial: Denial }
   | { readonly kind: 'egress_request'; readonly record: EgressRecord }
