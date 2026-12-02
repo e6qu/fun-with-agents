@@ -1,66 +1,14 @@
-// The matcher for the protected-path list (18.4). Pure: a list and a path in,
-// the entries that cover the path out.
+// The protected-path list and the agent-writable list read together (18.4).
+// Pure: the lists and a path in, what they say of it out. The matcher itself
+// is the core's, shared with the read-only zones the host enforces.
 
+import { agentMayWrite, matchesPattern, patternMatchesSegments, repositoryPath } from '@fwa/core';
+import type { RepositoryPath } from '@fwa/core';
 import type { ProtectedEntry } from './protected-paths.ts';
+import type { WritableEntry } from './agent-writable.ts';
 
-/** Matches one segment against a segment pattern in which `*` is any run of characters. */
-function segmentMatches(pattern: string, segment: string): boolean {
-  const parts = pattern.split('*');
-  const first = parts[0];
-  if (first === undefined) return false;
-  if (parts.length === 1) return pattern === segment;
-  if (!segment.startsWith(first)) return false;
-  let at = first.length;
-  for (let index = 1; index < parts.length; index += 1) {
-    const part = parts[index];
-    if (part === undefined) return false;
-    if (index === parts.length - 1) {
-      // The last literal must end the segment, after everything already matched.
-      return segment.length - part.length >= at && segment.endsWith(part);
-    }
-    const found = segment.indexOf(part, at);
-    if (found < 0) return false;
-    at = found + part.length;
-  }
-  return true;
-}
-
-function segmentsMatch(pattern: readonly string[], p: number, path: readonly string[], s: number): boolean {
-  const head = pattern[p];
-  if (head === undefined) return s === path.length;
-  if (head === '**') {
-    for (let skip = s; skip <= path.length; skip += 1) {
-      if (segmentsMatch(pattern, p + 1, path, skip)) return true;
-    }
-    return false;
-  }
-  const segment = path[s];
-  if (segment === undefined) return false;
-  return segmentMatches(head, segment) && segmentsMatch(pattern, p + 1, path, s + 1);
-}
-
-/**
- * A repository path in the one form the matcher compares: no leading `./` or
- * `/`, forward slashes, no empty, `.` or `..` segment. A path that climbs out
- * (`..`) has no such form: it is `Unusable`, and the caller treats it as protected.
- */
-export type RepositoryPath = { readonly kind: 'Path'; readonly segments: readonly string[] } | { readonly kind: 'Unusable'; readonly path: string };
-
-export function repositoryPath(path: string): RepositoryPath {
-  const segments: string[] = [];
-  for (const segment of path.split(/[\\/]/)) {
-    if (segment === '' || segment === '.') continue;
-    if (segment === '..') return { kind: 'Unusable', path };
-    segments.push(segment);
-  }
-  return segments.length === 0 ? { kind: 'Unusable', path } : { kind: 'Path', segments };
-}
-
-export function matchesPattern(pattern: string, path: string): boolean {
-  const parsed = repositoryPath(path);
-  if (parsed.kind === 'Unusable') return false;
-  return segmentsMatch(pattern.split('/'), 0, parsed.segments, 0);
-}
+export { matchesPattern, repositoryPath };
+export type { RepositoryPath };
 
 export type Protection =
   | { readonly kind: 'Unprotected' }
@@ -71,7 +19,7 @@ export type Protection =
 export function protectionOf(list: readonly ProtectedEntry[], path: string): Protection {
   const parsed = repositoryPath(path);
   if (parsed.kind === 'Unusable') return { kind: 'Protected', path, agent: 'Refused', covers: ['a path that is not inside the repository'] };
-  const entries = list.filter((entry) => segmentsMatch(entry.pattern.split('/'), 0, parsed.segments, 0));
+  const entries = list.filter((entry) => patternMatchesSegments(entry.pattern, parsed.segments));
   if (entries.length === 0) return { kind: 'Unprotected' };
   const covers: string[] = [];
   for (const entry of entries) {
@@ -94,4 +42,42 @@ export function protectedAmong(list: readonly ProtectedEntry[], paths: readonly 
     if (found.kind === 'Protected') out.push({ path: found.path, agent: found.agent, covers: found.covers });
   }
   return out;
+}
+
+/**
+ * Whether the agent may write a repository path (18.4, X12): an entry of
+ * `writable` covers it and no entry of `denied` does. Deny beats allow; a path
+ * neither covers, or one that cannot be normalised, is not writable.
+ */
+export function isAgentWritable(writable: readonly WritableEntry[], denied: readonly ProtectedEntry[], path: string): boolean {
+  const parsed = repositoryPath(path);
+  if (parsed.kind === 'Unusable') return false;
+  return agentMayWrite(
+    writable.map((entry) => entry.pattern),
+    denied.map((entry) => entry.pattern),
+    parsed.segments,
+  );
+}
+
+/** Why the agent may not write one path: protected entries cover it, or no writable entry does. */
+export interface NotWritable {
+  readonly path: string;
+  /** What the protected entries that cover it protect; empty when only the writable list leaves it out. */
+  readonly covers: readonly string[];
+}
+
+/** The paths among `paths` the agent may not write, in the order given. */
+export function notAgentWritable(writable: readonly WritableEntry[], denied: readonly ProtectedEntry[], paths: readonly string[]): readonly NotWritable[] {
+  const out: NotWritable[] = [];
+  for (const path of paths) {
+    if (isAgentWritable(writable, denied, path)) continue;
+    const found = protectionOf(denied, path);
+    out.push({ path, covers: found.kind === 'Protected' ? found.covers : [] });
+  }
+  return out;
+}
+
+/** The two lists' patterns, as the read-only zone of a proposal checkout takes them. */
+export function checkoutLists(writable: readonly WritableEntry[], denied: readonly ProtectedEntry[]): { readonly writable: readonly string[]; readonly denied: readonly string[] } {
+  return { writable: writable.map((entry) => entry.pattern), denied: denied.map((entry) => entry.pattern) };
 }

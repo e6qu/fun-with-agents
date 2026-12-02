@@ -18,6 +18,8 @@ export * from './agent/protocol.ts';
 export * from './agent/events.ts';
 export * from './agent/state.ts';
 export * from './control/policy.ts';
+export * from './control/protection.ts';
+export * from './control/protected-zones.ts';
 export * from './domain/extensions.ts';
 export * from './agent/render.ts';
 export * from './control/bounds.ts';

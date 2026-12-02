@@ -6,7 +6,7 @@
 // executors (22.7, D35). WASI tools (D5) are binaries of the host, run by name
 // from the shell or as a program of their own.
 
-import { APPLICATION_JSON, Millis, WorkspacePath, describeDenial, describeFsError, jsonPayload, none, programMayWrite, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
+import { APPLICATION_JSON, Millis, WorkspacePath, describeDenial, describeFsError, describeProtectedChange, jsonPayload, none, programMayWrite, programProtected, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
 import type { EntryInfo, ExecRequest, ExecutionId, FileChange, FsError, HostCallResult, Option, Payload, ProcessEnd, ProgramAccess, Sha256, SyncFs, SyncFsResult } from '@fwa/core';
 import { parseJson, string, list } from '@fwa/codec';
 import { encodeHostReturn } from '@fwa/codemode';
@@ -279,17 +279,75 @@ function tracking(fs: SyncFs): { readonly fs: SyncFs; readonly changes: () => re
   return { fs: wrapped, changes };
 }
 
+/** At most this many refused changes are named at the end of a program's error output; the rest are counted. */
+const MAX_REFUSAL_NOTES = 10;
+
+/** A guarded view, and what it refused in the read-only zones (18.4, 30.1). */
+interface Guarded {
+  readonly fs: SyncFs;
+  /** Whether the program may open `path` for writing. A refusal in a zone is noted, as a write would be. */
+  readonly mayWrite: (path: WorkspacePath) => boolean;
+  /** `stderr` with a line for each change refused in a zone appended, so the program's caller reads why. */
+  readonly withRefusals: (stderr: Uint8Array) => Uint8Array;
+}
+
 /**
  * Wraps a filesystem view so a program sees and changes only what its caller
  * may (O1). A path it may not read does not exist for it; one it may not write
  * is read-only. `alwaysReadable` is where installed packages live.
+ *
+ * Inside a read-only zone (18.4, 30.1) a file cannot be created, written,
+ * truncated, removed, renamed or have its mode changed, whatever `writable`
+ * says: the program is told the filesystem is read-only (EROFS), and the run's
+ * error output names each path and why. A directory there may still be made,
+ * and an empty one removed: neither is a file of the zone. A directory renamed
+ * whole is refused when any file it holds, where it is or where it would go, is
+ * in a zone.
  */
-function guarded(fs: SyncFs, access: ProgramAccess, alwaysReadable: WorkspacePath): SyncFs {
+function guarded(fs: SyncFs, access: ProgramAccess, alwaysReadable: WorkspacePath): Guarded {
   const sees = (path: WorkspacePath): 'Whole' | 'Ancestor' | 'Nothing' => (WorkspacePath.within(path, alwaysReadable) ? 'Whole' : programSees(access, path));
   const absent = <T>(path: WorkspacePath): SyncFsResult<T> => ({ ok: false, error: { kind: 'NotFound', path } });
-  const writing = <T>(path: WorkspacePath, run: () => SyncFsResult<T>): SyncFsResult<T> =>
-    programMayWrite(access, path) ? run() : { ok: false, error: { kind: 'ReadOnlyMount', path } };
-  return {
+  const readOnly = <T>(path: WorkspacePath): SyncFsResult<T> => ({ ok: false, error: { kind: 'ReadOnlyMount', path } });
+  const notes: string[] = [];
+  let unnoted = 0;
+  /** Whether a change to the file `path` is outside every zone; a refusal is noted once. */
+  const outsideZones = (path: WorkspacePath): boolean => {
+    const found = programProtected(access, path, 'File');
+    if (found.kind === 'None') return true;
+    const note = `fwa: refused: ${describeProtectedChange(found.value)}.`;
+    if (!notes.includes(note)) {
+      if (notes.length < MAX_REFUSAL_NOTES) notes.push(note);
+      else unnoted += 1;
+    }
+    return false;
+  };
+  const isDirectory = (path: WorkspacePath): boolean => {
+    const info = fs.stat(path);
+    return info.ok && info.value.kind === 'Directory';
+  };
+  /** The files beneath a directory, at any depth. */
+  const filesBeneath = (directory: WorkspacePath): readonly WorkspacePath[] => {
+    const listed = fs.list(directory);
+    if (!listed.ok) return [];
+    return listed.value.flatMap((entry) => (entry.kind === 'Directory' ? filesBeneath(entry.path) : [entry.path]));
+  };
+  const writing = <T>(path: WorkspacePath, run: () => SyncFsResult<T>): SyncFsResult<T> => (programMayWrite(access, path) ? run() : readOnly(path));
+  /** A change to a file, or to a directory, which no zone holds. */
+  const changing = <T>(path: WorkspacePath, run: () => SyncFsResult<T>): SyncFsResult<T> =>
+    writing(path, () => (isDirectory(path) || outsideZones(path) ? run() : readOnly(path)));
+  const renaming = (from: WorkspacePath, to: WorkspacePath): ReturnType<SyncFs['rename']> => {
+    if (!isDirectory(from)) {
+      if (!outsideZones(from)) return readOnly(from);
+      return outsideZones(to) ? fs.rename(from, to) : readOnly(to);
+    }
+    for (const file of filesBeneath(from)) {
+      if (!outsideZones(file)) return readOnly(file);
+      const moved = rebasePath(file, from, to);
+      if (moved.kind === 'Some' && !outsideZones(moved.value)) return readOnly(moved.value);
+    }
+    return fs.rename(from, to);
+  };
+  const view: SyncFs = {
     stat: (path) => (sees(path) === 'Nothing' ? absent(path) : fs.stat(path)),
     list: (path) => {
       const seen = sees(path);
@@ -299,15 +357,27 @@ function guarded(fs: SyncFs, access: ProgramAccess, alwaysReadable: WorkspacePat
       return { ok: true, value: listed.value.filter((entry) => sees(entry.path) !== 'Nothing') };
     },
     read: (path, offset, length) => (sees(path) === 'Whole' ? fs.read(path, offset, length) : absent(path)),
-    create: (path, mode) => writing(path, () => fs.create(path, mode)),
-    write: (path, offset, data) => writing(path, () => fs.write(path, offset, data)),
-    truncate: (path, size) => writing(path, () => fs.truncate(path, size)),
+    create: (path, mode) => writing(path, () => (outsideZones(path) ? fs.create(path, mode) : readOnly(path))),
+    write: (path, offset, data) => writing(path, () => (outsideZones(path) ? fs.write(path, offset, data) : readOnly(path))),
+    truncate: (path, size) => writing(path, () => (outsideZones(path) ? fs.truncate(path, size) : readOnly(path))),
     makeDirectory: (path, mode) => writing(path, () => fs.makeDirectory(path, mode)),
-    remove: (path) => writing(path, () => fs.remove(path)),
-    rename: (from, to) => writing(from, () => writing(to, () => fs.rename(from, to))),
-    setMode: (path, mode) => writing(path, () => fs.setMode(path, mode)),
+    remove: (path) => changing(path, () => fs.remove(path)),
+    rename: (from, to) => writing(from, () => writing(to, () => renaming(from, to))),
+    setMode: (path, mode) => changing(path, () => fs.setMode(path, mode)),
     commit: fs.commit,
   };
+  const withRefusals = (stderr: Uint8Array): Uint8Array => {
+    if (notes.length === 0) return stderr;
+    const more = unnoted === 0 ? '' : `fwa: and ${String(unnoted)} more change(s) to protected paths were refused.\n`;
+    const text = utf8Encode(`${notes.join('\n')}\n${more}`);
+    const lead = stderr.length > 0 && stderr[stderr.length - 1] !== 10 ? utf8Encode('\n') : new Uint8Array(0);
+    const all = new Uint8Array(stderr.length + lead.length + text.length);
+    all.set(stderr, 0);
+    all.set(lead, stderr.length);
+    all.set(text, stderr.length + lead.length);
+    return all;
+  };
+  return { fs: view, mayWrite: (path) => programMayWrite(access, path) && outsideZones(path), withRefusals };
 }
 
 const KILLED: ProcessEnd = { kind: 'Killed', detail: 'the run was stopped' };
@@ -579,7 +649,7 @@ export class ProcessRunner {
    * interrupted: its only time limit is the host's hard kill (7.1). The clock
    * and the random numbers come from the run's seed, so a replay sees the same.
    */
-  private runTool(request: ExecRequest, binary: Uint8Array, run: ToolStreams, fs: SyncFs, clock: ToolClock): ToolOutcome {
+  private runTool(request: ExecRequest, binary: Uint8Array, run: ToolStreams, guard: Guarded, fs: SyncFs, clock: ToolClock): ToolOutcome {
     const name = run.argv[0] ?? '';
     const key = `${request.limits.memoryBytes}:${name}`;
     let program = this.preparedTools.get(key);
@@ -599,7 +669,7 @@ export class ProcessRunner {
       stdout: run.stdout,
       stderr: run.stderr,
       fs,
-      writable: (path) => programMayWrite(request.access, path),
+      writable: guard.mayWrite,
       now: clock.now,
       random: clock.random,
     });
@@ -629,7 +699,8 @@ export class ProcessRunner {
       const message = `${tool}: no such tool. ${known.length === 0 ? 'This host has no tools.' : `The tools are: ${known.join(', ')}.`}\n`;
       return { end: { kind: 'Exited', code: 127 }, stdout: NO_OUTPUT, stderr: utf8Encode(message), value: none, changes: [] };
     }
-    const view = tracking(guarded(options.fs.view(request.layer), request.access, options.sitePackages));
+    const guard = guarded(options.fs.view(request.layer), request.access, options.sitePackages);
+    const view = tracking(guard.fs);
     // One cap for both streams, as for every program. What passes it is dropped, and the tool is stopped at once.
     const cap = request.limits.outputBytes;
     let used = 0;
@@ -660,6 +731,7 @@ export class ProcessRunner {
       request,
       binary,
       { argv: [tool, ...args], env: [['PWD', request.cwd]], stdin: utf8Encode(stdin), stdout: collect(out), stderr: collect(err) },
+      guard,
       view.fs,
       this.seeded(request),
     );
@@ -667,7 +739,7 @@ export class ProcessRunner {
     const done = (end: ProcessEnd): ProcessDone => ({
       end: exceeded ? { kind: 'LimitExceeded', limit: 'Output' } : end,
       stdout: joined(out),
-      stderr: joined(err),
+      stderr: guard.withRefusals(joined(err)),
       value: none,
       changes: view.changes(),
     });
@@ -684,7 +756,7 @@ export class ProcessRunner {
   }
 
   /** The WASI tools as commands of the shell (7.4): each runs on the shell's own view of the files. */
-  private shellTools(request: ExecRequest, fs: SyncFs): ReadonlyMap<string, ShellTool> {
+  private shellTools(request: ExecRequest, guard: Guarded, fs: SyncFs): ReadonlyMap<string, ShellTool> {
     const clock = this.seeded(request);
     const tools = new Map<string, ShellTool>();
     for (const [name, binary] of this.options.wasiTools) {
@@ -704,7 +776,7 @@ export class ProcessRunner {
             }
             return run.outputFull() ? 'Stop' : 'More';
           };
-        const outcome = this.runTool(request, binary, { argv: run.argv, env: run.env, stdin: run.stdin, stdout: into(run.out), stderr: into(run.err) }, fs, clock);
+        const outcome = this.runTool(request, binary, { argv: run.argv, env: run.env, stdin: run.stdin, stdout: into(run.out), stderr: into(run.err) }, guard, fs, clock);
         if (thrown.cause.kind === 'Some') throw thrown.cause.value;
         switch (outcome.kind) {
           case 'Status':
@@ -783,22 +855,23 @@ export class ProcessRunner {
    */
   private runShellProgram(request: ExecRequest, command: string): ProcessDone {
     const { options } = this;
-    const view = tracking(guarded(options.fs.view(request.layer), request.access, options.sitePackages));
+    const guard = guarded(options.fs.view(request.layer), request.access, options.sitePackages);
+    const view = tracking(guard.fs);
     const run = runShell({
       fs: view.fs,
       cwd: request.cwd,
       command,
       limits: { wallMs: request.limits.wallMs, memoryBytes: request.limits.memoryBytes, outputBytes: request.limits.outputBytes },
       now: options.now,
-      tools: this.shellTools(request, view.fs),
+      tools: this.shellTools(request, guard, view.fs),
     });
     options.fs.commit();
-    return { end: run.end, stdout: run.stdout, stderr: run.stderr, value: none, changes: view.changes() };
+    return { end: run.end, stdout: run.stdout, stderr: guard.withRefusals(run.stderr), value: none, changes: view.changes() };
   }
 
   /** An indexer reads what its caller may read and writes nothing (O1). */
   private indexerView(request: ExecRequest): SyncFs {
-    return guarded(this.options.fs.view(request.layer), { readable: request.access.readable, writable: [] }, this.options.sitePackages);
+    return guarded(this.options.fs.view(request.layer), { readable: request.access.readable, writable: [], protected: [] }, this.options.sitePackages).fs;
   }
 
   /**
@@ -1064,7 +1137,8 @@ export class ProcessRunner {
     if (cwd.kind === 'None') {
       return { end: { kind: 'Killed', detail: `the working directory ${request.cwd} is outside ${options.workspaceMount}, which a Python program sees as /workspace` }, stdout: empty, stderr: empty, value: none, changes: [] };
     }
-    const view = tracking(guarded(options.fs.view(request.layer), request.access, options.sitePackages));
+    const guard = guarded(options.fs.view(request.layer), request.access, options.sitePackages);
+    const view = tracking(guard.fs);
     const sitePackages = subtreeFs(view.fs, options.sitePackages);
     // Shown to the interpreter only once a shared library is installed: a mount needs its directory to exist.
     const libraries = sitePackages.stat(SHARED_LIBRARIES);
@@ -1082,6 +1156,6 @@ export class ProcessRunner {
     options.fs.commit();
     const end: ProcessEnd =
       run.end.kind === 'Crashed' ? { kind: 'Killed', detail: `the interpreter failed: ${run.end.detail}` } : run.end.kind === 'Exited' ? { kind: 'Exited', code: run.end.code } : { kind: 'LimitExceeded', limit: run.end.limit };
-    return { end, stdout: run.stdout, stderr: run.stderr, value: none, changes: view.changes() };
+    return { end, stdout: run.stdout, stderr: guard.withRefusals(run.stderr), value: none, changes: view.changes() };
   }
 }

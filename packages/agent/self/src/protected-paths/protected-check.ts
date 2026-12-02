@@ -1,10 +1,22 @@
 // What CI says about a pull request and the protected paths (18.4, X8). Pure:
 // the facts about the pull request in, the verdict out. `scripts/check-protected-paths.ts`
 // gathers the facts and acts on the verdict.
+//
+// A pull request the agent's own account opened may change only what the agent
+// may write (the agent-writable list, less the protected paths): anything else
+// fails it. Anyone else's pull request that touches a protected path is
+// labelled and needs the owner, as before.
 
 import type { ProtectedEntry } from './protected-paths.ts';
-import { protectedAmong } from './protected.ts';
-import type { ProtectedTouch } from './protected.ts';
+import type { WritableEntry } from './agent-writable.ts';
+import { notAgentWritable, protectedAmong } from './protected.ts';
+import type { NotWritable, ProtectedTouch } from './protected.ts';
+
+/** The two lists CI reads, both from the base branch. */
+export interface ProtectionLists {
+  readonly protectedPaths: readonly ProtectedEntry[];
+  readonly writable: readonly WritableEntry[];
+}
 
 /** The label a pull request touching a protected path is given. */
 export const NEEDS_OWNER_LABEL = 'needs-owner';
@@ -18,12 +30,16 @@ export interface PullRequestFacts {
   /** The account that opened the pull request, and the account that owns the repository. */
   readonly author: string;
   readonly owner: string;
+  /** The account the agent opens its pull requests as. A pull request it opened is the agent's, whatever it says. */
+  readonly agentAccount: string;
 }
 
 export type OwnerVerdict =
   | { readonly kind: 'Clear' }
   /** `byOwner`: the owner opened it, so the owner has already decided to make the change. */
   | { readonly kind: 'NeedsOwner'; readonly touched: readonly ProtectedTouch[]; readonly byOwner: boolean }
+  /** The agent's account opened it, and it changes paths the agent may not write (X12): it fails, and is labelled. */
+  | { readonly kind: 'AgentOutsideWritable'; readonly paths: readonly NotWritable[] }
   /** The host listed fewer files than the pull request changes, so a protected path may be among the ones not seen. */
   | { readonly kind: 'Incomplete'; readonly listed: number; readonly expected: number };
 
@@ -32,15 +48,23 @@ function sameAccount(a: string, b: string): boolean {
   return a !== '' && a.toLowerCase() === b.toLowerCase();
 }
 
-export function ownerVerdict(list: readonly ProtectedEntry[], facts: PullRequestFacts): OwnerVerdict {
+export function ownerVerdict(lists: ProtectionLists, facts: PullRequestFacts): OwnerVerdict {
   // Checked first: a list known to be short proves nothing about the paths missing from it.
   if (facts.listedFiles !== facts.expectedFiles) return { kind: 'Incomplete', listed: facts.listedFiles, expected: facts.expectedFiles };
-  const touched = protectedAmong(list, facts.changed);
+  if (sameAccount(facts.author, facts.agentAccount)) {
+    const outside = notAgentWritable(lists.writable, lists.protectedPaths, facts.changed);
+    return outside.length === 0 ? { kind: 'Clear' } : { kind: 'AgentOutsideWritable', paths: outside };
+  }
+  const touched = protectedAmong(lists.protectedPaths, facts.changed);
   if (touched.length === 0) return { kind: 'Clear' };
   return { kind: 'NeedsOwner', touched, byOwner: sameAccount(facts.author, facts.owner) };
 }
 
-/** Whether the check passes. Anything touching a protected path that the owner did not open fails: only the owner can merge over it. */
+/**
+ * Whether the check passes. Anything touching a protected path that the owner
+ * did not open fails: only the owner can merge over it. The agent's pull
+ * request that changes anything it may not write fails too.
+ */
 export function verdictPasses(verdict: OwnerVerdict): boolean {
   return verdict.kind === 'Clear' || (verdict.kind === 'NeedsOwner' && verdict.byOwner);
 }
@@ -57,6 +81,13 @@ export function describeVerdict(verdict: OwnerVerdict): string {
       return 'No protected path is touched.';
     case 'Incomplete':
       return `The repository host listed ${String(verdict.listed)} changed file(s) of ${String(verdict.expected)}. A protected path may be among the rest, so this pull request needs the owner.`;
+    case 'AgentOutsideWritable': {
+      const lines = verdict.paths.map((path) => `- ${path.path} (${path.covers.length === 0 ? 'on no entry of the agent-writable list' : path.covers.join(', ')})`);
+      return [
+        `The agent's account opened this pull request, and it changes ${String(lines.length)} path(s) the agent may not write (18.4, X12). This check fails: the agent records such a change as a report with a suggested diff, for the owner.`,
+        ...lines,
+      ].join('\n');
+    }
     case 'NeedsOwner': {
       const lines = verdict.touched.map((touch) => `- ${touch.path} (${touch.covers.join(', ')})`);
       const head = verdict.byOwner

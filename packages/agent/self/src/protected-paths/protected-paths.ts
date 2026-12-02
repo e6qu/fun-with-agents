@@ -1,6 +1,11 @@
 // The protected paths (18.4, X8, X9, X12). This file is the list: data only.
 // It is itself protected (the `packages/agent/self/**` entry), so changing what is
-// protected needs the owner.
+// protected needs the owner. An entry may be added or widened, never narrowed or
+// removed.
+//
+// What the agent may write is decided by the agent-writable list
+// (agent-writable.ts) with this one: a path both cover is protected, since deny
+// beats allow, and a path neither covers is protected too.
 //
 // A pattern is a repository path. `*` stands for any run of characters within
 // one segment; a segment that is exactly `**` stands for any number of
@@ -36,6 +41,13 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   // `fwa mcp serve` (29.4): which role's tools another agent is given, and the bridge that puts each of its calls through that role's policy.
   { pattern: 'packages/hosts/host-node/src/cli/cli-mcp.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/mcp/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  // What the code indexers are given to read: the files the agent's programs could read, no more.
+  { pattern: 'packages/agent/tools/src/facts/facts-index.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  // The tests that check containment and what `fwa policy` shows: a change that weakened one would hide a broken boundary.
+  { pattern: 'packages/hosts/host-node/test*/containment.test.ts', covers: 'containment', agent: 'NeedsOwner' },
+  { pattern: 'packages/hosts/host-node/test*/realm-python-escape.test.ts', covers: 'containment', agent: 'NeedsOwner' },
+  { pattern: 'packages/hosts/host-node/test*/sandbox-*.test.ts', covers: 'containment', agent: 'NeedsOwner' },
+  { pattern: 'packages/hosts/host-node/test*/cli-policy.test.ts', covers: 'policy', agent: 'NeedsOwner' },
   // Policy.
   { pattern: 'packages/agent/core/src/control/policy.ts', covers: 'policy', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/core/src/control/policy-types.ts', covers: 'policy', agent: 'NeedsOwner' },
@@ -66,6 +78,8 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/agent/runtime/src/realm/realm-protocol.ts', covers: 'containment', agent: 'NeedsOwner' },
   // Where the workspace channel's protocol moved to (29.2): the codecs every message from the realm is parsed with.
   { pattern: 'packages/agent/ports/src/realm/**', covers: 'containment', agent: 'NeedsOwner' },
+  // What a package install puts where every later Python program runs it (S10).
+  { pattern: 'packages/agent/tools/src/workspace/install-tools.ts', covers: 'containment', agent: 'NeedsOwner' },
   // Sandbox parameters and bounds.
   { pattern: 'packages/agent/core/src/domain/params.ts', covers: 'sandbox parameters', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/core/src/control/bounds.ts', covers: 'sandbox parameters', agent: 'NeedsOwner' },
@@ -92,6 +106,8 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   // `fwa egress serve` (29.4): where it may listen, the token, the keys from the environment, its ledger and its hooks.
   { pattern: 'packages/hosts/host-node/src/cli/cli-egress.ts', covers: 'egress', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/egress/**', covers: 'egress', agent: 'NeedsOwner' },
+  // The git tools: which directory a fetch may replace, and what a push may carry to which remote.
+  { pattern: 'packages/agent/tools/src/git/**', covers: 'egress', agent: 'NeedsOwner' },
   // The egress usage a reopened session continues its budgets from (E9).
   { pattern: 'packages/agent/runtime/src/session/usage.ts', covers: 'egress', agent: 'NeedsOwner' },
   // Section 18's own rules: records, modes, the proposal flow, self-review, and this list.

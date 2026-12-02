@@ -205,7 +205,7 @@ test('S10: a program asked for while a wheel is being unpacked runs after it, an
     layer,
     cwd: path('/workspace'),
     program: { kind: 'Python', code: 'import numpy\nprint(numpy.arange(4).sum())' },
-    access: { readable: [path('/')], writable: [path('/workspace')] },
+    access: { readable: [path('/')], writable: [path('/workspace')], protected: [] },
     limits: { wallMs: must(Count.parse(60_000)), memoryBytes: must(Count.parse(256 * 1024 * 1024)), outputBytes: must(Count.parse(64 * 1024)), hostCalls: must(Count.parse(1)) },
     seed: { time: must(Millis.parse(1_700_000_000_000)), random: 1 },
   };

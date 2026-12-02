@@ -208,7 +208,7 @@ async function afterRunningPrograms(opened: Opened): Promise<void> {
     program: { kind: 'JavaScript', code: 'return 1;' },
     limits: { wallMs: count(60_000), memoryBytes: count(64 * 1024 * 1024), outputBytes: count(1024), hostCalls: count(0) },
     seed: { time: must(Millis.parse(0)), random: 0 },
-    access: { readable: [must(WorkspacePath.parse('/workspace'))], writable: [] },
+    access: { readable: [must(WorkspacePath.parse('/workspace'))], writable: [], protected: [] },
   };
   const ran = await opened.workspace.exec(request, () => undefined);
   assert.equal(ran.end.kind, 'Exited', 'the program after the indexer ran');

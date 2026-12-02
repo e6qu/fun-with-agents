@@ -1,5 +1,8 @@
 // Marks a pull request that touches a protected path as needing the owner
-// (design 18.4, X8), and fails the check unless the owner opened it.
+// (design 18.4, X8), and fails the check unless the owner opened it. A pull
+// request the agent's own account opened fails when it changes anything the
+// agent may not write (X12): only paths on the agent-writable list, less the
+// protected paths, pass.
 //
 // CI runs this from the base branch (see .github/workflows/protected-paths.yml),
 // so the script and the list it reads are the merged ones, never the pull
@@ -7,19 +10,29 @@
 // it does not check out or run anything from it.
 //
 // It imports by relative path and uses nothing that has to be installed, so the
-// job that holds the permission to label installs no dependency.
+// job that holds the permission to label installs no dependency. The lists'
+// matcher is the core's: the one import of `@fwa/core` is resolved to the
+// core's source in this checkout, which imports nothing outside itself.
 //
 // Run with:
 //   node scripts/check-protected-paths.ts --api <url of the host's API> --repository <owner/name>
 //     --pull-request <number> --changed-files <how many files the host says it changes>
 //     --author <account that opened it> --owner <account that owns the repository>
-//     --token-env <variable holding the token>
+//     --agent-account <account the agent opens pull requests as> --token-env <variable holding the token>
 // Every option is required. Exit code 0: the check passes. 1: it needs the owner. 2: usage.
 
+import { registerHooks } from 'node:module';
+import { dirname, resolve } from 'node:path';
 import process from 'node:process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { NEEDS_OWNER_LABEL, describeVerdict, ownerVerdict, verdictLabels, verdictPasses } from '../packages/agent/self/src/protected-paths/protected-check.ts';
-import { PROTECTED_PATHS } from '../packages/agent/self/src/protected-paths/protected-paths.ts';
+
+const CORE = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), '../packages/agent/core/src/index.ts')).href;
+registerHooks({ resolve: (specifier, context, next) => (specifier === '@fwa/core' ? { url: CORE, shortCircuit: true } : next(specifier, context)) });
+// Imported after the hook is in place, so `@fwa/core` resolves without an install.
+const { NEEDS_OWNER_LABEL, describeVerdict, ownerVerdict, verdictLabels, verdictPasses } = await import('../packages/agent/self/src/protected-paths/protected-check.ts');
+const { PROTECTED_PATHS } = await import('../packages/agent/self/src/protected-paths/protected-paths.ts');
+const { AGENT_WRITABLE } = await import('../packages/agent/self/src/protected-paths/agent-writable.ts');
 
 const PAGE_SIZE = 100;
 /** The host lists at most this many pages of files. Beyond them the count below no longer adds up, and the verdict says so. */
@@ -32,6 +45,7 @@ interface Options {
   readonly changedFiles: number;
   readonly author: string;
   readonly owner: string;
+  readonly agentAccount: string;
   readonly token: string;
 }
 
@@ -44,6 +58,7 @@ function options(): Options | string {
       'changed-files': { type: 'string' },
       author: { type: 'string' },
       owner: { type: 'string' },
+      'agent-account': { type: 'string' },
       'token-env': { type: 'string' },
     },
   });
@@ -51,9 +66,12 @@ function options(): Options | string {
   const pullRequest = values['pull-request'];
   const changedFiles = values['changed-files'];
   const tokenEnv = values['token-env'];
-  if (api === undefined || repository === undefined || pullRequest === undefined || changedFiles === undefined || author === undefined || owner === undefined || tokenEnv === undefined) {
-    return 'every option is required: --api --repository --pull-request --changed-files --author --owner --token-env';
+  const agentAccount = values['agent-account'];
+  if (api === undefined || repository === undefined || pullRequest === undefined || changedFiles === undefined || author === undefined || owner === undefined || agentAccount === undefined || tokenEnv === undefined) {
+    return 'every option is required: --api --repository --pull-request --changed-files --author --owner --agent-account --token-env';
   }
+  // With no account named, the agent's pull requests could not be told apart, and would only be labelled.
+  if (agentAccount === '') return '--agent-account is empty: set the repository variable FWA_AGENT_ACCOUNT to the account the agent opens pull requests as';
   // These become part of a URL: nothing but the plain forms is accepted.
   if (!/^https?:\/\/[A-Za-z0-9.:[\]-]+(\/[A-Za-z0-9._/-]*)?$/.test(api)) return `--api is not a plain URL: ${api}`;
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) return `--repository is not owner/name: ${repository}`;
@@ -61,7 +79,7 @@ function options(): Options | string {
   if (!/^(0|[1-9][0-9]*)$/.test(changedFiles)) return `--changed-files is not a count: ${changedFiles}`;
   const token = process.env[tokenEnv];
   if (token === undefined || token === '') return `the variable ${tokenEnv} named by --token-env is not set`;
-  return { api: api.replace(/\/+$/, ''), repository, pullRequest, changedFiles: Number(changedFiles), author, owner, token };
+  return { api: api.replace(/\/+$/, ''), repository, pullRequest, changedFiles: Number(changedFiles), author, owner, agentAccount, token };
 }
 
 function headers(token: string): Record<string, string> {
@@ -106,7 +124,10 @@ async function main(): Promise<number> {
     return 2;
   }
   const changed = await changedPaths(given);
-  const verdict = ownerVerdict(PROTECTED_PATHS, { changed: changed.paths, listedFiles: changed.files, expectedFiles: given.changedFiles, author: given.author, owner: given.owner });
+  const verdict = ownerVerdict(
+    { protectedPaths: PROTECTED_PATHS, writable: AGENT_WRITABLE },
+    { changed: changed.paths, listedFiles: changed.files, expectedFiles: given.changedFiles, author: given.author, owner: given.owner, agentAccount: given.agentAccount },
+  );
   process.stdout.write(`${describeVerdict(verdict)}\n`);
   if (verdictLabels(verdict)) {
     await label(given);

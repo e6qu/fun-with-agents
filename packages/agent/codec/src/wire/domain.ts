@@ -36,6 +36,8 @@ import {
   utf8Decode,
 } from '@fwa/core';
 import type {
+  ProtectedRule,
+  ProtectedZone,
   NodeProgress,
   NodeState,
   SpawnSubject,
@@ -342,6 +344,13 @@ export const processEnd: Codec<ProcessEnd> = tagged<ProcessEnd, 'kind'>('kind', 
   Killed: { detail: string },
 });
 
+const protectedZone: Codec<ProtectedZone> = tagged<ProtectedZone, 'kind'>('kind', {
+  Project: { root: workspacePath, readOnly: list(string) },
+  SelfCheckout: { root: workspacePath, writable: list(string), denied: list(string) },
+});
+
+const programAccess = fields({ readable: list(workspacePath), writable: list(workspacePath), protected: list(protectedZone) });
+
 export const execRequest: Codec<ExecRequest> = fields<ExecRequest>({
   execution: effectId,
   layer: layerId,
@@ -349,7 +358,7 @@ export const execRequest: Codec<ExecRequest> = fields<ExecRequest>({
   program,
   limits: processLimits,
   seed: fields({ time: millis, random: number }),
-  access: fields({ readable: list(workspacePath), writable: list(workspacePath) }),
+  access: programAccess,
 });
 
 /** A program run whose program the shell supplies: a command hook's (D52). */
@@ -359,7 +368,7 @@ const execSetting: Codec<Omit<ExecRequest, 'program'>> = fields<Omit<ExecRequest
   cwd: workspacePath,
   limits: processLimits,
   seed: fields({ time: millis, random: number }),
-  access: fields({ readable: list(workspacePath), writable: list(workspacePath) }),
+  access: programAccess,
 });
 
 // --- egress -------------------------------------------------------------------------
@@ -766,6 +775,7 @@ export const denial: Codec<Denial> = tagged<Denial, 'kind'>('kind', {
   PathNotAllowed: { path: workspacePath, access: oneOf(['Read', 'Write']), role: roleName },
   OutsideWriteScope: { path: workspacePath },
   ReadOnlyMount: { path: workspacePath },
+  ProtectedPath: { path: workspacePath, zone: oneOf(['Project', 'SelfCheckout']), rule: tagged<ProtectedRule, 'kind'>('kind', { Listed: { pattern: string }, Unlisted: {} }) },
   HookDenied: { hook: hookName, reason: string },
   Egress: { denial: egressDenial },
   RoleNotInCatalogue: { role: string },
@@ -1199,7 +1209,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
 });
 
 /** The version of the event wire shape (X16). Older logs load through `EVENT_UPGRADES`. */
-export const EVENT_SCHEMA_VERSION = 4;
+export const EVENT_SCHEMA_VERSION = 5;
 
 /**
  * Version 2 adds `skills` to the agent state a checkpoint holds (30.2). A
@@ -1241,11 +1251,31 @@ function addSnapshotTurn(text: string): string {
   return JSON.stringify({ ...event, state: { ...state, snapshotTurn: counters.userTurns } });
 }
 
+/** `value` with `protected: []` added to every program access in it that has none. */
+function withEmptyZones(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withEmptyZones);
+  if (typeof value !== 'object' || value === null) return value;
+  const out: { [key: string]: unknown } = {};
+  for (const [key, item] of Object.entries(value)) out[key] = withEmptyZones(item);
+  if (Array.isArray(out['readable']) && Array.isArray(out['writable']) && !('protected' in out)) out['protected'] = [];
+  return out;
+}
+
+/**
+ * Version 5 gave a program's access the read-only zones it may not change
+ * (18.4, 30.1), wherever an access is logged: in a program run's effect and
+ * in a checkpoint's pending effects. One logged before then had none.
+ */
+function addProtectedZones(text: string): string {
+  if (!text.includes('"writable"')) return text;
+  return JSON.stringify(withEmptyZones(JSON.parse(text)));
+}
+
 /**
  * Pure upgrade functions, one per past version: each turns the JSON text of an
  * event at version N into the text at version N + 1.
  */
-export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [addSkillScope, addAsides, addSnapshotTurn];
+export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [addSkillScope, addAsides, addSnapshotTurn, addProtectedZones];
 
 /** The text of a stored event of `version`, upgraded to the current version. */
 export function upgradedEventText(text: string, version: number): string {

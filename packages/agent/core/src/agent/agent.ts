@@ -1043,7 +1043,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   }
 
   function checkAccess(): ProgramAccess {
-    return { readable: programAccess(parameters).readable, writable: [] };
+    return { readable: programAccess(parameters).readable, writable: [], protected: [] };
   }
 
   /**

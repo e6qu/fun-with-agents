@@ -373,7 +373,7 @@ async function measure(language: IndexedLanguage, generate: (i: number) => Gener
           program: { kind: 'Index', language, files, within: none },
           limits: { ...limits, memoryBytes: count(memoryBytes) },
           seed: { time: time.value, random: 0 },
-          access: { readable: [path('/workspace')], writable: [] },
+          access: { readable: [path('/workspace')], writable: [], protected: [] },
         },
         () => undefined,
       );

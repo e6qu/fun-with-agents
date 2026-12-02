@@ -20,7 +20,7 @@ const text = (bytes: Uint8Array): string => {
 };
 
 let counter = 0;
-const EVERYTHING: ExecRequest['access'] = { readable: [path('/')], writable: [path('/workspace')] };
+const EVERYTHING: ExecRequest['access'] = { readable: [path('/')], writable: [path('/workspace')], protected: [] };
 function request(layer: LayerId, command: string, limits: Partial<ExecRequest['limits']> = {}, access: ExecRequest['access'] = EVERYTHING, cwd = '/workspace'): ExecRequest {
   return {
     execution: must(EffectId.parse(`main#${++counter}:exec`)),
@@ -296,7 +296,7 @@ test('L1: a command sees and writes only the paths its agent may', async () => {
   }
   assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/pub/readme'), content: textPayload('public\n'), mode: 'Create' })).kind, 'Written');
   assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/private/key'), content: textPayload('secret\n'), mode: 'Create' })).kind, 'Written');
-  const access = { readable: [path('/workspace/pub')], writable: [path('/workspace/pub/out')] };
+  const access = { readable: [path('/workspace/pub')], writable: [path('/workspace/pub/out')], protected: [] };
   const run = async (command: string) => {
     const result = await workspace.exec(request(root, command, {}, access, '/workspace/pub'), () => undefined);
     assert.equal(result.end.kind, 'Exited', command);

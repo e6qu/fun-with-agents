@@ -30,6 +30,8 @@ const PULL_REQUESTS = new Map<string, readonly ListedFile[]>([
   ['2', [...plain(120), { filename: 'packages/agent/tools/src/grade.ts', previous_filename: 'packages/evals/evals/src/grade.ts' }]],
   ['3', [{ filename: 'packages/egress/egress/src/proxy/proxy.ts' }, { filename: 'package.json' }]],
   ['4', plain(100)],
+  // A writable file, and one only the owner may change.
+  ['5', [{ filename: 'packages/agent/tools/src/workspace/exec-tools.ts' }, { filename: 'packages/agent/core/src/agent/agent.ts' }, { filename: 'Makefile' }]],
 ]);
 
 const labelled: { readonly pullRequest: string; readonly body: string }[] = [];
@@ -94,8 +96,11 @@ function check(args: readonly string[], env: Record<string, string>): Promise<Ra
   });
 }
 
+/** The account the agent opens pull requests as, in these tests. */
+const AGENT_ACCOUNT = 'the-agent-bot';
+
 function pullRequest(number: string, changedFiles: number, author: string): string[] {
-  return ['--api', api, '--repository', 'acme/app', '--pull-request', number, '--changed-files', String(changedFiles), '--author', author, '--owner', 'the-owner', '--token-env', 'CI_TOKEN'];
+  return ['--api', api, '--repository', 'acme/app', '--pull-request', number, '--changed-files', String(changedFiles), '--author', author, '--owner', 'the-owner', '--agent-account', AGENT_ACCOUNT, '--token-env', 'CI_TOKEN'];
 }
 
 const env = { CI_TOKEN: TOKEN };
@@ -149,6 +154,12 @@ test('18.4: a host that cannot be asked, a wrong token or a missing option is ne
   assert.equal(missing.code, 2);
   assert.match(missing.stderr, /^every option is required/);
 
+  const anonymous = pullRequest('1', 2, 'the-owner');
+  anonymous[anonymous.indexOf('--agent-account') + 1] = '';
+  const unnamed = await check(anonymous, env);
+  assert.equal(unnamed.code, 2);
+  assert.equal(unnamed.stderr, '--agent-account is empty: set the repository variable FWA_AGENT_ACCOUNT to the account the agent opens pull requests as\n');
+
   for (const [option, value] of [['--repository', 'acme/app/../other'], ['--pull-request', '1/merge'], ['--changed-files', '1.5'], ['--api', `${api}/?x=1`]] as const) {
     const args = pullRequest('1', 2, 'the-owner');
     args[args.indexOf(option) + 1] = value;
@@ -157,4 +168,23 @@ test('18.4: a host that cannot be asked, a wrong token or a missing option is ne
   }
   // The token is not printed.
   for (const ran of [failing, refused, unset, missing]) assert.equal((ran.stdout + ran.stderr).includes(TOKEN), false);
+});
+
+test('18.4, X12: the agent\u2019s own pull request passes when it changes only agent-writable paths, and fails and is labelled otherwise', async () => {
+  const clear = await check(pullRequest('1', 2, AGENT_ACCOUNT), env);
+  assert.equal(clear.code, 0, clear.stderr);
+  assert.equal(clear.stdout, 'No protected path is touched.\n');
+
+  const outside = await check(pullRequest('5', 3, AGENT_ACCOUNT), env);
+  assert.equal(outside.code, 1, outside.stdout + outside.stderr);
+  assert.match(
+    outside.stdout,
+    /^The agent's account opened this pull request, and it changes 2 path\(s\) the agent may not write \(18\.4, X12\)\..*\n- packages\/agent\/core\/src\/agent\/agent\.ts \(policy enforcement\)\n- Makefile \(on no entry of the agent-writable list\)\nLabelled "needs-owner"\.\n$/,
+  );
+  assert.equal(labelled.filter((entry) => entry.pullRequest === '5').length, 1);
+
+  // A person's pull request with the same files is only labelled for what is protected, and fails until the owner decides.
+  const person = await check(pullRequest('5', 3, 'someone'), env);
+  assert.equal(person.code, 1);
+  assert.match(person.stdout, /^This pull request touches 1 protected path\(s\) and needs the owner/);
 });

@@ -5,6 +5,7 @@
 import type { Count, EventSeq, ExecutionId, LayerId, Millis, Sha256, WorkspacePath } from '../base/brand.ts';
 import type { Payload } from '../base/payload.ts';
 import type { NonEmptyArray, Option } from '../base/result.ts';
+import type { ProtectedZone } from '../control/protected-zones.ts';
 
 export type EntryKind = 'File' | 'Directory';
 
@@ -215,10 +216,15 @@ export interface ExecRequest {
   readonly access: ProgramAccess;
 }
 
-/** Path prefixes a program may read and may write. A path under no prefix does not exist for it, or cannot be changed. */
+/**
+ * Path prefixes a program may read and may write. A path under no prefix does
+ * not exist for it, or cannot be changed. Inside `protected`, nothing can be
+ * changed either, whatever `writable` says (18.4, 30.1).
+ */
 export interface ProgramAccess {
   readonly readable: readonly WorkspacePath[];
   readonly writable: readonly WorkspacePath[];
+  readonly protected: readonly ProtectedZone[];
 }
 
 /**

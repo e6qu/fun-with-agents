@@ -38,7 +38,7 @@ const lookup: ToolDescriptor = {
 const prelude = generatePrelude([lookup]);
 
 let execCounter = 0;
-const EVERYTHING: ExecRequest['access'] = { readable: [path('/')], writable: [path('/workspace'), path('/.agent')] };
+const EVERYTHING: ExecRequest['access'] = { readable: [path('/')], writable: [path('/workspace'), path('/.agent')], protected: [] };
 function exec(layer: LayerId, program: ExecRequest['program'], limits: Partial<ExecRequest['limits']> = {}, access: ExecRequest['access'] = EVERYTHING): ExecRequest {
   return {
     execution: must(EffectId.parse(`main#${++execCounter}:exec`)),
@@ -203,7 +203,7 @@ test('L1: a Python program sees and writes only the paths its agent may', async 
     'print(attempt(lambda: os.remove("/workspace/pub/readme")))',
     'print(open("/workspace/pub/out/result", "w").write("made"))',
   ].join('\n');
-  const access = { readable: [path('/workspace/pub')], writable: [path('/workspace/pub/out')] };
+  const access = { readable: [path('/workspace/pub')], writable: [path('/workspace/pub/out')], protected: [] };
   const result = await workspace.exec(exec(root, { kind: 'Python', code }, {}, access), () => undefined);
   assert.deepEqual(result.end, { kind: 'Exited', code: 0 }, text(result.stderr));
   const lines = text(result.stdout).trim().split('\n');

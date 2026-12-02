@@ -40,7 +40,35 @@ export interface ExampleOptions {
   readonly decisions: ExampleDecisions;
   /** Whether the root agent seals its layer as each turn opens, so the session can be rewound to it (30.4). */
   readonly turnSnapshots: 'On' | 'Off';
+  /** The project's protected paths (30.1): the user's choice per project. */
+  readonly protectedPaths: readonly ExampleProtectedPath[];
 }
+
+/** One entry of `project.protectedPaths` (30.1). */
+export interface ExampleProtectedPath {
+  readonly pattern: string;
+  readonly effect: 'ReadOnly' | 'Hidden';
+  readonly roles: { readonly kind: 'All' } | { readonly kind: 'Only'; readonly names: readonly string[] };
+}
+
+/**
+ * What the shipped examples protect (30.1): files that say who must review a
+ * change are read-only, and files that commonly hold credentials are hidden.
+ * Pipelines stay writable: the agent may write CI. A project that wants them
+ * locked lists them itself (the README shows how).
+ */
+export const SHIPPED_PROTECTED_PATHS: readonly ExampleProtectedPath[] = [
+  { pattern: 'CODEOWNERS', effect: 'ReadOnly', roles: { kind: 'All' } },
+  { pattern: '.github/CODEOWNERS', effect: 'ReadOnly', roles: { kind: 'All' } },
+  { pattern: 'docs/CODEOWNERS', effect: 'ReadOnly', roles: { kind: 'All' } },
+  { pattern: '**/.env', effect: 'Hidden', roles: { kind: 'All' } },
+  { pattern: '**/.env.*', effect: 'Hidden', roles: { kind: 'All' } },
+  { pattern: '**/*.pem', effect: 'Hidden', roles: { kind: 'All' } },
+  { pattern: '**/*.key', effect: 'Hidden', roles: { kind: 'All' } },
+  { pattern: '**/id_rsa*', effect: 'Hidden', roles: { kind: 'All' } },
+  { pattern: '**/.npmrc', effect: 'Hidden', roles: { kind: 'All' } },
+  { pattern: '**/.pypirc', effect: 'Hidden', roles: { kind: 'All' } },
+];
 
 /**
  * The evaluator of a `propose` configuration (17.3). `GitHubActions` runs the
@@ -269,6 +297,7 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   browser: { kind: 'NoBrowser' },
   decisions: { kind: 'Off' },
   turnSnapshots: 'Off',
+  protectedPaths: SHIPPED_PROTECTED_PATHS,
 };
 
 const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat', 'facts_query', 'facts_neighbours', 'facts_path', 'facts_map', 'facts_search', 'facts_vocabulary'];
@@ -608,7 +637,12 @@ export function exampleConfig(options: ExampleOptions): string {
         plugins: { wallMs: 10_000, memoryBytes: 67_108_864, outputBytes: 200_000 },
       },
       // 30.1: an import of up to ten thousand files, none over 16 MiB, 256 MiB in all.
-      project: { turnSnapshots: options.turnSnapshots, import: { maxFiles: 10_000, maxFileBytes: 16_777_216, maxTotalBytes: 268_435_456 } },
+      project: {
+        turnSnapshots: options.turnSnapshots,
+        import: { maxFiles: 10_000, maxFileBytes: 16_777_216, maxTotalBytes: 268_435_456 },
+        // 30.1: the user's choice for this project; nothing is protected unless listed.
+        protectedPaths: options.protectedPaths,
+      },
       instructionFiles: options.instructionFiles,
       promptTemplates: options.promptTemplates,
     },

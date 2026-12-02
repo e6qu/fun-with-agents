@@ -3,6 +3,8 @@
 import type { ActorId, HookName, HostName, RoleName, WorkspacePath } from '../base/brand.ts';
 import type { EgressDenial, HttpMethod } from '../domain/egress.ts';
 import type { NonEmptyArray } from '../base/result.ts';
+import { describeProtectedChange } from './protected-zones.ts';
+import type { ProtectedRule, ProtectedZone } from './protected-zones.ts';
 
 /** One thing a skill or a tool plugin says it needs (D21, 18.5). */
 export type ExtensionNeed =
@@ -27,6 +29,8 @@ export type Denial =
   | { readonly kind: 'PathNotAllowed'; readonly path: WorkspacePath; readonly access: 'Read' | 'Write'; readonly role: RoleName }
   | { readonly kind: 'OutsideWriteScope'; readonly path: WorkspacePath }
   | { readonly kind: 'ReadOnlyMount'; readonly path: WorkspacePath }
+  /** The path is in a read-only zone: a project's protected paths, or the proposal checkout outside the agent-writable list (18.4, 30.1). */
+  | { readonly kind: 'ProtectedPath'; readonly path: WorkspacePath; readonly zone: ProtectedZone['kind']; readonly rule: ProtectedRule }
   | { readonly kind: 'HookDenied'; readonly hook: HookName; readonly reason: string }
   | { readonly kind: 'Egress'; readonly denial: EgressDenial }
   | { readonly kind: 'RoleNotInCatalogue'; readonly role: string }
@@ -51,6 +55,8 @@ export function describeDenial(denial: Denial): string {
       return `denied: ${denial.path} is outside this task's write scope`;
     case 'ReadOnlyMount':
       return `denied: ${denial.path} is on a read-only mount`;
+    case 'ProtectedPath':
+      return `denied: ${describeProtectedChange(denial)}`;
     case 'HookDenied':
       return `denied by hook "${denial.hook}": ${denial.reason}`;
     case 'Egress':

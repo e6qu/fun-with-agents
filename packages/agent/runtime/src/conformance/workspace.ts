@@ -71,7 +71,7 @@ export function workspaceConformanceCases(open: () => Promise<WorkspaceUnderTest
         layer: realm.layer,
         cwd: path(dir),
         program,
-        access: options.access ?? { readable: [path('/')], writable: [path(dir)] },
+        access: options.access ?? { readable: [path('/')], writable: [path(dir)], protected: [] },
         limits: { wallMs: count(30_000), memoryBytes: count(128 * 1024 * 1024), outputBytes: count(64 * 1024), hostCalls: count(50), ...options.limits },
         seed: { time: branded(Millis.parse, 1_700_000_000_000), random: 42 },
       };
@@ -187,7 +187,7 @@ return { file: typeof file, fileText: file, number: typeof number, structured: t
     for (const sub of ['pub', 'pub/out', 'private']) expectReply(await fs({ kind: 'MakeDirectory', path: path(`${dir}/${sub}`) }), 'DirectoryMade');
     expectReply(await fs({ kind: 'Write', path: path(`${dir}/pub/readme`), content: textPayload('public'), mode: 'Create' }), 'Written');
     expectReply(await fs({ kind: 'Write', path: path(`${dir}/private/key`), content: textPayload('secret'), mode: 'Create' }), 'Written');
-    const access: ProgramAccess = { readable: [path(`${dir}/pub`)], writable: [path(`${dir}/pub/out`)] };
+    const access: ProgramAccess = { readable: [path(`${dir}/pub`)], writable: [path(`${dir}/pub/out`)], protected: [] };
     const code = [
       'import os',
       'def attempt(run):',

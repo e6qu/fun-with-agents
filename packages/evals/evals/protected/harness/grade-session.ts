@@ -169,7 +169,7 @@ export async function gradeSession(input: GradeInput): Promise<Graded> {
               program: grader.language === 'Python' ? { kind: 'Python', code } : { kind: 'JavaScript', code },
               limits: config.processLimits,
               seed: { time: zero.value, random: 1 },
-              access: { readable: [config.workingDirectory], writable: [config.workingDirectory] },
+              access: { readable: [config.workingDirectory], writable: [config.workingDirectory], protected: [] },
             },
             // A grader's program is given no tools: a call to one is never answered, and the time limit ends it.
             () => undefined,
