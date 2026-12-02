@@ -287,7 +287,7 @@ test('L1: the branch that was fetched, unmoved since, is not moved by git_push; 
   const server = serve(repo);
   const scripted = scriptedProvider('anthropic', [
     reply(call('c1', 'git_fetch', { remote: REMOTE, ref: MAIN, directory: 'project' })),
-    reply(call('c2', 'write_file', { path: 'project/README.md', content: 'mine\n' })),
+    reply(call('c2r', 'read_file', { path: 'project/README.md' }), call('c2', 'write_file', { path: 'project/README.md', content: 'mine\n' })),
     reply(call('c3', 'git_push', { directory: 'project', branch: 'main', message: 'Mine' })),
     reply(call('c4', 'git_push', { directory: 'project', branch: 'agent/mine', message: 'Mine' })),
     reply(call('c5', 'write_file', { path: 'project/README.md', content: 'mine, twice\n' })),
