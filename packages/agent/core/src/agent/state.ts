@@ -163,4 +163,6 @@ export interface AgentState {
    * yet (A2). A turn does not end, and a summary does not cut, while this is set.
    */
   readonly unseen: { readonly kind: 'None' } | { readonly kind: 'Since'; readonly seq: EventSeq };
+  /** The user turn whose opening layer was last sealed (30.4): a root agent seals each turn's once. */
+  readonly snapshotTurn: number;
 }

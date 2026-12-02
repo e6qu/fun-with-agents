@@ -338,6 +338,22 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     return true;
   }
 
+  /**
+   * Seals a root agent's layer as a turn opens, before anything in the turn
+   * writes (30.4): the sealed layer is what a rewind to this turn goes back
+   * to. It is the core's own operation, asked under its effect id like the
+   * agent's own snapshots, so it is asked again after a crash (O4).
+   */
+  function snapshotTurn(tx: Tx): boolean {
+    if (parameters.turnSnapshots === 'Off' || parameters.task.kind !== 'Root') return false;
+    if (tx.state.snapshotTurn === tx.state.counters.userTurns) return false;
+    const id = effectId(tx.state.seq, 'fs');
+    const op: FileOp = { kind: 'Snapshot', label: `turn ${tx.state.counters.userTurns}` };
+    emit(tx, { kind: 'tool_call', effect: id, ref: { kind: 'System', purpose: 'TurnSnapshot', index: 0 }, invocation: { kind: 'File', tool: SYSTEM_WRITE, op } });
+    push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Snapshot', layer: tx.state.layer, label: op.label, key: id }, render: 'ForModel' } });
+    return true;
+  }
+
   /** The main line is free and a turn is open: check, then ask the model again (8.4 step 3). */
   function nextRound(tx: Tx, options: { readonly compaction: 'Check' | 'Skip' }): void {
     const bound = boundBeforeModelCall(parameters, tx.state.counters, tx.at);
@@ -367,6 +383,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         emit(tx, { kind: 'loop_detected', pattern: finding.pattern, stage: 'Warned', count: finding.count, detail: finding.detail });
       }
     }
+    if (snapshotTurn(tx)) return;
     if (loadInstructions(tx)) return;
     if (options.compaction === 'Check' && tx.state.contextTokens >= parameters.compaction.thresholdTokens) {
       beginCompaction(tx);
@@ -1716,6 +1733,10 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'SandboxNotice':
         // Recorded whatever the agent is doing, and never a reason to start a turn: the model reads it next time it is asked.
         emit(tx, { kind: 'sandbox_notice', text: message.text });
+        break;
+      case 'WorkspaceMoved':
+        // The shell moves the workspace only while the agent is at rest (30.1, 30.4); the move is recorded as it was done.
+        emit(tx, { kind: 'workspace_moved', move: message.move });
         break;
       case 'EgressHookVerdict':
         onEgressHook(tx, message);

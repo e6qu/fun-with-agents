@@ -12,7 +12,7 @@ import type { Payload } from '../base/payload.ts';
 import type { Denial } from '../control/policy-types.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
 import type { Workflow, WorkflowResult } from '../delegation/workflow.ts';
-import type { ExecRequest, FileChange, FsReply, FsRequest, ProcessEnd } from '../domain/workspace.ts';
+import type { ExecRequest, FileChange, FsReply, FsRequest, ProcessEnd, WorkspaceMove } from '../domain/workspace.ts';
 
 /** Mailbox priority (8.3): interrupt, next, later. */
 export type Priority = 'Interrupt' | 'Next' | 'Later';
@@ -24,7 +24,8 @@ export type CallRef =
   | { readonly kind: 'System'; readonly purpose: SystemPurpose; readonly index: number };
 
 /** Why the core itself made a call: nothing the model asked for. */
-export type SystemPurpose = 'ProjectInstructions' | 'MemoryIndex' | 'PlanFile' | 'SkillIndex' | 'AcceptanceCheck';
+/** `TurnSnapshot` seals a root agent's layer as a turn opens, so the session can be rewound to it (30.4). */
+export type SystemPurpose = 'ProjectInstructions' | 'MemoryIndex' | 'PlanFile' | 'SkillIndex' | 'AcceptanceCheck' | 'TurnSnapshot';
 
 export function callKey(ref: CallRef): string {
   switch (ref.kind) {
@@ -144,6 +145,11 @@ export type AgentMessage =
    * other sessions was rewound, by whom, and what changed. It opens no turn.
    */
   | { readonly kind: 'SandboxNotice'; readonly at: Millis; readonly text: string }
+  /**
+   * The session's shell moved the agent's workspace while it was at rest
+   * (30.1, 30.4): an import, or a rewind to an earlier turn. It opens no turn.
+   */
+  | { readonly kind: 'WorkspaceMoved'; readonly at: Millis; readonly move: WorkspaceMove }
   | {
       readonly kind: 'ModelResult';
       readonly at: Millis;

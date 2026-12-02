@@ -31,3 +31,6 @@ export * from './agent/agent-apply.ts';
 export * from './agent/agent.ts';
 export * from './delegation/directory.ts';
 export * from './delegation/workflow.ts';
+export * from './project/turns.ts';
+export * from './project/patch.ts';
+export * from './project/ignore.ts';
