@@ -42,11 +42,16 @@ import type {
   Result,
   RoleName,
   SessionId,
+  Signal,
+  SignalAttribute,
+  SignalQuery,
+  SpanStatus,
   StateMaterial,
   StopReason,
   ToolDefinition,
   ToolInvocation,
   ToolRunOutcome,
+  TraceContext,
   WorkspacePath,
 } from '@fwa/core';
 import { conformsTo, parseJson, wire } from '@fwa/codec';
@@ -55,7 +60,7 @@ import { gatedEgress } from '@fwa/egress';
 import type { EgressProxy } from '@fwa/egress';
 import { coreFaultRecord, evaluationFailureRecord, reportedBug, reportedImprovement, selfRecordCodec } from '@fwa/self';
 import type { AutomaticLimit, EvaluationFailureSummary, Reproduction, SelfRecord, SourceEntry } from '@fwa/self';
-import { TRACE_LIMIT, renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
+import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
 import type { CallContext, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry } from '@fwa/tools';
 import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
@@ -63,7 +68,11 @@ import { agentParameters, decideFirstThresholds, publicConfigJson } from '../con
 import type { Config, DecisionHookConfig } from '../config/config.ts';
 import { askYesNo } from '../decisions/ask.ts';
 import type { YesNoAsk } from '../decisions/ask.ts';
-import type { ActorRecord, Decisions, Hooks, ModelProvider, PackageInstaller, Store, StoredEvent, Telemetry, TelemetryValue, Timers, Workspace } from '@fwa/ports';
+import type { ActorRecord, Decisions, Hooks, ModelProvider, PackageInstaller, ProcessResult, Store, StoredEvent, Telemetry, Timers, Workspace } from '@fwa/ports';
+import type { TraceBook } from '../observability/trace-book.ts';
+import { correlation } from '../observability/observer.ts';
+import { SessionSignals } from './session-signals.ts';
+import type { EffectSpan } from './session-signals.ts';
 import { ActorRunner } from './runner.ts';
 import { egressHookGate, hasEgressHooks } from './egress-hooks.ts';
 import type { EvaluationPort } from '../improve/evaluation.ts';
@@ -104,6 +113,8 @@ export interface SessionDeps {
   readonly store: Store;
   readonly timers: Timers;
   readonly telemetry: Telemetry;
+  /** Which span each effect in flight runs in, for what sends requests on its behalf (OB2). */
+  readonly traces: TraceBook;
   readonly workspace: Workspace;
   readonly hooks: Hooks;
   /** The decision service (27.2). `None` when `decisions` is "Off": the configuration then has no decision point to ask for one. */
@@ -152,13 +163,6 @@ export interface RecordReceipt {
   readonly stored: boolean;
 }
 
-interface Span {
-  readonly name: string;
-  readonly startMs: number;
-  readonly endMs: number;
-  readonly attributes: readonly (readonly [string, TelemetryValue])[];
-}
-
 function actorId(text: string): ActorId {
   if (ActorId.is(text)) return text;
   throw new Error(`not an actor id: ${text}`);
@@ -167,7 +171,8 @@ function actorId(text: string): ActorId {
 export const MAIN_AGENT = actorId('main');
 export const DIRECTORY = actorId('directory');
 
-const TRACE_BUFFER = TRACE_LIMIT;
+/** As many metric points as `self_metrics` sums at once. */
+const METRIC_READ = 100_000;
 
 function priorityOfAgentMessage(message: AgentMessage): Priority {
   switch (message.kind) {
@@ -200,6 +205,41 @@ function priorityOfAgentMessage(message: AgentMessage): Priority {
   }
 }
 
+/** How a hook's answer ends its span. */
+function hookStatus(answer: HookAnswer): SpanStatus {
+  switch (answer.kind) {
+    case 'Verdict':
+    case 'Rewritten':
+      return { kind: 'Ok' };
+    // A command hook that ran answered, whatever its exit status says (D52); one that did not end is an error.
+    case 'Ran':
+      return answer.end.kind === 'Exited' ? { kind: 'Ok' } : { kind: 'Error', message: answer.end.kind };
+    case 'Threw':
+    case 'Malformed':
+    case 'TimedOut':
+    case 'Unavailable':
+      return { kind: 'Error', message: answer.kind };
+  }
+}
+
+/** How a tool's outcome ends its span: a skill that was loaded is a tool that succeeded (30.2). */
+function toolStatus(outcome: ToolRunOutcome): SpanStatus {
+  switch (outcome.kind) {
+    case 'Succeeded':
+    case 'SkillLoaded':
+      return { kind: 'Ok' };
+    case 'Failed':
+      return { kind: 'Error', message: outcome.message };
+    case 'Denied':
+      return { kind: 'Error', message: `denied: ${outcome.denial.kind}` };
+  }
+}
+
+/** A run asked for in a span carries it to the realm (OB2); one asked for outside any is sent without. */
+function traceArgument(trace: Option<TraceContext>): [] | [TraceContext] {
+  return trace.kind === 'Some' ? [trace.value] : [];
+}
+
 function retryable(failure: ModelFailure): boolean {
   return failure.kind === 'ProviderError' && (failure.status === 0 || failure.status === 408 || failure.status === 429 || failure.status >= 500);
 }
@@ -209,7 +249,7 @@ export class Session {
   private readonly agents = new Map<string, { readonly runner: ActorRunner<AgentState, AgentMessage, AgentEvent>; readonly parameters: AgentParameters }>();
   private readonly workflows = new Map<string, { readonly runner: ActorRunner<WorkflowState, WorkflowMessage, WorkflowEvent>; readonly parameters: WorkflowParameters }>();
   private readonly directory: ActorRunner<DirectoryState, DirectoryMessage, DirectoryEvent>;
-  private readonly spans: Span[] = [];
+  private readonly observe: SessionSignals;
   private readonly aborts = new Map<string, AbortController>();
   private readonly toolHost: SessionToolHost;
   /** `None` in the `off` mode: then no tool, no automatic record and no retrospective exists (X10). */
@@ -221,6 +261,7 @@ export class Session {
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
+    this.observe = new SessionSignals({ telemetry: deps.telemetry, session: deps.session, now: () => deps.timers.now(), traces: deps.traces, userTurn: () => this.userTurn() });
     this.improve = this.makeImprovement();
     for (const role of deps.config.roles) {
       if (!deps.providers.some((provider) => provider.name === role.model.provider)) {
@@ -249,6 +290,7 @@ export class Session {
       post: (message) => this.agent(MAIN_AGENT).runner.post(message),
       hold: () => this.agent(MAIN_AGENT).runner.hold(),
       release: () => this.agent(MAIN_AGENT).runner.release(),
+      observe: () => this.observe.forActor(MAIN_AGENT),
     });
   }
 
@@ -319,6 +361,7 @@ export class Session {
       const narrowed = childParameters(this.agent(granting).parameters, record.id, spec.value.brief, spec.value.layer, spec.value.depth, spec.value.parent, spec.value.inputs);
       if (!narrowed.ok) throw new Error(`actor "${record.id}": role "${narrowed.error.role}" is not in the role catalogue`);
       parameters = narrowed.value;
+      this.observe.beginInTraceparent(record.id, spec.value.trace);
     }
     const runner = new ActorRunner(this.agentBinding(parameters), {
       store,
@@ -333,7 +376,10 @@ export class Session {
             // 17.4: the retrospective, when the root agent has finished a turn, at the configured cadence.
             if (event.kind === 'stopped' && event.reason.kind === 'Completed' && actor === MAIN_AGENT) this.improve.value.turnCompleted(this.agent(actor).runner.state.counters.userTurns);
           }
-          if (event.kind === 'stopped') this.afterStop(actor, event.reason);
+          if (event.kind === 'stopped') {
+            this.observe.stopped(actor, event.reason, parameters, this.agent(actor).runner.state, this.deps.timers.now());
+            this.afterStop(actor, event.reason);
+          }
         }
       },
       expired: (_actor, effect) => this.abandon(effect),
@@ -358,6 +404,8 @@ export class Session {
       depth: spec.value.depth,
       deadlines: { workspaceOp: config.deadlines.workspaceOp, delivery: config.deadlines.delivery },
     };
+    // Its nodes continue the trace it was spawned in (OB2).
+    this.observe.beginInTraceparent(record.id, spec.value.trace);
     const runner = new ActorRunner<WorkflowState, WorkflowMessage, WorkflowEvent>(
       {
         id: record.id,
@@ -430,7 +478,7 @@ export class Session {
       const record: ActorRecord = {
         id: body.child,
         kind: 'Workflow',
-        spec: actorSpec.encode({ kind: 'Workflow', spawner: parent, workflow: body.what.workflow, start: body.layer, depth: body.depth }),
+        spec: actorSpec.encode({ kind: 'Workflow', spawner: parent, workflow: body.what.workflow, start: body.layer, depth: body.depth, trace: this.observe.spawnTrace(parent) }),
         createdAt,
       };
       this.deps.store.putActor(record);
@@ -440,7 +488,7 @@ export class Session {
     const record: ActorRecord = {
       id: body.child,
       kind: 'Agent',
-      spec: actorSpec.encode({ kind: 'Child', parent, brief: body.what.brief, layer: body.layer, depth: body.depth, inputs: body.what.inputs }),
+      spec: actorSpec.encode({ kind: 'Child', parent, brief: body.what.brief, layer: body.layer, depth: body.depth, inputs: body.what.inputs, trace: this.observe.spawnTrace(parent) }),
       createdAt,
     };
     this.deps.store.putActor(record);
@@ -479,6 +527,7 @@ export class Session {
       recipient.post(message);
       if (settles.kind === 'Some') store.settleEffect(from, settles.value);
     });
+    this.observe.mailbox(to, store.mailboxDepth(to));
     recipient.wake();
   }
 
@@ -552,6 +601,7 @@ export class Session {
     const record = coreFaultRecord(this.deps.identity, actor, timers.now(), position.kind === 'Some' ? position.value : -1, message, detail);
     // A core fault is recorded in every mode, and never dropped for being one too many.
     keepRecord(store, record, { kind: 'Unlimited' });
+    this.observe.fault(actor, detail);
     this.deps.notify({ kind: 'Fault', actor, detail });
   }
 
@@ -630,15 +680,37 @@ export class Session {
 
   /** A goal for the main agent (30.4): its turn ends when the goal's checks pass, or at a bound. */
   sendGoal(goal: Goal, priority: Priority): void {
+    // A goal comes from no traced request: its turn starts a trace of its own (OB2).
+    this.observe.beginIn(MAIN_AGENT, none);
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'UserGoal', at: this.deps.timers.now(), goal, priority });
+    this.observe.mailbox(MAIN_AGENT, this.deps.store.mailboxDepth(MAIN_AGENT));
   }
 
+  /** A message from no traced request: its turn starts a trace of its own. */
   send(text: string, priority: Priority): void {
+    this.sendIn(none, text, priority);
+  }
+
+  /** `trace` is the span of the client request that sent the message: the turn it starts continues it (OB2). */
+  sendIn(trace: Option<TraceContext>, text: string, priority: Priority): void {
+    this.observe.beginIn(MAIN_AGENT, trace);
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'UserMessage', at: this.deps.timers.now(), text, priority });
+    this.observe.mailbox(MAIN_AGENT, this.deps.store.mailboxDepth(MAIN_AGENT));
+  }
+
+  /** The main agent's user turn: the turn of the session every signal names (OB1). */
+  private userTurn(): number {
+    const main = this.agents.get(MAIN_AGENT);
+    return main === undefined ? 0 : main.runner.state.counters.userTurns;
   }
 
   stop(): void {
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'StopRequested', at: this.deps.timers.now() });
+  }
+
+  /** The signals a query picks from what this session's telemetry keeps (design 31). */
+  signals(query: SignalQuery): Promise<readonly Signal[]> {
+    return this.deps.telemetry.read(query);
   }
 
   /** A notice of the named sandbox this session works in, for its main agent, whose tree it is (section 28). */
@@ -782,11 +854,10 @@ export class Session {
 
   // --- performing effects ---------------------------------------------------------------
 
-  private span(name: string, startMs: number, attributes: readonly (readonly [string, TelemetryValue])[]): void {
-    const endMs = this.deps.timers.now();
-    this.deps.telemetry.span(name, startMs, endMs, attributes);
-    this.spans.push({ name, startMs, endMs, attributes });
-    if (this.spans.length > TRACE_BUFFER) this.spans.shift();
+  /** Ends an effect's span, after the egress hops made for it so far have their own (E8, OB3). */
+  private endSpan(span: EffectSpan, effect: EffectId, records: readonly EgressRecord[], status: SpanStatus, attributes: readonly SignalAttribute[]): void {
+    this.observe.egressUpTo(effect, records);
+    span.end(status, attributes);
   }
 
   /** The signal that ends the request behind an effect when its deadline passes or its agent stops. */
@@ -813,13 +884,16 @@ export class Session {
 
       case 'Judge': {
         const records: EgressRecord[] = [];
+        const span = this.observe.begin(effect.id, `judge ${body.name}`, 'Internal', [['fwa.check.name', body.name]], []);
         const judged = await this.judge(actor, effect.id, body, parameters, records);
+        this.endSpan(span, effect.id, records, judged.result.kind === 'Failed' ? { kind: 'Error', message: judged.result.failure.kind } : { kind: 'Ok' }, [['fwa.outcome', judged.result.kind]]);
         runner.answer(effect.id, { kind: 'JudgeResult', at: timers.now(), effect: effect.id, decision: judged.decision, result: judged.result, egress: records }, true);
         return;
       }
 
       case 'RunTool': {
         const tool = tools.find(body.tool);
+        const span = this.observe.begin(effect.id, `execute_tool ${body.tool}`, 'Internal', [['gen_ai.operation.name', 'execute_tool'], ['gen_ai.tool.name', body.tool]], correlation({ toolCall: effect.id }));
         // E8: what the tool sent through the egress proxy is logged with its result.
         const records: EgressRecord[] = [];
         const egress = this.egressFor(actor, effect.id, parameters, { kind: 'Tool', name: body.tool });
@@ -846,7 +920,8 @@ export class Session {
           }
         };
         const outcome = await run();
-        this.span('execute_tool', started, [['gen_ai.tool.name', body.tool], ['gen_ai.operation.name', 'execute_tool'], ['fwa.outcome', outcome.kind]]);
+        this.observe.toolCall(span, body.tool, outcome.kind, started);
+        this.endSpan(span, effect.id, records, toolStatus(outcome), [['fwa.outcome', outcome.kind]]);
         runner.answer(effect.id, { kind: 'ToolResult', at: timers.now(), effect: effect.id, outcome, egress: records }, true);
         return;
       }
@@ -854,13 +929,14 @@ export class Session {
       case 'RunHook': {
         // 26.3: a hook is a sealed function or a question to the decision service. The core does not tell them apart; this does.
         const hook = this.deps.config.hooks.find((candidate) => candidate.name === body.hook);
+        const span = this.observe.begin(effect.id, `hook ${body.hook}`, 'Internal', [['fwa.hook.name', body.hook], ['fwa.hook.point', body.event.point]], []);
         if (hook !== undefined && hook.kind === 'Decision') {
           const records: EgressRecord[] = [];
           const record = await this.decideHook(actor, effect.id, hook, body.event, parameters, records);
           // DM4: what the answer does is the core's to say, and it can only deny or add context.
           const answer = decisionHookAnswer(hook.mode, record.outcome, hook.onYes);
           this.aborts.delete(effect.id);
-          this.span('hook', started, [['fwa.hook.name', body.hook], ['fwa.hook.point', body.event.point], ['fwa.outcome', answer.kind]]);
+          this.endSpan(span, effect.id, records, hookStatus(answer), [['fwa.outcome', answer.kind]]);
           runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'Asked', record }, egress: records }, true);
           return;
         }
@@ -873,7 +949,7 @@ export class Session {
             : event.point !== 'BeforeToolCall'
               ? { kind: 'Malformed', detail: `a hook at ${event.point} returned Rewrite; only a hook at BeforeToolCall may rewrite a call` }
               : { kind: 'Rewritten', reason: output.reason, arguments: output.arguments, original: event.invocation, rewritten: tools.parse(event.invocation.tool, output.arguments, parseContext) };
-        this.span('hook', started, [['fwa.hook.name', body.hook], ['fwa.hook.point', body.event.point], ['fwa.outcome', answer.kind]]);
+        this.endSpan(span, effect.id, [], hookStatus(answer), [['fwa.outcome', answer.kind]]);
         runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, egress: [] }, true);
         return;
       }
@@ -885,17 +961,24 @@ export class Session {
         const limits = hook.timeout.kind === 'Seconds' ? { ...body.request.limits, wallMs: count(Math.min(body.request.limits.wallMs, hook.timeout.seconds * 1000)) } : body.request.limits;
         const quoted = wire.hookEvent.encode(body.event).replaceAll("'", "'\\''");
         const request: ExecRequest = { ...body.request, limits, program: { kind: 'Shell', command: `FWA_HOOK_EVENT='${quoted}'\n${hook.command}` } };
-        const result = await workspace.exec(request, (call) => {
-          // The realm's shell calls no tools; a call that came anyway is refused, never run as the hook.
-          workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Failed', content: textPayload('a command hook cannot call tools') });
-        });
+        const span = this.observe.begin(effect.id, `hook ${body.hook}`, 'Internal', [['fwa.hook.name', body.hook], ['fwa.hook.point', body.event.point], ['fwa.program', 'Shell']], correlation({ realmRun: request.execution }));
+        const result = await workspace.exec(
+          request,
+          (call) => {
+            // The realm's shell calls no tools; a call that came anyway is refused, never run as the hook.
+            workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Failed', content: textPayload('a command hook cannot call tools') });
+          },
+          span.context,
+        );
         const answer: HookAnswer = { kind: 'Ran', end: result.end, stdout: octetPayload(result.stdout), stderr: octetPayload(result.stderr), changes: result.changes };
-        this.span('hook', started, [['fwa.hook.name', body.hook], ['fwa.hook.point', body.event.point], ['fwa.process.end', result.end.kind]]);
+        this.observe.realmRun(span, 'Shell', result.end.kind, started);
+        this.endSpan(span, effect.id, [], hookStatus(answer), [['fwa.outcome', answer.kind], ['fwa.process.end', result.end.kind]]);
         runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, egress: [] }, true);
         return;
       }
 
       case 'Egress': {
+        const span = this.observe.begin(effect.id, `egress ${body.request.method}`, 'Internal', [['http.request.method', body.request.method], ['server.address', body.request.url.host]], []);
         let outcome: EgressOutcome;
         try {
           outcome = await this.deps.egress.request(body.request, this.signalFor(effect.id));
@@ -909,7 +992,7 @@ export class Session {
               ? renderResponseForCode(outcome.response)
               : renderResponseForModel(outcome.response)
             : textPayload('');
-        this.span('egress', started, [['http.request.method', body.request.method], ['server.address', body.request.url.host], ['fwa.outcome', outcome.kind]]);
+        this.endSpan(span, effect.id, outcome.records, outcome.kind === 'Responded' ? { kind: 'Ok' } : { kind: 'Error', message: outcome.kind === 'Denied' ? `denied: ${outcome.denial.kind}` : outcome.detail }, [['fwa.outcome', outcome.kind]]);
         runner.answer(effect.id, { kind: 'EgressResult', at: timers.now(), effect: effect.id, outcome, content }, true);
         return;
       }
@@ -928,7 +1011,12 @@ export class Session {
             return;
           }
           case 'Exec': {
-            const result = await workspace.exec(op.request, (call) => {
+            const span = this.observe.begin(effect.id, `execute_code ${op.request.program.kind}`, 'Internal', [['fwa.program', op.request.program.kind]], correlation({ realmRun: op.request.execution }));
+            // What the program sends through the relay is made in this span (OB2).
+            const running = this.observe.run(op.request.execution, span.context);
+            let result: ProcessResult;
+            try {
+              result = await workspace.exec(op.request, (call) => {
               // The request comes from the untrusted realm and is parsed like any other input (19.2).
               const invocation: ToolInvocation = this.deps.callableFromCode.includes(call.tool)
                 ? tools.parse(call.tool, call.args, parseContext)
@@ -938,9 +1026,13 @@ export class Session {
                 { kind: 'WorkspaceResult', at: timers.now(), effect: effect.id, body: { kind: 'HostCall', index: call.index, invocation, argHash: invocationHash(invocation) } },
                 false,
               );
-            });
+              }, span.context);
+            } finally {
+              running();
+            }
             const content = renderProcessForModel(result.end, result.stdout, result.stderr, result.value);
-            this.span('execute_tool', started, [['gen_ai.tool.name', op.request.program.kind], ['fwa.process.end', result.end.kind]]);
+            this.observe.realmRun(span, op.request.program.kind, result.end.kind, started);
+            this.endSpan(span, effect.id, [], result.end.kind === 'Exited' && result.end.code === 0 ? { kind: 'Ok' } : { kind: 'Error', message: result.end.kind === 'Exited' ? `exit code ${result.end.code}` : result.end.kind }, [['fwa.process.end', result.end.kind]]);
             runner.answer(effect.id, { kind: 'WorkspaceResult', at: timers.now(), effect: effect.id, body: { kind: 'ProcessEnded', end: result.end, content, changes: result.changes } }, true);
             return;
           }
@@ -1060,7 +1152,7 @@ export class Session {
     const { config, decisions, timers, egress } = this.deps;
     if (config.decisions.kind !== 'On' || decisions.kind !== 'Some') throw new Error('a decision was asked for, and this session has no decision service');
     const service = config.decisions.service;
-    const started = timers.now();
+    const span = this.observe.begin(effect, `decision ${ask.use.kind}`, 'Internal', [['gen_ai.request.model', service.model], ['fwa.decision.use', ask.use.kind], ['fwa.decision.mode', ask.mode.kind]], []);
     // The controller stays registered until the answer is handed on, so `abandon` is seen by whoever asked.
     const signal = this.signalFor(effect);
     let record: DecisionRecord;
@@ -1069,16 +1161,12 @@ export class Session {
     } catch (cause) {
       // Nobody is handed the answer, so nobody would remove the controller.
       this.aborts.delete(effect);
+      this.endSpan(span, effect, records, { kind: 'Error', message: cause instanceof Error ? cause.message : String(cause) }, []);
       throw cause;
     }
     egress.recordSpend(service.role, record.cost);
-    this.span('decision', started, [
-      ['gen_ai.request.model', service.model],
-      ['gen_ai.usage.input_tokens', record.usage.inputTokens],
-      ['fwa.decision.use', ask.use.kind],
-      ['fwa.decision.mode', ask.mode.kind],
-      ['fwa.decision.outcome', record.outcome.kind],
-    ]);
+    span.observer.count('fwa.cost', '{microUSD}', record.cost, [['gen_ai.request.model', service.model], ['fwa.decision.use', ask.use.kind]]);
+    this.endSpan(span, effect, records, { kind: 'Ok' }, [['gen_ai.usage.input_tokens', record.usage.inputTokens], ['fwa.decision.outcome', record.outcome.kind]]);
     return record;
   }
 
@@ -1174,6 +1262,7 @@ export class Session {
     try {
       for (;;) {
         const started = timers.now();
+        const span = this.observe.begin(effect, `chat ${body.model.model}`, 'Client', [['gen_ai.operation.name', 'chat'], ['gen_ai.system', body.model.provider], ['gen_ai.request.model', body.model.model], ['fwa.retried', retried]], []);
         const result = await provider.call(request, {
           idempotencyKey: effect,
           signal,
@@ -1181,20 +1270,15 @@ export class Session {
           parseToolCall: (name, args) => tools.parse(name, args, parseContext),
           onDelta,
         });
-        const attributes: (readonly [string, TelemetryValue])[] = [
-          ['gen_ai.operation.name', 'chat'],
-          ['gen_ai.system', body.model.provider],
-          ['gen_ai.request.model', body.model.model],
-          ['fwa.retried', retried],
-        ];
         if (result.ok) {
-          attributes.push(['gen_ai.usage.input_tokens', result.value.usage.input], ['gen_ai.usage.output_tokens', result.value.usage.output]);
-          this.span('chat', started, attributes);
-          egress.recordSpend(role, microUsd(usageCost(result.value.usage, body.model.pricing)));
+          const cost = microUsd(usageCost(result.value.usage, body.model.pricing));
+          this.observe.modelCall(span, body.model.provider, body.model.model, started, some({ input: result.value.usage.input, output: result.value.usage.output, costMicroUsd: cost }), none);
+          this.endSpan(span, effect, records, { kind: 'Ok' }, [['gen_ai.usage.input_tokens', result.value.usage.input], ['gen_ai.usage.output_tokens', result.value.usage.output]]);
+          egress.recordSpend(role, cost);
           return result;
         }
-        attributes.push(['error.type', result.error.kind]);
-        this.span('chat', started, attributes);
+        this.observe.modelCall(span, body.model.provider, body.model.model, started, none, some(result.error.kind));
+        this.endSpan(span, effect, records, { kind: 'Error', message: result.error.kind }, [['error.type', result.error.kind]]);
         // Principle 2: the identical request may be repeated a bounded number of
         // times under the same idempotency key. Nothing else is tried.
         const failure: Result<AssistantMessage, ModelFailure> = result.error.kind === 'ProviderError' ? { ok: false, error: { ...result.error, retried } } : result;
@@ -1249,6 +1333,7 @@ export class Session {
       },
       // An indexer has no tools. One that asks for a tool is not the indexer.
       () => workspace.kill(execution),
+      ...traceArgument(this.deps.traces.get(call.effect)),
     );
     if (signal.aborted) return { kind: 'Abandoned' };
     return { kind: 'Ended', end: result.end, value: result.value, stderr: result.stderr };
@@ -1294,20 +1379,17 @@ export class Session {
         }
         return lines.join('\n');
       },
-      selfMetrics: () => {
+      selfMetrics: async () => {
         const totals = [...this.agents.entries()].map(([id, { runner }]) => {
           const c = runner.state.counters;
           // Decisions are in the totals, since they count against the same bounds, and are also shown apart (DM9).
           return `{"agent":${JSON.stringify(id)},"modelTurns":${c.modelTurnsSession},"tokens":${c.tokens},"spendMicroUsd":${c.spend},"userTurns":${c.userTurns},"spawns":${c.spawns},"decisions":${c.decisions},"decisionTokens":${c.decisionTokens},"decisionSpendMicroUsd":${c.decisionSpend}}`;
         });
         const usage = this.deps.egress.usage().session;
-        return `{"agents":[${totals.join(',')}],"egress":{"requests":${usage.requests},"bytes":${usage.bytes},"spendMicroUsd":${usage.spend}}}`;
+        // The metrics are those `fwa metrics` reads, summed (design 31).
+        return `{"agents":[${totals.join(',')}],"egress":{"requests":${usage.requests},"bytes":${usage.bytes},"spendMicroUsd":${usage.spend}},"metrics":${await this.observe.metrics(METRIC_READ)}}`;
       },
-      selfTraces: (limit) =>
-        `[${this.spans
-          .slice(-limit)
-          .map((span) => `{"name":${JSON.stringify(span.name)},"startMs":${span.startMs},"durationMs":${span.endMs - span.startMs},"attributes":{${span.attributes.map(([key, value]) => `${JSON.stringify(key)}:${JSON.stringify(value)}`).join(',')}}}`)
-          .join(',')}]`,
+      selfTraces: (limit) => this.observe.traces(limit),
     };
   }
 }

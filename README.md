@@ -254,6 +254,48 @@ The proxy protects the keys and the budgets only: the other agent's own tools st
 on the host with its permissions. `examples/interop/` configures pi and Claude Code for
 both, and says what was verified.
 
+## Reading what it did
+
+Every process (a session, a server, a named sandbox, a relay) writes logs, traces and
+metrics as OTLP/JSON lines files in the directory the configuration's
+`observability.directory` names. A relative one is under the directory of what
+writes (a session's directory, a named sandbox's, or the relay configuration's), so
+the session above writes to `./session/signals`. Nothing is sent anywhere. To read them:
+
+```bash
+node packages/hosts/host-node/src/cli/cli.ts logs --signals ./session/signals --limit 50 --level warn
+node packages/hosts/host-node/src/cli/cli.ts traces --signals ./session/signals --limit 50 --agent main
+node packages/hosts/host-node/src/cli/cli.ts metrics --signals ./session/signals --limit 100000 --since 2026-12-02T09:00:00Z
+```
+
+Each also takes `--session`, `--component`, `--until` and `--json`. A served
+session gives the same through `POST /v3/signals`, and the agent reads its own with
+`self_traces` and `self_metrics`. The browser and Cloudflare hosts write each signal
+to the console as a line of JSON instead.
+
+To ship the files to a tracing or metrics backend, run an OpenTelemetry Collector
+(the contrib build) beside the agent with its `otlpjsonfile` receiver, which reads
+the files as they are:
+
+```yaml
+receivers:
+  otlpjsonfile:
+    include: ["/path/to/session/signals/*.jsonl"]
+    start_at: beginning
+exporters:
+  otlphttp:
+    endpoint: https://otel.example.com:4318
+service:
+  pipelines:
+    logs: { receivers: [otlpjsonfile], exporters: [otlphttp] }
+    traces: { receivers: [otlpjsonfile], exporters: [otlphttp] }
+    metrics: { receivers: [otlpjsonfile], exporters: [otlphttp] }
+```
+
+The Collector is the only thing that sends them; it is outside the agent and its
+egress rules. A secret's value never reaches the files: every signal passes the
+egress redaction first.
+
 ## Licence
 
 MIT, copyright Adrian Mârza. See [LICENSE](LICENSE).

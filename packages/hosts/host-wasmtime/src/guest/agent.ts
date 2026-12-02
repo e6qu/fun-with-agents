@@ -16,13 +16,13 @@ import { get as getSecret } from 'fwa:host/secrets@0.1.0';
 import { Millis, err, none, ok } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
-import { createEgressProxy, fetchTransport } from '@fwa/egress';
+import { createEgressProxy, fetchTransport, signalRedactor } from '@fwa/egress';
 import type { Secrets } from '@fwa/egress';
 import { QUICKJS_STACK_BYTES, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import type { AssembledSession } from '@fwa/host-node/assemble';
-import { MAIN_AGENT, RealmClient, sqlStore } from '@fwa/runtime';
+import { MAIN_AGENT, RealmClient, consoleTelemetry, observed, sqlStore } from '@fwa/runtime';
 import type { Config, OpenedRealm, RealmLinkEvents, StartRealm } from '@fwa/runtime';
-import type { ModelProvider, Telemetry, Timers } from '@fwa/ports';
+import type { ModelProvider, Timers } from '@fwa/ports';
 import { selfBundle } from '@fwa/host-browser/messages';
 import { FACTS_DATABASE, SESSION_DATABASE, realmOptions } from './realm-options.ts';
 import { factStore, openDatabase, storeConnection } from './sql.ts';
@@ -47,11 +47,13 @@ const timers: Timers = {
   },
 };
 
-const noTelemetry: Telemetry = { span: () => undefined };
-
-function diagnostics(text: string): void {
-  console.error(text);
-}
+/**
+ * How many signals the component keeps in memory, for `self_traces` and
+ * `self_metrics` to read. Every signal is also written to the console, which
+ * the host gives the component as its standard streams: the component has no
+ * files to write them to.
+ */
+const SIGNALS_KEPT = 10_000;
 
 /** Secrets by variable name, from the host, read at each use and never copied (24.3). */
 function hostSecrets(config: Config): Secrets {
@@ -153,6 +155,12 @@ export function sessionExport(providers: readonly ModelProvider[]): {
     const store = sqlStore(storeConnection(openDatabase(SESSION_DATABASE)), SESSION_DATABASE);
     // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
     const facts = factStore(openDatabase(FACTS_DATABASE));
+    // The component reads the secrets: every signal passes the redaction of their values (OB5).
+    const redact = await signalRedactor(
+      config.secrets.names.map((name) => name.id),
+      hostSecrets(config),
+    );
+    const telemetry = observed(consoleTelemetry(console, SIGNALS_KEPT), config.observability, redact);
     const assembled = await assembleSession({
       session: opening.session,
       config,
@@ -164,15 +172,14 @@ export function sessionExport(providers: readonly ModelProvider[]): {
       profile: { wasiTools: 'NotOnThisHost', compiledPython: { kind: 'Bundled', wheels: [] } },
       quickjs: none,
       pyodideLock: opening.pyodideLock,
-      openWorkspace: (prelude): Promise<OpenedRealm> => RealmClient.open({ start: realmStarter(config), prelude, hardKillGraceMs: config.processKillGraceMs, diagnostics }),
+      openWorkspace: (prelude, realmLog): Promise<OpenedRealm> => RealmClient.open({ start: realmStarter(config), prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog }),
       timers,
       providers,
-      telemetry: noTelemetry,
+      telemetry,
+      // A fault is logged as an error, on the console (31).
       notify: (notice) => {
-        if (notice.kind === 'Fault') diagnostics(`core fault in ${notice.actor}: ${notice.detail}`);
         if (notice.kind === 'Event' && notice.actor === MAIN_AGENT && notice.event.kind === 'stopped') turnEnded();
       },
-      diagnostics,
       // Nothing here can ask for an evaluation, so a configuration in the `propose` mode does not open.
       evaluation: none,
     });

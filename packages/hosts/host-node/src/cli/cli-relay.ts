@@ -7,10 +7,14 @@
 // runtime may listen starts it, as with `serve`.
 
 import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
-import { environmentSecrets, fetchTransport, relayHandler } from '@fwa/egress';
-import { describeConfigError, parseRelaySettings } from '@fwa/runtime';
+import { environmentSecrets, fetchTransport, relayHandler, signalRedactor } from '@fwa/egress';
+import type { Telemetry } from '@fwa/ports';
+import { describeConfigError, parseRelaySettings, relayObserver } from '@fwa/runtime';
+import { buildVersion, openProcessSignals, sampleMemoryEvery, stderrTelemetry } from '../observability/process-signals.ts';
+import { nodeHost } from '../hosts/node-host.ts';
 import { startHttpServer } from '../server/server.ts';
 import { RELAY_USAGE, parsedArguments } from './usage.ts';
 import type { RunningServer } from '../server/server.ts';
@@ -33,7 +37,13 @@ export interface RelayStart {
   readonly token: string;
   readonly maxRequestBytes: number;
   readonly maxConcurrent: number;
-  readonly diagnostics: (line: string) => void;
+  /** What a relative `observability.directory` is under: the directory of the relay's configuration file (31). */
+  readonly base: string;
+  /** Where the relay's signals also go, after redaction: standard error, or nowhere. */
+  readonly also: Telemetry;
+  readonly now: () => number;
+  /** The build, as each signal's scope names it. */
+  readonly version: string;
 }
 
 /** Starts the relay. A configuration that does not ask for one is refused. */
@@ -44,16 +54,38 @@ export async function startRelay(options: RelayStart): Promise<RunningServer> {
   if (config.browser.kind !== 'Browser' || config.browser.modelAccess.kind !== 'relay') {
     throw new Error('this configuration does not use a relay: browser.modelAccess.kind must be "relay"');
   }
+  const secrets = environmentSecrets(config.secrets.names, options.environment);
+  // The relay holds the secrets: its signals pass the same redaction as a session's (OB5).
+  const signals = openProcessSignals({
+    settings: config.observability,
+    base: options.base,
+    role: 'relay',
+    redact: await signalRedactor(config.secrets.names.map((source) => source.id), secrets),
+    also: options.also,
+    version: options.version,
+    attributes: [],
+    now: options.now,
+  });
   const handler = await relayHandler({
     parameters: config.egress,
-    secrets: environmentSecrets(config.secrets.names, options.environment),
+    secrets,
     transport: fetchTransport(options.fetch),
     appOrigin: config.browser.appOrigin,
     token: options.token,
     maxRequestBytes: options.maxRequestBytes,
     maxConcurrent: options.maxConcurrent,
+    observe: relayObserver(signals.observer('relay')),
   });
-  return startHttpServer({ host: options.host, port: options.port, handler, diagnostics: options.diagnostics });
+  const server = await startHttpServer({ host: options.host, port: options.port, handler, log: signals.observer('server') });
+  // A relay runs for long: its memory is sampled while it does (OB3).
+  const stopSampling = sampleMemoryEvery(signals.observer('host'));
+  return {
+    ...server,
+    close: () => {
+      stopSampling();
+      return server.close();
+    },
+  };
 }
 
 /** Runs `fwa relay` with the arguments after the command's name, until the process is told to end. Returns the exit code. */
@@ -106,7 +138,10 @@ export async function relay(args: readonly string[]): Promise<number> {
     token,
     maxRequestBytes: Number(maxRequestBytes),
     maxConcurrent: Number(maxConcurrent),
-    diagnostics: (text) => process.stderr.write(text),
+    base: dirname(resolve(values.config)),
+    also: stderrTelemetry((text) => process.stderr.write(text), false),
+    now: Date.now,
+    version: buildVersion(nodeHost()),
   });
   process.stderr.write(`relaying at http://${host.includes(':') ? `[${host}]` : host}:${server.port}/ (the token is in ${tokenEnv})\n`);
 

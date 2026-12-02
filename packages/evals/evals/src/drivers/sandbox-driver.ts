@@ -9,12 +9,12 @@
 
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
-import { WorkspacePath, none, utf8Decode } from '@fwa/core';
-import type { AgentEvent, ModelRequest } from '@fwa/core';
-import { hiddenPatterns, openNodeSession, openNodeSessionInSandbox, readListed as readListedFile, scanDirectory, silentTelemetry } from '@fwa/host-node';
+import { WorkspacePath, none, some, utf8Decode } from '@fwa/core';
+import type { AgentEvent, ModelRequest, Signal, SignalQuery } from '@fwa/core';
+import { hiddenPatterns, openNodeSession, openNodeSessionInSandbox, readListed as readListedFile, readSignalDirectory, scanDirectory, silentTelemetry } from '@fwa/host-node';
 import type { NodeSession } from '@fwa/host-node';
 import { makeSandbox, sandboxPaths, sandboxSettingsOf, sandboxStatus, startSandbox } from '@fwa/host-node/sandbox';
 import type { NamedSandbox } from '@fwa/host-node/sandbox';
@@ -78,7 +78,7 @@ function place(label: string): string {
 /** A named sandbox made with `configText`'s settings, its process started and attached to this test. */
 async function namedSandbox(name: string, configText: string = config): Promise<{ readonly sandbox: NamedSandbox; readonly process: () => ChildProcess; readonly restart: () => Promise<void> }> {
   const sandbox = { sandboxes: join(root, 'sandboxes'), name };
-  makeSandbox(sandbox, sandboxSettingsOf(parseSessionConfig(configText)));
+  makeSandbox(sandbox, sandboxSettingsOf(parseSessionConfig(configText)), parseSessionConfig(configText).observability);
   let child = await startSandbox(host, sandbox, 'Attached');
   started.push(child);
   return {
@@ -103,7 +103,6 @@ function options(directory: string, provider: ModelProvider, configText: string 
     evaluation: none,
     telemetry: silentTelemetry,
     notify: () => undefined,
-    diagnostics: (line: string) => process.stderr.write(line),
   };
 }
 
@@ -137,7 +136,46 @@ function lastResults(request: ModelRequest): string[] {
   return toolResults(request.items);
 }
 
+/** Every span a directory of signal files holds. */
+function spansIn(directory: string): readonly Extract<Signal, { kind: 'Span' }>[] {
+  const query: SignalQuery = { kinds: ['Span'], session: none, agent: none, component: none, level: none, since: none, until: none, limit: 100_000 };
+  return readSignalDirectory(directory, query).flatMap((signal) => (signal.kind === 'Span' ? [signal] : []));
+}
+
+/** Whether any file in a directory holds a text. */
+function anyFileHolds(directory: string, text: string): boolean {
+  return readdirSync(directory).some((file) => readFileSync(join(directory, file), 'utf8').includes(text));
+}
+
 const scenarios: { readonly [name: string]: () => Promise<void> } = {
+  // OB2, OB5: a program run in the sandbox's process is a span there, in the trace of the session's span that
+  // ran it; the sandbox's signals hold no value of the session's secrets, which never reach the sandbox.
+  signals: async () => {
+    const secret = 'sk-ant-sandbox-signals-7d1e9c';
+    const named = await namedSandbox('signals');
+    const scripted = scriptedProvider('anthropic', [reply(call('c1', 'run_code', { code: 'console.log("ran"); return 1;' })), reply(say('Done.'))]);
+    const directory = join(place('signals'), 'session');
+    const opened = await openNodeSessionInSandbox({ ...options(directory, scripted.provider), environment: { ANTHROPIC_API_KEY: secret } }, named.sandbox);
+    try {
+      await turn(opened, `Run it. My key is ${secret}.`);
+      assert.match(lastResults(scripted.requests.at(-1)!).join('\n'), /ran/);
+      // The sandbox writes its signals under its own directory, beside its records (31).
+      const sandboxSignals = join(sandboxPaths(named.sandbox.sandboxes, 'signals').directory, 'signals');
+      const sessionSignals = join(directory, 'signals');
+      const ran = spansIn(sessionSignals).find((span) => span.name === 'execute_code JavaScript');
+      assert.ok(ran !== undefined, 'the session wrote the span of the program it ran');
+      const served = spansIn(sandboxSignals).find((span) => span.name === 'execute_code JavaScript');
+      assert.ok(served !== undefined, 'the sandbox wrote the span of the program it ran');
+      assert.equal(served.component, 'sandbox');
+      assert.equal(served.spanKind, 'Server');
+      assert.equal(served.context.traceId, ran.context.traceId, 'the sandbox continues the session\'s trace');
+      assert.deepEqual(served.parent, some(ran.context.spanId));
+      assert.equal(anyFileHolds(sandboxSignals, secret), false, 'no signal of the sandbox holds the secret');
+      assert.equal(anyFileHolds(sessionSignals, secret), false, 'no signal of the session holds the secret');
+    } finally {
+      await opened.workspace.terminate();
+    }
+  },
   shared: async () => {
     const shared = await namedSandbox('shared');
     const writer = scriptedProvider('anthropic', [

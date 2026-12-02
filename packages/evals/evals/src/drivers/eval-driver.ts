@@ -65,7 +65,6 @@ const opened = await openNodeSession({
   fetch: request.provider.kind === 'Live' ? relayFetch(request.provider.relay, request.provider.token) : offline,
   providers: providers(request.provider),
   telemetry: silentTelemetry,
-  diagnostics: (text) => process.stderr.write(text),
   // A session under evaluation proposes no change to the agent.
   evaluation: none,
   notify: (notice) => {

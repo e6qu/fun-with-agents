@@ -7,7 +7,8 @@
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
-import { nodeHost } from '@fwa/host-node';
+import { observer } from '@fwa/runtime';
+import { nodeHost, stderrTelemetry } from '@fwa/host-node';
 import { ENTRIES } from './build.ts';
 import { startBrowserHost } from './dev-server.ts';
 import type { ListenAddress } from './dev-server.ts';
@@ -55,7 +56,7 @@ async function main(): Promise<number> {
     sandbox,
     entries: ENTRIES,
     commit: nodeHost().commit,
-    diagnostics: (text) => process.stderr.write(text),
+    log: observer(stderrTelemetry((text) => process.stderr.write(text), false), 'server', Date.now),
   });
   process.stderr.write(`serving the app origin at ${app.host}:${running.app.port} and the sandbox origin at ${sandbox.host}:${running.sandbox.port}\n`);
 

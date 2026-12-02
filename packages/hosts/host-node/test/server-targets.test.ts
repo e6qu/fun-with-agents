@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { connect } from 'node:net';
 import { test } from 'node:test';
+import { memoryTelemetry, observer } from '@fwa/runtime';
 import { startServer } from '../src/server/server.ts';
 
 /** Sends `head` as written and gives everything the server answers before it closes, or within five quiet seconds. */
@@ -26,7 +27,7 @@ async function exchange(port: number, head: string): Promise<string> {
 const upgrade = 'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n';
 
 test('21.4: a request whose target, Host or method makes no URL or Request is answered 400 and the server keeps serving (A2)', async () => {
-  const lines: string[] = [];
+  const logged = memoryTelemetry(100);
   const server = await startServer({
     host: '127.0.0.1',
     port: 0,
@@ -35,7 +36,7 @@ test('21.4: a request whose target, Host or method makes no URL or Request is an
       throw new Error('no channel is opened by these requests');
     },
     assets: new Map([['/', { contentType: 'text/plain; charset=utf-8', body: new TextEncoder().encode('page\n'), headers: [] }]]),
-    diagnostics: (line) => lines.push(line),
+    log: observer(logged, 'server', Date.now),
   });
   try {
     const bad = [
@@ -52,8 +53,8 @@ test('21.4: a request whose target, Host or method makes no URL or Request is an
     const page = await fetch(`http://127.0.0.1:${server.port}/`);
     assert.equal(page.status, 200);
     assert.equal(await page.text(), 'page\n');
-    // A refused request is the client's mistake, not the server's: nothing is written to diagnostics.
-    assert.deepEqual(lines, []);
+    // A refused request is the client's mistake, not the server's: nothing is logged.
+    assert.deepEqual(logged.signals(), []);
   } finally {
     await server.close();
   }

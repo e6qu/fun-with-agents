@@ -10,7 +10,7 @@ import { Readable } from 'node:stream';
 import { err, ok } from '@fwa/core';
 import type { Result } from '@fwa/core';
 import { CLIENT_API_PREFIX, CLIENT_CHANNEL_PATH, MAX_CHANNEL_MESSAGE_BYTES } from '@fwa/runtime';
-import type { ChannelCarrier, ChannelClose, ChannelEnd } from '@fwa/runtime';
+import type { ChannelCarrier, ChannelClose, ChannelEnd, Observer } from '@fwa/runtime';
 import { acceptWebSocket } from '../websocket/websocket.ts';
 import { CLOSE_GOING_AWAY, CLOSE_POLICY_VIOLATION, CLOSE_SERVER_ERROR, CLOSE_TRY_AGAIN_LATER } from '../websocket/pure/frames.ts';
 
@@ -31,7 +31,8 @@ export interface ServerOptions {
   readonly channel: (carrier: ChannelCarrier) => ChannelEnd;
   /** The web client's files, by URL path. */
   readonly assets: ReadonlyMap<string, Asset>;
-  readonly diagnostics: (line: string) => void;
+  /** Where a request that failed is logged. */
+  readonly log: Observer;
 }
 
 export interface RunningServer {
@@ -124,9 +125,9 @@ export interface HttpServerOptions {
   readonly host: string;
   /** 0 asks the system for a free port. */
   readonly port: number;
-  /** Answers every request. A rejection is a 500 and a line of diagnostics. */
+  /** Answers every request. A rejection is a 500 and an error in the log. */
   readonly handler: (request: Request) => Promise<Response>;
-  readonly diagnostics: (line: string) => void;
+  readonly log: Observer;
 }
 
 /** An HTTP server whose every request goes to `handler`. */
@@ -144,7 +145,7 @@ function handlerServer(options: HttpServerOptions): Server {
       .handler(request.value)
       .then((response) => send(response, outgoing))
       .catch((cause: unknown) => {
-        options.diagnostics(`! ${incoming.method ?? 'GET'} ${incoming.url ?? '/'} failed: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}\n`);
+        options.log.error(`${incoming.method ?? 'GET'} ${incoming.url ?? '/'} failed: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}`);
         if (!outgoing.headersSent) outgoing.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
         outgoing.end();
         outgoing.destroy();
@@ -198,7 +199,7 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
   const http: HttpServerOptions = {
     host: options.host,
     port: options.port,
-    diagnostics: options.diagnostics,
+    log: options.log,
     handler: async (request) => {
       const path = new URL(request.url).pathname;
       if (path.startsWith(CLIENT_API_PREFIX)) return options.api(request);

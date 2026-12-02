@@ -132,6 +132,7 @@ export function storeConformanceCases(open: () => StoreUnderTest): readonly Conf
     store.enqueue(MAIN, 'Interrupt', 'interrupt-1');
     store.enqueue(MAIN, 'Next', 'next-2');
     store.enqueue(OTHER, 'Interrupt', 'for the child');
+    equal(store.mailboxDepth(MAIN), 4, 'the depth of the mailbox counts every priority (OB3)');
     const drain = (includeLater: boolean): string[] => {
       const out: string[] = [];
       for (;;) {
@@ -143,6 +144,7 @@ export function storeConformanceCases(open: () => StoreUnderTest): readonly Conf
     };
     equal(drain(false), ['Interrupt:interrupt-1', 'Next:next-1', 'Next:next-2'], 'without Later');
     equal(drain(true), ['Later:later-1'], 'then Later');
+    equal(store.mailboxDepth(MAIN), 0, 'an empty mailbox has no depth');
     equal(some(store.peek(OTHER, false), "the child's mail").body, 'for the child', "another actor's mail is untouched");
   });
 

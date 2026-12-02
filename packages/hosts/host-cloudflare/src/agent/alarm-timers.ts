@@ -7,6 +7,7 @@
 
 import { Millis } from '@fwa/core';
 import type { Timers } from '@fwa/ports';
+import type { Observer } from '@fwa/runtime';
 import type { DurableStorage } from '../platform/platform.ts';
 
 function now(): Millis {
@@ -15,7 +16,7 @@ function now(): Millis {
   throw new Error('the system clock returned a time before 1970');
 }
 
-export function alarmTimers(storage: DurableStorage, diagnostics: (text: string) => void): Timers {
+export function alarmTimers(storage: DurableStorage, log: Observer): Timers {
   const due = new Map<number, number>();
   let next = 0;
   let armed: number | undefined;
@@ -24,7 +25,7 @@ export function alarmTimers(storage: DurableStorage, diagnostics: (text: string)
     if (earliest === armed) return;
     armed = earliest;
     const set = earliest === undefined ? storage.deleteAlarm() : storage.setAlarm(earliest);
-    set.catch((cause: unknown) => diagnostics(`the alarm could not be set: ${cause instanceof Error ? cause.message : String(cause)}`));
+    set.catch((cause: unknown) => log.error(`the alarm could not be set: ${cause instanceof Error ? cause.message : String(cause)}`));
   };
   return {
     now,

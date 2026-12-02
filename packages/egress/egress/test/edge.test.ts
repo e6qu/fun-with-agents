@@ -2,15 +2,16 @@
 // the vendors' own wire formats, through the real proxy to a fake vendor. What
 // is checked: the token, the routes, the key attached upstream and never
 // returned, the response streamed back, what each call cost read from the
-// body (streamed or not), the bound charged when it cannot be, and the
-// proxy's rules, scanning and budgets applied to every call.
+// body (streamed or not), the bound charged when it cannot be, the proxy's
+// rules, scanning and budgets applied to every call, and what the host is told
+// of each call for its signals.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EffectId, HookName, none, some } from '@fwa/core';
 import type { EffectId as EffectIdType, EgressRecord, ModelPricing } from '@fwa/core';
 import { createEgressProxy, edgeHandler, edgeSpendBound, UsageMeter } from '../src/index.ts';
-import type { EdgeLedger, EdgeOptions, EdgeSpendSource, EgressGate, EgressUsageSnapshot, TransportRequest } from '../src/index.ts';
+import type { EdgeLedger, EdgeObserver, EdgeOptions, EdgeSpendSource, EgressGate, EgressUsageSnapshot, TransportRequest } from '../src/index.ts';
 import { budget, CODER, REVIEWER, fakeTransport, githubBinding, GITHUB_TOKEN, host, microUsd, MODEL, MODEL_KEY, NO_USAGE, parameters, rule, secrets, serialise } from './support.ts';
 import type { Reply } from './support.ts';
 
@@ -37,6 +38,8 @@ interface Edge {
   readonly sent: TransportRequest[];
   readonly usage: () => EgressUsageSnapshot;
   readonly entries: { readonly kind: string; readonly call: EffectIdType; readonly detail: unknown }[];
+  /** What the host was told, in order: each as its kind, then what it was told with. */
+  readonly observed: (readonly unknown[])[];
 }
 
 async function edge(respond: (request: TransportRequest) => Reply, options: { readonly spend?: number; readonly gate?: EgressGate; readonly initial?: EgressUsageSnapshot } = {}): Promise<Edge> {
@@ -48,6 +51,18 @@ async function edge(respond: (request: TransportRequest) => Reply, options: { re
     sending: (call, record) => entries.push({ kind: 'Sending', call, detail: record }),
     record: (call, record) => entries.push({ kind: 'Record', call, detail: record }),
     spent: (call, amount, source: EdgeSpendSource) => entries.push({ kind: 'Spent', call, detail: { amount, source } }),
+  };
+  const observed: Edge['observed'] = [];
+  const observe: EdgeObserver = {
+    now: () => 0,
+    refused: (status, why, traceparent) => observed.push(['Refused', status, why, traceparent]),
+    call: (id, provider, model, traceparent) => {
+      observed.push(['Call', id, provider, model, traceparent]);
+      return {
+        record: (record) => observed.push(['Record', id, record.disposition.kind]),
+        spent: (amount, source) => observed.push(['Spent', id, amount, source.kind]),
+      };
+    },
   };
   let made = 0;
   const handlerOptions: EdgeOptions = {
@@ -66,8 +81,9 @@ async function edge(respond: (request: TransportRequest) => Reply, options: { re
     token: TOKEN,
     maxRequestBytes: 10_000,
     maxConcurrent: 2,
+    observe,
   };
-  return { handler: await edgeHandler(handlerOptions), sent: fake.sent, usage: proxy.usage, entries };
+  return { handler: await edgeHandler(handlerOptions), sent: fake.sent, usage: proxy.usage, entries, observed };
 }
 
 function call(path: string, body: unknown, headers: { readonly [name: string]: string } = { 'x-api-key': TOKEN }): Request {
@@ -228,6 +244,7 @@ async function baseOptions(): Promise<EdgeOptions> {
     token: TOKEN,
     maxRequestBytes: 10_000,
     maxConcurrent: 2,
+    observe: { now: () => 0, refused: () => undefined, call: () => ({ record: () => undefined, spent: () => undefined }) },
   };
 }
 
@@ -263,4 +280,20 @@ test('29.4, 26.3: a BeforeEgress hook that refuses a call stops it before the pr
   for (const entry of e.entries) if (entry.kind === 'Record') records.push(entry.detail as EgressRecord);
   assert.equal(records[0]?.disposition.kind, 'Denied');
   assert.equal(e.sent.length, 0);
+});
+
+test('31, OB2: the host is told of each call for its signals: a refusal before the call is read, and a call\'s hops and cost, with the caller\'s traceparent', async () => {
+  const e = await edge(() => ({ status: 200, headers: [{ name: 'content-type', value: 'text/event-stream' }], body: ANTHROPIC_STREAM }));
+  const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const refused = await e.handler(call('/anthropic/v1/messages', { model: 'claude-test', max_tokens: 1 }, { 'x-api-key': 'not the token', traceparent }));
+  assert.equal(refused.status, 401);
+  const response = await e.handler(call('/anthropic/v1/messages', { model: 'claude-test', max_tokens: 1024, stream: true, messages: [] }, { 'x-api-key': TOKEN, traceparent }));
+  await response.text();
+  const expected = Math.ceil((1000 * 3_000_000 + 200 * 300_000 + 500 * 15_000_000) / 1_000_000);
+  assert.deepEqual(e.observed, [
+    ['Refused', 401, 'the token is missing or wrong (give it where the API key would go)', some(traceparent)],
+    ['Call', 'edge-test-1', 'anthropic', 'claude-test', some(traceparent)],
+    ['Record', 'edge-test-1', 'Sent'],
+    ['Spent', 'edge-test-1', expected, 'Reported'],
+  ]);
 });

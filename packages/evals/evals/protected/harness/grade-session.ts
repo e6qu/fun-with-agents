@@ -104,7 +104,6 @@ export interface GradeInput {
   readonly configText: string;
   readonly task: SessionTask;
   readonly judge: Judge;
-  readonly diagnostics: (text: string) => void;
 }
 
 export async function gradeSession(input: GradeInput): Promise<Graded> {
@@ -122,7 +121,6 @@ export async function gradeSession(input: GradeInput): Promise<Graded> {
     notify: () => undefined,
     // A grading session proposes no change to the agent, so it has no evaluation to ask for.
     evaluation: none,
-    diagnostics: input.diagnostics,
   });
   try {
     const config = opened.config;

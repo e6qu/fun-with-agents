@@ -15,7 +15,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseJson } from '@fwa/codec';
 import { realmMessage, realmRequest } from '@fwa/ports';
 import type { RealmRequestBody } from '@fwa/ports';
+import { none } from '@fwa/core';
 import { nodeHost } from '../src/index.ts';
+import { TEST_OBSERVABILITY } from '../src/testing/testing.ts';
 import { REALM_LINE, SANDBOX_LINE, SANDBOX_PROTOCOL, fromSandbox, makeSandbox, sandboxPaths, sandboxStatus, startSandbox, toSandbox } from '../src/sandbox/sandbox.ts';
 import type { FromSandbox, ToSandbox } from '../src/sandbox/sandbox.ts';
 
@@ -56,7 +58,7 @@ class RawClient {
   }
 
   request(id: number, body: RealmRequestBody): void {
-    this.socket.write(`${REALM_LINE}${realmRequest.encode({ id, body })}\n`);
+    this.socket.write(`${REALM_LINE}${realmRequest.encode({ id, body, trace: none })}\n`);
   }
 
   join(session: string): void {
@@ -98,7 +100,7 @@ async function withSandbox(name: string, body: (root: string, sandbox: { readonl
   const root = mkdtempSync(join(tmpdir(), 'fwa-sbx-'));
   try {
     const sandbox = { sandboxes: join(root, 'sandboxes'), name };
-    makeSandbox(sandbox, SETTINGS);
+    makeSandbox(sandbox, SETTINGS, TEST_OBSERVABILITY);
     await body(root, sandbox);
   } finally {
     rmSync(root, { recursive: true, force: true });

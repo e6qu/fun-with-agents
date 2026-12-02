@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import type { Page, WebSocketRoute } from 'playwright';
+import { none } from '@fwa/core';
 import { client } from '@fwa/codec';
 import { MAIN_AGENT } from '@fwa/runtime';
 import { call, reply, say, scriptedProvider } from '../src/index.ts';
@@ -52,10 +53,10 @@ test('5.1, 21.4: the web client shows the terminal and the file tree over the We
   const served = await serve('web-client', scripted.provider);
   const browser = await chromium.launch();
   try {
-    const sent = await fetch(`${served.base}/v2/messages`, {
+    const sent = await fetch(`${served.base}/v3/messages`, {
       method: 'POST',
       headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
-      body: client.sendRequest.encode({ text: 'Make the files.', priority: 'Next' }),
+      body: client.sendRequest.encode({ text: 'Make the files.', priority: 'Next', trace: none }),
     });
     assert.equal(sent.status, 204);
     await settled(served.opened);
@@ -69,7 +70,7 @@ test('5.1, 21.4: the web client shows the terminal and the file tree over the We
     });
     page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
     page.on('request', (request) => {
-      if (new URL(request.url()).pathname.startsWith('/v2/')) httpCalls.push(request.url());
+      if (new URL(request.url()).pathname.startsWith('/v3/')) httpCalls.push(request.url());
     });
     page.on('websocket', (socket) => sockets.push(socket.url()));
 
@@ -120,7 +121,7 @@ test('5.1, 21.4: the web client shows the terminal and the file tree over the We
     assert.deepEqual((await runs(page)).map((run) => run.end), ['exit 0', 'failed', 'exit 0']);
 
     // Everything went over the WebSocket; the page made no request to the HTTP routes.
-    assert.ok(sockets.length >= 2 && sockets.every((url) => url === `ws://127.0.0.1:${served.server.port}/v2/channel`), sockets.join(', '));
+    assert.ok(sockets.length >= 2 && sockets.every((url) => url === `ws://127.0.0.1:${served.server.port}/v3/channel`), sockets.join(', '));
     assert.deepEqual(httpCalls, []);
     assert.deepEqual(problems, []);
     // Viewing wrote nothing: the log holds the two turns and nothing else.
@@ -228,10 +229,10 @@ test('21.4, A4: the web client says what failed and recovers: an unreachable ser
   const served = await serve('web-client-failures', scripted.provider);
   const browser = await chromium.launch();
   try {
-    const sent = await fetch(`${served.base}/v2/messages`, {
+    const sent = await fetch(`${served.base}/v3/messages`, {
       method: 'POST',
       headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
-      body: client.sendRequest.encode({ text: 'Make a file.', priority: 'Next' }),
+      body: client.sendRequest.encode({ text: 'Make a file.', priority: 'Next', trace: none }),
     });
     assert.equal(sent.status, 204);
     await settled(served.opened);
@@ -241,7 +242,7 @@ test('21.4, A4: the web client says what failed and recovers: an unreachable ser
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     const wire = new Wire();
-    await page.routeWebSocket(/\/v2\/channel$/, (socket) => wire.connect(socket));
+    await page.routeWebSocket(/\/v3\/channel$/, (socket) => wire.connect(socket));
 
     // G2: the server cannot be reached at first. The page says so and tries again with the token it holds, asking for nothing.
     wire.plan.push('Unreachable');

@@ -12,7 +12,8 @@ import { Count, EffectId, Millis, WorkspacePath, sha256Hex, textPayload, utf8Dec
 import type { ExecRequest, LayerId, Program } from '@fwa/core';
 import type { ProcessResult } from '@fwa/ports';
 import { wasiToolPins } from '@fwa/wasm-tools';
-import { NodeWorkspace } from '../src/index.ts';
+import { observer } from '@fwa/runtime';
+import { NodeWorkspace, silentTelemetry } from '../src/index.ts';
 import type { NodeWorkspaceOptions } from '../src/index.ts';
 import { repoRoot, tempDirectory, workspaceOptions } from './support.ts';
 
@@ -326,7 +327,7 @@ test('S8: a realm does not start with a tool binary that is not the pinned one',
   assert.ok(awk !== undefined);
   // The probe's bytes under awk's name and awk's pinned hash.
   const base = workspaceOptions(other, '');
-  const swapped: NodeWorkspaceOptions = { ...base, diagnostics: () => undefined, realm: { ...base.realm, wasiTools: [{ name: 'awk', wasm: fixture('probe.wasm'), sha256: awk.sha256 }] } };
+  const swapped: NodeWorkspaceOptions = { ...base, log: observer(silentTelemetry, 'realm', Date.now), realm: { ...base.realm, wasiTools: [{ name: 'awk', wasm: fixture('probe.wasm'), sha256: awk.sha256 }] } };
   await assert.rejects(NodeWorkspace.open(swapped), /the tool awk is not the pinned binary: expected sha256 [0-9a-f]{64}, found [0-9a-f]{64}/);
 });
 

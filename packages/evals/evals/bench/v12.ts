@@ -326,7 +326,6 @@ async function measure(language: IndexedLanguage, generate: (i: number) => Gener
     telemetry: silentTelemetry,
     evaluation: none,
     notify: () => undefined,
-    diagnostics: (text) => process.stderr.write(text),
   });
   try {
     const layer: LayerId = opened.session.stateOf(MAIN_AGENT).layer;
