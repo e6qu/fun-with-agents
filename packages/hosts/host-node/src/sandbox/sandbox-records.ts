@@ -103,6 +103,8 @@ export function openSandboxRecords(file: string): SandboxRecords {
     return value.value;
   };
   const settings = parseJson(sandboxSettings, required('settings'));
+  // A sandbox made before chunks were cut by content has no chunking settings, and none is assumed for it (principle 3).
+  if (!settings.ok && settings.error.path.startsWith('$.chunking')) throw new Error('this sandbox was made before chunks were cut by content and has no chunking settings: make it again with `fwa sandbox create`');
   if (!settings.ok) throw new Error(`the sandbox's records are corrupt: its settings do not parse at ${settings.error.path}`);
   const observability = meta('observability');
   // A sandbox made before its process wrote signals has no such settings, and none is assumed for it (principle 3).

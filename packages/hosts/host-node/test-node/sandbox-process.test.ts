@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
 import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +21,7 @@ import { nodeHost } from '../src/index.ts';
 import { TEST_OBSERVABILITY } from '../src/testing/testing.ts';
 import { REALM_LINE, SANDBOX_LINE, SANDBOX_PROTOCOL, fromSandbox, makeSandbox, sandboxPaths, sandboxStatus, startSandbox, toSandbox } from '../src/sandbox/sandbox.ts';
 import type { FromSandbox, ToSandbox } from '../src/sandbox/sandbox.ts';
+import { createSandboxRecords, openSandboxRecords } from '../src/sandbox/sandbox-records.ts';
 
 const SETTINGS = {
   workingDirectory: '/workspace',
@@ -204,4 +206,19 @@ test('28: a second process for a sandbox ends while the first lives, even when t
       second?.kill('SIGKILL');
     }
   });
+});
+
+test('28, 6.2: a sandbox made before chunks were cut by content is refused by name, and is to be made again', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fwa-sbx-'));
+  try {
+    const file = join(root, 'records.db');
+    createSandboxRecords(file, { id: 'old', name: 'old', settings: SETTINGS, observability: TEST_OBSERVABILITY });
+    const { chunking: _chunking, ...before } = SETTINGS;
+    const db = new DatabaseSync(file);
+    db.prepare('UPDATE meta SET value = ? WHERE key = ?').run(JSON.stringify(before), 'settings');
+    db.close();
+    assert.throws(() => openSandboxRecords(file), /made before chunks were cut by content .*make it again with `fwa sandbox create`/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

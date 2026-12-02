@@ -1720,6 +1720,28 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     the budget check fails. implement-design alone measured 3.85 MiB there, so about
     0.2 MiB of the Worker's heap is this branch's: the signal code, the OTLP codec and
     the larger client protocol. The baselines were not recorded again.
+- **Turn snapshot modes, chunks cut by content and retention** (6.2, 6.3, 30.4):
+  - `project.turnSnapshots` is now `{"kind": "Off"}`, `{"kind": "EachTurn"}` or
+    `{"kind": "Interval", "minIntervalMs": n}`; the old `"On"` and `"Off"` strings do
+    not parse. `project.retention` and `filesystem.chunking` are new required
+    settings.
+  - `filesystem.chunking` is parsed as three whole numbers; that they are powers of
+    two with min < average < max, within 64 B and 16 MiB, is checked when the
+    workspace is opened, which refuses the session with its reason.
+  - Turns are numbered as the agent counts its user turns, whether or not they have a
+    snapshot; before, only snapshotted turns were numbered. A log written with
+    snapshots on, where a turn was stopped by a bound before its snapshot, numbers
+    its later turns one higher than it did.
+  - A snapshot's size is the bytes of the distinct chunks its layer refers to that no
+    layer below it does; rows and the database's own overhead are not counted. The
+    first snapshot of a chain is its base and is never compacted.
+  - The client protocol was not given a new version: a turn in `Turns` gains
+    `snapshot` and `through`. The sandbox protocol is at 3, and a sandbox made
+    before this change is refused by name, to be made again.
+  - The event wire shape is at 5: a checkpoint carries `turnSnapshotAt`, the logged
+    time of the last turn snapshot, and an older checkpoint is upgraded with none.
+  - A `/self` build record made before this change has no chunking, and the build is
+    mounted again on the next start.
 
 ## Not verified for observability
 
