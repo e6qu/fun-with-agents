@@ -142,9 +142,10 @@ test('asking twice for one commit starts one run, and how the run ended decides 
   const asked = { commit: COMMIT, base: BASE_COMMIT, branch: 'self-improvement/x' };
   const first = await port.request(asked, caller);
   const second = await port.request(asked, caller);
-  assert.deepEqual(first, second);
-  assert.ok(first.ok);
+  assert.ok(first.ok && second.ok);
   assert.equal(actions.dispatches.length, 1);
+  // Both tickets read the one run.
+  assert.deepEqual(await port.read(second.value, caller), { kind: 'Pending' });
   // Every request is recorded with the step that asked (E8), as the repository role, with the credential attached by the proxy.
   assert.ok(records.length >= 3);
   for (const record of records) {
@@ -172,6 +173,8 @@ test('a verdict about another commit, or a ticket of another evaluator, is not e
   assert.equal(read.kind, 'Failed');
   assert.match(read.kind === 'Failed' ? read.message : '', /the verdict is of d{40} against b{40}, and c{40} against b{40} was asked for/);
   assert.deepEqual(await port.read(`local:${COMMIT}:${BASE_COMMIT}`, caller), { kind: 'Failed', message: `"local:${COMMIT}:${BASE_COMMIT}" is not a ticket of the GitHub Actions evaluator` });
+  // A ticket without the time it was asked for cannot be bounded, so it is not one either.
+  assert.equal((await port.read(`github-actions:${COMMIT}:${BASE_COMMIT}`, caller)).kind, 'Failed');
   // A run with no verdict in its artifact is no evidence either.
   const other = await port.request({ commit: 'e'.repeat(40), base: BASE_COMMIT, branch: 'b' }, caller);
   assert.ok(other.ok);
@@ -182,7 +185,21 @@ test('a verdict about another commit, or a ticket of another evaluator, is not e
   assert.match(empty.kind === 'Failed' ? empty.message : '', /holds no verdict\.json/);
 });
 
-function edited(text: string, change: (config: { selfImprovement: { evaluator: { artifactHost: string } }; egress: { bindings: { hosts: string[] }[]; rules: { id: string }[] } }) => void): string {
+test('an evaluation whose run is not listed within the configured bound has failed, with the reason; before that it is pending (17.3, 18.3)', async () => {
+  const { port, caller } = wired();
+  // Nothing was dispatched for this commit, as when the host accepted a dispatch of a disabled workflow.
+  const bound = 1_800_000;
+  const recent = await port.read(`github-actions:${COMMIT}:${BASE_COMMIT}:${String(Date.now() - 60_000)}`, caller);
+  assert.deepEqual(recent, { kind: 'Pending' });
+  const late = await port.read(`github-actions:${COMMIT}:${BASE_COMMIT}:${String(Date.now() - bound - 60_000)}`, caller);
+  assert.equal(late.kind, 'Failed');
+  assert.match(
+    late.kind === 'Failed' ? late.message : '',
+    /^no run of evaluate\.yml for c{40} against b{40} is listed among the latest 100 dispatch runs on main, 18\d\d seconds after the evaluation was asked for \(selfImprovement\.evaluator\.runListedWithinMs is 1800000\): the workflow may be disabled/,
+  );
+});
+
+function edited(text: string, change: (config: { selfImprovement: { evaluator: { artifactHost: string; runListedWithinMs: number } }; egress: { bindings: { hosts: string[] }[]; rules: { id: string }[] } }) => void): string {
   const tree = JSON.parse(text);
   change(tree);
   return JSON.stringify(tree);
@@ -194,6 +211,12 @@ test('the configuration is refused unless the artifact host can be read and no s
     return parsed.ok ? '' : describeConfigError(parsed.error);
   };
   assert.equal(problems(configText), '');
+  assert.match(
+    problems(edited(configText, (config) => {
+      config.selfImprovement.evaluator.runListedWithinMs = 5_000;
+    })),
+    /selfImprovement\.evaluator\.runListedWithinMs is 5000; a run takes a moment to be listed, so it must be at least 60000/,
+  );
   assert.match(
     problems(edited(configText, (config) => config.egress.rules.splice(config.egress.rules.findIndex((rule) => rule.id === 'evaluation-artifact-host'), 1))),
     /no egress rule lets role "repository" GET from selfImprovement\.evaluator\.artifactHost/,

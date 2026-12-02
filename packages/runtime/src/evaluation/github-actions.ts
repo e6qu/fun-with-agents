@@ -37,7 +37,8 @@ export function evaluationArtifactName(commit: string): string {
   return `evaluation-results-${commit}`;
 }
 
-const TICKET = /^github-actions:([0-9a-f]{40}):([0-9a-f]{40})$/;
+/** The two commits, and when the evaluation was asked for, in milliseconds since the epoch. */
+const TICKET = /^github-actions:([0-9a-f]{40}):([0-9a-f]{40}):(0|[1-9][0-9]{0,15})$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 /** A verdict file is a few kilobytes; anything far larger is not one. */
 const MAX_VERDICT_BYTES = 1_000_000;
@@ -92,7 +93,7 @@ interface Trouble {
   readonly message: string;
 }
 
-export function githubActionsEvaluation(settings: GitHubActionsSettings, repository: RepositorySettings): EvaluationPort {
+export function githubActionsEvaluation(settings: GitHubActionsSettings, repository: RepositorySettings, now: () => number): EvaluationPort {
   const repo = `/repos/${repository.owner}/${repository.name}`;
   const workflow = `${repo}/actions/workflows/${settings.workflow}`;
 
@@ -140,7 +141,8 @@ export function githubActionsEvaluation(settings: GitHubActionsSettings, reposit
   /**
    * The newest run of the workflow, started by a dispatch on the default
    * branch, whose title names this commit and base. Only the first page is
-   * read: an evaluation asked for is among the latest hundred runs.
+   * read: an evaluation asked for is among the latest hundred runs, and one
+   * that is not listed in time has failed (`runListedWithinMs`).
    */
   const findRun = async (commit: string, base: string, caller: EvaluationCaller): Promise<Result<Option<Run>, Trouble>> => {
     const query = `event=workflow_dispatch&branch=${encodeURIComponent(repository.baseBranch)}&per_page=100`;
@@ -222,7 +224,8 @@ export function githubActionsEvaluation(settings: GitHubActionsSettings, reposit
   return {
     request: async (input, caller) => {
       if (!COMMIT.test(input.commit) || !COMMIT.test(input.base)) return err('the commit and its base must be full commit ids');
-      const ticket = `github-actions:${input.commit}:${input.base}`;
+      // The time is in the ticket so that a run that is never listed ends the evaluation after the configured bound.
+      const ticket = `github-actions:${input.commit}:${input.base}:${String(now())}`;
       // Asked again after a kill: a run that is there already is this evaluation, and nothing new is started.
       const existing = await findRun(input.commit, input.base, caller);
       if (!existing.ok) return err(existing.error.message);
@@ -238,12 +241,20 @@ export function githubActionsEvaluation(settings: GitHubActionsSettings, reposit
       const named = TICKET.exec(ticket);
       const commit = named?.[1];
       const base = named?.[2];
-      if (commit === undefined || base === undefined) return { kind: 'Failed', message: `"${ticket}" is not a ticket of the GitHub Actions evaluator` };
+      const asked = named?.[3];
+      if (commit === undefined || base === undefined || asked === undefined) return { kind: 'Failed', message: `"${ticket}" is not a ticket of the GitHub Actions evaluator` };
       const found = await findRun(commit, base, caller);
       // A host that cannot be asked now is asked again later. One that refuses as configured ends the evaluation, loudly.
       if (!found.ok) return found.error.kind === 'Transient' ? { kind: 'Pending' } : { kind: 'Failed', message: found.error.message };
-      // A run takes a moment to be listed after its dispatch.
-      if (found.value.kind === 'None') return { kind: 'Pending' };
+      if (found.value.kind === 'None') {
+        // A run takes a moment to be listed after its dispatch; one that is not listed in time never will be.
+        const waited = now() - Number(asked);
+        if (waited <= settings.runListedWithinMs) return { kind: 'Pending' };
+        return {
+          kind: 'Failed',
+          message: `no run of ${settings.workflow} for ${commit} against ${base} is listed among the latest 100 dispatch runs on ${repository.baseBranch}, ${String(Math.floor(waited / 1000))} seconds after the evaluation was asked for (selfImprovement.evaluator.runListedWithinMs is ${String(settings.runListedWithinMs)}): the workflow may be disabled, or the run is no longer among the latest`,
+        };
+      }
       const run = found.value.value;
       if (run.status.kind === 'None' || run.status.value !== 'completed') return { kind: 'Pending' };
       if (run.conclusion.kind === 'None' || run.conclusion.value !== 'success') {

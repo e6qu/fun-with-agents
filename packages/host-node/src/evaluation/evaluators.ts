@@ -21,7 +21,7 @@ export function configuredEvaluation(config: Config, host: EvaluatorHost): Optio
   const { evaluator, repository } = settings;
   switch (evaluator.kind) {
     case 'GitHubActions':
-      return some(githubActionsEvaluation(evaluator, repository));
+      return some(githubActionsEvaluation(evaluator, repository, host.now));
     case 'Local':
       return some(localEvaluation({ settings: evaluator, repository, harness: host.harness, environment: host.environment, now: host.now }));
   }

@@ -1600,8 +1600,9 @@ How the steps are carried out:
   (the command line builds it from `selfImprovement.evaluator`, described below): ask
   for the evaluation of a commit against its base, and read how it stands. The agent
   never runs the evaluation and never sees its tasks (X12). Asking twice for the same
-  commit must give the same ticket. Evidence, once read as accepted, rejected or
-  failed, is journalled and not read again.
+  commit must start nothing new, and both tickets read the same evaluation.
+  Evidence, once read as accepted, rejected or failed, is journalled and not read
+  again.
 - **The evaluators.** `selfImprovement.evaluator` is required in `propose` and has
   two kinds. Neither runs anything in the agent's sandbox, and the agent can change
   neither: the setting is configuration (X9), and their code is refused to it (18.4).
@@ -1614,6 +1615,9 @@ How the steps are carried out:
     verdict from the artifact; it takes a verdict only from a run of that workflow on
     that branch, and only when the verdict names the same two commits. The download
     is redirected to another host, named in the setting, to which no secret is bound.
+    An evaluation whose run is still not listed `runListedWithinMs` after it was asked
+    for has failed: the workflow may be disabled, or the run is no longer among the
+    latest hundred the host lists.
   - `Local` runs the harness of a checkout on the session's machine that the setting
     names. The session reads the files the candidate changed from the repository host
     and hands them to the harness in a directory of their own; the harness builds the

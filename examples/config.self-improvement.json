@@ -1228,6 +1228,7 @@
       "kind": "GitHubActions",
       "workflow": "evaluate.yml",
       "artifactHost": "productionresultssa0.blob.core.windows.net",
+      "runListedWithinMs": 1800000,
       "suite": {
         "config": "examples/config.claude.json",
         "layers": [
