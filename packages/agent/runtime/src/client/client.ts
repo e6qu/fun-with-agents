@@ -12,6 +12,7 @@ import type { DirectoryState, FsReply, Result } from '@fwa/core';
 import { client } from '@fwa/codec';
 import { DIRECTORY, MAIN_AGENT } from '../session/session.ts';
 import type { Session, SessionNotice } from '../session/session.ts';
+import { listUserCommands, runUserCommand } from '../project/templates.ts';
 
 /** Hands every notice of a session to whoever is listening at that moment. */
 export class NoticeFanout {
@@ -272,6 +273,19 @@ export class ClientService {
 
   stop(): void {
     this.session.stop();
+  }
+
+  /** The user's commands, the prompt templates (30.2). */
+  commands(): Promise<client.CommandList> {
+    return listUserCommands(this.session);
+  }
+
+  /** Runs a command: its template, expanded, is sent as a user message. An unknown one is refused with the list of commands. */
+  async command(request: client.CommandRequest): Promise<Result<client.CommandSent, client.ClientError>> {
+    const ran = await runUserCommand(this.session, request.line, request.priority);
+    if (ran.ok) return ran;
+    if (ran.error.kind === 'NotACommand') return err({ kind: 'BadRequest', detail: 'a command is a line "/name", then its arguments' });
+    return err({ kind: 'BadRequest', detail: ran.error.detail });
   }
 
   /** 18.1: a user's record about the agent. Kept locally, as data. */

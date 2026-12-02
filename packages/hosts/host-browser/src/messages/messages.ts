@@ -104,7 +104,11 @@ export type ClientCall =
   /** One directory of an agent's workspace; the answer is a `client.workspaceListing`. */
   | { readonly kind: 'Files'; readonly conversation: string; readonly path: string }
   /** A piece of one file; the answer is a `client.filePiece`. */
-  | { readonly kind: 'File'; readonly conversation: string; readonly path: string; readonly offset: number; readonly length: number };
+  | { readonly kind: 'File'; readonly conversation: string; readonly path: string; readonly offset: number; readonly length: number }
+  /** The prompt templates the user may run; the answer is a `client.commandList`. */
+  | { readonly kind: 'Commands' }
+  /** `body` is a `client.commandRequest`; the answer is a `client.commandSent`. */
+  | { readonly kind: 'Command'; readonly body: string };
 
 export const clientCall: Codec<ClientCall> = tagged<ClientCall, 'kind'>('kind', {
   Session: {},
@@ -117,6 +121,8 @@ export const clientCall: Codec<ClientCall> = tagged<ClientCall, 'kind'>('kind', 
   Unfollow: { follow: integer },
   Files: { conversation: string, path: string },
   File: { conversation: string, path: string, offset: integer, length: integer },
+  Commands: {},
+  Command: { body: string },
 });
 
 export type ToAgent =

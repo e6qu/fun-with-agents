@@ -8,7 +8,7 @@
 // Worker when the browser does (7.3).
 
 import type { ActorId, DirectoryState, Priority } from '@fwa/core';
-import { ActorId as ActorIdBrand } from '@fwa/core';
+import { ActorId as ActorIdBrand, parseUserCommand } from '@fwa/core';
 import { client } from '@fwa/codec';
 import { emptyView, foldFrames } from '../pure/view.ts';
 import type { ChatItem, ConversationView, ToolCard } from '../pure/view.ts';
@@ -273,7 +273,13 @@ export class Page {
     if (text.trim() === '') return;
     const priority: Priority = this.priority.value === 'Interrupt' ? 'Interrupt' : this.priority.value === 'Later' ? 'Later' : 'Next';
     try {
-      await this.api.send(text, priority);
+      // 30.2: a line "/name args" runs the prompt template of that name; the session expands it and sends it.
+      if (parseUserCommand(text).ok) {
+        const sent = await this.api.command(text, priority);
+        this.say(`/${sent.name} was sent as its template.`, false);
+      } else {
+        await this.api.send(text, priority);
+      }
       this.input.value = '';
       if (this.view.conversation !== this.info.main) this.open(this.info.main);
     } catch (cause) {
