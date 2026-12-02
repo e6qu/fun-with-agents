@@ -2,7 +2,7 @@
 // state is the fold of `apply` over it (D6).
 
 import type { ActorId, EffectId, EventSeq, ExecutionId, HookName, LayerId, Millis, RoleName, Sha256, WorkspacePath } from '../base/brand.ts';
-import type { BudgetShare } from '../delegation/brief.ts';
+import type { BudgetShare, Goal } from '../delegation/brief.ts';
 import type { EgressRecord } from '../domain/egress.ts';
 import type { DecisionFailure, DecisionRecord } from '../control/decisions.ts';
 import type { EgressHookEvent, HookAnswer, HookEvent, HookRef, StopKind } from '../control/hooks.ts';
@@ -12,9 +12,11 @@ import type { Payload } from '../base/payload.ts';
 import type { Denial } from '../control/policy-types.ts';
 import type { CallRef, EffectFailure, MailBody, MessageKind, Priority } from './protocol.ts';
 import type { AgentState } from './state.ts';
+import type { NonEmptyArray } from '../base/result.ts';
 import type { TodoItem, ToolInvocation } from '../domain/tools.ts';
 import type { FileChange, FileSeen } from '../domain/workspace.ts';
 import type { ImageRef } from '../domain/images.ts';
+import type { SkillTools } from '../domain/project.ts';
 
 export type StopReason =
   | { readonly kind: 'Completed' }
@@ -35,7 +37,21 @@ export function stopKind(reason: StopReason): StopKind {
 export type GateSite =
   /** Holds the main line; `then` says what the passed gate leads to. */
   | { readonly kind: 'Hold'; readonly then: Continuation }
-  | { readonly kind: 'Slot'; readonly ref: CallRef; readonly when: 'Before' | 'After' };
+  | { readonly kind: 'Slot'; readonly ref: CallRef; readonly when: 'Before' | 'After' }
+  /**
+   * Beside the main line (26.4): the hooks of a user message, a child's end,
+   * a compaction that has happened, the session's end and a notification. They
+   * can arrive while a hold or a call's hooks are awaited, so they do not take
+   * the hold; the next model call waits for them, so what they add is in it.
+   */
+  | { readonly kind: 'Aside'; readonly then: AsideThen };
+
+/** What a passed aside leads to. */
+export type AsideThen =
+  /** The user message the hooks were told of reaches the agent. */
+  | { readonly kind: 'Deliver'; readonly text: string; readonly images: readonly ImageRef[]; readonly priority: Priority }
+  /** Nothing more: what the hooks add is in the log. */
+  | { readonly kind: 'Note' };
 
 export type Continuation =
   | { readonly kind: 'StartTurn' }
@@ -85,6 +101,10 @@ interface EventBase {
 
 export type AgentEventBody =
   | { readonly kind: 'user_message'; readonly text: string; readonly images: readonly ImageRef[]; readonly priority: Priority }
+  /** The user gave the root session a goal (30.4); the user message that follows opens its turn. */
+  | { readonly kind: 'goal_set'; readonly goal: Goal }
+  /** The goal's checks ran at the end of a round and some failed: the turn goes on, and the model is told which (30.4). */
+  | { readonly kind: 'goal_unmet'; readonly failed: NonEmptyArray<string> }
   | {
       readonly kind: 'model_call';
       readonly effect: EffectId;
@@ -122,6 +142,12 @@ export type AgentEventBody =
       readonly invocation: ToolInvocation;
     }
   | { readonly kind: 'tool_result'; readonly ref: CallRef; readonly outcome: ToolOutcome }
+  /**
+   * A skill was loaded by the call `ref` (30.2). When it lists `allowed-tools`,
+   * the agent's calls are narrowed to them, with any other skill's, until the
+   * turn ends.
+   */
+  | { readonly kind: 'skill_loaded'; readonly ref: CallRef; readonly skill: string; readonly tools: SkillTools }
   | { readonly kind: 'tool_outcome_unknown'; readonly ref: CallRef }
   | { readonly kind: 'policy_denied'; readonly ref: CallRef; readonly denial: Denial }
   | { readonly kind: 'egress_request'; readonly record: EgressRecord }

@@ -501,14 +501,23 @@ test('24.1 push: a push whose answer was lost is made again as the same commit, 
   assert.notEqual(next.commit, first.commit);
 });
 
-test('24.1 push: a branch that is anywhere but at the fetched commit is refused, and there is no way to ask otherwise', () => {
+test('24.1, L1 push: a branch this directory did not create is never moved, even at the fetched commit; one it created moves only forward', () => {
   const { commit, ws } = fetched();
   writeText(ws.view, '/workspace/project/README.md', 'changed\n');
+  // The branch that was fetched, or any other that exists, was made by someone else.
+  assert.deepEqual(prepare(ws, '/workspace/project', { branch: 'main', remoteBranch: some(id(commit)) }), { kind: 'GitFailed', failure: { kind: 'BranchNotCreatedHere', branch: 'main', remoteAt: id(commit) } });
+  assert.equal(refusal(prepare(ws, '/workspace/project', { remoteBranch: some(id(commit)) })), 'BranchNotCreatedHere');
+  // Creating it is allowed, and once the remote has taken it the branch is this directory's.
+  const made = prepared(prepare(ws, '/workspace/project'));
+  assert.deepEqual(made.expected, none);
+  assert.deepEqual(handleGit(ws.fs, { kind: 'Settle', layer: ws.root, directory: path('/workspace/project'), commit: made.commit }), { kind: 'Settled' });
+  writeText(ws.view, '/workspace/project/README.md', 'changed again\n');
   const elsewhere = id('b'.repeat(40));
-  const reply = prepare(ws, '/workspace/project', { remoteBranch: some(elsewhere) });
-  assert.deepEqual(reply, { kind: 'GitFailed', failure: { kind: 'NonFastForward', branch: 'agent/work', remoteAt: elsewhere, base: commit } });
-  // A branch at the fetched commit is updated from exactly there.
-  assert.deepEqual(prepared(prepare(ws, '/workspace/project', { remoteBranch: some(id(commit)) })).expected, some(id(commit)));
+  assert.deepEqual(prepare(ws, '/workspace/project', { remoteBranch: some(elsewhere) }), { kind: 'GitFailed', failure: { kind: 'NonFastForward', branch: 'agent/work', remoteAt: elsewhere, base: made.commit } });
+  // A branch it created, at the commit it pushed, is updated from exactly there.
+  assert.deepEqual(prepared(prepare(ws, '/workspace/project', { remoteBranch: some(made.commit) })).expected, some(made.commit));
+  // Another branch, though it be at the same commit, is still not this directory's.
+  assert.equal(refusal(prepare(ws, '/workspace/project', { branch: 'agent/other', remoteBranch: some(made.commit) })), 'BranchNotCreatedHere');
   // The request has no field that could say "force".
   const request: unknown = JSON.parse(gitRequestCodec.encode({ kind: 'Prepare', layer: ws.root, directory: path('/workspace/project'), branch: 'x', remoteBranch: none, message: 'm', author: AUTHOR, at: millis(1), maxPackBytes: 1 }));
   assert.equal(parseJson(gitRequestCodec, JSON.stringify(request)).ok, true);

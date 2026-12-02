@@ -4,8 +4,10 @@
 // part of it and are out of the agent's reach: nothing in the core's closed
 // sets of messages, effects or tools carries a change to them (L3).
 
-import { IMAGE_MEDIA_TYPES, WorkspacePath, err, ok } from '@fwa/core';
+import { IMAGE_MEDIA_TYPES, WorkspacePath, err, instructionFilePaths, isInstructionFileName, ok } from '@fwa/core';
 import type {
+  InstructionFiles,
+  PromptTemplates,
   AgentParameters,
   CompactionSettings,
   Count,
@@ -59,6 +61,10 @@ import { checkDecisions, decideFirstCodec, decisionsCodec, hookConfigCodec } fro
 import type { DecideFirst, DecisionsConfig, HookConfig } from './decisions-config.ts';
 
 export type { DecideFirst, DecisionHookConfig, DecisionService, DecisionsConfig, HookConfig, ProgramHookConfig } from './decisions-config.ts';
+import { NO_HOOKS_FILE, checkCommandHook, hooksFileSetting, withHooksFile } from './hooks-config.ts';
+import type { HooksFileReader, HooksFileSetting } from './hooks-config.ts';
+export { NO_HOOKS_FILE, hooksFromFile } from './hooks-config.ts';
+export type { CommandHookConfig, CommandTimeout, HooksFileReader, HooksFileSetting } from './hooks-config.ts';
 export { SYSTEM_ONE_PATH, decideFirstThresholds, decisionEndpoint } from './decisions-config.ts';
 
 export interface SecretSource {
@@ -313,8 +319,10 @@ export interface PolicySettings {
   readonly pythonWheels: { readonly baseUrl: string };
   /** The limits and the commit identity of the tools that fetch and push git repositories (24.1). */
   readonly git: GitConfig;
-  /** Each a sealed function or a question to the decision service (26.3, 27.4). */
+  /** Each a sealed function, a question to the decision service or a command run in the realm (26.3, 26.4, 27.4). */
   readonly hooks: readonly HookConfig[];
+  /** A file of command hooks in another harness's form, read once at start and added after `hooks` (26.4). */
+  readonly hooksFile: HooksFileSetting;
   /** Whether there is a decision service, and where (section 27). */
   readonly decisions: DecisionsConfig;
 }
@@ -400,18 +408,26 @@ export interface ToolSettings {
   readonly turnEndNotice: TurnEndNotice;
 }
 
+/** Working on a project (30.2, PJ2): nothing is looked for unless it is named here. */
+export interface ProjectSettings {
+  /** Instruction files found by name, walking up from the working directory; read like `projectInstructions`, after them. */
+  readonly instructionFiles: InstructionFiles;
+  /** The directory of prompt templates, the user's `/name` commands. */
+  readonly promptTemplates: PromptTemplates;
+}
+
 /** What `fwa relay` takes: the egress settings and the browser settings. */
 export interface RelaySettings extends EgressSettings, BrowserSettings {}
 
 /** The session's configuration: every section. */
-export interface Config extends PolicySettings, EgressSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings, ToolSettings {}
+export interface Config extends PolicySettings, EgressSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings, ToolSettings, ProjectSettings {}
 
 function scope<T>(item: Codec<T>): Codec<Scope<T>> {
   return tagged<Scope<T>, 'kind'>('kind', { Any: {}, Only: { values: nonEmptyList(item) } });
 }
 
 const hookFilter: Codec<HookFilter> = fields<HookFilter>({
-  tools: scope(wire.toolName),
+  tools: scope(wire.toolPattern),
   roles: scope(wire.roleName),
   hosts: scope(wire.hostName),
 });
@@ -632,6 +648,7 @@ const policyFields: FieldCodecs<PolicySettings> = {
   pythonWheels: fields({ baseUrl: string }),
   git: fields<GitConfig>({ maxPackBytes: wire.count, fetchDepth: wire.count, maxDeltaDepth: wire.count, maxUnpackedBytes: wire.count, identity: identityCodec }),
   hooks: list(hookConfig),
+  hooksFile: hooksFileSetting,
   decisions: decisionsCodec(httpsUrlText),
 };
 
@@ -685,6 +702,17 @@ const toolFields: FieldCodecs<ToolSettings> = {
   turnEndNotice: tagged<TurnEndNotice, 'kind'>('kind', { None: {}, Bell: {}, Command: { argv: nonEmptyList(string) } }),
 };
 
+const instructionFileName: Codec<string> = refine(
+  string,
+  (text) => (isInstructionFileName(text) ? ok(text) : err({ brand: 'InstructionFileName', expected: 'one plain file name, such as AGENTS.md', found: text.slice(0, 80) })),
+  (text) => text,
+);
+
+const projectFields: FieldCodecs<ProjectSettings> = {
+  instructionFiles: tagged<InstructionFiles, 'kind'>('kind', { None: {}, WalkUp: { names: nonEmptyList(instructionFileName), root: wire.workspacePath } }),
+  promptTemplates: tagged<PromptTemplates, 'kind'>('kind', { None: {}, Directory: { path: wire.workspacePath } }),
+};
+
 /** The realm settings alone: the file `fwa sandbox create` takes. */
 export const realmSettingsCodec: Codec<RealmSettings> = fields<RealmSettings>(realmFields);
 
@@ -708,6 +736,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   ...improvementFields,
   ...extensionFields,
   ...toolFields,
+  ...projectFields,
 });
 
 /**
@@ -850,6 +879,36 @@ function checkDelegatedEgress(config: Config): readonly string[] {
  * Checks that cannot be expressed by the shape alone. `manifest` is the host's
  * own tool list (P7); the tools of MCP servers are named by the configuration itself.
  */
+/** The instruction files are found by rules that give each file once (30.2). */
+function checkProject(config: Config): readonly string[] {
+  const files = config.instructionFiles;
+  if (files.kind === 'None') return [];
+  const problems: string[] = [];
+  const names = new Set<string>();
+  for (const name of files.names) {
+    if (names.has(name)) problems.push(`instructionFiles names "${name}" twice`);
+    names.add(name);
+  }
+  const walked = instructionFilePaths(config.workingDirectory, files);
+  if (!walked.ok) return [...problems, `instructionFiles: ${walked.error}`];
+  // A file both listed and walked to would be read twice, under two places in the order.
+  for (const path of walked.value) {
+    if (config.projectInstructions.includes(path)) problems.push(`${path} is in projectInstructions and is also found by instructionFiles; name it in one of them`);
+  }
+  return problems;
+}
+
+/**
+ * Every instruction file an agent reads at the start of an epoch: those listed
+ * in `projectInstructions`, then those the walk finds, outermost first (30.2).
+ */
+export function instructionPaths(config: Config): readonly WorkspacePath[] {
+  const walked = instructionFilePaths(config.workingDirectory, config.instructionFiles);
+  // `parseConfig` refuses a walk that does not resolve.
+  if (!walked.ok) throw new Error(`instructionFiles: ${walked.error}`);
+  return [...config.projectInstructions, ...walked.value];
+}
+
 function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readonly string[] {
   const problems: string[] = [];
   const remote = config.extensions.mcp.servers.flatMap((server) => server.tools.map((tool) => tool.name));
@@ -894,10 +953,12 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   problems.push(...checkDelegatedEgress(config));
   problems.push(...checkSelfImprovement(config));
   problems.push(...checkDecisions(config));
+  problems.push(...checkProject(config));
   const hookNames = new Set<string>();
   for (const hook of config.hooks) {
     if (hookNames.has(hook.name)) problems.push(`hook "${hook.name}" is defined twice`);
     hookNames.add(hook.name);
+    if (hook.kind === 'Command') problems.push(...checkCommandHook(hook));
   }
   for (const [name, limits] of [
     ['identicalCall', config.loops.identicalCall],
@@ -1042,11 +1103,18 @@ function checkEvaluator(evaluator: EvaluatorSettings, repository: RepositorySett
 
 /** The one parser for configuration (19.2). */
 export function parseConfig(text: string, manifest: readonly ToolDescriptor[]): Result<Config, ConfigError> {
+  return parseConfigWith(text, manifest, NO_HOOKS_FILE);
+}
+
+/** As `parseConfig`, on a host that reads the hooks file the configuration names (26.4). */
+export function parseConfigWith(text: string, manifest: readonly ToolDescriptor[], readHooksFile: HooksFileReader): Result<Config, ConfigError> {
   const parsed = parseJson(configCodec, text);
   if (!parsed.ok) return err({ kind: 'Parse', error: parsed.error });
-  const [first, ...rest] = crossCheck(parsed.value, manifest);
+  const config = withHooksFile(parsed.value, readHooksFile);
+  if (!config.ok) return err({ kind: 'Invalid', problems: config.error });
+  const [first, ...rest] = crossCheck(config.value, manifest);
   if (first !== undefined) return err({ kind: 'Invalid', problems: [first, ...rest] });
-  return ok(parsed.value);
+  return ok(config.value);
 }
 
 /**
@@ -1098,9 +1166,16 @@ export function publicConfigJson(config: Config): string {
   const shown: Config = {
     ...config,
     // H1: a hook's function is not shown, and neither is a decision hook's question: an agent that could read it could write to it.
-    hooks: config.hooks.map((hook) =>
-      hook.kind === 'Program' ? { ...hook, source: '[not shown]' } : { ...hook, question: { instructions: '[not shown]', yes: '[not shown]', no: '[not shown]' } },
-    ),
+    hooks: config.hooks.map((hook) => {
+      switch (hook.kind) {
+        case 'Program':
+          return { ...hook, source: '[not shown]' };
+        case 'Decision':
+          return { ...hook, question: { instructions: '[not shown]', yes: '[not shown]', no: '[not shown]' } };
+        case 'Command':
+          return { ...hook, command: '[not shown]' };
+      }
+    }),
     secrets: { store: config.secrets.store, names: config.secrets.names.map((entry) => ({ id: entry.id, variable: '[not shown]' })) },
   };
   return configCodec.encode(shown);
@@ -1155,7 +1230,7 @@ export function agentParameters(config: Config, manifest: readonly ToolDescripto
     processLimits: config.processLimits,
     layer: placement.layer,
     workingDirectory: config.workingDirectory,
-    projectInstructions: config.projectInstructions,
+    projectInstructions: instructionPaths(config),
     memory: config.memory,
   };
 }

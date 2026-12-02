@@ -16,6 +16,7 @@ import type { NamedSandbox } from './sandbox-client.ts';
 import { sandboxPaths } from './sandbox-protocol.ts';
 import type { SandboxPaths, SandboxStatus } from './sandbox-protocol.ts';
 import { createSandboxRecords } from './sandbox-records.ts';
+import { sandboxPlaceProblem, sandboxesProblem } from './sandbox-ownership.ts';
 
 /** How long a process that was started has to answer before starting it is said to have failed. */
 const START_DEADLINE_MS = 120_000;
@@ -37,6 +38,9 @@ export function makeSandbox(sandbox: NamedSandbox, settings: SandboxSettings): S
   if (existsSync(paths.directory)) throw new Error(`sandbox "${sandbox.name}" already exists in ${sandbox.sandboxes}`);
   // Only the user may enter the directory, and so only the user can reach the socket in it.
   mkdirSync(resolve(sandbox.sandboxes), { recursive: true, mode: 0o700 });
+  // A directory that was there already keeps its mode: one that other users may write is no place for a sandbox (C1).
+  const unsafe = sandboxesProblem(resolve(sandbox.sandboxes));
+  if (unsafe.kind === 'Some') throw new Error(unsafe.value);
   mkdirSync(paths.directory, { mode: 0o700 });
   mkdirSync(resolve(paths.database, '..'), { mode: 0o700 });
   createSandboxRecords(paths.records, { id: randomUUID(), name: sandbox.name, settings });
@@ -56,6 +60,8 @@ export async function sandboxStatus(paths: SandboxPaths, timeoutMs: number): Pro
  */
 export async function startSandbox(host: RuntimeHost, sandbox: NamedSandbox, how: 'Detached' | 'Attached'): Promise<ChildProcess> {
   const paths = namedSandboxPaths(sandbox);
+  const unsafe = sandboxPlaceProblem(resolve(sandbox.sandboxes), paths.directory);
+  if (unsafe.kind === 'Some') throw new Error(unsafe.value);
   if (!existsSync(paths.records)) throw new Error(createAdvice(sandbox));
   if ((await sandboxStatus(paths, 2_000)) !== undefined) throw new Error(`sandbox "${sandbox.name}" is already running`);
   const program = host.sandboxProcess(resolve(sandbox.sandboxes), sandbox.name);

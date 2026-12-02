@@ -23,6 +23,8 @@ import type {
 import { fields, nonEmptyList, oneOf, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { Config } from './config.ts';
+import { commandTimeout } from './hooks-config.ts';
+import type { CommandHookConfig } from './hooks-config.ts';
 
 /** The path of the one request a decision service is sent, under the base URL's path. */
 export const SYSTEM_ONE_PATH = '/v1/systemone';
@@ -69,7 +71,7 @@ export interface DecisionHookConfig {
   readonly mode: DecisionMode;
 }
 
-export type HookConfig = ProgramHookConfig | DecisionHookConfig;
+export type HookConfig = ProgramHookConfig | DecisionHookConfig | CommandHookConfig;
 
 /** Whether a judged acceptance check is put to the decision model before the judge model (27.5). */
 export type DecideFirst =
@@ -107,6 +109,7 @@ export function hookConfigCodec(filter: Codec<HookFilter>): Codec<HookConfig> {
   const base = { name: wire.hookName, points: nonEmptyList(oneOf(HOOK_POINTS)), filter };
   return tagged<HookConfig, 'kind'>('kind', {
     Program: { ...base, source: string },
+    Command: { ...base, command: string, timeout: commandTimeout },
     Decision: {
       ...base,
       question: fields({ instructions: string, yes: string, no: string }),

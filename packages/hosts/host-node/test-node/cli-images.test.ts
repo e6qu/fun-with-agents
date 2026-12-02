@@ -39,7 +39,7 @@ function withNotice(parent: string, notice: unknown): string {
 
 const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3);
 
-test('PJ3: `run --image` sends the images with the prompt; a file that is not an image, or is missing, sends nothing', () => {
+test('PJ3: `run --image` sends the images with the prompt; a file that is not an image, or is missing, sends nothing, and a goal takes none', () => {
   const parent = tempDirectory('cli-images');
   const png = join(parent, 'shot.png');
   writeFileSync(png, PNG);
@@ -62,6 +62,10 @@ test('PJ3: `run --image` sends the images with the prompt; a file that is not an
   const elsewhere = fwa(['log', ...session(join(parent, 'ok')), '--image', png]);
   assert.equal(elsewhere.status, 2);
   assert.match(elsewhere.stderr, /^fwa: --image is an option of `run` and `chat` only/);
+
+  const withGoal = fwa(['run', ...session(join(parent, 'goal')), '--goal', text, '--image', png, 'Do it.']);
+  assert.equal(withGoal.status, 2);
+  assert.match(withGoal.stderr, /^fwa: --image cannot go with --goal: a goal carries no images/);
 });
 
 test('30.3: `chat` gives the configured notice when a turn ends: the bell, a command of the host with the summary, or none', async () => {

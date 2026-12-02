@@ -13,9 +13,30 @@ import { runCode, runPython } from '../workspace/exec-tools.ts';
 type ContextInput = { readonly kind: 'Note'; readonly text: string } | { readonly kind: 'File'; readonly path: string } | { readonly kind: 'PriorResult'; readonly text: string };
 type BoundariesInput = { readonly kind: 'ReadOnly' } | { readonly kind: 'WriteScope'; readonly paths: NonEmptyArray<string> };
 type OutputInput = { readonly kind: 'Text' } | { readonly kind: 'Json'; readonly schema: string };
-type CheckInput =
+export type CheckInput =
   | { readonly kind: 'Executable'; readonly name: string; readonly language: 'JavaScript' | 'Python'; readonly code: string }
   | { readonly kind: 'ModelJudged'; readonly name: string; readonly criterion: string };
+
+/** Acceptance checks as they are written: by a model in a brief, or by a person in a goal file (30.4). */
+export const acceptanceInput = nonEmptyList(
+  tagged<CheckInput, 'kind'>('kind', {
+    Executable: { name: string, language: oneOf(['JavaScript', 'Python']), code: string },
+    ModelJudged: { name: string, criterion: string },
+  }),
+);
+
+/** The checks as the core takes them: an executable check names the tool its program runs with. */
+export function acceptanceChecks(input: NonEmptyArray<CheckInput>): NonEmptyArray<AcceptanceCheck> {
+  const [first, ...rest] = input;
+  return [acceptanceCheck(first), ...rest.map(acceptanceCheck)];
+}
+
+function acceptanceCheck(check: CheckInput): AcceptanceCheck {
+  if (check.kind === 'ModelJudged') return { kind: 'ModelJudged', name: check.name, criterion: check.criterion };
+  return check.language === 'Python'
+    ? { kind: 'Executable', name: check.name, tool: runPython.descriptor.name, program: { kind: 'Python', code: check.code } }
+    : { kind: 'Executable', name: check.name, tool: runCode.descriptor.name, program: { kind: 'JavaScript', code: check.code } };
+}
 
 interface SpawnInput {
   readonly role: string;
@@ -36,12 +57,7 @@ const briefCodecs: FieldCodecs<SpawnInput> = {
     context: nonEmptyList(tagged<ContextInput, 'kind'>('kind', { Note: { text: string }, File: { path: string }, PriorResult: { text: string } })),
     boundaries: tagged<BoundariesInput, 'kind'>('kind', { ReadOnly: {}, WriteScope: { paths: nonEmptyList(string) } }),
     output: tagged<OutputInput, 'kind'>('kind', { Text: {}, Json: { schema: string } }),
-    acceptance: nonEmptyList(
-      tagged<CheckInput, 'kind'>('kind', {
-        Executable: { name: string, language: oneOf(['JavaScript', 'Python']), code: string },
-        ModelJudged: { name: string, criterion: string },
-      }),
-    ),
+    acceptance: acceptanceInput,
     step_cap: integer,
     budget: fields({ tokens: integer, spend_micro_usd: integer, wall_ms: integer }),
     without_tools: optional(list(string)),
@@ -104,15 +120,7 @@ function toBrief(input: SpawnInput, context: ParseContext): Result<Brief, string
     output = shape.value;
   }
 
-  const acceptance = input.acceptance.map(
-    (check): AcceptanceCheck =>
-      check.kind === 'Executable'
-        ? check.language === 'Python'
-          ? { kind: 'Executable', name: check.name, tool: runPython.descriptor.name, program: { kind: 'Python', code: check.code } }
-          : { kind: 'Executable', name: check.name, tool: runCode.descriptor.name, program: { kind: 'JavaScript', code: check.code } }
-        : { kind: 'ModelJudged', name: check.name, criterion: check.criterion },
-  );
-  if (!isNonEmpty(acceptance)) return err('acceptance: expected at least one check');
+  const acceptance = acceptanceChecks(input.acceptance);
 
   const stepCap = Count.parse(input.step_cap);
   const tokens = TokenCount.parse(input.budget.tokens);

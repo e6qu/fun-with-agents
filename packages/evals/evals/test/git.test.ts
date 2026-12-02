@@ -264,7 +264,8 @@ test('24.1: a branch that moved since the fetch is not pushed over, and the agen
     assert.deepEqual((await settled(opened)).phase, COMPLETED);
     assert.notEqual(moved, '');
     const [, , , afterPush, afterForce, afterNames, afterOwn] = scripted.requests;
-    assert.match(toolResults(afterPush?.items ?? []).at(-1) ?? '', /^Error: NonFastForward: /);
+    // main is refused before where it is matters: this directory did not create it (L1).
+    assert.match(toolResults(afterPush?.items ?? []).at(-1) ?? '', /^Error: BranchNotCreatedHere: /);
     assert.match(toolResults(afterForce?.items ?? []).at(-1) ?? '', /^Error: .*force/);
     assert.match(toolResults(afterNames?.items ?? []).at(-2) ?? '', /^Error: InvalidRef: .*never does/);
     assert.match(toolResults(afterNames?.items ?? []).at(-1) ?? '', /^Error: InvalidRef: /);
@@ -273,6 +274,38 @@ test('24.1: a branch that moved since the fetch is not pushed over, and the agen
     assert.equal(gitText(repo.bare, ['show', 'agent/mine:README.md']), 'mine');
     git(repo.bare, ['fsck', '--strict', '--no-dangling']);
     // No request to the remote asked it to move main at all.
+    for (const request of server.requests) {
+      if (request.url.endsWith('/git-receive-pack')) assert.equal(new TextDecoder().decode(request.body.subarray(0, 300)).includes('refs/heads/main\0'), false);
+    }
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('L1: the branch that was fetched, unmoved since, is not moved by git_push; a branch the agent created is moved forward', async () => {
+  const { repo, tip } = project();
+  const server = serve(repo);
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('c1', 'git_fetch', { remote: REMOTE, ref: MAIN, directory: 'project' })),
+    reply(call('c2', 'write_file', { path: 'project/README.md', content: 'mine\n' })),
+    reply(call('c3', 'git_push', { directory: 'project', branch: 'main', message: 'Mine' })),
+    reply(call('c4', 'git_push', { directory: 'project', branch: 'agent/mine', message: 'Mine' })),
+    reply(call('c5', 'write_file', { path: 'project/README.md', content: 'mine, twice\n' })),
+    reply(call('c6', 'git_push', { directory: 'project', branch: 'agent/mine', message: 'Mine again' })),
+    reply(say('Pushed to a branch of my own.')),
+  ]);
+  const opened = await open(tempDirectory('git-not-mine'), gitConfig(), scripted.provider, server.fetch, ENVIRONMENT);
+  try {
+    opened.session.send('Push to main.', 'Next');
+    assert.deepEqual((await settled(opened)).phase, COMPLETED);
+    const [, , , afterMain, afterCreate, , afterMove] = scripted.requests;
+    assert.match(toolResults(afterMain?.items ?? []).at(-1) ?? '', /^Error: BranchNotCreatedHere: the branch main exists on the remote .* no push from this directory created it/);
+    assert.equal(gitText(repo.bare, ['rev-parse', 'refs/heads/main']), tip);
+    const created = /^Ok: Pushed commit ([0-9a-f]{40}) to branch agent\/mine /.exec(toolResults(afterCreate?.items ?? []).at(-1) ?? '');
+    assert.ok(created !== null);
+    assert.match(toolResults(afterMove?.items ?? []).at(-1) ?? '', /^Ok: Pushed commit [0-9a-f]{40} to branch agent\/mine /);
+    assert.deepEqual(gitText(repo.bare, ['log', '--format=%H', 'agent/mine', '-3']).split('\n').slice(1), [created[1], tip]);
+    // No request asked the remote to move main.
     for (const request of server.requests) {
       if (request.url.endsWith('/git-receive-pack')) assert.equal(new TextDecoder().decode(request.body.subarray(0, 300)).includes('refs/heads/main\0'), false);
     }

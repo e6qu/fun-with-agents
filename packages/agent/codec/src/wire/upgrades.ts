@@ -1,5 +1,5 @@
 // Upgrades of stored agent events, and of agent messages, from one wire
-// version to the next (X16). Each takes the JSON text at version N and gives
+// version to the next (X16), for the chain in `domain.ts`. Each takes the JSON text at version N and gives
 // the text at N + 1. Events of other conversations (a workflow's, the
 // directory's) share the version number and pass through unchanged: no kind
 // below is theirs.
@@ -22,12 +22,12 @@ function withEmpty(value: Bag, keys: readonly string[]): Bag {
 }
 
 /**
- * Version 1 to 2 (30.3, PJ3, PJ5): a user message and a successful call
+ * Version 3 to 4 (30.3, PJ3, PJ5): a user message and a successful call
  * carry the images they showed the model, a successful call says which file
  * content it showed the agent, and an agent's state holds what it has read.
  * A log written before had none of these.
  */
-export function upgradeEventFrom1(text: string): string {
+export function addImagesAndReads(text: string): string {
   const event = bag(JSON.parse(text), 'event');
   switch (event['kind']) {
     case 'user_message':
@@ -37,14 +37,26 @@ export function upgradeEventFrom1(text: string): string {
       return outcome['kind'] === 'Succeeded' ? JSON.stringify({ ...event, outcome: withEmpty(outcome, ['seen', 'images']) }) : text;
     }
     case 'checkpoint':
-      return JSON.stringify({ ...event, state: withEmpty(bag(event['state'], 'state'), ['files']) });
+      return JSON.stringify({ ...event, state: withDeliveryImages(withEmpty(bag(event['state'], 'state'), ['files'])) });
     default:
       return text;
   }
 }
 
-/** Version 1 to 2 of an agent message (PJ3): a user message carries the images given with it. */
-export function upgradeMessageFrom1(text: string): string {
+/**
+ * A user message held for its hooks (26.4) is a `Deliver` inside the state, in
+ * its asides or what it awaits. It now carries the message's images too; one
+ * held before had none.
+ */
+function withDeliveryImages(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withDeliveryImages);
+  if (typeof value !== 'object' || value === null) return value;
+  const inner = Object.fromEntries(Object.entries(bag(value, 'state')).map(([key, item]) => [key, withDeliveryImages(item)]));
+  return inner['kind'] === 'Deliver' ? withEmpty(inner, ['images']) : inner;
+}
+
+/** Version 3 to 4 of an agent message (PJ3): a user message carries the images given with it. */
+export function addMessageImages(text: string): string {
   const message = bag(JSON.parse(text), 'message');
   if (message['kind'] !== 'UserMessage') return text;
   return JSON.stringify(withEmpty(message, ['images']));

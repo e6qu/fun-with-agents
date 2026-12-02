@@ -1,0 +1,30 @@
+{
+  "providers": {
+    "fwa-anthropic": {
+      "baseUrl": "http://127.0.0.1:8411/anthropic",
+      "api": "anthropic-messages",
+      "apiKey": "$FWA_EDGE_TOKEN",
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "contextWindow": 200000,
+          "maxTokens": 16000,
+          "cost": { "input": 4, "output": 20, "cacheRead": 0.2, "cacheWrite": 5 }
+        }
+      ]
+    },
+    "fwa-openai": {
+      "baseUrl": "http://127.0.0.1:8412/openai/v1",
+      "api": "openai-responses",
+      "apiKey": "$FWA_EDGE_TOKEN",
+      "models": [
+        {
+          "id": "gpt-5.2",
+          "contextWindow": 200000,
+          "maxTokens": 16000,
+          "cost": { "input": 4, "output": 20, "cacheRead": 0.2, "cacheWrite": 5 }
+        }
+      ]
+    }
+  }
+}

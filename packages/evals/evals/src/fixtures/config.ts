@@ -6,6 +6,10 @@ export interface ExampleOptions {
   readonly model: string;
   readonly tools: readonly string[];
   readonly hooks: readonly { readonly name: string; readonly points: readonly string[]; readonly source: string }[];
+  /** Hooks written out in full, after `hooks`, as configuration JSON (26.4): command hooks, filtered hooks, hooks that rewrite. */
+  readonly extraHooks: readonly object[];
+  /** A file of command hooks in another harness's form (26.4), or none. */
+  readonly hooksFile: { readonly kind: 'None' } | { readonly kind: 'File'; readonly path: string };
   readonly compactionThreshold: number;
   readonly keepRecentRounds: number;
   /** How a full context is cut down (9.2). A handoff keeps no rounds and writes a plan under /plans. */
@@ -17,6 +21,10 @@ export interface ExampleOptions {
   readonly modelTurnsPerUserTurn: number;
   /** Files read at the start of every epoch, so they survive compaction (C6). */
   readonly projectInstructions: readonly string[];
+  /** Instruction files found by name from the working directory up to `root` (30.2), as configuration JSON. */
+  readonly instructionFiles: { readonly kind: 'None' } | { readonly kind: 'WalkUp'; readonly names: readonly string[]; readonly root: string };
+  /** The directory of prompt templates, the user's `/name` commands (30.2), or none. */
+  readonly promptTemplates: { readonly kind: 'None' } | { readonly kind: 'Directory'; readonly path: string };
   /**
    * The self-improvement mode (18.2). `report` adds the record tools, a
    * destination and the role the session files as. `propose` adds the proposal
@@ -245,6 +253,8 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   model: 'claude-opus-5-5',
   tools: ALL_TOOLS,
   hooks: [],
+  extraHooks: [],
+  hooksFile: { kind: 'None' },
   compactionThreshold: 150_000,
   keepRecentRounds: 2,
   compactionMode: 'SummariseWithRecall',
@@ -252,6 +262,8 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   injectedFacts: [],
   modelTurnsPerUserTurn: 60,
   projectInstructions: [],
+  instructionFiles: { kind: 'None' },
+  promptTemplates: { kind: 'None' },
   selfImprovement: 'off',
   evaluator: { kind: 'GitHubActions' },
   browser: { kind: 'NoBrowser' },
@@ -484,7 +496,9 @@ export function exampleConfig(options: ExampleOptions): string {
               mode: hook.mode,
             }))
           : []),
+        ...options.extraHooks,
       ],
+      hooksFile: options.hooksFile,
       egress: {
         rules: [
           { id: 'model', roles: agentRoles, host, methods: ['POST'], pathPrefix: path },
@@ -595,6 +609,8 @@ export function exampleConfig(options: ExampleOptions): string {
       images: { mediaTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], maxBytes: 5_000_000, maxPerMessage: 8 },
       typecheck: { maxFiles: 400, maxDiagnostics: 100, wallMs: 50_000, memoryBytes: 536_870_912 },
       turnEndNotice: { kind: 'Bell' },
+      instructionFiles: options.instructionFiles,
+      promptTemplates: options.promptTemplates,
     },
     null,
     2,

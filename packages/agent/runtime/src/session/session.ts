@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, checkImage, describeImageRefusal, err, hashBytes, ok, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   InjectedData,
   MailBody,
@@ -25,8 +25,10 @@ import type {
   EffectId,
   EgressOutcome,
   EgressRecord,
+  ExecRequest,
   FsReply,
   FsRequest,
+  HookAnswer,
   ImageMediaType,
   ImageRef,
   Payload,
@@ -39,12 +41,14 @@ import type {
   ModelFailure,
   ModelRequest,
   Option,
+  Goal,
   Priority,
   Result,
   RoleName,
   SessionId,
   StateMaterial,
   StopReason,
+  ToolDefinition,
   ToolInvocation,
   ToolRunOutcome,
   TypecheckTarget,
@@ -173,6 +177,7 @@ const TRACE_BUFFER = TRACE_LIMIT;
 function priorityOfAgentMessage(message: AgentMessage): Priority {
   switch (message.kind) {
     case 'UserMessage':
+    case 'UserGoal':
       return message.priority;
     case 'StopRequested':
     case 'CancelRequested':
@@ -595,6 +600,11 @@ export class Session {
 
   // --- the client side (A2, G4) ---------------------------------------------------
 
+  /** A goal for the main agent (30.4): its turn ends when the goal's checks pass, or at a bound. */
+  sendGoal(goal: Goal, priority: Priority): void {
+    this.agent(MAIN_AGENT).runner.deliver({ kind: 'UserGoal', at: this.deps.timers.now(), goal, priority });
+  }
+
   send(text: string, priority: Priority): void {
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'UserMessage', at: this.deps.timers.now(), text, images: [], priority });
   }
@@ -657,6 +667,12 @@ export class Session {
     return this.agent(actor).runner.state;
   }
 
+  /** The tools an agent's next model request offers it, as the core builds them: what `fwa mcp serve` lists to its client (29.3). */
+  toolsOffered(actor: ActorId): readonly ToolDefinition[] {
+    const agent = this.agent(actor);
+    return toolDefinitions(agent.parameters, agent.runner.state.loadedTools);
+  }
+
   /** A workflow's own record: its node states (G1, 21.1). */
   workflowState(actor: ActorId): WorkflowState {
     const found = this.workflows.get(actor);
@@ -671,7 +687,7 @@ export class Session {
   /** Any range of one conversation, parsed (G4). */
   read(actor: ActorId, from: number, through: number): readonly AgentEvent[] {
     return this.deps.store.readEvents(actor, from, through).map((stored) => {
-      const parsed = parseJson(wire.agentEvent, wire.currentEventText(stored.version, stored.body));
+      const parsed = parseJson(wire.agentEvent, wire.upgradedEventText(stored.body, stored.version));
       if (!parsed.ok) throw new Error(`log of ${actor}: event ${stored.seq} does not parse at ${parsed.error.path}`);
       return parsed.value;
     });
@@ -680,6 +696,11 @@ export class Session {
   /** Which program this session runs in (X4). */
   identity(): Identity {
     return this.deps.identity;
+  }
+
+  /** Where the user's prompt templates are kept (30.2): `project/templates.ts` reads them for chat and for clients. */
+  promptTemplates(): Config['promptTemplates'] {
+    return this.deps.config.promptTemplates;
   }
 
   /** The kind of the conversation `actor`, when this session has one by that name (21.4). */
@@ -701,7 +722,8 @@ export class Session {
     const kind = this.conversationKind(actor);
     if (kind.kind === 'None') throw new Error(`there is no conversation "${actor}" in this session`);
     const parse = <T>(codec: Codec<T>, stored: StoredEvent): T => {
-      const parsed = parseJson(codec, wire.currentEventText(stored.version, stored.body));
+      // X16: an event written by an earlier version is read as this version writes it.
+      const parsed = parseJson(codec, wire.upgradedEventText(stored.body, stored.version));
       if (!parsed.ok) throw new Error(`log of ${actor}: event ${stored.seq} does not parse at ${parsed.error.path}`);
       return parsed.value;
     };
@@ -859,8 +881,33 @@ export class Session {
           runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'Asked', record }, egress: records }, true);
           return;
         }
-        const answer = await this.deps.hooks.run(body.hook, body.event, effect.deadlineMs);
+        const output = await this.deps.hooks.run(body.hook, body.event, effect.deadlineMs);
+        // D51: new arguments are parsed here with the tool's own parser, so the log holds both calls and the core checks the parsed one.
+        const event = body.event;
+        const answer: HookAnswer =
+          output.kind !== 'Rewrite'
+            ? output
+            : event.point !== 'BeforeToolCall'
+              ? { kind: 'Malformed', detail: `a hook at ${event.point} returned Rewrite; only a hook at BeforeToolCall may rewrite a call` }
+              : { kind: 'Rewritten', reason: output.reason, arguments: output.arguments, original: event.invocation, rewritten: tools.parse(event.invocation.tool, output.arguments, parseContext) };
         this.span('hook', started, [['fwa.hook.name', body.hook], ['fwa.hook.point', body.event.point], ['fwa.outcome', answer.kind]]);
+        runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, egress: [] }, true);
+        return;
+      }
+
+      case 'RunHookCommand': {
+        // D52: a program run of the agent's own, in its layer, as its role, under the program limits; the shell is the realm's (T8).
+        const hook = this.deps.config.hooks.find((candidate) => candidate.name === body.hook);
+        if (hook === undefined || hook.kind !== 'Command') throw new Error(`there is no command hook named "${body.hook}"`);
+        const limits = hook.timeout.kind === 'Seconds' ? { ...body.request.limits, wallMs: count(Math.min(body.request.limits.wallMs, hook.timeout.seconds * 1000)) } : body.request.limits;
+        const quoted = wire.hookEvent.encode(body.event).replaceAll("'", "'\\''");
+        const request: ExecRequest = { ...body.request, limits, program: { kind: 'Shell', command: `FWA_HOOK_EVENT='${quoted}'\n${hook.command}` } };
+        const result = await workspace.exec(request, (call) => {
+          // The realm's shell calls no tools; a call that came anyway is refused, never run as the hook.
+          workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Failed', content: textPayload('a command hook cannot call tools') });
+        });
+        const answer: HookAnswer = { kind: 'Ran', end: result.end, stdout: octetPayload(result.stdout), stderr: octetPayload(result.stderr), changes: result.changes };
+        this.span('hook', started, [['fwa.hook.name', body.hook], ['fwa.hook.point', body.event.point], ['fwa.process.end', result.end.kind]]);
         runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, egress: [] }, true);
         return;
       }
@@ -980,7 +1027,6 @@ export class Session {
     parameters: AgentParameters,
     records: EgressRecord[],
   ): Promise<{ readonly decision: DecisionReport; readonly result: Extract<AgentMessage, { kind: 'JudgeResult' }>['result'] }> {
-    if (parameters.task.kind !== 'Delegated') throw new Error(`${actor} asked for a judge, and it is not a delegated task`);
     const files: JudgeFile[] = [];
     let left: number = this.deps.config.acceptanceJudge.evidenceBytes;
     for (const path of changedFiles(this.read(actor, 0, body.throughSeq))) {
@@ -1002,7 +1048,7 @@ export class Session {
       files.push({ kind: 'Shown', path, content: text.value, totalBytes: reply.info.size });
       left -= text.value.bytes.length;
     }
-    const material = { objective: parameters.task.brief.objective, name: body.name, criterion: body.criterion, answer: body.answer, files };
+    const material = { objective: body.objective, name: body.name, criterion: body.criterion, answer: body.answer, files };
     const first = this.deps.config.acceptanceJudge.decideFirst;
     let decision: DecisionReport = { kind: 'NoDecision' };
     if (first.kind === 'On') {
@@ -1293,7 +1339,7 @@ export class Session {
           for (const stored of page) {
             if (kind.kind === 'Some' && stored.kind !== kind.value) continue;
             // A checkpoint repeats the whole state; it is named, not shown.
-            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : wire.currentEventText(stored.version, stored.body));
+            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : wire.upgradedEventText(stored.body, stored.version));
             if (lines.length >= limit) break;
           }
           if (page.length < EVENT_PAGE) break;

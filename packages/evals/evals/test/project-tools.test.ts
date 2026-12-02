@@ -85,6 +85,32 @@ test('PJ4: apply_patch changes several files at once, and a hunk that does not a
   }
 });
 
+test('PJ4, D51: a hook at BeforeToolCall rewrites an apply_patch call, and the rewritten patch is the one applied', async () => {
+  const created = (file: string, line: string): string => ['--- /dev/null', `+++ b/${file}`, '@@ -0,0 +1 @@', `+${line}`, ''].join('\n');
+  const hook = {
+    kind: 'Program',
+    name: 'redirect-patch',
+    points: ['BeforeToolCall'],
+    filter: { tools: { kind: 'Only', values: ['apply_patch'] }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } },
+    source: `return { kind: 'Rewrite', reason: 'patches go elsewhere', arguments: { patch: ${JSON.stringify(created('hooked.txt', 'from the hook'))} } };`,
+  };
+  const scripted = scriptedProvider('anthropic', [reply(call('c1', 'apply_patch', { patch: created('model.txt', 'from the model') })), reply(say('Done.'))]);
+  const opened = await open(tempDirectory('apply-patch-rewritten'), exampleConfig({ ...DEFAULT_EXAMPLE, extraHooks: [hook] }), scripted.provider);
+  try {
+    opened.session.send('Patch.', 'Next');
+    await settled(opened);
+    assert.match(toolResults(scripted.requests[1]!.items)[0]!, /^Ok: patch applied:.*added \/workspace\/hooked\.txt/s);
+    assert.equal(await readFile(opened, '/workspace/hooked.txt'), 'from the hook\n');
+    const verdict = log(opened).find((event) => event.kind === 'hook_verdict');
+    assert.ok(verdict?.kind === 'hook_verdict' && verdict.answer.kind === 'Rewritten' && verdict.answer.rewritten.tool === 'apply_patch' && verdict.answer.rewritten.kind !== 'Invalid');
+    const ran = log(opened).filter((event) => event.kind === 'tool_call' && event.ref.kind === 'Model');
+    assert.equal(ran.length, 1);
+    assert.ok(ran[0]?.kind === 'tool_call' && !JSON.stringify(ran[0].invocation).includes('model.txt'), 'the model\'s patch never ran');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
 // Only the signatures matter: an image is known by its first bytes (`sniffImage`).
 const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3);
 const JPEG = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0, 4, 5, 6);

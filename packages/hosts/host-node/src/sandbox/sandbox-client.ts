@@ -13,6 +13,7 @@ import { realmMessage } from '@fwa/ports';
 import type { RealmSettings, StartRealm } from '@fwa/runtime';
 import { onLines } from '../realm/lines.ts';
 import { sandboxNameProblem } from './pure/sandbox-rules.ts';
+import { sandboxDirectoryProblem } from './sandbox-ownership.ts';
 import type { SandboxSettings } from './pure/sandbox-rules.ts';
 import { REALM_LINE, SANDBOX_LINE, SANDBOX_PROTOCOL, fromSandbox, sandboxPaths, startAdvice, toSandbox } from './sandbox-protocol.ts';
 import type { FromSandbox, ToSandbox } from './sandbox-protocol.ts';
@@ -102,8 +103,10 @@ export function sandboxRealmStarter(options: SandboxLinkOptions): StartRealm {
       over = true;
       events.ended(detail);
     };
-    if (!existsSync(paths.records)) {
-      queueMicrotask(() => end(createAdvice(sandbox)));
+    // C1: the process that answers on the socket is sent every program of this session; it must be this user's.
+    const unsafe = sandboxDirectoryProblem(paths.directory);
+    if (unsafe.kind === 'Some' || !existsSync(paths.records)) {
+      queueMicrotask(() => end(unsafe.kind === 'Some' ? unsafe.value : createAdvice(sandbox)));
       return { send: () => undefined, kill: () => undefined, leave: () => undefined };
     }
     let joined = false;

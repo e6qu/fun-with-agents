@@ -77,6 +77,13 @@ On Node 26, from source:
   `tool_search` for deferred tools. A skill or plugin whose declared needs exceed the
   loading agent's policy is denied by a typed denial. Skills and plugins written
   during a session load by the same check.
+- Working on a project (30.2, PJ2): instruction files such as AGENTS.md found by
+  walking up from the working directory (`instructionFiles`), read as labelled data
+  at the start of every epoch; skills that are only a `SKILL.md`, with `allowed-tools`
+  narrowing the tools for the rest of the turn; and prompt templates
+  (`promptTemplates`) run as `/name args` in `chat`, the web UI and the client
+  protocol. Tested end to end with the scripted model in
+  `packages/evals/evals/test/project.test.ts`.
 - The system graph (F8): conversation links, workflow graphs, the self-manifest and
   bug records are answered as read-only facts by the same query tools, computed from
   the logs each time they have changed and stored nowhere else. The project memory
@@ -130,6 +137,24 @@ On Node 26, from source:
   command line is tested on Node (`test-node/cli-sandbox.test.ts`) and through the
   Deno launcher (`test-deno/sandbox-cli.test.ts`), and the socket refusing another
   user, as root, on Node (`test-node/sandbox-socket.test.ts`).
+- Another agent's loop with this harness's parts (29.3, 29.4, I3, I5), on Node:
+  `fwa mcp serve --config --role --dir` serves one role's tools over MCP on stdio,
+  revision 2026-07-28 and the `initialize` handshake of the three before it, each call
+  run as a turn of that role's agent so its policy, hooks and bounds apply and the log
+  records it; it works in a named sandbox. `fwa egress serve` is a loopback HTTP proxy
+  with a token for `POST /anthropic/v1/messages` and `/openai/v1/responses`, streamed
+  or not, through the role's egress proxy (rules, scan, egress hooks, budgets, key,
+  redaction), charging spend from the usage it reads at the edge to a ledger that a
+  restart continues from. The MCP client speaks 2026-07-28 too, and falls back to
+  `initialize` for older servers. Tested with a scripted MCP client over stdio
+  (`test-node/cli-mcp.test.ts`, with a containment test, and
+  `test/mcp-stdio-server.test.ts` on Node and Deno), a fake MCP server of either
+  revision (`packages/agent/ext/test/mcp.test.ts`), and fake vendors behind the proxy
+  (`packages/egress/egress/test/edge.test.ts`, `test-node/cli-egress.test.ts`).
+  `examples/interop/` configures pi and Claude Code for both; its `try.sh` ran them
+  against the fake vendors on 2026-12-02 (pi 1.7.0, Claude Code 2.1.334): each called
+  the model through the proxy and wrote a file through `fwa mcp serve`. No real vendor
+  and no real MCP server other than those two clients was involved.
 - Parts that work without the rest (section 29, I1, I6):
   - The port interfaces and the workspace channel's protocol are in `@fwa/ports`
     (`packages/agent/ports`), and the pure git code they need is in `@fwa/git`
@@ -211,6 +236,18 @@ On Node 26, from source:
   tokens and cost counted against the agent's bounds; and `fwa decisions`, the report
   that thresholds are fitted from (`packages/evals/evals/test/decisions.test.ts`,
   `packages/agent/core/test/decisions.test.ts`).
+- The hooks of 26.4 (D51, D52), on Node with a scripted model: the points
+  `UserPromptSubmit`, `SubagentStop`, `AfterCompaction`, `SessionEnd` and
+  `Notification`; matchers by tool name or glob, role and host; a program hook that
+  rewrites a call before it runs, with the rewrite checked against the tool's parser
+  and the policy, and the same rewritten call after a kill; command hooks run in the
+  realm as the agent, in its layer and under its program limits, with exit 0, 2 and
+  other statuses, a limit exceeded and a file written; and the hooks file, read at
+  start from a realistic file (`packages/evals/evals/src/fixtures/hooks-file.json`)
+  with every refused field named (`packages/evals/evals/test/hook-points.test.ts`,
+  `packages/evals/evals/test/hook-config.test.ts`,
+  `packages/agent/core/test/hook-points.test.ts`). `examples/config.decisions.json`
+  has one hook of each new kind.
 - Conformance (13, 17.1: "every port and storage backend on every host"): a
   host-neutral suite for each of these ports, in `@fwa/runtime/conformance`: the Store, the fact
   graph's SQL store, Secrets, Timers, Telemetry, Hooks, Decisions, ModelProvider and
@@ -225,6 +262,32 @@ On Node 26, from source:
   realm through the frame, its hard kill included; and the BlockStore suite in the
   realm's Worker on the sandbox origin, under that origin's policy. The Egress port,
   Transport and the PackageInstaller have no suite of their own (see the departures).
+- What replaces approval, made visible (30.7, Y2): `fwa policy --config <file>` prints
+  each role's tools, path rules, what a child it starts is given, egress
+  destinations, which secret goes where by id, and bounds, as a pure function of the
+  configuration (`runtime/src/config/policy-report.ts`); `chat` and `serve` print its
+  summary first. The command line and the web view name the rule or the missing
+  grant for every denial (`host-node/test-node/cli-policy.test.ts`).
+- `fwa sandbox verify --sandboxes <directory> --config <file>` (30.7): a realm started
+  from the configuration's realm settings tries, from inside, the network, a process,
+  the configuration, the repository, the filesystem, the environment and code from
+  text, and each check passes only when the permission model refused it; the realm
+  must also start ready when confined and refuse when not. It passes every check on
+  Node and, through the launcher, on Deno (`host-node/test-node/sandbox-verify.test.ts`,
+  `host-node/test-deno/sandbox-cli.test.ts`); with the confinement weakened in a test,
+  the checks it no longer holds fail.
+- Goals (30.4): a root session given a goal keeps its turn going while an acceptance
+  check fails, telling the model the failures, until every check passes or a bound
+  stops it; `fwa run --goal <file>` reads the checks (`evals/test/goal.test.ts`).
+- `fwa run --json-schema <file>` (30.5): the final answer must be one JSON value that
+  conforms to the schema, or the run exits 11; and each stop reason exits with a code
+  of its own, listed in the usage (`host-node/test-node/cli-run.test.ts`).
+- `git_push` refuses to move a branch that no push from the same fetched directory
+  created (L1 of the security review), so fetching `main` and pushing to it is
+  refused with `BranchNotCreatedHere` (`evals/test/git.test.ts`).
+- A named sandbox's directory is checked to be its user's alone before it is joined,
+  asked or served (C1 of the security review;
+  `host-node/test-node/sandbox-socket.test.ts`).
 
 - The model-facing tools of 30.3, on Node and Deno, with the scripted model
   (`packages/evals/evals/test/project-tools.test.ts`,
@@ -461,6 +524,53 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 
 ## Where the implementation departs from the design, or decided something it left open
 
+- **Policy, goals, structured runs and verify (30.4, 30.5, 30.7), decided here:**
+  - The policy report is in `@fwa/runtime` (`config/policy-report.ts`), beside the
+    configuration it reads, so the command line and the web view use one function.
+    It and `cli-policy.ts` are added to the protected paths (policy), with a test.
+  - A goal lasts one turn and only the root has one. Its executable checks run
+    read-only, as a task's do. The new events `goal_set` and `goal_unmet` and the
+    message `UserGoal` were added without a change of the event schema's version: an
+    older log has none of them and reads as before.
+  - `run` no longer exits 1 for every run that does not complete: each stop reason has
+    its own code (3 to 10), 11 is an answer that does not conform to its schema, and 1
+    is kept for a refusal or a session that could not open. A script that tested for
+    1 must test for non-zero.
+  - `fwa sandbox verify` takes `--sandboxes` as well as `--config`, which 30.7 does not
+    name: on Deno the launcher must grant the scratch directory the realm is made in,
+    and it grants the directory of sandboxes already. On Deno its uncontained check
+    starts the realm with `deno run -A`, which the realm refuses at once.
+  - Every Deno process that uses a named sandbox is now granted `--allow-sys=uid`, to
+    read its own user id for the ownership check (C1); nothing else is granted it.
+  - A fetched directory's record written before `git_push` kept the branches it
+    created has no such list, and is refused as unreadable rather than read as empty.
+    Design 7.5 still describes the push as before and was not changed here.
+  - `sandbox-ownership.ts`, `sandbox-verify.ts` and `verify-probe.ts` are covered by
+    the existing `host-node/src/sandbox/**` entry of the protected paths; the test now
+    names them.
+
+- **`fwa mcp serve` runs each call as a turn of the role's agent with a stand-in
+  model** that answers with the client's call and then ends the turn. That puts the
+  call through the same policy, hooks, bounds and log as the agent's own, at the cost
+  of two model turns per call against `modelTurnsPerSession` (and two in each user turn
+  against `modelTurnsPerUserTurn`), and log entries
+  (`model_call`, `assistant_message`) that stand for the MCP client's choice, not a
+  model's. Calls run one at a time. A role holding `spawn` or `spawn_workflow` is
+  refused, since a spawned agent would have no model. It takes `--dir` (the session
+  directory), which the design's command line did not name; the directory keeps its
+  role in `mcp-serve-role`.
+- **`fwa egress serve` takes more required options than the design named**: `--role`
+  (whose rules, keys and budgets apply), `--dir` (its ledger), `--listen`,
+  `--token-env`, `--max-request-bytes` and `--max-concurrent`, all required, as for
+  `serve`. A call must name a model the configuration prices and set `max_tokens` or
+  `max_output_tokens`, so that its cost has an upper bound; when usage cannot be read
+  the bound is charged. Spend is checked before a call, as in a session, so the call
+  that crosses a budget completes and the next is refused. A request with an `Origin`
+  header is refused. Routes other than the two (`count_tokens`, `models`) answer 404.
+  The egress hooks see the agent `edge`. A failing `AfterEgress` hook stops the proxy
+  for good on that ledger, as it stops a session.
+- **The two servers are on Node only.** The Deno launcher has no `mcp` or `egress`
+  command.
 - **On Deno, an environment variable the launcher did not grant reads as unset in the
   agent's process** (`host-node/src/cli/deno-environment.ts`). Both vendors' SDKs read
   a few dozen variables of their own when a client is made, and on Deno an ungranted
@@ -964,7 +1074,11 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   the protocol's SDK: the SDK would hold the connection and the credential, and every
   request here must leave through the egress proxy. It does not open the server's
   event stream, so server-initiated messages, sampling and resources are not
-  supported; tools only.
+  supported; tools only. It probes each server with `server/discover` of revision
+  2026-07-28 and speaks to one that answers statelessly; an older server is set up
+  with `initialize`, asking for 2025-11-25 first. A result that asks the client for
+  input is a fault of the call, since the client has no one to ask. Tested against a
+  fake server of either revision; no real server of revision 2026-07-28 was called.
 - **A plugin's time limit is the host's hard kill.** A plugin call cannot be
   interrupted from inside the realm.
 - **An indexing call is bounded by two settings.** The indexer is a program under
@@ -1447,11 +1561,69 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     The change also edits protected files: the realm client's hosts
     (`host-node/src/realm`, `host-node/src/hosts`, `deno-launch.ts`, the Cloudflare
     facet realm and the wasmtime agent, for `leave`).
+- **The hooks of 26.4 decided these** (each is also written in 26.4):
+  - `Notification` runs when the main agent stops, which is when 30.6's notice would
+    be sent; the notice itself is not built, so there is no other event to attach it
+    to.
+  - The hooks of the new points run beside the main line, as asides kept in the
+    agent's state. The state gained a field, so the event version is now 2 for every
+    actor's log; a version 1 checkpoint loads with no asides. A stopped agent can
+    have asides still out, so `fwa run` and `fwa chat` wait for them before they end
+    or read the next line, and the tests wait for them too.
+  - A message refused by a `UserPromptSubmit` hook at rest stops the agent as failed;
+    one refused during a turn is dropped. A broken hook beside the main line at a point
+    that cannot deny stops a running agent with `HookFailed` and is only an error
+    for an agent that has stopped.
+  - A command hook is given its event in `$FWA_HOOK_EVENT`, as JSON, because a program
+    run of the agent's has empty standard input. Commands written for another
+    harness that read the event on standard input have to be changed for that.
+  - A command hook has a `timeout` of its own (`RoleLimit` or `Seconds`), which can
+    only lower the role's wall-clock limit.
+  - Only the Node host reads a hooks file. The browser, Workers and Wasmtime hosts,
+    and every caller of `parseConfig` (the Deno launcher, the replay driver and the
+    evaluation harness's options), refuse a configuration whose `hooksFile` is a file.
+  - Decision hooks are unchanged: their `onYes` is `Deny` or `AddContext`, so none can
+    rewrite a call.
+  - `packages/agent/runtime/src/config/hooks-config.ts` and
+    `packages/hosts/host-node/src/session/node-config.ts` are added to the protected
+    paths (hooks).
+
+- **Instructions, skills and templates (30.2)**, decided where the design left it open:
+  - The walk is its own required setting, `instructionFiles`, beside
+    `projectInstructions`; walked files come after the listed ones, outermost first.
+    Files below the working directory are not read. Like the listed files they are
+    data items, not the system prompt. The shipped examples now walk for AGENTS.md
+    from `/workspace` and read `/memory/MEMORY.md` first.
+  - A skill's `allowed-tools` lasts until the turn ends, recorded by a `skill_loaded`
+    event; it is not inherited by child agents. Front-matter keys outside the Agent
+    Skills format, and entries such as `Bash(git:*)`, are refused.
+  - The event schema is now version 2: a checkpoint written before has no skill
+    scope, and is read as unscoped.
+  - The client protocol stays at version 2 with the new `commands` calls added: only
+    the server's own page speaks it, and a new version would move every `/v2/` route.
+  - A manifest problem in the skill index escapes control characters, so a value with
+    a line break cannot add a line to the index.
+  - Not verified: no test types a command at the `chat` prompt or in the web UI's
+    composer; the calls they make are tested over HTTP, the channel and the browser
+    host's messages.
+
+## Not verified for `fwa mcp serve` and `fwa egress serve`
+
+- A real vendor behind `fwa egress serve`: every test and the runs of
+  `examples/interop/try.sh` used fake vendors that follow the APIs' documented shapes.
+- Claude Code's interactive mode, which MCP revision it chose, and what it does with a
+  404 for a route the proxy does not serve; pi's codemode exposure of MCP tools; any
+  MCP client library (none is a dependency here), and any client but pi and Claude Code.
+- The proxy under load, or with many clients at once beyond `--max-concurrent`.
+- The two servers have had no security pass of their own.
 
 - **The tools of 30.3: decisions the design left open, and limits.**
   - Images:
-    - The event wire version is now 2. Logs and agent messages at version 1 are
-      upgraded when read (`codec/src/wire/upgrades.ts`).
+    - The event wire version is now 4; versions 2 and 3 added skill scopes and
+      asides. Logs and agent messages at an earlier version are upgraded when read,
+      through one chain of steps in `codec/src/wire/domain.ts`; the step to 4 is in
+      `codec/src/wire/upgrades.ts`. A user message held for its hooks in a checkpoint
+      is upgraded to one with no images.
     - Outbox effects stored before the upgrade are not upgraded, and do not parse.
     - `grade-session.ts`, a protected file, reads logs without the upgrade.
     - The store's layout version was not raised: the two blob tables are made with
@@ -1460,8 +1632,10 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
       image sent through the client protocol is limited below `images.maxBytes`.
     - `live.ts`, a protected file of the evaluation harness, has an `image` that throws.
     - The web client sends no images yet (`images: []`).
-    - `chat` sends `--image` files with its first message only.
-    - The Deno launcher grants read access to each `--image` file.
+    - `chat` sends `--image` files with its first message only. `run` refuses
+      `--image` with `--goal`, since a goal carries no images.
+    - The Deno launcher grants read access to each `--image` file, as it does to
+      `run`'s goal and schema files.
     - The Cloudflare host's blob storage is not covered by a test.
   - Read before write:
     - A partial read counts as a read, and so does a read the system made for the
@@ -1490,6 +1664,15 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 
 ## Not verified for named sandboxes
 
+- The ownership check against a directory made by another user is tested only when
+  the tests run as root (it changes the directory's owner); as another user it is
+  skipped. The check and the connection are two steps, so a directory swapped between
+  them in a shared directory that is not sticky is not caught (C1.1 of the security
+  review).
+- `fwa sandbox verify` on macOS. Its test with a weakened confinement keeps the
+  network denied, so a realm that could reach the network was not seen to fail the
+  network checks; a refusal is matched by the permission model's own words, which a
+  new runtime version could change.
 - macOS and Windows. The socket path limit is Linux's (107 bytes); macOS allows 103,
   and Windows was not considered.
 - More than two sessions in one sandbox at once, and fairness under load: the turn
@@ -1572,13 +1755,8 @@ A deployment of the Cloudflare host to an account (out of this pull request's sc
 programs on the wasmtime host; an evaluation run on a real model at the configured run
 count (one spot check was made once per task).
 
-Designed on 2026-12-02 and not built yet: running without asking stated as a rule
-(3.17, D50) with `fwa policy` and `fwa sandbox verify`; the hooks of 26.4 (more points,
-matchers, argument rewriting, command hooks in the realm, the hooks file); packages in
-component directories (D53); the entry points of section 29 (`fwa rpc`, `run --events
-jsonl`, `fwa acp`, pi's RPC dialect, `fwa mcp serve`, `fwa egress serve`, export to pi);
-section 30 (import, diff and export, instructions, skills and templates, images,
-`apply_patch`, `typecheck`, read before write, rewind, goals, structured output and exit
-codes, chat parity, notifications); observability (31); the agents, workflows and
+Designed on 2026-12-02 and not built yet: the entry points of section 29 (`fwa rpc`,
+`run --events jsonl`, `fwa acp`, pi's RPC dialect, export to pi); section 30 (import,
+diff and export, rewind, chat parity); observability (31); the agents, workflows and
 navigation views (32.3); and the Pages site (32.4), which is to publish the Storybook
 build.

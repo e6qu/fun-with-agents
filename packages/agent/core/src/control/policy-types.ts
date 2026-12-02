@@ -2,6 +2,7 @@
 
 import type { ActorId, HookName, HostName, RoleName, WorkspacePath } from '../base/brand.ts';
 import type { EgressDenial, HttpMethod } from '../domain/egress.ts';
+import type { NonEmptyArray } from '../base/result.ts';
 
 /** One thing a skill or a tool plugin says it needs (D21, 18.5). */
 export type ExtensionNeed =
@@ -34,7 +35,9 @@ export type Denial =
   | { readonly kind: 'UnknownChild'; readonly child: ActorId }
   | { readonly kind: 'NotSupported'; readonly feature: string }
   /** A skill or tool plugin declares a need its loading agent's own policy does not cover (D21). */
-  | { readonly kind: 'ExtensionNeedsExceedPolicy'; readonly extension: string; readonly role: RoleName; readonly need: ExtensionNeed };
+  | { readonly kind: 'ExtensionNeedsExceedPolicy'; readonly extension: string; readonly role: RoleName; readonly need: ExtensionNeed }
+  /** A skill in use this turn lists its `allowed-tools`, and this tool is not among what every such skill allows (30.2). */
+  | { readonly kind: 'ToolNotAllowedBySkill'; readonly tool: string; readonly skills: NonEmptyArray<string> };
 
 export function describeDenial(denial: Denial): string {
   switch (denial.kind) {
@@ -65,6 +68,8 @@ export function describeDenial(denial: Denial): string {
       return `denied: ${denial.feature} is not supported in this build`;
     case 'ExtensionNeedsExceedPolicy':
       return `denied: "${denial.extension}" needs ${describeExtensionNeed(denial.need)}, which no policy rule allows role "${denial.role}"`;
+    case 'ToolNotAllowedBySkill':
+      return `denied: tool "${denial.tool}" is not in the allowed-tools of ${denial.skills.length === 1 ? 'skill' : 'skills'} ${denial.skills.map((skill) => `"${skill}"`).join(', ')}, in use until this turn ends`;
   }
 }
 

@@ -48,7 +48,7 @@ export function recordedUsage(store: Store, config: Config): RecordedUsage {
     };
     for (const stored of store.readEvents(record.id, 0, Number.MAX_SAFE_INTEGER)) {
       if (!COUNTED.has(stored.kind)) continue;
-      const parsed = parseJson(wire.agentEvent, wire.currentEventText(stored.version, stored.body));
+      const parsed = parseJson(wire.agentEvent, wire.upgradedEventText(stored.body, stored.version));
       if (!parsed.ok) throw new Error(`log of ${record.id}: event ${stored.seq} does not parse at ${parsed.error.path}`);
       const event = parsed.value;
       switch (event.kind) {

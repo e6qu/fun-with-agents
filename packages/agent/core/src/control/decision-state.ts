@@ -171,6 +171,11 @@ export function hookDecisionState(event: HookEvent, material: StateMaterial): Op
     case 'AfterEgress':
     case 'BeforeCompaction':
     case 'OnLoopDetected':
+    case 'UserPromptSubmit':
+    case 'SubagentStop':
+    case 'SessionEnd':
+    case 'AfterCompaction':
+    case 'Notification':
       return none;
   }
 }

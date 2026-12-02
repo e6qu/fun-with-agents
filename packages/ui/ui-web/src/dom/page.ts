@@ -13,7 +13,7 @@
 // reader is elsewhere is said through live regions.
 
 import type { ActorId, DirectoryState, LinkKind, Priority } from '@fwa/core';
-import { ActorId as ActorIdBrand } from '@fwa/core';
+import { ActorId as ActorIdBrand, userLine } from '@fwa/core';
 import { client } from '@fwa/codec';
 import { Announcer, GraphView, Tabs, TerminalSurface, TreeView, button, codeBlock, diffBlock, el, focusedWithin, keepFocus, scrollable, statusBadge, tag, themeToggle, visuallyHidden, wireSkipLink, dataTable } from '@fwa/design';
 import type { GraphEdge as DrawnEdge, GraphNode as DrawnNode, TerminalRun as DrawnRun, Tone, TreeNode } from '@fwa/design';
@@ -417,7 +417,15 @@ export class Page {
     this.sending = true;
     this.sendButton.setAttribute('aria-disabled', 'true');
     try {
-      await this.api.send(text, priority);
+      // 30.2: a line "/name args" runs the prompt template of that name; the session expands it and sends it.
+      // A line starting `//` is text with one `/` removed.
+      const line = userLine(text);
+      if (line.kind === 'Command') {
+        const sent = await this.api.command(text, priority);
+        this.say(`/${sent.name} was sent as its template.`, false);
+      } else {
+        await this.api.send(line.text, priority);
+      }
       this.input.value = '';
       this.announcer.say('Message sent.', 'polite');
       if (this.view.conversation !== this.info.main) this.open(this.info.main);

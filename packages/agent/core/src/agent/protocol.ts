@@ -3,7 +3,7 @@
 // says whether an answer is awaited.
 
 import type { ActorId, CallId, Count, EffectId, EventSeq, ExecutionId, HookName, LayerId, Millis, RoleName, Sha256, ToolName } from '../base/brand.ts';
-import type { Brief } from '../delegation/brief.ts';
+import type { Brief, Goal } from '../delegation/brief.ts';
 import type { EgressOutcome, EgressRecord, EgressRequest } from '../domain/egress.ts';
 import type { DecisionReport } from '../control/decisions.ts';
 import type { EgressHookEvent, HookAnswer, HookEvent, HookRef } from '../control/hooks.ts';
@@ -11,6 +11,7 @@ import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef } from './mo
 import type { Payload } from '../base/payload.ts';
 import type { Denial } from '../control/policy-types.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
+import type { SkillTools } from '../domain/project.ts';
 import type { Workflow, WorkflowResult } from '../delegation/workflow.ts';
 import type { ExecRequest, FileChange, FsReply, FsRequest, ProcessEnd } from '../domain/workspace.ts';
 import type { ImageRef } from '../domain/images.ts';
@@ -115,7 +116,9 @@ export type ToolRunOutcome =
   | { readonly kind: 'Succeeded'; readonly content: Payload }
   | { readonly kind: 'Failed'; readonly message: string }
   /** The tool found, while running, that policy does not allow what was asked (D21, E11). */
-  | { readonly kind: 'Denied'; readonly denial: Denial };
+  | { readonly kind: 'Denied'; readonly denial: Denial }
+  /** `skill_load` read a skill: its text for the model, and the tools it lets the agent use until the turn ends (30.2). */
+  | { readonly kind: 'SkillLoaded'; readonly content: Payload; readonly skill: string; readonly tools: SkillTools };
 
 export type EffectFailure =
   | { readonly kind: 'DeadlineExceeded' }
@@ -142,6 +145,8 @@ export type WorkspaceResultBody =
 export type AgentMessage =
   /** `images` were checked against the configured limits and stored by the shell before the message was sent (PJ3). */
   | { readonly kind: 'UserMessage'; readonly at: Millis; readonly text: string; readonly images: readonly ImageRef[]; readonly priority: Priority }
+  /** A user message that is a goal for a root session (30.4): its turn ends when the goal's checks pass, or at a bound. */
+  | { readonly kind: 'UserGoal'; readonly at: Millis; readonly goal: Goal; readonly priority: Priority }
   | { readonly kind: 'StopRequested'; readonly at: Millis }
   | { readonly kind: 'CancelRequested'; readonly at: Millis; readonly by: ActorId }
   | { readonly kind: 'ModelChanged'; readonly at: Millis; readonly model: ModelRef }
@@ -260,6 +265,8 @@ export type EffectBody =
       readonly kind: 'Judge';
       readonly model: ModelRef;
       readonly role: RoleName;
+      /** What the work was for: a delegated task's objective, or a root session's goal (30.4). */
+      readonly objective: string;
       readonly name: string;
       readonly criterion: string;
       readonly answer: string;
@@ -268,6 +275,13 @@ export type EffectBody =
     }
   | { readonly kind: 'RunTool'; readonly tool: ToolName; readonly args: Payload; readonly caller: CallRef; readonly layer: LayerId }
   | { readonly kind: 'RunHook'; readonly hook: HookName; readonly event: HookEvent }
+  /**
+   * Runs a command hook (D52) in the realm, as the agent's role, in its layer,
+   * under its program limits. `request` is the run as the core sets it up; the
+   * shell puts the hook's command line, which the core does not hold (H1), in
+   * its program. Answered by `HookVerdict` with a `Ran` answer.
+   */
+  | { readonly kind: 'RunHookCommand'; readonly hook: HookName; readonly event: HookEvent; readonly request: Omit<ExecRequest, 'program'> }
   | { readonly kind: 'Egress'; readonly request: EgressRequest }
   | { readonly kind: 'WorkspaceOp'; readonly op: WorkspaceOpBody }
   | { readonly kind: 'SendMail'; readonly to: ActorId; readonly body: MailBody }
@@ -303,6 +317,7 @@ export function answersTo(kind: EffectKind): readonly MessageKind[] {
     case 'RunTool':
       return ['ToolResult', 'EffectFailed'];
     case 'RunHook':
+    case 'RunHookCommand':
       return ['HookVerdict', 'EffectFailed'];
     case 'Egress':
       return ['EgressResult', 'EffectFailed'];

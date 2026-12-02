@@ -21,6 +21,15 @@ export type AcceptanceCheck =
   | { readonly kind: 'Executable'; readonly name: string; readonly tool: ToolName; readonly program: Program }
   | { readonly kind: 'ModelJudged'; readonly name: string; readonly criterion: string };
 
+/**
+ * A root session's goal (30.4): the user's objective, and the checks that say
+ * it is met. The turn it opens ends only when they pass or a bound is reached.
+ */
+export interface Goal {
+  readonly objective: string;
+  readonly acceptance: NonEmptyArray<AcceptanceCheck>;
+}
+
 export interface BudgetShare {
   readonly tokens: TokenCount;
   readonly spend: MicroUsd;
