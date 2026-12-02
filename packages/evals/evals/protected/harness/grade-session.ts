@@ -17,6 +17,8 @@ import type { AgentLog, FileObservation, Grader, GraderResult, Observation, RunM
 import { usageCost } from '@fwa/core';
 import type { MicroUsd } from '@fwa/core';
 import type { SessionTask } from './suite.ts';
+import { withMeasured } from './measured.ts';
+import type { RunMeasured } from './measured.ts';
 
 export interface JudgeAnswer {
   readonly text: string;
@@ -104,6 +106,8 @@ export interface GradeInput {
   readonly configText: string;
   readonly task: SessionTask;
   readonly judge: Judge;
+  /** What the harness measured of the run (W3). The graders and the record use it in place of the log's own counts. */
+  readonly measured: RunMeasured;
   readonly diagnostics: (text: string) => void;
 }
 
@@ -128,7 +132,7 @@ export async function gradeSession(input: GradeInput): Promise<Graded> {
     const config = opened.config;
     // Read after the session is open: opening is recovering, and what recovery wrote is part of the log.
     const logs = readLogs(input.directory, config);
-    const measures = measureRun(logs);
+    const measures = withMeasured(measureRun(logs), input.measured);
     const snapshot = await opened.workspace.fs({ kind: 'Snapshot', layer: opened.session.stateOf(MAIN_AGENT).layer, label: 'evaluation', key: 'evaluation-snapshot' });
     if (snapshot.kind !== 'Snapshotted') throw new Error(`the finished workspace could not be snapshotted: ${snapshot.kind === 'FsFailed' ? snapshot.error.kind : snapshot.kind}`);
     const sealed = snapshot.sealed;

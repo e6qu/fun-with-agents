@@ -82,6 +82,8 @@ export function renderPullRequestBody(parts: PullRequestParts): string {
   }
 
   lines.push('', '## Evaluation', `The acceptance rule passed (17.3).`, `- Before: ${metrics(parts.verdict.before)}`, `- After: ${metrics(parts.verdict.after)}`);
+  // The held-out tasks' numbers are in the result logs, for people: the verdict says only whether each regressed (W3).
+  lines.push(`- Held-out tasks: ${parts.verdict.heldOut.map((held) => `${oneLine(held.metric)} ${held.status === 'Regressed' ? 'regressed' : 'within threshold'}`).join(', ') || 'no metric'}`);
 
   lines.push('', '## Review findings');
   for (const review of state.reviews) lines.push(`- ${review.aspect}: reviewed by \`${review.agent}\``);

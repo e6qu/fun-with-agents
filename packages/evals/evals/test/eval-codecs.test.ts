@@ -22,7 +22,7 @@ import {
   taskGraders,
   taskStatement,
 } from '../protected/harness/index.ts';
-import { driverRequest, replayReply, replayRequest } from '../src/index.ts';
+import { driverRequest, replayReply, replayRequest, scriptedAnswer, scriptedAsk } from '../src/index.ts';
 import { LIMITS, config, configText, record, repository, statement, through } from './eval-support.ts';
 
 const location = repositorySuite(repository);
@@ -179,10 +179,18 @@ test('17.2: what the agent side is handed round-trips, and holds no grader', () 
     files: [{ path: '/workspace/a.txt', content: 'a' }],
     prompts: ['one', 'two'],
     wallMsPerPrompt: 1000,
-    provider: { kind: 'Scripted', script: { kind: 'ByAgent', agents: [{ agent: 'main', replies: [{ parts: [{ say: 'hi' }, { call: 'c1', tool: 'read_file', args: '{"path":"a.txt"}' }], inputTokens: 100 }] }] } },
+    provider: { kind: 'Scripted', relay: 'http://127.0.0.1:1/', token: 't' },
   });
   assert.deepEqual(parseJson(driverRequest, driverRequest.encode(request)), { ok: true, value: request });
   const live = through(driverRequest, { ...JSON.parse(driverRequest.encode(request)), provider: { kind: 'Live', relay: 'http://127.0.0.1:1/', token: 't', secretVariables: ['ANTHROPIC_API_KEY'] } });
   assert.deepEqual(parseJson(driverRequest, driverRequest.encode(live)), { ok: true, value: live });
   assert.deepEqual(Object.keys(JSON.parse(driverRequest.encode(request)) as object).sort(), ['configText', 'directory', 'files', 'host', 'prompts', 'provider', 'wallMsPerPrompt']);
+  // A scripted run's process is not handed the script: it asks the harness for each reply (W3).
+  assert.deepEqual(Object.keys(request.provider).sort(), ['kind', 'relay', 'token']);
+  const ask = through(scriptedAsk, { provider: 'anthropic', model: 'claude-opus-5-5', purpose: 'Turn', agent: 'main', turn: 2, compacted: false });
+  assert.deepEqual(parseJson(scriptedAsk, scriptedAsk.encode(ask)), { ok: true, value: ask });
+  const answer = through(scriptedAnswer, { kind: 'Reply', parts: [{ say: 'hi' }, { call: 'c1', tool: 'read_file', args: '{"path":"a.txt"}' }], usage: { input: 100, output: 10 } });
+  assert.deepEqual(parseJson(scriptedAnswer, scriptedAnswer.encode(answer)), { ok: true, value: answer });
+  const guess = parseJson(scriptedAsk, JSON.stringify({ provider: 'anthropic', model: 'm', purpose: 'Guess', agent: '', turn: 0, compacted: false }));
+  assert.ok(!guess.ok && guess.error.path === '$.purpose', 'an ask for a purpose a model call does not have is refused');
 });

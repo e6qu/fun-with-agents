@@ -23,7 +23,10 @@ import { gradeSession, readLogs } from './grade-session.ts';
 import type { Graded, Judge } from './grade-session.ts';
 import { judgeOn, liveJudge, missingSecrets, startRelay } from './live.ts';
 import { parsedConfig } from './options.ts';
-import type { LiveAccess } from './live.ts';
+import type { LiveAccess, Relay } from './live.ts';
+import { withMeasured } from './measured.ts';
+import type { RunMeasured } from './measured.ts';
+import { startScriptedRelay } from './scripted-relay.ts';
 import { replayRegression, whyEnded } from './regression.ts';
 import { appendResult } from './results.ts';
 import { armApplies, referenceFor } from './suite.ts';
@@ -49,7 +52,11 @@ export type DriverEnvironment = { readonly kind: 'Inherit' } | { readonly kind: 
 export type AgentUser = { readonly kind: 'SameUser' } | { readonly kind: 'OtherUser'; readonly name: string };
 
 export type ProviderMode =
-  /** Scripted reference runs: no network and no key. What they report are the scripts' numbers, not measurements. */
+  /**
+   * Scripted reference runs: no network and no key. The harness plays the
+   * script, so what they report are the script's numbers, counted by the
+   * harness, and not measurements of a model.
+   */
   | { readonly kind: 'Scripted' }
   | { readonly kind: 'Live'; readonly access: LiveAccess };
 
@@ -227,17 +234,18 @@ async function runSessionTask(options: EvaluationOptions, config: Config, task: 
   // The label repeats in every evaluation, and on both sides of a proposal: what names this run's judge must not.
   const judged = `${label}.${randomUUID()}`;
 
+  // Every model call of the run is answered through the relay, which counts what each used (W3).
   let provider: DriverProvider;
   let judge: Judge;
-  let closeRelay: () => Promise<void> = () => Promise.resolve();
+  let relay: Relay;
   if (options.provider.kind === 'Scripted') {
     const found = referenceFor(options.suite, statement.id, arm.name);
     if (found === undefined) throw new Error(`there is no scripted reference run of task "${statement.id}" under arm "${arm.name}"`);
-    provider = { kind: 'Scripted', script: found.script };
+    relay = await startScriptedRelay(config, found.script);
+    provider = { kind: 'Scripted', relay: relay.url, token: relay.token };
     judge = scriptedJudge(found.judge, judged);
   } else {
-    const relay = await startRelay(config, options.provider.access);
-    closeRelay = relay.close;
+    relay = await startRelay(config, options.provider.access);
     provider = { kind: 'Live', relay: relay.url, token: relay.token, secretVariables: config.secrets.names.map((entry) => entry.variable) };
     judge = liveJudge(config, options.provider.access, judged);
   }
@@ -264,26 +272,31 @@ async function runSessionTask(options: EvaluationOptions, config: Config, task: 
   // The request holds the configuration, so it is the one file the agent's process must be let read.
   const started = options.launch(options.driverModule, [requestFile], directory, requestFile);
   let ended: DriverEnd;
+  // The run's time is the harness's to measure, from starting the agent's process to its end: the log's times are the process's own.
+  const began = options.now();
+  let wallMs = 0;
   try {
     // The driver holds each prompt to its limit itself; the margin is for starting and stopping the process.
     ended = await runDriver(started, options.driverEnvironment, options.agentUser, runDirectory, statement.prompts.length * statement.limits.wallMsPerPrompt + 60_000);
   } finally {
-    await closeRelay();
+    wallMs = Math.max(0, options.now() - began);
+    await relay.close();
     closeToAgent(requestFile, 0o600);
     closeToAgent(runDirectory, 0o700);
   }
+  const measured: RunMeasured = { ...relay.measured(), wallMs: millis(wallMs) };
 
   // Grade a copy this process owns, in a directory only it can enter: nothing of the agent's can change what is graded.
   const graded = join(places.graded, label);
   const copied = copyForGrading(directory, graded);
   const noGrader = { graderUsage: NO_USAGE, graderSpend: microUsd(0) };
-  if (copied.kind === 'Refused') return { outcome: { kind: 'Failed', reasons: [{ kind: 'RunFailed', detail: copied.detail }] }, measures: ZERO_MEASURES, graded: noGrader };
+  if (copied.kind === 'Refused') return { outcome: { kind: 'Failed', reasons: [{ kind: 'RunFailed', detail: copied.detail }] }, measures: withMeasured(ZERO_MEASURES, measured), graded: noGrader };
   if (ended.code !== 0) {
     const detail = ended.timedOut ? 'the run was killed: it outlived its time' : `the agent's process ended with ${ended.code === null ? 'a signal' : `exit code ${ended.code}`}: ${whyEnded(ended.stderr)}`;
     // What the run spent before it failed still counts against the budget.
-    return { outcome: { kind: 'Failed', reasons: [{ kind: 'RunFailed', detail }] }, measures: copied.kind === 'Copied' ? measureRun(readLogs(graded, config)) : ZERO_MEASURES, graded: noGrader };
+    return { outcome: { kind: 'Failed', reasons: [{ kind: 'RunFailed', detail }] }, measures: withMeasured(copied.kind === 'Copied' ? measureRun(readLogs(graded, config)) : ZERO_MEASURES, measured), graded: noGrader };
   }
-  const result = await gradeSession({ host: options.host, directory: graded, configText, task, judge, diagnostics: () => undefined });
+  const result = await gradeSession({ host: options.host, directory: graded, configText, task, judge, measured, diagnostics: () => undefined });
   return { outcome: decideOutcome(result.results), measures: result.measures, graded: result };
 }
 

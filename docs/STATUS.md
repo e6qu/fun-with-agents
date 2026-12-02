@@ -470,6 +470,13 @@ Decided by the owner, or still open (details and what each would take are in the
 
 Hardening, 2026-12-02:
 
+- W3 is fixed in full. The verdict gives each held-out metric as within threshold or
+  regressed, and no number (17.3). Tokens and money are counted by the harness: at
+  the live relay, from the vendor's answers, and in a scripted run by the harness,
+  which now plays the script and no longer hands it to the candidate. Wall time is
+  the harness's clock (17.2). A candidate that writes crafted counts in its own log
+  gets the same records and verdict as an honest one; a test shows it. Verdicts
+  written before this change do not parse: they lack `heldOut`.
 - On Cloudflare the agent's Worker created a Durable Object for any
   `/sessions/<name>/connect` before any token was checked. It now names an object
   only for a request that carries the session's ticket, an HMAC of its name keyed

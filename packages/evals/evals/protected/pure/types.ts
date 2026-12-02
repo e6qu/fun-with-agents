@@ -191,13 +191,16 @@ export interface ResultRecord {
   /** The evaluation run's spending budget. */
   readonly budget: MicroUsd;
   readonly outcome: Outcome;
-  /** The agent's model usage, as the adapters reported it. */
+  /** The agent's model usage, counted by the harness where the model answered: at its relay, or by its scripted model (W3). */
   readonly usage: ModelUsage;
+  /** That usage priced with the evaluation's configuration. */
   readonly spend: MicroUsd;
   /** What the model-judged graders used. It counts against the budget and not towards the agent's cost. */
   readonly graderUsage: ModelUsage;
   readonly graderSpend: MicroUsd;
+  /** How long the agent's process ran, by the harness's clock. */
   readonly wallMs: Millis;
+  /** These three are read from the session log, for people: the agent's verdict gives none of them. */
   readonly modelTurns: Count;
   readonly toolCalls: Count;
   readonly boundsReached: readonly string[];

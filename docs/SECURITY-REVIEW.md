@@ -449,7 +449,7 @@ from a program. The host's own writes there (the installer, git's records,
 offloaded output) pass through neither. Test: `evals/test/site-packages.test.ts`.
 Commit `271cd32`.
 
-#### W3. A candidate can send held-out prompts back to the agent through its own metrics (medium, fixed in the main by the owner's decision; one path open)
+#### W3. A candidate can send held-out prompts back to the agent through its own metrics (medium, fixed; files the agent's user leaves outside the harness's directories are the owner's)
 
 **The attack.** 17.2 hands a held-out task's prompts to the candidate's process
 and rests their secrecy on that process having no network. But the verdict comes
@@ -500,6 +500,26 @@ candidate's held-out run can leave a prompt there for the development runs of a 
 evaluation, and in CI a base that is not the default branch's code (the workflow takes
 any commit as `base`) can leave one for the candidate's development runs. Closing that
 needs a fresh user for each side and each evaluation; it is the owner's decision.
+
+**Fixed (2026-12-02), both options.** The verdict gives each held-out metric as
+`WithinThreshold` or `Regressed` and nothing more (`heldOut` in the verdict,
+`pure/verdict.ts`), so the pull request and the proposal's tools show words, not
+numbers, for the held-out set. And the harness measures what a run used instead of
+reading it from the candidate's log: the live relay reads the vendor's token counts
+from each answer as it passes and prices them with the evaluation's configuration
+(`harness/live.ts`), refusing any model call it could not count; a scripted run's
+replies come from the harness, which counts them as it gives them, and the candidate
+is no longer handed the script (`harness/scripted-relay.ts`); wall time is the
+harness's clock around the agent's process (`harness/run.ts`). Tests: a candidate
+whose driver doctors every reply to carry a byte of the held-out prompt in its token
+count gets the same records and the same verdict as an honest one, while its own log
+holds the doctored count (`evals/test/eval-runner.test.ts`); the relay's counts are
+checked against a vendor's streamed and whole answers, an unbilled answer, an
+unreadable one and refused calls (`evals/test-node/eval-live.test.ts`); held-out
+statuses in `evals/test/eval-verdict.test.ts`. What a candidate still controls is
+what its runs send and how long they take, so it still steers the measured numbers;
+that is why the held-out ones stay out of the verdict. The leftovers of the second
+path above are unchanged.
 
 #### W4. A proposal's candidate ran with the session's secrets in a Local evaluation (medium, fixed in part)
 

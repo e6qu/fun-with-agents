@@ -1445,7 +1445,7 @@ How this is built:
 - **A result record** is one line of a log that is only ever appended to. It carries
   the candidate's commit, the harness's commit, the hash of the configuration text,
   the model, the kind of run, the task, arm, run number and run count, the budget,
-  solved or failed with every reason, tokens as the adapter reported them (input,
+  solved or failed with every reason, tokens as the harness counted them (input,
   output, cache read, cache write), money at the configured prices, the grader's
   tokens and money, wall time, model turns, tool calls and the run bounds reached. One
   function writes the log and it only appends; a test checks that nothing else in the
@@ -1459,6 +1459,21 @@ How this is built:
   relay of the harness on the loopback interface, where the harness's own egress
   proxy applies the rules of the harness's configuration, attaches the key and redacts
   it from the reply. The agent's process can be run as another operating system user.
+- **What a run used is measured by the harness**, not read from the session log the
+  candidate's code writes (W3 of the security review). Every model call of a live run
+  passes the relay, which reads the vendor's token counts from the answer as it goes
+  past, as `fwa egress serve` does (29.4), and prices them with the evaluation's own
+  configuration: the prices of the model the request names, the root role's first. A
+  call whose answer does not say what it used counts at its bound (every byte of the
+  request as an input token, and its output limit), and an answer the vendor did not
+  bill counts nothing. A model call the relay could not count is not made: another
+  path on a vendor's host, a model the configuration does not price, or no output
+  limit. In a scripted run the harness plays the script: the agent's process asks the
+  harness for each reply, over the loopback interface, and is never handed the script,
+  and the harness counts the reply's tokens as it gives it. A run's wall time is the
+  harness's clock from starting the agent's process to its end. Model turns, tool
+  calls, the bounds reached and how the run stopped are still read from the log, for
+  people and the graders.
 - **In CI**, one job runs the whole suite with scripted reference runs on every push.
   Live evaluation is a separate workflow started by hand. It takes the harness, the
   graders, the held-out tasks and the configuration from the default branch and only
@@ -1476,11 +1491,16 @@ How this is built:
 
 What this does not give:
 
-- The tokens, the money and the event-log predicates of a run are read from the
-  session log, and the candidate's own code wrote that log. A candidate whose runtime
-  lies in its log is not caught by the harness; that is for the review of 17.4. The
-  hard limit on money in a live run is the vendor's spending limit on the evaluation
-  key.
+- The event-log predicates of a run, and its counts of turns and tool calls, are
+  read from the session log, and the candidate's own code wrote that log. A candidate
+  whose runtime lies in its log is not caught by the harness; that is for the review
+  of 17.4. The hard limit on money in a live run is the vendor's spending limit on the
+  evaluation key.
+- The harness measures tokens, money and time, but the candidate still chooses what
+  its runs send and how long they take, so it still steers those numbers: padding a
+  request adds input tokens, and in a scripted run the process says which reply it
+  is at. Those numbers are therefore not shown to the agent for the held-out tasks
+  (17.3).
 - The prompts and starting files of a held-out task are handed to the candidate's
   process, since it must run them. What is kept from it are the graders and the
   results. Keeping the prompts from leaving rests on that process having no network
@@ -1504,10 +1524,14 @@ records of the unchanged agent and of the candidate, the target metric and the
 `evaluation` settings, to accepted or rejected with every reason.
 
 What the agent is told of the outcome (the verdict) gives numbers for the development
-tasks only. For the held-out tasks it says whether a metric regressed and which, and
-no number: those numbers are measured from the session log the candidate's own code
-wrote, so a candidate could encode a held-out prompt in them (owner's decision of
-2026-12-01, W3 of the security review). People read every number in the result logs.
+tasks only. For the held-out tasks it gives each metric as "within threshold" or
+"regressed", with no number, and a rejection for a held-out regression names the
+metric alone (owner's decision of 2026-12-01, W3 of the security review). The harness
+measures what a run used (17.2), but a candidate still steers those numbers by what
+its runs do, and a number chosen on a held-out run could carry a held-out prompt back
+to the agent. People read every number in the result logs. What is left to the
+agent: whether the change was accepted, which held-out metrics regressed, and, when a
+side has too few held-out runs, the harness's count of them.
 
 - The metrics are the solve rate, and money, tokens and wall time per solved task. A
   per-solved metric divides the total over every run, failed ones included, by the
