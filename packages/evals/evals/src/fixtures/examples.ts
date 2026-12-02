@@ -18,6 +18,8 @@ export function exampleFiles(): readonly ExampleFile[] {
   // Project instructions and the memory index are read at the start of every epoch (C6). AGENTS.md is found by
   // name from the working directory up to /workspace (30.2); the user's /name commands are in /workspace/prompts.
   // The shipped configurations also give the lead role the extension tools (A5).
+  // Turn snapshots (30.4) stay off: the protected regression cases replay recorded logs under the configuration
+  // being evaluated, and expect a message that opens a turn to be followed by the model call, not a snapshot.
   const shipped = {
     ...DEFAULT_EXAMPLE,
     tools: [...DEFAULT_EXAMPLE.tools, ...EXTENSION_TOOLS],

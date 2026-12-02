@@ -69,6 +69,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     lastReply: '',
     instructions: 'NotLoaded',
     unseen: { kind: 'None' },
+    snapshotTurn: 0,
     skills: UNSCOPED,
   };
 }
@@ -410,6 +411,8 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         const existing = topSlots(state);
         const slots: NonEmptyArray<Slot> = isNonEmpty(existing) ? [...existing, added] : [added];
         if (event.ref.purpose === 'AcceptanceCheck') return { ...next, completion: 'Verifying', phase: { kind: 'AwaitingTools', slots } };
+        // Asked once a turn, whatever its answer: a snapshot that failed is not tried again in a loop.
+        if (event.ref.purpose === 'TurnSnapshot') return { ...next, snapshotTurn: state.counters.userTurns, phase: { kind: 'AwaitingTools', slots } };
         return { ...next, todo, instructions: 'Loaded', phase: { kind: 'AwaitingTools', slots } };
       }
       // A re-issued run keeps the calls it already made: they are its replay journal.
@@ -507,6 +510,13 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
 
     case 'layer_changed':
       return { ...next, layer: event.layer, lastSealed: event.sealed };
+
+    case 'workspace_moved':
+      if (event.move.kind === 'Rewound') {
+        // The plan and the edit history were of the turns undone: the files they describe are gone.
+        return { ...next, layer: event.move.layer, lastSealed: event.move.sealed, todo: [], loop: emptyLoopState };
+      }
+      return { ...next, layer: event.move.layer, lastSealed: event.move.sealed };
 
     case 'stopped': {
       // MA3: the agent takes its running children with it, unless it is a root that completed and awaits them.

@@ -3277,12 +3277,48 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
 ### 30.1 A local checkout
 
 - `fwa import <dir> --dir <session>` copies a host directory into a new layer of the
-  session's workspace: files under `.gitignore` are left out, a symbolic link that
-  leaves the tree is refused, and sizes are bounded by configuration.
-- `fwa diff` shows the session's changes against what was imported.
-- `fwa export` writes the changes as a patch that `git apply` accepts, or applies them
-  to a directory the user names.
-- Only the CLI touches the host, on the user's command; the agent never does.
+  session's workspace, under the working directory. A session in a named sandbox
+  (section 28) imports into the sandbox's shared working tree.
+- **What goes in.** Regular files only. `.gitignore` files are read as git reads them:
+  the one at the top and every nested one, each applying under its own directory and
+  after the ones above it, with negation, anchoring, directory-only rules and `**`.
+  `.git` is never copied. A symbolic link that leads out of the directory, or
+  nowhere, refuses the whole import and names it; one that stays inside is left out
+  and listed, as are sockets, devices and pipes. Every file is opened without
+  following links. The limits `project.import.maxFiles`, `maxFileBytes` and
+  `maxTotalBytes` are required configuration; going over one refuses the import and
+  names the setting. Executable bits are not carried.
+- **The record.** The scan lists each file with its size and sha256. The list is
+  stored, and its own sha256 is the import's hash summary. The import is a
+  `workspace_moved` event (`Imported`) on the main agent, with the source directory,
+  the summary, the counts and the layers; the agent gets it as a message, so its
+  next context says what was imported and from where.
+- **Steps.** The move is recorded under the session's store before it starts: the
+  agent's layer is sealed, the files are written into the layer above, each checked
+  against the hash the scan found, then that layer is sealed and kept with a fork
+  of its own, so squashing (6.2) never merges it away. Every layer operation has a
+  key, so a step done twice is done once. A kill before every file is in drops the
+  import on the next start (`ImportAbandoned`, the agent back on the layer it had); a
+  kill after finishes it. The message to the agent and the end of the record are one
+  transaction.
+- `fwa diff` shows the changes under the working directory since the latest import,
+  as a unified diff; `--stat` gives git's summary. Binary files are named, not
+  shown.
+- `fwa export --patch <file>` writes a patch that `git apply` accepts: text as
+  unified diffs, binary files as git's binary patch (a deflated literal with full
+  blob ids), new and deleted files with their modes, unusual paths quoted as git
+  quotes them. It is written one file at a time and never held whole.
+- `fwa export --to <dir>` writes the changes into a directory the user names. It
+  scans that directory with the same rules and compares it with what was imported;
+  if any file changed, was added or was removed since, it writes nothing and lists
+  them. A file that already holds what the export would write is not a change, so
+  an export cut short can be run again. Each file is written to a temporary name
+  and renamed into place.
+- Only the CLI touches the host, on the user's command, and only the paths the
+  command names: under Deno the import gets read access to its directory, `--patch`
+  write access to the patch's directory, and `--to` both on its directory. The
+  agent never reads or writes the host; the code that does is protected
+  (containment).
 
 ### 30.2 Instructions, skills and templates
 
@@ -3354,9 +3390,38 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
 
 ### 30.4 Rewind and goals
 
-- **Rewind.** The user can rewind a session to any earlier turn. Each turn's changes
-  are a diff between layers, shown before rewinding; the rewind is an event, so it is
-  recorded and recoverable like everything else.
+- **Turns.** With `project.turnSnapshots` on (it is off in the shipped examples), each
+  turn of the root agent opens with a snapshot of its workspace, a `TurnSnapshot`
+  tool call the system makes (not the model). A turn's changes are the diff between its snapshot and the next turn's,
+  or the current layer for the last one. `fwa turns` lists the turns, each with its
+  time, its first message, what it changed and whether it was undone; `fwa turns
+  <n>` shows that turn's diff.
+- **Rewind.** `fwa rewind <n>` puts the session back to the start of turn `n`. The
+  agent's layer is sealed first, so the undone turns can still be shown; then an own
+  workspace forks a new layer from turn `n`'s snapshot, and a sandbox's shared
+  working tree is rewound in place, which every session in the sandbox sees, and
+  each is told. The rewind is a `workspace_moved` event (`Rewound`). Context
+  assembly leaves out the events of the undone turns and keeps the rewind, so the
+  model sees the conversation up to turn `n` and a note that it was rewound. Undone
+  turns stay in the log and in `fwa turns`, marked undone; a turn cannot be rewound
+  to twice.
+- **Recovery.** A rewind is recorded before any layer moves and its operations are
+  keyed, like an import. A kill at any step is finished on the next start, before
+  the agent takes a message, and the agent ends on the same layer as an unbroken
+  rewind would leave it.
+- **Who may be running.** A rewind or an import is refused while the root agent is
+  in a turn, waiting on a hook, or has subagents or workflows running or being
+  cancelled; the refusal names them. The user waits for them, or stops the session,
+  and asks again. Nothing is cancelled or rewound under a running child, because a
+  child writes into layers forked from its parent's and would go on from files that
+  no longer exist. While a move runs, the main agent is held: a message sent then
+  waits for it.
+- **Reach.** A turn can be rewound to while the workspace keeps its snapshot. Layers
+  past `filesystem.maxLayerDepth` are merged (6.2); a turn whose snapshot was merged
+  is listed with its changes not known and is refused with that reason.
+- **The protocol.** The client protocol has `Turns`, `TurnDiff` and `Rewind` calls on
+  the channel (the diff cut at 256 KiB, marked incomplete), answered with the same
+  refusals. The UI shows the move as a notice.
 - **Goals.** A root session can be given a goal with acceptance checks. When a turn
   ends with checks failing, the session starts another turn with the failures, within
   its bounds; it stops when the checks and the judge pass or a bound is reached.

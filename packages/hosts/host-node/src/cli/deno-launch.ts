@@ -3,7 +3,7 @@
 // variables that hold its secrets) and on where the session lives, so they are
 // worked out here and not typed by hand:
 //
-//   deno run --no-prompt --allow-read=<file> --allow-run=<path of deno> packages/hosts/host-node/src/cli/deno-launch.ts run|chat|log|serve|record|records|decisions --config <file> --dir <session directory> ...
+//   deno run --no-prompt --allow-read=<file> --allow-run=<path of deno> packages/hosts/host-node/src/cli/deno-launch.ts run|chat|log|serve|record|records|decisions|import|diff|export|turns|rewind --config <file> --dir <session directory> ...
 //
 // This process needs only to read the configuration file and to start the
 // runtime's own binary, as the permissions above say. It does nothing else: it
@@ -25,7 +25,7 @@ import { describeConfigError, parseConfig } from '@fwa/runtime';
 import { inputFilesOf, parseCommandLine } from './cli-main.ts';
 import { parsedArguments } from './usage.ts';
 import { deno } from '../hosts/deno-api.ts';
-import { denoAgentAccess, denoAgentPermissions, denoPolicyPermissions, denoSandboxCommandPermissions } from '../hosts/deno-host.ts';
+import { denoAgentAccess, denoAgentPermissions, denoPolicyPermissions, denoSandboxCommandPermissions, withHostPaths } from '../hosts/deno-host.ts';
 import { sandboxPaths } from '../sandbox/sandbox-paths.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 import { nodeToolRegistry } from '../session/open-session.ts';
@@ -74,7 +74,22 @@ function sessionPermissions(): readonly string[] {
   // `serve` is given the one address it was told to listen on and the variable that holds its token; nothing else is.
   const serving = line.command === 'serve' ? some({ listen: line.serve.listen, tokenVariable: line.serve.tokenEnv }) : none;
   const place = line.sandbox.kind === 'Some' ? some(sandboxPaths(resolve(line.sandbox.value.sandboxes), line.sandbox.value.name)) : none;
-  return denoAgentPermissions(denoAgentAccess(config.value, line.config, inputFilesOf(line), line.directory, serving, place.kind === 'Some' ? some({ directory: place.value.directory, socket: place.value.socket }) : none));
+  const permissions = denoAgentPermissions(denoAgentAccess(config.value, line.config, inputFilesOf(line), line.directory, serving, place.kind === 'Some' ? some({ directory: place.value.directory, socket: place.value.socket }) : none));
+  if (!('project' in line)) return permissions;
+  // `import` reads the directory it names, `export` writes the file or directory it names (30.1); nothing else of the user's.
+  const asked = line.project;
+  switch (asked.kind) {
+    case 'Import':
+      return withHostPaths(permissions, [resolve(asked.from)], []);
+    case 'ExportPatch':
+      return withHostPaths(permissions, [], [dirname(resolve(asked.file))]);
+    case 'ExportTo':
+      return withHostPaths(permissions, [resolve(asked.directory)], [resolve(asked.directory)]);
+    case 'Diff':
+    case 'Turns':
+    case 'Rewind':
+      return permissions;
+  }
 }
 
 async function launch(): Promise<number> {

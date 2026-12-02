@@ -162,6 +162,7 @@ export function parameters(overrides: Partial<AgentParameters> = {}): AgentParam
     workingDirectory: path('/workspace'),
     projectInstructions: [],
     memory: { kind: 'NoMemory' },
+    turnSnapshots: 'Off',
     ...overrides,
   };
 }
