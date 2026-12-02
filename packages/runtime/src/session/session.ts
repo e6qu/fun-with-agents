@@ -61,7 +61,7 @@ import type { ActorRecord, Decisions, Hooks, ModelProvider, PackageInstaller, St
 import { ActorRunner } from './runner.ts';
 import { egressHookGate, hasEgressHooks } from './egress-hooks.ts';
 import type { EvaluationPort } from '../improve/evaluation.ts';
-import { keepRecord, readCounts, readRecords, filedIds } from '../improve/record-book.ts';
+import { keepRecord, readRecords, recordReport } from '../improve/record-book.ts';
 import { createImprovement } from '../improve/service.ts';
 import type { Improvement } from '../improve/service.ts';
 import type { ImproveHost } from '../improve/tools.ts';
@@ -562,13 +562,7 @@ export class Session {
 
   /** Every record this session holds (18.1): how often each was seen, whether it was filed, and the record. One JSON text each. */
   records(): readonly string[] {
-    const { store } = this.deps;
-    const counts = readCounts(store);
-    const filed = filedIds(store);
-    return readRecords(store).map((record) => {
-      const seen = counts.find((entry) => entry.id === record.id);
-      return `{"seen":${String(seen === undefined ? 1 : seen.count)},"filed":${filed.includes(record.id) ? 'true' : 'false'},"record":${selfRecordCodec.encode(record)}}`;
-    });
+    return recordReport(this.deps.store);
   }
 
   /**

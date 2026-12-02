@@ -26,7 +26,12 @@ test('on Deno the launcher makes, lists and stops a named sandbox, and a session
   const made = launch(['sandbox', 'create', 'deno', ...where, '--config', configFile]);
   assert.equal(made.status, 0, made.stderr);
   try {
-    const logged = launch(['log', '--config', configFile, '--dir', join(tempDirectory('deno-sandbox-session'), 'session'), '--sandbox', 'deno', ...where]);
+    // Keeping a record opens the session, and so joins the sandbox; `log` then reads what its log holds.
+    const session = ['--config', configFile, '--dir', join(tempDirectory('deno-sandbox-session'), 'session'), '--sandbox', 'deno', ...where];
+    const record = JSON.stringify({ kind: 'Improvement', summary: 'joined', rationale: 'r', component: 'cli', evidence: '' });
+    const joined = launch(['record', ...session, record]);
+    assert.equal(joined.status, 0, joined.stderr);
+    const logged = launch(['log', ...session]);
     assert.equal(logged.status, 0, logged.stderr);
     assert.match(logged.stdout, /^0\tsandbox_notice\t# sandbox: This session works in sandbox "deno"/);
     const listed = launch(['sandbox', 'list', ...where]);

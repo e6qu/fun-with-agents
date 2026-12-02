@@ -3,8 +3,9 @@
 
 import process from 'node:process';
 import { runCli } from './cli-main.ts';
-import { RELAY_USAGE, relay } from './cli-relay.ts';
-import { SERVE_USAGE, serve } from './cli-serve.ts';
+import { relay } from './cli-relay.ts';
+import { serve } from './cli-serve.ts';
+import { RELAY_USAGE, SERVE_USAGE } from './usage.ts';
 import { nodeHost } from '../hosts/node-host.ts';
 
 if (process.argv[2] === 'relay') {

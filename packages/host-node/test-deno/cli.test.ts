@@ -77,12 +77,25 @@ test('the launcher works out the permissions from the configuration and starts t
   const directory = join(tempDirectory('launch'), 'session');
   // The launcher itself needs only to read the configuration and to start the runtime.
   const own = ['run', '--no-prompt', `--allow-read=${configFile}`, `--allow-run=${host.binary}`, launcher];
+  // `record` opens the session; `log` reads only its store, and refuses a directory that holds none.
+  const missing = spawnSync(host.binary, [...own, 'log', '--config', configFile, '--dir', directory], { env: environment, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /^no session in /);
+  const record = JSON.stringify({ kind: 'Improvement', summary: 's', rationale: 'r', component: 'cli', evidence: '' });
+  const recorded = spawnSync(host.binary, [...own, 'record', '--config', configFile, '--dir', directory, record], { env: environment, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(recorded.status, 0, recorded.stderr);
+  assert.ok(existsSync(join(directory, 'session.sqlite')), 'the session was opened where the command line said');
   const logged = spawnSync(host.binary, [...own, 'log', '--config', configFile, '--dir', directory], { env: environment, encoding: 'utf8', timeout: 60_000 });
   assert.equal(logged.status, 0, logged.stderr);
   assert.equal(logged.stdout, '');
-  assert.ok(existsSync(join(directory, 'session.sqlite')), 'the session was opened where the command line said');
 
+  // A command line the command line does not take is refused by it, with the reason and the whole usage, as on Node.
   const unusable = spawnSync(host.binary, [...own, 'log', '--dir', directory], { env: environment, encoding: 'utf8', timeout: 60_000 });
   assert.equal(unusable.status, 2);
-  assert.match(unusable.stderr, /^usage:/);
+  assert.match(unusable.stderr, /^fwa: `log` needs --config <file>\n\nusage:/);
+  for (const part of ['fwa serve', 'named sandboxes']) assert.ok(unusable.stderr.includes(part), part);
+  const help = spawnSync(host.binary, [...own, '--help'], { env: environment, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /^usage:/);
+  for (const part of ['fwa serve', 'named sandboxes']) assert.ok(help.stdout.includes(part), part);
 });

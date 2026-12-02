@@ -20,7 +20,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { none, some } from '@fwa/core';
 import { describeConfigError, parseConfig } from '@fwa/runtime';
-import { USAGE, parseCommandLine } from './cli-main.ts';
+import { parseCommandLine } from './cli-main.ts';
+import { parsedArguments } from './usage.ts';
 import { deno } from '../hosts/deno-api.ts';
 import { denoAgentAccess, denoAgentPermissions, denoSandboxCommandPermissions } from '../hosts/deno-host.ts';
 import { sandboxPaths } from '../sandbox/sandbox-paths.ts';
@@ -29,16 +30,23 @@ import { nodeToolRegistry } from '../session/open-session.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+/** The permissions of a command line that only prints its usage: none. */
+const NOTHING: readonly string[] = ['--no-prompt'];
+
 /**
  * The permissions of `fwa sandbox` (section 28). For `list`, the sockets are
  * those of the sandboxes in the directory, which this launcher must be
  * allowed to read to find them.
  */
 function sandboxPermissions(): readonly string[] {
-  const { values, positionals } = parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { sandboxes: { type: 'string' }, config: { type: 'string' } } });
+  const parsed = parsedArguments(() =>
+    parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { help: { type: 'boolean', short: 'h' }, sandboxes: { type: 'string' }, config: { type: 'string' } } }),
+  );
+  // The command line itself says what is wrong with arguments it does not take, and prints its usage; it needs nothing to do so.
+  if (!parsed.ok) return NOTHING;
+  const { values, positionals } = parsed.value;
+  if (values.help === true || values.sandboxes === undefined) return NOTHING;
   const [command, name] = positionals;
-  // The command line itself says what is wrong with arguments it does not take; it needs nothing to say so.
-  if (values.sandboxes === undefined) return ['--no-prompt'];
   const sandboxes = resolve(values.sandboxes);
   const names = command === 'list' ? (existsSync(sandboxes) ? readdirSync(sandboxes) : []) : name === undefined ? [] : [name];
   // Only names of sandboxes: anything else in the directory, or a name that would reach out of it, is granted nothing.
@@ -46,24 +54,22 @@ function sandboxPermissions(): readonly string[] {
   return denoSandboxCommandPermissions(resolve(here, '../../../..'), sandboxes, values.config === undefined ? none : some(resolve(values.config)), sockets);
 }
 
-function sessionPermissions(): readonly string[] | undefined {
-  const line = parseCommandLine();
-  if (line.kind === 'None') return undefined;
-  const config = parseConfig(readFileSync(line.value.config, 'utf8'), nodeToolRegistry().descriptors);
+function sessionPermissions(): readonly string[] {
+  const parsed = parseCommandLine(process.argv.slice(2));
+  // Asked for the usage, or given a command line it does not take: the command line prints the usage, with the
+  // reason, as it does on Node, and needs nothing to do so.
+  if (parsed.kind !== 'Line') return NOTHING;
+  const line = parsed.line;
+  const config = parseConfig(readFileSync(line.config, 'utf8'), nodeToolRegistry().descriptors);
   if (!config.ok) throw new Error(describeConfigError(config.error));
-  const { command, listen, tokenEnv, sandbox } = line.value;
   // `serve` is given the one address it was told to listen on and the variable that holds its token; nothing else is.
-  const serving = command === 'serve' && listen.kind === 'Some' && tokenEnv.kind === 'Some' ? some({ listen: listen.value, tokenVariable: tokenEnv.value }) : none;
-  const place = sandbox.kind === 'Some' ? some(sandboxPaths(resolve(sandbox.value.sandboxes), sandbox.value.name)) : none;
-  return denoAgentPermissions(denoAgentAccess(config.value, line.value.config, line.value.directory, serving, place.kind === 'Some' ? some({ directory: place.value.directory, socket: place.value.socket }) : none));
+  const serving = line.command === 'serve' ? some({ listen: line.serve.listen, tokenVariable: line.serve.tokenEnv }) : none;
+  const place = line.sandbox.kind === 'Some' ? some(sandboxPaths(resolve(line.sandbox.value.sandboxes), line.sandbox.value.name)) : none;
+  return denoAgentPermissions(denoAgentAccess(config.value, line.config, line.directory, serving, place.kind === 'Some' ? some({ directory: place.value.directory, socket: place.value.socket }) : none));
 }
 
 async function launch(): Promise<number> {
   const permissions = process.argv[2] === 'sandbox' ? sandboxPermissions() : sessionPermissions();
-  if (permissions === undefined) {
-    process.stderr.write(`${USAGE}\n`);
-    return 2;
-  }
   const args = ['run', ...permissions, resolve(here, 'cli-deno.ts'), ...process.argv.slice(2)];
   const child = new (deno().Command)(deno().execPath(), { args, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' }).spawn();
   // A signal sent to this process alone, as a service manager sends one to stop `serve`, is the command line's to handle.

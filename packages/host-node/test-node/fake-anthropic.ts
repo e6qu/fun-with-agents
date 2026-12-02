@@ -1,0 +1,45 @@
+// Loaded with `node --import` before the command line, for its tests: the far
+// end of the network, in place of the vendor. The command line runs as a user
+// runs it, with the vendor's SDK and the egress proxy; only the connection's
+// other end is scripted. Nothing else is reached.
+//
+// `FWA_FAKE_MODEL` says how the model answers every request:
+// - `say`: "Done.", and the turn ends;
+// - `hang`: not at all, until the request is ended (as stopping a turn ends it).
+// Each request is announced on standard error, so a test knows a turn is under way.
+
+import process from 'node:process';
+
+const ASKED = '# fake model: asked';
+
+const mode = process.env['FWA_FAKE_MODEL'];
+if (mode !== 'say' && mode !== 'hang') throw new Error('FWA_FAKE_MODEL must be "say" or "hang"');
+
+function events(model: string): string {
+  const sent = [
+    { type: 'message_start', message: { id: 'msg_fake', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Done.' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 2 } },
+    { type: 'message_stop' },
+  ];
+  return sent.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
+}
+
+globalThis.fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.host !== 'api.anthropic.com' || url.pathname !== '/v1/messages') throw new Error(`the fake network has nothing at ${url.href}`);
+  process.stderr.write(`${ASKED}\n`);
+  if (mode === 'hang') {
+    const signal = init?.signal;
+    return new Promise((_resolve, reject) => {
+      if (signal === undefined || signal === null) return;
+      signal.addEventListener('abort', () => reject(signal.reason));
+    });
+  }
+  // The answer names the model the request asked for, as the vendor's does.
+  const asked: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+  const model = typeof asked === 'object' && asked !== null && 'model' in asked && typeof asked.model === 'string' ? asked.model : 'unknown';
+  return new Response(events(model), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+};

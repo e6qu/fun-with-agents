@@ -4,7 +4,8 @@
 // First: before any vendor SDK makes a client.
 import './deno-environment.ts';
 import { runCli } from './cli-main.ts';
-import { SERVE_USAGE, serve } from './cli-serve.ts';
+import { serve } from './cli-serve.ts';
+import { SERVE_USAGE } from './usage.ts';
 import { denoHost } from '../hosts/deno-host.ts';
 
 // The launcher grants `serve` the one address it listens on; every other command may listen nowhere.
