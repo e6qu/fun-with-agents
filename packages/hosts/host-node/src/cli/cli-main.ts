@@ -11,7 +11,7 @@ import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { client, parseJson } from '@fwa/codec';
-import { decisionsReport, describeDecisionFailure, none, renderDecisionsReport, some, utf8Decode } from '@fwa/core';
+import { decisionsReport, describeDecisionFailure, none, renderDecisionsReport, some, userLine, utf8Decode } from '@fwa/core';
 import type { AgentEvent, DecisionRecord, Option, StopReason } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
@@ -446,13 +446,15 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
       continue;
     }
     // A line `/name args` is a prompt template (30.2): what it expands to is sent. An unknown one is refused with the list.
-    const expanded = await expandUserCommand(opened.session, said);
-    if (!expanded.ok && expanded.error.kind === 'Refused') {
+    // A line starting `//` is text with one `/` removed.
+    const line = userLine(said);
+    const expanded = line.kind === 'Command' ? await expandUserCommand(opened.session, said) : undefined;
+    if (expanded !== undefined && !expanded.ok && expanded.error.kind === 'Refused') {
       process.stderr.write(`! ${expanded.error.detail}\n`);
       prompt();
       continue;
     }
-    const text = expanded.ok ? expanded.value.text : said;
+    const text = expanded !== undefined && expanded.ok ? expanded.value.text : line.kind === 'Text' ? line.text : said;
     if ((await waitForTurn(() => opened.session.send(text, 'Next'))) === 'Refused') {
       lines.close();
       return finish(refused());

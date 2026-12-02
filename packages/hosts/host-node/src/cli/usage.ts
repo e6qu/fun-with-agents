@@ -25,7 +25,7 @@ A session is open in one process at a time: \`run\`, \`chat\`, \`record\` and
 \`serve\` refuse a session directory another process has open. Ctrl-C stops the
 turn that is running; a second one ends the process (the session resumes where
 it was when it is opened again). In \`chat\`, Ctrl-C at the prompt ends the chat,
-and a line \`/name args\` sends the prompt template \`name\` (promptTemplates).
+and a line \`/name args\` sends the prompt template \`name\` (promptTemplates); \`//\` at the start sends one \`/\` as text.
 
 \`log\`, \`records\` and \`decisions\` only read the session's store: they start
 nothing, resume nothing, join no sandbox, and can be run while another process

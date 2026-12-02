@@ -3202,7 +3202,9 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
     double-quoted run is one), and `$$` is a dollar sign. Too few arguments, or more
     than a template that has no `$ARGUMENTS` uses, is refused.
   - The expanded text is sent as the user's message; the agent never runs a
-    template. An unknown command is refused with the list of commands.
+    template. An unknown command is refused with the list of commands. A line
+    starting `//` is sent as text with one `/` removed, so a message may begin
+    with a slash.
   - The client protocol has `GET commands` and `POST commands` over HTTP, and
     `Commands` and `Command` on the channel and in the browser host's messages.
     `chat` and the web UI send a line that starts with `/name` this way.

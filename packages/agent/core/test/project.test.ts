@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { UNSCOPED, describeDenial, expandTemplate, instructionFilePaths, instructionLabel, narrowScope, parseUserCommand, scopeAllows, splitArguments, textPayload } from '../src/index.ts';
+import { UNSCOPED, describeDenial, expandTemplate, instructionFilePaths, instructionLabel, narrowScope, parseUserCommand, scopeAllows, userLine, splitArguments, textPayload } from '../src/index.ts';
 import type { AgentEvent, Effect, SkillTools, ToolInvocation } from '../src/index.ts';
 import { Driver, TOOLS, descriptor, leadRole, lookup, parameters, path, read, statted, tool, use, write } from './support.ts';
 
@@ -98,4 +98,12 @@ test('30.2: a template takes its arguments as $ARGUMENTS and $1 to $9, and refus
   assert.deepEqual(expandTemplate('review', 'Review $1 against $2.', 'a.ts'), { ok: false, error: '/review takes 2 arguments and was given 1' });
   assert.deepEqual(expandTemplate('status', 'Report the status.', 'extra'), { ok: false, error: '/status takes no arguments and was given 1' });
   assert.deepEqual(expandTemplate('one', 'Look at $1.', 'a b'), { ok: false, error: '/one takes at most 1 argument and was given 2' });
+});
+
+test('30.2: a line starting // is text with one / removed, so a message may begin with a slash', () => {
+  assert.deepEqual(userLine('//tmp is full'), { kind: 'Text', text: '/tmp is full' });
+  assert.deepEqual(userLine('  //review now'), { kind: 'Text', text: '  /review now' });
+  assert.deepEqual(userLine('/review src/a.ts'), { kind: 'Command', command: { name: 'review', args: 'src/a.ts' } });
+  assert.deepEqual(userLine('/workspace/a.ts fails'), { kind: 'Text', text: '/workspace/a.ts fails' });
+  assert.deepEqual(userLine('hello'), { kind: 'Text', text: 'hello' });
 });

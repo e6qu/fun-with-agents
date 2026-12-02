@@ -90,7 +90,8 @@ treats as data. A skill can be a directory with only a `SKILL.md`; its `allowed-
 limits what the agent may call until the turn ends. Each `<name>.md` in
 `/workspace/prompts` (`promptTemplates`) is a command: typing `/name args` at the
 `chat` prompt or in the web client sends the template, with `$ARGUMENTS` or `$1` to
-`$9` filled in, as your message. An unknown command is refused with the list.
+`$9` filled in, as your message. An unknown command is refused with the list; start
+a line with `//` to send it as text beginning with one `/`.
 
 On Deno, a launcher works out the permissions from the configuration and starts the
 same command line with them:

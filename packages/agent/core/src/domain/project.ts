@@ -123,6 +123,22 @@ export function parseUserCommand(line: string): Result<UserCommand, 'NotACommand
 }
 
 /**
+ * What a line the user typed is: a command, or text to send. A line that
+ * starts with `//` is text with the first `/` removed, so a message such as
+ * "/tmp is full" can be sent as "//tmp is full" (30.2).
+ */
+export type UserLine = { readonly kind: 'Command'; readonly command: UserCommand } | { readonly kind: 'Text'; readonly text: string };
+
+export function userLine(line: string): UserLine {
+  if (line.trimStart().startsWith('//')) {
+    const at = line.indexOf('/');
+    return { kind: 'Text', text: line.slice(0, at) + line.slice(at + 1) };
+  }
+  const command = parseUserCommand(line);
+  return command.ok ? { kind: 'Command', command: command.value } : { kind: 'Text', text: line };
+}
+
+/**
  * The arguments, split at white space. A double-quoted run is one argument,
  * without its quotes; `\"` inside it is a quote. An unclosed quote is an error.
  */
