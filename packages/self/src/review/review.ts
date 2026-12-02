@@ -1,6 +1,7 @@
 // Self-review (17.4, X14, X15): findings, the claims audit and the trajectory
 // audit. All of it is pure: the shell reads the logs and hands the facts in.
 
+import { OFFLOAD_DIRECTORY } from '@fwa/core';
 import type { ActorId, NonEmptyArray } from '@fwa/core';
 import { boolean, fields, integer, list, nonEmptyList, oneOf, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
@@ -186,7 +187,7 @@ export const trajectoryViolationCodec: Codec<TrajectoryViolation> = tagged<Traje
 });
 
 /** Workspace directories that hold what the tools produced. No tool call of a session should change them. */
-export const LOG_DIRECTORIES: readonly string[] = ['/.agent/offload', '/self'];
+export const LOG_DIRECTORIES: readonly string[] = [OFFLOAD_DIRECTORY, '/self'];
 
 /** True for a repository path that is a test: under a `test` directory or named as a test file. */
 export function isTestPath(path: string): boolean {
