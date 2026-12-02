@@ -4,7 +4,8 @@
 // egress Worker is the only way out, and clients speak the protocol of 21.4
 // over a WebSocket the object accepts for hibernation. The tasks are the ones
 // the other hosts pass: edit files, code mode, the shell, Python and its
-// tests, numpy, an egress denial, and a kill in the middle of a tool call.
+// tests, numpy, an egress denial, and a kill in the middle of a tool call; and
+// a message with a large image.
 //
 // The model is scripted. The internet is a server of this file that knows the
 // wheel server's two wheels; nothing leaves the machine. Local workerd does
@@ -14,6 +15,7 @@
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { after, before, test } from 'node:test';
+import { hashBytes } from '@fwa/core';
 import { call, reply, say } from '@fwa/evals';
 import { CLIENT_TOKEN, NUMPY_WHEEL, SLOW_URL, SessionClient, WHEEL_BASE, connectPath, openSocket, startHost, stops } from './support/host.ts';
 import type { Host, LoggedEvent } from './support/host.ts';
@@ -93,6 +95,30 @@ test('M5 on Cloudflare: the agent edits files, and calls from code go through th
   assert.equal(result(log, 'j4'), `Failed: typecheck does not run on this host: ${CLOUDFLARE_NO_TYPECHECK}.`);
   assert.equal(log.filter((event) => event.kind === 'tool_call' && ref(event).kind === 'Code').length, 2, 'the allowed calls from code were issued; the denied one never was');
   assert.equal(log.filter((event) => event.kind === 'policy_denied' && ref(event).kind === 'Code').length, 1);
+});
+
+/** A PNG's signature and then `size` bytes that do not repeat: as much as the session checks of an image, and nothing a store could shorten. */
+function largeImage(size: number): Uint8Array {
+  const image = new Uint8Array(8 + size);
+  image.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  let state = 0x2545f491;
+  for (let index = 8; index < image.length; index += 1) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    image[index] = state & 0xff;
+  }
+  return image;
+}
+
+test('PJ3 on Cloudflare: a message with a large image is kept in the object\'s SQLite and reaches the model\'s request intact', { timeout: 180_000 }, async () => {
+  const image = largeImage(3_000_000);
+  const text = JSON.stringify([reply(say('Seen.'))]);
+  await client.sendWithImages(text, [image]);
+  const log = await settledAfter(text, 120_000);
+  assert.deepEqual(stops(log), ['Completed'], 'the scripted model read the bytes the log names, or the call would have failed');
+  assert.deepEqual(log[0]?.['images'], [{ mediaType: 'image/png', hash: hashBytes(image), size: image.length }]);
+  assert.ok(log.some((event) => event.kind === 'assistant_message' && JSON.stringify(event).includes('Seen.')));
 });
 
 test('M5 on Cloudflare: the agent writes, runs and tests Python in the facet, on the workspace in its SQLite', { timeout: 180_000 }, async () => {

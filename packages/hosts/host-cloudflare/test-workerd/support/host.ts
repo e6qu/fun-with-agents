@@ -257,7 +257,12 @@ export class SessionClient {
   }
 
   async send(text: string): Promise<void> {
-    await this.ok({ kind: 'Send', body: JSON.stringify({ text, images: [], priority: 'Next' }) });
+    await this.sendWithImages(text, []);
+  }
+
+  /** Sends a message with image files, as their bytes in base64 (PJ3). */
+  async sendWithImages(text: string, images: readonly Uint8Array[]): Promise<void> {
+    await this.ok({ kind: 'Send', body: JSON.stringify({ text, images: images.map((image) => Buffer.from(image).toString('base64')), priority: 'Next' }) });
   }
 
   /** Every event of the main conversation so far. */

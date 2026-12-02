@@ -3608,7 +3608,10 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
   refusal names the image and the reason.
   - The log records an image as a reference: media type, SHA-256 and size. The bytes
     are stored once, in the store's blob table keyed by the hash, and noted against
-    the actor that used them.
+    the actor that used them. No host moves them elsewhere: on Cloudflare the table
+    is in the agent object's SQLite, with the log, and an image is one value there.
+    A Cloudflare test sends a 3 MB image over the object's socket and checks that
+    the scripted model reads back the bytes the log names.
   - For each request the provider adapter asks the session for the bytes
     (`ModelCallContext.image`) and sends them as the SDK's own content: an `image`
     block with a base64 source for Anthropic, an `input_image` data URL for OpenAI.
