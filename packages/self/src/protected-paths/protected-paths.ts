@@ -23,6 +23,8 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   // existing files the agent's proposals could change unlabelled before; a change to any of
   // them now needs the owner, like a change to the policy.
   { pattern: 'packages/core/src/agent/agent.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  // The counters every bound is checked against: tokens, spend, reservations, model turns and spawns.
+  { pattern: 'packages/core/src/agent/agent-apply.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
   { pattern: 'packages/core/src/control/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
   { pattern: 'packages/core/src/base/brand.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
   { pattern: 'packages/tools/src/registry/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
@@ -97,6 +99,9 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   // The configuration schema and the examples generated from it.
   { pattern: 'packages/runtime/src/config/config.ts', covers: 'configuration schema', agent: 'NeedsOwner' },
   { pattern: 'packages/runtime/src/config/decisions-config.ts', covers: 'configuration schema', agent: 'NeedsOwner' },
+  // The codecs and combinators the configuration is parsed with: changing one changes what the configuration accepts.
+  { pattern: 'packages/codec/src/wire/**', covers: 'configuration schema', agent: 'NeedsOwner' },
+  { pattern: 'packages/codec/src/combinators/**', covers: 'configuration schema', agent: 'NeedsOwner' },
   { pattern: 'examples/**', covers: 'configuration schema', agent: 'NeedsOwner' },
   // The dependency allowlist and lockfiles.
   { pattern: 'package.json', covers: 'dependencies', agent: 'NeedsOwner' },

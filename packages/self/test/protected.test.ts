@@ -40,6 +40,8 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
   const needsOwner = [
     // policy
     'packages/core/src/control/policy.ts',
+    // policy enforcement: the counters the bounds are checked against
+    'packages/core/src/agent/agent-apply.ts',
     // containment
     'packages/workspace-core/src/vfs.ts',
     'packages/workspace-host/src/realm.ts',
@@ -86,6 +88,8 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
     // the configuration schema
     'packages/runtime/src/config/config.ts',
     'examples/config.claude.json',
+    'packages/codec/src/wire/domain.ts',
+    'packages/codec/src/combinators/codec.ts',
     // the dependency allowlist and lockfiles
     'package.json',
     'packages/tools/package.json',
