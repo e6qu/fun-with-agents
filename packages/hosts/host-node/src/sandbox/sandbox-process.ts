@@ -313,7 +313,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   };
 
   const ownedFs = (member: Member, request: FsRequest): Option<FsRequest> => {
-    if (request.kind !== 'Snapshot' && request.kind !== 'Rewind' && request.kind !== 'Fork') return some(request);
+    if (request.kind !== 'Snapshot' && request.kind !== 'SnapshotRetained' && request.kind !== 'Rewind' && request.kind !== 'Fork') return some(request);
     const key = own(member, request.key);
     return key.kind === 'Some' ? some({ ...request, key: key.value }) : none;
   };
@@ -354,7 +354,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
         const value = request.value;
         const shared = tree();
         if (value.kind === 'Seal' && value.layer === shared) return refuse('the working tree a sandbox\'s sessions share is never sealed');
-        if ((value.kind === 'Snapshot' || value.kind === 'Rewind') && value.layer === shared) {
+        if ((value.kind === 'Snapshot' || value.kind === 'SnapshotRetained' || value.kind === 'Rewind') && value.layer === shared) {
           forward(realm, { connection, member, id, body: { kind: 'SharedTree', request: value } }, value.kind === 'Rewind' ? 'SharedRewind' : 'SharedSnapshot', {
             ...plain,
             to: value.kind === 'Rewind' ? some(value.to) : none,

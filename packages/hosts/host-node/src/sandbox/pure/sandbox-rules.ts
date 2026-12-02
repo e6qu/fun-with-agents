@@ -30,13 +30,30 @@ export interface SandboxSettings {
   readonly maxLayerDepth: number;
   readonly pageCacheBytes: number;
   readonly processKillGraceMs: number;
+  /** How the workspace cuts content into chunks (6.2): a session that cut differently would store what it shares differently. */
+  readonly chunking: { readonly minBytes: number; readonly averageBytes: number; readonly maxBytes: number };
 }
 
 /** Each setting in which a session's configuration differs from the sandbox's, said as both are. */
 export function settingsDifferences(sandbox: SandboxSettings, session: SandboxSettings): readonly string[] {
-  const keys: readonly (keyof SandboxSettings)[] = ['workingDirectory', 'maxFileBytes', 'maxLayerDepth', 'pageCacheBytes', 'processKillGraceMs'];
+  const keys: readonly ('workingDirectory' | 'maxFileBytes' | 'maxLayerDepth' | 'pageCacheBytes' | 'processKillGraceMs')[] = [
+    'workingDirectory',
+    'maxFileBytes',
+    'maxLayerDepth',
+    'pageCacheBytes',
+    'processKillGraceMs',
+  ];
   const shown = (value: string | number): string => (typeof value === 'string' ? `"${value}"` : String(value));
-  return keys.filter((key) => sandbox[key] !== session[key]).map((key) => `${key} is ${shown(sandbox[key])} in the sandbox and ${shown(session[key])} in this session's configuration`);
+  const differences = keys
+    .filter((key) => sandbox[key] !== session[key])
+    .map((key) => `${key} is ${shown(sandbox[key])} in the sandbox and ${shown(session[key])} in this session's configuration`);
+  const sizes: readonly ('minBytes' | 'averageBytes' | 'maxBytes')[] = ['minBytes', 'averageBytes', 'maxBytes'];
+  for (const size of sizes) {
+    if (sandbox.chunking[size] !== session.chunking[size]) {
+      differences.push(`chunking.${size} is ${sandbox.chunking[size]} in the sandbox and ${session.chunking[size]} in this session's configuration`);
+    }
+  }
+  return differences;
 }
 
 /** A session as the sessions sharing a sandbox are told of it. */

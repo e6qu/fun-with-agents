@@ -70,6 +70,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     instructions: 'NotLoaded',
     unseen: { kind: 'None' },
     snapshotTurn: 0,
+    turnSnapshotAt: none,
     skills: UNSCOPED,
   };
 }
@@ -412,7 +413,9 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         const slots: NonEmptyArray<Slot> = isNonEmpty(existing) ? [...existing, added] : [added];
         if (event.ref.purpose === 'AcceptanceCheck') return { ...next, completion: 'Verifying', phase: { kind: 'AwaitingTools', slots } };
         // Asked once a turn, whatever its answer: a snapshot that failed is not tried again in a loop.
-        if (event.ref.purpose === 'TurnSnapshot') return { ...next, snapshotTurn: state.counters.userTurns, phase: { kind: 'AwaitingTools', slots } };
+        if (event.ref.purpose === 'TurnSnapshot') {
+          return { ...next, snapshotTurn: state.counters.userTurns, turnSnapshotAt: some(event.at), phase: { kind: 'AwaitingTools', slots } };
+        }
         return { ...next, todo, instructions: 'Loaded', phase: { kind: 'AwaitingTools', slots } };
       }
       // A re-issued run keeps the calls it already made: they are its replay journal.

@@ -155,6 +155,23 @@ On Node 26, from source:
   with SIGKILL at each step of a rewind and of an import, finished or dropped on the
   next start; the command line end to end (`test-node/cli-project.test.ts`), and a
   named sandbox (`sandbox-shared.test.ts`, scenario `project`).
+- Turn snapshot modes, content-defined chunks and retention (6.2, 6.3, 30.4), on every
+  host. `project.turnSnapshots` is `Off`, `EachTurn` or `Interval` with
+  `minIntervalMs`, decided from the logged times of the turn's opening message and of
+  the last snapshot, so a replay decides the same (`core/test/turn-snapshots.test.ts`).
+  `fwa turns` lists every turn, with its snapshot's size, `no snapshot` or
+  `compacted`, and the total; `fwa rewind` to a turn without a snapshot is refused,
+  naming the nearest turns that have one, and to a compacted one with that reason.
+  Files are cut into chunks by a gear hash as FastCDC does (`filesystem.chunking`:
+  min, average and max, required); the workspace layout is at 4, and a layout 3
+  store is chunked again in one transaction when it is opened. A one-line edit in
+  the middle of a 1 MiB file costs its snapshot 58,993 bytes of new chunks against
+  524,272 with the old fixed 256 KiB chunks; of a 4 MiB file, 198,974 against
+  2,097,134. `project.retention` (`keepRecent`, `olderEveryMs`, `maxBytes`, required)
+  compacts older snapshots after each turn snapshot, in one keyed transaction done
+  once, freeing chunks by refcount; kills at each of its steps are tested
+  (`workspace-host/test/node.test.ts`), and the workspace conformance suite covers
+  thinning, the size bound, forks, the description of each snapshot and the upgrade.
 - Another agent's loop with this harness's parts (29.3, 29.4, I3, I5), on Node:
   `fwa mcp serve --config --role --dir` serves one role's tools over MCP on stdio,
   revision 2026-07-28 and the `initialize` handshake of the three before it, each call
@@ -821,8 +838,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   recipient's mailbox entry and the sender's outbox mark together. This relies on
   every actor of a session sharing one store.
 - **Stores carry a layout version** (the session store is at 2, the workspace database
-  at 3: it keeps what a rewind of a shared working tree changed back with its reply). A store written by another version is refused by name; there is no
-  migration yet. The event wire shape is still version 1 and is not frozen before a
+  at 4: chunks cut by content, 6.2). A workspace database of layout 3 is chunked again
+  when it is opened; a store written by any other version is refused by name. The event wire shape is still version 1 and is not frozen before a
   first release.
 - **A new required setting, `acceptanceJudge`**: the lead-tier role whose model
   judges model-judged checks, and the limit on what a judge is shown. The design

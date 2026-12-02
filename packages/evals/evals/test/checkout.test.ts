@@ -22,7 +22,7 @@ import type { ScriptedReply } from '../src/index.ts';
 import { log, mainState, open, readFile, settled, tempDirectory, toolResults, untilKilled } from './support.ts';
 import type { Opened } from './support.ts';
 
-const config = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory', turnSnapshots: 'On' });
+const config = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory', turnSnapshots: { kind: 'EachTurn' } });
 const LIMITS: ImportLimits = { maxFiles: 10_000, maxFileBytes: 16_777_216, maxTotalBytes: 268_435_456 };
 
 function write(root: string, path: string, content: string | Uint8Array): void {
@@ -305,6 +305,55 @@ test('PJ6: each turn is listed with what it changed; a rewind, asked as a client
     const final = await clients.turns();
     assert.deepEqual(final.turns.map((turn) => [turn.turn, turn.state, turn.opening]), [[1, 'Kept', 'First.'], [2, 'Undone', 'Second.'], [3, 'Undone', 'Third.'], [4, 'Kept', 'Fourth.']]);
     assert.deepEqual(final.turns[3]!.changes, { kind: 'Known', files: [{ path: '/workspace/a.txt', change: 'Modified' }, { path: '/workspace/b.txt', change: 'Added' }] });
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('PJ6, 6.3: older turn snapshots are compacted under project.retention; a compacted turn is listed so, and a rewind to it is refused naming the nearest turns that can be gone back to', async () => {
+  const parsed: { project: { retention: unknown } } = JSON.parse(config);
+  // The newest snapshot is kept, and of the older ones only the oldest: every turn falls in the one stretch.
+  // The first turn's snapshot is the base of the agent's chain, which is never merged.
+  parsed.project.retention = { keepRecent: 1, olderEveryMs: 1_000_000_000_000, maxBytes: 1_000_000_000 };
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('a1', 'write_file', { path: 'a.txt', content: 'one\n' })),
+    reply(say('One.')),
+    reply(call('b1', 'write_file', { path: 'b.txt', content: 'two\n' })),
+    reply(say('Two.')),
+    reply(call('c1', 'write_file', { path: 'c.txt', content: 'three\n' })),
+    reply(say('Three.')),
+    reply(call('d1', 'write_file', { path: 'd.txt', content: 'four\n' })),
+    reply(say('Four.')),
+  ]);
+  const opened = await open(tempDirectory('rewind-compacted'), JSON.stringify(parsed), scripted.provider);
+  try {
+    for (const [index, prompt] of ['First.', 'Second.', 'Third.', 'Fourth.'].entries()) {
+      opened.session.send(prompt, 'Next');
+      await stops(opened, index + 1);
+    }
+    const clients = service(opened);
+    const listed = await clients.turns();
+    assert.deepEqual(
+      listed.turns.map((turn) => [turn.turn, turn.snapshot.kind, turn.rewindable]),
+      [
+        [1, 'Held', true],
+        [2, 'Held', true],
+        [3, 'Compacted', false],
+        [4, 'Held', true],
+      ],
+    );
+    for (const turn of listed.turns) {
+      if (turn.snapshot.kind === 'Held') assert.ok(turn.snapshot.bytes >= 0);
+      else assert.deepEqual(turn.changes, { kind: 'NotKnown', reason: 'its snapshot was compacted (project.retention merged it into the snapshot after it)' });
+    }
+    assert.deepEqual(await clients.rewind(3), {
+      ok: false,
+      error: { kind: 'BadRequest', detail: 'turn 3 cannot be gone back to: its snapshot was compacted (project.retention merged it into the snapshot after it); the nearest turns with a snapshot are 2 and 4' },
+    });
+    // A turn whose snapshot is held is still gone back to, with the files of every turn from it on undone.
+    assert.deepEqual(await clients.rewind(2), { ok: true, value: 2 });
+    assert.equal(await readFile(opened, '/workspace/a.txt'), 'one\n');
+    for (const file of ['b.txt', 'c.txt', 'd.txt']) await assert.rejects(readFile(opened, `/workspace/${file}`), /NotFound/);
   } finally {
     await opened.workspace.terminate();
   }

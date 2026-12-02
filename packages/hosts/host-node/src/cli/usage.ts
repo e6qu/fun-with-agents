@@ -94,11 +94,13 @@ latest import, as a unified diff (--stat: a line per file). \`export
 --patch\` writes those changes as a patch that \`git apply\` takes, binary
 files included; \`export --to\` writes them into a directory, and refuses,
 naming the files, when that directory changed since the import.
-\`turns\` lists the session's turns, each with what it changed (with
-project.turnSnapshots "On"); \`turns <turn>\` shows one turn's diff.
+\`turns\` lists the session's turns: each with its snapshot (project.turnSnapshots:
+its size, or "compacted" once project.retention merged it) and what it changed,
+then what the snapshots hold in all; \`turns <turn>\` shows one turn's diff.
 \`rewind <turn>\` puts the files back as they were when that turn started and
-cuts the conversation there; it is refused while a turn, a subagent or a
-workflow of the session is running.
+cuts the conversation there. It is refused for a turn with no snapshot,
+naming the nearest turns that have one, for a compacted turn, and while a
+turn, a subagent or a workflow of the session is running.
 
 Every option is required, apart from those in brackets and --trace. Secrets are read from the environment variables the
 configuration names, by the egress proxy alone.`;

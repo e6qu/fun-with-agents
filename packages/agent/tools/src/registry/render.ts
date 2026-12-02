@@ -77,6 +77,8 @@ export function renderFsReplyForModel(reply: FsReply): Payload {
       return textPayload(changes(reply.changes, 'nothing to merge'));
     case 'Sealed':
       return textPayload(`sealed ${reply.layer}`);
+    case 'SnapshotsDescribed':
+      return textPayload(`${reply.snapshots.length} snapshot${reply.snapshots.length === 1 ? '' : 's'} described`);
     case 'FsFailed':
       return textPayload(describeFsError(reply.error));
   }

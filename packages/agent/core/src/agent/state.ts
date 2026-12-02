@@ -176,6 +176,8 @@ export interface AgentState {
   readonly unseen: { readonly kind: 'None' } | { readonly kind: 'Since'; readonly seq: EventSeq };
   /** The user turn whose opening layer was last sealed (30.4): a root agent seals each turn's once. */
   readonly snapshotTurn: number;
+  /** When the last turn snapshot was asked for, as logged: what `Interval` measures from (30.4). */
+  readonly turnSnapshotAt: Option<Millis>;
   /** The narrowing the skills loaded this turn put on its calls (30.2). It ends with the turn. */
   readonly skills: SkillScope;
 }

@@ -128,6 +128,7 @@ export class Workspace extends DurableObject {
       pageCacheBytes: init.pageCacheBytes,
       maxFileBytes: init.maxFileBytes,
       maxLayerDepth: init.maxLayerDepth,
+      chunking: init.chunking,
     };
     let fs: WorkspaceFs;
     let root: LayerId;

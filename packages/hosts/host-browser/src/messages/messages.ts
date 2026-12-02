@@ -198,6 +198,10 @@ export interface RealmInit {
   readonly pageCacheBytes: number;
   readonly maxFileBytes: number;
   readonly maxLayerDepth: number;
+  /** How the workspace cuts content into chunks (6.2): `filesystem.chunking`, one number each. */
+  readonly chunkMinBytes: number;
+  readonly chunkAverageBytes: number;
+  readonly chunkMaxBytes: number;
   readonly stackBytes: number;
   readonly sitePackages: string;
   readonly workspaceMount: string;
@@ -232,7 +236,7 @@ export function readRealmInitTools(value: unknown): readonly RealmInitTool[] | u
 }
 
 /** The number fields of `RealmInit`, and its text and binary fields, for the realm's own check of what it was given. */
-export const REALM_INIT_NUMBERS = ['pageCacheBytes', 'maxFileBytes', 'maxLayerDepth', 'stackBytes'] as const;
+export const REALM_INIT_NUMBERS = ['pageCacheBytes', 'maxFileBytes', 'maxLayerDepth', 'chunkMinBytes', 'chunkAverageBytes', 'chunkMaxBytes', 'stackBytes'] as const;
 export const REALM_INIT_TEXTS = ['sitePackages', 'workspaceMount'] as const;
 export const REALM_INIT_BINARIES = ['sqliteWasm', 'quickjsWasm', 'pyodideWasm', 'pyodideStdlib', 'pyodideLock', 'typescript'] as const;
 

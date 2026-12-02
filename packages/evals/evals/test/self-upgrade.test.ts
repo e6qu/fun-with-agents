@@ -89,7 +89,9 @@ async function manifestSeen(opened: NodeSession): Promise<Seen> {
   const stored = entry.slice('/self/manifest.json '.length);
   assert.ok(Sha256.is(stored), stored);
   // The file is indented; a build is known by the hash of its manifest as the codec writes it.
-  return { text, manifest, build: { identity: manifest.identity, source: manifest.source.hash, manifest: hashText(selfManifestCodec.encode(manifest)), stored } };
+  // The chunking of the shipped configuration (6.2), which these sessions are opened with.
+  const chunking = some({ minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 });
+  return { text, manifest, build: { identity: manifest.identity, source: manifest.source.hash, manifest: hashText(selfManifestCodec.encode(manifest)), stored, chunking } };
 }
 
 /** Every entry under a directory as the agent sees it, each file with the hash of its content. */

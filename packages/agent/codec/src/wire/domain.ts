@@ -147,6 +147,8 @@ import type {
   SkillTools,
   TypeShape,
   WaitTarget,
+  Retention,
+  SnapshotState,
   WorkspaceMove,
   WorkspaceOpBody,
   WorkspaceResultBody,
@@ -232,6 +234,15 @@ const grepGlob = tagged<Extract<FsRequest, { kind: 'Grep' }>['glob'], 'kind'>('k
   Matching: { pattern: string },
 });
 
+export const retention: Codec<Retention> = fields<Retention>({ keepRecent: integer, olderEveryMs: integer, maxBytes: integer });
+
+const snapshotState: Codec<SnapshotState> = tagged<SnapshotState, 'kind'>('kind', {
+  Held: { bytes: integer },
+  Compacted: {},
+  Merged: {},
+  Gone: {},
+});
+
 export const fsRequest: Codec<FsRequest> = tagged<FsRequest, 'kind'>('kind', {
   Read: { layer: layerId, path: workspacePath, range: readRange },
   Write: { layer: layerId, path: workspacePath, content: payload, mode: writeMode },
@@ -244,6 +255,8 @@ export const fsRequest: Codec<FsRequest> = tagged<FsRequest, 'kind'>('kind', {
   Remove: { layer: layerId, path: workspacePath, recursive: boolean },
   Move: { layer: layerId, from: workspacePath, to: workspacePath },
   Snapshot: { layer: layerId, label: string, key: string },
+  SnapshotRetained: { layer: layerId, label: string, key: string, retention },
+  DescribeSnapshots: { layers: list(layerId) },
   Rewind: { layer: layerId, to: layerId, key: string },
   Fork: { base: layerId, label: string, key: string },
   Diff: { layer: layerId, against: layerId },
@@ -316,6 +329,7 @@ export const fsReply: Codec<FsReply> = tagged<FsReply, 'kind'>('kind', {
   Diffed: { changes: list(fileChange) },
   Merged: { changes: list(fileChange) },
   Sealed: { layer: layerId },
+  SnapshotsDescribed: { snapshots: list(fields({ layer: layerId, state: snapshotState })) },
   FsFailed: { error: fsError },
 });
 
@@ -1151,6 +1165,7 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   instructions: oneOf(['NotLoaded', 'Loaded']),
   unseen: tagged<AgentState['unseen'], 'kind'>('kind', { None: {}, Since: { seq: eventSeq } }),
   snapshotTurn: integer,
+  turnSnapshotAt: optional(millis),
   skills: skillScope,
 });
 
@@ -1199,7 +1214,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
 });
 
 /** The version of the event wire shape (X16). Older logs load through `EVENT_UPGRADES`. */
-export const EVENT_SCHEMA_VERSION = 4;
+export const EVENT_SCHEMA_VERSION = 5;
 
 /**
  * Version 2 adds `skills` to the agent state a checkpoint holds (30.2). A
@@ -1242,10 +1257,23 @@ function addSnapshotTurn(text: string): string {
 }
 
 /**
+ * Version 5 gave the agent's state when the last turn snapshot was asked for
+ * (30.4), which `project.turnSnapshots` "Interval" measures from. A checkpoint
+ * written before then is given none: the next turn is snapshotted as it opens.
+ */
+function addTurnSnapshotAt(text: string): string {
+  const event: unknown = JSON.parse(text);
+  if (typeof event !== 'object' || event === null || !('kind' in event) || event.kind !== 'checkpoint' || !('state' in event)) return text;
+  const state = event.state;
+  if (typeof state !== 'object' || state === null || 'turnSnapshotAt' in state) return text;
+  return JSON.stringify({ ...event, state: { ...state, turnSnapshotAt: null } });
+}
+
+/**
  * Pure upgrade functions, one per past version: each turns the JSON text of an
  * event at version N into the text at version N + 1.
  */
-export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [addSkillScope, addAsides, addSnapshotTurn];
+export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [addSkillScope, addAsides, addSnapshotTurn, addTurnSnapshotAt];
 
 /** The text of a stored event of `version`, upgraded to the current version. */
 export function upgradedEventText(text: string, version: number): string {

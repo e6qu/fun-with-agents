@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 import { Count, LayerId, Millis, textPayload, utf8Decode } from '@fwa/core';
-import { CHUNK_SIZE, MOUNT_PIECE_BYTES, hashContent } from '@fwa/workspace-core';
+import { MOUNT_PIECE_BYTES, hashContent } from '@fwa/workspace-core';
 import { WorkspaceFs } from '../src/index.ts';
 import { openNodeBlockStore } from '../src/fs/node-store.ts';
 import { LARGE, NEW_TREES, bytes, path, pieces, replace, stage, tree } from './staging.ts';
@@ -28,6 +28,7 @@ after(() => {
 });
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const CHUNKING = { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 };
 
 function options(file: string) {
   let layers = 0;
@@ -48,6 +49,7 @@ function options(file: string) {
     pageCacheBytes: 1024 * 1024,
     maxFileBytes: MAX_FILE_BYTES,
     maxLayerDepth: 8,
+    chunking: CHUNKING,
   };
 }
 
@@ -125,8 +127,8 @@ test('X2: a mount is replaced in the base layer although it is sealed, and every
   assert.equal(listed.kind, 'Listed');
   if (listed.kind !== 'Listed') return;
   const hashes = new Map(listed.entries.map((entry) => [entry.path, entry.content.kind === 'FileContent' ? entry.content.hash : 'directory']));
-  assert.equal(hashes.get(path('/self/manifest.json')), hashContent(bytes('new manifest')));
-  assert.equal(hashes.get(path('/self/src/added/b.ts')), hashContent(LARGE), 'also for a file that came in several requests');
+  assert.equal(hashes.get(path('/self/manifest.json')), hashContent(CHUNKING, bytes('new manifest')));
+  assert.equal(hashes.get(path('/self/src/added/b.ts')), hashContent(CHUNKING, LARGE), 'also for a file that came in several requests');
   assert.equal(hashes.get(path('/self/runtime')), 'directory');
 
   // Durable: another opening of the same database sees the same.
@@ -170,14 +172,14 @@ test('X2: a replacement that cannot be made whole is not made at all', () => {
   stage(fs, [small]);
   assert.throws(() => fs.stageFiles([first, second]), /1048577 bytes were given at once; a request may bring 1048576 to a mount/);
   assert.throws(() => fs.commitMounts(), /no replacement of the mounts is under way/);
-  // A piece that is not a file's last holds whole chunks, and each piece starts where the one before it ended.
+  // A piece that is not a file's last holds some bytes, and each piece starts where the one before it ended.
   stage(fs, [small]);
-  assert.throws(() => fs.stageFiles([{ path: path('/self/x'), offset: 0, bytes: new Uint8Array(CHUNK_SIZE - 1), end: 'More' }]), /not a number of whole chunks/);
+  assert.throws(() => fs.stageFiles([{ path: path('/self/x'), offset: 0, bytes: new Uint8Array(0), end: 'More' }]), /a piece of \/self\/x that is not its last holds no bytes/);
   stage(fs, [small]);
-  assert.throws(() => fs.stageFiles([{ path: path('/self/x'), offset: CHUNK_SIZE, bytes: new Uint8Array(1), end: 'Last' }]), /a piece of \/self\/x starts at 262144, and 0 bytes of it were given/);
+  assert.throws(() => fs.stageFiles([{ path: path('/self/x'), offset: 5, bytes: new Uint8Array(1), end: 'Last' }]), /a piece of \/self\/x starts at 5, and 0 bytes of it were given/);
   // A file whose end never came stops the commit.
   stage(fs, [small]);
-  fs.stageFiles([{ path: path('/self/x'), offset: 0, bytes: new Uint8Array(CHUNK_SIZE), end: 'More' }]);
+  fs.stageFiles([{ path: path('/self/x'), offset: 0, bytes: new Uint8Array(1000), end: 'More' }]);
   assert.throws(() => fs.commitMounts(), /\/self\/x was not given to its end/);
   unchanged();
   // Nothing is staged without a replacement having been started.
@@ -234,7 +236,7 @@ for (const dieAt of ['staged', 'before-commit'] as const) {
     assert.equal(read(after, root, '/tools/old.d.ts'), 'old stub');
     // What was staged is dropped when the workspace is opened, its content with it, and cannot be committed now.
     assert.equal(count(file, 'SELECT COUNT(*) FROM entries WHERE layer_id = 0'), 0);
-    assert.equal(count(file, 'SELECT COUNT(*) FROM entry_chunks WHERE layer_id = 0'), 0);
+    assert.equal(count(file, 'SELECT COUNT(*) FROM file_chunks WHERE layer_id = 0'), 0);
     assert.equal(count(file, 'SELECT COUNT(*) FROM chunks'), chunksBefore);
     assert.throws(() => after.commitMounts(), /no replacement of the mounts is under way/);
     // And the job can be done again from the start.

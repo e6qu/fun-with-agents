@@ -5,6 +5,7 @@
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { wasiToolPins } from '@fwa/wasm-tools';
+import type { Chunking } from '@fwa/workspace-core';
 import type { RealmOptions } from './realm-options.ts';
 import { QUICKJS_STACK_BYTES, SITE_PACKAGES } from '../session/assemble-session.ts';
 import { repoRoot } from '../session/self-sources.ts';
@@ -14,6 +15,7 @@ export interface RealmSettings {
   readonly pageCacheBytes: number;
   readonly maxFileBytes: number;
   readonly maxLayerDepth: number;
+  readonly chunking: Chunking;
   /** Where the agent works; Python sees it as its working directory. */
   readonly workingDirectory: string;
 }
@@ -36,6 +38,7 @@ export function realmOptionsFor(database: string, settings: RealmSettings): Real
     pageCacheBytes: settings.pageCacheBytes,
     maxFileBytes: settings.maxFileBytes,
     maxLayerDepth: settings.maxLayerDepth,
+    chunking: settings.chunking,
     stackBytes: QUICKJS_STACK_BYTES,
     ...realmBinaries(),
     sitePackages: SITE_PACKAGES,

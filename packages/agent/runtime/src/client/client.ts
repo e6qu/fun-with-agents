@@ -310,7 +310,9 @@ export class ClientService {
         at: view.at,
         opening: view.opening,
         state: view.state,
-        rewindable: view.state === 'Kept' && view.start.kind === 'Some',
+        rewindable: view.state === 'Kept' && view.snapshot.kind === 'Held',
+        snapshot: view.snapshot,
+        through: view.through,
         changes: view.changes.ok
           ? {
               kind: 'Known',

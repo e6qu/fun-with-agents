@@ -16,7 +16,14 @@ import { SandboxNotices, makeSandbox, sandboxPaths, sandboxRealmStarter, sandbox
 import { none } from '@fwa/core';
 
 const CLI = join(import.meta.dirname, '../src/cli/cli.ts');
-const SETTINGS = { workingDirectory: '/workspace', maxFileBytes: 64 * 1024 * 1024, maxLayerDepth: 16, pageCacheBytes: 8 * 1024 * 1024, processKillGraceMs: 2_000 };
+const SETTINGS = {
+  workingDirectory: '/workspace',
+  maxFileBytes: 64 * 1024 * 1024,
+  maxLayerDepth: 16,
+  pageCacheBytes: 8 * 1024 * 1024,
+  processKillGraceMs: 2_000,
+  chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
+};
 
 /** What another user gets when it connects to `socket`: "connected", or the error code. */
 function connectAs(uid: number, socket: string): string {

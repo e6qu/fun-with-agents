@@ -176,6 +176,7 @@ run(
         pageCacheBytes: 8 * 1024 * 1024,
         maxFileBytes: 64 * 1024 * 1024,
         maxLayerDepth: 16,
+        chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
         stackBytes: 256 * 1024,
         quickjsWasm: quickjsPath,
         python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },

@@ -19,7 +19,14 @@ import { nodeHost } from '../src/index.ts';
 import { REALM_LINE, SANDBOX_LINE, SANDBOX_PROTOCOL, fromSandbox, makeSandbox, sandboxPaths, sandboxStatus, startSandbox, toSandbox } from '../src/sandbox/sandbox.ts';
 import type { FromSandbox, ToSandbox } from '../src/sandbox/sandbox.ts';
 
-const SETTINGS = { workingDirectory: '/workspace', maxFileBytes: 64 * 1024 * 1024, maxLayerDepth: 16, pageCacheBytes: 8 * 1024 * 1024, processKillGraceMs: 2_000 };
+const SETTINGS = {
+  workingDirectory: '/workspace',
+  maxFileBytes: 64 * 1024 * 1024,
+  maxLayerDepth: 16,
+  pageCacheBytes: 8 * 1024 * 1024,
+  processKillGraceMs: 2_000,
+  chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
+};
 
 /** One connection to the sandbox's socket, and every line it has been sent. */
 class RawClient {

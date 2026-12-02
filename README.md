@@ -114,11 +114,39 @@ node packages/hosts/host-node/src/cli/cli.ts export --patch changes.patch --conf
 node packages/hosts/host-node/src/cli/cli.ts export --to ~/code/app --config examples/config.claude.json --dir ./session
 ```
 
-With `"turnSnapshots": "On"` in the configuration's `project` section (the examples
-have it off), each turn of the session starts with a snapshot of its files. `turns`
-lists the turns with what each changed, `turns <n>` shows that turn's diff, and
-`rewind <n>` puts the files and the conversation back to the start of turn `n`. A
-rewind is refused while a turn, a subagent or a workflow of the session is running:
+`turnSnapshots` in the configuration's `project` section says when a turn of the
+session starts with a snapshot of its files. The examples have it off. To snapshot
+every turn, or a turn that starts at least ten minutes after the last snapshot:
+
+```json
+"turnSnapshots": { "kind": "EachTurn" },
+"turnSnapshots": { "kind": "Interval", "minIntervalMs": 600000 },
+```
+
+`retention`, in the same section, keeps the snapshots from piling up: the newest
+`keepRecent` are kept as they are, the older ones are thinned to one in each
+`olderEveryMs`, and the oldest are merged while all of them hold more than
+`maxBytes`. The examples keep 8, then one an hour, within 1 GiB:
+
+```json
+"retention": { "keepRecent": 8, "olderEveryMs": 3600000, "maxBytes": 1073741824 },
+```
+
+Files are stored in chunks cut by their content, so a snapshot after a small edit
+stores only the chunks around it. Their lengths are `chunking` in the `filesystem`
+section, in bytes, powers of two with min < average < max:
+
+```json
+"chunking": { "minBytes": 16384, "averageBytes": 65536, "maxBytes": 262144 },
+```
+
+`turns` lists the turns, each with its snapshot's size (or `no snapshot`, or
+`compacted` once retention merged it) and what it changed, then what the snapshots
+hold in all; `turns <n>` shows that turn's diff, and `rewind <n>` puts the files and
+the conversation back to the start of turn `n`. A rewind to a turn without a
+snapshot is refused, naming the nearest turns that have one; a rewind to a compacted
+turn is refused with that reason; and a rewind is refused while a turn, a subagent
+or a workflow of the session is running:
 
 ```bash
 node packages/hosts/host-node/src/cli/cli.ts turns --config examples/config.claude.json --dir ./session

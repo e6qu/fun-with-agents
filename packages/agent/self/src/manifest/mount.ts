@@ -3,8 +3,8 @@
 // installed. Pure: a host lists the workspace, writes to it and keeps the log.
 
 import { err } from '@fwa/core';
-import type { Identity, Millis, Sha256, WorkspacePath } from '@fwa/core';
-import { fields, integer, literal, parseError, parseJson, tagged, wire } from '@fwa/codec';
+import type { Identity, Millis, Option, Sha256, WorkspacePath } from '@fwa/core';
+import { fields, integer, literal, optional, parseError, parseJson, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { buildIdentityCodec as identity } from './manifest.ts';
 
@@ -71,6 +71,12 @@ export interface BuildRef {
    * without making its text again, which is several megabytes.
    */
   readonly stored: Sha256;
+  /**
+   * How the workspace cut content into chunks when `stored` was worked out
+   * (6.2): the same bytes cut otherwise have another hash. None in a record
+   * made before chunks were cut by their content.
+   */
+  readonly chunking: Option<{ readonly minBytes: number; readonly averageBytes: number; readonly maxBytes: number }>;
 }
 
 /** What the mounts held before a build's content was installed. */
@@ -103,7 +109,13 @@ export const selfEventCodec: Codec<SelfInstalled> = fields<SelfInstalled>({
   kind: literal('self_installed'),
   seq: integer,
   at: wire.millis,
-  build: fields<BuildRef>({ identity, source: wire.sha256, manifest: wire.sha256, stored: wire.sha256 }),
+  build: fields<BuildRef>({
+    identity,
+    source: wire.sha256,
+    manifest: wire.sha256,
+    stored: wire.sha256,
+    chunking: optional(fields({ minBytes: integer, averageBytes: integer, maxBytes: integer })),
+  }),
   replaced: tagged<Replaced, 'kind'>('kind', {
     Nothing: {},
     Build: { identity, source: wire.sha256 },

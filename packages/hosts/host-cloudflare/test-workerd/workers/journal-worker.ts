@@ -18,14 +18,16 @@ import { plainStore } from './plain-store.ts';
 
 declare const scheduler: { readonly wait: (ms: number) => Promise<void> };
 
-const CHUNK = 256 * 1024;
+/** The largest chunk: writes and truncations reach a few of them in, where chunks are cut and merged. */
+const CHUNK = 128 * 1024;
+const CHUNKING = { minBytes: 8_192, averageBytes: 32_768, maxBytes: CHUNK };
 
 const names = conformanceCases(() => {
   throw new Error('listing the cases makes no store');
 }).map((entry) => entry.name);
 
 /** A small cache, so that what a program writes reaches the database well before it commits. */
-const OPTIONS = { pageCacheBytes: 2 * CHUNK, maxFileBytes: 16 * 1024 * 1024, maxLayerDepth: 8 };
+const OPTIONS = { pageCacheBytes: 4 * CHUNK, maxFileBytes: 16 * 1024 * 1024, maxLayerDepth: 8, chunking: CHUNKING };
 
 function path(text: string): WorkspacePath {
   const parsed = WorkspacePath.parse(text);

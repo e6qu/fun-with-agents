@@ -27,6 +27,7 @@ export function workspaceOptions(directory: string, prelude: string, overrides: 
       pageCacheBytes: 8 * 1024 * 1024,
       maxFileBytes: 64 * 1024 * 1024,
       maxLayerDepth: 16,
+      chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
       stackBytes: 256 * 1024,
       quickjsWasm: join(repoRoot, 'packages/sandbox/wasm-tools/dist/quickjs.wasm'),
       python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },

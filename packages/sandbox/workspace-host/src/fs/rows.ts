@@ -3,12 +3,17 @@
 
 import { LayerId, Millis, none, Sha256, some, WorkspacePath } from '@fwa/core';
 import type { Option } from '@fwa/core';
-import { CHUNK_SIZE, LayerKey } from '@fwa/workspace-core';
-import type { StoredEntry } from '@fwa/workspace-core';
+import { LayerKey } from '@fwa/workspace-core';
+import type { ChunkRow, Chunking, StoredEntry } from '@fwa/workspace-core';
 
 import type { SqlRow } from './block-store.ts';
 
-export const SCHEMA_VERSION = '3';
+/**
+ * The layout version. 4 (content-defined chunks, design 6.2) replaced 3, whose
+ * chunks were 256 KiB each in `entry_chunks`; a store of version 3 is chunked
+ * again when it is opened (`upgrade.ts`).
+ */
+export const SCHEMA_VERSION = '4';
 
 /**
  * `layers.id` is the storage key that `entries.layer_id` refers to; the
@@ -17,6 +22,32 @@ export const SCHEMA_VERSION = '3';
  * `entries.parent` is the directory a path is in, for listing. `entries.hash`
  * is the file's content hash, NULL while it has yet to be computed.
  */
+/**
+ * The tables version 4 added, which `upgrade.ts` also makes in a store of
+ * version 3. `file_chunks` is a file's chunk list: its bytes `[start, start +
+ * length)` are chunk `hash`. It is indexed by hash so that what a snapshot
+ * holds beyond its ancestors can be counted (6.3). `merged_layers` names the
+ * layers merged away, so that a turn whose snapshot went can say why;
+ * `compactions` records each compaction under its key, in the transaction
+ * that does it (O4).
+ */
+export const FILE_CHUNKS_SCHEMA: readonly string[] = [
+  `CREATE TABLE file_chunks (
+     layer_id INTEGER NOT NULL,
+     path TEXT NOT NULL,
+     start INTEGER NOT NULL,
+     length INTEGER NOT NULL,
+     hash TEXT NOT NULL,
+     PRIMARY KEY (layer_id, path, start)
+   ) WITHOUT ROWID`,
+  `CREATE INDEX file_chunks_by_hash ON file_chunks(hash, layer_id)`,
+  `CREATE TABLE merged_layers (
+     public_id TEXT PRIMARY KEY,
+     cause TEXT NOT NULL CHECK (cause IN ('Retention', 'Depth'))
+   ) WITHOUT ROWID`,
+  `CREATE TABLE compactions (key TEXT PRIMARY KEY, merged INTEGER NOT NULL) WITHOUT ROWID`,
+];
+
 export const SCHEMA: readonly string[] = [
   `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID`,
   `CREATE TABLE layers (
@@ -41,14 +72,8 @@ export const SCHEMA: readonly string[] = [
      PRIMARY KEY (layer_id, path)
    ) WITHOUT ROWID`,
   `CREATE INDEX entries_by_parent ON entries(parent, path, layer_id)`,
-  `CREATE TABLE entry_chunks (
-     layer_id INTEGER NOT NULL,
-     path TEXT NOT NULL,
-     seq INTEGER NOT NULL,
-     hash TEXT NOT NULL,
-     PRIMARY KEY (layer_id, path, seq)
-   ) WITHOUT ROWID`,
   `CREATE TABLE chunks (hash TEXT PRIMARY KEY, data BLOB NOT NULL, refcount INTEGER NOT NULL)`,
+  ...FILE_CHUNKS_SCHEMA,
   // What was answered to each keyed layer operation, so that one asked again is answered the same and done once (O4).
   // `dropped` holds layer ids separated by spaces.
   `CREATE TABLE replies (
@@ -69,10 +94,15 @@ export const SCHEMA: readonly string[] = [
    ) WITHOUT ROWID`,
 ];
 
-export const META: readonly (readonly [string, string])[] = [
-  ['schema_version', SCHEMA_VERSION],
-  ['chunk_size', String(CHUNK_SIZE)],
-];
+/** What `meta` holds for a store chunked with `chunking`. */
+export function metaFor(chunking: Chunking): readonly (readonly [string, string])[] {
+  return [
+    ['schema_version', SCHEMA_VERSION],
+    ['chunk_min_bytes', String(chunking.minBytes)],
+    ['chunk_average_bytes', String(chunking.averageBytes)],
+    ['chunk_max_bytes', String(chunking.maxBytes)],
+  ];
+}
 
 function corrupt(what: string): Error {
   return new Error(`workspace database is corrupt: ${what}`);
@@ -155,7 +185,17 @@ export interface LayerRow {
   readonly createdAt: Millis;
 }
 
-export const LAYER_COLUMNS = 'id, public_id, parent_id, sealed, label, created_at';
+export const CHUNK_ROW_COLUMNS = 'start, length, hash';
+
+/** A row of `file_chunks` selected as `CHUNK_ROW_COLUMNS`, from column `index` on. */
+export function chunkRowAt(row: SqlRow, index: number): ChunkRow {
+  const start = intAt(row, index);
+  const length = intAt(row, index + 1);
+  if (start < 0 || length <= 0) throw corrupt(`a chunk row covers ${length} bytes from ${start}`);
+  return { start, length, hash: hashAt(row, index + 2) };
+}
+
+export const LAYER_COLUMNS ='id, public_id, parent_id, sealed, label, created_at';
 
 export function parseLayer(row: SqlRow): LayerRow {
   const id = textAt(row, 1);

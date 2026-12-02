@@ -107,6 +107,7 @@ async function main(init: RealmInit, appOrigin: string, send: (id: number, body:
     pageCacheBytes: init.pageCacheBytes,
     maxFileBytes: init.maxFileBytes,
     maxLayerDepth: init.maxLayerDepth,
+    chunking: { minBytes: init.chunkMinBytes, averageBytes: init.chunkAverageBytes, maxBytes: init.chunkMaxBytes },
   };
   let fs: WorkspaceFs;
   let root: LayerId;

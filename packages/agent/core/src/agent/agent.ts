@@ -21,7 +21,7 @@ import type { AgentParameters, BoundName, LoopPattern } from '../domain/params.t
 import { memoryIndexPath, planFilePath } from '../domain/params.ts';
 import { hashText, jsonPayload, payloadHash, payloadSize, textPayload } from '../base/payload.ts';
 import type { Payload } from '../base/payload.ts';
-import { childParameters, findRole } from '../domain/params.ts';
+import { childParameters, findRole, turnSnapshotDue } from '../domain/params.ts';
 import { authorize, invocationAccess, mayWrite, programAccess } from '../control/policy.ts';
 import { scopeAllows } from '../domain/project.ts';
 import { describeDenial } from '../control/policy-types.ts';
@@ -393,12 +393,15 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
    * agent's own snapshots, so it is asked again after a crash (O4).
    */
   function snapshotTurn(tx: Tx): boolean {
-    if (parameters.turnSnapshots === 'Off' || parameters.task.kind !== 'Root') return false;
+    if (parameters.task.kind !== 'Root') return false;
     if (tx.state.snapshotTurn === tx.state.counters.userTurns) return false;
+    if (!turnSnapshotDue(parameters.turnSnapshots, tx.state.counters.userTurnStartedAt, tx.state.turnSnapshotAt)) return false;
     const id = effectId(tx.state.seq, 'fs');
     const op: FileOp = { kind: 'Snapshot', label: `turn ${tx.state.counters.userTurns}` };
     emit(tx, { kind: 'tool_call', effect: id, ref: { kind: 'System', purpose: 'TurnSnapshot', index: 0 }, invocation: { kind: 'File', tool: SYSTEM_WRITE, op } });
-    push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Snapshot', layer: tx.state.layer, label: op.label, key: id }, render: 'ForModel' } });
+    // Retained: once the snapshot is taken, the workspace compacts the older ones under the same key (6.3).
+    const request: FsRequest = { kind: 'SnapshotRetained', layer: tx.state.layer, label: op.label, key: id, retention: parameters.retention };
+    push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request, render: 'ForModel' } });
     return true;
   }
 
@@ -1200,6 +1203,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'Forked':
       case 'Diffed':
       case 'Sealed':
+      case 'SnapshotsDescribed':
       case 'FsFailed':
         return [];
     }

@@ -21,6 +21,7 @@ export const sandboxSettings: Codec<SandboxSettings> = fields<SandboxSettings>({
   maxLayerDepth: integer,
   pageCacheBytes: integer,
   processKillGraceMs: integer,
+  chunking: fields({ minBytes: integer, averageBytes: integer, maxBytes: integer }),
 });
 
 /** What a session or the command line sends the sandbox process. */

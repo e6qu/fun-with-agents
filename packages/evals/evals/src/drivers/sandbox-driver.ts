@@ -311,7 +311,7 @@ const scenarios: { readonly [name: string]: () => Promise<void> } = {
 
   // 30.1, 30.4: an import into a session in a named sandbox goes into the shared tree; a rewind rewinds it for every member.
   project: async () => {
-    const turns = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory', turnSnapshots: 'On' });
+    const turns = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory', turnSnapshots: { kind: 'EachTurn' } });
     const shared = await namedSandbox('project', turns);
     const source = place('host');
     writeFileSync(join(source, 'notes.txt'), 'from the host\n');

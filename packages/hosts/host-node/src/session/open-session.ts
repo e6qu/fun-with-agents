@@ -141,6 +141,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
           pageCacheBytes: config.filesystem.pageCacheBytes,
           maxFileBytes: config.filesystem.maxFileBytes,
           maxLayerDepth: config.filesystem.maxLayerDepth,
+          chunking: config.filesystem.chunking,
           workingDirectory: config.workingDirectory,
         }),
         prelude,
