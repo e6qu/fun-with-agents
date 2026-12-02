@@ -1742,6 +1742,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     time of the last turn snapshot, and an older checkpoint is upgraded with none.
   - A `/self` build record made before this change has no chunking, and the build is
     mounted again on the next start.
+  - The budget check still fails on the browser's agent Worker heap: 4.06 MiB against
+    its limit of 3.94 (103%), from 4.04 MiB before this change; the turn and snapshot
+    records add about 0.02 MiB. The baselines were not recorded again.
 
 ## Not verified for observability
 
