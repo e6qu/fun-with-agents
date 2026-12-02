@@ -14,9 +14,16 @@ export interface ExampleFile {
 }
 
 export function exampleFiles(): readonly ExampleFile[] {
-  // Project instructions and the memory index are read at the start of every epoch (C6).
+  // Project instructions and the memory index are read at the start of every epoch (C6). AGENTS.md is found by
+  // name from the working directory up to /workspace (30.2); the user's /name commands are in /workspace/prompts.
   // The shipped configurations also give the lead role the extension tools (A5).
-  const shipped = { ...DEFAULT_EXAMPLE, tools: [...DEFAULT_EXAMPLE.tools, ...EXTENSION_TOOLS], projectInstructions: ['/workspace/AGENTS.md', '/memory/MEMORY.md'] };
+  const shipped = {
+    ...DEFAULT_EXAMPLE,
+    tools: [...DEFAULT_EXAMPLE.tools, ...EXTENSION_TOOLS],
+    projectInstructions: ['/memory/MEMORY.md'],
+    instructionFiles: { kind: 'WalkUp', names: ['AGENTS.md'], root: '/workspace' },
+    promptTemplates: { kind: 'Directory', path: '/workspace/prompts' },
+  } as const;
   // A decision model (section 27) at the hosted service: three decision hooks and the judge's first question, all in
   // "Shadow". Their thresholds are placeholders: fit them on recorded runs with `fwa decisions` before any is set to "Act".
   const shadow: ExampleDecisionMode = { kind: 'Shadow' };

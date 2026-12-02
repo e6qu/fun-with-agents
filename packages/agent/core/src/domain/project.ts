@@ -94,6 +94,12 @@ export function scopeAllows(scope: SkillScope, tool: string): boolean {
 
 // --- prompt templates -------------------------------------------------------------------------
 
+/**
+ * Where prompt templates are kept (30.2): none, or a workspace directory whose
+ * `<name>.md` files are the commands `/name`.
+ */
+export type PromptTemplates = { readonly kind: 'None' } | { readonly kind: 'Directory'; readonly path: WorkspacePath };
+
 /** A user command: `/name` and what follows it. */
 export interface UserCommand {
   readonly name: string;

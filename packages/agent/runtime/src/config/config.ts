@@ -4,8 +4,10 @@
 // part of it and are out of the agent's reach: nothing in the core's closed
 // sets of messages, effects or tools carries a change to them (L3).
 
-import { WorkspacePath, err, ok } from '@fwa/core';
+import { WorkspacePath, err, instructionFilePaths, isInstructionFileName, ok } from '@fwa/core';
 import type {
+  InstructionFiles,
+  PromptTemplates,
   AgentParameters,
   CompactionSettings,
   Count,
@@ -383,11 +385,19 @@ export interface ExtensionSettings {
   readonly extensions: ExtensionsConfig;
 }
 
+/** Working on a project (30.2, PJ2): nothing is looked for unless it is named here. */
+export interface ProjectSettings {
+  /** Instruction files found by name, walking up from the working directory; read like `projectInstructions`, after them. */
+  readonly instructionFiles: InstructionFiles;
+  /** The directory of prompt templates, the user's `/name` commands. */
+  readonly promptTemplates: PromptTemplates;
+}
+
 /** What `fwa relay` takes: the egress settings and the browser settings. */
 export interface RelaySettings extends EgressSettings, BrowserSettings {}
 
 /** The session's configuration: every section. */
-export interface Config extends PolicySettings, EgressSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings {}
+export interface Config extends PolicySettings, EgressSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings, ProjectSettings {}
 
 function scope<T>(item: Codec<T>): Codec<Scope<T>> {
   return tagged<Scope<T>, 'kind'>('kind', { Any: {}, Only: { values: nonEmptyList(item) } });
@@ -662,6 +672,17 @@ const improvementFields: FieldCodecs<ImprovementSettings> = { selfImprovement, e
 
 const extensionFields: FieldCodecs<ExtensionSettings> = { extensions };
 
+const instructionFileName: Codec<string> = refine(
+  string,
+  (text) => (isInstructionFileName(text) ? ok(text) : err({ brand: 'InstructionFileName', expected: 'one plain file name, such as AGENTS.md', found: text.slice(0, 80) })),
+  (text) => text,
+);
+
+const projectFields: FieldCodecs<ProjectSettings> = {
+  instructionFiles: tagged<InstructionFiles, 'kind'>('kind', { None: {}, WalkUp: { names: nonEmptyList(instructionFileName), root: wire.workspacePath } }),
+  promptTemplates: tagged<PromptTemplates, 'kind'>('kind', { None: {}, Directory: { path: wire.workspacePath } }),
+};
+
 /** The realm settings alone: the file `fwa sandbox create` takes. */
 export const realmSettingsCodec: Codec<RealmSettings> = fields<RealmSettings>(realmFields);
 
@@ -684,6 +705,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   ...contextFields,
   ...improvementFields,
   ...extensionFields,
+  ...projectFields,
 });
 
 /**
@@ -826,6 +848,36 @@ function checkDelegatedEgress(config: Config): readonly string[] {
  * Checks that cannot be expressed by the shape alone. `manifest` is the host's
  * own tool list (P7); the tools of MCP servers are named by the configuration itself.
  */
+/** The instruction files are found by rules that give each file once (30.2). */
+function checkProject(config: Config): readonly string[] {
+  const files = config.instructionFiles;
+  if (files.kind === 'None') return [];
+  const problems: string[] = [];
+  const names = new Set<string>();
+  for (const name of files.names) {
+    if (names.has(name)) problems.push(`instructionFiles names "${name}" twice`);
+    names.add(name);
+  }
+  const walked = instructionFilePaths(config.workingDirectory, files);
+  if (!walked.ok) return [...problems, `instructionFiles: ${walked.error}`];
+  // A file both listed and walked to would be read twice, under two places in the order.
+  for (const path of walked.value) {
+    if (config.projectInstructions.includes(path)) problems.push(`${path} is in projectInstructions and is also found by instructionFiles; name it in one of them`);
+  }
+  return problems;
+}
+
+/**
+ * Every instruction file an agent reads at the start of an epoch: those listed
+ * in `projectInstructions`, then those the walk finds, outermost first (30.2).
+ */
+export function instructionPaths(config: Config): readonly WorkspacePath[] {
+  const walked = instructionFilePaths(config.workingDirectory, config.instructionFiles);
+  // `parseConfig` refuses a walk that does not resolve.
+  if (!walked.ok) throw new Error(`instructionFiles: ${walked.error}`);
+  return [...config.projectInstructions, ...walked.value];
+}
+
 function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readonly string[] {
   const problems: string[] = [];
   const remote = config.extensions.mcp.servers.flatMap((server) => server.tools.map((tool) => tool.name));
@@ -870,6 +922,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   problems.push(...checkDelegatedEgress(config));
   problems.push(...checkSelfImprovement(config));
   problems.push(...checkDecisions(config));
+  problems.push(...checkProject(config));
   const hookNames = new Set<string>();
   for (const hook of config.hooks) {
     if (hookNames.has(hook.name)) problems.push(`hook "${hook.name}" is defined twice`);
@@ -1122,7 +1175,7 @@ export function agentParameters(config: Config, manifest: readonly ToolDescripto
     processLimits: config.processLimits,
     layer: placement.layer,
     workingDirectory: config.workingDirectory,
-    projectInstructions: config.projectInstructions,
+    projectInstructions: instructionPaths(config),
     memory: config.memory,
   };
 }

@@ -631,6 +631,11 @@ export class Session {
     return this.deps.identity;
   }
 
+  /** Where the user's prompt templates are kept (30.2): `project/templates.ts` reads them for chat and for clients. */
+  promptTemplates(): Config['promptTemplates'] {
+    return this.deps.config.promptTemplates;
+  }
+
   /** The kind of the conversation `actor`, when this session has one by that name (21.4). */
   conversationKind(actor: ActorId): Option<'Agent' | 'Workflow' | 'Directory'> {
     if (actor === DIRECTORY) return some('Directory');
