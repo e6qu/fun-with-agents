@@ -43,7 +43,7 @@ const JUDGE_SYSTEM = [
 /** The request for one judged check. It has no tools: the judge reads and answers. */
 export function assembleJudgeRequest(input: JudgeInput): ModelRequest {
   const items: ContextItem[] = [
-    { kind: 'User', text: `The task was:\n${input.objective}\n\nThe acceptance criterion "${input.name}":\n${input.criterion}` },
+    { kind: 'User', text: `The task was:\n${input.objective}\n\nThe acceptance criterion "${input.name}":\n${input.criterion}`, images: [] },
     { kind: 'Data', label: 'the answer the task gave', content: textPayload(input.answer === '' ? '(the task gave no answer)' : input.answer) },
   ];
   const notes: string[] = [];
@@ -64,7 +64,7 @@ export function assembleJudgeRequest(input: JudgeInput): ModelRequest {
     }
   }
   const tail = input.files.length === 0 ? ['The task changed no files.'] : notes;
-  items.push({ kind: 'User', text: [...tail, `Does the result meet the criterion "${input.name}"?`].join('\n') });
+  items.push({ kind: 'User', text: [...tail, `Does the result meet the criterion "${input.name}"?`].join('\n'), images: [] });
   return { model: input.model, purpose: 'Judge', tools: [], system: JUDGE_SYSTEM, items, injected: [] };
 }
 

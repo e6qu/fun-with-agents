@@ -15,8 +15,9 @@ import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { after, before, test } from 'node:test';
 import { call, reply, say } from '@fwa/evals';
-import { CLIENT_TOKEN, NUMPY_WHEEL, SLOW_URL, SessionClient, WHEEL_BASE, openSocket, startHost, stops } from './support/host.ts';
+import { CLIENT_TOKEN, NUMPY_WHEEL, SLOW_URL, SessionClient, WHEEL_BASE, connectPath, openSocket, startHost, stops } from './support/host.ts';
 import type { Host, LoggedEvent } from './support/host.ts';
+import { sessionTicket } from '../src/agent/session-ticket.ts';
 
 let host: Host;
 let client: SessionClient;
@@ -190,7 +191,7 @@ async function bareSocket(session: string, messages: readonly string[]): Promise
 
 test('21.4 on Cloudflare: a client must present the token first; without it, or from another origin, nothing is read and nothing is opened (second review, W8)', { timeout: 180_000 }, async () => {
   const before = (await client.log()).length;
-  const send = JSON.stringify({ id: 1, call: { kind: 'Send', body: JSON.stringify({ text: 'from nobody', priority: 'Next' }) } });
+  const send = JSON.stringify({ id: 1, call: { kind: 'Send', body: JSON.stringify({ text: 'from nobody', images: [], priority: 'Next' }) } });
   const session = JSON.stringify({ id: 2, call: { kind: 'Session' } });
   // No Hello: the call is not answered and the socket is closed as a policy violation.
   assert.deepEqual(await bareSocket('m5', [send, session]), { closed: 1008, received: [] });
@@ -234,9 +235,10 @@ test('21.4 on Cloudflare: at most sixteen sockets wait for their token, the upgr
   try {
     // One more is refused before the handshake.
     await assert.rejects(openSocket(host.origin(), 'waiting'), /could not connect to the session waiting/);
+    const path = await connectPath('waiting');
     const refused = await new Promise<number>((resolve, reject) => {
-      const target = new URL(`${host.origin()}/sessions/waiting/connect`);
-      const asked = request({ host: target.hostname, port: target.port, path: target.pathname, headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' } });
+      const target = new URL(`${host.origin()}${path}`);
+      const asked = request({ host: target.hostname, port: target.port, path: `${target.pathname}${target.search}`, headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' } });
       asked.on('response', (response) => {
         response.resume();
         resolve(response.statusCode ?? 0);
@@ -260,6 +262,55 @@ test('21.4 on Cloudflare: at most sixteen sockets wait for their token, the upgr
   } finally {
     for (const entry of waiting) entry.socket.close();
   }
+});
+
+/** The status an upgrade to `path` is answered with, when it is not upgraded: what the Worker refuses it with. */
+function upgradeStatus(path: string, headers: { readonly [name: string]: string }): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    const target = new URL(`${host.origin()}${path}`);
+    const asked = request({
+      host: target.hostname,
+      port: target.port,
+      path: `${target.pathname}${target.search}`,
+      headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', ...headers },
+    });
+    asked.on('response', (response) => {
+      response.resume();
+      resolve(response.statusCode ?? 0);
+    });
+    asked.on('upgrade', (response, socket) => {
+      socket.destroy();
+      resolve(response.statusCode ?? 0);
+    });
+    asked.on('error', reject);
+    asked.end();
+  });
+}
+
+test('21.4 on Cloudflare: the Worker names no Durable Object for a request without the ticket of its session, so a caller without the token creates none (third review, browser)', { timeout: 60_000 }, async () => {
+  const objects = async (): Promise<{ readonly named: readonly string[]; readonly reached: number }> => (await (await fetch(`${host.origin()}/test/objects`)).json()) as { named: string[]; reached: number };
+  const before = await objects();
+  const ticketOf = async (session: string): Promise<string> => new URL(`http://x${await connectPath(session)}`).searchParams.get('ticket') ?? '';
+  // No ticket, a ticket that is not one, a ticket of another session, and one made with another token.
+  assert.equal(await upgradeStatus('/sessions/stranger-one/connect', {}), 401);
+  assert.equal(await upgradeStatus('/sessions/stranger-two/connect?ticket=AAAA', {}), 401);
+  assert.equal(await upgradeStatus('/sessions/stranger-three/connect?ticket=%2B%2F%3D', {}), 401);
+  assert.equal(await upgradeStatus(`/sessions/stranger-four/connect?ticket=${await ticketOf('m5')}`, {}), 401);
+  assert.equal(await upgradeStatus(`/sessions/stranger-five/connect?ticket=${await sessionTicket('another-token-another-token-another-token', 'stranger-five')}`, {}), 401);
+  // With its ticket, but no upgrade, or from another origin; and an address that names no session.
+  assert.equal((await fetch(`${host.origin()}${await connectPath('stranger-six')}`)).status, 426);
+  assert.equal(await upgradeStatus(await connectPath('stranger-seven'), { origin: 'https://attacker.example' }), 403);
+  assert.equal(await upgradeStatus('/sessions/../connect', {}), 404);
+  assert.equal(await upgradeStatus('/elsewhere', {}), 404);
+  // Not one of them reached the namespace: no name was made into an id, and no object was sent a request.
+  assert.deepEqual(await objects(), before);
+
+  // With its ticket, the upgrade reaches the session's object: what is counted does count.
+  const socket = await openSocket(host.origin(), 'counted');
+  socket.close();
+  const after = await objects();
+  assert.equal(after.reached, before.reached + 1);
+  assert.deepEqual(after.named, [...new Set([...before.named, 'counted'])].sort());
 });
 
 test('21.4 on Cloudflare: a binary message is answered by closing with 1003, and a call that does not parse by closing with 1008, so that the client does not wait for an answer (third review, S2)', { timeout: 60_000 }, async () => {

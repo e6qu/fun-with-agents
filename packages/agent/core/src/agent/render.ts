@@ -7,6 +7,8 @@ import type { Sha256, ToolName } from '../base/brand.ts';
 import type { ToolDescriptor, ToolInvocation, ToolSourceStyle, FileOp } from '../domain/tools.ts';
 import type { FsError, Program } from '../domain/workspace.ts';
 import { describeProtectedChange } from '../control/protected-zones.ts';
+import { patchPaths } from '../domain/patch.ts';
+import type { FilePatch } from '../domain/patch.ts';
 import type { TypeShape } from '../base/shape.ts';
 import { toHex } from '../base/bytes.ts';
 import { sha256Bytes } from '../base/sha256.ts';
@@ -51,6 +53,12 @@ export function describeFsError(error: FsError): string {
       return `read-only mount: ${error.path}`;
     case 'ProtectedPath':
       return describeProtectedChange(error);
+    case 'NotReadBeforeWrite':
+      return `refused: ${error.path} exists and you have not read it in this layer. Read it with read_file first, then make the change.`;
+    case 'ChangedSinceRead':
+      return `refused: ${error.path} has changed since you read it (read as ${error.read.slice(0, 12)}, now ${error.current.slice(0, 12)}). Read it again with read_file, then make the change.`;
+    case 'PatchFailed':
+      return `the patch was not applied, no file was changed: hunk ${error.hunk} of ${error.path} does not apply (${error.detail})`;
   }
 }
 
@@ -105,6 +113,8 @@ export function describeProgram(program: Program): string {
       return `plugin ${program.module}, tool ${program.tool}:\n${program.input}`;
     case 'Tests':
       return `tests of the checkout at ${program.root}:\n${program.files.join('\n')}`;
+    case 'Typecheck':
+      return program.target.kind === 'Files' ? `TypeScript type check of:\n${program.target.files.join('\n')}` : `TypeScript type check of the project ${program.target.tsconfig}`;
     case 'Wasi':
       return `${describeCommandLine(program.tool, program.args)}${program.stdin === '' ? '' : `\nwith standard input:\n${program.stdin}`}`;
   }
@@ -170,6 +180,8 @@ function fileOpText(op: FileOp): string {
       return `Write|${op.path}|${op.mode}|${op.content.mediaType}|${toHex(sha256Bytes(op.content.bytes))}`;
     case 'Edit':
       return `Edit|${op.path}|${op.occurrence}|${hashText(op.find)}|${hashText(op.replace)}`;
+    case 'Patch':
+      return `Patch|${op.files.map((file) => patchPaths(file).join('>')).join(',')}|${hashText(op.files.map(patchDigest).join('\n'))}`;
     case 'List':
       return `List|${op.path}|${op.depth}`;
     case 'Glob':
@@ -193,6 +205,15 @@ function fileOpText(op: FileOp): string {
     case 'MergeChild':
       return `MergeChild|${op.child}`;
   }
+}
+
+/** A file patch as text for hashing: every hunk line with its marker, so equal patches hash equally. */
+function patchDigest(patch: FilePatch): string {
+  const lines = patch.hunks.flatMap((hunk) => [
+    `@@${hunk.oldStart},${hunk.oldCount},${hunk.newStart},${hunk.newCount}`,
+    ...hunk.lines.map((line) => `${line.kind === 'Context' ? ' ' : line.kind === 'Remove' ? '-' : '+'}${line.newline ? '' : '\\'}${line.text}`),
+  ]);
+  return `${patch.kind}|${patchPaths(patch).join('>')}|${lines.join('\n')}`;
 }
 
 function payloadDigest(payload: Payload): string {

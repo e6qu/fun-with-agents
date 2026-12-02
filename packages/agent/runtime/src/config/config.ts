@@ -4,7 +4,7 @@
 // part of it and are out of the agent's reach: nothing in the core's closed
 // sets of messages, effects or tools carries a change to them (L3).
 
-import { WorkspacePath, err, instructionFilePaths, isInstructionFileName, none, ok, patternProblem, some } from '@fwa/core';
+import { IMAGE_MEDIA_TYPES, WorkspacePath, err, instructionFilePaths, isInstructionFileName, none, ok, patternProblem, some } from '@fwa/core';
 import type {
   InstructionFiles,
   PromptTemplates,
@@ -20,6 +20,7 @@ import type {
   HostName,
   HttpsUrl,
   Identity,
+  ImageMediaType,
   LayerId,
   LoopChecks,
   LoopThreshold,
@@ -365,6 +366,12 @@ export interface RealmSettings {
   readonly processKillGraceMs: Count;
   readonly filesystem: { readonly pageCacheBytes: Count; readonly maxFileBytes: Count; readonly maxLayerDepth: Count };
   readonly workingDirectory: WorkspacePath;
+  /**
+   * How long a named sandbox's process runs with no session joined before it
+   * stops itself (section 28). Nothing else ends a sandbox nobody uses: it was
+   * started detached, and outlives every command and session.
+   */
+  readonly sandboxIdleStopMs: Count;
 }
 
 /** What the agents are told besides the conversation, and who judges their work. */
@@ -395,6 +402,22 @@ export interface ImprovementSettings {
 /** MCP servers and plugins (section 25). */
 export interface ExtensionSettings {
   readonly extensions: ExtensionsConfig;
+}
+
+/** How `chat` tells the user a turn has ended (30.3): not at all, with the terminal's bell, or by running a command of the host's. */
+export type TurnEndNotice = { readonly kind: 'None' } | { readonly kind: 'Bell' } | { readonly kind: 'Command'; readonly argv: NonEmptyArray<string> };
+
+/** The model-facing tools of 30.3: images, the type checker, and the notice at the end of a turn. */
+export interface ToolSettings {
+  /**
+   * Images in user messages and from `read_file` (PJ3). A type left out is
+   * refused in a message and read as a binary file; the size bounds what is
+   * stored and sent.
+   */
+  readonly images: { readonly mediaTypes: NonEmptyArray<ImageMediaType>; readonly maxBytes: Count; readonly maxPerMessage: Count };
+  /** `typecheck`: how many files one check may load, how many diagnostics it returns, and the program's limits. */
+  readonly typecheck: { readonly maxFiles: Count; readonly maxDiagnostics: Count; readonly wallMs: Count; readonly memoryBytes: Count };
+  readonly turnEndNotice: TurnEndNotice;
 }
 
 /** Working on a project (30.1, 30.2, 30.4, PJ2): nothing is looked for unless it is named here. */
@@ -429,7 +452,7 @@ export interface RelaySettings extends EgressSettings, BrowserSettings, Observab
 export interface SandboxFileSettings extends RealmSettings, ObservabilitySettings {}
 
 /** The session's configuration: every section. */
-export interface Config extends PolicySettings, EgressSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings, ProjectSettings, ObservabilitySettings {}
+export interface Config extends PolicySettings, EgressSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings, ToolSettings, ProjectSettings, ObservabilitySettings {}
 
 function scope<T>(item: Codec<T>): Codec<Scope<T>> {
   return tagged<Scope<T>, 'kind'>('kind', { Any: {}, Only: { values: nonEmptyList(item) } });
@@ -690,6 +713,7 @@ const realmFields: FieldCodecs<RealmSettings> = {
   processKillGraceMs: wire.count,
   filesystem: fields({ pageCacheBytes: wire.count, maxFileBytes: wire.count, maxLayerDepth: wire.count }),
   workingDirectory: wire.workspacePath,
+  sandboxIdleStopMs: wire.count,
 };
 
 const contextFields: FieldCodecs<ContextSettings> = {
@@ -704,6 +728,12 @@ const contextFields: FieldCodecs<ContextSettings> = {
 const improvementFields: FieldCodecs<ImprovementSettings> = { selfImprovement, evaluation: evaluationSettings };
 
 const extensionFields: FieldCodecs<ExtensionSettings> = { extensions };
+
+const toolFields: FieldCodecs<ToolSettings> = {
+  images: fields({ mediaTypes: nonEmptyList(oneOf(IMAGE_MEDIA_TYPES)), maxBytes: wire.count, maxPerMessage: wire.count }),
+  typecheck: fields({ maxFiles: wire.count, maxDiagnostics: wire.count, wallMs: wire.count, memoryBytes: wire.count }),
+  turnEndNotice: tagged<TurnEndNotice, 'kind'>('kind', { None: {}, Bell: {}, Command: { argv: nonEmptyList(string) } }),
+};
 
 const instructionFileName: Codec<string> = refine(
   string,
@@ -751,6 +781,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   ...contextFields,
   ...improvementFields,
   ...extensionFields,
+  ...toolFields,
   ...projectFields,
   ...observabilityFields,
 });
@@ -1031,6 +1062,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
     if (injected.query.cursor.kind === 'Some') problems.push(`injectedFacts: the query "${injected.name}" has a cursor; a configured query starts from the beginning`);
   }
   if (config.facts.maxPatterns < 1 || config.facts.maxDepth < 1 || config.facts.maxResults < 1) problems.push('facts: every limit must be at least 1');
+  problems.push(...checkRealmSettings(config));
   if (config.offloadPreviewBytes > config.offloadBytes) problems.push('offloadPreviewBytes may not exceed offloadBytes');
   // A program is ended by its own limit, then by the host; only after both may its effect be given up on.
   // A file operation can wait behind a running program for as long, so its deadline has the same floor.
@@ -1041,6 +1073,15 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   if (config.deadlines.workspaceOp <= longestProgram) {
     problems.push(`deadlines.workspaceOp (${config.deadlines.workspaceOp} ms) must be greater than processLimits.wallMs + processKillGraceMs (${longestProgram} ms): a file operation can wait behind a running program`);
   }
+  // A type check is a program run for a tool call: it ends by its own limit, then by the host, before the call is given up on.
+  const { typecheck } = config;
+  if (typecheck.maxFiles < 1 || typecheck.maxDiagnostics < 1 || typecheck.wallMs < 1 || typecheck.memoryBytes < 1) problems.push('typecheck: every limit must be at least 1');
+  const longestCheck = typecheck.wallMs + config.processKillGraceMs;
+  if (config.deadlines.runTool <= longestCheck) problems.push(`deadlines.runTool (${config.deadlines.runTool} ms) must be greater than typecheck.wallMs + processKillGraceMs (${longestCheck} ms)`);
+  if (config.deadlines.workspaceOp <= longestCheck) {
+    problems.push(`deadlines.workspaceOp (${config.deadlines.workspaceOp} ms) must be greater than typecheck.wallMs + processKillGraceMs (${longestCheck} ms): a file operation can wait behind a type check`);
+  }
+  if (config.images.maxPerMessage < 1 || config.images.maxBytes < 1) problems.push('images: every limit must be at least 1');
   return problems;
 }
 
@@ -1165,9 +1206,15 @@ function parseSections<T>(codec: Codec<T>, part: string, keys: readonly string[]
   return ok(parsed.value);
 }
 
+/** What the realm settings must be, in a session's configuration and in the file `fwa sandbox create` takes. */
+function checkRealmSettings(settings: RealmSettings): readonly string[] {
+  // A sandbox that stopped as it started could never be joined.
+  return settings.sandboxIdleStopMs < 1_000 ? [`sandboxIdleStopMs is ${String(settings.sandboxIdleStopMs)}; it must be at least 1000 (a second)`] : [];
+}
+
 /** The realm settings alone, as `fwa sandbox create` is given them. */
 export function parseRealmSettings(text: string): Result<SandboxFileSettings, ConfigError> {
-  return parseSections(realmSettingsCodec, 'realm settings', REALM_SECTIONS, () => [], text);
+  return parseSections(realmSettingsCodec, 'realm settings', REALM_SECTIONS, checkRealmSettings, text);
 }
 
 /** The egress and browser settings alone, as `fwa relay` is given them, checked as the session's parser checks them. */
@@ -1178,7 +1225,13 @@ export function parseRelaySettings(text: string): Result<RelaySettings, ConfigEr
 
 /** The realm settings of a session's configuration, as the file `fwa sandbox create` takes. */
 export function realmSettingsJson(config: SandboxFileSettings): string {
-  return realmSettingsCodec.encode({ processKillGraceMs: config.processKillGraceMs, filesystem: config.filesystem, workingDirectory: config.workingDirectory, observability: config.observability });
+  return realmSettingsCodec.encode({
+    processKillGraceMs: config.processKillGraceMs,
+    filesystem: config.filesystem,
+    workingDirectory: config.workingDirectory,
+    sandboxIdleStopMs: config.sandboxIdleStopMs,
+    observability: config.observability,
+  });
 }
 
 /** The egress and browser settings of a session's configuration, as the file `fwa relay` takes. */

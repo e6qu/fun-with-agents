@@ -46,6 +46,9 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/hosts/host-node/src/mcp/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
   // What the code indexers are given to read: the files the agent's programs could read, no more.
   { pattern: 'packages/agent/tools/src/facts/facts-index.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  // Which paths an `apply_patch` changes, and which of them it must find present (PJ4, PJ5): policy checks each with its reach,
+  // and the read-before-write guard covers the ones present. A patch that named fewer paths than it changes would pass both.
+  { pattern: 'packages/agent/core/src/domain/patch.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
   // The tests that check containment and what `fwa policy` shows: a change that weakened one would hide a broken boundary.
   { pattern: 'packages/hosts/host-node/test*/containment.test.ts', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/test*/realm-python-escape.test.ts', covers: 'containment', agent: 'NeedsOwner' },
@@ -67,6 +70,8 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/hosts/host-node/src/realm/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/hosts/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/cli/deno-launch.ts', covers: 'containment', agent: 'NeedsOwner' },
+  // The turn-end notice starts a program of the host's, outside every sandbox (30.3).
+  { pattern: 'packages/hosts/host-node/src/cli/turn-end.ts', covers: 'containment', agent: 'NeedsOwner' },
   // A named sandbox's process starts the shared realm confined, and its socket is the boundary between sessions (section 28).
   { pattern: 'packages/hosts/host-node/src/sandbox/**', covers: 'containment', agent: 'NeedsOwner' },
   // A local checkout (30.1, 30.4): the only code that reads or writes the user's own directories, and the moves of the workspace under the agent.

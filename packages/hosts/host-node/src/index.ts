@@ -5,6 +5,7 @@ export * from './hosts/node-host.ts';
 export * from './hosts/deno-host.ts';
 export * from './realm/node-workspace.ts';
 export * from './realm/realm-options.ts';
+export * from './realm/typescript-files.ts';
 export * from './session/open-session.ts';
 export * from './evaluation/local.ts';
 export * from './evaluation/evaluators.ts';

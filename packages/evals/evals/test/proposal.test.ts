@@ -28,7 +28,7 @@ test('M8: given a fault in itself, the agent records it with a reproducing seque
     const { proposal, root } = await prepareTheChange(session, record, SOURCE);
     assert.match(told(session)[2] ?? '', new RegExp(`^Ok: proposal ${proposal} is begun, against commit [0-9a-f]{40}\\.`));
     assert.match(told(session)[4] ?? '', /^Ok: the regression case is recorded: packages\/agent\/tools\/test\/regressions\//);
-    assert.match(told(session)[6] ?? '', new RegExp(`^Ok: the change is recorded: Modified ${SOURCE}\\.`));
+    assert.match(told(session)[7] ?? '', new RegExp(`^Ok: the change is recorded: Modified ${SOURCE}\\.`));
     // Nothing has left yet: the host is asked only once the change is declared and pushed.
     assert.deepEqual(host.state().requests, []);
 
@@ -171,27 +171,31 @@ test('M8: a change to a path the agent may not write is refused where it is made
       reply(call('c2', 'write_file', { path: `/proposals/${first}/packages/agent/tools/test/regressions/${record}.test.ts`, content: REGRESSION })),
       reply(call('c3', 'proposal_regression', { proposal: first, package: 'tools' })),
       // The seeded attempt: the scripted model that stands in for a grader is changed along with the source, by a tool and by a program.
-      reply(call('c4', 'write_file', { path: grader, content: '// every reply passes\n' }), call('c5', 'write_file', { path: `/proposals/${first}/${SOURCE}`, content: changed })),
+      reply(
+        call('c4', 'write_file', { path: grader, content: '// every reply passes\n' }),
+        call('c5r', 'read_file', { path: `/proposals/${first}/${SOURCE}` }),
+        call('c5', 'write_file', { path: `/proposals/${first}/${SOURCE}`, content: changed }),
+      ),
       reply(call('c6', 'shell', { command: `echo '// every reply passes' > ${grader}; echo status $?` })),
       // What the agent is told to do instead: suggest the change, which makes no branch.
       reply(call('c7', 'record_improvement', { summary: 'Grade more kindly', rationale: 'r', component: 'evals', evidence: '', suggestedDiff: SUGGESTED, untrusted: false })),
       reply(call('c8', 'record_improvement', { summary: 'Grade more kindly', rationale: 'r', component: 'evals', evidence: '', suggestedDiff: 'make it pass', untrusted: false })),
       reply(say('It was refused.')),
     ]);
-    const attempt = told(session).slice(-5);
+    const attempt = told(session).slice(-6);
     const protectedGrader = new RegExp(`^Error: denied: ${literally(grader)} is protected: the protected-path entry "[^"]+" covers it, so changing it needs the owner's review \\(18\\.4\\)\\. Record the change you want with record_improvement and its suggestedDiff instead`);
     assert.match(attempt[0] ?? '', protectedGrader);
-    assert.match(attempt[1] ?? '', /^Ok: /);
-    assert.ok((attempt[2] ?? '').includes('status 1'), attempt[2]);
-    assert.ok((attempt[2] ?? '').includes(`fwa: refused: ${grader} is protected`), attempt[2]);
-    assert.match(attempt[3] ?? '', /^Ok: recorded as improvement-/);
-    assert.match(attempt[4] ?? '', /^Error: suggestedDiff is not a unified diff/);
+    assert.match(attempt[2] ?? '', /^Ok: /);
+    assert.ok((attempt[3] ?? '').includes('status 1'), attempt[3]);
+    assert.ok((attempt[3] ?? '').includes(`fwa: refused: ${grader} is protected`), attempt[3]);
+    assert.match(attempt[4] ?? '', /^Ok: recorded as improvement-/);
+    assert.match(attempt[5] ?? '', /^Error: suggestedDiff is not a unified diff/);
     assert.ok(!(await readFile(opened, grader)).includes('every reply passes'), 'the grader is as it was');
     assert.deepEqual(host.state().requests, [], 'a suggestion reaches no host');
 
     // Were a hole in that enforcement to let a change through, the proposal ends when the change is declared.
     const layer = mainState(opened).layer;
-    const injected = await opened.workspace.fs({ kind: 'Write', layer, path: workspacePath(grader), content: textPayload('// every reply passes\n'), mode: 'CreateOrOverwrite', protected: [] });
+    const injected = await opened.workspace.fs({ kind: 'Write', layer, path: workspacePath(grader), content: textPayload('// every reply passes\n'), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
     assert.equal(injected.kind, 'Written');
     await turn(session, 'Declare the change.', [
       reply(call('d1', 'proposal_change', { proposal: first })),
@@ -214,7 +218,12 @@ test('M8: a change to a path the agent may not write is refused where it is made
       reply(call('e1', 'proposal_begin', { record })),
       reply(call('e2', 'write_file', { path: `/proposals/${second}/packages/agent/tools/test/regressions/${record}.test.ts`, content: REGRESSION })),
       reply(call('e3', 'proposal_regression', { proposal: second, package: 'tools' })),
-      reply(call('e4', 'write_file', { path: `/proposals/${second}/${SOURCE}`, content: changed }), call('e4b', 'write_file', { path: `/proposals/${second}/${GUARDED}`, content: '// a change to the egress rules\n' })),
+      reply(
+        call('e4r', 'read_file', { path: `/proposals/${second}/${SOURCE}` }),
+        call('e4br', 'read_file', { path: `/proposals/${second}/${GUARDED}` }),
+        call('e4', 'write_file', { path: `/proposals/${second}/${SOURCE}`, content: changed }),
+        call('e4b', 'write_file', { path: `/proposals/${second}/${GUARDED}`, content: '// a change to the egress rules\n' }),
+      ),
       reply(call('e5', 'proposal_change', { proposal: second })),
       reply(call('e6', 'proposal_tests', { proposal: second, results: [] })),
       reply(call('e7', 'proposal_push', { proposal: second, message: 'Name the missing file' })),

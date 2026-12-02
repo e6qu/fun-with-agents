@@ -219,8 +219,9 @@ test('an indexer still running when its call is given up on records nothing afte
   const hurried = JSON.parse(config);
   // Less than the compiler takes to load in the sandbox.
   hurried.deadlines.runTool = 150;
-  // A tool call's deadline must outlast a plugin call and its kill (D21): make those shorter still.
+  // A tool call's deadline must outlast a plugin call, a type check and their kill (D21): make those shorter still.
   hurried.extensions.plugins.wallMs = 10;
+  hurried.typecheck.wallMs = 10;
   hurried.processKillGraceMs = 100;
   const marker = call('q1', 'facts_query', { patterns: [{ subject: file('/workspace/a.ts'), predicate: 'indexed_by', object: '?indexer' }], include: 'All' });
   const script = scriptedProvider('anthropic', [

@@ -13,6 +13,7 @@ import type { ProgramAccess } from '../domain/workspace.ts';
 import { protectedChange, protectedZones } from './protected-zones.ts';
 import type { ChangeReach, ProtectedChange } from './protected-zones.ts';
 import type { Option } from '../base/result.ts';
+import { patchExistingPaths, patchPaths } from '../domain/patch.ts';
 
 /**
  * Paths no role may write to, whatever its rules say (X2, section 10). `/.agent`
@@ -63,6 +64,12 @@ export function pathsOf(op: FileOp): readonly PathUse[] {
         { path: op.from, access: 'Write', reach: 'File' },
         { path: op.to, access: 'Write', reach: 'NewFile' },
       ];
+    case 'Patch':
+      // A file the patch creates, or renames to, must not exist yet: the workspace refuses one that does.
+      return op.files.flatMap((file) => {
+        const existing = patchExistingPaths(file);
+        return patchPaths(file).map((path): PathUse => ({ path, access: 'Write', reach: existing.includes(path) ? 'File' : 'NewFile' }));
+      });
     case 'Snapshot':
     case 'Rewind':
     case 'DiffChild':
@@ -82,6 +89,7 @@ export function fileOpAccess(op: FileOp): ToolAccess {
       return 'ReadOnly';
     case 'Write':
     case 'Edit':
+    case 'Patch':
     case 'MakeDirectory':
     case 'Remove':
     case 'Move':

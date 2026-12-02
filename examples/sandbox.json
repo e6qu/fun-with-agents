@@ -6,6 +6,7 @@
     "maxLayerDepth": 16
   },
   "workingDirectory": "/workspace",
+  "sandboxIdleStopMs": 600000,
   "observability": {
     "directory": "signals",
     "levels": {

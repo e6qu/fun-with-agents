@@ -19,6 +19,10 @@ const accepted: Extract<EvaluationVerdict, { kind: 'Accepted' }> = {
   kind: 'Accepted',
   before: { commit: base, runs: 5, metrics: [{ name: 'success', value: 0.8 }], reference: 'runs/before.json' },
   after: { commit, runs: 5, metrics: [{ name: 'success', value: 0.9 }], reference: 'runs/after.json' },
+  heldOut: [
+    { metric: 'SolveRate', status: 'WithinThreshold' },
+    { metric: 'CostPerSolved', status: 'WithinThreshold' },
+  ],
 };
 
 const begun: ProposalEvent = { kind: 'Begun', proposal: 'bug-1.1', record: 'bug-1', author: main, base, root: '/proposals/bug-1.1', at: millis(1) };
@@ -143,7 +147,7 @@ test('a missing review, a missing report, a failed claims audit or a pending eva
 
 test('rejected or failed evidence, or a trajectory violation, discards the change whatever else is true (17.3, 17.4)', () => {
   const reasons: NonEmptyArray<string> = ['success fell from 0.8 to 0.6'];
-  assert.equal(gate(reported, { kind: 'Rejected', before: accepted.before, after: accepted.after, reasons }), 'Stop: EvaluationRejected');
+  assert.equal(gate(reported, { kind: 'Rejected', before: accepted.before, after: accepted.after, heldOut: accepted.heldOut, reasons }), 'Stop: EvaluationRejected');
   assert.equal(gate(reported, { kind: 'Failed', message: 'the runner was lost' }), 'Stop: EvaluationFailed');
   const decided = decideSubmission(fold(reported), accepted, [{ kind: 'TestEdited', path: 'packages/agent/tools/test/grep.test.ts' }]);
   assert.equal(decided.kind, 'Stop');

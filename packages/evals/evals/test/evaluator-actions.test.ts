@@ -45,6 +45,12 @@ function accepted(base: string, commit: string): EvaluationVerdict {
     kind: 'Accepted',
     before: { commit: base, runs: 3, metrics: [{ name: 'SolveRate on dev tasks', value: 0.5 }], reference: 'base.jsonl' },
     after: { commit, runs: 3, metrics: [{ name: 'SolveRate on dev tasks', value: 0.75 }], reference: 'results.jsonl' },
+    heldOut: [
+      { metric: 'SolveRate', status: 'WithinThreshold' },
+      { metric: 'CostPerSolved', status: 'WithinThreshold' },
+      { metric: 'TokensPerSolved', status: 'WithinThreshold' },
+      { metric: 'WallMsPerSolved', status: 'WithinThreshold' },
+    ],
   };
 }
 

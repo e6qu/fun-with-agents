@@ -9,7 +9,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { agentProcess } from '@fwa/host-node/testing';
+import { agentProcessReaching } from '@fwa/host-node/testing';
 import { loadSuite, repositorySuite, runEvaluation } from '../protected/harness/index.ts';
 import { evaluation, repository, suiteOf } from '../test/eval-support.ts';
 import { tempDirectory } from '../test/support.ts';
@@ -32,7 +32,7 @@ test('17.2: a replay\'s reply that reaches its output after the replay process h
   const options = evaluation(suiteOf([], {}, [kase]), {
     replayModule: launcher,
     selection: { sets: ['held-out'], layers: ['Regression'], arms: ['baseline'] },
-    launch: (module, args, directory, configFile) => (module === launcher ? { command: process.execPath, args: ['--no-warnings', module, ...args] } : agentProcess(module, args, directory, configFile)),
+    launch: (module, args, directory, configFile, connects) => (module === launcher ? { command: process.execPath, args: ['--no-warnings', module, ...args] } : agentProcessReaching(module, args, directory, configFile, connects)),
   });
   const end = await runEvaluation(options);
   assert.deepEqual(

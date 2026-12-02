@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { authorize, describeDenial, mayReplaceTree, mayWrite, programAccess, textPayload } from '../src/index.ts';
-import type { AgentParameters, CallRef, ToolInvocation } from '../src/index.ts';
+import type { AgentParameters, CallRef, FilePatch, Hunk, ToolInvocation } from '../src/index.ts';
 import { callId, parameters, path, roleName, tool, write } from './support.ts';
 
 const ref: CallRef = { kind: 'Model', call: callId('c1') };
@@ -91,5 +91,29 @@ test('18.4: where the agent may only add files, a write that may make one passes
   for (const invocation of refused) {
     const result = authorize(protecting(), invocation, ref);
     assert.ok(!result.ok && result.error.kind === 'ProtectedPath' && result.error.rule.kind === 'CreateOnly', JSON.stringify(invocation));
+  }
+});
+
+test('18.4, 30.1, PJ4: a patch is checked file by file: where the agent may only add files it may create one or rename one in, and may not change, delete or rename away one that is there', () => {
+  const test = '/workspace/proposals/p.1/packages/agent/core/test/a.test.ts';
+  const hunk: Hunk = { oldStart: 1, oldCount: 1, newStart: 1, newCount: 1, lines: [{ kind: 'Remove', text: 'a', newline: true }, { kind: 'Add', text: 'b', newline: true }] };
+  const patch = (...files: [FilePatch, ...FilePatch[]]): ToolInvocation => file({ kind: 'Patch', files });
+  const notes = path('/workspace/proposals/p.1/docs/notes.md');
+  // The workspace refuses to create, or rename to, a file that is there, so these may only add one.
+  assert.equal(authorize(protecting(), patch({ kind: 'Create', path: path(test), hunks: [] }, { kind: 'Modify', path: notes, hunks: [hunk] }), ref).ok, true);
+  assert.equal(authorize(protecting(), patch({ kind: 'Rename', from: path('/workspace/proposals/p.1/docs/a.test.ts'), to: path(test), hunks: [] }), ref).ok, true);
+  const refused: readonly ToolInvocation[] = [
+    patch({ kind: 'Modify', path: notes, hunks: [hunk] }, { kind: 'Modify', path: path(test), hunks: [hunk] }),
+    patch({ kind: 'Delete', path: path(test), hunks: [] }),
+    patch({ kind: 'Rename', from: path(test), to: path('/workspace/proposals/p.1/docs/b.test.ts'), hunks: [] }),
+  ];
+  for (const invocation of refused) {
+    const result = authorize(protecting(), invocation, ref);
+    assert.ok(!result.ok && result.error.kind === 'ProtectedPath' && result.error.rule.kind === 'CreateOnly', JSON.stringify(invocation));
+  }
+  // A file nothing lets the agent change, or a read-only file of the project, may not be created by a patch either.
+  for (const created of ['/workspace/proposals/p.1/packages/agent/core/src/new.ts', '/workspace/proposals/p.1/docs/DESIGN.md', '/workspace/CODEOWNERS']) {
+    const result = authorize(protecting(), patch({ kind: 'Create', path: path(created), hunks: [] }), ref);
+    assert.ok(!result.ok && result.error.kind === 'ProtectedPath', created);
   }
 });

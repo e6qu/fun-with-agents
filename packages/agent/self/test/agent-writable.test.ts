@@ -104,6 +104,7 @@ const PROTECTED_BEFORE: readonly (readonly [string, 'NeedsOwner' | 'Refused'])[]
 const PROTECTED_SINCE: readonly (readonly [string, string])[] = [
   ['packages/agent/tools/src/workspace/exec-tools.ts', 'packages/agent/tools/src/workspace/exec-tools.ts'],
   ['packages/agent/tools/src/workspace/memory-tools.ts', 'packages/agent/tools/src/workspace/memory-tools.ts'],
+  ['packages/agent/core/src/domain/patch.ts', 'packages/agent/core/src/domain/patch.ts'],
   ['packages/ui/ui-web/src/dom/main.ts', 'packages/ui/ui-web/src/dom/main.ts'],
   ['packages/ui/ui-web/src/dom/api.ts', 'packages/ui/ui-web/src/dom/api.ts'],
   ['packages/ui/ui-web/src/dom/channel-api.ts', 'packages/ui/ui-web/src/dom/channel-api.ts'],
@@ -134,6 +135,16 @@ test('18.4, X12: a path no entry of the agent-writable list covers is not writab
 
 test('18.4, X12: nothing that grants authority, checks access, or verifies protected code is on the agent-writable list', () => {
   for (const path of [
+    // Read before write (PJ5): the guard each write carries, and the workspace that checks it.
+    'packages/agent/core/src/control/read-before-write.ts',
+    'packages/sandbox/workspace-host/src/fs/workspace-fs.ts',
+    // Which paths a patch changes, and which it must find present.
+    'packages/agent/core/src/domain/patch.ts',
+    // The type checker and the turn-end notice run programs; a session ticket admits a client.
+    'packages/sandbox/workspace-host/src/realm/typecheck.ts',
+    'packages/hosts/host-node/src/realm/typescript-files.ts',
+    'packages/hosts/host-node/src/cli/turn-end.ts',
+    'packages/hosts/host-cloudflare/src/agent/session-ticket.ts',
     // The delegation tools: what a child is asked to do, and as which role.
     'packages/agent/tools/src/agents/agent-tools.ts',
     'packages/agent/tools/src/agents/new-tool.ts',
@@ -208,6 +219,8 @@ test('18.4, X12: deny beats allow: a path both lists cover is not writable', () 
     'packages/agent/self/test/protected.test.ts',
     'packages/sandbox/workspace-host/test/fs.test.ts',
     'packages/evals/evals/test/session.test.ts',
+    'packages/evals/evals/test/crafted-driver.ts',
+    'packages/evals/evals/test/project-tools.test.ts',
     // the tests of containment
     'packages/hosts/host-node/test-node/containment.test.ts',
     'packages/hosts/host-node/test/realm-python-escape.test.ts',
@@ -232,6 +245,12 @@ test('18.4, X12: deny beats allow: a path both lists cover is not writable', () 
     assert.ok(AGENT_WRITABLE.some((entry) => agentAccessOf([entry], [], path) !== 'None'), `${path} is on the writable list`);
     assert.equal(protectionOf(PROTECTED_PATHS, path).kind, 'Protected', path);
     assert.equal(writable(path), false, path);
+  }
+  // The evaluation harness is refused outright, its newest files with the rest.
+  for (const path of ['packages/evals/evals/protected/harness/measured.ts', 'packages/evals/evals/protected/harness/scripted-relay.ts', 'packages/evals/evals/test/crafted-driver.ts']) {
+    const protection = protectionOf(PROTECTED_PATHS, path);
+    assert.ok(protection.kind === 'Protected' && protection.agent === 'Refused', path);
+    assert.equal(access(path), 'None', path);
   }
   const named = notAgentWritable(AGENT_WRITABLE, PROTECTED_PATHS, [{ path: 'docs/DESIGN.md', change: 'Modified' }]);
   assert.deepEqual(named, [{ path: 'docs/DESIGN.md', covers: ['self-improvement rules'], addOnly: false }]);

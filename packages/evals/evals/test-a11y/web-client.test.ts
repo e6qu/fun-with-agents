@@ -87,7 +87,7 @@ before(async () => {
   const sent = await fetch(`${served.base}/v3/messages`, {
     method: 'POST',
     headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
-    body: client.sendRequest.encode({ text: 'Run the build as a workflow.', priority: 'Next', trace: none }),
+    body: client.sendRequest.encode({ text: 'Run the build as a workflow.', images: [], priority: 'Next', trace: none }),
   });
   assert.equal(sent.status, 204);
   assert.deepEqual((await settled(served.opened, 120_000)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });

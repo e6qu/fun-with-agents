@@ -104,7 +104,7 @@ test('S10: a failed install after an interrupted one takes out what both wrote, 
   // What an interrupted install of it left: its record, and directories of its own that this attempt finds already there.
   const marker = await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(`${SITE}/.installed-wheels`) });
   assert.ok(marker.kind === 'DirectoryMade' || (marker.kind === 'FsFailed' && marker.error.kind === 'AlreadyExists'));
-  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/.installed-wheels/${name}.partial`), content: textPayload(''), mode: 'Create', protected: [] })).kind, 'Written');
+  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/.installed-wheels/${name}.partial`), content: textPayload(''), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
   for (const directory of ['numpy', 'numpy/linalg']) assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(`${SITE}/${directory}`) })).kind, 'DirectoryMade');
 
   const reply = await workspace.installWheel({ layer: root, fileName: name, sha256: hashBytes(wheel), target: 'SitePackages', wheel });
@@ -134,7 +134,7 @@ test('S10: a wheel is checked, unpacked, recorded, and not unpacked twice; a res
 
   // A file that is already there, with no sign that an install of this wheel was interrupted, is someone else's.
   assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(`${SITE}/numpy`) })).kind, 'DirectoryMade');
-  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/numpy/__init__.py`), content: textPayload('half a file'), mode: 'Create', protected: [] })).kind, 'Written');
+  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/numpy/__init__.py`), content: textPayload('half a file'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
   const clash = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256, target: 'SitePackages', wheel });
   assert.equal(clash.kind, 'InstallFailed');
   assert.match(clash.kind === 'InstallFailed' ? clash.detail : '', /numpy\/__init__\.py/);
@@ -144,9 +144,9 @@ test('S10: a wheel is checked, unpacked, recorded, and not unpacked twice; a res
   // The same file, with the record an interrupted install leaves: it is still not the start of this wheel's
   // file, so it is another package's, and the install fails without touching it. What the interrupted
   // install did leave of its own is taken out.
-  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/.installed-wheels/${WHEEL}.partial`), content: textPayload(''), mode: 'Create', protected: [] })).kind, 'Written');
+  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/.installed-wheels/${WHEEL}.partial`), content: textPayload(''), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
   const leftover = await startOf(wheel, 'numpy/version.py', 40);
-  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/numpy/version.py`), content: { mediaType: textPayload('').mediaType, bytes: leftover }, mode: 'Create', protected: [] })).kind, 'Written');
+  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/numpy/version.py`), content: { mediaType: textPayload('').mediaType, bytes: leftover }, mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
   const foreign = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256, target: 'SitePackages', wheel });
   assert.deepEqual(foreign, { kind: 'InstallFailed', detail: `${SITE}/numpy/__init__.py is already there and is not part of this wheel; it belongs to another package` });
   const kept = await workspace.fs({ kind: 'Read', layer: root, path: path(`${SITE}/numpy/__init__.py`), range: { kind: 'Whole' } });
@@ -155,8 +155,8 @@ test('S10: a wheel is checked, unpacked, recorded, and not unpacked twice; a res
   assert.equal(await exists(`${SITE}/.installed-wheels/${WHEEL}.partial`), false);
 
   // With the start of this wheel's own file there instead, and the record: its leftover, written over.
-  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/numpy/__init__.py`), content: { mediaType: textPayload('').mediaType, bytes: await startOf(wheel, 'numpy/__init__.py', 100) }, mode: 'CreateOrOverwrite', protected: [] })).kind, 'Written');
-  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/.installed-wheels/${WHEEL}.partial`), content: textPayload(''), mode: 'Create', protected: [] })).kind, 'Written');
+  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/numpy/__init__.py`), content: { mediaType: textPayload('').mediaType, bytes: await startOf(wheel, 'numpy/__init__.py', 100) }, mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
+  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path(`${SITE}/.installed-wheels/${WHEEL}.partial`), content: textPayload(''), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
 
   const installed = await workspace.installWheel({ layer: root, fileName: WHEEL, sha256, target: 'SitePackages', wheel });
   assert.equal(installed.kind, 'Installed');

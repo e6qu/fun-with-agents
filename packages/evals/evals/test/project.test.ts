@@ -34,7 +34,7 @@ async function seed(opened: NodeSession, files: { readonly [file: string]: strin
       const made = await opened.workspace.fs({ kind: 'MakeDirectory', layer, path: path(`/${parts.slice(0, depth).join('/')}`) });
       if (made.kind !== 'DirectoryMade' && !(made.kind === 'FsFailed' && made.error.kind === 'AlreadyExists')) throw new Error(`could not make a directory for ${file}`);
     }
-    const written = await opened.workspace.fs({ kind: 'Write', layer, path: path(file), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [] });
+    const written = await opened.workspace.fs({ kind: 'Write', layer, path: path(file), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
     if (written.kind !== 'Written') throw new Error(`could not write ${file}`);
   }
 }

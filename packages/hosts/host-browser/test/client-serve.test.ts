@@ -49,7 +49,7 @@ test('A4: a follow whose log cannot be read is ended and said to be, so the page
   const { opened, close } = await openSession(fanout);
   try {
     const healthy = new ClientService(opened.session, fanout, { followQueueLimit: 1000, sandbox: { kind: 'Own' } });
-    assert.equal(healthy.send({ text: 'Say hello.', priority: 'Next', trace: none }).ok, true);
+    assert.equal(healthy.send({ text: 'Say hello.', images: [], priority: 'Next', trace: none }).ok, true);
     const started = Date.now();
     while (opened.session.stateOf(MAIN_AGENT).phase.kind !== 'Stopped') {
       if (Date.now() - started > 30_000) throw new Error('the scripted turn did not end');

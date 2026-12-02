@@ -75,7 +75,7 @@ function listing(fs: WorkspaceFs, layer: LayerId, name = '/'): readonly string[]
 function created(file: string): { readonly fs: WorkspaceFs; readonly root: LayerId } {
   const { fs, root } = WorkspaceFs.create(options(file));
   replace(fs, [OLD_SELF, OLD_TOOLS]);
-  assert.equal(fs.handle({ kind: 'Write', layer: root, path: path('/work.txt'), content: textPayload('work'), mode: 'Create', protected: [] }).kind, 'Written');
+  assert.equal(fs.handle({ kind: 'Write', layer: root, path: path('/work.txt'), content: textPayload('work'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }).kind, 'Written');
   return { fs, root };
 }
 
@@ -86,12 +86,12 @@ test('X2: a mount is replaced in the base layer although it is sealed, and every
   assert.equal(snapshot.kind, 'Snapshotted');
   if (snapshot.kind !== 'Snapshotted') return;
   const upper = snapshot.opened;
-  assert.equal(fs.handle({ kind: 'Write', layer: upper, path: path('/later.txt'), content: textPayload('later'), mode: 'Create', protected: [] }).kind, 'Written');
+  assert.equal(fs.handle({ kind: 'Write', layer: upper, path: path('/later.txt'), content: textPayload('later'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }).kind, 'Written');
   const forked = fs.handle({ kind: 'Fork', base: root, label: 'child', key: 'k2' });
   assert.equal(forked.kind, 'Forked');
   if (forked.kind !== 'Forked') return;
   // The base is sealed: an agent's request cannot change it.
-  const refused = fs.handle({ kind: 'Write', layer: root, path: path('/self/x'), content: textPayload('no'), mode: 'Create', protected: [] });
+  const refused = fs.handle({ kind: 'Write', layer: root, path: path('/self/x'), content: textPayload('no'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
   assert.ok(refused.kind === 'FsFailed' && refused.error.kind === 'LayerSealed');
 
   // Staged a piece at a time: until it is committed no layer shows any of it, and the workspace is used as before.
@@ -102,7 +102,7 @@ test('X2: a mount is replaced in the base layer although it is sealed, and every
   }
   assert.deepEqual(listing(fs, root), OLD_LISTING);
   assert.deepEqual(fs.mountOverlays([path('/self'), path('/tools')], 8), [], 'what is staged is no layer above the base');
-  assert.equal(fs.handle({ kind: 'Write', layer: upper, path: path('/meanwhile.txt'), content: textPayload('meanwhile'), mode: 'Create', protected: [] }).kind, 'Written');
+  assert.equal(fs.handle({ kind: 'Write', layer: upper, path: path('/meanwhile.txt'), content: textPayload('meanwhile'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }).kind, 'Written');
   assert.equal(fs.handle({ kind: 'Remove', layer: upper, path: path('/meanwhile.txt'), recursive: false, protected: [] }).kind, 'Removed');
   fs.commitMounts();
 
@@ -190,9 +190,9 @@ test('X2: a replacement that cannot be made whole is not made at all', () => {
   assert.equal(snapshot.kind, 'Snapshotted');
   if (snapshot.kind !== 'Snapshotted') return;
   assert.deepEqual(fs.mountOverlays([path('/self'), path('/tools')], 8), []);
-  assert.equal(fs.handle({ kind: 'Write', layer: snapshot.opened, path: path('/self/src/a.ts'), content: textPayload('edited'), mode: 'CreateOrOverwrite', protected: [] }).kind, 'Written');
+  assert.equal(fs.handle({ kind: 'Write', layer: snapshot.opened, path: path('/self/src/a.ts'), content: textPayload('edited'), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } }).kind, 'Written');
   assert.equal(fs.handle({ kind: 'Remove', layer: snapshot.opened, path: path('/self/src/removed.ts'), recursive: false, protected: [] }).kind, 'Removed');
-  assert.equal(fs.handle({ kind: 'Write', layer: snapshot.opened, path: path('/selfish.txt'), content: textPayload('beside'), mode: 'Create', protected: [] }).kind, 'Written');
+  assert.equal(fs.handle({ kind: 'Write', layer: snapshot.opened, path: path('/selfish.txt'), content: textPayload('beside'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }).kind, 'Written');
   // A changed file and a removed one both count; a neighbour whose name only starts the same does not.
   assert.deepEqual(fs.mountOverlays([path('/self'), path('/tools')], 8), ['/self/src/a.ts', '/self/src/removed.ts']);
   assert.deepEqual(fs.mountOverlays([path('/self'), path('/tools')], 1), ['/self/src/a.ts']);

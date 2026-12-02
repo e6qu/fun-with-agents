@@ -146,7 +146,7 @@ test('a snapshot of a shared working tree keeps the tree under its own id, and w
   const store = openNodeBlockStore(freshDatabase());
   const { fs, root: tree } = WorkspaceFs.create(options(store));
   const write = (content: string): void => {
-    const reply = fs.handle({ kind: 'Write', layer: tree, path: path('/a.txt'), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [] });
+    const reply = fs.handle({ kind: 'Write', layer: tree, path: path('/a.txt'), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
     assert.equal(reply.kind, 'Written');
   };
   const read = (layer: LayerId): string => {
@@ -176,7 +176,7 @@ test('a rewind of a shared working tree restores it under its own id although an
   const store = openNodeBlockStore(freshDatabase());
   const { fs, root: tree } = WorkspaceFs.create(options(store));
   const write = (layer: LayerId, file: string, content: string): void => {
-    const reply = fs.handle({ kind: 'Write', layer, path: path(file), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [] });
+    const reply = fs.handle({ kind: 'Write', layer, path: path(file), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
     assert.equal(reply.kind, 'Written');
   };
   const exists = (layer: LayerId, file: string): boolean => fs.handle({ kind: 'Stat', layer, path: path(file) }).kind === 'Statted';

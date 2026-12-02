@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { parseJson } from '@fwa/codec';
-import { agentProcess } from '@fwa/host-node/testing';
+import { agentProcessReaching } from '@fwa/host-node/testing';
 import { CANDIDATE_MANIFEST, candidateChangesCodec } from '@fwa/runtime';
 import { evaluationVerdictCodec } from '@fwa/self';
 import { HEARTBEAT_MS, main } from '../protected/harness/index.ts';
@@ -54,7 +54,7 @@ test('17.3, 18.3: a proposal\'s evaluation touches its heartbeat while the check
   writeFileSync(join(changes, CANDIDATE_MANIFEST), candidateChangesCodec.encode({ base, commit, files: [] }));
   const command: CommandHost = {
     host,
-    launch: agentProcess,
+    launch: agentProcessReaching,
     repository,
     revision: () => 'revision-of-this-checkout',
     environment: { PATH: process.env['PATH'] },

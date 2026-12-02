@@ -175,6 +175,9 @@ test('PJ1: `diff` shows the changes since the import; the patch, binary files in
   repository(source);
   const scripted = scriptedProvider('anthropic', [
     reply(
+      // PJ5: an imported file is read before it is changed.
+      call('r1', 'read_file', { path: 'README.md' }),
+      call('r4', 'read_file', { path: 'image.bin' }),
       call('w1', 'write_file', { path: 'README.md', content: 'hello\nworld\n' }),
       call('w0', 'make_dir', { path: 'docs' }),
       call('w2', 'write_file', { path: 'docs/new.txt', content: 'new\n' }),
@@ -254,6 +257,8 @@ test('30.1: a hidden file is not imported and never touched by an export; a read
   const scripted = scriptedProvider('anthropic', [
     reply(
       call('r1', 'read_file', { path: '.env' }),
+      // PJ5: an imported file is read before it is changed.
+      call('r2', 'read_file', { path: 'README.md' }),
       call('w1', 'write_file', { path: 'README.md', content: 'hello\nworld\n' }),
       call('w2', 'write_file', { path: 'CODEOWNERS', content: '* @agent\n' }),
       call('w3', 'write_file', { path: '.env', content: 'TOKEN=made-in-the-session\n' }),
@@ -273,10 +278,10 @@ test('30.1: a hidden file is not imported and never touched by an export; a read
     await settled(opened);
     const results = toolResults(scripted.requests[1]!.items);
     assert.match(results[0] ?? '', /^Error: /, 'the hidden file is not in the workspace');
-    assert.match(results[1] ?? '', /^Ok: /);
-    assert.equal(results[2], 'Error: denied: /workspace/CODEOWNERS is read-only: project.protectedPaths protects it ("CODEOWNERS"), so no tool or program may write, rename, remove or chmod it. Put the change you want in your final answer as a suggested diff instead');
-    assert.match(results[3] ?? '', /^Ok: /, 'a file of a hidden name made in the session is the session\'s');
-    assert.ok((results[4] ?? '').includes('status 1') && (results[4] ?? '').includes('fwa: refused: /workspace/CODEOWNERS is read-only'), results[4]);
+    assert.match(results[2] ?? '', /^Ok: /);
+    assert.equal(results[3], 'Error: denied: /workspace/CODEOWNERS is read-only: project.protectedPaths protects it ("CODEOWNERS"), so no tool or program may write, rename, remove or chmod it. Put the change you want in your final answer as a suggested diff instead');
+    assert.match(results[4] ?? '', /^Ok: /, 'a file of a hidden name made in the session is the session\'s');
+    assert.ok((results[5] ?? '').includes('status 1') && (results[5] ?? '').includes('fwa: refused: /workspace/CODEOWNERS is read-only'), results[5]);
     assert.equal(await readFile(opened, '/workspace/CODEOWNERS'), '* @owner\n');
 
     // The export writes the change, leaves the hidden file on the host as it is, and says so.
@@ -293,7 +298,7 @@ test('30.1: a hidden file is not imported and never touched by an export; a read
 
     // Were a hole in the filesystem to let a change to a read-only file through, the export refuses to carry it.
     const layer = mainState(opened).layer;
-    const injected = await opened.workspace.fs({ kind: 'Write', layer, path: workspacePath('/workspace/CODEOWNERS'), content: textPayload('* @agent\n'), mode: 'CreateOrOverwrite', protected: [] });
+    const injected = await opened.workspace.fs({ kind: 'Write', layer, path: workspacePath('/workspace/CODEOWNERS'), content: textPayload('* @agent\n'), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
     assert.equal(injected.kind, 'Written');
     const untouched = tree(source);
     for (const refused of [await exportTo(opened.session.project, source, LIMITS, GUARD), await exportPatch(opened.session.project, join(parent, 'refused.patch'), GUARD)]) {
@@ -331,7 +336,8 @@ test('PJ6: each turn is listed with what it changed; a rewind, asked as a client
   const scripted = scriptedProvider('anthropic', [
     reply(call('a1', 'write_file', { path: 'a.txt', content: 'one\n' })),
     reply(say('One.')),
-    reply(call('b1', 'write_file', { path: 'a.txt', content: 'two\n' }), call('b2', 'write_file', { path: 'b.txt', content: 'bee\n' })),
+    // PJ5: a file is read before it is changed, in each layer: after the rewind this reply comes again, and reads it again.
+    reply(call('b0', 'read_file', { path: 'a.txt' }), call('b1', 'write_file', { path: 'a.txt', content: 'two\n' }), call('b2', 'write_file', { path: 'b.txt', content: 'bee\n' })),
     reply(say('Two.')),
     reply(call('c1', 'remove', { path: 'a.txt' })),
     reply(say('Three.')),
@@ -342,6 +348,7 @@ test('PJ6: each turn is listed with what it changed; a rewind, asked as a client
       opened.session.send(prompt, 'Next');
       await stops(opened, index + 1);
     }
+    assert.ok(mainState(opened).files.some((file) => file.path === '/workspace/b.txt'), 'the agent knows the file it wrote');
     const clients = service(opened);
     const listed = await clients.turns();
     assert.deepEqual(
@@ -376,6 +383,8 @@ test('PJ6: each turn is listed with what it changed; a rewind, asked as a client
     const moved = log(opened).filter((event) => event.kind === 'workspace_moved');
     assert.equal(moved.length, 1);
     assert.ok(moved[0]!.kind === 'workspace_moved' && moved[0]!.move.kind === 'Rewound' && moved[0]!.move.turn === 2);
+    // PJ5: what the agent read was in the layer it left; in this one it has read nothing.
+    assert.deepEqual(mainState(opened).files, []);
     const after = await clients.turns();
     assert.deepEqual(after.turns.map((turn) => [turn.turn, turn.state, turn.rewindable]), [[1, 'Kept', true], [2, 'Undone', false], [3, 'Undone', false]]);
     assert.deepEqual(await clients.rewind(3), { ok: false, error: { kind: 'BadRequest', detail: 'turn 3 was undone by an earlier rewind' } });

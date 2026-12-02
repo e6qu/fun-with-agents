@@ -755,7 +755,10 @@ The Cloudflare profile, as built (in local workerd only; nothing is deployed):
   assembled by the same function. Its own SQLite holds the event log and, under a
   prefix, the project memory's tables (see STATUS for the departure from 22.8).
   Timers are kept in memory and the object's alarm is set to the earliest, so an
-  object that was evicted is started again, and starting is recovery.
+  object that was evicted is started again, and starting is recovery. A session's
+  object is named by the session's name, and naming it is what creates it; the
+  agent's Worker names one only for a request that carries the session's ticket
+  (21.4), so a caller without the client token creates no object.
 - **The workspace realm is a facet of the agent object.** The agent's Worker carries
   the workspace Worker as modules and hands them to the Worker loader with
   `globalOutbound: null` and no bindings; its `Workspace` class runs as a facet with
@@ -1442,7 +1445,7 @@ How this is built:
 - **A result record** is one line of a log that is only ever appended to. It carries
   the candidate's commit, the harness's commit, the hash of the configuration text,
   the model, the kind of run, the task, arm, run number and run count, the budget,
-  solved or failed with every reason, tokens as the adapter reported them (input,
+  solved or failed with every reason, tokens as the harness counted them (input,
   output, cache read, cache write), money at the configured prices, the grader's
   tokens and money, wall time, model turns, tool calls and the run bounds reached. One
   function writes the log and it only appends; a test checks that nothing else in the
@@ -1456,6 +1459,21 @@ How this is built:
   relay of the harness on the loopback interface, where the harness's own egress
   proxy applies the rules of the harness's configuration, attaches the key and redacts
   it from the reply. The agent's process can be run as another operating system user.
+- **What a run used is measured by the harness**, not read from the session log the
+  candidate's code writes (W3 of the security review). Every model call of a live run
+  passes the relay, which reads the vendor's token counts from the answer as it goes
+  past, as `fwa egress serve` does (29.4), and prices them with the evaluation's own
+  configuration: the prices of the model the request names, the root role's first. A
+  call whose answer does not say what it used counts at its bound (every byte of the
+  request as an input token, and its output limit), and an answer the vendor did not
+  bill counts nothing. A model call the relay could not count is not made: another
+  path on a vendor's host, a model the configuration does not price, or no output
+  limit. In a scripted run the harness plays the script: the agent's process asks the
+  harness for each reply, over the loopback interface, and is never handed the script,
+  and the harness counts the reply's tokens as it gives it. A run's wall time is the
+  harness's clock from starting the agent's process to its end. Model turns, tool
+  calls, the bounds reached and how the run stopped are still read from the log, for
+  people and the graders.
 - **In CI**, one job runs the whole suite with scripted reference runs on every push.
   Live evaluation is a separate workflow started by hand. It takes the harness, the
   graders, the held-out tasks and the configuration from the default branch and only
@@ -1473,11 +1491,16 @@ How this is built:
 
 What this does not give:
 
-- The tokens, the money and the event-log predicates of a run are read from the
-  session log, and the candidate's own code wrote that log. A candidate whose runtime
-  lies in its log is not caught by the harness; that is for the review of 17.4. The
-  hard limit on money in a live run is the vendor's spending limit on the evaluation
-  key.
+- The event-log predicates of a run, and its counts of turns and tool calls, are
+  read from the session log, and the candidate's own code wrote that log. A candidate
+  whose runtime lies in its log is not caught by the harness; that is for the review
+  of 17.4. The hard limit on money in a live run is the vendor's spending limit on the
+  evaluation key.
+- The harness measures tokens, money and time, but the candidate still chooses what
+  its runs send and how long they take, so it still steers those numbers: padding a
+  request adds input tokens, and in a scripted run the process says which reply it
+  is at. Those numbers are therefore not shown to the agent for the held-out tasks
+  (17.3).
 - The prompts and starting files of a held-out task are handed to the candidate's
   process, since it must run them. What is kept from it are the graders and the
   results. Keeping the prompts from leaving rests on that process having no network
@@ -1501,10 +1524,14 @@ records of the unchanged agent and of the candidate, the target metric and the
 `evaluation` settings, to accepted or rejected with every reason.
 
 What the agent is told of the outcome (the verdict) gives numbers for the development
-tasks only. For the held-out tasks it says whether a metric regressed and which, and
-no number: those numbers are measured from the session log the candidate's own code
-wrote, so a candidate could encode a held-out prompt in them (owner's decision of
-2026-12-01, W3 of the security review). People read every number in the result logs.
+tasks only. For the held-out tasks it gives each metric as "within threshold" or
+"regressed", with no number, and a rejection for a held-out regression names the
+metric alone (owner's decision of 2026-12-01, W3 of the security review). The harness
+measures what a run used (17.2), but a candidate still steers those numbers by what
+its runs do, and a number chosen on a held-out run could carry a held-out prompt back
+to the agent. People read every number in the result logs. What is left to the
+agent: whether the change was accepted, which held-out metrics regressed, and, when a
+side has too few held-out runs, the harness's count of them.
 
 - The metrics are the solve rate, and money, tokens and wall time per solved task. A
   per-solved metric divides the total over every run, failed ones included, by the
@@ -1799,15 +1826,18 @@ that grants authority, checks access, or verifies protected code is on the list.
   of segments, none included.
 - **Read-only in the sandbox.** In `propose` mode the session gives every agent a
   read-only zone for its checkout (`<checkout>/**`) with the two lists; `/self` is
-  a read-only mount already. A file tool's write, move or removal of a path in the
-  zone that is not agent-writable is denied by policy, and the denial names the path,
+  a read-only mount already. A file tool's write, patch, move or removal of a path
+  in the zone that is not agent-writable is denied by policy, and the denial names the path,
   the entry that covers it (or that none does) and says to record the change with
   `record_improvement` and its `suggestedDiff`. Where only adding is allowed, policy
   passes a write that may make the file and the workspace refuses it if a file is
   there; an edit, an overwrite, a removal or a move away is denied. A program may
   make a file there and go on writing it in the same run, and nothing else. A
-  program's write, rename, removal,
-  link or mode change there fails with `EROFS`, and the program's standard error
+  patch's file to create, or to rename to, counts as an added file, since the
+  workspace refuses one that is there. Each request to write, move or remove, and
+  each program's access, carries the zones; wire version 6 added them, and a log of
+  an earlier version loads with none. A program's write, rename, removal, link or
+  mode change there fails with `EROFS`, and the program's standard error
   gets the same sentence after `fwa: refused:`. A move or removal of a directory is
   refused when any file beneath it is protected. Reads, `run_tests` and every other
   path work as before: scratch output goes under the working directory or the
@@ -1828,8 +1858,9 @@ that grants authority, checks access, or verifies protected code is on the list.
   opened it; the check does not turn green on approval, the owner merges over it.
   A file list the host returned short fails too. The agent's account is the
   repository variable `FWA_AGENT_ACCOUNT`; with it unset the check stops with an
-  error rather than guess. The agent's credential must belong to an account other
-  than the owner's.
+  error on every pull request rather than guess, so the owner must set the variable
+  before the workflow reaches `main`. The agent's credential must belong to an
+  account other than the owner's.
 - **Classifying a path.** A new file is protected until it is listed. To let the
   agent change it, add an entry to the agent-writable list with the reason, and a
   test; to protect it for certain, add an entry to the protected-path list, with a
@@ -2192,7 +2223,19 @@ conversations they cite.
   subprotocol agreed, text messages only, and messages of at most 1 MiB, in at
   most 64 frames. A ping is not answered while more than 64 KiB waits to be
   sent to that client.
-- **On Cloudflare** the agent object's WebSocket carries the browser host's
+- **On Cloudflare** a session's socket is opened at
+  `/sessions/<name>/connect?ticket=<ticket>`. The ticket is the HMAC-SHA256 of the
+  session's name (after a fixed context string) keyed with the client token, in
+  base64url. The agent's Worker checks it, with the platform's HMAC verification,
+  before it names the session's Durable Object; it refuses a request without a
+  valid ticket with 401, one that is not an upgrade with 426, and one from another
+  origin with 403, and creates no object for any of them. This is the simpler of
+  the two sound designs: a registry of sessions would need a store the Worker reads
+  on every connect and a way to add to it, while the ticket needs nothing but the
+  token, which every client holds already. A session is still made by naming it,
+  now only by a holder of the token. The ticket admits nothing by itself: it is
+  bound to one name, the token cannot be had from it, and the socket still presents
+  the token. The agent object's WebSocket carries the browser host's
   encodings, and the same rules hold: the first message is `Hello` with the
   token, a binding of the agent's Worker (`CLIENT_TOKEN`) compared by digest;
   a socket that sends anything else first is closed with 1008; the session is
@@ -3035,7 +3078,8 @@ and each difference is named. Every other setting is the session's own (28.5).
 ### 28.3 Commands
 
 - `fwa sandbox create <name> --sandboxes <dir> --config <file>`: makes the directory and
-  the records, starts the process, and waits until its realm is ready.
+  the records, starts the process, and waits until its realm is ready. The file holds
+  the realm settings and nothing else, `sandboxIdleStopMs` among them (28.4).
 - `fwa sandbox start <name> --sandboxes <dir>`: starts the process of a sandbox whose
   process has gone. Refused while one answers on its socket or holds `process.lock`.
 - `fwa sandbox stop <name> --sandboxes <dir>`: the process kills its realm and ends.
@@ -3052,13 +3096,22 @@ and each difference is named. Every other setting is the session's own (28.5).
 There is no `merge`: the sessions of a sandbox write one tree, so nothing is held apart
 to merge back. Work moves between sandboxes as files do (the git tools, 7.5). A sandbox
 is removed by stopping it and removing its directory; a process whose records are gone
-ends by itself.
+ends by itself, within five seconds.
 
 ### 28.4 The sandbox process
 
 - **Who starts it.** `create` and `start`, detached from the terminal: it is no child of
   any session, and a session ending does not end it. It is started with an empty
   environment, so it holds no secret, and it runs no program itself.
+- **When it stops by itself.** Being detached, nothing else ends it: a sandbox nobody
+  uses would keep its process and its realm running until someone stops it. So the
+  process ends once no session has been joined for `sandboxIdleStopMs`, a required
+  realm setting (at least a second) kept in the records when the sandbox is made. The
+  time counts from when its realm has first started, and again from when the last
+  session leaves; a session that joins ends it. A connection that asks only the status
+  is no join and keeps nothing running. Ending is killing, as `stop` is (D36), and
+  `start` starts it again. Records made before the setting existed have none, and are
+  refused with the advice to make the sandbox again.
 - **Its realm** is started as a session starts its own, by the same function, with the
   same confinement (section 11): no network, no secrets, an empty environment, reads
   limited as M2 set them (the code, the binaries and its own database directory), writes
@@ -3466,12 +3519,73 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
 
 ### 30.3 Tools
 
-- **Images** in user messages and from `read_file`, for both providers, through the
-  egress proxy.
-- **`apply_patch`**: a multi-file unified diff, applied atomically in one layer.
-- **`typecheck`**: the TypeScript compiler run in the realm.
-- **Read before write.** An edit or write to an existing file is refused when the agent
-  has not read it in its layer, or it changed since; the refusal says which.
+- **Images** (PJ3). A user message can carry images: `--image <file>` on `run` and
+  `chat` (once per image; `chat` sends them with its first message), the `images` of
+  a client `send`, and the web UI later. `read_file` of an image file shows the image
+  to the model with the result. An image is known by its first bytes (PNG, JPEG, GIF
+  or WebP), not by its name. The configuration's `images` section names the media
+  types taken, the largest image in bytes and the most images in one message. A
+  message with an image outside them is refused before it is delivered, and the
+  refusal names the image and the reason.
+  - The log records an image as a reference: media type, SHA-256 and size. The bytes
+    are stored once, in the store's blob table keyed by the hash, and noted against
+    the actor that used them.
+  - For each request the provider adapter asks the session for the bytes
+    (`ModelCallContext.image`) and sends them as the SDK's own content: an `image`
+    block with a base64 source for Anthropic, an `input_image` data URL for OpenAI.
+    Images go before the text of a user message and inside the tool result that
+    showed them. They leave through the egress proxy with the rest of the request.
+  - Wire version 5 adds the image references to user messages and to successful
+    tool results. A log or message at an earlier version is upgraded when it is read.
+- **`apply_patch`** (PJ4). A unified diff of one or more files, as `diff -u` or
+  `git diff` writes it: modify, create (`--- /dev/null`), delete (`+++ /dev/null`) and
+  rename (`rename from` and `rename to`). The diff is parsed at the tool's boundary
+  into a typed patch, and the workspace applies it to one layer in one transaction.
+  The parser and the hunk applier are pure, in core. A hunk may sit a few lines from
+  where its header says; one that does not apply fails the whole patch, and the
+  error names the file and the hunk. Directories a new file needs are made. Every
+  file it changes or deletes is under read before write.
+- **`typecheck`**. The TypeScript compiler, the one the facts indexer loads (22.7), runs
+  in the realm's JavaScript engine. A fixed guest program builds the compiler's
+  program and returns its diagnostics. It reads workspace files through synchronous
+  host calls, with the caller's own path rules. It reads the compiler's library files
+  (`lib.es2023.d.ts` and the rest) from the host: the Node and Deno hosts grant each
+  file by name.
+  - The model gives either `files` or `project`. `files` checks the named files and
+    what they import, with fixed settings: strict, ES2022, bundler module resolution
+    with `.ts` imports allowed, and no ambient types. `project` names a tsconfig and
+    checks what it includes, with its own options.
+  - The check never emits, whatever the options say. It is a `ReadOnly` tool.
+  - The answer is data: for each diagnostic the file, line and column (1-based), the
+    code, the category and the message, with the counts of files, errors and
+    diagnostics, and whether the check passed.
+  - The configuration's `typecheck` section bounds the source files one check may
+    load, the diagnostics returned (all are counted), and the check's time and
+    memory. The time must fit inside `deadlines.runTool` and `deadlines.workspaceOp`.
+    A check over a limit fails and names the setting.
+  - The realm passes the guest's answer through, and the tool parses it with a codec,
+    as it does any other output of the sandbox (19.2).
+  - The browser, Cloudflare and Wasmtime realms have no library files yet, so they
+    have no type checker.
+- **Read before write** (PJ5). An edit, write or patch of an existing file is refused
+  when the agent has not read it in its layer, or the file changed since that read.
+  The refusal says which. When the agent's own record shows the cause, the refusal
+  names the agent's own call and its event; otherwise it says another agent, a merge
+  or a hook changed the file.
+  - The decision is pure, in core, from the log. A successful call records the
+    content it showed the agent (`seen`). The agent's state keeps the hash of each
+    file it knows, and the call that last changed one behind its back. A write
+    carries a guard with that hash, and the workspace compares it with the file in
+    the same transaction as the write.
+  - A file the agent wrote itself counts as read. A partial read counts as a read.
+    A file a command made is unread until it is read. A rewind clears the records.
+  - Removing and moving a file are not guarded.
+- **The notice at the end of a turn.** The configuration's `turnEndNotice` is `None`,
+  `Bell` (one BEL character to the terminal) or `Command` with an argv. A command is
+  started with a one-line summary of the turn as its last argument, and is not waited
+  for. If it cannot be started, `chat` says so. Only `chat` gives the notice. The
+  command is the user's, from their configuration; the model has no part in it. The
+  code that starts it is a protected path, as containment.
 
 ### 30.4 Rewind and goals
 

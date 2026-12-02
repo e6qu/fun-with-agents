@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -26,9 +26,12 @@ test('on Deno the launcher makes, lists and stops a named sandbox, and a session
   const launch = (args: readonly string[]) =>
     spawnSync(host.binary, ['run', '--no-prompt', `--allow-read=${configFile},${realmFile},${sandboxes}`, `--allow-run=${host.binary}`, launcher, ...args], { env: environment, encoding: 'utf8', timeout: 120_000 });
   const where = ['--sandboxes', sandboxes];
-  const made = launch(['sandbox', 'create', 'deno', ...where, '--config', realmFile]);
-  assert.equal(made.status, 0, made.stderr);
+  let created = false;
   try {
+    // Made inside the try: a create that fails or times out after starting the process still has it stopped below.
+    const made = launch(['sandbox', 'create', 'deno', ...where, '--config', realmFile]);
+    assert.equal(made.status, 0, made.stderr);
+    created = true;
     // Keeping a record opens the session, and so joins the sandbox; `log` then reads what its log holds.
     const session = ['--config', configFile, '--dir', join(tempDirectory('deno-sandbox-session'), 'session'), '--sandbox', 'deno', ...where];
     const record = JSON.stringify({ kind: 'Improvement', summary: 'joined', rationale: 'r', component: 'cli', evidence: '' });
@@ -42,7 +45,9 @@ test('on Deno the launcher makes, lists and stops a named sandbox, and a session
     assert.match(listed.stdout, /^deno\trunning\t1 sessions, 0 connected\n$/);
   } finally {
     const stopped = launch(['sandbox', 'stop', 'deno', ...where]);
-    assert.equal(stopped.status, 0, stopped.stderr);
+    // Whether or not the stop reached it: a sandbox's process whose records are gone ends within five seconds.
+    rmSync(sandboxes, { recursive: true, force: true });
+    if (created) assert.equal(stopped.status, 0, stopped.stderr);
   }
 });
 

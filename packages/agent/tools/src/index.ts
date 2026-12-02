@@ -13,3 +13,4 @@ export * from './registry/search-tools.ts';
 export * from './git/git-tools.ts';
 export { parseRemote, formatRemote } from './git/client.ts';
 export type { GitRemote } from './git/client.ts';
+export * from './workspace/typecheck.ts';

@@ -147,12 +147,14 @@ export const frame: Codec<Frame> = tagged<Frame, 'kind'>('kind', {
 /** A user message for the session's main conversation. */
 export interface SendRequest {
   readonly text: string;
+  /** Image files given with the message (PJ3), as their bytes; the session checks each against its limits. */
+  readonly images: readonly Uint8Array[];
   readonly priority: Priority;
   /** The W3C traceparent the turn the message starts continues (OB2). Without one, the turn starts a trace. */
   readonly trace: Option<string>;
 }
 
-export const sendRequest: Codec<SendRequest> = fields<SendRequest>({ text: string, priority, trace: optional(string) });
+export const sendRequest: Codec<SendRequest> = fields<SendRequest>({ text: string, images: list(bytes), priority, trace: optional(string) });
 
 /** Signals of the session, as a query picked them, oldest first (design 31). */
 export interface SignalList {

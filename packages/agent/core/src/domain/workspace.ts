@@ -6,6 +6,7 @@ import type { Count, EventSeq, ExecutionId, LayerId, Millis, Sha256, WorkspacePa
 import type { Payload } from '../base/payload.ts';
 import type { NonEmptyArray, Option } from '../base/result.ts';
 import type { ProtectedChange, ProtectedZone } from '../control/protected-zones.ts';
+import type { FilePatch } from './patch.ts';
 
 export type EntryKind = 'File' | 'Directory';
 
@@ -28,6 +29,26 @@ export type ReadRange =
 export type WriteMode = 'Create' | 'Overwrite' | 'CreateOrOverwrite';
 
 export type EditOccurrence = 'ExactlyOne' | 'All';
+
+/**
+ * What the agent last saw of a file it is about to change (PJ5, 30.3). The
+ * core decides it from the agent's log; the workspace compares it with the
+ * file in the same transaction as the write, so nothing can change the file
+ * between the check and the write.
+ */
+export type WriteGuard =
+  /** A write the system makes for itself (a handoff plan, offloaded output): no rule applies. */
+  | { readonly kind: 'Unguarded' }
+  /** The agent has not read the file in its layer: if the file exists, the write is refused. */
+  | { readonly kind: 'Unread' }
+  /** The agent read the file, or last wrote it itself, with this content: any other content is refused. */
+  | { readonly kind: 'ReadAs'; readonly hash: Sha256 };
+
+/** The guard for one path a patch changes. A path of the patch with no guard here is taken as unread. */
+export interface PathGuard {
+  readonly path: WorkspacePath;
+  readonly guard: WriteGuard;
+}
 
 export interface GrepLimits {
   readonly maxMatches: Count;
@@ -54,6 +75,7 @@ export type FsRequest =
       readonly content: Payload;
       readonly mode: WriteMode;
       readonly protected: readonly ProtectedZone[];
+      readonly guard: WriteGuard;
     }
   | {
       readonly kind: 'Edit';
@@ -62,7 +84,10 @@ export type FsRequest =
       readonly find: string;
       readonly replace: string;
       readonly occurrence: EditOccurrence;
+      readonly guard: WriteGuard;
     }
+  /** A multi-file patch (PJ4): every file of it is changed, or none is. */
+  | { readonly kind: 'Patch'; readonly layer: LayerId; readonly files: NonEmptyArray<FilePatch>; readonly guards: readonly PathGuard[] }
   | { readonly kind: 'List'; readonly layer: LayerId; readonly path: WorkspacePath; readonly depth: Count }
   | { readonly kind: 'Glob'; readonly layer: LayerId; readonly base: WorkspacePath; readonly pattern: string }
   | {
@@ -102,6 +127,12 @@ export interface GrepMatch {
   readonly text: string;
 }
 
+/** A file's content as a call showed it to the agent, or as the agent's own write left it (PJ5). */
+export interface FileSeen {
+  readonly path: WorkspacePath;
+  readonly hash: Sha256;
+}
+
 export type FileChange =
   | { readonly kind: 'Added'; readonly path: WorkspacePath; readonly hash: Sha256 }
   | { readonly kind: 'Modified'; readonly path: WorkspacePath; readonly before: Sha256; readonly after: Sha256 }
@@ -129,7 +160,13 @@ export type FsError =
   | { readonly kind: 'MergeConflict'; readonly paths: NonEmptyArray<WorkspacePath> }
   | { readonly kind: 'ReadOnlyMount'; readonly path: WorkspacePath }
   /** A file in a read-only zone (18.4, 30.1) would be removed or moved. */
-  | ({ readonly kind: 'ProtectedPath' } & ProtectedChange);
+  | ({ readonly kind: 'ProtectedPath' } & ProtectedChange)
+  /** PJ5: the file exists and the agent has not read it in its layer. */
+  | { readonly kind: 'NotReadBeforeWrite'; readonly path: WorkspacePath }
+  /** PJ5: the file is no longer what the agent read, or last wrote. */
+  | { readonly kind: 'ChangedSinceRead'; readonly path: WorkspacePath; readonly read: Sha256; readonly current: Sha256 }
+  /** A hunk of a patch did not apply; nothing of the patch was applied (PJ4). `hunk` is 1-based. */
+  | { readonly kind: 'PatchFailed'; readonly path: WorkspacePath; readonly hunk: number; readonly detail: string };
 
 export type FsReply =
   | {
@@ -141,6 +178,7 @@ export type FsReply =
     }
   | { readonly kind: 'Written'; readonly change: FileChange }
   | { readonly kind: 'Edited'; readonly change: FileChange; readonly replacements: number }
+  | { readonly kind: 'Patched'; readonly changes: readonly FileChange[] }
   | { readonly kind: 'Listed'; readonly entries: readonly EntryInfo[] }
   | { readonly kind: 'Globbed'; readonly paths: readonly WorkspacePath[] }
   | {
@@ -190,12 +228,23 @@ export type Program =
    */
   | { readonly kind: 'Tests'; readonly root: WorkspacePath; readonly files: readonly WorkspacePath[] }
   /**
+   * The TypeScript compiler's type check, run in the JavaScript engine by a
+   * fixed program of the host (30.3). It reads the files of `target`, what
+   * they import, and the compiler's library files, which the host supplies; it
+   * writes nothing. It gives up past `maxFiles` source files, and reports at
+   * most `maxDiagnostics` diagnostics with the number there were.
+   */
+  | { readonly kind: 'Typecheck'; readonly target: TypecheckTarget; readonly maxFiles: Count; readonly maxDiagnostics: Count }
+  /**
    * One run of a WASI tool (D5, 7.4): `tool` names a binary of the host, never
    * a file in the workspace. `args` are its arguments after its name, and
    * `stdin` is what it reads as standard input. The shell runs the same tools
    * by name; this is the same run without a command line to parse.
    */
   | { readonly kind: 'Wasi'; readonly tool: string; readonly args: readonly string[]; readonly stdin: string };
+
+/** What a type check covers: the named files and what they import, or the project a tsconfig file describes. */
+export type TypecheckTarget = { readonly kind: 'Files'; readonly files: NonEmptyArray<WorkspacePath> } | { readonly kind: 'Project'; readonly tsconfig: WorkspacePath };
 
 export interface ProcessLimits {
   readonly wallMs: Count;

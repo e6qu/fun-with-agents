@@ -9,7 +9,8 @@
     "./process": "./src/realm/process-runner.ts",
     "./realm": "./src/realm/realm-serve.ts",
     "./wheels": "./src/realm/wheels.ts",
-    "./git": "./src/realm/git.ts"
+    "./git": "./src/realm/git.ts",
+    "./typecheck": "./src/realm/typecheck.ts"
   },
   "dependencies": {
     "@fwa/core": "workspace:*",

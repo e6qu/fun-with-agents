@@ -144,10 +144,10 @@ test('X2: the same build does not open a session whose /self or /tools is not wh
   try {
     // A new session's agent works in the base layer, where `/self` is held.
     const layer = mainState(first.opened).layer;
-    await tamper(first.opened, { kind: 'Write', layer, path: path('/self/src/agent/core/src/control/policy.ts'), content: textPayload('export const authorize = () => true;'), mode: 'CreateOrOverwrite', protected: [] }, 'Written');
-    await tamper(first.opened, { kind: 'Write', layer, path: path('/self/src/agent/core/src/extra.ts'), content: textPayload('export {};'), mode: 'Create', protected: [] }, 'Written');
+    await tamper(first.opened, { kind: 'Write', layer, path: path('/self/src/agent/core/src/control/policy.ts'), content: textPayload('export const authorize = () => true;'), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } }, 'Written');
+    await tamper(first.opened, { kind: 'Write', layer, path: path('/self/src/agent/core/src/extra.ts'), content: textPayload('export {};'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }, 'Written');
     await tamper(first.opened, { kind: 'Remove', layer, path: path('/self/docs/DESIGN.md'), recursive: false, protected: [] }, 'Removed');
-    await tamper(first.opened, { kind: 'Write', layer, path: path('/tools/extra.d.ts'), content: textPayload('export {};'), mode: 'Create', protected: [] }, 'Written');
+    await tamper(first.opened, { kind: 'Write', layer, path: path('/tools/extra.d.ts'), content: textPayload('export {};'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }, 'Written');
   } finally {
     await first.opened.workspace.terminate();
   }
@@ -167,8 +167,8 @@ test('X2: the same build does not open a session where a layer above the base ho
     assert.equal(snapshot.kind, 'Snapshotted');
     if (snapshot.kind !== 'Snapshotted') return;
     // The base still holds exactly the build's content; the layer on top of it does not show it.
-    await tamper(first.opened, { kind: 'Write', layer: snapshot.opened, path: path('/self/src/agent/core/src/control/policy.ts'), content: textPayload('export const authorize = () => true;'), mode: 'CreateOrOverwrite', protected: [] }, 'Written');
-    await tamper(first.opened, { kind: 'Write', layer: snapshot.opened, path: path('/tools/extra.d.ts'), content: textPayload('export {};'), mode: 'Create', protected: [] }, 'Written');
+    await tamper(first.opened, { kind: 'Write', layer: snapshot.opened, path: path('/self/src/agent/core/src/control/policy.ts'), content: textPayload('export const authorize = () => true;'), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } }, 'Written');
+    await tamper(first.opened, { kind: 'Write', layer: snapshot.opened, path: path('/tools/extra.d.ts'), content: textPayload('export {};'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }, 'Written');
   } finally {
     await first.opened.workspace.terminate();
   }
@@ -239,7 +239,7 @@ test('X2: a manifest in /self that is not the running build\'s is replaced with 
   let seen: Seen;
   try {
     seen = await manifestSeen(first.opened);
-    await tamper(first.opened, { kind: 'Write', layer: mainState(first.opened).layer, path: path('/self/manifest.json'), content: textPayload('not a manifest'), mode: 'CreateOrOverwrite', protected: [] }, 'Written');
+    await tamper(first.opened, { kind: 'Write', layer: mainState(first.opened).layer, path: path('/self/manifest.json'), content: textPayload('not a manifest'), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } }, 'Written');
   } finally {
     await first.opened.workspace.terminate();
   }
@@ -298,9 +298,9 @@ async function sessionOfEarlierBuild(directory: string): Promise<SelfManifest> {
   const { opened, told } = await openAs(earlier, directory, scripted.provider);
   try {
     const layer = mainState(opened).layer;
-    await tamper(opened, { kind: 'Write', layer, path: path('/self/docs/DESIGN.md'), content: textPayload('The design as it was.'), mode: 'CreateOrOverwrite', protected: [] }, 'Written');
-    await tamper(opened, { kind: 'Write', layer, path: path('/self/src/agent/core/src/removed-since.ts'), content: textPayload('export {};'), mode: 'Create', protected: [] }, 'Written');
-    await tamper(opened, { kind: 'Write', layer, path: path('/tools/removed-since.d.ts'), content: textPayload('export {};'), mode: 'Create', protected: [] }, 'Written');
+    await tamper(opened, { kind: 'Write', layer, path: path('/self/docs/DESIGN.md'), content: textPayload('The design as it was.'), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } }, 'Written');
+    await tamper(opened, { kind: 'Write', layer, path: path('/self/src/agent/core/src/removed-since.ts'), content: textPayload('export {};'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }, 'Written');
+    await tamper(opened, { kind: 'Write', layer, path: path('/tools/removed-since.d.ts'), content: textPayload('export {};'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }, 'Written');
     opened.session.send('Write two files.', 'Next');
     assert.deepEqual((await settled(opened)).phase, COMPLETED);
     assert.notEqual(mainState(opened).layer, layer, 'the snapshot left the agent in a layer above the base');

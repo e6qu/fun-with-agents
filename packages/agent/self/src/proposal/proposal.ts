@@ -26,11 +26,21 @@ export interface EvaluationSummary {
   readonly reference: string;
 }
 
+/**
+ * How one metric on the held-out tasks compares, as the agent may know it: in
+ * words and with no number (17.3). A number measured on a held-out run could
+ * carry a held-out prompt back to the agent (W3).
+ */
+export interface HeldOutStatus {
+  readonly metric: string;
+  readonly status: 'WithinThreshold' | 'Regressed';
+}
+
 /** The evidence once the evaluation has ended. */
 export type EvaluationVerdict =
   /** The acceptance rule (17.3) passed: `before` is the unchanged agent, `after` the change, on the same budget. */
-  | { readonly kind: 'Accepted'; readonly before: EvaluationSummary; readonly after: EvaluationSummary }
-  | { readonly kind: 'Rejected'; readonly before: EvaluationSummary; readonly after: EvaluationSummary; readonly reasons: NonEmptyArray<string> }
+  | { readonly kind: 'Accepted'; readonly before: EvaluationSummary; readonly after: EvaluationSummary; readonly heldOut: readonly HeldOutStatus[] }
+  | { readonly kind: 'Rejected'; readonly before: EvaluationSummary; readonly after: EvaluationSummary; readonly heldOut: readonly HeldOutStatus[]; readonly reasons: NonEmptyArray<string> }
   /** The evaluation could not be completed. That is not evidence, so nothing is submitted on it. */
   | { readonly kind: 'Failed'; readonly message: string };
 
@@ -38,9 +48,11 @@ export type EvaluationOutcome = { readonly kind: 'Pending' } | EvaluationVerdict
 
 const summary: Codec<EvaluationSummary> = fields<EvaluationSummary>({ commit: string, runs: integer, metrics: list(fields<Metric>({ name: string, value: number })), reference: string });
 
+const heldOutStatus: Codec<HeldOutStatus> = fields<HeldOutStatus>({ metric: string, status: oneOf(['WithinThreshold', 'Regressed']) });
+
 export const evaluationVerdictCodec: Codec<EvaluationVerdict> = tagged<EvaluationVerdict, 'kind'>('kind', {
-  Accepted: { before: summary, after: summary },
-  Rejected: { before: summary, after: summary, reasons: nonEmptyList(string) },
+  Accepted: { before: summary, after: summary, heldOut: list(heldOutStatus) },
+  Rejected: { before: summary, after: summary, heldOut: list(heldOutStatus), reasons: nonEmptyList(string) },
   Failed: { message: string },
 });
 

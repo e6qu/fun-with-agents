@@ -59,6 +59,11 @@ test("29.2: the realm settings parser refuses each missing setting of its own se
   const extra = JSON.parse(text) as { [key: string]: unknown };
   extra['egress'] = {};
   assert.match(problem(parseRealmSettings(JSON.stringify(extra))), /"egress" is not one of the realm settings/);
+  // Section 28: a named sandbox's idle stop is required, and one too short for any session to join is refused.
+  const hasty = JSON.parse(text) as { [key: string]: unknown };
+  hasty['sandboxIdleStopMs'] = 10;
+  assert.match(problem(parseRealmSettings(JSON.stringify(hasty))), /sandboxIdleStopMs is 10; it must be at least 1000/);
+  assert.match(problem(parseConfig(exampleConfig(DEFAULT_EXAMPLE).replace(/"sandboxIdleStopMs": \d+/, '"sandboxIdleStopMs": 10'), hostToolRegistry().descriptors)), /sandboxIdleStopMs is 10/);
 });
 
 test('29.2: a file of the egress and browser settings alone parses, is the same settings as its session configuration, and is checked as the session parser checks them', () => {

@@ -102,6 +102,11 @@ Both lists are themselves protected, so a change to either needs the owner. Wher
 agent wants a change it may not make, it records a report with a suggested diff
 (`record_improvement`) for the owner to apply.
 
+The CI check for protected paths (`.github/workflows/protected-paths.yml`) needs the
+repository variable `FWA_AGENT_ACCOUNT`, the account the agent opens pull requests
+with. Set it before the workflow reaches `main`: while it is unset, the check stops
+with an error on every pull request.
+
 ## Running it
 
 ```bash

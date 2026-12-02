@@ -263,7 +263,8 @@ export class ActorRunner<S, M, E> {
         const includeLater = this.binding.actor.accepts(this.current, 'Later');
         const next = store.peek(this.id, includeLater);
         if (next.kind === 'None') break;
-        const parsed = parseJson(this.binding.messages, next.value.body);
+        // A mailbox entry records no wire version: one written before an upgrade is read as the oldest (X16).
+        const parsed = parseJson(this.binding.messages, wire.upgradedMessageText(next.value.body, wire.OLDEST_WIRE_VERSION));
         if (!parsed.ok) {
           throw new Error(`mailbox of ${this.id}: message ${next.value.id} does not parse at ${parsed.error.path}`);
         }

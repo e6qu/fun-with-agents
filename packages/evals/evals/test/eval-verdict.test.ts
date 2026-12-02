@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { count, decideAcceptance, describeForAgent, microUsd, verdictOf } from '../src/index.ts';
+import { METRICS, count, decideAcceptance, describeForAgent, microUsd, verdictOf } from '../src/index.ts';
 import type { AcceptanceSettings, ResultRecord } from '../src/index.ts';
 import { runsOf } from './eval-support.ts';
 
@@ -40,6 +40,31 @@ test('W3: no number measured on a held-out task reaches the agent, and a held-ou
   const text = describeForAgent({ kind: 'HeldOutRegressed', change });
   assert.equal(text, 'a held-out metric regressed beyond its threshold: TokensPerSolved');
   assert.doesNotMatch(text, /123456789|987654321/);
+});
+
+test('W3: for each held-out metric the agent reads only whether it stayed within its threshold or regressed, and no number of the held-out runs', () => {
+  const baseline = side('base', 1, 'secret-task');
+  const within = { metric: 'SolveRate', status: 'WithinThreshold' } as const;
+  const accepted = verdictOf(decideAcceptance({ baseline, candidate: side('cand', 2, 'secret-task'), target: 'SolveRate', settings }), { records: baseline, reference: 'b' }, { records: side('cand', 2, 'secret-task'), reference: 'c' });
+  assert.equal(accepted.kind, 'Accepted');
+  assert.deepEqual(accepted.kind === 'Accepted' && accepted.heldOut, METRICS.map((metric) => ({ ...within, metric })));
+
+  // The candidate solves no held-out run, and its failures cost 777777 micro-dollars and 31415 tokens: a number someone could choose.
+  const candidate = [
+    ...runsOf({ commit: 'cand', set: 'dev', task: 'dev-one' }, 2, 2),
+    ...runsOf({ commit: 'cand', set: 'held-out', task: 'secret-task', spend: 777_777, tokens: 31_415 }, 2, 0),
+  ];
+  const rejected = verdictOf(decideAcceptance({ baseline, candidate, target: 'SolveRate', settings }), { records: baseline, reference: 'b' }, { records: candidate, reference: 'c' });
+  assert.equal(rejected.kind, 'Rejected');
+  if (rejected.kind !== 'Rejected') return;
+  assert.deepEqual(rejected.heldOut, [
+    { metric: 'SolveRate', status: 'Regressed' },
+    { metric: 'CostPerSolved', status: 'Regressed' },
+    { metric: 'TokensPerSolved', status: 'Regressed' },
+    { metric: 'WallMsPerSolved', status: 'Regressed' },
+  ]);
+  const told = JSON.stringify(rejected);
+  assert.doesNotMatch(told, /777777|1555554|31415|62830|secret/, told);
 });
 
 test('X12: the reasons of a rejection name no held-out task, and still say what went wrong', () => {

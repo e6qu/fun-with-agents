@@ -40,8 +40,8 @@ nothing. \`logs\` and \`traces\` print the last <count> picked, oldest first;
 
 export const USAGE = `usage:
   fwa run  --config <file> --dir <session directory> [--goal <file>]
-           [--json-schema <file>] "<prompt>"
-  fwa chat --config <file> --dir <session directory>
+           [--json-schema <file>] [--image <file>]... "<prompt>"
+  fwa chat --config <file> --dir <session directory> [--image <file>]...
   fwa log  --config <file> --dir <session directory>
   fwa record  --config <file> --dir <session directory> '<record as JSON>'
   fwa records --config <file> --dir <session directory>
@@ -85,6 +85,14 @@ ${RUN_EXIT_CODES.Cancelled} when it was cancelled, ${RUN_EXIT_CODES.CoreFault} w
 recovered, ${NONCONFORMING_ANSWER} when the final answer does not conform to --json-schema,
 1 when the session refused the prompt or the goal or could not be opened, 2 on
 a usage error, and ${INTERRUPTED} when a second Ctrl-C ended it.
+
+--image gives an image file (PNG, JPEG, GIF or WebP) with \`run\`'s prompt (not
+with --goal) or \`chat\`'s first message; give it once for each image. The configuration's
+"images" section says which types and sizes are taken, and how many may go
+with one message; a message with an image it refuses is not sent. In \`chat\`,
+the end of each turn is announced as its "turnEndNotice" says: not at all, with
+the terminal's bell, or by running its command with a summary as the last
+argument.
 
 \`log\`, \`records\` and \`decisions\` only read the session's store: they start
 nothing, resume nothing, join no sandbox, and can be run while another process
@@ -186,8 +194,9 @@ export const SANDBOX_USAGE = `named sandboxes (sessions allocated to one share i
   fwa sandbox help
 
 \`create\` makes the sandbox with the realm settings in the file (processKillGraceMs,
-filesystem, workingDirectory, and no other section) and starts its process; \`start\` starts the process of one whose process has gone;
-\`stop\` kills its realm and ends its process. Give \`run\`, \`chat\`, \`serve\`
+filesystem, workingDirectory, sandboxIdleStopMs, and no other section) and starts its process; \`start\` starts the process of one whose process has gone;
+\`stop\` kills its realm and ends its process. The process also ends by itself
+once no session has been joined to the sandbox for sandboxIdleStopMs. Give \`run\`, \`chat\`, \`serve\`
 and \`record\` --sandbox <name> --sandboxes <directory> to put a session in it;
 without them a session has a sandbox of its own.
 \`verify\` starts a realm on this host exactly as a session opened with the

@@ -44,6 +44,8 @@ export function renderFsReplyForModel(reply: FsReply): Payload {
       return textPayload(describeChange(reply.change));
     case 'Edited':
       return textPayload(`${describeChange(reply.change)} (${reply.replacements} replacement${reply.replacements === 1 ? '' : 's'})`);
+    case 'Patched':
+      return textPayload(`patch applied:\n${changes(reply.changes, 'no file changed')}`);
     case 'Listed':
       return textPayload(reply.entries.length === 0 ? '(empty)' : reply.entries.map(describeEntry).join('\n'));
     case 'Globbed':

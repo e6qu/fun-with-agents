@@ -210,7 +210,7 @@ export class Driver {
   }
 
   user(text: string, priority: 'Interrupt' | 'Next' | 'Later' = 'Next'): Decision<AgentEvent, Effect> {
-    return this.send({ kind: 'UserMessage', at: this.at(), text, priority });
+    return this.send({ kind: 'UserMessage', at: this.at(), text, images: [], priority });
   }
 
   /** The most recent effect of a kind that has not been answered through this driver. */
@@ -265,7 +265,7 @@ export class Driver {
       kind: 'WorkspaceResult',
       at: this.at(),
       effect: effectId,
-      body: { kind: 'Fs', reply, content: textPayload(text) },
+      body: { kind: 'Fs', reply, content: textPayload(text), images: [] },
     });
   }
 
