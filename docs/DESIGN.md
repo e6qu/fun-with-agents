@@ -3600,7 +3600,7 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
 
 - **Images** (PJ3). A user message can carry images: `--image <file>` on `run` and
   `chat` (once per image; `chat` sends them with its first message), the `images` of
-  a client `send`, and the web UI later. `read_file` of an image file shows the image
+  a client `send`, and the web client's composer. `read_file` of an image file shows the image
   to the model with the result. An image is known by its first bytes (PNG, JPEG, GIF
   or WebP), not by its name. The configuration's `images` section names the media
   types taken, the largest image in bytes and the most images in one message. A
@@ -3616,6 +3616,15 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
     showed them. They leave through the egress proxy with the rest of the request.
   - Wire version 5 adds the image references to user messages and to successful
     tool results. A log or message at an earlier version is upgraded when it is read.
+  - The web client's composer has an "Attach images" button, which opens a file
+    picker, and takes images pasted into the message. `SessionInfo` tells a client
+    the configured `images` limits. The composer takes only those types, sizes and
+    counts, known by the bytes as the session knows them, and only what keeps the
+    message within what its connection carries (1 MiB for the server's channel).
+    A file it refuses is named, with the reason, in an alert beside the button.
+    Images waiting to be sent are listed with a thumbnail, their name, type and
+    size, and a remove button each. A message with images needs text, and a command
+    carries none. The conversation says how many images a user message carried.
 - **`apply_patch`** (PJ4). A unified diff of one or more files, as `diff -u` or
   `git diff` writes it: modify, create (`--- /dev/null`), delete (`+++ /dev/null`) and
   rename (`rename from` and `rename to`). The diff is parsed at the tool's boundary

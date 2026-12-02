@@ -1864,6 +1864,17 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     an error and one without. On Cloudflare and Wasmtime the tool stays, and its
     description and every call give the reason it does not run there; the M5 test on
     Cloudflare and the P5 test on Wasmtime check the answer.
+  - The web client attaches images (PJ3, 21.4): an "Attach images" button opens a
+    file picker, and images pasted into the message are attached too. `SessionInfo`
+    now carries the session's `images` limits, within version 3 of the client
+    protocol. A file of another type, too large, past the count, or that would take
+    the message past the 1 MiB a connection carries is refused by name with the
+    reason, in an alert. Images waiting are listed with a thumbnail and a remove
+    button; removing one moves the focus to the next. A browser test attaches a PNG
+    by the picker and a JPEG by paste, is refused a text file, sends, and finds both
+    in the log and the model's request; an a11y test checks the composer with images
+    and a refusal under axe in both themes, and by keyboard. The pages' CSP allows
+    `blob:` images for the thumbnails.
 
 ## Not verified for observability
 
@@ -1893,15 +1904,20 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
       upgraded when read, through one chain of steps in `codec/src/wire/domain.ts`;
       the step to 5 is in `codec/src/wire/upgrades.ts`. A user message held for its
       hooks in a checkpoint is upgraded to one with no images.
-    - Outbox effects stored before the upgrade are not upgraded, and do not parse.
-    - `grade-session.ts`, a protected file, reads logs without the upgrade.
+    - Outbox effects stored before an upgrade are upgraded through a chain of their
+      own, and `grade-session.ts` reads logs through the upgrades (see the
+      leftovers closed on 2026-12-02).
     - The store's layout version was not raised: the two blob tables are made with
       `IF NOT EXISTS` when a store opens.
     - A client's request body and a channel message are limited to 1 MiB, so an
       image sent through the client protocol is limited below `images.maxBytes`.
+      The web client measures the message as it will be sent and refuses an image
+      that would take it past that, with the reason; the browser host's page, which
+      reaches the agent by messages, has only the configured limits.
     - `live.ts`, a protected file of the evaluation harness, has an `image` that throws.
-    - The web client sends no images yet (`images: []`). In the client protocol's
-      version 3, `images` is a field of a send beside `trace`.
+    - The web client attaches images (see the leftovers closed on 2026-12-02). In
+      the client protocol's version 3, `images` is a field of a send beside `trace`,
+      and the session's image limits are part of `SessionInfo`.
     - Each image kept is counted in the metrics `fwa.images.kept` and
       `fwa.images.bytes`. An image a request names whose bytes the store lacks is
       logged as an error before the effect fails.

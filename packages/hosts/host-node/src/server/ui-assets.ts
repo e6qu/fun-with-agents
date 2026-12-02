@@ -84,7 +84,8 @@ export function webClientAssets(): ReadonlyMap<string, Asset> {
       [
         'content-security-policy',
         // Scripts and styles from this server only; the inline scripts (the theme's boot script and the import map) are named by their hashes.
-        `default-src 'none'; script-src 'self' ${inlineScriptHashes(template).join(' ')} 'sha256-${createHash('sha256').update(importMap).digest('base64')}'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        // Images also from `blob:`: the thumbnails of images attached in the composer, made from their bytes in the page.
+        `default-src 'none'; script-src 'self' ${inlineScriptHashes(template).join(' ')} 'sha256-${createHash('sha256').update(importMap).digest('base64')}'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       ],
     ],
   };

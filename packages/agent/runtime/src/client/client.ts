@@ -93,7 +93,7 @@ export class ClientService {
   }
 
   info(): client.SessionInfo {
-    return { protocol: client.CLIENT_PROTOCOL_VERSION, identity: this.session.identity(), main: MAIN_AGENT, directory: DIRECTORY, sandbox: this.options.sandbox };
+    return { protocol: client.CLIENT_PROTOCOL_VERSION, identity: this.session.identity(), main: MAIN_AGENT, directory: DIRECTORY, sandbox: this.options.sandbox, images: this.session.imageLimits() };
   }
 
   conversations(): client.ConversationList {

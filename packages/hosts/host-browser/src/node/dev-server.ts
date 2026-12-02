@@ -116,7 +116,8 @@ function appPolicy(config: Config, browser: BrowserConfig, inlineScripts: readon
     "default-src 'none'",
     ["script-src 'self' 'wasm-unsafe-eval'", ...inlineScripts].join(' '),
     "style-src 'self'",
-    "img-src 'self'",
+    // `blob:`: the thumbnails of images attached in the composer, made from their bytes in the page.
+    "img-src 'self' blob:",
     `connect-src ${["'self'", ...reach].join(' ')}`,
     `frame-src ${browser.sandboxOrigin}`,
     "worker-src 'self'",

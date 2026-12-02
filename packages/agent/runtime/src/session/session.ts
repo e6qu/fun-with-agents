@@ -816,6 +816,11 @@ export class Session {
     return this.deps.identity;
   }
 
+  /** What images a user message may carry (PJ3): clients are told, to refuse others before sending. */
+  imageLimits(): Config['images'] {
+    return this.deps.config.images;
+  }
+
   /** Where the user's prompt templates are kept (30.2): `project/templates.ts` reads them for chat and for clients. */
   promptTemplates(): Config['promptTemplates'] {
     return this.deps.config.promptTemplates;
