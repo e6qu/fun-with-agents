@@ -7,7 +7,7 @@
 import { hooksAt, judgeHookAnswer, recordedEgressAnswer } from '@fwa/core';
 import type { ActorId, EffectId, EgressHookEvent, EgressHookVerdict, HookAnswer, HookDefinition, HookRef, HookSubject } from '@fwa/core';
 import type { EgressGate } from '@fwa/egress';
-import type { Hooks } from '../ports/ports.ts';
+import type { Hooks } from '@fwa/ports';
 
 /** Whether any hook attaches to an egress point. Without one, an effect's requests go to the proxy as they are. */
 export function hasEgressHooks(definitions: readonly HookDefinition[]): boolean {

@@ -14,7 +14,7 @@ import { denoHost, nodeHost, openNodeSession, silentTelemetry } from '@fwa/host-
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { MAIN_AGENT } from '@fwa/runtime';
-import type { ModelProvider } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 import { DRIVER_EXIT, RELAY_METHOD, RELAY_PLACEHOLDER, RELAY_TARGET, RELAY_TOKEN, driverRequest } from './driver-request.ts';
 import type { DriverProvider, DriverScript } from './driver-request.ts';
 import { scriptedProvider, scriptedProviderByAgent } from '../scripted/scripted.ts';

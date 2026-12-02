@@ -7,6 +7,7 @@
   "dependencies": {
     "@fwa/core": "workspace:*",
     "@fwa/codec": "workspace:*",
+    "@fwa/ports": "workspace:*",
     "@fwa/egress": "workspace:*",
     "@fwa/runtime": "workspace:*",
     "@fwa/tools": "workspace:*",

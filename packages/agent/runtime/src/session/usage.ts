@@ -10,7 +10,7 @@ import { parseJson, wire } from '@fwa/codec';
 import { addUsage, usageOfRecord, ZERO_USAGE } from '@fwa/egress';
 import { actorSpec } from './actor-spec.ts';
 import type { Config } from '../config/config.ts';
-import type { Store } from '../ports/ports.ts';
+import type { Store } from '@fwa/ports';
 
 export interface RecordedUsage {
   readonly session: EgressUsage;

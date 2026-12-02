@@ -16,8 +16,8 @@ import { agentTool, describe } from '../registry/definition.ts';
 import type { AgentTool, CallContext } from '../registry/definition.ts';
 import { describeRemoteFailure, fetchCommit, formatRemote, parseRemote, receivePackState, sendPack } from './client.ts';
 import type { RemoteContext, RemoteFailure } from './client.ts';
-import { describeRealmFailure, describeRef, gitRefCodec, refNameProblem } from './pure/index.ts';
-import type { GitRef, GitReply, GitRequest, Identity, RealmFailure } from './pure/index.ts';
+import { describeRealmFailure, describeRef, gitRefCodec, refNameProblem } from '@fwa/git';
+import type { GitRef, GitReply, GitRequest, Identity, RealmFailure } from '@fwa/git';
 
 /** The settings the git tools run under. All of them come from the configuration. */
 export interface GitSettings {

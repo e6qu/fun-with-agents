@@ -5,7 +5,7 @@
 // generous so that a busy machine does not fail them.
 
 import { Millis } from '@fwa/core';
-import type { Timers } from '../ports/ports.ts';
+import type { Timers } from '@fwa/ports';
 import { caseList, check, equal } from './expect.ts';
 import type { ConformanceCase } from './expect.ts';
 

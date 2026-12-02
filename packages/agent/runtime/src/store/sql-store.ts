@@ -6,7 +6,7 @@
 
 import { ActorId, none, some } from '@fwa/core';
 import type { Option, Priority } from '@fwa/core';
-import type { ActorRecord, SearchHit, Store, StoredEffect, StoredEvent, StoredMessage } from '../ports/ports.ts';
+import type { ActorRecord, SearchHit, Store, StoredEffect, StoredEvent, StoredMessage } from '@fwa/ports';
 
 /** A value SQLite stores or returns. `null` is SQL's NULL and exists only at this boundary. */
 export type SqlStoreValue = string | number | bigint | Uint8Array | null;

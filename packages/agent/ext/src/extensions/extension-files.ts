@@ -7,7 +7,7 @@ import { Count, WorkspacePath, describeFsError, err, ok, programAccess, programS
 import type { AgentParameters, Denial, EgressNeed, ExtensionNeeds, FsError, LayerId, PathNeed, Result } from '@fwa/core';
 import { fields, list, nonEmptyList, oneOf, parseJson, refine, string, wire } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
-import type { Workspace } from '@fwa/runtime';
+import type { Workspace } from '@fwa/ports';
 
 const pathNeed: Codec<PathNeed> = fields<PathNeed>({ prefix: wire.workspacePath, access: oneOf(['Read', 'ReadWrite']) });
 

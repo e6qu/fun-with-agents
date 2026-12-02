@@ -13,7 +13,7 @@
 
 import { CallId, Count, EffectId, MicroUsd, ModelName, TokenCount, ToolName, textPayload } from '@fwa/core';
 import type { ModelRequest, Payload, ProviderName, ToolInvocation } from '@fwa/core';
-import type { ModelCallContext, ModelProvider } from '../ports/ports.ts';
+import type { ModelCallContext, ModelProvider } from '@fwa/ports';
 import { branded, caseList, check, equal, fail, text } from './expect.ts';
 import type { ConformanceCase } from './expect.ts';
 

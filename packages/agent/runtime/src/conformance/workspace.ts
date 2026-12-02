@@ -19,7 +19,7 @@
 
 import { Count, EffectId, Millis, Sha256, WorkspacePath, hashBytes, jsonPayload, textPayload } from '@fwa/core';
 import type { ExecRequest, FsError, FsReply, LayerId, ProgramAccess } from '@fwa/core';
-import type { HostCallRequest, ProcessResult, Workspace } from '../ports/ports.ts';
+import type { HostCallRequest, ProcessResult, Workspace } from '@fwa/ports';
 import { branded, caseList, check, equal, fail, show, text } from './expect.ts';
 import type { ConformanceCase } from './expect.ts';
 

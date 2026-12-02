@@ -10,7 +10,7 @@ import { after, test } from 'node:test';
 import { Count, EffectId, Millis, ToolName, ToolSource, WorkspacePath, jsonPayload, textPayload, utf8Decode } from '@fwa/core';
 import type { ExecRequest, FsRequest, LayerId, ToolDescriptor } from '@fwa/core';
 import { generatePrelude } from '@fwa/codemode';
-import type { HostCallRequest } from '@fwa/runtime';
+import type { HostCallRequest } from '@fwa/ports';
 import { NodeWorkspace } from '../src/index.ts';
 import { tempDirectory, workspaceOptions } from './support.ts';
 

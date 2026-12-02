@@ -58,10 +58,11 @@ export const RELAY_USAGE = `also:
             --max-request-bytes <bytes> --max-concurrent <calls>
 
 \`relay\` is the egress proxy for an agent in a browser whose configuration
-says model access is "relay". It serves the app origin the configuration names
-and no other, and every call must present the token read from the environment
-variable named. The egress rules and the secrets are this process's own; a
-caller cannot send any.`;
+says model access is "relay". Its file has the egress and browser settings of
+that configuration (egress, secrets, browser) and no other section. It serves
+the app origin the file names and no other, and every call must present the
+token read from the environment variable named. The egress rules and the
+secrets are this process's own; a caller cannot send any.`;
 
 // The usage of `fwa sandbox` (section 28).
 export const SANDBOX_USAGE = `named sandboxes (sessions allocated to one share its working tree):
@@ -72,8 +73,8 @@ export const SANDBOX_USAGE = `named sandboxes (sessions allocated to one share i
   fwa sandbox list          --sandboxes <directory>
   fwa sandbox help
 
-\`create\` makes the sandbox with the realm settings of the configuration and
-starts its process; \`start\` starts the process of one whose process has gone;
+\`create\` makes the sandbox with the realm settings in the file (processKillGraceMs,
+filesystem, workingDirectory, and no other section) and starts its process; \`start\` starts the process of one whose process has gone;
 \`stop\` kills its realm and ends its process. Give \`run\`, \`chat\`, \`serve\`
 and \`record\` --sandbox <name> --sandboxes <directory> to put a session in it;
 without them a session has a sandbox of its own.

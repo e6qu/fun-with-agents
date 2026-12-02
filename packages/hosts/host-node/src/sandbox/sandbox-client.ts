@@ -9,8 +9,8 @@ import { connect } from 'node:net';
 import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import { realmMessage } from '@fwa/runtime';
-import type { Config, StartRealm } from '@fwa/runtime';
+import { realmMessage } from '@fwa/ports';
+import type { RealmSettings, StartRealm } from '@fwa/runtime';
 import { onLines } from '../realm/lines.ts';
 import { sandboxNameProblem } from './pure/sandbox-rules.ts';
 import type { SandboxSettings } from './pure/sandbox-rules.ts';
@@ -26,7 +26,7 @@ export interface NamedSandbox {
 export type Joined = Extract<FromSandbox, { readonly kind: 'Joined' }>;
 
 /** The settings of the realm a configuration asks for: a session joins only a sandbox that has the same. */
-export function sandboxSettingsOf(config: Config): SandboxSettings {
+export function sandboxSettingsOf(config: RealmSettings): SandboxSettings {
   return {
     workingDirectory: config.workingDirectory,
     maxFileBytes: config.filesystem.maxFileBytes,

@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { DEFAULT_EXAMPLE, exampleConfig } from '@fwa/evals';
+import { DEFAULT_EXAMPLE, exampleConfig, exampleSections } from '@fwa/evals';
+import { RELAY_SECTIONS } from '@fwa/runtime';
 import type { ExampleOptions } from '@fwa/evals';
 import { nodeHost } from '@fwa/host-node';
 import { startRelay } from '@fwa/host-node/relay';
@@ -22,6 +23,9 @@ const config = (browser: ExampleOptions['browser']): string => exampleConfig({ .
 const withRelay = config({ kind: 'Browser', appOrigin: APP, sandboxOrigin: SANDBOX, modelAccess: { kind: 'relay', origin: RELAY } });
 const withLocalKey = config({ kind: 'Browser', appOrigin: APP, sandboxOrigin: SANDBOX, modelAccess: { kind: 'local-key' } });
 const notForBrowser = exampleConfig(DEFAULT_EXAMPLE);
+/** What `fwa relay` is given: the egress and browser settings alone (29.2). */
+const relayFile = (browser: ExampleOptions['browser']): string => exampleSections({ ...DEFAULT_EXAMPLE, browser }, RELAY_SECTIONS);
+const relayWithRelay = relayFile({ kind: 'Browser', appOrigin: APP, sandboxOrigin: SANDBOX, modelAccess: { kind: 'relay', origin: RELAY } });
 
 const quiet = (): void => undefined;
 
@@ -54,12 +58,34 @@ test("the browser host's server refuses a configuration that is not for the brow
 });
 
 test('24.4: the relay refuses to start for a configuration that does not use a relay', async () => {
-  await assert.rejects(relay(withLocalKey), /this configuration does not use a relay: browser\.modelAccess\.kind must be "relay"/);
-  await assert.rejects(relay(notForBrowser), /this configuration does not use a relay/);
+  await assert.rejects(relay(relayFile({ kind: 'Browser', appOrigin: APP, sandboxOrigin: SANDBOX, modelAccess: { kind: 'local-key' } })), /this configuration does not use a relay: browser\.modelAccess\.kind must be "relay"/);
+  await assert.rejects(relay(relayFile({ kind: 'NoBrowser' })), /this configuration does not use a relay/);
+});
+
+test("29.2: the relay takes a file with only its own sections, and refuses a session's whole configuration rather than reading part of it", async () => {
+  await assert.rejects(relay(withRelay), /"roles" is not one of the egress and browser settings, and this file takes only those: egress, secrets, browser/);
+  const extra = JSON.parse(relayWithRelay) as { [section: string]: unknown };
+  extra['workingDirectory'] = '/workspace';
+  await assert.rejects(relay(JSON.stringify(extra)), /"workingDirectory" is not one of the egress and browser settings/);
+});
+
+test('29.2, principle 3: every setting of the relay\'s own sections is required', async () => {
+  for (const section of RELAY_SECTIONS) {
+    const missing = JSON.parse(relayWithRelay) as { [section: string]: unknown };
+    delete missing[section];
+    await assert.rejects(relay(JSON.stringify(missing)), new RegExp(`configuration: \\$\\.${section}: expected a value, found nothing`), section);
+  }
+  const noBindings = JSON.parse(relayWithRelay) as { egress: { [key: string]: unknown } };
+  delete noBindings.egress['bindings'];
+  await assert.rejects(relay(JSON.stringify(noBindings)), /configuration: \$\.egress\.bindings: expected a value, found nothing/);
+  // The checks the session's parser makes of these sections are made of the relay's file too.
+  const unlisted = JSON.parse(relayWithRelay) as { secrets: { names: unknown[] } };
+  unlisted.secrets.names = [];
+  await assert.rejects(relay(JSON.stringify(unlisted)), /egress binding names secret "model-key", which the secret store does not list/);
 });
 
 test('24.4: the relay started by the command serves the app origin of its configuration, to callers with its token', async () => {
-  const running = await startRelay({ configText: withRelay, environment: {}, fetch: () => Promise.reject(new Error('no network in this test')), host: '127.0.0.1', port: 0, token: TOKEN, maxRequestBytes: 1000, maxConcurrent: 1, diagnostics: quiet });
+  const running = await startRelay({ configText: relayWithRelay, environment: {}, fetch: () => Promise.reject(new Error('no network in this test')), host: '127.0.0.1', port: 0, token: TOKEN, maxRequestBytes: 1000, maxConcurrent: 1, diagnostics: quiet });
   try {
     const call = (headers: { readonly [name: string]: string }): Promise<Response> => fetch(`http://127.0.0.1:${running.port}/relay/v1/egress`, { method: 'POST', headers, body: '{}' });
     assert.equal((await call({ origin: SANDBOX, authorization: `Bearer ${TOKEN}` })).status, 403);

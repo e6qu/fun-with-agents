@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // `fwa-browser serve`: serves the browser host's two origins (7.3). The agent
 // then runs in whichever browser opens the app origin. With model access
-// "relay", `fwa relay` is started beside it with the same configuration file.
+// "relay", `fwa relay` is started beside it with the egress and browser
+// settings of the same configuration, in a file of their own (29.2).
 
 import { readFileSync } from 'node:fs';
 import process from 'node:process';

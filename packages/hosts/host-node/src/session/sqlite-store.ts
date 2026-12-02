@@ -6,7 +6,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { StatementSync } from 'node:sqlite';
 import { sqlStore, sqliteTransactions } from '@fwa/runtime';
-import type { SqlConnection, Store } from '@fwa/runtime';
+import type { SqlConnection } from '@fwa/runtime';
+import type { Store } from '@fwa/ports';
 
 export function openSqliteStore(file: string): Store {
   return openStore(file, 'ReadWrite');

@@ -11,9 +11,9 @@
 
 import { bytesEqual, concatBytes, err, ok, utf8Encode } from '@fwa/core';
 import type { Result } from '@fwa/core';
-import { ObjectId, objectHasher, objectId } from './objects.ts';
-import type { ObjectType } from './objects.ts';
-import { sha1 } from './sha1.ts';
+import { ObjectId, objectHasher, objectId } from '../objects/objects.ts';
+import type { ObjectType } from '../objects/objects.ts';
+import { sha1 } from '../objects/sha1.ts';
 import { inflateZlib, zlibStored } from './zlib.ts';
 import type { InflateError } from './zlib.ts';
 

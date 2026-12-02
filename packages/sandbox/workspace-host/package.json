@@ -14,12 +14,12 @@
   "dependencies": {
     "@fwa/core": "workspace:*",
     "@fwa/codec": "workspace:*",
+    "@fwa/git": "workspace:*",
+    "@fwa/ports": "workspace:*",
     "@fwa/codemode": "workspace:*",
     "@fwa/workspace-core": "workspace:*",
     "@fwa/wasm-tools": "workspace:*",
     "@fwa/python": "workspace:*",
-    "@fwa/runtime": "workspace:*",
-    "@fwa/facts": "workspace:*",
-    "@fwa/tools": "workspace:*"
+    "@fwa/facts": "workspace:*"
   }
 }

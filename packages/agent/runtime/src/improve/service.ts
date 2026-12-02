@@ -62,7 +62,7 @@ import type {
 import { parseJson } from '@fwa/codec';
 import type { CallContext } from '@fwa/tools';
 import type { SelfImprovement } from '../config/config.ts';
-import type { Store, Workspace } from '../ports/ports.ts';
+import type { Store, Workspace } from '@fwa/ports';
 import { redactJson } from './codecs.ts';
 import type { TreeEntry } from './codecs.ts';
 import type { EvaluationPort } from './evaluation.ts';

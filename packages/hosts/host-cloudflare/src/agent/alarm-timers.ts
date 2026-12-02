@@ -6,7 +6,7 @@
 // the alarm itself carries nothing but the time.
 
 import { Millis } from '@fwa/core';
-import type { Timers } from '@fwa/runtime';
+import type { Timers } from '@fwa/ports';
 import type { DurableStorage } from '../platform/platform.ts';
 
 function now(): Millis {

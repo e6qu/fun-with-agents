@@ -9,7 +9,7 @@ import { fold } from '@fwa/core';
 import type { Actor, ActorId, Effect, EffectFailure, EffectId, Millis, Option, Priority } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
-import type { Store, StoredEvent, Timers } from '../ports/ports.ts';
+import type { Store, StoredEvent, Timers } from '@fwa/ports';
 
 export type HaltReason =
   | { readonly kind: 'CoreFault'; readonly detail: string }

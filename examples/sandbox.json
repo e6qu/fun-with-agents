@@ -1,0 +1,9 @@
+{
+  "processKillGraceMs": 2000,
+  "filesystem": {
+    "pageCacheBytes": 8388608,
+    "maxFileBytes": 67108864,
+    "maxLayerDepth": 16
+  },
+  "workingDirectory": "/workspace"
+}

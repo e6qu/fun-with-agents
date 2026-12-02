@@ -8,7 +8,7 @@
 import { scriptedProvider } from '@fwa/evals';
 import type { ScriptedReply } from '@fwa/evals';
 import type { ModelRequest } from '@fwa/core';
-import type { ModelProvider } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 import { agentObject, routeToSession } from '../../src/agent/agent-object.ts';
 
 /** The request as the script sees it: from the last user message that is a script onwards. */

@@ -14,6 +14,7 @@
   "dependencies": {
     "@fwa/core": "workspace:*",
     "@fwa/codec": "workspace:*",
+    "@fwa/ports": "workspace:*",
     "@fwa/runtime": "workspace:*",
     "@fwa/host-node": "workspace:*",
     "@fwa/provider-anthropic": "workspace:*",

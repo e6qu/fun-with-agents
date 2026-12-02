@@ -43,7 +43,7 @@ import type { Codec } from '../packages/agent/codec/src/index.ts';
 import { ENTRIES, buildBrowserHost } from '../packages/hosts/host-browser/src/node/build.ts';
 import { NO_REMOTE_CODE, nodeToolRegistry } from '../packages/hosts/host-node/src/index.ts';
 import { PYODIDE_PINS } from '../packages/sandbox/python/src/install/install.ts';
-import { describeConfigError, parseConfig } from '../packages/agent/runtime/src/index.ts';
+import { describeConfigError, parseConfig, parseRealmSettings, parseRelaySettings } from '../packages/agent/runtime/src/index.ts';
 import { AGENT_BUNDLE, CORE_BUNDLE, measureBundle } from './measure-bundles.ts';
 import { measureCloudflareHost } from '../packages/hosts/host-cloudflare/src/bundle/measure.ts';
 
@@ -340,14 +340,27 @@ async function bundleLines(): Promise<Line[]> {
   ];
 }
 
+/**
+ * The page cache setting of a shipped file (29.2): a session's configuration and a sandbox's realm settings
+ * each have one; the relay's file has no realm settings. A file that is none of the three is an error.
+ */
+function pageCacheSetting(file: string, descriptors: ReturnType<typeof nodeToolRegistry>['descriptors']): number | undefined {
+  const text = readFileSync(join(repository, file), 'utf8');
+  const realm = parseRealmSettings(text);
+  if (realm.ok) return realm.value.filesystem.pageCacheBytes;
+  if (parseRelaySettings(text).ok) return undefined;
+  const parsed = parseConfig(text, descriptors);
+  if (!parsed.ok) throw new Error(`${file}: ${describeConfigError(parsed.error)}`);
+  return parsed.value.filesystem.pageCacheBytes;
+}
+
 function pageCacheLine(): Line {
   const descriptors = nodeToolRegistry().descriptors;
   let largest = 0;
   const seen: string[] = [];
   for (const file of shippedConfigurations()) {
-    const parsed = parseConfig(readFileSync(join(repository, file), 'utf8'), descriptors);
-    if (!parsed.ok) throw new Error(`${file}: ${describeConfigError(parsed.error)}`);
-    const setting = parsed.value.filesystem.pageCacheBytes;
+    const setting = pageCacheSetting(file, descriptors);
+    if (setting === undefined) continue;
     seen.push(`${file}: ${setting} bytes`);
     largest = Math.max(largest, setting);
   }

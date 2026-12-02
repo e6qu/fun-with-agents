@@ -21,7 +21,7 @@ import type { NamedSandbox } from '@fwa/host-node/sandbox';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
 import { hostUnderTest } from '@fwa/host-node/testing';
 import { MAIN_AGENT } from '@fwa/runtime';
-import type { ModelProvider } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 import { DEFAULT_EXAMPLE, exampleConfig } from '../fixtures/config.ts';
 import { call, reply, respondingProvider, say, scriptedProvider } from '../scripted/scripted.ts';
 import type { ScriptedReply } from '../scripted/scripted.ts';

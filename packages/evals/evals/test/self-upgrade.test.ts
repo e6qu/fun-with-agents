@@ -15,7 +15,7 @@ import { parseJson } from '@fwa/codec';
 import { openNodeSession, openSqliteStore, readSelfLog, silentTelemetry } from '@fwa/host-node';
 import type { NodeSession, RuntimeHost } from '@fwa/host-node';
 import { agentProcess, letGoOfSessionDirectory } from '@fwa/host-node/testing';
-import type { ModelProvider } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 import { selfManifestCodec } from '@fwa/self';
 import type { BuildRef, SelfInstalled, SelfManifest } from '@fwa/self';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';

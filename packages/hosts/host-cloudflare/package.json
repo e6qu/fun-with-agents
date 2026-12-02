@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@fwa/codec": "workspace:*",
+    "@fwa/ports": "workspace:*",
     "@fwa/core": "workspace:*",
     "@fwa/egress": "workspace:*",
     "@fwa/facts": "workspace:*",

@@ -25,14 +25,14 @@ const PURE_DIRECTORIES = [
   'packages/agent/self/src',
   'packages/egress/egress/src/pure',
   'packages/agent/facts/src/pure',
-  'packages/agent/tools/src/git/pure',
+  'packages/agent/git/src',
   'packages/hosts/host-node/src/websocket/pure',
   'packages/hosts/host-node/src/sandbox/pure',
   'packages/ui/ui-web/src/pure',
   'packages/evals/evals/protected/pure',
 ];
 
-const PURE_PACKAGES = new Set(['@fwa/core', '@fwa/codec', '@fwa/workspace-core', '@fwa/codemode', '@fwa/self']);
+const PURE_PACKAGES = new Set(['@fwa/core', '@fwa/codec', '@fwa/workspace-core', '@fwa/codemode', '@fwa/self', '@fwa/git']);
 
 /** Files that sit on the wire boundary and may use JSON and inspect untyped input. */
 const BOUNDARY = (file: string): boolean => file.startsWith('packages/agent/codec/src/') || file.endsWith('/codec.ts') || file.endsWith('/codecs.ts');

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { EffectId, hashText, jsonPayload } from '@fwa/core';
 import type { AgentParameters } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import type { ProcessResult } from '@fwa/runtime';
+import type { ProcessResult } from '@fwa/ports';
 import type { CallContext } from '@fwa/tools';
 import { leadRole, parameters } from '../../core/test/support.ts';
 import { pluginCall, pluginLoad, pluginManifestCodec, pluginOutcome } from '../src/index.ts';

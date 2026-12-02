@@ -54,6 +54,8 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   // The wasmtime host: which databases and which WASI interfaces each component is given, and the agent's one way out.
   { pattern: 'packages/hosts/host-wasmtime/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/runtime/src/realm/realm-protocol.ts', covers: 'containment', agent: 'NeedsOwner' },
+  // Where the workspace channel's protocol moved to (29.2): the codecs every message from the realm is parsed with.
+  { pattern: 'packages/agent/ports/src/realm/**', covers: 'containment', agent: 'NeedsOwner' },
   // Sandbox parameters and bounds.
   { pattern: 'packages/agent/core/src/domain/params.ts', covers: 'sandbox parameters', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/core/src/control/bounds.ts', covers: 'sandbox parameters', agent: 'NeedsOwner' },

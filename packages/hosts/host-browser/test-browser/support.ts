@@ -7,7 +7,8 @@ import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import type { Browser, BrowserContext, Page, Worker } from 'playwright';
-import { DEFAULT_EXAMPLE, exampleConfig } from '@fwa/evals';
+import { DEFAULT_EXAMPLE, exampleConfig, sectionsOf } from '@fwa/evals';
+import { RELAY_SECTIONS } from '@fwa/runtime';
 import { nodeHost } from '@fwa/host-node';
 import type { RunningServer } from '@fwa/host-node';
 import { startRelay } from '@fwa/host-node/relay';
@@ -120,7 +121,8 @@ export async function startHost(options: HostOptions): Promise<Host> {
     closing.push(() => served.close());
     if (options.access === 'relay') {
       const relaying: RunningServer = await startRelay({
-        configText,
+        // The relay's own file: the egress and browser settings of the configuration the host is served with (29.2).
+        configText: sectionsOf(configText, RELAY_SECTIONS),
         environment: { ANTHROPIC_API_KEY: KEY, OPENAI_API_KEY: KEY },
         fetch: options.upstream,
         host: '127.0.0.1',

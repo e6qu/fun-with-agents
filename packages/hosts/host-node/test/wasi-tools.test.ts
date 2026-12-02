@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { Count, EffectId, Millis, WorkspacePath, sha256Hex, textPayload, utf8Decode } from '@fwa/core';
 import type { ExecRequest, LayerId, Program } from '@fwa/core';
-import type { ProcessResult } from '@fwa/runtime';
+import type { ProcessResult } from '@fwa/ports';
 import { wasiToolPins } from '@fwa/wasm-tools';
 import { NodeWorkspace } from '../src/index.ts';
 import type { NodeWorkspaceOptions } from '../src/index.ts';

@@ -4,7 +4,7 @@
 // read too. The proxy's errors are known by name: the adapters do not depend
 // on the proxy, and a browser's agent may hold another copy of its classes.
 
-import type { ModelFailure } from '@fwa/core';
+import type { ModelFailure } from './model.ts';
 
 /** How far along the causes to look. The SDKs wrap once or twice. */
 const CAUSE_DEPTH = 5;

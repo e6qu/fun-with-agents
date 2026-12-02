@@ -10,14 +10,17 @@ import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
 import { environmentSecrets, fetchTransport, relayHandler } from '@fwa/egress';
-import { parseSessionConfig } from '../session/assemble-session.ts';
+import { describeConfigError, parseRelaySettings } from '@fwa/runtime';
 import { startHttpServer } from '../server/server.ts';
 import { RELAY_USAGE, parsedArguments } from './usage.ts';
 import type { RunningServer } from '../server/server.ts';
 
 /** Every option is required; nothing has a default (principle 3). */
 export interface RelayStart {
-  /** The configuration, as JSON text: the same file the browser host is served with. */
+  /**
+   * The relay's configuration, as JSON text: the egress and browser settings
+   * of the configuration the browser host is served with, and nothing else (29.2).
+   */
   readonly configText: string;
   /** Where the secret values are read from, by the egress proxy alone (24.4). */
   readonly environment: { readonly [name: string]: string | undefined };
@@ -35,7 +38,9 @@ export interface RelayStart {
 
 /** Starts the relay. A configuration that does not ask for one is refused. */
 export async function startRelay(options: RelayStart): Promise<RunningServer> {
-  const config = parseSessionConfig(options.configText);
+  const parsed = parseRelaySettings(options.configText);
+  if (!parsed.ok) throw new Error(describeConfigError(parsed.error));
+  const config = parsed.value;
   if (config.browser.kind !== 'Browser' || config.browser.modelAccess.kind !== 'relay') {
     throw new Error('this configuration does not use a relay: browser.modelAccess.kind must be "relay"');
   }

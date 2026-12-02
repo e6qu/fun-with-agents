@@ -9,7 +9,7 @@
 import { MicroUsd, TokenCount, decisionCost, decisionRetryable, fitState, outcomeOf } from '@fwa/core';
 import type { DecisionFailure, DecisionMode, DecisionOutcome, DecisionRecord, DecisionUsage, DecisionUse, YesNoThresholds } from '@fwa/core';
 import type { DecisionService } from '../config/decisions-config.ts';
-import type { DecisionCallContext, Decisions, Timers } from '../ports/ports.ts';
+import type { DecisionCallContext, Decisions, Timers } from '@fwa/ports';
 
 /** The name the one question of a request goes under. */
 const QUESTION = 'decision';

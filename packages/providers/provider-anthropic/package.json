@@ -8,6 +8,6 @@
     "@anthropic-ai/sdk": "1.14.0",
     "@fwa/core": "workspace:*",
     "@fwa/codec": "workspace:*",
-    "@fwa/runtime": "workspace:*"
+    "@fwa/ports": "workspace:*"
   }
 }

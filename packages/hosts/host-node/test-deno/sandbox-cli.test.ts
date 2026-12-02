@@ -14,6 +14,8 @@ import { repoRoot, tempDirectory } from '../test/support.ts';
 const host = denoHost();
 const launcher = fileURLToPath(new URL('../src/cli/deno-launch.ts', import.meta.url));
 const configFile = join(repoRoot, 'examples/config.claude.json');
+// The realm settings of that configuration alone: what `sandbox create` takes (29.2).
+const realmFile = join(repoRoot, 'examples/sandbox.json');
 // Not a key: nothing is ever sent. The variable must exist for the egress proxy to read.
 const environment = { ANTHROPIC_API_KEY: 'sk-test-not-a-key', NO_COLOR: '1', PATH: process.env['PATH'] ?? '' };
 
@@ -21,9 +23,9 @@ test('on Deno the launcher makes, lists and stops a named sandbox, and a session
   const sandboxes = join(tempDirectory('deno-sandboxes'), 'sandboxes');
   // The launcher reads the configuration, and the directory of sandboxes to find the sockets `list` reaches.
   const launch = (args: readonly string[]) =>
-    spawnSync(host.binary, ['run', '--no-prompt', `--allow-read=${configFile},${sandboxes}`, `--allow-run=${host.binary}`, launcher, ...args], { env: environment, encoding: 'utf8', timeout: 120_000 });
+    spawnSync(host.binary, ['run', '--no-prompt', `--allow-read=${configFile},${realmFile},${sandboxes}`, `--allow-run=${host.binary}`, launcher, ...args], { env: environment, encoding: 'utf8', timeout: 120_000 });
   const where = ['--sandboxes', sandboxes];
-  const made = launch(['sandbox', 'create', 'deno', ...where, '--config', configFile]);
+  const made = launch(['sandbox', 'create', 'deno', ...where, '--config', realmFile]);
   assert.equal(made.status, 0, made.stderr);
   try {
     // Keeping a record opens the session, and so joins the sandbox; `log` then reads what its log holds.

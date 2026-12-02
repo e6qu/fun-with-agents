@@ -19,7 +19,8 @@ import { conformsTo, fields, list, optional, parseJson, parseJsonSchema, string,
 import type { Codec, ParseError } from '@fwa/codec';
 import { addUsage, usageOfRecord } from '@fwa/egress';
 import type { EgressProxy, EgressUsageSnapshot } from '@fwa/egress';
-import type { McpServerConfig, McpToolConfig, Store } from '@fwa/runtime';
+import type { McpServerConfig, McpToolConfig } from '@fwa/runtime';
+import type { Store } from '@fwa/ports';
 import type { AgentTool } from '@fwa/tools';
 import { McpSessions, connect, listTools } from './mcp-client.ts';
 import type { McpVia } from './mcp-client.ts';

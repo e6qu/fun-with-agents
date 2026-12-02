@@ -29,10 +29,10 @@ import {
   refNameProblem,
   sha1Hex,
   zlibStored,
-} from '@fwa/tools/git';
-import type { OriginRecord, PackFailure, PackIndex, PackLimits, Snapshot } from '@fwa/tools/git';
+} from '@fwa/git';
+import type { OriginRecord, PackFailure, PackIndex, PackLimits, Snapshot } from '@fwa/git';
 import { WorkspacePath } from '@fwa/core';
-import { git, gitText, rawDelta, rawPack, repository, resealed } from './support/git-remote.ts';
+import { git, gitText, rawDelta, rawPack, repository, resealed } from '../../tools/test/support/git-remote.ts';
 
 const LIMITS: PackLimits = { maxObjectBytes: 1 << 22, maxUnpackedBytes: 1 << 24, maxDeltaDepth: 50 };
 

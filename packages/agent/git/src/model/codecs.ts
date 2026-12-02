@@ -4,10 +4,10 @@
 
 import { brandedText, bytes, fields, integer, list, oneOf, optional, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
-import { ObjectId } from './objects.ts';
-import type { Identity, ObjectType } from './objects.ts';
+import { ObjectId } from '../objects/objects.ts';
+import type { Identity, ObjectType } from '../objects/objects.ts';
 import type { GitRef, GitReply, GitRequest, OriginRecord, PendingPush, RealmFailure, Snapshot, TreeFile } from './model.ts';
-import type { PackLimits } from './pack.ts';
+import type { PackLimits } from '../pack/pack.ts';
 
 export const objectIdCodec: Codec<ObjectId> = brandedText(ObjectId);
 

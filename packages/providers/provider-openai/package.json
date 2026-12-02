@@ -8,6 +8,6 @@
     "openai": "7.65.0",
     "@fwa/core": "workspace:*",
     "@fwa/codec": "workspace:*",
-    "@fwa/runtime": "workspace:*"
+    "@fwa/ports": "workspace:*"
   }
 }

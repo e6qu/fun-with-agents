@@ -18,7 +18,7 @@ import { openNodeSession, silentTelemetry } from '@fwa/host-node';
 import { hostUnderTest } from '@fwa/host-node/testing';
 import { err, none } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
-import type { ModelProvider } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 import { isScript, isScriptsByAgent, scriptedProvider, scriptedProviderByAgent } from '../scripted/scripted.ts';
 
 const [directory, configFile, scriptFile, prompt, dieAt, model] = process.argv.slice(2);

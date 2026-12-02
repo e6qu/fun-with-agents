@@ -10,7 +10,8 @@ import type { Actor, Effect } from '@fwa/core';
 import { fields, integer, list, string, tagged } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { ActorRunner } from '@fwa/runtime';
-import type { ActorBinding, RunnerHost, Store } from '@fwa/runtime';
+import type { ActorBinding, RunnerHost } from '@fwa/runtime';
+import type { Store } from '@fwa/ports';
 import { openSqliteStore } from '../src/session/sqlite-store.ts';
 import { tempDirectory } from './support.ts';
 
