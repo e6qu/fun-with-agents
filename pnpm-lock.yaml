@@ -440,6 +440,9 @@ importers:
       '@fwa/codec':
         specifier: workspace:*
         version: link:../codec
+      '@fwa/codemode':
+        specifier: workspace:*
+        version: link:../codemode
       '@fwa/core':
         specifier: workspace:*
         version: link:../core

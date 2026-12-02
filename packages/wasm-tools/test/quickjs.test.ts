@@ -542,11 +542,11 @@ test('async host calls: several pending, settled out of order, awaited with Prom
   assert.deepEqual(quickJs.mainState(), { kind: 'Pending' });
 
   // Answer in a different order than requested.
-  assert.deepEqual(quickJs.settle(callNamed(rec, 'third').callId, { kind: 'Resolve', json: '30' }), { kind: 'Settled' });
+  assert.deepEqual(quickJs.settle(callNamed(rec, 'third').callId, { kind: 'Resolve', text: '30' }), { kind: 'Settled' });
   assert.deepEqual(quickJs.runJobs(), { kind: 'Idle' });
   assert.deepEqual(quickJs.mainState(), { kind: 'Pending' });
-  quickJs.settle(callNamed(rec, 'first').callId, { kind: 'Resolve', json: '10' });
-  quickJs.settle(callNamed(rec, 'second').callId, { kind: 'Resolve', json: '20' });
+  quickJs.settle(callNamed(rec, 'first').callId, { kind: 'Resolve', text: '10' });
+  quickJs.settle(callNamed(rec, 'second').callId, { kind: 'Resolve', text: '20' });
   // Nothing runs until the jobs are run.
   assert.equal(rec.asyncCalls.length, 3);
   assert.deepEqual(quickJs.runJobs(), { kind: 'Idle' });
@@ -554,7 +554,7 @@ test('async host calls: several pending, settled out of order, awaited with Prom
 
   const fourth = callNamed(rec, 'fourth');
   assert.equal(fourth.argsJson, '60');
-  quickJs.settle(fourth.callId, { kind: 'Resolve', json: '"done"' });
+  quickJs.settle(fourth.callId, { kind: 'Resolve', text: '"done"' });
   assert.deepEqual(quickJs.runJobs(), { kind: 'Idle' });
   assert.deepEqual(fulfilled(quickJs.mainState()), {
     a: 10,
@@ -582,7 +582,7 @@ test('a rejected async host call is an Error the guest can catch', async () => {
   assert.deepEqual(quickJs.runJobs(), { kind: 'Idle' });
   const second = rec.asyncCalls[1];
   assert.ok(second !== undefined);
-  quickJs.settle(second.callId, { kind: 'Resolve', json: '"ok"' });
+  quickJs.settle(second.callId, { kind: 'Resolve', text: '"ok"' });
   quickJs.runJobs();
   assert.deepEqual(fulfilled(quickJs.mainState()), {
     caught: [true, 'Error', 'Denied: no egress rule allows example.invalid'],
@@ -606,10 +606,10 @@ test('settling an unknown or already settled call is a bug and throws', async ()
   const quickJs = await instance(rec);
   quickJs.startAsyncMain('await __hostCallAsync("x", "1")', 'main.js');
   const { callId } = callNamed(rec, 'x');
-  assert.throws(() => quickJs.settle(callId + 1, { kind: 'Resolve', json: '1' }), /no pending async host call has id/);
-  assert.throws(() => quickJs.settle(1.5, { kind: 'Resolve', json: '1' }), /callId must be an integer/);
-  quickJs.settle(callId, { kind: 'Resolve', json: '1' });
-  assert.throws(() => quickJs.settle(callId, { kind: 'Resolve', json: '1' }), /no pending async host call has id/);
+  assert.throws(() => quickJs.settle(callId + 1, { kind: 'Resolve', text: '1' }), /no pending async host call has id/);
+  assert.throws(() => quickJs.settle(1.5, { kind: 'Resolve', text: '1' }), /callId must be an integer/);
+  quickJs.settle(callId, { kind: 'Resolve', text: '1' });
+  assert.throws(() => quickJs.settle(callId, { kind: 'Resolve', text: '1' }), /no pending async host call has id/);
   // The instance is still fine.
   quickJs.runJobs();
   assert.deepEqual(quickJs.mainState(), { kind: 'Fulfilled', value: { kind: 'NoJson' } });

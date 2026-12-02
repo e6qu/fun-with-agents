@@ -17,7 +17,7 @@
 // The port's `git` request (24.1) is not in this suite: it needs a remote,
 // and its tests run on Node and Deno against a stand-in for one.
 
-import { Count, EffectId, Millis, Sha256, WorkspacePath, hashBytes, textPayload } from '@fwa/core';
+import { Count, EffectId, Millis, Sha256, WorkspacePath, hashBytes, jsonPayload, textPayload } from '@fwa/core';
 import type { ExecRequest, FsError, FsReply, LayerId, ProgramAccess } from '@fwa/core';
 import type { HostCallRequest, ProcessResult, Workspace } from '../ports/ports.ts';
 import { branded, caseList, check, equal, fail, show, text } from './expect.ts';
@@ -131,8 +131,8 @@ return { a, b, thrown, denied: denied.kind };`;
       else if (args.includes('"denied"')) workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Denied', denial: { kind: 'ToolNotInManifest', tool: CONFORMANCE_HOST_TOOL } });
       // The second call's result arrives first, and is recorded first: the program is given it first.
       else if (call.index === 1) {
-        workspace.hostReturn(request.execution, 1, 0, { kind: 'Returned', content: textPayload('"second"') });
-        workspace.hostReturn(request.execution, 0, 1, { kind: 'Returned', content: textPayload('"first"') });
+        workspace.hostReturn(request.execution, 1, 0, { kind: 'Returned', content: jsonPayload('"second"') });
+        workspace.hostReturn(request.execution, 0, 1, { kind: 'Returned', content: jsonPayload('"first"') });
       }
     };
     const result = await run({ kind: 'JavaScript', code }, { onHostCall: answer }).result;
@@ -140,6 +140,23 @@ return { a, b, thrown, denied: denied.kind };`;
     equal(calls, [`0 ${CONFORMANCE_HOST_TOOL} {"path":"one"}`, `1 ${CONFORMANCE_HOST_TOOL} {"path":"two"}`, `2 ${CONFORMANCE_HOST_TOOL} {"path":"fails"}`, `3 ${CONFORMANCE_HOST_TOOL} {"path":"denied"}`], 'the calls, numbered');
     if (result.value.kind !== 'Some') return fail('no value');
     equal(JSON.parse(result.value.value), { a: 'first', b: 'second', thrown: 'it broke', denied: 'Denied' }, 'what the program was given');
+  });
+
+  add('Workspace: a text result reaches the program as a string even when it looks like JSON; a JSON result as a value (section 10)', async () => {
+    const { workspace, run } = await subject();
+    const code = `const file = await tools.${CONFORMANCE_HOST_TOOL}({ path: "file" });
+const number = await tools.${CONFORMANCE_HOST_TOOL}({ path: "number" });
+const structured = await tools.${CONFORMANCE_HOST_TOOL}({ path: "structured" });
+return { file: typeof file, fileText: file, number: typeof number, structured: typeof structured, a: structured.a };`;
+    const answer = (call: HostCallRequest, request: ExecRequest): void => {
+      const args = text(call.args.bytes);
+      const content = args.includes('"file"') ? textPayload('{"a":1}') : args.includes('"number"') ? textPayload('42') : jsonPayload('{"a":1}');
+      workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Returned', content });
+    };
+    const result = await run({ kind: 'JavaScript', code }, { onHostCall: answer }).result;
+    exited(result, 'the program');
+    if (result.value.kind !== 'Some') return fail('no value');
+    equal(JSON.parse(result.value.value), { file: 'string', fileText: '{"a":1}', number: 'string', structured: 'object', a: 1 }, 'what the program was given');
   });
 
   add('Workspace: Python runs against the same files, and the run reports what it changed (7.2)', async () => {
