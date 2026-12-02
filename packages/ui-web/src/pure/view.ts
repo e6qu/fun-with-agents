@@ -3,7 +3,7 @@
 // later, and events arriving live: the view is a fold over the log, so a
 // reloaded tab shows what the tab before it showed (A3).
 
-import { callKey, describeCommandLine, describeDecisionFailure, describeDenial, utf8Decode } from '@fwa/core';
+import { callKey, describeCommandLine, describeDecisionFailure, describeDenial, err, ok, utf8Decode } from '@fwa/core';
 import type {
   ActorId,
   AgentError,
@@ -12,6 +12,7 @@ import type {
   DirectoryEvent,
   MailBody,
   Payload,
+  Result,
   StopReason,
   TodoItem,
   ToolInvocation,
@@ -500,4 +501,57 @@ export function viewFrom(conversation: ActorId, from: number): ConversationView 
 
 export function applyDelta(view: ConversationView, text: string): ConversationView {
   return { ...view, streaming: view.streaming + text, activity: 'Working' };
+}
+
+/** What the status line says about a followed conversation after some of its frames. */
+export type FollowStatus =
+  /** The frames said nothing about the status: it stays as it was. */
+  | { readonly kind: 'Unchanged' }
+  /** The view has caught up with the log: whatever the line said is over. */
+  | { readonly kind: 'Clear' }
+  | { readonly kind: 'Fault'; readonly detail: string };
+
+/**
+ * The view after the frames of one follow, in the order they came, and what
+ * the status line is to say. Frames of another conversation are not this
+ * view's. An event that does not continue the view is a fault in the client
+ * or the server: the frames are refused whole, and the view is left as it
+ * was, which is right up to `view.next`.
+ */
+export function foldFrames(view: ConversationView, frames: readonly client.Frame[]): Result<{ readonly view: ConversationView; readonly status: FollowStatus }, string> {
+  let next = view.next;
+  for (const frame of frames) {
+    if (frame.conversation !== view.conversation || frame.kind !== 'Event') continue;
+    if (frame.event.event.seq !== next) return err(`conversation ${view.conversation}: expected event ${next}, was given event ${frame.event.event.seq}`);
+    next += 1;
+  }
+  let folded = view;
+  let status: FollowStatus = { kind: 'Unchanged' };
+  let batch: client.ConversationEvent[] = [];
+  const settle = (): void => {
+    folded = foldEvents(folded, batch);
+    batch = [];
+  };
+  for (const frame of frames) {
+    if (frame.conversation !== view.conversation) continue;
+    switch (frame.kind) {
+      case 'Event':
+        batch.push(frame.event);
+        break;
+      case 'Delta':
+        settle();
+        folded = applyDelta(folded, frame.text);
+        break;
+      case 'CaughtUp':
+        settle();
+        status = { kind: 'Clear' };
+        break;
+      case 'Fault':
+        settle();
+        status = { kind: 'Fault', detail: frame.detail };
+        break;
+    }
+  }
+  settle();
+  return ok({ view: folded, status });
 }

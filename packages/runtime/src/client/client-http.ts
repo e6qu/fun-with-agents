@@ -54,6 +54,8 @@ function status(error: client.ClientError): number {
       return 400;
     case 'TooSlow':
       return 503;
+    case 'ServerError':
+      return 500;
   }
 }
 

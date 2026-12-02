@@ -555,8 +555,10 @@ latent; on a deployment it gives every session to anyone who finds the address.
 The first message must be `{"kind":"Hello","token":...}`, compared by digest;
 anything else closes the socket with 1008, and the session is opened only after the
 `Hello`. Whether a socket was admitted is in its attachment, so it outlives the
-instance. An upgrade from another origin is refused with 403. There is no deadline
-for the `Hello` here: the object's one alarm is its timers'. Test:
+instance. An upgrade from another origin is refused with 403. There was no deadline
+for the `Hello` here at first; since the third review a socket must present it within
+ten seconds and at most sixteen wait at once, as on Node (one more is refused with
+503 before the handshake, where Node closes it with 1013). Test:
 `host-cloudflare/test-workerd/m5.test.ts` (it failed on the code before: the call
 without a token was answered). Commit `2b961ac`.
 

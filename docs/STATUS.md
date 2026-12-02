@@ -1251,7 +1251,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 - **The OpenAI adapter sets the SDK's `dangerouslyAllowBrowser`.** The SDK refuses to
   start in a browser's Worker without it, to keep keys out of pages. The adapter's
   client holds a placeholder and no key on any host.
-- **The page restarts the agent's Worker at most three times in a row.** The design
+- **The page restarts the agent's Worker at most three times in a row**, counting
+  every failure before the Worker has run for a minute with the session open. The design
   has a crash-loop limit for actors and none for a host's own process; on Node the
   process is restarted by whoever runs it.
 - **An interrupted program is replayed after a reload; an interrupted request is

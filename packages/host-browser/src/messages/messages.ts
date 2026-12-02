@@ -40,6 +40,9 @@ export const PATHS = {
   realmWorker: '/realm.js',
 } as const;
 
+/** The directory of the app origin's private files that holds the secrets (24.4). The agent keeps them there; the page can forget them. */
+export const SECRETS_DIRECTORY = 'fwa-secrets';
+
 /**
  * Where the app origin serves a WASI tool that `run_command` runs (D5). Apart
  * from `sqliteWasm` above, which is the database engine both Workers store

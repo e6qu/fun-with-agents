@@ -98,6 +98,9 @@ const EXEC_TOOLS = [
 /** Where installed Python packages live, inside every layer. */
 export const SITE_PACKAGES = '/.agent/site-packages';
 
+/** The stack given to QuickJS, for programs in a realm and for program hooks, on every host. */
+export const QUICKJS_STACK_BYTES = 256 * 1024;
+
 /** What the build is made of, for the self-manifest and the `/self` mount (section 16). */
 export interface SelfSources {
   readonly identity: Identity;
@@ -277,7 +280,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
           // A decision hook has no program: the session asks the decision service for it (27.4).
           hooks: programHooks,
           memoryBytes: 16 * 1024 * 1024,
-          stackBytes: 256 * 1024,
+          stackBytes: QUICKJS_STACK_BYTES,
           now: () => Date.now(),
         })
       : // There are no program hooks (checked above), so nothing names one; this answers as the runner does for an unknown name.

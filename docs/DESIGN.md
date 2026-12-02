@@ -663,7 +663,7 @@ The browser profile, as built:
   page reload, or the agent's Worker ending, is a restart: the agent opens the same
   databases and recovers from its log as a process on Node does (K1, K2). The page
   starts the agent's Worker again when it fails, at most three times in a row
-  without the session opening.
+  without the Worker having run for a minute with the session open.
 - **The client protocol (21.4) over `postMessage`.** The page and the agent's Worker
   exchange the protocol's calls and frames with the same codecs as over HTTP, and the
   web client's views are the same code on both transports.
@@ -2037,8 +2037,12 @@ conversations they cite.
   a socket that sends anything else first is closed with 1008; the session is
   not opened for a socket until it has presented the token; and an upgrade from
   another origin is refused with 403. Whether a socket presented the token is
-  in its attachment, so it outlives the instance. There is no deadline for the
-  `Hello`: the object has one alarm, for its timers.
+  in its attachment, so it outlives the instance. So is when it was accepted: a
+  socket that has not presented the token within ten seconds is closed with 1008
+  (by a timer of the instance, or, if the instance went, at the socket's next
+  message or the next upgrade), and at most sixteen wait at once; the upgrade of
+  one more is refused with 503. A binary message closes the socket with 1003, and a call that
+  does not parse with 1008.
 - **The terminal is a view.** It shows the conversation's program runs from its
   events: what was run, the output, and whether it exited with 0 (any other ending
   is in the first line of the output, as the model was shown it). A run's output is
@@ -2324,6 +2328,8 @@ its own environment. It runs no session.
 - **The token in the browser.** A person gives it once, in a form or in the address
   fragment, which the page removes at once. It is kept in the app origin's private
   files and presented with every call. It opens the relay and no upstream service.
+  The page has a control that forgets it, and the keys of `local-key`: the agent's
+  Worker is started again and asks for them anew.
 
 **`local-key`, as built.** The egress proxy runs in the agent's Worker. Each secret is
 a file in the app origin's private files, asked for once in the same way as the

@@ -10,10 +10,9 @@
 import { err, ok } from '@fwa/core';
 import type { SecretId } from '@fwa/core';
 import type { Secrets } from '@fwa/egress';
+import { SECRETS_DIRECTORY } from '../messages/messages.ts';
 import { isDomError, workerScope } from './worker-api.ts';
 import type { DirectoryHandle, FileHandle } from './worker-api.ts';
-
-const DIRECTORY = 'fwa-secrets';
 
 /** The name the relay's token is stored under. */
 export const RELAY_TOKEN_NAME = 'relay-token';
@@ -25,7 +24,7 @@ function checkedName(name: string): string {
 
 async function directory(): Promise<DirectoryHandle> {
   const root = await workerScope().navigator.storage.getDirectory();
-  return root.getDirectoryHandle(DIRECTORY, { create: true });
+  return root.getDirectoryHandle(SECRETS_DIRECTORY, { create: true });
 }
 
 /** The stored value, or nothing when there is none. */

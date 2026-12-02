@@ -1,6 +1,10 @@
 // The web client as a server sends it (design 21.4): the token, and the views
 // over the server's WebSocket. The server that sends this page serves the
 // WebSocket beside its HTTP routes, so the page uses it and nothing else.
+//
+// A server that cannot be reached is tried again with the token the tab holds;
+// a server that refuses the token, at the start or later, has the page ask for
+// it again and say why.
 
 import { client } from '@fwa/codec';
 import { ApiError } from './api.ts';
@@ -8,6 +12,9 @@ import { ChannelApi } from './channel-api.ts';
 import { Page, message, need } from './page.ts';
 
 const TOKEN_KEY = 'fwa.token';
+/** The first wait before a server that could not be reached is tried again; each failure doubles it, up to the most. */
+const FIRST_RETRY_MS = 1000;
+const MOST_RETRY_MS = 30_000;
 
 // --- the token (kept for the tab, never in the address once read) ------------------------------------
 
@@ -26,21 +33,61 @@ function takeToken(): string | undefined {
 
 // --- starting ----------------------------------------------------------------------------------------
 
-async function begin(token: string): Promise<void> {
-  const gate = need('#gate', HTMLElement);
-  const app = need('#app', HTMLElement);
-  const problem = need('#gate-problem', HTMLElement);
-  const api = new ChannelApi(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/v${client.CLIENT_PROTOCOL_VERSION}/channel`, token);
+const gate = need('#gate', HTMLElement);
+const app = need('#app', HTMLElement);
+const problem = need('#gate-problem', HTMLElement);
+
+function showGate(text: string): void {
+  gate.hidden = false;
+  app.hidden = true;
+  problem.textContent = text;
+}
+
+/** The server refused the token: it is forgotten, and asked for again. Whatever was trying is over. */
+function refused(detail: string): void {
+  attempt += 1;
+  sessionStorage.removeItem(TOKEN_KEY);
+  showGate(`The server refused that token (${detail}). Give the token the server was started with.`);
+}
+
+const CHANNEL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/v${client.CLIENT_PROTOCOL_VERSION}/channel`;
+/** One for the life of the page: the views hold it, and a token given again is given to it. */
+let api: ChannelApi | undefined;
+let shown: { readonly page: Page; readonly info: client.SessionInfo } | undefined;
+/** Raised by each start, so that a retry of an earlier one does nothing. */
+let attempt = 0;
+
+async function begin(token: string, waitMs: number): Promise<void> {
+  attempt += 1;
+  const mine = attempt;
+  api ??= new ChannelApi(CHANNEL, token, refused);
+  api.useToken(token);
   try {
     const info = await api.session();
+    if (mine !== attempt) return;
+    if (shown !== undefined && (shown.info.main !== info.main || shown.info.directory !== info.directory)) {
+      // Another session is served now: what the page holds is of the one before.
+      location.reload();
+      return;
+    }
     gate.hidden = true;
     app.hidden = false;
-    new Page(api, info).start();
+    problem.textContent = '';
+    if (shown === undefined) shown = { page: new Page(api, info), info };
+    shown.page.start();
   } catch (cause) {
-    if (cause instanceof ApiError && cause.refusal === 'Unauthorized') sessionStorage.removeItem(TOKEN_KEY);
-    gate.hidden = false;
-    app.hidden = true;
-    problem.textContent = cause instanceof ApiError && cause.refusal === 'Unauthorized' ? 'The server refused that token.' : `The server cannot be reached: ${message(cause)}`;
+    if (mine !== attempt) return;
+    // A refused token has already been dealt with, by `refused`.
+    if (cause instanceof ApiError && cause.refusal === 'Unauthorized') return;
+    if (cause instanceof ApiError) {
+      // The server answered, and what it said will not change by asking again.
+      showGate(`The session cannot be opened: ${message(cause)}`);
+      return;
+    }
+    showGate(`The server cannot be reached (${message(cause)}). Trying again in ${Math.round(waitMs / 1000)} s.`);
+    setTimeout(() => {
+      if (mine === attempt) void begin(token, Math.min(waitMs * 2, MOST_RETRY_MS));
+    }, waitMs);
   }
 }
 
@@ -49,12 +96,12 @@ need('#gate-form', HTMLFormElement).addEventListener('submit', (event) => {
   const token = need('#gate-token', HTMLInputElement).value.trim();
   if (token === '') return;
   sessionStorage.setItem(TOKEN_KEY, token);
-  void begin(token);
+  void begin(token, FIRST_RETRY_MS);
 });
 
 const token = takeToken();
 if (token === undefined) {
-  need('#gate', HTMLElement).hidden = false;
+  gate.hidden = false;
 } else {
-  void begin(token);
+  void begin(token, FIRST_RETRY_MS);
 }

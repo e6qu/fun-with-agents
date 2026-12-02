@@ -10,11 +10,11 @@
 import type { ActorId, DirectoryState, Priority } from '@fwa/core';
 import { ActorId as ActorIdBrand } from '@fwa/core';
 import { client } from '@fwa/codec';
-import { applyDelta, emptyView, foldEvents } from '../pure/view.ts';
+import { emptyView, foldFrames } from '../pure/view.ts';
 import type { ChatItem, ConversationView, ToolCard } from '../pure/view.ts';
 import { EMPTY_GRAPH, foldGraph, layoutGraph } from '../pure/graph.ts';
 import { describeRunEnd, terminalRuns } from '../pure/terminal.ts';
-import { describeSize, entryName, nextPiece, showFile } from '../pure/files.ts';
+import { describeSize, entryName, nextPiece, showFile, workspaceOf } from '../pure/files.ts';
 import { ApiError } from './api.ts';
 import type { ClientApi } from './api.ts';
 
@@ -126,6 +126,11 @@ function renderItem(item: ChatItem, open: (conversation: ActorId) => void): HTML
 
 type Showing = 'Conversation' | 'Graph' | 'Files' | 'Terminal';
 
+interface Status {
+  readonly text: string;
+  readonly problem: boolean;
+}
+
 /** What the Files tab holds for the open conversation: the directories read, and which are open. */
 interface Tree {
   /** Raised each time the tree is read afresh, so that a late answer to an earlier read is dropped. */
@@ -152,6 +157,15 @@ export class Page {
   private scheduled = false;
   private showing: Showing = 'Conversation';
   private tree: Tree = emptyTree(0);
+  /** Whether the graph's follow is running; `start` begins it again once it has ended. */
+  private graphFollowed = false;
+  /**
+   * The status line has two parts: the open conversation's, which its next
+   * catch-up clears, and the graph's, which only the graph's own catch-up
+   * clears, so that a graph that stopped is not hidden by a conversation that goes on.
+   */
+  private conversationStatus: Status = { text: '', problem: false };
+  private graphStatus: Status = { text: '', problem: false };
 
   private readonly list = need('#conversations', HTMLElement);
   private readonly items = need('#items', HTMLElement);
@@ -208,15 +222,32 @@ export class Page {
     });
   }
 
+  /**
+   * Follows the graph and opens the conversation the address names. Called
+   * again, after the session refused the page and let it in again, it follows
+   * the graph again if that had stopped, and opens the conversation afresh.
+   */
   start(): void {
-    void this.followGraph();
+    if (!this.graphFollowed) void this.followGraph();
     const wanted = selectedInAddress();
     this.open(wanted !== undefined && ActorIdBrand.is(wanted) ? wanted : this.info.main);
   }
 
+  /** Says something about the open conversation. */
   private say(text: string, problem: boolean): void {
-    this.status.textContent = text;
-    this.status.classList.toggle('problem', problem);
+    this.conversationStatus = { text, problem };
+    this.renderStatus();
+  }
+
+  private sayGraph(text: string, problem: boolean): void {
+    this.graphStatus = { text, problem };
+    this.renderStatus();
+  }
+
+  private renderStatus(): void {
+    const parts = [this.graphStatus, this.conversationStatus].filter((part) => part.text !== '');
+    this.status.textContent = parts.map((part) => part.text).join(' ');
+    this.status.classList.toggle('problem', parts.some((part) => part.problem));
   }
 
   private show(what: Showing): void {
@@ -253,29 +284,44 @@ export class Page {
   // --- the graph, followed for as long as the page is open (A4) ---
 
   private async followGraph(): Promise<void> {
-    const forever = new AbortController();
-    for (;;) {
-      try {
-        const end = await this.api.follow(
-          this.info.directory,
-          this.graph.seq,
-          (frame) => {
-            if (frame.kind === 'Event' && frame.event.kind === 'Directory') {
-              this.graph = foldGraph(this.graph, frame.event.event);
-              this.scheduleLists();
-            } else if (frame.kind === 'CaughtUp') {
-              this.scheduleLists();
-            }
-          },
-          forever.signal,
-        );
-        if (end.kind === 'Aborted') return;
-        this.say(`The connection was lost (${end.detail}); reconnecting…`, true);
-      } catch (cause) {
-        this.say(`The graph cannot be followed: ${message(cause)}`, true);
-        if (cause instanceof ApiError && cause.refusal !== 'TooSlow') return;
+    this.graphFollowed = true;
+    // Aborted only when the graph is found wrong: then nothing more is folded into it.
+    const broken = new AbortController();
+    try {
+      for (;;) {
+        try {
+          const end = await this.api.follow(
+            this.info.directory,
+            this.graph.seq,
+            (frame) => {
+              if (broken.signal.aborted) return;
+              if (frame.kind === 'Event' && frame.event.kind === 'Directory') {
+                try {
+                  this.graph = foldGraph(this.graph, frame.event.event);
+                } catch (cause) {
+                  // A fault in the client or the server: said, and not folded over.
+                  broken.abort();
+                  this.sayGraph(`The graph cannot be shown: ${message(cause)}. Reload the page to read it afresh.`, true);
+                  return;
+                }
+                this.scheduleLists();
+              } else if (frame.kind === 'CaughtUp') {
+                this.sayGraph('', false);
+                this.scheduleLists();
+              }
+            },
+            broken.signal,
+          );
+          if (end.kind === 'Aborted') return;
+          this.sayGraph(`The graph's connection was lost (${end.detail}); reconnecting…`, true);
+        } catch (cause) {
+          this.sayGraph(`The graph cannot be followed: ${message(cause)}`, true);
+          if (cause instanceof ApiError && cause.refusal !== 'TooSlow') return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
       }
-      await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+    } finally {
+      this.graphFollowed = false;
     }
   }
 
@@ -446,32 +492,17 @@ export class Page {
   private flush(): void {
     const frames = this.pending;
     this.pending = [];
-    let batch: client.ConversationEvent[] = [];
-    const settle = (): void => {
-      if (batch.length > 0) this.view = foldEvents(this.view, batch);
-      batch = [];
-    };
-    for (const frame of frames) {
-      if (frame.conversation !== this.view.conversation) continue;
-      switch (frame.kind) {
-        case 'Event':
-          batch.push(frame.event);
-          break;
-        case 'Delta':
-          settle();
-          this.view = applyDelta(this.view, frame.text);
-          break;
-        case 'CaughtUp':
-          settle();
-          this.say('', false);
-          break;
-        case 'Fault':
-          settle();
-          this.say(`A fault in the agent core: ${frame.detail}`, true);
-          break;
-      }
+    const folded = foldFrames(this.view, frames);
+    if (!folded.ok) {
+      // A fault in the client or the server. Following on would show the conversation wrongly: it stops, and says so.
+      this.selection.abort();
+      this.say(`${this.view.conversation} cannot be shown: ${folded.error}. Open it again to read it afresh.`, true);
+      return;
     }
-    settle();
+    this.view = folded.value.view;
+    const status = folded.value.status;
+    if (status.kind === 'Clear') this.say('', false);
+    else if (status.kind === 'Fault') this.say(`A fault in the agent core: ${status.detail}`, true);
     this.render();
   }
 
@@ -571,23 +602,23 @@ export class Page {
 
   // --- the files of the open conversation's agent, read-only ---
 
-  private hasWorkspace(conversation: ActorId): boolean {
-    if (conversation === this.info.directory) return false;
-    const entry = this.graph.conversations.find((candidate) => candidate.id === conversation);
-    return entry === undefined ? conversation === this.info.main : entry.conversation !== 'Workflow';
-  }
-
-  /** Reads afresh every directory that is open. Answers to an earlier read are dropped. */
+  /**
+   * Reads afresh every directory that is open, and the file that is shown.
+   * Answers to an earlier read are dropped, so the file is read again here
+   * rather than left waiting for an answer that is no longer taken.
+   */
   private readTree(): void {
     const conversation = this.view.conversation;
     const previous = this.tree;
     this.tree = { ...emptyTree(previous.generation + 1), expanded: previous.expanded, selected: previous.selected };
-    if (!this.hasWorkspace(conversation)) {
-      this.treeList.replaceChildren(el('li', { class: 'tree-note' }, conversation === this.info.directory ? 'The session directory has no workspace.' : 'A workflow has no workspace of its own; open one of its nodes.'));
+    const workspace = workspaceOf(this.graph, this.info.directory, conversation);
+    if (workspace !== 'Read') {
+      this.treeList.replaceChildren(el('li', { class: 'tree-note' }, workspace === 'Directory' ? 'The session directory has no workspace.' : 'A workflow has no workspace of its own; open one of its nodes.'));
       return;
     }
     this.treeList.replaceChildren(el('li', { class: 'tree-note' }, 'Reading…'));
     void this.readDirectory(conversation, '/', this.tree.generation);
+    if (previous.selected !== undefined) void this.openFile(conversation, previous.selected);
   }
 
   private async readDirectory(conversation: ActorId, path: string, generation: number): Promise<void> {
@@ -600,14 +631,16 @@ export class Page {
         if (entry.kind === 'Directory' && this.tree.expanded.has(entry.path) && !this.tree.listings.has(entry.path)) void this.readDirectory(conversation, entry.path, generation);
       }
     } catch (cause) {
-      if (generation !== this.tree.generation) return;
-      if (cause instanceof ApiError && cause.refusal === 'NotFound' && path !== '/') {
-        // Gone since it was listed: it is shown closed.
-        this.tree.expanded.delete(path);
-        this.renderTree();
+      if (generation !== this.tree.generation || conversation !== this.view.conversation) return;
+      if (path === '/') {
+        // Nothing of the tree is shown yet: the reason takes the place of "Reading…". Refresh reads it again.
+        this.treeList.replaceChildren(el('li', { class: 'tree-note' }, `The workspace cannot be read: ${message(cause)}`));
         return;
       }
-      this.say(`${path} cannot be read: ${message(cause)}`, true);
+      // Shown closed, so that opening it reads it again. A directory gone since it was listed needs no more said.
+      this.tree.expanded.delete(path);
+      this.renderTree();
+      if (!(cause instanceof ApiError && cause.refusal === 'NotFound')) this.say(`${path} cannot be read: ${message(cause)}`, true);
     }
   }
 
@@ -688,7 +721,8 @@ export class Page {
         this.viewerContent.textContent = '';
       }
     } catch (cause) {
-      if (generation !== this.tree.generation) return;
+      // Only the file shown now may say why it is not: a read of another file, or of an earlier tree, is over.
+      if (generation !== this.tree.generation || this.tree.selected !== path) return;
       this.viewerTitle.textContent = `${path} cannot be read: ${message(cause)}`;
     }
   }

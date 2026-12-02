@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { wasiToolPins } from '@fwa/wasm-tools';
 import type { RealmOptions } from './realm-options.ts';
-import { SITE_PACKAGES } from '../session/assemble-session.ts';
+import { QUICKJS_STACK_BYTES, SITE_PACKAGES } from '../session/assemble-session.ts';
 import { repoRoot } from '../session/self-sources.ts';
 
 /** The settings of a realm that come from the configuration (12: sandbox parameters). */
@@ -36,7 +36,7 @@ export function realmOptionsFor(database: string, settings: RealmSettings): Real
     pageCacheBytes: settings.pageCacheBytes,
     maxFileBytes: settings.maxFileBytes,
     maxLayerDepth: settings.maxLayerDepth,
-    stackBytes: 256 * 1024,
+    stackBytes: QUICKJS_STACK_BYTES,
     ...realmBinaries(),
     sitePackages: SITE_PACKAGES,
     workspaceMount: settings.workingDirectory,

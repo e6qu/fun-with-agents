@@ -16,7 +16,7 @@ import { none, some } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { relayEgressProxy } from '@fwa/egress';
 import { selfBundle } from '@fwa/host-browser/messages';
-import { SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
+import { QUICKJS_STACK_BYTES, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import type { HostProfile } from '@fwa/host-node/assemble';
 import { ClientService, NoticeFanout, RealmClient, sqlStore, tokenDigest, tokenMatches } from '@fwa/runtime';
 import type { ModelProvider, OpenedRealm, Session, Telemetry } from '@fwa/runtime';
@@ -25,7 +25,7 @@ import { upgraded, webSocketPair } from '../platform/platform.ts';
 import type { Fetcher, ObjectNamespace, PlatformWebSocket, WorkerLoader } from '../platform/platform.ts';
 import { objectStoreConnection, projectMemoryStore } from '../store/object-sql.ts';
 import { alarmTimers } from './alarm-timers.ts';
-import { admit, attach, attachmentOf, closeSocket, serveSocket, socketHello } from './client-socket.ts';
+import { CLOSE_POLICY_VIOLATION, admit, attach, attachmentOf, closeSocket, serveSocket, socketHello } from './client-socket.ts';
 import { facetRealm } from './facet-realm.ts';
 import { EGRESS_CALLER_ORIGIN, EGRESS_ORIGIN } from '../egress/egress-names.ts';
 import { deployment } from './fwa-deployment.js';
@@ -50,17 +50,24 @@ export interface AgentEnv {
 /** What this host runs of the build (P7): no WASI tools (7.1), and the compiled Python packages it was deployed with (7.2). */
 export const CLOUDFLARE_PROFILE: HostProfile = { wasiTools: 'NotOnThisHost', compiledPython: { kind: 'Bundled', wheels: deployment.pythonPackages } };
 
-/** The stack given to QuickJS programs, as on the other hosts. */
-const STACK_BYTES = 256 * 1024;
-
 const noTelemetry: Telemetry = { span: () => undefined };
 
 /** Where a session's object is asked for: `/sessions/<name>/connect`. */
 const SESSION_PATH = /^\/sessions\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/connect$/;
 
-/** The WebSocket close codes for a client that broke the protocol and for a session that failed (RFC 6455, 7.4.1). */
-const CLOSE_POLICY_VIOLATION = 1008;
+/** The WebSocket close codes for a binary message and for a session that failed (RFC 6455, 7.4.1). */
+const CLOSE_UNSUPPORTED_DATA = 1003;
 const CLOSE_SERVER_ERROR = 1011;
+
+/**
+ * How long a socket may wait to present the token, and how many may wait at
+ * once; the upgrade of one more is refused with 503. The same limits as the
+ * Node server's channel (W1), which closes the one more with 1013: a socket
+ * that has not presented the token holds nothing open but itself, and these
+ * bound how many of those a caller can hold.
+ */
+const HELLO_DEADLINE_MS = 10_000;
+const MAX_WAITING_SOCKETS = 16;
 
 /**
  * A WebSocket is not covered by CORS: a page on any site may open one. The
@@ -151,7 +158,7 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
           pageCacheBytes: config.filesystem.pageCacheBytes,
           maxFileBytes: config.filesystem.maxFileBytes,
           maxLayerDepth: config.filesystem.maxLayerDepth,
-          stackBytes: STACK_BYTES,
+          stackBytes: QUICKJS_STACK_BYTES,
           sitePackages: SITE_PACKAGES,
           workspaceMount: config.workingDirectory,
         },
@@ -199,12 +206,41 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
       if (request.headers.get('upgrade') !== 'websocket') return new Response('the client protocol is spoken over a WebSocket here', { status: 426 });
       if (crossOrigin(request)) return new Response("a WebSocket is accepted only from a page of this deployment's own origin", { status: 403 });
       const name = match[1];
+      const now = Date.now();
+      // Refused before the handshake: a close sent on a socket before its upgrade is answered does not reach the client here.
+      if (this.waiting(now) >= MAX_WAITING_SOCKETS) return new Response(`${MAX_WAITING_SOCKETS} sockets are waiting to present the token; try again later`, { status: 503, headers: { 'retry-after': '10' } });
       // Nothing is opened for a socket until it has presented the token: the session is opened after its Hello.
       const { client, server } = webSocketPair();
       // Accepted for hibernation: the platform keeps it open while this instance is evicted.
       this.ctx.acceptWebSocket(server);
-      attach(server, name);
+      attach(server, name, now);
+      // Closed if it has not presented the token by the deadline. An instance evicted before then loses this
+      // timer; the socket's next message, or the next socket accepted, closes it instead.
+      setTimeout(() => this.closeIfLate(server, Date.now()), HELLO_DEADLINE_MS);
       return upgraded(client);
+    }
+
+    /** Closes `socket` when it has not presented the token within the deadline. Says whether it did. */
+    private closeIfLate(socket: PlatformWebSocket, now: number): boolean {
+      const attached = attachmentOf(socket);
+      if (attached === undefined || attached.admitted || this.admissions.has(socket) || now - attached.acceptedAt < HELLO_DEADLINE_MS) return false;
+      try {
+        socket.close(CLOSE_POLICY_VIOLATION, `no Hello with the token within ${HELLO_DEADLINE_MS} ms`);
+      } catch {
+        // Already closed from the other end.
+      }
+      return true;
+    }
+
+    /** How many sockets are waiting to present the token, once those past the deadline are closed. */
+    private waiting(now: number): number {
+      let count = 0;
+      for (const socket of this.ctx.getWebSockets()) {
+        const attached = attachmentOf(socket);
+        if (attached === undefined || attached.admitted || this.closeIfLate(socket, now)) continue;
+        count += 1;
+      }
+      return count;
     }
 
     /** Whether `message`, the first a socket sent, is the Hello with the client token. Compared by digest, as over HTTP. */
@@ -215,7 +251,10 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
     }
 
     async webSocketMessage(socket: PlatformWebSocket, message: unknown): Promise<void> {
-      if (typeof message !== 'string') return;
+      if (typeof message !== 'string') {
+        socket.close(CLOSE_UNSUPPORTED_DATA, 'the client protocol has no binary messages');
+        return;
+      }
       const attached = attachmentOf(socket);
       if (attached === undefined) {
         socket.close(CLOSE_POLICY_VIOLATION, 'this socket was not accepted for a session');
@@ -224,6 +263,8 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
       if (!attached.admitted) {
         const admission = this.admissions.get(socket);
         if (admission === undefined) {
+          // A Hello after the deadline is not read: the timer that would have closed the socket went with an earlier instance.
+          if (this.closeIfLate(socket, Date.now())) return;
           // The first message, and only as Hello. What the client sends behind it waits for this check.
           const checked = this.hello(message);
           this.admissions.set(socket, checked);
@@ -231,7 +272,7 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
             socket.close(CLOSE_POLICY_VIOLATION, 'the first message must be Hello with the token this deployment was given');
             return;
           }
-          admit(socket, attached.session);
+          admit(socket, attached);
           return;
         }
         if (!(await admission)) return;

@@ -9,14 +9,21 @@
 
 import { parseJson } from '@fwa/codec';
 import { Page, message, need } from '@fwa/ui-web/page';
-import { PATHS, fromAgent, toAgent } from '../../messages/messages.ts';
+import { PATHS, SECRETS_DIRECTORY, fromAgent, toAgent } from '../../messages/messages.ts';
 import type { ToAgent } from '../../messages/messages.ts';
 import { PortApi } from './client-port.ts';
 
 /** How long the sandbox frame is waited for. */
 const FRAME_WAIT_MS = 30_000;
-/** How many times in a row the agent's Worker is started again without having opened the session. */
+/** How many times in a row the agent's Worker is started again after failing before it had run steadily. */
 const MAX_FAILED_STARTS = 3;
+/**
+ * How long an agent's Worker must have run since it opened the session for its
+ * failure to start the count afresh. One that fails sooner, before the session
+ * opened or soon after, counts toward the limit: a failure that comes back each
+ * time the session opens is a loop like any other.
+ */
+const STEADY_MS = 60_000;
 
 const gate = need('#gate', HTMLElement);
 const gateForm = need('#gate-form', HTMLFormElement);
@@ -153,6 +160,8 @@ async function openViews(): Promise<void> {
 function startAgent(): void {
   const started = new Worker(PATHS.agentWorker, { type: 'module', name: 'agent' });
   worker = started;
+  /** When this Worker said the session was open. */
+  let readyAt: number | undefined;
   const restart = (why: string): void => {
     if (worker !== started) return;
     started.terminate();
@@ -160,9 +169,10 @@ function startAgent(): void {
     frame?.remove();
     frame = undefined;
     api.lost(`the agent was started again: ${why}`);
+    if (readyAt !== undefined && Date.now() - readyAt >= STEADY_MS) failedStarts = 0;
     failedStarts += 1;
     if (failedStarts > MAX_FAILED_STARTS) {
-      showGate(paragraph(`The agent failed ${failedStarts} times without opening the session, and is not started again. The last failure: ${why}`, 'alert'));
+      showGate(paragraph(`The agent failed ${failedStarts} times in a row, each before it had run for ${STEADY_MS / 1000} seconds with the session open, and is not started again. The last failure: ${why}`, 'alert'));
       return;
     }
     console.warn(`[agent] started again: ${why}`);
@@ -189,7 +199,7 @@ function startAgent(): void {
         openSandbox(from.origin, started);
         return;
       case 'Ready':
-        failedStarts = 0;
+        readyAt = Date.now();
         fromAddress = [];
         openViews().catch((cause: unknown) => showGate(paragraph(`The session opened and could not be shown: ${message(cause)}`, 'alert')));
         return;
@@ -202,6 +212,42 @@ function startAgent(): void {
     }
   });
 }
+
+/**
+ * Forgets the keys, or the relay's token, this origin keeps (24.4), and asks
+ * for them again: the way to replace one that was mistyped. The agent's Worker
+ * read them when it started, so it is ended first and started anew once the
+ * files are gone; it then asks for them as at the first start, and recovers
+ * the session from its log (K1).
+ */
+async function forgetSecrets(): Promise<void> {
+  const running = worker;
+  worker = undefined;
+  running?.terminate();
+  frame?.remove();
+  frame = undefined;
+  api.lost('the stored keys were forgotten, and the agent is started again');
+  showGate(paragraph('Forgetting the stored keys.'));
+  try {
+    await (await navigator.storage.getDirectory()).removeEntry(SECRETS_DIRECTORY, { recursive: true });
+  } catch (cause) {
+    if (!(cause instanceof DOMException && cause.name === 'NotFoundError')) {
+      showGate(paragraph(`The stored keys could not be forgotten: ${message(cause)}`, 'alert'));
+      return;
+    }
+  }
+  failedStarts = 0;
+  fromAddress = [];
+  startAgent();
+}
+
+const forget = document.createElement('button');
+forget.type = 'button';
+forget.id = 'forget-secrets';
+forget.className = 'link';
+forget.textContent = 'Forget stored keys';
+forget.addEventListener('click', () => void forgetSecrets());
+need('#identity', HTMLElement).after(forget);
 
 showGate(paragraph('Opening the session.'));
 startAgent();

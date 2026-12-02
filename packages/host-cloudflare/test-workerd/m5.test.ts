@@ -217,6 +217,66 @@ test('21.4 on Cloudflare: a client must present the token first; without it, or 
   assert.match(admitted.received[0] ?? '', /^\{"id":2,"reply":\{"kind":"Ok"/);
 });
 
+/** Opens a socket to `session` and notes how it closes. */
+async function watchedSocket(session: string): Promise<{ readonly socket: WebSocket; readonly closed: Promise<{ readonly code: number; readonly reason: string }> }> {
+  const socket = await openSocket(host.origin(), session);
+  const closed = new Promise<{ code: number; reason: string }>((resolve) => socket.addEventListener('close', (event) => resolve({ code: event.code, reason: event.reason })));
+  return { socket, closed };
+}
+
+function within<T>(promise: Promise<T>, ms: number): Promise<T | 'open'> {
+  return Promise.race([promise, new Promise<'open'>((resolve) => setTimeout(() => resolve('open'), ms))]);
+}
+
+test('21.4 on Cloudflare: at most sixteen sockets wait for their token, the upgrade of one more is refused with 503, and one that has not presented it in ten seconds is closed with 1008, as on Node (third review, S1)', { timeout: 120_000 }, async () => {
+  // A session of its own, so that nothing else waits there.
+  const waiting = await Promise.all(Array.from({ length: 16 }, () => watchedSocket('waiting')));
+  try {
+    // One more is refused before the handshake.
+    await assert.rejects(openSocket(host.origin(), 'waiting'), /could not connect to the session waiting/);
+    const refused = await new Promise<number>((resolve, reject) => {
+      const target = new URL(`${host.origin()}/sessions/waiting/connect`);
+      const asked = request({ host: target.hostname, port: target.port, path: target.pathname, headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' } });
+      asked.on('response', (response) => {
+        response.resume();
+        resolve(response.statusCode ?? 0);
+      });
+      asked.on('upgrade', (response, socket) => {
+        socket.destroy();
+        resolve(response.statusCode ?? 0);
+      });
+      asked.on('error', reject);
+      asked.end();
+    });
+    assert.equal(refused, 503);
+    // None of the sixteen has sent anything: each is closed at the deadline.
+    const ends = await within(Promise.all(waiting.map((entry) => entry.closed)), 20_000);
+    assert.notEqual(ends, 'open', 'the sockets that sent nothing were closed');
+    for (const end of ends === 'open' ? [] : ends) assert.deepEqual(end, { code: 1008, reason: 'no Hello with the token within 10000 ms' });
+    // They no longer count: another socket is let wait.
+    const next = await watchedSocket('waiting');
+    assert.equal(await within(next.closed, 1_000), 'open');
+    next.socket.close();
+  } finally {
+    for (const entry of waiting) entry.socket.close();
+  }
+});
+
+test('21.4 on Cloudflare: a binary message is answered by closing with 1003, and a call that does not parse by closing with 1008, so that the client does not wait for an answer (third review, S2)', { timeout: 60_000 }, async () => {
+  const hello = JSON.stringify({ kind: 'Hello', token: CLIENT_TOKEN });
+  const binary = await watchedSocket('m5');
+  binary.socket.send(hello);
+  binary.socket.send(new Uint8Array([1, 2, 3]));
+  assert.deepEqual(await within(binary.closed, 5_000), { code: 1003, reason: 'the client protocol has no binary messages' });
+  const garbled = await watchedSocket('m5');
+  garbled.socket.send(hello);
+  garbled.socket.send('{"id":1,"call":{"kind":"NoSuchCall"}}');
+  const end = await within(garbled.closed, 5_000);
+  assert.notEqual(end, 'open', 'a call that does not parse closes the socket');
+  assert.equal(end === 'open' ? 0 : end.code, 1008);
+  assert.match(end === 'open' ? '' : end.reason, /^a call does not parse at /);
+});
+
 test('section 11 on Cloudflare: a Python program reaches no network and no process, by its library or by reaching into JavaScript', { timeout: 180_000 }, async () => {
   const program = `
 import json
