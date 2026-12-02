@@ -11,10 +11,12 @@
 // - `memory` (required): the plugin's linear memory, supplied by the host. Its
 //   initial size is what the module declares; its maximum is the memory limit
 //   of the run, or the module's own maximum if that is lower. Growing past it
-//   fails inside the plugin, as `memory.grow` defines.
+//   fails inside the plugin, as `memory.grow` defines. It is the only memory:
+//   a module that defines one of its own is refused.
 // - `size(path_ptr, path_len) -> i32` (optional): the size in bytes of the
-//   file at the absolute workspace path given as UTF-8, or -1 when the plugin
-//   may not read it or it is not a file.
+//   file at the absolute workspace path given as UTF-8, -1 when the plugin
+//   may not read it or it is not a file, -2 when the path is not valid (as for
+//   `read`), or -3 when the size is 2 GiB or more and does not fit in an i32.
 // - `read(path_ptr, path_len, offset, dst_ptr, dst_len) -> i32` (optional):
 //   copies up to `dst_len` bytes of that file, starting at byte `offset`, to
 //   `dst_ptr`. Returns the number of bytes copied (0 at the end of the file),
@@ -22,8 +24,15 @@
 //   (the path is not UTF-8 or not a workspace path, or a range lies outside
 //   the memory).
 //
+// A function imported with any other type refuses the module.
+//
 // A plugin sees only the paths its manifest declares, and only if the agent
 // that loads it may read them itself.
+//
+// Everything a plugin can allocate is bounded: its tables must declare a
+// maximum, and their maxima together are capped (`TABLE_ENTRIES_LIMIT`); its
+// types must be plain function types, so it cannot allocate garbage-collected
+// structs or arrays.
 //
 // Exports.
 //
@@ -43,21 +52,33 @@
 
 import { err, none, ok, some, utf8Decode, utf8Encode } from '@fwa/core';
 import type { Option, Result } from '@fwa/core';
-import { hasWasmHeader, Reader, WASM_HEADER_LENGTH } from '../wasm-api/reader.ts';
+import { hasWasmHeader, Reader, readTypes, unboundedTables, WASM_HEADER_LENGTH } from '../wasm-api/reader.ts';
 import { wasm } from '../wasm-api/wasm-api.ts';
 import type { WasmModule } from '../wasm-api/wasm-api.ts';
 
 export const PLUGIN_ABI = 'fwa-plugin-1';
 const IMPORT_MODULE = 'fwa';
 const PAGE = 65536;
+const I32_MAX = 0x7fffffff;
+/** What `size` answers for a file whose size does not fit in an i32. */
+const TOO_LARGE = -3;
 
 /** Why a binary is not a plugin this interface can run. */
 export type PluginRefusal =
   | { readonly kind: 'NotWasm'; readonly detail: string }
   | { readonly kind: 'ForeignImport'; readonly module: string; readonly name: string }
+  | { readonly kind: 'WrongImportType'; readonly name: string; readonly expected: string; readonly found: string }
   | { readonly kind: 'NoMemoryImport' }
+  | { readonly kind: 'OwnMemory' }
+  | { readonly kind: 'UnboundedTable'; readonly detail: string }
   | { readonly kind: 'MissingExport'; readonly name: string }
   | { readonly kind: 'MemoryOverLimit'; readonly declaredBytes: number; readonly limitBytes: number };
+
+/** The type of each function the interface provides, as `readTypes` writes it. */
+const FUNCTION_TYPES: ReadonlyMap<string, string> = new Map([
+  ['size', 'ii>i'],
+  ['read', 'iiiii>i'],
+]);
 
 export function describePluginRefusal(refusal: PluginRefusal): string {
   switch (refusal.kind) {
@@ -65,8 +86,14 @@ export function describePluginRefusal(refusal: PluginRefusal): string {
       return `the module is not a WebAssembly binary this host can run: ${refusal.detail}`;
     case 'ForeignImport':
       return `the module imports ${refusal.module}.${refusal.name}, which the plugin interface ${PLUGIN_ABI} does not provide`;
+    case 'WrongImportType':
+      return `the module imports ${IMPORT_MODULE}.${refusal.name} with the type ${refusal.found}; ${PLUGIN_ABI} defines it as ${refusal.expected}`;
     case 'NoMemoryImport':
       return `the module does not import its memory as ${IMPORT_MODULE}.memory`;
+    case 'OwnMemory':
+      return `the module defines a memory of its own, which the host cannot hold to the limit; its only memory must be ${IMPORT_MODULE}.memory`;
+    case 'UnboundedTable':
+      return `the module's tables cannot be held to a ceiling: ${refusal.detail}`;
     case 'MissingExport':
       return `the module does not export the function ${refusal.name}`;
     case 'MemoryOverLimit':
@@ -94,12 +121,25 @@ export interface PluginImports {
 export function readPluginImports(bytes: Uint8Array): Result<PluginImports, PluginRefusal> {
   if (!hasWasmHeader(bytes)) return err({ kind: 'NotWasm', detail: 'it does not start with the WebAssembly header' });
   let memory: Option<MemoryLimits> = none;
+  let ownMemory = false;
+  const types: string[] = [];
   const functions: string[] = [];
   try {
     const reader = new Reader(bytes, WASM_HEADER_LENGTH, bytes.length);
     while (!reader.done) {
       const id = reader.byte();
       const section = reader.section(reader.u32());
+      if (id === 1) {
+        types.push(...readTypes(section));
+        continue;
+      }
+      if (id === 4) {
+        const problem = unboundedTables(section);
+        if (problem.kind === 'Some') return err({ kind: 'UnboundedTable', detail: problem.value });
+        continue;
+      }
+      // A memory the module defines would not be held to the limit, which applies to the imported one only.
+      if (id === 5) ownMemory = true;
       if (id !== 2) continue;
       const count = section.u32();
       for (let index = 0; index < count; index++) {
@@ -108,8 +148,12 @@ export function readPluginImports(bytes: Uint8Array): Result<PluginImports, Plug
         const kind = section.byte();
         if (module !== IMPORT_MODULE) return err({ kind: 'ForeignImport', module, name });
         if (kind === 0x00) {
-          section.u32();
-          if (name !== 'read' && name !== 'size') return err({ kind: 'ForeignImport', module, name });
+          const found = types[section.u32()];
+          if (found === undefined) throw new RangeError('an import names a type that is not there');
+          const expected = FUNCTION_TYPES.get(name);
+          if (expected === undefined) return err({ kind: 'ForeignImport', module, name });
+          // The host's answers read their arguments as i32: any other type would make them throw.
+          if (found !== expected) return err({ kind: 'WrongImportType', name, expected, found });
           functions.push(name);
         } else if (kind === 0x02) {
           const flags = section.byte();
@@ -128,6 +172,7 @@ export function readPluginImports(bytes: Uint8Array): Result<PluginImports, Plug
     throw cause;
   }
   if (memory.kind === 'None') return err({ kind: 'NoMemoryImport' });
+  if (ownMemory) return err({ kind: 'OwnMemory' });
   return ok({ memory: memory.value, functions });
 }
 
@@ -217,7 +262,9 @@ export async function runPlugin(bytes: Uint8Array, tool: string, input: string, 
             const path = pathAt(pathPtr >>> 0, pathLen >>> 0);
             if (path.kind === 'None') return -2;
             const size = files.size(path.value);
-            return size.ok ? size.value : failure(size.error);
+            if (!size.ok) return failure(size.error);
+            // An i32 cannot carry it; returned as it is, it would wrap to a negative number that means something else.
+            return size.value > I32_MAX ? TOO_LARGE : size.value;
           }),
           read: hosted((pathPtr = 0, pathLen = 0, offset = 0, dstPtr = 0, dstLen = 0) => {
             const path = pathAt(pathPtr >>> 0, pathLen >>> 0);
