@@ -1050,7 +1050,8 @@
   },
   "project": {
     "turnSnapshots": {
-      "kind": "Off"
+      "kind": "Interval",
+      "minIntervalMs": 300000
     },
     "retention": {
       "keepRecent": 8,

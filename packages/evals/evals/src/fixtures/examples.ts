@@ -18,22 +18,26 @@ export function exampleFiles(): readonly ExampleFile[] {
   // Project instructions and the memory index are read at the start of every epoch (C6). AGENTS.md is found by
   // name from the working directory up to /workspace (30.2); the user's /name commands are in /workspace/prompts.
   // The shipped configurations also give the lead role the extension tools (A5).
-  // Turn snapshots (30.4) stay off: the protected regression cases replay recorded logs under the configuration
-  // being evaluated, and expect a message that opens a turn to be followed by the model call, not a snapshot.
+  // The Node-host files seal the agent's layer when a root turn opens, at most once every five minutes, so that
+  // `fwa rewind` has a point to go back to (30.4, 6.3). A regression case that counts the events opening a turn
+  // states its own setting.
   const shipped = {
     ...DEFAULT_EXAMPLE,
     tools: [...DEFAULT_EXAMPLE.tools, ...EXTENSION_TOOLS],
     projectInstructions: ['/memory/MEMORY.md'],
     instructionFiles: { kind: 'WalkUp', names: ['AGENTS.md'], root: '/workspace' },
     promptTemplates: { kind: 'Directory', path: '/workspace/prompts' },
+    turnSnapshots: { kind: 'Interval', minIntervalMs: 300_000 },
   } as const;
+  // The browser host has no `fwa rewind`, so its files take no snapshots.
+  const inBrowser = { ...shipped, turnSnapshots: { kind: 'Off' } } as const;
   // A decision model (section 27) at the hosted service: three decision hooks and the judge's first question, all in
   // "Shadow". Their thresholds are placeholders: fit them on recorded runs with `fwa decisions` before any is set to "Act".
   const shadow: ExampleDecisionMode = { kind: 'Shadow' };
   // The browser host (7.3): the same agent on the development server's two origins, with the two ways
   // it can reach the network (24.4). A deployment states its own origins.
   const origins = { appOrigin: 'http://127.0.0.1:8787', sandboxOrigin: 'http://127.0.0.1:8788' };
-  const browserRelay = { ...shipped, browser: { kind: 'Browser', ...origins, modelAccess: { kind: 'relay', origin: 'http://127.0.0.1:8789' } } } as const;
+  const browserRelay = { ...inBrowser, browser: { kind: 'Browser', ...origins, modelAccess: { kind: 'relay', origin: 'http://127.0.0.1:8789' } } } as const;
   const files: readonly (readonly [string, string])[] = [
     ['config.claude.json', exampleConfig(shipped)],
     // The same with Claude Haiku 5.5, for cheap live runs.
@@ -52,7 +56,7 @@ export function exampleFiles(): readonly ExampleFile[] {
       }),
     ],
     ['config.browser-relay.json', exampleConfig(browserRelay)],
-    ['config.browser-local-key.json', exampleConfig({ ...shipped, browser: { kind: 'Browser', ...origins, modelAccess: { kind: 'local-key' } } })],
+    ['config.browser-local-key.json', exampleConfig({ ...inBrowser, browser: { kind: 'Browser', ...origins, modelAccess: { kind: 'local-key' } } })],
     // The parts used alone (29.2), each with its own sections only: what `fwa sandbox create` makes a named sandbox with,
     // and what `fwa relay` beside config.browser-relay.json is started with.
     ['sandbox.json', exampleSections(shipped, REALM_SECTIONS)],
