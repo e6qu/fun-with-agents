@@ -3,6 +3,7 @@
 
 import process from 'node:process';
 import { runCli } from './cli-main.ts';
+import { egressCommand } from './cli-egress.ts';
 import { mcpCommand } from './cli-mcp.ts';
 import { relay } from './cli-relay.ts';
 import { serve } from './cli-serve.ts';
@@ -22,6 +23,9 @@ function exitWith(running: Promise<number>): void {
 if (process.argv[2] === 'mcp') {
   // Serves another agent over standard input and output (29.3): nothing but the protocol is written to standard output.
   exitWith(mcpCommand(nodeHost(), { kind: 'Node', binary: process.execPath }, process.argv.slice(3)));
+} else if (process.argv[2] === 'egress') {
+  // The egress proxy alone, for another agent's model calls (29.4): it runs no session.
+  exitWith(egressCommand(process.argv.slice(3)));
 } else if (process.argv[2] === 'relay') {
   // The relay runs no session, so it takes no session directory and is not one of the session's commands.
   exitWith(relay(process.argv.slice(3)));

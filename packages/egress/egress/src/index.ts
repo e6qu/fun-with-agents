@@ -8,3 +8,5 @@ export * from './proxy/gated.ts';
 export * from './relay/relay-protocol.ts';
 export * from './relay/relay-server.ts';
 export * from './relay/relay-client.ts';
+export * from './edge/edge-usage.ts';
+export * from './edge/edge-server.ts';
