@@ -842,7 +842,8 @@ The Cloudflare profile, as built (in local workerd only; nothing is deployed):
   checked against its pin by the build, since the Worker has no bytes to hash.
   WASI tools and the TypeScript indexer are not in this host's manifest: `run_command`
   is not one of its tools, and the compiler's source would not fit in the workspace's
-  budget beside the interpreter.
+  budget beside the interpreter. `typecheck` is one of its tools, and says so in its
+  description and in the answer to every call (30.3).
 - **The egress Worker** is the relay's code served to one caller, the agent object, by
   service binding. It holds the secrets as its bindings; the agent's Worker has none.
 - **Clients** speak the protocol of 21.4 over WebSockets the agent object accepts for
@@ -3628,7 +3629,10 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
   program and returns its diagnostics. It reads workspace files through synchronous
   host calls, with the caller's own path rules. It reads the compiler's library files
   (`lib.es2023.d.ts` and the rest) from the host: the Node and Deno hosts grant each
-  file by name.
+  file by name. The browser host serves them all as one file beside the compiler.
+  The agent's Worker fetches it at start with the compiler and hands its bytes to
+  the realm's Worker unread, so the agent's heap does not grow; the realm decodes
+  it at the first check (3.8).
   - The model gives either `files` or `project`. `files` checks the named files and
     what they import, with fixed settings: strict, ES2022, bundler module resolution
     with `.ts` imports allowed, and no ambient types. `project` names a tsconfig and
@@ -3643,8 +3647,12 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
     A check over a limit fails and names the setting.
   - The realm passes the guest's answer through, and the tool parses it with a codec,
     as it does any other output of the sandbox (19.2).
-  - The browser, Cloudflare and Wasmtime realms have no library files yet, so they
-    have no type checker.
+  - It runs on the Node, Deno and browser hosts. On Cloudflare the compiler and its
+    library files would not fit in the workspace Worker beside the interpreter, and
+    the Wasmtime sandbox runs no JavaScript engine. There `typecheck` stays one of
+    the tools, with the same name and input (P7). Its description begins with why it
+    does not run on that host, and every call fails with that reason. The host's
+    profile (`HostProfile.typecheck`) gives the reason.
 - **Read before write** (PJ5). An edit, write or patch of an existing file is refused
   when the agent has not read it in its layer, or the file changed since that read.
   The refusal says which. When the agent's own record shows the cause, the refusal

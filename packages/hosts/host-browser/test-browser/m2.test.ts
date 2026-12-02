@@ -98,7 +98,32 @@ test("D5 on the browser: awk and sqlite3 run in the realm's Worker, directly and
   assert.match((await toolResults(page, first + 5))[4] ?? '', /cc.*awk, sqlite3/s);
 });
 
-test('M2 on the browser: the agent writes, runs and tests Python', { timeout: 180_000 }, async () => {
+test("30.3 on the browser: typecheck runs the compiler in the realm's Worker, with its library files, and returns the diagnostics as data", { timeout: 240_000 }, async () => {
+  const { first } = await run(
+    [
+      reply(
+        call('t1', 'write_file', { path: 'typed-bad.ts', content: 'export const x: number = "no";\nexport const n: string[] = [1, 2].map((v) => v.toFixed());\n' }),
+        call('t2', 'write_file', { path: 'typed-good.ts', content: 'export const s: ReadonlyMap<string, number> = new Map([["a", 1]]);\n' }),
+      ),
+      reply(call('t3', 'typecheck', { files: ['typed-bad.ts'] })),
+      reply(call('t4', 'typecheck', { files: ['typed-good.ts'] })),
+      reply(say('Done.')),
+    ],
+    200_000,
+  );
+  const answer = (result: string | undefined): unknown => JSON.parse((result ?? '').replace(/^Ok: /, '')) as unknown;
+  // The second line uses `Array.prototype.map` and `Number.prototype.toFixed` of the library files: they were found.
+  assert.deepEqual(answer((await toolResults(page, first + 2))[2]), {
+    passed: false,
+    files: 1,
+    errors: 1,
+    total: 1,
+    diagnostics: [{ file: '/workspace/typed-bad.ts', line: 1, column: 14, code: 2322, category: 'Error', message: "Type 'string' is not assignable to type 'number'." }],
+  });
+  assert.deepEqual(answer((await toolResults(page, first + 3))[3]), { passed: true, files: 1, errors: 0, total: 0, diagnostics: [] });
+});
+
+test('M2 on the browser: the agent writes, runs and tests Python',{ timeout: 180_000 }, async () => {
   const tests = [
     'import sys, unittest',
     'sys.path.insert(0, "/workspace")',

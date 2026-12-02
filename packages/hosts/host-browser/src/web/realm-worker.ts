@@ -12,14 +12,14 @@
 import { transformSync } from 'amaro';
 import { LayerId, Millis, none, sha256Hex, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
-import { wire } from '@fwa/codec';
+import { parseJson, wire } from '@fwa/codec';
 import { loadPythonAssets } from '@fwa/python';
 import { realmMessage } from '@fwa/ports';
 import type { RealmMessageBody } from '@fwa/ports';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
 import { WorkspaceFs } from '@fwa/workspace-host';
 import { programStripper, serveRealm } from '@fwa/workspace-host/realm';
-import { PATHS, readRealmInit } from '../messages/messages.ts';
+import { PATHS, readRealmInit, typescriptLibrary } from '../messages/messages.ts';
 import type { RealmInit } from '../messages/messages.ts';
 import { blockStore, openSqlitePool } from './sqlite.ts';
 import { workerScope } from './worker-api.ts';
@@ -155,6 +155,21 @@ async function main(init: RealmInit, appOrigin: string, send: (id: number, body:
     return source;
   };
 
+  // The library files are some megabytes too, and only a type check reads them: decoded and parsed at the first.
+  let libraryFiles: Option<ReadonlyMap<string, string>> = none;
+  const libraryMap = (): ReadonlyMap<string, string> => {
+    if (libraryFiles.kind === 'Some') return libraryFiles.value;
+    const parsed = parseJson(typescriptLibrary, new TextDecoder('utf-8', { fatal: true }).decode(init.typescriptLibrary));
+    if (!parsed.ok) throw new Error(`the TypeScript library the realm was given does not parse at ${parsed.error.path}`);
+    const files = new Map(parsed.value.map((file) => [file.name, file.text]));
+    libraryFiles = some(files);
+    return files;
+  };
+  const typescriptLibraryFile = (fileName: string): Option<string> => {
+    const text = libraryMap().get(fileName);
+    return text === undefined ? none : some(text);
+  };
+
   const receive = serveRealm({
     fs,
     quickjs: some(quickjs),
@@ -163,8 +178,7 @@ async function main(init: RealmInit, appOrigin: string, send: (id: number, body:
     sitePackages: sitePackages.value,
     workspaceMount: workspaceMount.value,
     typescriptCompiler: some(typescriptCompiler),
-    // The compiler's library files are not shipped to the page: no type checks here.
-    typescriptLibrary: none,
+    typescriptLibrary: some(typescriptLibraryFile),
     // The same type remover, at the same version, that Node has built in.
     stripTypes: programStripper((source) => transformSync(source, { mode: 'strip-only' }).code),
     stackBytes: init.stackBytes,

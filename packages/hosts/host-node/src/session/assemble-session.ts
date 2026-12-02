@@ -20,7 +20,7 @@ import type { CompiledPackages, Config, EvaluationPort, Observer, OpenedRealm, R
 import type { Hooks, ModelProvider, Store, Telemetry, Timers } from '@fwa/ports';
 import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { DocumentFile, SourceFile } from '@fwa/self';
-import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, gitTools, installTools, memoryTools, toolSearch, typecheckTool } from '@fwa/tools';
+import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, gitTools, installTools, memoryTools, toolSearch, typecheckRefused, typecheckTool } from '@fwa/tools';
 import type { BuiltinTool, ToolRegistry } from '@fwa/tools';
 import { quickJsVersion, quickJsWasmSha256, wasiToolPins } from '@fwa/wasm-tools';
 import type { WasmModule } from '@fwa/wasm-tools';
@@ -36,10 +36,16 @@ export interface HostProfile {
   /** Whether the host runs WASI tools (D5). Without them, `run_command` is not one of its tools. */
   readonly wasiTools: 'Run' | 'NotOnThisHost';
   readonly compiledPython: CompiledPackages;
+  /**
+   * Whether the host's realm can check types (30.3). Where it cannot, `typecheck`
+   * stays one of its tools, so a model that knows it is told why, in the tool's
+   * description and in the answer to every call.
+   */
+  readonly typecheck: { readonly kind: 'Run' } | { readonly kind: 'NotOnThisHost'; readonly reason: string };
 }
 
-/** Node, Deno and the browser: WASI tools, and compiled Python packages installed at run time. */
-export const RUN_TIME_PROFILE: HostProfile = { wasiTools: 'Run', compiledPython: { kind: 'AtRunTime' } };
+/** Node, Deno and the browser: WASI tools, type checks, and compiled Python packages installed at run time. */
+export const RUN_TIME_PROFILE: HostProfile = { wasiTools: 'Run', compiledPython: { kind: 'AtRunTime' }, typecheck: { kind: 'Run' } };
 
 /** The tools of this build a host with this profile cannot run. */
 function withheld(profile: HostProfile): readonly string[] {
@@ -61,9 +67,11 @@ export function hostToolRegistry(profile: HostProfile = RUN_TIME_PROFILE): ToolR
  * role, in the registry, the manifest, the stubs or the search.
  */
 function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[], selfImprovement: readonly string[], profile: HostProfile): ToolRegistry<SessionToolHost> {
+  const typecheck = profile.typecheck;
   const own = ownTools()
     .filter((tool) => !SELF_IMPROVEMENT_TOOL_NAMES.includes(tool.descriptor.name) || selfImprovement.includes(tool.descriptor.name))
-    .filter((tool) => !withheld(profile).includes(tool.descriptor.name));
+    .filter((tool) => !withheld(profile).includes(tool.descriptor.name))
+    .map((tool) => (tool.descriptor.name === typecheckTool.descriptor.name && typecheck.kind === 'NotOnThisHost' ? typecheckRefused(typecheck.reason) : tool));
   const tools: BuiltinTool<SessionToolHost>[] = [...own, ...remote];
   return createRegistry<SessionToolHost>([...tools, toolSearch(tools.map((tool) => tool.descriptor))]);
 }

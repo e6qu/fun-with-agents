@@ -205,13 +205,15 @@ function realmStarter(control: Port, config: Config, log: Observer): StartRealm 
       else log.warn('the realm sent a message that is not text');
     };
     const start = async (): Promise<void> => {
-      const [sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript] = await Promise.all([
+      // Bytes outside this Worker's heap, handed over whole: the realm decodes the compiler and its library when first asked to.
+      const [sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, typescriptLibrary] = await Promise.all([
         ownBytes(PATHS.sqliteWasm),
         ownBytes(PATHS.quickjsWasm),
         ownBytes(PATHS.pyodideWasm),
         ownBytes(PATHS.pyodideStdlib),
         ownBytes(PATHS.pyodideLock),
         ownBytes(PATHS.typescript),
+        ownBytes(PATHS.typescriptLibrary),
       ]);
       const wasiTools = await Promise.all(wasiToolPins.map(async (tool) => ({ name: tool.name, wasm: await ownBytes(wasiToolPath(tool.name)) })));
       const init: RealmInit = {
@@ -230,9 +232,20 @@ function realmStarter(control: Port, config: Config, log: Observer): StartRealm 
         pyodideStdlib,
         pyodideLock,
         typescript,
+        typescriptLibrary,
         wasiTools,
       };
-      control.postMessage({ kind: 'Start', generation: mine, init }, [channel.port2, sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, ...wasiTools.map((tool) => tool.wasm)]);
+      control.postMessage({ kind: 'Start', generation: mine, init }, [
+        channel.port2,
+        sqliteWasm,
+        quickjsWasm,
+        pyodideWasm,
+        pyodideStdlib,
+        pyodideLock,
+        typescript,
+        typescriptLibrary,
+        ...wasiTools.map((tool) => tool.wasm),
+      ]);
     };
     start().catch((cause: unknown) => end(cause instanceof Error ? cause.message : 'the realm could not be started'));
     // The frame ends the Worker and says so; `ended` follows from its report.

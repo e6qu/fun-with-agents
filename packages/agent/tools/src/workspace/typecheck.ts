@@ -145,12 +145,25 @@ async function check(input: TypecheckInput, host: TypecheckHost, call: CallConte
   }
 }
 
+const TYPECHECK_DESCRIPTION =
+  'Type-check TypeScript with the TypeScript compiler, in the sandbox, and get the diagnostics back as data: for each, the file, line and column (1-based), the code (2322 is TS2322), the category and the message, with how many errors there were in all and whether the check passed. Give `files` to check those files and what they import, with strict settings, current ECMAScript, bundler-style imports (a .ts extension may be written) and no ambient types; or give `project`, a tsconfig.json, to check what it includes with its own options. The check reads files and writes nothing, so nothing is emitted whatever the project says. Imports resolve inside the workspace only, so a package must be in a node_modules directory of the workspace to be found. A check that loads too many files, or runs too long, fails and says so: check fewer files.';
+
+/**
+ * `typecheck` on a host whose sandbox cannot check types (30.3, P7). It keeps
+ * its name and input, so a model that knows the tool is not left guessing: its
+ * description says it does not run here and why, and so does every call.
+ */
+export function typecheckRefused(reason: string): AgentTool<TypecheckHost> {
+  const refusal = `typecheck does not run on this host: ${reason}.`;
+  return agentTool<TypecheckInput, TypecheckHost>(
+    describe('typecheck', 'ReadOnly', `${refusal} Every call fails with this reason. Where it runs, it type-checks TypeScript with the TypeScript compiler and gives the diagnostics as data.`),
+    inputCodec,
+    (): Promise<ToolRunOutcome> => Promise.resolve({ kind: 'Failed', message: refusal }),
+  );
+}
+
 export const typecheckTool: AgentTool<TypecheckHost> = agentTool<TypecheckInput, TypecheckHost>(
-  describe(
-    'typecheck',
-    'ReadOnly',
-    'Type-check TypeScript with the TypeScript compiler, in the sandbox, and get the diagnostics back as data: for each, the file, line and column (1-based), the code (2322 is TS2322), the category and the message, with how many errors there were in all and whether the check passed. Give `files` to check those files and what they import, with strict settings, current ECMAScript, bundler-style imports (a .ts extension may be written) and no ambient types; or give `project`, a tsconfig.json, to check what it includes with its own options. The check reads files and writes nothing, so nothing is emitted whatever the project says. Imports resolve inside the workspace only, so a package must be in a node_modules directory of the workspace to be found. A check that loads too many files, or runs too long, fails and says so: check fewer files.',
-  ),
+  describe('typecheck', 'ReadOnly', TYPECHECK_DESCRIPTION),
   inputCodec,
   async (input, host, call): Promise<ToolRunOutcome> => {
     const result = await check(input, host, call);

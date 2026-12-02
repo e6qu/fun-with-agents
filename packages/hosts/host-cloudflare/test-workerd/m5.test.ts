@@ -18,6 +18,7 @@ import { call, reply, say } from '@fwa/evals';
 import { CLIENT_TOKEN, NUMPY_WHEEL, SLOW_URL, SessionClient, WHEEL_BASE, connectPath, openSocket, startHost, stops } from './support/host.ts';
 import type { Host, LoggedEvent } from './support/host.ts';
 import { sessionTicket } from '../src/agent/session-ticket.ts';
+import { CLOUDFLARE_NO_TYPECHECK } from '../src/agent/no-typecheck.ts';
 
 let host: Host;
 let client: SessionClient;
@@ -80,6 +81,7 @@ test('M5 on Cloudflare: the agent edits files, and calls from code go through th
     reply(call('j1', 'run_code', { code: program })),
     reply(call('j2', 'shell', { command: 'mkdir -p src && printf "alpha\\nbeta\\nalpha\\n" > src/words.txt && sort src/words.txt | uniq -c | sort -rn | head -n 1' })),
     reply(call('j3', 'run_command', { command: 'awk', args: ['1'] })),
+    reply(call('j4', 'typecheck', { files: ['notes.ts'] })),
     reply(say('Done.')),
   ]);
   assert.equal(result(log, 'f3'), 'Succeeded: alpha\ngamma\n');
@@ -87,6 +89,8 @@ test('M5 on Cloudflare: the agent edits files, and calls from code go through th
   assert.match(result(log, 'j2'), /^Succeeded: .*2 alpha/s);
   // P7: WASI tools are not in this host's manifest (7.1), so the tool that runs them is not one of its tools.
   assert.match(result(log, 'j3'), /^Failed: .*run_command/s);
+  // P7, 30.3: `typecheck` stays one of the tools here, and the call says why it does not run.
+  assert.equal(result(log, 'j4'), `Failed: typecheck does not run on this host: ${CLOUDFLARE_NO_TYPECHECK}.`);
   assert.equal(log.filter((event) => event.kind === 'tool_call' && ref(event).kind === 'Code').length, 2, 'the allowed calls from code were issued; the denied one never was');
   assert.equal(log.filter((event) => event.kind === 'policy_denied' && ref(event).kind === 'Code').length, 1);
 });

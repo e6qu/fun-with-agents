@@ -1653,7 +1653,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   `any`).
 - **Cloudflare: no TypeScript indexer.** The compiler's source would not fit in the
   10 MB of workspace code beside the interpreter; `facts_index` for TypeScript fails
-  there by name. The Python indexer runs.
+  there by name. The Python indexer runs. For the same reason `typecheck` does not
+  run there; its description and every call say so.
 - **Cloudflare: the type remover is amaro's WebAssembly, taken out of its source by
   the build** and made a module of the Worker; two lines of its source are changed
   in the bundle, and any other difference stops the build.
@@ -1857,6 +1858,12 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     append that takes it past the limit, so a rotated file may pass it by one line.
     A named sandbox made before this has no rotation settings and is refused by name,
     to be made again.
+  - `typecheck` runs on the browser host (30.3). The compiler's library files are
+    served as one file, fetched at start beside the compiler, handed to the realm's
+    Worker unread, and decoded at the first check. A browser test checks a file with
+    an error and one without. On Cloudflare and Wasmtime the tool stays, and its
+    description and every call give the reason it does not run there; the M5 test on
+    Cloudflare and the P5 test on Wasmtime check the answer.
 
 ## Not verified for observability
 
@@ -1914,8 +1921,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
       since.
   - `apply_patch` makes the directories a new file needs.
   - `typecheck`:
-    - It runs on the Node and Deno hosts only. The browser, Cloudflare and Wasmtime
-      realms are given no library files, so the check fails there.
+    - It runs on the Node, Deno and browser hosts. On Cloudflare and Wasmtime the
+      tool's description and every call say why it does not run there.
     - The compiler reads its library files under a name that is no workspace path,
       `/__fwa_typescript_lib__`.
     - With `files`, the compiler options are fixed (strict, ES2022, bundler
