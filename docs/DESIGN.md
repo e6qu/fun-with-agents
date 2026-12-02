@@ -1835,7 +1835,7 @@ that grants authority, checks access, or verifies protected code is on the list.
   make a file there and go on writing it in the same run, and nothing else. A
   patch's file to create, or to rename to, counts as an added file, since the
   workspace refuses one that is there. Each request to write, move or remove, and
-  each program's access, carries the zones; wire version 6 added them, and a log of
+  each program's access, carries the zones; wire version 7 added them, and a log of
   an earlier version loads with none. A program's write, rename, removal, link or
   mode change there fails with `EROFS`, and the program's standard error
   gets the same sentence after `fwa: refused:`. A move or removal of a directory is

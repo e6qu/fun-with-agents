@@ -1062,9 +1062,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   and a line on its standard error. The realm reports a push that would change a
   read-only file with the filesystem's `ProtectedPath` failure rather than a new
   kind. A directory is checked whole only for `git_fetch`; a move or removal is
-  checked file by file. The event schema is at version 6: requests to write, move or
-  remove and the accesses programs get carry the zones, and what version 5 logged
-  loads with none. `run_tests` and `typecheck` run in the sandbox; no build does.
+  checked file by file. Event schema version 7 gives requests to write, move or remove
+  and the accesses programs get the zones (version 6 is the snapshots'), and what
+  an earlier version logged loads with none. `run_tests` and `typecheck` run in the sandbox; no build does.
 - **New required settings**: `selfImprovement` is now a union by `mode`, with
   `records.maxAutomatic`, `destination`, `retrospective.everyTurns` and, in
   `propose`, `repository`, `reviewers` and `evaluator`. Embedding code passes

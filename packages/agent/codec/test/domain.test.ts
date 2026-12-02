@@ -298,7 +298,7 @@ test('X16, 30.4: a checkpoint written at event version 3 loads with its own turn
   assert.equal(upgrade(other), other);
 });
 
-/** `value` with every `protected` field taken out: what version 5 logged. */
+/** `value` with every `protected` field taken out: what version 6 logged. */
 function withoutZones(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutZones);
   if (typeof value !== 'object' || value === null) return value;
@@ -307,8 +307,8 @@ function withoutZones(value: unknown): unknown {
   return out;
 }
 
-test('X16, 18.4, 30.1: what version 5 logged, a write with its read guard among it, loads at version 6 with no read-only zones on a program\'s access, a write or a removal, and a waiting request is upgraded however old', () => {
-  assert.equal(wire.EVENT_SCHEMA_VERSION, 6);
+test('X16, 18.4, 30.1: what version 6 logged, a write with its read guard among it, loads at version 7 with no read-only zones on a program\'s access, a write or a removal, and a waiting request is upgraded however old', () => {
+  assert.equal(wire.EVENT_SCHEMA_VERSION, 7);
   const calls: readonly ToolInvocation[] = [
     { kind: 'Exec', tool: tool('run_code'), program: { kind: 'JavaScript', code: '1' } },
     { kind: 'File', tool: tool('write_file'), op: { kind: 'Remove', path: path('/workspace/old'), recursive: true } },
@@ -322,15 +322,15 @@ test('X16, 18.4, 30.1: what version 5 logged, a write with its read guard among 
     assert.ok(driver.log.some((event) => event.kind === 'tool_call' && event.invocation.kind === call.kind), `${call.kind}: the log holds the call`);
     for (const event of driver.log) {
       const current = wire.agentEvent.encode(event);
-      assert.equal(wire.upgradedEventText(JSON.stringify(withoutZones(JSON.parse(current))), 5), current, event.kind);
+      assert.equal(wire.upgradedEventText(JSON.stringify(withoutZones(JSON.parse(current))), 6), current, event.kind);
     }
     // The request itself waits in the outbox, which has no version.
     const request = driver.last('WorkspaceOp');
     const current = wire.effect.encode(request);
     const older = JSON.stringify(withoutZones(JSON.parse(current)));
     assert.notEqual(older, current, call.kind);
-    if (call.kind === 'File' && call.op.kind === 'Write') assert.ok(older.includes('"guard":{"kind":"'), 'a version 5 write carries its read guard');
-    assert.ok(!parseJson(wire.effect, older).ok, 'the version 5 text does not parse as version 6');
+    if (call.kind === 'File' && call.op.kind === 'Write') assert.ok(older.includes('"guard":{"kind":"'), 'a version 6 write carries its read guard');
+    assert.ok(!parseJson(wire.effect, older).ok, 'the version 6 text does not parse as version 7');
     assert.deepEqual(parseJson(wire.effect, wire.upgradedEffectText(older)), { ok: true, value: request });
     assert.equal(wire.upgradedEffectText(current), current, 'a current effect is left as it is');
   }

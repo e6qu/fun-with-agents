@@ -1263,7 +1263,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
 });
 
 /** The version of the event wire shape (X16). Older logs load through `EVENT_UPGRADES`. */
-export const EVENT_SCHEMA_VERSION = 6;
+export const EVENT_SCHEMA_VERSION = 7;
 
 /**
  * Version 2 adds `skills` to the agent state a checkpoint holds (30.2). A
@@ -1312,7 +1312,7 @@ function withEmptyZones(value: unknown): unknown {
   const out: { [key: string]: unknown } = {};
   for (const [key, item] of Object.entries(value)) out[key] = withEmptyZones(item);
   if (Array.isArray(out['readable']) && Array.isArray(out['writable']) && !('protected' in out)) out['protected'] = [];
-  // A workspace request to write, move or remove, which carries the zones from version 6.
+  // A workspace request to write, move or remove, which carries the zones from version 7.
   const request =
     (out['kind'] === 'Move' && 'from' in out && 'to' in out) || (out['kind'] === 'Remove' && 'recursive' in out) || (out['kind'] === 'Write' && 'content' in out && 'mode' in out);
   if (request && 'layer' in out && !('protected' in out)) out['protected'] = [];
@@ -1320,10 +1320,10 @@ function withEmptyZones(value: unknown): unknown {
 }
 
 /**
- * Version 6 gave a program's access, and a request to write, move or remove, the
+ * Version 7 gave a program's access, and a request to write, move or remove, the
  * read-only zones they may not change (18.4, 30.1), wherever one is logged.
- * One logged before then had none. A version 5 write carries its read guard
- * (PJ5) already; only the zones are added.
+ * One logged before then had none. A write of version 5 or later carries its
+ * read guard (PJ5) already; only the zones are added.
  */
 function addProtectedZones(text: string): string {
   if (!text.includes('"writable"') && !text.includes('"Move"') && !text.includes('"Remove"') && !text.includes('"Write"')) return text;
@@ -1334,12 +1334,20 @@ function addProtectedZones(text: string): string {
  * Pure upgrade functions, one per past version: each turns the JSON text of an
  * event at version N into the text at version N + 1.
  */
-export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [addSkillScope, addAsides, addSnapshotTurn, addImagesAndReads, addProtectedZones];
+export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [
+  addSkillScope,
+  addAsides,
+  addSnapshotTurn,
+  addImagesAndReads,
+  // Version 6 is the snapshots' change, which has not landed here yet: until it does, the step to it changes nothing.
+  unchanged,
+  addProtectedZones,
+];
 
 /**
  * The text of an effect waiting in an outbox, as this version writes it (X16).
  * An outbox entry carries no version, and the only change to an effect that is
- * upgraded is version 6's zones, which are added where missing; so the upgrade
+ * upgraded is version 7's zones, which are added where missing; so the upgrade
  * is safe to apply to an effect of any version.
  */
 export function upgradedEffectText(text: string): string {
@@ -1351,7 +1359,7 @@ export function upgradedEffectText(text: string): string {
  * changed one (a user message carries images); the other steps leave them as
  * they are.
  */
-export const MESSAGE_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addMessageImages, unchanged];
+export const MESSAGE_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addMessageImages, unchanged, unchanged];
 
 function unchanged(text: string): string {
   return text;
