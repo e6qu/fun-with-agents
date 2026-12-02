@@ -100,14 +100,22 @@ const selfMetrics = agentTool<NoInput, ToolHost>(
   async (_input, host) => succeeded(host.selfMetrics()),
 );
 
+/** How many recent spans the session keeps for `self_traces`, and so the largest limit it accepts. */
+export const TRACE_LIMIT = 200;
+
 interface TracesInput {
   readonly limit: Option<number>;
 }
 
 const selfTraces = agentTool<TracesInput, ToolHost>(
   describe('self_traces', 'ReadOnly', 'Recent spans (model calls, tool calls, egress requests) with durations.'),
-  fields<TracesInput>({ limit: optional(integer) }),
-  async (input, host) => succeeded(host.selfTraces(input.limit.kind === 'Some' ? input.limit.value : 50)),
+  fields<TracesInput>({ limit: optional(integer) }, { limit: `At most this many spans, between 1 and ${TRACE_LIMIT}; 50 when omitted.` }),
+  async (input, host) => {
+    const limit = input.limit.kind === 'Some' ? input.limit.value : 50;
+    // The host takes the last `limit` spans, so zero or a negative number would not mean "none".
+    if (limit < 1 || limit > TRACE_LIMIT) return { kind: 'Failed', message: `limit must be between 1 and ${TRACE_LIMIT}` };
+    return succeeded(host.selfTraces(limit));
+  },
 );
 
 export const agentTools: readonly AgentTool<ToolHost>[] = [recall, selfDescribe, selfConfig, selfState, selfEvents, selfMetrics, selfTraces];

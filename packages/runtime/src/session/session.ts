@@ -49,7 +49,7 @@ import { gatedEgress } from '@fwa/egress';
 import type { EgressProxy } from '@fwa/egress';
 import { coreFaultRecord, evaluationFailureRecord, reportedBug, reportedImprovement, selfRecordCodec } from '@fwa/self';
 import type { AutomaticLimit, EvaluationFailureSummary, Reproduction, SelfRecord, SourceEntry } from '@fwa/self';
-import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
+import { TRACE_LIMIT, renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
 import type { CallContext, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry } from '@fwa/tools';
 import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
@@ -160,7 +160,7 @@ function actorId(text: string): ActorId {
 export const MAIN_AGENT = actorId('main');
 export const DIRECTORY = actorId('directory');
 
-const TRACE_BUFFER = 200;
+const TRACE_BUFFER = TRACE_LIMIT;
 
 function priorityOfAgentMessage(message: AgentMessage): Priority {
   switch (message.kind) {
