@@ -16,7 +16,13 @@ export interface ExampleFile {
 export function exampleFiles(): readonly ExampleFile[] {
   // Project instructions and the memory index are read at the start of every epoch (C6).
   // The shipped configurations also give the lead role the extension tools (A5).
-  const shipped = { ...DEFAULT_EXAMPLE, tools: [...DEFAULT_EXAMPLE.tools, ...EXTENSION_TOOLS], projectInstructions: ['/workspace/AGENTS.md', '/memory/MEMORY.md'] };
+  // Turn snapshots (30.4) stay off: the protected regression cases replay recorded logs under the configuration
+  // being evaluated, and expect a message that opens a turn to be followed by the model call, not a snapshot.
+  const shipped = {
+    ...DEFAULT_EXAMPLE,
+    tools: [...DEFAULT_EXAMPLE.tools, ...EXTENSION_TOOLS],
+    projectInstructions: ['/workspace/AGENTS.md', '/memory/MEMORY.md'],
+  };
   // A decision model (section 27) at the hosted service: three decision hooks and the judge's first question, all in
   // "Shadow". Their thresholds are placeholders: fit them on recorded runs with `fwa decisions` before any is set to "Act".
   const shadow: ExampleDecisionMode = { kind: 'Shadow' };

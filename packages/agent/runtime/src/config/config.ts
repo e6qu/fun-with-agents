@@ -383,11 +383,32 @@ export interface ExtensionSettings {
   readonly extensions: ExtensionsConfig;
 }
 
+/** Working on a project from the user's machine (section 30): imports and rewinds. */
+export interface ProjectSettings {
+  readonly project: ProjectConfig;
+}
+
+export interface ProjectConfig {
+  /** `On`: the root agent seals its layer as each turn opens, so the user can rewind the session to that turn (30.4). */
+  readonly turnSnapshots: 'On' | 'Off';
+  /** The bounds of `fwa import` (30.1): more files, a larger file, or more bytes in all, and the import is refused. */
+  readonly import: { readonly maxFiles: Count; readonly maxFileBytes: Count; readonly maxTotalBytes: Count };
+}
+
 /** What `fwa relay` takes: the egress settings and the browser settings. */
 export interface RelaySettings extends EgressSettings, BrowserSettings {}
 
 /** The session's configuration: every section. */
-export interface Config extends PolicySettings, EgressSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings {}
+export interface Config
+  extends PolicySettings,
+    EgressSettings,
+    BrowserSettings,
+    RunSettings,
+    RealmSettings,
+    ContextSettings,
+    ImprovementSettings,
+    ExtensionSettings,
+    ProjectSettings {}
 
 function scope<T>(item: Codec<T>): Codec<Scope<T>> {
   return tagged<Scope<T>, 'kind'>('kind', { Any: {}, Only: { values: nonEmptyList(item) } });
@@ -662,6 +683,13 @@ const improvementFields: FieldCodecs<ImprovementSettings> = { selfImprovement, e
 
 const extensionFields: FieldCodecs<ExtensionSettings> = { extensions };
 
+const projectFields: FieldCodecs<ProjectSettings> = {
+  project: fields<ProjectConfig>({
+    turnSnapshots: oneOf(['On', 'Off']),
+    import: fields({ maxFiles: wire.count, maxFileBytes: wire.count, maxTotalBytes: wire.count }),
+  }),
+};
+
 /** The realm settings alone: the file `fwa sandbox create` takes. */
 export const realmSettingsCodec: Codec<RealmSettings> = fields<RealmSettings>(realmFields);
 
@@ -684,6 +712,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   ...contextFields,
   ...improvementFields,
   ...extensionFields,
+  ...projectFields,
 });
 
 /**
@@ -1124,5 +1153,6 @@ export function agentParameters(config: Config, manifest: readonly ToolDescripto
     workingDirectory: config.workingDirectory,
     projectInstructions: config.projectInstructions,
     memory: config.memory,
+    turnSnapshots: config.project.turnSnapshots,
   };
 }

@@ -696,5 +696,13 @@
       "memoryBytes": 67108864,
       "outputBytes": 200000
     }
+  },
+  "project": {
+    "turnSnapshots": "Off",
+    "import": {
+      "maxFiles": 10000,
+      "maxFileBytes": 16777216,
+      "maxTotalBytes": 268435456
+    }
   }
 }

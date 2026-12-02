@@ -68,6 +68,7 @@ import { createImprovement } from '../improve/service.ts';
 import type { Improvement } from '../improve/service.ts';
 import type { ImproveHost } from '../improve/tools.ts';
 import type { ActorBinding } from './runner.ts';
+import { Project } from '../project/project.ts';
 
 export type SessionNotice =
   | { readonly kind: 'Event'; readonly actor: ActorId; readonly event: AgentEvent }
@@ -177,6 +178,9 @@ function priorityOfAgentMessage(message: AgentMessage): Priority {
       return 'Later';
     case 'SandboxNotice':
       return 'Next';
+    case 'WorkspaceMoved':
+      // Ahead of any message that waited while the workspace moved: the turn it opens is in the moved files.
+      return 'Interrupt';
     case 'ModelResult':
     case 'JudgeResult':
     case 'ToolResult':
@@ -205,6 +209,10 @@ export class Session {
   private readonly toolHost: SessionToolHost;
   /** `None` in the `off` mode: then no tool, no automatic record and no retrospective exists (X10). */
   private readonly improve: Option<Improvement>;
+  /** Imports, diffs and rewinds of the main agent's workspace (30.1, 30.4). */
+  readonly project: Project;
+  /** Settles once a workspace move that a crash cut short is finished; at once when there was none. */
+  private recovered: Promise<void> = Promise.resolve();
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
@@ -226,6 +234,17 @@ export class Session {
       crashLoopLimit: deps.config.crashLoopLimit,
     });
     this.toolHost = this.makeToolHost();
+    this.project = new Project({
+      store: deps.store,
+      workspace: deps.workspace,
+      timers: deps.timers,
+      workingDirectory: deps.config.workingDirectory,
+      state: () => this.agent(MAIN_AGENT).runner.state,
+      events: () => this.read(MAIN_AGENT, 0, this.logEnd(MAIN_AGENT) - 1),
+      post: (message) => this.agent(MAIN_AGENT).runner.post(message),
+      hold: () => this.agent(MAIN_AGENT).runner.hold(),
+      release: () => this.agent(MAIN_AGENT).runner.release(),
+    });
   }
 
   /** Starts every actor of the session. Starting is recovering (K2). */
@@ -250,7 +269,22 @@ export class Session {
       created.push(record.kind === 'Agent' ? this.adopt(record) : this.adoptWorkflow(record));
     };
     for (const record of records.values()) adoptInOrder(record);
+    // 30.4: a move of the workspace that a crash cut short is finished before the main agent takes a message.
+    const unfinished = this.project.unfinished();
+    if (unfinished) this.agent(MAIN_AGENT).runner.hold();
     for (const runner of created) runner.start();
+    if (unfinished) {
+      this.recovered = this.project.recover();
+      // Said where every fault is said; the agent stays held, and the next start tries again.
+      this.recovered.catch((cause: unknown) =>
+        this.deps.notify({ kind: 'Fault', actor: MAIN_AGENT, detail: `an import or rewind could not be finished: ${cause instanceof Error ? cause.message : String(cause)}` }),
+      );
+    }
+  }
+
+  /** Settles once `start` has finished what it recovers; rejects, naming the cause, when it could not. */
+  settled(): Promise<void> {
+    return this.recovered;
   }
 
   /** Builds the runner for a stored agent. Its parameters are recomputed from configuration and its spec. */
