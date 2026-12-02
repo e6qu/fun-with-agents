@@ -1,0 +1,15 @@
+{
+  "name": "@fwa/site",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/node/site.ts"
+  },
+  "devDependencies": {
+    "@fwa/design": "workspace:*",
+    "marked": "16.4.2",
+    "mermaid": "12.3.0",
+    "playwright": "1.63.0"
+  }
+}
