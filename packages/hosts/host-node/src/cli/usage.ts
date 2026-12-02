@@ -64,6 +64,16 @@ the app origin the file names and no other, and every call must present the
 token read from the environment variable named. The egress rules and the
 secrets are this process's own; a caller cannot send any.`;
 
+// The usage of `fwa policy` (30.7).
+export const POLICY_USAGE = `what a configuration allows:
+  fwa policy --config <file>
+
+\`policy\` prints, for each role of the configuration, its tools, its path rules,
+what a role it may start is given, where its requests may go, which secret the
+egress proxy attaches to which host (by id), and the bounds. The agent never
+asks before it acts, so these grants are the whole of what it may do outside
+its sandbox. It reads the file and nothing else.`;
+
 // The usage of `fwa sandbox` (section 28).
 export const SANDBOX_USAGE = `named sandboxes (sessions allocated to one share its working tree):
   fwa sandbox create <name> --sandboxes <directory> --config <file>

@@ -339,7 +339,13 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
       return;
     case 'egress_request': {
       const record = event.record;
-      const outcome = record.disposition.kind === 'Sent' ? `${record.disposition.status}` : record.disposition.kind === 'Denied' ? 'denied' : `failed: ${record.disposition.detail}`;
+      // Y2: a denial names the rule or grant that was missing, as every denial does.
+      const outcome =
+        record.disposition.kind === 'Sent'
+          ? `${record.disposition.status}`
+          : record.disposition.kind === 'Denied'
+            ? describeDenial({ kind: 'Egress', denial: record.disposition.denial })
+            : `failed: ${record.disposition.detail}`;
       notice(record.disposition.kind === 'Sent' ? 'Info' : 'Warning', `Network: ${record.method} https://${record.host}${record.path} → ${outcome}${record.secret.kind === 'Attached' ? ` (credential ${record.secret.id} attached by the proxy)` : ''}`);
       return;
     }

@@ -58,6 +58,11 @@ export function realmRuntimeDirectory(database: string): string {
  */
 export const NO_REMOTE_CODE: readonly string[] = ['--no-remote', '--node-modules-dir=manual', `--deny-import=${DENO_IMPORT_HOSTS.join(',')}`];
 
+/** What `fwa policy` may do on Deno (30.7): read the configuration it reports on, and nothing else. */
+export function denoPolicyPermissions(configFile: string): readonly string[] {
+  return ['--no-prompt', ...NO_REMOTE_CODE, `--allow-read=${listed([configFile])}`];
+}
+
 /**
  * What `fwa sandbox` may do on Deno (section 28): read this checkout, the
  * configuration a sandbox is made with and the directory sandboxes are in,

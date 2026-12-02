@@ -11,14 +11,15 @@ import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { client, parseJson } from '@fwa/codec';
-import { decisionsReport, describeDecisionFailure, none, renderDecisionsReport, some, utf8Decode } from '@fwa/core';
+import { decisionsReport, describeDecisionFailure, describeDenial, none, renderDecisionsReport, some, utf8Decode } from '@fwa/core';
 import type { AgentEvent, DecisionRecord, Option, StopReason } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
-import { SANDBOX_USAGE, USAGE, parsedArguments } from './usage.ts';
+import { POLICY_USAGE, SANDBOX_USAGE, USAGE, parsedArguments } from './usage.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
+import { policyHeader } from './cli-policy.ts';
 import { configuredEvaluation } from '../evaluation/evaluators.ts';
 import type { HarnessLauncher } from '../evaluation/local.ts';
 import { parseSessionConfig } from '../session/assemble-session.ts';
@@ -90,7 +91,10 @@ function describe(event: AgentEvent): string | undefined {
     case 'tool_result':
       return event.ref.kind === 'System' ? undefined : `  ${event.outcome.kind === 'Succeeded' ? 'ok' : 'failed'}: ${oneLine(text(event.outcome.content.bytes), 160)}`;
     case 'policy_denied':
-      return `  denied: ${event.denial.kind}`;
+      // Y2: with no one asked, a denial is all the user hears of a grant that is missing; it names the rule or grant.
+      return `  ${describeDenial(event.denial)}`;
+    case 'egress_request':
+      return event.record.disposition.kind === 'Denied' ? `  ${describeDenial({ kind: 'Egress', denial: event.record.disposition.denial })}` : undefined;
     case 'tool_outcome_unknown':
       return '  outcome unknown';
     case 'limit_reached':
@@ -303,7 +307,8 @@ function printStored(command: 'log' | 'records' | 'decisions', directory: string
 async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher): Promise<number> {
   const args = process.argv.slice(2);
   if (args[0] === 'sandbox') return (await import('./cli-sandbox.ts')).sandboxCommand(host, args.slice(1));
-  const usage = `${server.kind === 'Serves' ? `${USAGE}\n\n${server.usage}` : USAGE}\n\n${SANDBOX_USAGE}`;
+  if (args[0] === 'policy') return (await import('./cli-policy.ts')).policyCommand(args.slice(1));
+  const usage = `${server.kind === 'Serves' ? `${USAGE}\n\n${server.usage}` : USAGE}\n\n${POLICY_USAGE}\n\n${SANDBOX_USAGE}`;
   const parsed = parseCommandLine(args);
   if (parsed.kind === 'Help') {
     process.stdout.write(`${usage}\n`);
@@ -424,6 +429,8 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     return finish(ended.kind === 'Stopped' && ended.reason.kind === 'Completed' ? 0 : 1);
   }
 
+  // Y2: whoever chats sees first what the agent may do without asking.
+  process.stderr.write(policyHeader(line.config));
   const lines = createInterface({ input: process.stdin, output: process.stderr, prompt: '> ' });
   // On a terminal, readline reads Ctrl-C as a key and says so here; the process gets no signal.
   lines.on('SIGINT', interrupt);

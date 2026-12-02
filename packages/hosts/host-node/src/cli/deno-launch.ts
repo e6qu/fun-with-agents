@@ -9,7 +9,8 @@
 // runtime's own binary, as the permissions above say. It does nothing else: it
 // starts `cli-deno.ts` with the same arguments and ends with its exit code.
 //
-// `fwa sandbox ...` (section 28) is launched the same way; for `sandbox list` this
+// `fwa policy --config <file>` (30.7) is given the configuration file to read
+// and nothing else. `fwa sandbox ...` (section 28) is launched the same way; for `sandbox list` this
 // process must also be allowed to read the directory of sandboxes, to find their
 // sockets.
 
@@ -23,7 +24,7 @@ import { describeConfigError, parseConfig } from '@fwa/runtime';
 import { parseCommandLine } from './cli-main.ts';
 import { parsedArguments } from './usage.ts';
 import { deno } from '../hosts/deno-api.ts';
-import { denoAgentAccess, denoAgentPermissions, denoSandboxCommandPermissions } from '../hosts/deno-host.ts';
+import { denoAgentAccess, denoAgentPermissions, denoPolicyPermissions, denoSandboxCommandPermissions } from '../hosts/deno-host.ts';
 import { sandboxPaths } from '../sandbox/sandbox-paths.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 import { nodeToolRegistry } from '../session/open-session.ts';
@@ -54,6 +55,13 @@ function sandboxPermissions(): readonly string[] {
   return denoSandboxCommandPermissions(resolve(here, '../../../../..'), sandboxes, values.config === undefined ? none : some(resolve(values.config)), sockets);
 }
 
+/** The permissions of `fwa policy` (30.7): it reads the configuration and nothing else. */
+function policyPermissions(): readonly string[] {
+  const parsed = parsedArguments(() => parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { help: { type: 'boolean', short: 'h' }, config: { type: 'string' } } }));
+  if (!parsed.ok || parsed.value.values.help === true || parsed.value.values.config === undefined) return NOTHING;
+  return denoPolicyPermissions(resolve(parsed.value.values.config));
+}
+
 function sessionPermissions(): readonly string[] {
   const parsed = parseCommandLine(process.argv.slice(2));
   // Asked for the usage, or given a command line it does not take: the command line prints the usage, with the
@@ -69,7 +77,7 @@ function sessionPermissions(): readonly string[] {
 }
 
 async function launch(): Promise<number> {
-  const permissions = process.argv[2] === 'sandbox' ? sandboxPermissions() : sessionPermissions();
+  const permissions = process.argv[2] === 'sandbox' ? sandboxPermissions() : process.argv[2] === 'policy' ? policyPermissions() : sessionPermissions();
   const args = ['run', ...permissions, resolve(here, 'cli-deno.ts'), ...process.argv.slice(2)];
   const child = new (deno().Command)(deno().execPath(), { args, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' }).spawn();
   // A signal sent to this process alone, as a service manager sends one to stop `serve`, is the command line's to handle.
