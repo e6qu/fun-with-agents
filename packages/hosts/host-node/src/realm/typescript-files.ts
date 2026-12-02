@@ -6,7 +6,8 @@
 import { readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { TYPESCRIPT_LIBRARY_FILE } from '@fwa/workspace-host/realm';
+// The checker's own module, not the realm's entry: the agent's process lists these files and must not load the realm.
+import { TYPESCRIPT_LIBRARY_FILE } from '@fwa/workspace-host/typecheck';
 import type { RealmOptions } from './realm-options.ts';
 
 export function typescriptCompiler(repository: string): RealmOptions['typescript'] {

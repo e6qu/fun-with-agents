@@ -226,7 +226,7 @@ On Node 26, from source:
   realm's Worker on the sandbox origin, under that origin's policy. The Egress port,
   Transport and the PackageInstaller have no suite of their own (see the departures).
 
-- The model-facing tools of 30.3, on Node, with the scripted model
+- The model-facing tools of 30.3, on Node and Deno, with the scripted model
   (`packages/evals/evals/test/project-tools.test.ts`,
   `packages/hosts/host-node/test-node/cli-images.test.ts`):
   - Images (PJ3) with a user message (`run` and `chat --image`, a client `send`) and
