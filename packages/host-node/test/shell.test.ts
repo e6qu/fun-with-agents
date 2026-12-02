@@ -257,6 +257,25 @@ test('the run reports the files it changed', async () => {
   );
 });
 
+test('the run reports every file under a directory it renamed, as the Move tool does', async () => {
+  await out('mkdir -p rename-me/sub && echo one > rename-me/a.txt && echo two > rename-me/sub/b.txt');
+  const result = await workspace.exec(request(root, 'mv rename-me renamed'), () => undefined);
+  assert.deepEqual(result.end, { kind: 'Exited', code: 0 });
+  assert.deepEqual(
+    result.changes.map((change) => [change.kind, change.path]).sort(),
+    [
+      ['DirectoryRemoved', '/workspace/rename-me'],
+      ['DirectoryRemoved', '/workspace/rename-me/sub'],
+      ['Removed', '/workspace/rename-me/a.txt'],
+      ['Removed', '/workspace/rename-me/sub/b.txt'],
+      ['DirectoryAdded', '/workspace/renamed'],
+      ['DirectoryAdded', '/workspace/renamed/sub'],
+      ['Added', '/workspace/renamed/a.txt'],
+      ['Added', '/workspace/renamed/sub/b.txt'],
+    ].sort(),
+  );
+});
+
 test('L1: a command sees and writes only the paths its agent may', async () => {
   for (const made of ['/workspace/pub', '/workspace/pub/out', '/workspace/private']) {
     assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(made) })).kind, 'DirectoryMade');
