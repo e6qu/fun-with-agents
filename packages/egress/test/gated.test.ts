@@ -95,3 +95,15 @@ test('26.3: a request the proxy refuses after a hop of it was sent is not told a
   assert.equal(sent.length, 2);
   assert.deepEqual(seen, ['before GET docs.example.com/moved', 'before GET docs.example.com/moved']);
 });
+
+test('26.3: an aborted request is not told about, in either form', async () => {
+  const { egress, seen } = gated((sent) => {
+    if (sent.signal.aborted) throw sent.signal.reason;
+    return { status: 200 };
+  });
+  const aborted = new AbortController();
+  aborted.abort(new Error('the effect was cancelled'));
+  assert.equal((await egress.request(request('GET', 'https://docs.example.com/a'), aborted.signal)).kind, 'TransportFailed');
+  await assert.rejects(egress.fetchFor(CODER, caller, () => undefined)('https://docs.example.com/b', { signal: aborted.signal }), /the effect was cancelled/);
+  assert.deepEqual(seen, ['before GET docs.example.com/a', 'before GET docs.example.com/b']);
+});
