@@ -9,7 +9,7 @@
 // here: the realm answers the typed file operations, the shell's built-in
 // commands, git and the host's mount requests, and refuses programs by name.
 
-import { LayerId, Millis, none } from '@fwa/core';
+import { absurd, LayerId, Millis, none } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import type { RealmMessageBody } from '@fwa/runtime';
 import { realmMessage, realmRequest } from '@fwa/runtime';
@@ -23,8 +23,31 @@ interface Delivery {
   readonly ended: string | undefined;
 }
 
-/** Messages that end a request: once one is sent for the request being delivered, the delivery is complete. */
-const FINAL: ReadonlySet<RealmMessageBody['kind']> = new Set(['FsDone', 'ProcessDone', 'Done', 'Overlays', 'WheelDone', 'GitDone', 'Fault', 'Ready']);
+/**
+ * Whether a message completes the delivery of the request it answers: its final
+ * answer, or a program's tool call, which the host must answer before the
+ * program goes on. A switch, so that a new kind of message does not type-check
+ * until it is placed here; a final answer left out would make `settle` wait for ever.
+ */
+function endsDelivery(body: RealmMessageBody): boolean {
+  switch (body.kind) {
+    case 'Ready':
+    case 'FsDone':
+    case 'SharedTreeDone':
+    case 'ProcessDone':
+    case 'Done':
+    case 'Overlays':
+    case 'WheelDone':
+    case 'GitDone':
+    case 'Fault':
+    case 'HostCall':
+      return true;
+    case 'Started':
+      return false;
+    default:
+      return absurd(body);
+  }
+}
 
 function now(): Millis {
   const value = Date.now();
@@ -40,7 +63,7 @@ let current = { id: -1, finished: false };
 
 function send(id: number, body: RealmMessageBody): void {
   outbox.push(realmMessage.encode({ id, body }));
-  if (id === current.id && (FINAL.has(body.kind) || body.kind === 'HostCall')) current = { id, finished: true };
+  if (id === current.id && endsDelivery(body)) current = { id, finished: true };
 }
 
 function take(): Delivery {
@@ -112,7 +135,12 @@ function open(text: string): void {
   send(0, { kind: 'Ready', root, database });
 }
 
-/** Runs the realm's own work until the request has its answer: the component's event loop runs only while an export is called. */
+/**
+ * Runs the realm's own work until the request has its answer: the component's
+ * event loop runs only while an export is called. So a message sent after the
+ * answer waits for the next `deliver`; no program runs here today, and one that
+ * goes on after `HostReturn` or `Kill` is answered would need a pump of its own.
+ */
 async function settle(): Promise<void> {
   while (!current.finished && ended === undefined) await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }

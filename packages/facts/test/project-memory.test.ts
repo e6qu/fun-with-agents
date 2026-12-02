@@ -151,6 +151,32 @@ test('there is no in-memory mode', () => {
   assert.equal(mustFail(openNodeSqlStore('/nonexistent-directory/for/facts.sqlite')).kind, 'OpenFailed');
 });
 
+test('a transaction SQLite has already ended reports its own error, not the failed rollback (22.8)', () => {
+  const store = freshDatabase().open();
+  const cause = new Error('the write failed');
+  // As after an error that makes SQLite roll the transaction back by itself.
+  const ended = () => {
+    store.exec('ROLLBACK');
+    throw cause;
+  };
+  assert.throws(() => store.transaction(ended), (thrown) => thrown === cause);
+  assert.equal(store.transaction(() => 7), 7, 'the store takes the next transaction');
+});
+
+test('an integer column outside the safe range fails loudly and is not rounded (22.8)', () => {
+  const database = freshDatabase();
+  openMemory(database.open(), wide);
+  // The wasmtime host's SQL hands back a bigint for exactly such a value; node:sqlite would refuse to read it.
+  const real = database.open();
+  const bigints: SqlStore = {
+    exec: (sql) => real.exec(sql),
+    run: (sql, params) => real.run(sql, params),
+    all: (sql, params) => real.all(sql, params).map((row) => ('applied' in row ? { ...row, applied: 2n ** 60n } : row)),
+    transaction: (fn) => real.transaction(fn),
+  };
+  assert.throws(() => ProjectMemory.open(bigints, { limits: wide, scanChunk: positive(3), systemGraphs: [] }), /column applied does not hold an integer/);
+});
+
 // The handle is counted through /proc, so the check runs where /proc exists.
 test('a file that is not a database fails to open and leaves no handle open (22.8)', { skip: !existsSync('/proc/self/fd') }, () => {
   const database = freshDatabase();

@@ -146,15 +146,23 @@ class Databases:
         path = os.path.join(self.directory, name)
         try:
             connection = sqlite3.connect(path, autocommit=True, check_same_thread=True)
+        except sqlite3.Error as error:
+            return f'{name}: {error}'
+        # A connection that is not handed out is closed here: nothing else would close it.
+        try:
             mode = connection.execute('PRAGMA journal_mode = WAL').fetchone()[0]
             if mode != 'wal':
+                connection.close()
                 return f'could not put {name} in write-ahead-log mode (got {mode})'
             connection.execute('PRAGMA synchronous = FULL')
             connection.set_authorizer(refuse_other_files)
             # And no attached database at all, whatever the authorizer is asked.
             connection.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
-        except sqlite3.Error as error:
-            return f'{name}: {error}'
+        except BaseException as error:
+            connection.close()
+            if isinstance(error, sqlite3.Error):
+                return f'{name}: {error}'
+            raise
         self.connections.append(connection)
         return len(self.connections) - 1
 

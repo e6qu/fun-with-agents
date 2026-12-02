@@ -59,7 +59,14 @@ class NodeStore implements NodeSqlStore {
       this.#database.exec('COMMIT');
       return value;
     } catch (cause) {
-      this.#database.exec('ROLLBACK');
+      // Some errors end the transaction inside SQLite already; a ROLLBACK then would fail and hide the cause.
+      if (this.#database.isTransaction) {
+        try {
+          this.#database.exec('ROLLBACK');
+        } catch (rollback) {
+          throw new AggregateError([cause, rollback], 'a transaction failed and could not be rolled back');
+        }
+      }
       throw cause;
     } finally {
       this.#inTransaction = false;

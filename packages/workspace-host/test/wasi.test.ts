@@ -310,12 +310,13 @@ const section = (id: number, body: readonly number[]): number[] => [id, ...leb(b
 const HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 
 /** Imports proc_exit, calls it with 7 inside a block that catches everything, then returns as if nothing happened. */
-function swallowing(memory: readonly number[]): Uint8Array {
+function swallowing(memory: readonly number[], tables: readonly number[] = [0]): Uint8Array {
   return new Uint8Array([
     ...HEADER,
     ...section(1, [2, 0x60, 1, 0x7f, 0, 0x60, 0, 0]),
     ...section(2, [1, ...name('wasi_snapshot_preview1'), ...name('proc_exit'), 0x00, 0]),
     ...section(3, [1, 1]),
+    ...section(4, tables),
     ...section(5, memory),
     ...section(7, [2, ...name('memory'), 0x02, 0, ...name('_start'), 0x00, 1]),
     ...section(10, [1, 10, 0, 0x06, 0x40, 0x41, 7, 0x10, 0, 0x19, 0x0b, 0x0b]),
@@ -353,4 +354,16 @@ test('S7: a binary that is not a command this host can run is refused with the r
   // The smallest command there is runs and exits with status 0.
   const { view } = tree();
   assert.deepEqual(run(view, [], { program: prepared('bare.wasm') }), { end: EXITED, out: '', err: '' });
+});
+
+test('S7: a module whose tables could grow without a ceiling is refused, since tables live outside the memory', () => {
+  const memory = [1, 0x00, 1];
+  const refused = prepareWasi(swallowing(memory, [1, 0x70, 0x00, 0]), MEMORY);
+  assert.deepEqual(refused, { ok: false, error: { kind: 'UnboundedTable', detail: 'it defines a table with no maximum size' } });
+  const tooMany = prepareWasi(swallowing(memory, [2, 0x70, 0x01, 0, ...leb(40_000), 0x6f, 0x01, 0, ...leb(40_000)]), MEMORY);
+  assert.deepEqual(tooMany, { ok: false, error: { kind: 'UnboundedTable', detail: 'its tables may grow past 65536 entries' } });
+  assert.match(describeWasiRefusal({ kind: 'UnboundedTable', detail: 'x' }), /tables cannot be held to a ceiling/);
+  // A table with a maximum, as a linker writes it, is accepted.
+  const bounded = prepareWasi(swallowing(memory, [1, 0x70, 0x01, 1, 1]), MEMORY);
+  assert.ok(bounded.ok, bounded.ok ? '' : describeWasiRefusal(bounded.error));
 });

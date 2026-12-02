@@ -28,7 +28,10 @@
 //   is the ceiling of the run. Growing past it fails inside the module, as
 //   `memory.grow` defines. A module that starts above the ceiling, or whose
 //   memory cannot be bounded this way (imported, shared, 64-bit, more than
-//   one), is refused.
+//   one), is refused. So is a module with a table that has no maximum, or
+//   tables whose maxima add up to more than a fixed number of entries: tables
+//   live outside the memory. Only plain function types are read, so a module
+//   cannot allocate garbage-collected structs or arrays either.
 // - Every pointer and length the module passes is checked against its memory
 //   before use. One that lies outside ends the run as `BadPointer`.
 // - Output: the caller's stream functions answer `Stop` when they will take no
@@ -38,7 +41,7 @@
 
 import { WorkspacePath, err, none, ok, some, utf8Decode, utf8Encode } from '@fwa/core';
 import type { EntryInfo, FsError, Option, Result, SyncFs } from '@fwa/core';
-import { hasWasmHeader, Reader, WASM_HEADER_LENGTH } from '../wasm-api/reader.ts';
+import { hasWasmHeader, Reader, readTypes, unboundedTables, WASM_HEADER_LENGTH } from '../wasm-api/reader.ts';
 import { wasm } from '../wasm-api/wasm-api.ts';
 import type { WasmModule } from '../wasm-api/wasm-api.ts';
 
@@ -57,6 +60,7 @@ export type WasiRefusal =
   | { readonly kind: 'WrongImportType'; readonly name: string; readonly expected: string; readonly found: string }
   | { readonly kind: 'MissingExport'; readonly name: string }
   | { readonly kind: 'UnboundedMemory'; readonly detail: string }
+  | { readonly kind: 'UnboundedTable'; readonly detail: string }
   | { readonly kind: 'MemoryOverLimit'; readonly declaredBytes: number; readonly limitBytes: number };
 
 export function describeWasiRefusal(refusal: WasiRefusal): string {
@@ -71,6 +75,8 @@ export function describeWasiRefusal(refusal: WasiRefusal): string {
       return `the module does not export ${refusal.name}`;
     case 'UnboundedMemory':
       return `the module's memory cannot be held to a ceiling: ${refusal.detail}`;
+    case 'UnboundedTable':
+      return `the module's tables cannot be held to a ceiling: ${refusal.detail}`;
     case 'MemoryOverLimit':
       return `the module asks for ${refusal.declaredBytes} bytes of memory to start, over the limit of ${refusal.limitBytes}`;
   }
@@ -192,27 +198,6 @@ function leb(value: number): number[] {
   return out;
 }
 
-const VALUE_TYPES: ReadonlyMap<number, string> = new Map([
-  [0x7f, 'i'],
-  [0x7e, 'I'],
-  [0x7d, 'f'],
-  [0x7c, 'F'],
-  [0x7b, 'v'],
-  [0x70, 'r'],
-  [0x6f, 'r'],
-]);
-
-function valueTypes(reader: Reader): string {
-  let out = '';
-  const count = reader.u32();
-  for (let index = 0; index < count; index++) {
-    const type = VALUE_TYPES.get(reader.byte());
-    if (type === undefined) throw new RangeError('a value type this host does not read');
-    out += type;
-  }
-  return out;
-}
-
 class Refuse {
   readonly refusal: WasiRefusal;
   constructor(refusal: WasiRefusal) {
@@ -242,12 +227,7 @@ function inspect(bytes: Uint8Array, limitPages: number, limitBytes: number): Ins
     const id = reader.byte();
     const section = reader.section(reader.u32());
     if (id === 1) {
-      const count = section.u32();
-      for (let index = 0; index < count; index++) {
-        if (section.byte() !== 0x60) throw new RangeError('a type that is not a plain function type');
-        const parameters = valueTypes(section);
-        types.push(`${parameters}>${valueTypes(section)}`);
-      }
+      types.push(...readTypes(section));
     } else if (id === 2) {
       const count = section.u32();
       for (let index = 0; index < count; index++) {
@@ -262,6 +242,9 @@ function inspect(bytes: Uint8Array, limitPages: number, limitBytes: number): Ins
         if (found === undefined) throw new RangeError('an import names a type that is not there');
         if (found !== expected) throw new Refuse({ kind: 'WrongImportType', name, expected, found });
       }
+    } else if (id === 4) {
+      const problem = unboundedTables(section);
+      if (problem.kind === 'Some') throw new Refuse({ kind: 'UnboundedTable', detail: problem.value });
     } else if (id === 5) {
       if (section.u32() !== 1) throw new Refuse({ kind: 'UnboundedMemory', detail: 'it defines more than one memory, or none' });
       const flags = section.byte();
@@ -392,7 +375,8 @@ function inodeOf(path: string): bigint {
 
 function describeThrown(cause: unknown): string {
   if (cause instanceof wasm.RuntimeError) return cause.message;
-  if (cause instanceof RangeError) return `the stack was exhausted (${cause.message})`;
+  // V8 also throws a RangeError when it cannot allocate a memory, which is not the stack.
+  if (cause instanceof RangeError && /call stack/i.test(cause.message)) return `the stack was exhausted (${cause.message})`;
   if (cause instanceof Error) return `${cause.name}: ${cause.message}`;
   return 'an exception left the module';
 }

@@ -150,7 +150,7 @@ test('a run that did not end well, or whose report is not the report asked for, 
     [ended('{"version":'), /^Failed: \{"kind":"MalformedReport"/],
     [ended('{"version":"1","files":[{"path":"/workspace/a.ts","reading":{"kind":"Read","hash":"abc","output":"{}"}}]}'), /^Failed: \{"kind":"MalformedReport"/],
     // An indexer that says it is another version is not the one whose facts this build records (D34).
-    [ended(report('2+ts9.9.9', [[A, good]])), /^Failed: \{"kind":"VersionMismatch","expected":"1\+ts6\.0\.3","found":"2\+ts9\.9\.9"\}$/],
+    [ended(report('2+ts9.9.9', [[A, good]])), /^Failed: \{"kind":"VersionMismatch","expected":"2\+ts6\.0\.3","found":"2\+ts9\.9\.9"\}$/],
     // The report must be about the files that were asked for.
     [ended(report(typescript.version, [[B, good]])), /^Failed: \{"kind":"MalformedReport","detail":"file 0 of the report is not the file that was asked for"\}$/],
     [ended(report(typescript.version, [])), /^Failed: \{"kind":"MalformedReport","detail":"1 files were asked for and 0 were reported"\}$/],

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { utf8Encode } from '@fwa/core';
 import { describePluginRefusal, readPluginImports, runPlugin } from '../src/index.ts';
-import type { PluginFiles } from '../src/index.ts';
+import type { PluginFiles, PluginRefusal } from '../src/index.ts';
 
 const fixture = (name: string): Uint8Array => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
 const plugin = fixture('plugin.wasm');
@@ -99,4 +99,94 @@ test('a failure of the host while a plugin reads a file reaches the caller and i
     },
   };
   await assert.rejects(runPlugin(plugin, 'file_sum', '{"path":"/workspace/data.txt"}', LIMITS, broken), (cause) => cause === fault);
+});
+
+// Modules by hand, for what no linker writes on request. Each imports fwa.memory and exports fwa_alloc (returns 16) and fwa_call.
+const leb = (value: number): number[] => (value < 128 ? [value] : [(value % 128) + 128, ...leb(Math.floor(value / 128))]);
+const name = (text: string): number[] => [...leb(text.length), ...utf8Encode(text)];
+const section = (id: number, body: readonly number[]): number[] => [id, ...leb(body.length), ...body];
+const MEMORY_IMPORT = [...name('fwa'), ...name('memory'), 0x02, 0x00, 1];
+// Type 0 is fwa_alloc's (i32)->i32, type 1 is fwa_call's (i32 x4)->i32.
+const ABI_TYPES = [0x60, 1, 0x7f, 1, 0x7f, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f];
+
+interface HandBuilt {
+  /** Types after the two the exports use: the first is type 2. */
+  readonly types?: readonly (readonly number[])[];
+  /** Imported functions, each as its name and type index. */
+  readonly functions?: readonly (readonly [string, number])[];
+  readonly tables?: readonly number[];
+  readonly memories?: readonly number[];
+  /** The body of fwa_call: its locals, then its code without the final `end`. */
+  readonly call: readonly number[];
+}
+
+function handBuilt(module: HandBuilt): Uint8Array {
+  const types = module.types ?? [];
+  const imported = module.functions ?? [];
+  const body = (code: readonly number[]): number[] => [...leb(code.length + 1), ...code, 0x0b];
+  return new Uint8Array([
+    ...[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+    ...section(1, [2 + types.length, ...ABI_TYPES, ...types.flat()]),
+    ...section(2, [1 + imported.length, ...MEMORY_IMPORT, ...imported.flatMap(([text, type]) => [...name('fwa'), ...name(text), 0x00, type])]),
+    ...section(3, [2, 0, 1]),
+    ...(module.tables === undefined ? [] : section(4, module.tables)),
+    ...(module.memories === undefined ? [] : section(5, module.memories)),
+    ...section(7, [2, ...name('fwa_alloc'), 0x00, imported.length, ...name('fwa_call'), 0x00, imported.length + 1]),
+    ...section(10, [2, ...body([0, 0x41, 16]), ...body(module.call)]),
+  ]);
+}
+
+const SMALL = { memoryBytes: 1 << 20, outputBytes: 1000 };
+
+test('a plugin that defines a memory of its own is refused, since the host could not hold it to the limit (D21)', async () => {
+  // Grows memory 1 by 256 MiB and fills it: with a limit of 1 MiB this must never run.
+  const grows = [0, 0x41, 0x80, 0x20, 0x40, 0x01, 0x1a, 0x41, 0x00, 0x41, 0x01, 0x41, 0x80, 0x80, 0x80, 0x80, 0x01, 0xfc, 0x0b, 0x01, 0x41, 0x00];
+  const bytes = handBuilt({ memories: [1, 0x00, 0x00], call: grows });
+  assert.deepEqual(readPluginImports(bytes), { ok: false, error: { kind: 'OwnMemory' } });
+  assert.deepEqual(await runPlugin(bytes, 't', '{}', SMALL, NO_FILES), { kind: 'Refused', refusal: { kind: 'OwnMemory' } });
+  assert.match(describePluginRefusal({ kind: 'OwnMemory' }), /defines a memory of its own/);
+});
+
+test('a plugin whose tables could grow without a ceiling is refused, since tables live outside the memory (D21)', async () => {
+  // Grows table 0 by ten million entries.
+  const grows = [0, 0xd0, 0x70, 0x41, 0x80, 0xad, 0xe2, 0x04, 0xfc, 0x0f, 0, 0x1a, 0x41, 0x00];
+  const refusal: PluginRefusal = { kind: 'UnboundedTable', detail: 'it defines a table with no maximum size' };
+  assert.deepEqual(await runPlugin(handBuilt({ tables: [1, 0x70, 0x00, 0x00], call: grows }), 't', '{}', SMALL, NO_FILES), { kind: 'Refused', refusal });
+  assert.match(describePluginRefusal(refusal), /tables cannot be held to a ceiling/);
+  const tooMany = handBuilt({ tables: [2, 0x70, 0x01, 0, ...leb(40_000), 0x6f, 0x01, 0, ...leb(40_000)], call: grows });
+  assert.deepEqual(readPluginImports(tooMany), { ok: false, error: { kind: 'UnboundedTable', detail: 'its tables may grow past 65536 entries' } });
+  // With a maximum, as a linker writes it, the module runs and table.grow fails inside it.
+  const bounded = handBuilt({ tables: [1, 0x70, 0x01, 0, 4], call: grows });
+  assert.deepEqual(await runPlugin(bounded, 't', '{}', SMALL, NO_FILES), { kind: 'Failed', detail: 'the plugin reported a failure and gave no output' });
+});
+
+test('a plugin that imports a file function with another type is refused, and cannot make the host fail (D21)', async () => {
+  // fwa.size imported as (i64, i32) -> i32 and called with (0, 0); the host's answer reads its arguments as i32.
+  const bytes = handBuilt({ types: [[0x60, 2, 0x7e, 0x7f, 1, 0x7f]], functions: [['size', 2]], call: [0, 0x42, 0, 0x41, 0, 0x10, 0] });
+  const refusal: PluginRefusal = { kind: 'WrongImportType', name: 'size', expected: 'ii>i', found: 'Ii>i' };
+  assert.deepEqual(await runPlugin(bytes, 't', '{}', SMALL, NO_FILES), { kind: 'Refused', refusal });
+  assert.match(describePluginRefusal(refusal), /imports fwa\.size with the type Ii>i; fwa-plugin-1 defines it as ii>i/);
+  const right = handBuilt({
+    types: [
+      [0x60, 2, 0x7f, 0x7f, 1, 0x7f],
+      [0x60, 5, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f],
+    ],
+    functions: [
+      ['size', 2],
+      ['read', 3],
+    ],
+    call: [0, 0x41, 0],
+  });
+  assert.deepEqual(readPluginImports(right), { ok: true, value: { memory: { initial: 1, maximum: { kind: 'None' } }, functions: ['size', 'read'] } });
+});
+
+test('a plugin with a struct or array type is refused: it could allocate outside its memory (D21)', () => {
+  // An array of i8, the type `array.new` needs.
+  const bytes = handBuilt({ types: [[0x5e, 0x78, 0x01]], call: [0, 0x41, 0] });
+  assert.deepEqual(readPluginImports(bytes), { ok: false, error: { kind: 'NotWasm', detail: 'a type that is not a plain function type' } });
+});
+
+test('a file of 2 GiB or more is reported as too large for an i32, not as a negative size that means something else (D21)', async () => {
+  const huge: PluginFiles = { size: () => ({ ok: true, value: 3 * 2 ** 30 }), read: () => ({ ok: false, error: 'Unreadable' }) };
+  assert.deepEqual(await runPlugin(plugin, 'file_sum', '{"path":"/workspace/big.bin"}', LIMITS, huge), { kind: 'Returned', output: '{"size":-3,"sum":0}' });
 });

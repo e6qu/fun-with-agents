@@ -33,6 +33,13 @@ export const TYPESCRIPT_INDEXER_PROGRAM: string =
     return { kind: 'Module', name: specifier };
   }
 
+  // The module an import or re-export inside a block names: a namespace or an ambient module declaration may hold one.
+  function nestedSpecifier(node) {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier)) return node.moduleSpecifier.text;
+    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && ts.isStringLiteral(node.moduleReference.expression)) return node.moduleReference.expression.text;
+    return undefined;
+  }
+
   function memberName(member) {
     if (ts.isConstructorDeclaration(member)) return 'constructor';
     var name = member.name;
@@ -158,8 +165,11 @@ export const TYPESCRIPT_INDEXER_PROGRAM: string =
         });
       } else if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement)) {
         if (define(statement.name.text)) definitions.push({ name: statement.name.text, nodes: [statement], klass: undefined });
+        else loose.push(statement);
       } else if (ts.isModuleDeclaration(statement)) {
+        // declare module 'name' { ... } has no symbol name; what it imports is still recorded.
         if (ts.isIdentifier(statement.name) && define(statement.name.text)) definitions.push({ name: statement.name.text, nodes: [statement], klass: undefined });
+        else loose.push(statement);
       } else if (ts.isVariableStatement(statement)) {
         statement.declarationList.declarations.forEach(function (declaration) {
           if (ts.isIdentifier(declaration.name) && define(declaration.name.text)) {
@@ -213,6 +223,12 @@ export const TYPESCRIPT_INDEXER_PROGRAM: string =
       }
 
       function visit(node) {
+        var nested = nestedSpecifier(node);
+        if (nested !== undefined) {
+          var target = imports(nested);
+          if (from !== undefined) items.push({ kind: 'Uses', from: from, target: target });
+          return;
+        }
         if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
           var args = node.arguments || [];
           var loads =

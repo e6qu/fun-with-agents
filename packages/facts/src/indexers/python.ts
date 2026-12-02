@@ -123,12 +123,17 @@ def index(path, text):
 
     def top(body):
         for node in body:
+            # A definition whose name is not a usable symbol is code of no symbol: what it imports is still recorded.
             if isinstance(node, FUNCTIONS):
                 if define(node.name):
                     definitions.append((node.name, [node], None))
+                else:
+                    loose.append(node)
             elif isinstance(node, ast.ClassDef):
                 if define(node.name):
                     klass_body(node)
+                else:
+                    loose.append(node)
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
                 for bound, target in imports_of(node):
                     items.append({"kind": "Imports", "target": target})
@@ -146,6 +151,8 @@ def index(path, text):
             elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
                 if define(node.target.id):
                     definitions.append((node.target.id, [node.annotation] + ([node.value] if node.value is not None else []), None))
+                else:
+                    loose.append(node)
             elif isinstance(node, SCOPELESS):
                 # These statements make no scope: what they define is defined by the module.
                 for field in ("body", "orelse", "finalbody"):

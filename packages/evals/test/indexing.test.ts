@@ -69,7 +69,7 @@ test('the agent indexes a TypeScript project, answers a dependency question from
     const first = parsed(toolResults(script.requests[2]!.items)[6]);
     assert.deepEqual(
       { ...first, failures: first.failures.map((failure: { path: string; failure: { kind: string } }) => `${failure.path}: ${failure.failure.kind}`) },
-      { indexer: 'typescript', version: '1+ts6.0.3', indexed: 3, unchanged: 0, factsAdded: 14, failures: ['/workspace/src/broken.ts: SyntaxError'] },
+      { indexer: 'typescript', version: '2+ts6.0.3', indexed: 3, unchanged: 0, factsAdded: 14, failures: ['/workspace/src/broken.ts: SyntaxError'] },
     );
     assert.match(first.failures[0].failure.detail, /^line 1: /);
 
@@ -82,7 +82,7 @@ test('the agent indexes a TypeScript project, answers a dependency question from
     assert.deepEqual([bound(results[3], 0), bound(results[3], 1)], [['double'], ['add']]);
     // Every fact says where it came from: the indexer, its version, and the content it read (D34).
     const importFact = parsed(results[0]).rows[0].facts[0];
-    assert.deepEqual(importFact.origin, { kind: 'derived_by_indexer', indexer: 'typescript', version: '1+ts6.0.3' });
+    assert.deepEqual(importFact.origin, { kind: 'derived_by_indexer', indexer: 'typescript', version: '2+ts6.0.3' });
     assert.equal(importFact.validity.kind, 'AtContent');
     const oldContent: string = parsed(results[3]).rows[0].facts[0].validity.hash;
     // Nothing has changed, so nothing is read and nothing is added.
@@ -151,7 +151,7 @@ test('a program in code mode indexes a Python project and reads the facts in the
     const result = toolResults(script.requests[2]!.items)[4];
     assert.ok(result !== undefined && result.startsWith('Ok: returned: '), result);
     assert.deepEqual(JSON.parse(result.slice('Ok: returned: '.length)), {
-      version: '1+py3.14.2',
+      version: '2+py3.14.2',
       indexed: 2,
       failures: ['/workspace/pkg/broken.py: SyntaxError'],
       tests: ['/workspace/pkg/test_geometry.py tests /workspace/pkg/geometry.py'],
