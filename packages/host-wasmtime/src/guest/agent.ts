@@ -18,7 +18,7 @@ import type { Option } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import { createEgressProxy, fetchTransport } from '@fwa/egress';
 import type { Secrets } from '@fwa/egress';
-import { SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
+import { QUICKJS_STACK_BYTES, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import type { AssembledSession } from '@fwa/host-node/assemble';
 import { MAIN_AGENT, RealmClient, sqlStore } from '@fwa/runtime';
 import type { Config, ModelProvider, OpenedRealm, RealmLinkEvents, StartRealm, Telemetry, Timers } from '@fwa/runtime';
@@ -89,7 +89,7 @@ function realmStarter(config: Config): StartRealm {
           pageCacheBytes: config.filesystem.pageCacheBytes,
           maxFileBytes: config.filesystem.maxFileBytes,
           maxLayerDepth: config.filesystem.maxLayerDepth,
-          stackBytes: 256 * 1024,
+          stackBytes: QUICKJS_STACK_BYTES,
           sitePackages: SITE_PACKAGES,
           workspaceMount: config.workingDirectory,
         }),

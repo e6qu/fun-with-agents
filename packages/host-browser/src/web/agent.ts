@@ -14,7 +14,7 @@ import { parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { createEgressProxy, fetchTransport, relayEgressProxy } from '@fwa/egress';
 import type { EgressProxy, EgressUsageSnapshot, Transport } from '@fwa/egress';
-import { RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
+import { QUICKJS_STACK_BYTES, RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import { ClientService, NoticeFanout, RealmClient, sqlStore } from '@fwa/runtime';
 import type { Config, ModelProvider, OpenedRealm, Session, StartRealm, Telemetry, Timers, Workspace } from '@fwa/runtime';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
@@ -180,7 +180,7 @@ function realmStarter(control: Port, config: Config, diagnostics: (text: string)
         pageCacheBytes: config.filesystem.pageCacheBytes,
         maxFileBytes: config.filesystem.maxFileBytes,
         maxLayerDepth: config.filesystem.maxLayerDepth,
-        stackBytes: 256 * 1024,
+        stackBytes: QUICKJS_STACK_BYTES,
         sitePackages: SITE_PACKAGES,
         workspaceMount: config.workingDirectory,
         sqliteWasm,
