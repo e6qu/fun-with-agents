@@ -1181,6 +1181,23 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   added a little to what the agent loads), and where the growth came from was not
   looked into. The next change that adds to the agent's startup is likely to fail the
   check; recording the baselines again is a reviewed change (below).
+- **What the startup heap held, and what was dropped (2026-12-02).** After the merges
+  of skills, hooks, goals, the MCP server and egress serve, the check failed on Node
+  (21.97 MiB, 101% of the limit) and Deno (15.62 MiB, 103%). A heap snapshot of the
+  probe's process (`v8.writeHeapSnapshot`, dominator tree computed from it) showed
+  the largest retained object to be the self-manifest's JSON text, 3.09 MiB, kept by
+  the `manifestJson` field of the opened session. It is 1.62 million characters,
+  nearly all of it the schemas of messages, events and effects (the event schema
+  alone is 0.85 million), and one character outside Latin-1 in a tool's description
+  makes V8 store all of it at two bytes a character. At 77bb879 the same text was
+  2.16 MiB; its growth (0.93 MiB) was most of the 1.2 MiB, and the rest was the
+  agent's own module code (script sources 2.0 to 2.2 MiB; heap once loaded 17.2 to
+  17.5 MiB). The sources and the design read for `/self` were not retained: no string
+  of `docs/DESIGN.md` or of a source file was in the heap except the scripts V8 keeps
+  for the modules it loaded. The opened session no longer carries the manifest text
+  (what needs it reads `/self/manifest.json`), and the check gives Node 19.04 MiB (88%)
+  and Deno 12.64 MiB (84%); the browser host's Worker did not keep it and is
+  unchanged at 3.85 MiB (98%). The baselines were not recorded again.
 - **How the budget check reads 3.8 where 3.8 does not say.**
   - Sizes that travel are decimal (150 KB is 150,000 bytes) and compressed means
     gzip at its highest level. Memory is binary (8 MB is 8 MiB), as V5 measured it.
