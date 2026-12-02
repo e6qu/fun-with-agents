@@ -40,6 +40,9 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
   const needsOwner = [
     // policy
     'packages/agent/core/src/control/policy.ts',
+    // what `fwa policy` shows a configuration grants (Y2)
+    'packages/agent/runtime/src/config/policy-report.ts',
+    'packages/hosts/host-node/src/cli/cli-policy.ts',
     // policy enforcement: the counters the bounds are checked against
     'packages/agent/core/src/agent/agent-apply.ts',
     // containment
@@ -52,6 +55,10 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
     'packages/hosts/host-node/src/cli/deno-launch.ts',
     'packages/hosts/host-node/src/sandbox/sandbox-process.ts',
     'packages/hosts/host-node/src/sandbox/sandbox-launch.ts',
+    // C1: who may own a named sandbox, and the check of a deployed confinement (30.7)
+    'packages/hosts/host-node/src/sandbox/sandbox-ownership.ts',
+    'packages/hosts/host-node/src/sandbox/sandbox-verify.ts',
+    'packages/hosts/host-node/src/sandbox/verify-probe.ts',
     'packages/agent/ports/src/realm/realm-protocol.ts',
     'packages/hosts/host-browser/src/web/realm-worker.ts',
     'packages/hosts/host-browser/src/node/dev-server.ts',

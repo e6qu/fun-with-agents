@@ -225,6 +225,32 @@ On Node 26, from source:
   realm through the frame, its hard kill included; and the BlockStore suite in the
   realm's Worker on the sandbox origin, under that origin's policy. The Egress port,
   Transport and the PackageInstaller have no suite of their own (see the departures).
+- What replaces approval, made visible (30.7, Y2): `fwa policy --config <file>` prints
+  each role's tools, path rules, what a child it starts is given, egress
+  destinations, which secret goes where by id, and bounds, as a pure function of the
+  configuration (`runtime/src/config/policy-report.ts`); `chat` and `serve` print its
+  summary first. The command line and the web view name the rule or the missing
+  grant for every denial (`host-node/test-node/cli-policy.test.ts`).
+- `fwa sandbox verify --sandboxes <directory> --config <file>` (30.7): a realm started
+  from the configuration's realm settings tries, from inside, the network, a process,
+  the configuration, the repository, the filesystem, the environment and code from
+  text, and each check passes only when the permission model refused it; the realm
+  must also start ready when confined and refuse when not. It passes every check on
+  Node and, through the launcher, on Deno (`host-node/test-node/sandbox-verify.test.ts`,
+  `host-node/test-deno/sandbox-cli.test.ts`); with the confinement weakened in a test,
+  the checks it no longer holds fail.
+- Goals (30.4): a root session given a goal keeps its turn going while an acceptance
+  check fails, telling the model the failures, until every check passes or a bound
+  stops it; `fwa run --goal <file>` reads the checks (`evals/test/goal.test.ts`).
+- `fwa run --json-schema <file>` (30.5): the final answer must be one JSON value that
+  conforms to the schema, or the run exits 11; and each stop reason exits with a code
+  of its own, listed in the usage (`host-node/test-node/cli-run.test.ts`).
+- `git_push` refuses to move a branch that no push from the same fetched directory
+  created (L1 of the security review), so fetching `main` and pushing to it is
+  refused with `BranchNotCreatedHere` (`evals/test/git.test.ts`).
+- A named sandbox's directory is checked to be its user's alone before it is joined,
+  asked or served (C1 of the security review;
+  `host-node/test-node/sandbox-socket.test.ts`).
 
 In a browser (Chromium), served from Node:
 
@@ -442,6 +468,31 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 | M8 | Records, the three modes, the proposal flow, self-review and the protected-path check work on Node, and the flow's tests also pass on Deno, with the scripted model and a stand-in for the repository host under the real egress proxy. The exit criterion is a test with those stand-ins: given a seeded fault, the session records it with the sequence from its log and opens a pull request that four separate reviewers reviewed; a seeded change to the evaluator ends the proposal. The command line builds the evaluation port from the required setting `selfImprovement.evaluator`, so a `propose` configuration opens there: `GitHubActions` starts `evaluate.yml`, which now compares the candidate with its base and uploads the verdict, and is tested against a stand-in for the Actions API under the real egress proxy; `Local` runs this checkout's harness on the pushed commit in a process of its own, and is tested end to end with the scripted model and the repository host's stand-in. `run_tests` runs test files written for `node:test` in the sandbox's JavaScript engine; a proposal's regression case and the checked-out core run there, and the pure packages' own suites pass there (219 of 220 tests, measured with the bench script). Not done: a run with a live model, so no model has found a fault, written a fix or reviewed one; a call to a real repository host or to GitHub Actions, so `evaluate.yml` has still never run; the repository's suites are not in `/self`, so the agent cannot run them on its checkout. |
 
 ## Where the implementation departs from the design, or decided something it left open
+
+- **Policy, goals, structured runs and verify (30.4, 30.5, 30.7), decided here:**
+  - The policy report is in `@fwa/runtime` (`config/policy-report.ts`), beside the
+    configuration it reads, so the command line and the web view use one function.
+    It and `cli-policy.ts` are added to the protected paths (policy), with a test.
+  - A goal lasts one turn and only the root has one. Its executable checks run
+    read-only, as a task's do. The new events `goal_set` and `goal_unmet` and the
+    message `UserGoal` were added without a change of the event schema's version: an
+    older log has none of them and reads as before.
+  - `run` no longer exits 1 for every run that does not complete: each stop reason has
+    its own code (3 to 10), 11 is an answer that does not conform to its schema, and 1
+    is kept for a refusal or a session that could not open. A script that tested for
+    1 must test for non-zero.
+  - `fwa sandbox verify` takes `--sandboxes` as well as `--config`, which 30.7 does not
+    name: on Deno the launcher must grant the scratch directory the realm is made in,
+    and it grants the directory of sandboxes already. On Deno its uncontained check
+    starts the realm with `deno run -A`, which the realm refuses at once.
+  - Every Deno process that uses a named sandbox is now granted `--allow-sys=uid`, to
+    read its own user id for the ownership check (C1); nothing else is granted it.
+  - A fetched directory's record written before `git_push` kept the branches it
+    created has no such list, and is refused as unreadable rather than read as empty.
+    Design 7.5 still describes the push as before and was not changed here.
+  - `sandbox-ownership.ts`, `sandbox-verify.ts` and `verify-probe.ts` are covered by
+    the existing `host-node/src/sandbox/**` entry of the protected paths; the test now
+    names them.
 
 - **On Deno, an environment variable the launcher did not grant reads as unset in the
   agent's process** (`host-node/src/cli/deno-environment.ts`). Both vendors' SDKs read
@@ -1432,6 +1483,15 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 
 ## Not verified for named sandboxes
 
+- The ownership check against a directory made by another user is tested only when
+  the tests run as root (it changes the directory's owner); as another user it is
+  skipped. The check and the connection are two steps, so a directory swapped between
+  them in a shared directory that is not sticky is not caught (C1.1 of the security
+  review).
+- `fwa sandbox verify` on macOS. Its test with a weakened confinement keeps the
+  network denied, so a realm that could reach the network was not seen to fail the
+  network checks; a refusal is matched by the permission model's own words, which a
+  new runtime version could change.
 - macOS and Windows. The socket path limit is Linux's (107 bytes); macOS allows 103,
   and Windows was not considered.
 - More than two sessions in one sandbox at once, and fairness under load: the turn
