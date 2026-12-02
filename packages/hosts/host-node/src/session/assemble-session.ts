@@ -14,6 +14,7 @@ import type { McpToolEntry } from '@fwa/ext';
 import { PositiveInt, ProjectMemory } from '@fwa/facts';
 import type { SqlStore } from '@fwa/facts';
 import { PYODIDE_PINS, parsePyodideLock } from '@fwa/python/install';
+import type { PyodideLock } from '@fwa/python/install';
 import { DIRECTORY, Session, TraceBook, configCodec, correlation, observer, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedUsage, systemGraphs, systemOneDecisions } from '@fwa/runtime';
 import type { CompiledPackages, Config, EvaluationPort, Observer, OpenedRealm, RealmClient, SessionNotice, SessionToolHost } from '@fwa/runtime';
 import type { Hooks, ModelProvider, Store, Telemetry, Timers } from '@fwa/ports';
@@ -133,8 +134,13 @@ export interface AssembleOptions {
    * wasmtime): a configuration with a program hook does not open there.
    */
   readonly quickjs: Option<WasmModule>;
-  /** The interpreter's lock file, the same one the realm loads. */
-  readonly pyodideLock: string;
+  /**
+   * Reads the interpreter's lock file, the same one the realm loads. It is
+   * read when the session opens, so that one that does not parse stops the
+   * open, and again for each installation: the parsed list is not held by a
+   * session that installs nothing (3.8).
+   */
+  readonly pyodideLock: () => Promise<string>;
   /**
    * Starts the confined workspace realm. `prelude` returns the script that
    * defines a program's `tools` object; `log` is where the realm's client
@@ -272,9 +278,16 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
   const manifestJson = selfManifestCodec.encode(manifest);
 
   const callable = tools.descriptors.filter((descriptor) => !EXEC_TOOLS.includes(descriptor.name));
-  const prelude = generatePrelude(callable);
+  // Made for the first program, not when the session opens (3.8): tens of kilobytes a session that runs no program never needs.
+  let prelude: Option<string> = none;
+  const preludeText = (): string => {
+    if (prelude.kind === 'Some') return prelude.value;
+    const text = generatePrelude(callable);
+    prelude = some(text);
+    return text;
+  };
 
-  const opened = await options.openWorkspace(() => prelude, log.as('realm'));
+  const opened = await options.openWorkspace(preludeText, log.as('realm'));
   try {
     // Before any agent runs, on every host: `/self` is the running build's, or the session is not opened (X2).
     await settleBuildMounts(
@@ -324,12 +337,19 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
   });
   if (!facts.ok) throw new Error(`the project memory could not be opened: ${facts.error.kind}`);
 
-  // The same lock file the realm loads; the realm checks it against its pinned hash (7.2).
-  const lock = parsePyodideLock(options.pyodideLock);
-  if (!lock.ok) throw new Error(`the interpreter's lock file does not parse at ${lock.error.path}`);
+  // The same lock file the realm loads; the realm checks it against its pinned hash (7.2). Only the reader is
+  // taken from the options: a closure that named them would keep all they hold, the build's sources among them.
+  const lockText = options.pyodideLock;
+  const readLock = async (): Promise<PyodideLock> => {
+    const lock = parsePyodideLock(await lockText());
+    if (!lock.ok) throw new Error(`the interpreter's lock file does not parse at ${lock.error.path}`);
+    return lock.value;
+  };
+  // Read now so that a lock file that does not parse stops the open; what it lists is read again when it is needed.
+  await readLock();
   const sitePackages = WorkspacePath.parse(SITE_PACKAGES);
   if (!sitePackages.ok) throw new Error('the site-packages directory is not a workspace path');
-  const packagesPort = createWheelInstaller({ lock: lock.value, compiled: options.profile.compiledPython, baseUrl: config.pythonWheels.baseUrl, workspace: opened.workspace, sitePackages: sitePackages.value });
+  const packagesPort = createWheelInstaller({ lock: readLock, compiled: options.profile.compiledPython, baseUrl: config.pythonWheels.baseUrl, workspace: opened.workspace, sitePackages: sitePackages.value });
 
   const running = new Session({
     config,

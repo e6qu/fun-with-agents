@@ -30,7 +30,8 @@ export function isCompiledWheel(fileName: string): boolean {
 }
 
 export interface WheelInstallerOptions {
-  readonly lock: PyodideLock;
+  /** Reads the interpreter's lock file for each installation; it throws if the file no longer parses. */
+  readonly lock: () => Promise<PyodideLock>;
   readonly compiled: CompiledPackages;
   /** Where the lock file's wheels are served from, ending with "/"; a wheel's address is this followed by its file name. */
   readonly baseUrl: string;
@@ -76,7 +77,7 @@ export function createWheelInstaller(options: WheelInstallerOptions): PackageIns
   const baseUrl = options.baseUrl;
 
   const install = async (names: readonly string[], layer: LayerId, fetch: typeof globalThis.fetch): Promise<Result<readonly InstalledPackage[], string>> => {
-    const wheels = resolveWheels(lock, names);
+    const wheels = resolveWheels(await lock(), names);
     if (!wheels.ok) {
       const { name, requiredBy } = wheels.error;
       return err(requiredBy.kind === 'Some' ? `${requiredBy.value} needs ${name}, which this interpreter's package list does not have` : `${name} is not a package built for this interpreter`);
