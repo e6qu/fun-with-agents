@@ -183,6 +183,12 @@ Open `http://127.0.0.1:8080/` and give the page the token, or open
 behind something that terminates TLS before listening anywhere but the loopback
 interface.
 
+The sidebar lists every agent as a tree, with a jump-to box above it. Each
+conversation has the Conversation, Details, Files, Terminal and Turns views. The
+session as a whole has the Graph, Logs, Traces and Metrics views. Each view has an
+address of its own, `#c=<agent>&v=<view>`, so Back and Forward work and a view can
+be bookmarked.
+
 **The browser host.** `fwa-browser serve` (`packages/hosts/host-browser/src/node/cli.ts`)
 builds the agent's Worker and the sandbox's origin and serves both, with the key held
 in the page (`examples/config.browser-local-key.json`) or by a relay that holds it

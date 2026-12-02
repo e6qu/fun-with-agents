@@ -2153,5 +2153,13 @@ A deployment of the Cloudflare host to an account (out of this pull request's sc
 programs on the wasmtime host; an evaluation run on a real model at the configured run
 count (one spot check was made once per task).
 
-Designed on 2026-12-02 and not built yet: the agents, workflows and navigation views
-(32.3).
+The agents, workflows, navigation and observability views (32.3) were built on
+2026-12-02; DESIGN 32.3 "As built" says what they are. Not checked by a test:
+- a message sent from an agent's details reaching a running delegated agent; the
+  scripted sessions the tests use have stopped by the time the page reads them;
+- a cancel confirmed in the dialog, for the same reason; the tests check that it
+  is refused with the reason, and that the dialog returns the focus;
+- a rewind confirmed in the dialog; the tests check only that it can be escaped.
+  The route itself is tested by `fwa rewind` and the HTTP route tests.
+- the views on the browser host's pages, beyond typechecking and building. They
+  are the same module, and the browser host's own tests open the conversation view.

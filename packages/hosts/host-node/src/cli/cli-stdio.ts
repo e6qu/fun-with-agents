@@ -67,7 +67,7 @@ export interface StdioSession {
 export async function openStdioSession(host: RuntimeHost, harness: HarnessLauncher, options: StdioOptions, directory: string): Promise<StdioSession> {
   const fanout = new NoticeFanout();
   const opened = await openForCommandLine(host, harness, options.config, directory, options.sandbox, (notice) => fanout.publish(notice), options.trace);
-  return { opened, service: new ClientService(opened.session, fanout, { followQueueLimit: options.followQueue, sandbox: opened.sandbox }) };
+  return { opened, service: new ClientService(opened.session, fanout, { followQueueLimit: options.followQueue, sandbox: opened.sandbox, signals: { kind: 'Files' } }) };
 }
 
 /** The observer an interface reports to: the server component, marked with the protocol it speaks (31). */

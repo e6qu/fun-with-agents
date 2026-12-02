@@ -60,8 +60,8 @@ import type {
   TraceContext,
   WorkspacePath,
 } from '@fwa/core';
-import { conformsTo, parseJson, wire } from '@fwa/codec';
-import type { Codec, client } from '@fwa/codec';
+import { client, conformsTo, parseJson, wire } from '@fwa/codec';
+import type { Codec } from '@fwa/codec';
 import { gatedEgress } from '@fwa/egress';
 import type { EgressProxy } from '@fwa/egress';
 import { coreFaultRecord, evaluationFailureRecord, reportedBug, reportedImprovement, selfRecordCodec } from '@fwa/self';
@@ -771,6 +771,184 @@ export class Session {
 
   stop(): void {
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'StopRequested', at: this.deps.timers.now() });
+  }
+
+  // --- what a person may ask of any agent or workflow (32.3) -------------------------------
+
+  /**
+   * Whether `actor` takes a user message now. The main agent always does (the
+   * core says so in its log when it cannot). Another agent does only while it
+   * runs: a delegated agent is not resumed once stopped, so a message then
+   * would never be read.
+   */
+  messageAllowed(actor: ActorId): client.Allowed {
+    const kind = this.conversationKind(actor);
+    if (kind.kind === 'None') return { kind: 'NotNow', reason: `this session has no conversation "${actor}"` };
+    if (kind.value === 'Directory') return { kind: 'NotNow', reason: 'the session directory is a record of links, not an agent' };
+    if (kind.value === 'Workflow') return { kind: 'NotNow', reason: "a workflow takes no messages: send one to a node's agent while it runs" };
+    if (actor === MAIN_AGENT) return { kind: 'Allowed' };
+    const phase = this.stateOf(actor).phase.kind;
+    if (phase === 'Idle' || phase === 'Stopped') return { kind: 'NotNow', reason: 'this agent is not running, and a delegated agent is not started again by a message' };
+    return { kind: 'Allowed' };
+  }
+
+  /** Whether `actor` can be stopped now: an agent while it runs, a workflow while its nodes run. */
+  cancelAllowed(actor: ActorId): client.Allowed {
+    const kind = this.conversationKind(actor);
+    if (kind.kind === 'None') return { kind: 'NotNow', reason: `this session has no conversation "${actor}"` };
+    switch (kind.value) {
+      case 'Directory':
+        return { kind: 'NotNow', reason: 'the session directory is a record of links, and runs nothing' };
+      case 'Workflow': {
+        const status = this.workflowState(actor).status;
+        if (status === 'Running') return { kind: 'Allowed' };
+        return { kind: 'NotNow', reason: status === 'Finished' ? 'the workflow has finished' : 'the workflow has not started' };
+      }
+      case 'Agent': {
+        const phase = this.stateOf(actor).phase.kind;
+        return phase === 'Idle' || phase === 'Stopped' ? { kind: 'NotNow', reason: 'nothing is running' } : { kind: 'Allowed' };
+      }
+    }
+  }
+
+  /**
+   * A user message to one agent (32.3). The main agent takes it as `sendIn`
+   * and `sendWithImages` do. Another agent takes it while it runs, into the
+   * turn under way, as the main agent takes a message sent while it works; it
+   * passes the agent's own message hooks (26.4). A message changes nothing
+   * of the agent's role, grants, policy or sandbox.
+   */
+  sendTo(actor: ActorId, trace: Option<TraceContext>, text: string, images: readonly Uint8Array[], priority: Priority): Result<null, string> {
+    const allowed = this.messageAllowed(actor);
+    if (allowed.kind === 'NotNow') return err(allowed.reason);
+    if (actor === MAIN_AGENT) {
+      if (images.length > 0) return this.sendWithImages(trace, text, images, priority);
+      this.sendIn(trace, text, priority);
+      return ok(null);
+    }
+    if (images.length > 0) return err('images may be sent only to the main agent');
+    this.agent(actor).runner.deliver({ kind: 'UserMessage', at: this.deps.timers.now(), text, images: [], priority });
+    this.observe.mailbox(actor, this.deps.store.mailboxDepth(actor));
+    return ok(null);
+  }
+
+  /**
+   * Stops an agent that runs, as `stop` stops the main agent: a delegated
+   * agent reports to its parent that it was stopped. A workflow that runs
+   * cancels its running nodes and starts no more (20.3). Refused, with the
+   * reason, when there is nothing to stop.
+   */
+  cancel(actor: ActorId): Result<null, string> {
+    const allowed = this.cancelAllowed(actor);
+    if (allowed.kind === 'NotNow') return err(allowed.reason);
+    const at = this.deps.timers.now();
+    const workflow = this.workflows.get(actor);
+    // The workflow records no one as asking; the user is no actor, so it is named as asking itself.
+    if (workflow !== undefined) workflow.runner.deliver({ kind: 'CancelRequested', at, by: actor });
+    else this.agent(actor).runner.deliver({ kind: 'StopRequested', at });
+    return ok(null);
+  }
+
+  /** What one agent or workflow is, for a viewer (32.3): its task, what it used and may use, and what may be asked of it now. */
+  agentInfo(actor: ActorId): Result<client.AgentInfo, string> {
+    const workflow = this.workflows.get(actor);
+    if (workflow !== undefined) {
+      const state = workflow.runner.state;
+      const parameters = workflow.parameters;
+      return ok({
+        kind: 'Workflow',
+        id: actor,
+        spawner: parameters.spawner,
+        workflow: parameters.workflow,
+        start: parameters.start,
+        status: state.status,
+        tokens: state.tokens,
+        spend: state.spend,
+        cancel: this.cancelAllowed(actor),
+      });
+    }
+    const found = this.agents.get(actor);
+    if (found === undefined) return err(actor === DIRECTORY ? 'the session directory is a record of links, not an agent' : `this session has no agent "${actor}"`);
+    const { parameters } = found;
+    const state = found.runner.state;
+    const bounds = parameters.bounds;
+    const task = parameters.task;
+    const own =
+      task.kind === 'Delegated'
+        ? { tokens: task.brief.budget.tokens, spend: task.brief.budget.spend, modelTurns: task.brief.stepCap, wallMs: task.brief.budget.wallMs }
+        : { tokens: bounds.tokensPerSession, spend: bounds.spendPerSession, modelTurns: bounds.modelTurnsPerSession, wallMs: bounds.wallMsPerSession };
+    const counters = state.counters;
+    return ok({
+      kind: 'Agent',
+      id: actor,
+      role: parameters.role.name,
+      model: state.model,
+      phase: state.phase.kind,
+      task: task.kind === 'Delegated' ? { kind: 'Delegated', parent: task.parent, brief: task.brief } : { kind: 'Root' },
+      usage: { tokens: counters.tokens, spend: counters.spend, modelTurns: counters.modelTurnsSession, reservedTokens: counters.reservedTokens, reservedSpend: counters.reservedSpend },
+      // As the core counts what is left (26.1): the brief's share, within the session's bounds.
+      limits: {
+        tokens: Math.min(own.tokens, bounds.tokensPerSession),
+        spend: Math.min(own.spend, bounds.spendPerSession),
+        modelTurns: Math.min(own.modelTurns, bounds.modelTurnsPerSession),
+        wallMs: Math.min(own.wallMs, bounds.wallMsPerSession),
+      },
+      layer: state.layer,
+      children: state.children.map((child) => ({
+        id: child.id,
+        status: child.status.kind === 'Finished' ? (child.status.succeeded ? 'Succeeded' : 'Failed') : child.status.kind,
+        layer: child.layer,
+        base: child.base,
+        budget: { tokens: child.budget.tokens, spend: child.budget.spend, wallMs: child.budget.wallMs },
+      })),
+      message: this.messageAllowed(actor),
+      cancel: this.cancelAllowed(actor),
+    });
+  }
+
+  /**
+   * The layer an agent was forked from (32.3): the base its parent recorded
+   * when it started it, or, for a workflow node's agent, the workflow's start
+   * or the layer of the node it builds on, as the workflow forked it.
+   */
+  private agentBase(actor: ActorId): Result<LayerId, string> {
+    const task = this.agent(actor).parameters.task;
+    if (task.kind === 'Root') return err('the main agent was not forked from another layer: its changes are shown turn by turn, under Turns');
+    const parentAgent = this.agents.get(task.parent);
+    if (parentAgent !== undefined) {
+      const record = parentAgent.runner.state.children.find((child) => child.id === actor);
+      return record === undefined ? err(`${task.parent} keeps no record of starting ${actor}`) : ok(record.base);
+    }
+    const workflow = this.workflows.get(task.parent);
+    if (workflow === undefined) throw new Error(`the parent "${task.parent}" of ${actor} is neither an agent nor a workflow of this session`);
+    // The node's base as the workflow forked it: its start, or the layer of the base node when the agent started.
+    const succeeded = new Map<string, LayerId>();
+    for (const entry of this.readConversation(task.parent, 0, Number.MAX_SAFE_INTEGER)) {
+      if (entry.kind !== 'Workflow') continue;
+      const event = entry.event;
+      if (event.kind === 'node_succeeded') succeeded.set(event.node, event.layer);
+      if (event.kind === 'node_started' && event.agent === actor) {
+        const spec = workflow.parameters.workflow.nodes.find((node) => node.id === event.node);
+        if (spec === undefined) throw new Error(`workflow ${task.parent} started ${actor} for a node it does not have, "${event.node}"`);
+        if (spec.base.kind === 'Start') return ok(workflow.parameters.start);
+        const base = succeeded.get(spec.base.node);
+        return base === undefined ? err(`node ${event.node} was started before its base node ${spec.base.node} succeeded`) : ok(base);
+      }
+    }
+    return err(`workflow ${task.parent} has no record of starting ${actor}`);
+  }
+
+  /** An agent's layer against its base, as a unified diff of the files under the working directory: what `fwa diff` shows, for one agent (32.3). */
+  async agentLayer(actor: ActorId): Promise<Result<client.LayerDiff, string>> {
+    const kind = this.conversationKind(actor);
+    if (kind.kind === 'None' || kind.value !== 'Agent') return err(kind.kind === 'None' ? `this session has no agent "${actor}"` : `"${actor}" is not an agent, and has no layer of its own`);
+    const layer = this.stateOf(actor).layer;
+    const base = this.agentBase(actor);
+    if (!base.ok) return ok({ kind: 'NoBase', conversation: actor, layer, reason: base.error });
+    const diff = await this.project.unified(layer, base.value);
+    if (!diff.ok) return err(diff.error);
+    const complete = diff.value.length <= client.MAX_TURN_DIFF_CHARS;
+    return ok({ kind: 'Diff', conversation: actor, layer, base: base.value, diff: complete ? diff.value : diff.value.slice(0, client.MAX_TURN_DIFF_CHARS), complete });
   }
 
   /** The main agent's model, and those it may be switched to: the ones the roles name for its provider (9.3). */

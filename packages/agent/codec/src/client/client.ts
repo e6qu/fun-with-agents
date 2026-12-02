@@ -11,6 +11,9 @@
 import type {
   ActorId,
   AgentEvent,
+  Brief,
+  LayerId,
+  Workflow,
   ConversationEntry,
   DirectoryEvent,
   DirectoryState,
@@ -32,6 +35,9 @@ import { signal, signalQuery } from '../otlp/otlp.ts';
 import {
   actorId,
   agentEvent,
+  brief,
+  layerId,
+  workflow,
   conversationEntry,
   directoryEvent,
   directoryState,
@@ -59,7 +65,12 @@ import {
  *      later, without a new version, the main agent's model (`Models`,
  *      `ChangeModel`), which only the stdio transports and the channel ask for;
  *      and the session's image limits in `SessionInfo`, which a client's page
- *      reads from the server that sent it, as the sandbox within 2
+ *      reads from the server that sent it, as the sandbox within 2;
+ *      and, for the web UI's agents, workflows and observability views (32.3),
+ *      what an agent or a workflow is (`Agent`), an agent's layer against its
+ *      base (`Layer`), a message to any agent (`SendTo`), a cancel (`Cancel`)
+ *      and where the session's signals are kept (`SignalSource`). A page asks
+ *      for them only of the server that sent it.
  */
 export const CLIENT_PROTOCOL_VERSION = 3;
 
@@ -437,6 +448,120 @@ export interface ModelChoices {
 
 export const modelChoices: Codec<ModelChoices> = fields<ModelChoices>({ current: modelRef, choices: list(modelRef) });
 
+// --- agents and workflows, as the web UI shows them (32.3) -------------------------------------
+
+/** Whether a person may ask something of a conversation now, and when not, why. */
+export type Allowed = { readonly kind: 'Allowed' } | { readonly kind: 'NotNow'; readonly reason: string };
+
+const allowed: Codec<Allowed> = tagged<Allowed, 'kind'>('kind', { Allowed: {}, NotNow: { reason: string } });
+
+/** What an agent has used: its own and, set aside until they report, its children's (9.1). Spend is in millionths of a US dollar. */
+export interface AgentUsage {
+  readonly tokens: number;
+  readonly spend: number;
+  readonly modelTurns: number;
+  readonly reservedTokens: number;
+  readonly reservedSpend: number;
+}
+
+/** The most an agent may use: the session's bounds, narrowed by its brief when it was delegated (26.1). */
+export interface AgentLimits {
+  readonly tokens: number;
+  readonly spend: number;
+  readonly modelTurns: number;
+  readonly wallMs: number;
+}
+
+/** A child as the agent that started it records it. */
+export interface ChildInfo {
+  readonly id: ActorId;
+  readonly status: 'Running' | 'Cancelling' | 'Succeeded' | 'Failed' | 'Cancelled';
+  readonly layer: LayerId;
+  readonly base: LayerId;
+  readonly budget: { readonly tokens: number; readonly spend: number; readonly wallMs: number };
+}
+
+export type AgentTask = { readonly kind: 'Root' } | { readonly kind: 'Delegated'; readonly parent: ActorId; readonly brief: Brief };
+
+/**
+ * An agent or a workflow as it stands: what it was asked to do, what it has
+ * used, and what a person may ask of it now. Its status, result and tool calls
+ * are read from its events; this holds what the events do not say.
+ */
+export type AgentInfo =
+  | {
+      readonly kind: 'Agent';
+      readonly id: ActorId;
+      readonly role: string;
+      readonly model: ModelRef;
+      /** The core's phase: Idle, Ready, AwaitingModel, AwaitingTools, Compacting or Stopped. */
+      readonly phase: string;
+      readonly task: AgentTask;
+      readonly usage: AgentUsage;
+      readonly limits: AgentLimits;
+      readonly layer: LayerId;
+      readonly children: readonly ChildInfo[];
+      readonly message: Allowed;
+      readonly cancel: Allowed;
+    }
+  | {
+      readonly kind: 'Workflow';
+      readonly id: ActorId;
+      readonly spawner: ActorId;
+      readonly workflow: Workflow;
+      /** The sealed layer its nodes start from. */
+      readonly start: LayerId;
+      readonly status: 'NotStarted' | 'Running' | 'Finished';
+      readonly tokens: number;
+      readonly spend: number;
+      readonly cancel: Allowed;
+    };
+
+const agentUsage: Codec<AgentUsage> = fields<AgentUsage>({ tokens: integer, spend: integer, modelTurns: integer, reservedTokens: integer, reservedSpend: integer });
+const agentLimits: Codec<AgentLimits> = fields<AgentLimits>({ tokens: integer, spend: integer, modelTurns: integer, wallMs: integer });
+const childInfo: Codec<ChildInfo> = fields<ChildInfo>({
+  id: actorId,
+  status: oneOf(['Running', 'Cancelling', 'Succeeded', 'Failed', 'Cancelled']),
+  layer: layerId,
+  base: layerId,
+  budget: fields<ChildInfo['budget']>({ tokens: integer, spend: integer, wallMs: integer }),
+});
+const agentTask: Codec<AgentTask> = tagged<AgentTask, 'kind'>('kind', { Root: {}, Delegated: { parent: actorId, brief } });
+
+export const agentInfo: Codec<AgentInfo> = tagged<AgentInfo, 'kind'>('kind', {
+  Agent: { id: actorId, role: string, model: modelRef, phase: string, task: agentTask, usage: agentUsage, limits: agentLimits, layer: layerId, children: list(childInfo), message: allowed, cancel: allowed },
+  Workflow: { id: actorId, spawner: actorId, workflow, start: layerId, status: oneOf(['NotStarted', 'Running', 'Finished']), tokens: integer, spend: integer, cancel: allowed },
+});
+
+/**
+ * An agent's layer against the layer it was forked from: its work not yet
+ * merged, as a unified diff cut at `MAX_TURN_DIFF_CHARS` (`complete` false when
+ * cut). The main agent was forked from nothing: its changes are its turns'.
+ */
+export type LayerDiff =
+  | { readonly kind: 'Diff'; readonly conversation: ActorId; readonly layer: LayerId; readonly base: LayerId; readonly diff: string; readonly complete: boolean }
+  | { readonly kind: 'NoBase'; readonly conversation: ActorId; readonly layer: LayerId; readonly reason: string };
+
+export const layerDiff: Codec<LayerDiff> = tagged<LayerDiff, 'kind'>('kind', {
+  Diff: { conversation: actorId, layer: layerId, base: layerId, diff: string, complete: boolean },
+  NoBase: { conversation: actorId, layer: layerId, reason: string },
+});
+
+/**
+ * Where the session's signals are read from (design 31): its signal files, or,
+ * on a host that writes them to a console, the last `keep` kept in memory.
+ */
+export type SignalSource = { readonly kind: 'Files' } | { readonly kind: 'Memory'; readonly keep: number; readonly reason: string };
+
+export const signalSource: Codec<SignalSource> = tagged<SignalSource, 'kind'>('kind', { Files: {}, Memory: { keep: integer, reason: string } });
+
+/** The answer to a rewind over HTTP: the turn the session now stands at the start of. */
+export interface Rewound {
+  readonly turn: number;
+}
+
+export const rewound: Codec<Rewound> = fields<Rewound>({ turn: integer });
+
 // --- a message channel (version 2) -----------------------------------------------------------------
 
 /**
@@ -472,7 +597,16 @@ export type ChannelCall =
    * Switches the main agent to `model`, one of the `Models` choices, by name.
    * The switch waits for the running turn to end, and is an event in the log.
    */
-  | { readonly kind: 'ChangeModel'; readonly id: number; readonly model: string };
+  | { readonly kind: 'ChangeModel'; readonly id: number; readonly model: string }
+  /** What one agent or workflow is (32.3). */
+  | { readonly kind: 'Agent'; readonly id: number; readonly conversation: string }
+  /** An agent's layer against its base (32.3). */
+  | { readonly kind: 'Layer'; readonly id: number; readonly conversation: string }
+  /** A message to one agent: the main agent at any time, another only while it runs (32.3). */
+  | { readonly kind: 'SendTo'; readonly id: number; readonly conversation: string; readonly request: SendRequest }
+  /** Stops an agent that runs, or cancels a workflow that runs, with its nodes (32.3). */
+  | { readonly kind: 'Cancel'; readonly id: number; readonly conversation: string }
+  | { readonly kind: 'SignalSource'; readonly id: number };
 
 export const channelCall: Codec<ChannelCall> = tagged<ChannelCall, 'kind'>('kind', {
   Hello: { token: string },
@@ -496,6 +630,11 @@ export const channelCall: Codec<ChannelCall> = tagged<ChannelCall, 'kind'>('kind
   Command: { id: integer, request: commandRequest },
   Models: { id: integer },
   ChangeModel: { id: integer, model: string },
+  Agent: { id: integer, conversation: string },
+  Layer: { id: integer, conversation: string },
+  SendTo: { id: integer, conversation: string, request: sendRequest },
+  Cancel: { id: integer, conversation: string },
+  SignalSource: { id: integer },
 });
 
 /** The answer to one call, of the kind the call asked for. */
@@ -521,9 +660,14 @@ export type ChannelAnswer =
   | { readonly kind: 'Signals'; readonly list: SignalList }
   | { readonly kind: 'Models'; readonly models: ModelChoices }
   /** The switch was sent: the agent takes it once no turn is running. */
-  | { readonly kind: 'ModelChanging'; readonly model: ModelRef };
+  | { readonly kind: 'ModelChanging'; readonly model: ModelRef }
+  | { readonly kind: 'Agent'; readonly agent: AgentInfo }
+  | { readonly kind: 'Layer'; readonly layer: LayerDiff }
+  /** The cancel was sent: the agent or the workflow stops at its next step. */
+  | { readonly kind: 'Cancelling' }
+  | { readonly kind: 'SignalSource'; readonly source: SignalSource };
 
-const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>('kind', {
+export const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>('kind', {
   Session: { info: sessionInfo },
   Conversations: { list: conversationList },
   Graph: { graph: directoryState },
@@ -543,6 +687,10 @@ const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>('kind'
   CommandSent: { sent: commandSent },
   Models: { models: modelChoices },
   ModelChanging: { model: modelRef },
+  Agent: { agent: agentInfo },
+  Layer: { layer: layerDiff },
+  Cancelling: {},
+  SignalSource: { source: signalSource },
 });
 
 /**

@@ -39,7 +39,7 @@ export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line
     (notice) => fanout.publish(notice),
     line.trace,
   );
-  const service = new ClientService(opened.session, fanout, { followQueueLimit: followQueue, sandbox: opened.sandbox });
+  const service = new ClientService(opened.session, fanout, { followQueueLimit: followQueue, sandbox: opened.sandbox, signals: { kind: 'Files' } });
   const server = await startServer({
     host,
     port,

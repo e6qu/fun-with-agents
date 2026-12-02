@@ -15,7 +15,8 @@
 // over HTTP, and follows again from the last event it holds (A4). Nothing is
 // sent unasked: there are no keep-alive messages.
 
-import { none, some } from '@fwa/core';
+import { err, none, ok, some } from '@fwa/core';
+import type { Result } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import type { ClientService, Following } from './client.ts';
 import type { Observer } from '../observability/observer.ts';
@@ -222,16 +223,6 @@ export function channelCalls(service: ClientService, send: (reply: client.Channe
       return;
     }
     switch (request.kind) {
-      case 'Session':
-        return answer(id, { kind: 'Session', info: service.info() });
-      case 'Conversations':
-        return answer(id, { kind: 'Conversations', list: service.conversations() });
-      case 'Graph':
-        return answer(id, { kind: 'Graph', graph: service.graph() });
-      case 'Page': {
-        const page = service.page(request.conversation, request.from, request.limit);
-        return page.ok ? answer(id, { kind: 'Page', page: page.value }) : refuse(id, page.error);
-      }
       case 'Follow': {
         if (follows.has(id)) return refuse(id, { kind: 'BadRequest', detail: `a follow with id ${id} is already open on this channel` });
         const following = service.follow(request.conversation, request.from);
@@ -245,52 +236,9 @@ export function channelCalls(service: ClientService, send: (reply: client.Channe
         // Its `Ended` is sent by the follow's own pump. A follow that has already ended is not an error.
         follows.get(id)?.close();
         return;
-      case 'Send': {
-        const sent = service.send(request.request);
-        return sent.ok ? answer(id, { kind: 'Sent' }) : refuse(id, sent.error);
-      }
-      case 'Stop':
-        service.stop();
-        return answer(id, { kind: 'Stopping' });
-      case 'Records':
-        return answer(id, { kind: 'Records', list: service.records() });
-      case 'Record': {
-        const kept = service.record(request.request);
-        return kept.ok ? answer(id, { kind: 'Recorded', receipt: kept.value }) : refuse(id, kept.error);
-      }
-      case 'Files': {
-        const listing = await service.files(request.conversation, request.path);
-        return listing.ok ? answer(id, { kind: 'Files', listing: listing.value }) : refuse(id, listing.error);
-      }
-      case 'File': {
-        const piece = await service.file(request.conversation, request.path, request.offset, request.length);
-        return piece.ok ? answer(id, { kind: 'File', piece: piece.value }) : refuse(id, piece.error);
-      }
-      case 'Signals': {
-        const read = await service.signals(request.query);
-        return read.ok ? answer(id, { kind: 'Signals', list: read.value }) : refuse(id, read.error);
-      }
-      case 'Turns':
-        return answer(id, { kind: 'Turns', list: await service.turns() });
-      case 'TurnDiff': {
-        const diff = await service.turnDiff(request.turn);
-        return diff.ok ? answer(id, { kind: 'TurnDiff', diff: diff.value }) : refuse(id, diff.error);
-      }
-      case 'Rewind': {
-        const rewound = await service.rewind(request.turn);
-        return rewound.ok ? answer(id, { kind: 'Rewound', turn: rewound.value }) : refuse(id, rewound.error);
-      }
-      case 'Commands':
-        return answer(id, { kind: 'Commands', list: await service.commands() });
-      case 'Command': {
-        const sent = await service.command(request.request);
-        return sent.ok ? answer(id, { kind: 'CommandSent', sent: sent.value }) : refuse(id, sent.error);
-      }
-      case 'Models':
-        return answer(id, { kind: 'Models', models: service.models() });
-      case 'ChangeModel': {
-        const changed = service.changeModel(request.model);
-        return changed.ok ? answer(id, { kind: 'ModelChanging', model: changed.value }) : refuse(id, changed.error);
+      default: {
+        const answered = await answerCall(service, request);
+        return answered.ok ? answer(id, answered.value) : refuse(id, answered.error);
       }
     }
   };
@@ -303,4 +251,92 @@ export function channelCalls(service: ClientService, send: (reply: client.Channe
       for (const following of follows.values()) following.close();
     },
   };
+}
+
+/** A call that is answered once, with no follow: every call but `Hello`, `Follow` and `Unfollow`. */
+export type PlainCall = Exclude<AdmittedCall, { readonly kind: 'Follow' } | { readonly kind: 'Unfollow' }>;
+
+/**
+ * The answer to one plain call, or why it is refused: what a channel sends
+ * back, and what the browser host's agent sends its page (7.3), so that every
+ * carrier answers a call the same way.
+ */
+export async function answerCall(service: ClientService, request: PlainCall): Promise<Result<client.ChannelAnswer, client.ClientError>> {
+  switch (request.kind) {
+    case 'Session':
+      return ok({ kind: 'Session', info: service.info() });
+    case 'Conversations':
+      return ok({ kind: 'Conversations', list: service.conversations() });
+    case 'Graph':
+      return ok({ kind: 'Graph', graph: service.graph() });
+    case 'Page': {
+      const page = service.page(request.conversation, request.from, request.limit);
+      return page.ok ? ok({ kind: 'Page', page: page.value }) : err(page.error);
+    }
+    case 'Send': {
+      const sent = service.send(request.request);
+      return sent.ok ? ok({ kind: 'Sent' }) : err(sent.error);
+    }
+    case 'Stop':
+      service.stop();
+      return ok({ kind: 'Stopping' });
+    case 'Records':
+      return ok({ kind: 'Records', list: service.records() });
+    case 'Record': {
+      const kept = service.record(request.request);
+      return kept.ok ? ok({ kind: 'Recorded', receipt: kept.value }) : err(kept.error);
+    }
+    case 'Files': {
+      const listing = await service.files(request.conversation, request.path);
+      return listing.ok ? ok({ kind: 'Files', listing: listing.value }) : err(listing.error);
+    }
+    case 'File': {
+      const piece = await service.file(request.conversation, request.path, request.offset, request.length);
+      return piece.ok ? ok({ kind: 'File', piece: piece.value }) : err(piece.error);
+    }
+    case 'Signals': {
+      const read = await service.signals(request.query);
+      return read.ok ? ok({ kind: 'Signals', list: read.value }) : err(read.error);
+    }
+    case 'Turns':
+      return ok({ kind: 'Turns', list: await service.turns() });
+    case 'TurnDiff': {
+      const diff = await service.turnDiff(request.turn);
+      return diff.ok ? ok({ kind: 'TurnDiff', diff: diff.value }) : err(diff.error);
+    }
+    case 'Rewind': {
+      const rewound = await service.rewind(request.turn);
+      return rewound.ok ? ok({ kind: 'Rewound', turn: rewound.value }) : err(rewound.error);
+    }
+    case 'Commands':
+      return ok({ kind: 'Commands', list: await service.commands() });
+    case 'Command': {
+      const sent = await service.command(request.request);
+      return sent.ok ? ok({ kind: 'CommandSent', sent: sent.value }) : err(sent.error);
+    }
+    case 'Models':
+      return ok({ kind: 'Models', models: service.models() });
+    case 'ChangeModel': {
+      const changed = service.changeModel(request.model);
+      return changed.ok ? ok({ kind: 'ModelChanging', model: changed.value }) : err(changed.error);
+    }
+    case 'Agent': {
+      const info = service.agent(request.conversation);
+      return info.ok ? ok({ kind: 'Agent', agent: info.value }) : err(info.error);
+    }
+    case 'Layer': {
+      const layer = await service.layer(request.conversation);
+      return layer.ok ? ok({ kind: 'Layer', layer: layer.value }) : err(layer.error);
+    }
+    case 'SendTo': {
+      const sent = service.sendTo(request.conversation, request.request);
+      return sent.ok ? ok({ kind: 'Sent' }) : err(sent.error);
+    }
+    case 'Cancel': {
+      const cancelled = service.cancel(request.conversation);
+      return cancelled.ok ? ok({ kind: 'Cancelling' }) : err(cancelled.error);
+    }
+    case 'SignalSource':
+      return ok({ kind: 'SignalSource', source: service.signalSource() });
+  }
 }

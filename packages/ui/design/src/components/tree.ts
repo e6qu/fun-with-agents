@@ -67,7 +67,10 @@ export class TreeView {
     const had = focusedWithin(this.element)?.closest('[role="treeitem"]')?.getAttribute('data-key') ?? undefined;
     this.element.replaceChildren(...nodes.map((node) => this.item(node, 1, undefined)));
     const ids = this.visible().map((row) => row.id);
-    if (this.active === undefined || !ids.includes(this.active)) this.active = this.firstSelected(nodes) ?? ids[0];
+    // Away from the tree, its tab stop follows the selection, so that Tab comes back to the item shown (APG).
+    const selected = this.firstSelected(nodes);
+    if (had === undefined && selected !== undefined) this.active = selected;
+    if (this.active === undefined || !ids.includes(this.active)) this.active = selected ?? ids[0];
     for (const item of this.items()) item.tabIndex = item.getAttribute('data-key') === this.active ? 0 : -1;
     if (had !== undefined) this.focus(ids.includes(had) ? had : this.active);
   }
@@ -95,7 +98,8 @@ export class TreeView {
     const attributes: { [name: string]: string } = { role: 'treeitem', class: `fwa-tree-item fwa-tree-item--${node.kind}`, 'data-key': node.id, 'aria-level': String(level), tabindex: '-1' };
     if (parent !== undefined) attributes['data-parent'] = parent;
     if (node.kind === 'branch') attributes['aria-expanded'] = String(node.expanded === true);
-    if (node.kind === 'leaf') attributes['aria-selected'] = String(node.selected === true);
+    // A branch may be chosen too, as an agent with children is (32.3); a tree of files leaves its folders unmarked.
+    if (node.kind === 'leaf' || (node.kind === 'branch' && node.selected !== undefined)) attributes['aria-selected'] = String(node.selected === true);
     if (node.kind === 'note') attributes['aria-disabled'] = 'true';
     const item = el('li', attributes, row);
     row.addEventListener('click', (event) => {

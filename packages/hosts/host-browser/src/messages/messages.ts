@@ -118,7 +118,13 @@ export type ClientCall =
   /** The prompt templates the user may run; the answer is a `client.commandList`. */
   | { readonly kind: 'Commands' }
   /** `body` is a `client.commandRequest`; the answer is a `client.commandSent`. */
-  | { readonly kind: 'Command'; readonly body: string };
+  | { readonly kind: 'Command'; readonly body: string }
+  /**
+   * Any other call of the client protocol that is answered once (32.3):
+   * `body` is a `client.channelCall` other than `Hello`, `Follow` and
+   * `Unfollow`, and the answer is a `client.channelAnswer`, as over a channel.
+   */
+  | { readonly kind: 'Ask'; readonly body: string };
 
 export const clientCall: Codec<ClientCall> = tagged<ClientCall, 'kind'>('kind', {
   Session: {},
@@ -133,6 +139,7 @@ export const clientCall: Codec<ClientCall> = tagged<ClientCall, 'kind'>('kind', 
   File: { conversation: string, path: string, offset: integer, length: integer },
   Commands: {},
   Command: { body: string },
+  Ask: { body: string },
 });
 
 export type ToAgent =

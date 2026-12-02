@@ -4246,6 +4246,94 @@ As built:
   forward, keyboard movement through trees and graphs, and jump-to search.
 - **Observability views** for logs, traces and metrics (31).
 
+As built:
+
+- **Computed in the pure core.** `packages/ui/ui-web/src/pure` computes each view;
+  the DOM only draws it.
+  - `agents.ts`: the agent tree and the path to the root.
+  - `workflow-dag.ts`: a workflow's graph from its spec and its events. Each node
+    has a state, attempts, its agents and a column and row. Each edge carries its
+    payload, or waits.
+  - `route.ts`: the address.
+  - `jump.ts`: what the jump-to box can open, and the matching.
+  - `unified.ts`: a unified diff read into files and lines.
+  - `signals-view.ts`: log rows filtered by level, component and correlation id;
+    span trees with their timing; metric totals.
+  - `view.ts`: the conversation fold adds judgments, reports, merges, the last reply
+    and how the agent stopped. It also covers the file operations it once refused
+    (Move, Snapshot, Rewind, DiffChild, MergeChild); before, a log holding one of
+    them could not be shown at all.
+- **Layout.** A node's column is the length of the longest path to it, found by
+  relaxation over the edges. Its row is its place among the nodes of that column,
+  in the spec's order. There is no layout library, and the same events always give
+  the same picture.
+- **Agents (UI4).** The sidebar is a tree of every conversation (tree pattern),
+  each under the one that started it, the session's own log last. Each item shows
+  its role and state in words, and the one open is `aria-selected`. The Details
+  view of an agent shows:
+  - its status and core phase, role and model;
+  - its task: the root, or its brief and a link to its parent;
+  - its result;
+  - meters for tokens, spend and model turns against its limits, with the amounts
+    set aside for children;
+  - its children with their budgets, and its judges with their verdicts;
+  - its workspace layer as a diff against its base, and its parent's merge state
+    (not reported, reported, merging, merged, or failed, with the reason).
+
+  A message (`SendTo`) and a stop (`Cancel`) go through the session's own
+  functions. When they are refused, the control is `aria-disabled` and the reason
+  is written beside it. A stop is confirmed in the dialog first. Nothing on the page
+  can change a sandbox, a grant or a policy.
+- **Workflows (UI5).** The Details view of a workflow draws its nodes as a graph in
+  layers with the design system's graph. Each node's state is said in words as
+  well as in colour, and choosing a node opens its agent. A table lists each node's
+  state, the reason for it, its attempts and its agent. Each edge is listed with
+  its payload. Cancel is confirmed in the dialog.
+- **Turns, diff and rewind.** The Turns view lists the main agent's turns through the
+  session's `turns`, `turnDiff` and `rewind`, which `fwa turns` and `fwa rewind`
+  also use, over HTTP, the WebSocket and the browser host's messages alike. A
+  rewind is confirmed in the dialog, which returns the focus to its button.
+- **Navigation (UI6).**
+  - Each conversation and view has an address, `#c=<id>&v=<view>`. Choosing a
+    conversation or a tab adds a step to the history, and Back and Forward show it
+    again with the focus on the title. Opening anything moves the focus to its title.
+  - Above the title, an APG breadcrumb runs from the root to the open conversation.
+    Its links are real addresses.
+  - In the sidebar, a jump-to box follows the APG combobox pattern (list
+    autocomplete, `aria-activedescendant`). It lists agents, workflows, workflow
+    nodes, the session's log and the files the Files view has read.
+  - Links run from parent to child, from child to parent and from node to agent,
+    and the edges are listed.
+- **Observability (UI7).** The Logs, Traces and Metrics views read the session's
+  signals through the server's routes. The server reads them with the same reader
+  as `fwa logs|traces|metrics`, across rotated files.
+  - Logs are filtered by level, component and correlation id.
+  - Traces are a span tree per trace: indentation for depth, start and duration as
+    text, and a bar hidden from screen readers.
+  - Metrics are a table whose bars show only numbers the table has.
+  - A correlation id that names an agent opens it; the others filter the logs.
+  - Where the host keeps its signals in memory only (`SignalSource` `Memory`, the
+    browser host), the view says so and gives the reason.
+- **Loading.** The five new views are loaded the first time they are shown, by a
+  dynamic `import()`. The servers serve them as modules of their own. The browser
+  host's bundle holds them, but their modules are evaluated only on first use.
+- **Components.** The design system gained a breadcrumb, a combobox, a span
+  waterfall, a metric table and a usage meter. Each is its own module, with a
+  story in both themes, and each honours reduced motion and forced colours. A
+  tree's branch may now be `aria-selected`, as an agent with children is. While
+  the focus is outside a tree, its tab stop follows the selection, so Tab comes
+  back to the item that is shown.
+- **Tests.** `test:a11y` runs axe on the details of an agent, a workflow and a node
+  agent, and on the turns, a turn's diff, the logs, the traces and the metrics.
+  Each runs in light and dark, and at 360 by 740. Keyboard tests cover:
+  - the agent tree;
+  - the breadcrumb;
+  - Back and Forward, and a reload of an address;
+  - the jump-to combobox, opening an agent, a workflow and a file;
+  - the workflow graph;
+  - the rewind dialog's return of the focus;
+  - the breadcrumb and combobox stories.
+
 ### 32.4 The site
 
 The project's site on GitHub Pages holds a presentation page, the documentation at

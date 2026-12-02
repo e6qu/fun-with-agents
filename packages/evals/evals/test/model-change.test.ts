@@ -79,7 +79,7 @@ test('9.3, F2: the model is switched to one the configuration names; the switch 
     const fanout = new NoticeFanout();
     const { opened, requests } = await openScripted(directory, configText, fanout);
     try {
-      const service = new ClientService(opened.session, fanout, { followQueueLimit: 1000, sandbox: opened.sandbox });
+      const service = new ClientService(opened.session, fanout, { followQueueLimit: 1000, sandbox: opened.sandbox, signals: { kind: 'Files' } });
       const before = service.models();
       assert.deepEqual(before.choices.map((choice) => choice.model), ['claude-opus-5-5', SMALL]);
       assert.equal(before.current.model, 'claude-opus-5-5');
@@ -135,7 +135,7 @@ test('9.3, F2: over a client channel, Models lists the choices and ChangeModel t
     try {
       const replies: client.ChannelReply[] = [];
       const calls = channelCalls(
-        new ClientService(opened.session, fanout, { followQueueLimit: 1000, sandbox: opened.sandbox }),
+        new ClientService(opened.session, fanout, { followQueueLimit: 1000, sandbox: opened.sandbox, signals: { kind: 'Files' } }),
         async (sent) => {
           // Each reply goes over the wire as the codec writes it.
           replies.push(sent);

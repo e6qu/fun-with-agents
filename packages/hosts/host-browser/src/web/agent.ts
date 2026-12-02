@@ -351,7 +351,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     evaluation: none,
   });
 
-  const service = new ClientService(opened.session, fanout, { followQueueLimit: boot.followQueue, sandbox: { kind: 'Own' } });
+  const service = new ClientService(opened.session, fanout, { followQueueLimit: boot.followQueue, sandbox: { kind: 'Own' }, signals: { kind: 'Memory', keep: SIGNALS_KEPT, reason: "the browser host has no files to write them to: each signal goes to the agent Worker's console, which the browser's developer tools show" } });
   const call = serveClient(service, (id, reply) => post({ kind: 'Reply', id, reply }), log.as('server'));
   options.opened(opened.session, opened.workspace);
   return (message) => {

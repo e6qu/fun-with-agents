@@ -1,0 +1,70 @@
+// The parts of the agents, workflows and observability views (DESIGN 32.3):
+// the breadcrumb, the jump-to combobox, the span waterfall, the metric table
+// and the usage meter.
+
+import type { Meta, StoryObj } from '@storybook/html-vite';
+import { Breadcrumb, Combobox as JumpBox, button, el, metricTable, spanWaterfall, usageMeter } from '../src/index.ts';
+
+const meta: Meta = { title: 'Views' };
+export default meta;
+
+export const Breadcrumbs: StoryObj = {
+  render: () => {
+    const said = el('p', { role: 'status' }, 'Nothing opened yet.');
+    const trail = new Breadcrumb({ onOpen: (id) => (said.textContent = `Opened ${id}.`) });
+    trail.update([
+      { id: 'main', label: 'main', href: '#c=main' },
+      { id: 'main.w1', label: 'main.w1', href: '#c=main.w1' },
+      { id: 'main.w1.build', label: 'main.w1.build', href: '#c=main.w1.build' },
+    ]);
+    return el('div', {}, trail.element, said);
+  },
+};
+
+const PLACES = [
+  { id: 'agent:main', label: 'main', detail: 'lead, Running' },
+  { id: 'workflow:main.w1', label: 'main.w1', detail: 'workflow, Running' },
+  { id: 'node:main.w1.plan', label: 'plan in main.w1', detail: 'workflow node, planner, Completed' },
+  { id: 'node:main.w1.build', label: 'build in main.w1', detail: 'workflow node, builder, Running' },
+  { id: 'file:/workspace/notes.txt', label: '/workspace/notes.txt', detail: "file in main's workspace" },
+];
+
+export const Combobox: StoryObj = {
+  render: () => {
+    const said = el('p', { role: 'status' }, 'Nothing opened yet.');
+    const box = new JumpBox({
+      label: 'Jump to',
+      description: 'An agent, a workflow, a node or a file.',
+      search: (text) => PLACES.filter((place) => text.trim() === '' || `${place.label} ${place.detail}`.toLowerCase().includes(text.trim().toLowerCase())),
+      onChoose: (id) => (said.textContent = `Opened ${id}.`),
+    });
+    return el('div', { class: 'story-narrow' }, said, box.element);
+  },
+};
+
+export const Waterfall: StoryObj = {
+  render: () =>
+    spanWaterfall('One turn of main, as spans', [
+      { key: 'a', name: 'turn 1', depth: 0, start: '0 ms', duration: '1.5 s', status: 'ok', tone: 'success', offset: 0, width: 1 },
+      { key: 'b', name: 'model call', depth: 1, start: '20 ms', duration: '900 ms', status: 'ok', tone: 'success', offset: 0.013, width: 0.6 },
+      { key: 'c', name: button('tool call c7', { variant: 'link' }), depth: 1, start: '950 ms', duration: '30 ms', status: 'error: boom', tone: 'danger', offset: 0.633, width: 0.02 },
+      { key: 'd', name: 'egress request', depth: 2, start: '955 ms', duration: '20 ms', status: 'unset', tone: 'neutral', offset: 0.637, width: 0.013 },
+    ]),
+};
+
+export const MetricTable: StoryObj = {
+  render: () =>
+    metricTable(
+      'Metrics of this session',
+      [{ label: 'Kind' }, { label: 'Value' }],
+      [
+        { key: 'a', name: 'gen_ai.client.token.usage (input)', cells: ['counter', '1200 {token} in all'], value: 1200, group: '{token}' },
+        { key: 'b', name: 'gen_ai.client.token.usage (output)', cells: ['counter', '300 {token} in all'], value: 300, group: '{token}' },
+        { key: 'c', name: 'fwa.tool.duration', cells: ['histogram', '4 observations, mean 0.2 s'], value: 0.2, group: 's' },
+      ],
+    ),
+};
+
+export const Meters: StoryObj = {
+  render: () => el('div', { class: 'story-form' }, usageMeter('Tokens', 1200, 10_000, '1200 of 10000 tokens'), usageMeter('Spend', 950_000, 1_000_000, '$0.95 of $1.00')),
+};

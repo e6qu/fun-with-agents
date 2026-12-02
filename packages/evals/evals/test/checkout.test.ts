@@ -320,7 +320,7 @@ test('30.1: a hidden file is not imported and never touched by an export; a read
 });
 
 function service(opened: Opened): ClientService {
-  return new ClientService(opened.session, new NoticeFanout(), { followQueueLimit: 16, sandbox: { kind: 'Own' } });
+  return new ClientService(opened.session, new NoticeFanout(), { followQueueLimit: 16, sandbox: { kind: 'Own' }, signals: { kind: 'Files' } });
 }
 
 /** Waits until the main agent has stopped `count` times: each turn ends with a stop. */

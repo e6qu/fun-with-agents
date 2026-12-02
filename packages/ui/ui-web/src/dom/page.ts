@@ -11,15 +11,25 @@
 // 32.1, 32.2): the tabs, the tree and the graph follow their WAI-ARIA
 // patterns, a redraw keeps the focus where it was, and what changes while the
 // reader is elsewhere is said through live regions.
+//
+// 32.3 adds the agent tree in the sidebar, a breadcrumb from the root to the
+// open conversation, a jump-to box, an address per conversation and view that
+// Back and Forward move through, and the Details, Turns, Logs, Traces and
+// Metrics views, each loaded the first time it is opened.
 
 import type { ActorId, DirectoryState, LinkKind, Priority } from '@fwa/core';
 import { ActorId as ActorIdBrand, userLine } from '@fwa/core';
 import { client } from '@fwa/codec';
-import { Announcer, GraphView, Tabs, TerminalSurface, TreeView, button, codeBlock, diffBlock, el, focusedWithin, iconButton, keepFocus, scrollable, statusBadge, tag, themeToggle, visuallyHidden, wireSkipLink, dataTable } from '@fwa/design';
+import { Announcer, Breadcrumb, Combobox, GraphView, Tabs, TerminalSurface, TreeView, button, codeBlock, diffBlock, el, focusedWithin, iconButton, keepFocus, scrollable, statusBadge, tag, themeToggle, visuallyHidden, wireSkipLink, dataTable } from '@fwa/design';
 import type { GraphEdge as DrawnEdge, GraphNode as DrawnNode, TerminalRun as DrawnRun, Tone, TreeNode } from '@fwa/design';
 import { emptyView, foldFrames } from '../pure/view.ts';
 import type { ChatItem, ConversationView, ToolCard, ToolStatus } from '../pure/view.ts';
 import { EMPTY_GRAPH, foldGraph, layoutGraph } from '../pure/graph.ts';
+import { agentTree, pathTo } from '../pure/agents.ts';
+import type { AgentNode } from '../pure/agents.ts';
+import { jumpEntries, matchJump } from '../pure/jump.ts';
+import { VIEWS, formatRoute, parseRoute } from '../pure/route.ts';
+import type { ViewName } from '../pure/route.ts';
 import { describeRunEnd, terminalRuns } from '../pure/terminal.ts';
 import type { RunEnd } from '../pure/terminal.ts';
 import { describeSize, entryName, nextPiece, showFile, workspaceOf } from '../pure/files.ts';
@@ -27,6 +37,7 @@ import { acceptedTypes, attachment, describeAttachment, describeImageLimits, ref
 import type { Attachment } from '../pure/attachments.ts';
 import { ApiError } from './api.ts';
 import type { ClientApi } from './api.ts';
+import type { LazyView, ViewContext } from './views/context.ts';
 
 const RETRY_MS = 1000;
 /** The most of an agent's message that is read out when it arrives; the whole is in the conversation. */
@@ -41,11 +52,6 @@ export function need<T extends Element>(selector: string, type: { new (): T }): 
 
 export function message(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
-}
-
-function selectedInAddress(): string | undefined {
-  const fragment = new URLSearchParams(location.hash.startsWith('#') ? location.hash.slice(1) : '');
-  return fragment.get('c') ?? undefined;
 }
 
 /**
@@ -224,9 +230,34 @@ function controls(root: Element): Element[] {
   return [...root.querySelectorAll('button, summary, a[href], [tabindex]')];
 }
 
-type Showing = 'Conversation' | 'Graph' | 'Files' | 'Terminal';
+type Showing = ViewName;
 
-const TAB_IDS: { readonly [view in Showing]: string } = { Conversation: 'tab-conversation', Graph: 'tab-graph', Files: 'tab-files', Terminal: 'tab-terminal' };
+const TAB_IDS: { readonly [view in Showing]: string } = {
+  Conversation: 'tab-conversation',
+  Details: 'tab-details',
+  Graph: 'tab-graph',
+  Files: 'tab-files',
+  Terminal: 'tab-terminal',
+  Turns: 'tab-turns',
+  Logs: 'tab-logs',
+  Traces: 'tab-traces',
+  Metrics: 'tab-metrics',
+};
+
+/** The views of one conversation, which stay open when another is opened; the others are of the whole session. */
+const OF_A_CONVERSATION: readonly Showing[] = ['Conversation', 'Details', 'Files', 'Terminal'];
+
+/** The views loaded the first time they are opened (32.3): the page starts without them. */
+type Lazy = 'Details' | 'Turns' | 'Logs' | 'Traces' | 'Metrics';
+
+function lazyName(view: Showing): Lazy | undefined {
+  return view === 'Details' || view === 'Turns' || view === 'Logs' || view === 'Traces' || view === 'Metrics' ? view : undefined;
+}
+
+const SESSION_TITLES: { readonly [view in Showing]?: string } = { Graph: 'The session graph', Turns: "The main agent's turns", Logs: "The session's logs", Traces: "The session's traces", Metrics: "The session's metrics" };
+
+/** The most matches the jump-to box lists. */
+const JUMP_MATCHES = 12;
 
 interface Status {
   readonly text: string;
@@ -279,7 +310,6 @@ export class Page {
   /** The conversation whose event made each line of the graph, by the line's id. */
   private edgeActors = new Map<string, ActorId>();
 
-  private readonly list = need('#conversations', HTMLElement);
   private readonly items = need('#items', HTMLElement);
   private readonly streaming = need('#streaming', HTMLElement);
   private readonly title = need('#title', HTMLElement);
@@ -309,6 +339,15 @@ export class Page {
   private readonly legend = el('ul', { class: 'legend', 'aria-label': 'What the lines are' });
   private readonly treeView: TreeView;
   private readonly terminal: TerminalSurface;
+  /** The agent tree in the sidebar (32.3): every branch open but those the reader closed. */
+  private readonly agents: TreeView;
+  private readonly closedAgents = new Set<string>();
+  private readonly breadcrumb: Breadcrumb;
+  private readonly jump: Combobox;
+  private readonly panes: { readonly [view in Lazy]: HTMLElement };
+  /** The views loaded so far, and those on their way. */
+  private readonly lazy = new Map<Lazy, LazyView>();
+  private readonly loading = new Set<Lazy>();
 
   constructor(api: ClientApi, info: client.SessionInfo) {
     this.api = api;
@@ -320,10 +359,50 @@ export class Page {
 
     this.tabs = new Tabs(need('#main [role="tablist"]', HTMLElement), {
       onSelect: (id) => {
-        const chosen = (Object.keys(TAB_IDS) as Showing[]).find((view) => TAB_IDS[view] === id);
-        if (chosen !== undefined) this.show(chosen);
+        // Each view has an address of its own: choosing a tab is a step Back returns from.
+        const chosen = VIEWS.find((view) => TAB_IDS[view] === id);
+        if (chosen !== undefined && chosen !== this.showing) this.choose(chosen);
       },
     });
+    this.panes = { Details: need('#details', HTMLElement), Turns: need('#turns', HTMLElement), Logs: need('#logs', HTMLElement), Traces: need('#traces', HTMLElement), Metrics: need('#metrics', HTMLElement) };
+
+    this.agents = new TreeView({
+      label: 'Agents',
+      classes: { row: 'conversation', label: 'conversation-id', meta: 'conversation-meta' },
+      onActivate: (id) => {
+        if (!ActorIdBrand.is(id)) return;
+        this.navigate(id, OF_A_CONVERSATION.includes(this.showing) ? this.showing : 'Conversation', true);
+      },
+      onToggle: (id, expand) => {
+        if (expand) this.closedAgents.delete(id);
+        else this.closedAgents.add(id);
+        this.renderList();
+      },
+    });
+    need('#conversations', HTMLElement).replaceChildren(this.agents.element);
+    this.breadcrumb = new Breadcrumb({
+      onOpen: (id) => {
+        if (ActorIdBrand.is(id)) this.navigate(id, OF_A_CONVERSATION.includes(this.showing) ? this.showing : 'Conversation', true);
+      },
+    });
+    need('#trail', HTMLElement).replaceChildren(this.breadcrumb.element);
+    this.jump = new Combobox({
+      label: 'Jump to',
+      description: 'An agent, a workflow, a node, or a file read in the Files view. Type to list them.',
+      search: (text) => matchJump(this.jumpEntries(), text, JUMP_MATCHES).map((entry) => ({ id: entry.id, label: entry.label, detail: entry.detail })),
+      onChoose: (id) => {
+        const entry = this.jumpEntries().find((candidate) => candidate.id === id);
+        if (entry === undefined) return;
+        this.navigate(entry.conversation, entry.view, true);
+        if (entry.kind === 'File') {
+          // The directories down to the file are opened and read, and the file shown.
+          for (let at = entry.path.indexOf('/', 1); at > 0; at = entry.path.indexOf('/', at + 1)) this.tree.expanded.add(entry.path.slice(0, at));
+          this.readTree();
+          void this.openFile(entry.conversation, entry.path);
+        }
+      },
+    });
+    need('#jump', HTMLElement).replaceChildren(this.jump.element);
 
     this.graphView = new GraphView({
       label: 'The conversations of this session',
@@ -385,21 +464,116 @@ export class Page {
       );
     });
     need('#files-refresh', HTMLButtonElement).addEventListener('click', () => this.readTree());
-    window.addEventListener('hashchange', () => {
-      const wanted = selectedInAddress();
-      if (wanted !== undefined && wanted !== this.view.conversation && ActorIdBrand.is(wanted)) this.open(wanted);
-    });
+    // Back, Forward, and an address typed or followed: the page shows what it names, with the focus on its title.
+    const followAddress = (): void => {
+      const route = this.addressed();
+      if (route.conversation === this.view.conversation && route.view === this.showing) return;
+      this.apply(route.conversation, route.view);
+      this.title.focus();
+    };
+    window.addEventListener('popstate', followAddress);
+    window.addEventListener('hashchange', followAddress);
   }
 
   /**
-   * Follows the graph and opens the conversation the address names. Called
-   * again, after the session refused the page and let it in again, it follows
-   * the graph again if that had stopped, and opens the conversation afresh.
+   * Follows the graph and opens the conversation and view the address names.
+   * Called again, after the session refused the page and let it in again, it
+   * follows the graph again if that had stopped, and opens the conversation afresh.
    */
   start(): void {
     if (!this.graphFollowed) void this.followGraph();
-    const wanted = selectedInAddress();
-    this.open(wanted !== undefined && ActorIdBrand.is(wanted) ? wanted : this.info.main);
+    const route = this.addressed();
+    this.open(route.conversation, route.view);
+  }
+
+  /** What the address names; a conversation it does not name, or names wrongly, is the main agent's. */
+  private addressed(): { readonly conversation: ActorId; readonly view: Showing } {
+    const route = parseRoute(location.hash);
+    const wanted = route.conversation;
+    return { conversation: wanted !== undefined && ActorIdBrand.is(wanted) ? wanted : this.info.main, view: route.view };
+  }
+
+  /**
+   * Opens a conversation in one of its views as a step of the browser's
+   * history (32.3, UI6), so that Back returns to what was shown before. When
+   * the reader chose it in a view that gives way to it, the focus goes to its title.
+   */
+  private navigate(conversation: ActorId, view: Showing, focusTitle: boolean): void {
+    const fragment = formatRoute({ conversation, view });
+    if (location.hash !== fragment) history.pushState(null, '', `${location.pathname}${location.search}${fragment}`);
+    // A conversation chosen again is read afresh, as opening it always has been.
+    this.open(conversation, view);
+    if (focusTitle) this.title.focus();
+  }
+
+  /** A tab chosen: another view of the same conversation, as a step of the history. */
+  private choose(view: Showing): void {
+    const fragment = formatRoute({ conversation: this.view.conversation, view });
+    if (location.hash !== fragment) history.pushState(null, '', `${location.pathname}${location.search}${fragment}`);
+    this.show(view);
+  }
+
+  private apply(conversation: ActorId, view: Showing): void {
+    if (conversation !== this.view.conversation) this.open(conversation, view);
+    else this.show(view);
+  }
+
+  /** The things the jump-to box can open, the files of the Files view among them. */
+  private jumpEntries(): ReturnType<typeof jumpEntries> {
+    const paths: string[] = [];
+    for (const listing of this.tree.listings.values()) for (const entry of listing.entries) if (entry.kind === 'File') paths.push(entry.path);
+    return jumpEntries(this.graph, this.info.directory, { conversation: this.view.conversation, paths });
+  }
+
+  /** What a view loaded on first use is given. */
+  private context(): ViewContext {
+    return {
+      api: this.api,
+      info: this.info,
+      announcer: this.announcer,
+      graph: () => this.graph,
+      view: () => this.view,
+      open: (conversation, view) => this.navigate(conversation, view, true),
+      say: (text, problem) => this.say(text, problem),
+    };
+  }
+
+  /** Loads a view the first time it is shown, and shows it once it is there, if it is still wanted. */
+  private showLazy(name: Lazy): void {
+    const loaded = this.lazy.get(name);
+    if (loaded !== undefined) {
+      loaded.show();
+      return;
+    }
+    if (this.loading.has(name)) return;
+    this.loading.add(name);
+    const pane = this.panes[name];
+    pane.replaceChildren(el('p', { class: 'details-note' }, 'Loading the view…'));
+    this.loadView(name, pane).then(
+      (view) => {
+        this.loading.delete(name);
+        this.lazy.set(name, view);
+        if (this.showing === name) view.show();
+      },
+      (cause: unknown) => {
+        this.loading.delete(name);
+        pane.replaceChildren(el('p', { class: 'details-note view-problem' }, `The ${name} view cannot be loaded: ${message(cause)}`));
+      },
+    );
+  }
+
+  private async loadView(name: Lazy, pane: HTMLElement): Promise<LazyView> {
+    const context = this.context();
+    switch (name) {
+      case 'Details':
+        return new (await import('./views/details.ts')).DetailsView(context, pane);
+      case 'Turns':
+        return new (await import('./views/turns.ts')).TurnsView(context, pane);
+      case 'Logs':
+      case 'Traces':
+      case 'Metrics':
+        return new (await import('./views/signals.ts')).SignalsView(context, pane, name);
+    }
   }
 
   /** Says something about the open conversation. */
@@ -429,6 +603,8 @@ export class Page {
     // The files are read when the tab is opened: nothing announces a change to them.
     if (what === 'Files' && was !== 'Files') this.readTree();
     if (what === 'Terminal') this.renderTerminal(true);
+    const lazy = lazyName(what);
+    if (lazy !== undefined && was !== what) this.showLazy(lazy);
     this.renderMeta();
   }
 
@@ -537,7 +713,7 @@ export class Page {
       this.clearAttachments();
       this.attachSays('');
       this.announcer.say('Message sent.', 'polite');
-      if (this.view.conversation !== this.info.main) this.open(this.info.main);
+      if (this.view.conversation !== this.info.main) this.navigate(this.info.main, 'Conversation', false);
     } catch (cause) {
       this.say(`The message was not sent: ${message(cause)}`, true);
     } finally {
@@ -600,30 +776,45 @@ export class Page {
       this.renderList();
       this.renderMeta();
       if (this.showing === 'Graph') this.renderGraph();
+      this.updateLazy();
     });
   }
 
+  /** The view loaded on first use that is shown, if one is, draws what changed. */
+  private updateLazy(): void {
+    const name = lazyName(this.showing);
+    if (name !== undefined) this.lazy.get(name)?.update();
+  }
+
+  /** The agent tree (32.3, UI4): each agent under the one that started it, the one open chosen, the graph's own log last. */
   private renderList(): void {
-    const layout = layoutGraph(this.graph);
-    keepFocus(this.list, () => {
-      const rows = layout.nodes.map((node) => {
-        const role = node.entry.conversation === 'Workflow' ? 'workflow' : node.entry.role;
-        const row = button([el('span', { class: 'conversation-id' }, node.id), el('span', { class: 'conversation-role' }, role), el('span', { class: 'conversation-state' }, statusBadge(node.entry.state, stateTone(node.entry.state)))], {
-          attributes: { 'data-key': node.id, 'aria-current': String(node.id === this.view.conversation) },
-          onClick: () => this.open(node.id),
-        });
-        row.className = `conversation state-${node.entry.state}`;
-        // Set through the style object: the page's policy allows no style written into markup.
-        row.style.paddingLeft = `${1 + node.column * 1.1}rem`;
-        return el('li', {}, row);
-      });
-      const directory = button([el('span', { class: 'conversation-id' }, this.info.directory), el('span', { class: 'conversation-role' }, "the graph's own log")], {
-        attributes: { 'data-key': this.info.directory, 'aria-current': String(this.view.conversation === this.info.directory) },
-        onClick: () => this.open(this.info.directory),
-      });
-      directory.className = 'conversation';
-      this.list.replaceChildren(...rows, el('li', { class: 'apart' }, directory));
-    });
+    const open = this.view.conversation;
+    const node = (agent: AgentNode): TreeNode => {
+      const role = agent.entry.conversation === 'Workflow' ? 'workflow' : agent.entry.role;
+      const children = agent.children.map(node);
+      return {
+        id: agent.id,
+        label: agent.id,
+        meta: `${role} · ${agent.entry.state}`,
+        kind: children.length === 0 ? 'leaf' : 'branch',
+        expanded: !this.closedAgents.has(agent.id),
+        children,
+        selected: agent.id === open,
+        className: `state-${agent.entry.state} tone-${stateTone(agent.entry.state)}`,
+      };
+    };
+    const directory: TreeNode = { id: this.info.directory, label: this.info.directory, meta: "the graph's own log", kind: 'leaf', selected: open === this.info.directory, className: 'apart' };
+    this.agents.update([...agentTree(this.graph).map(node), directory]);
+    this.renderTrail();
+  }
+
+  /** The breadcrumb (32.3, UI6): the conversations from the root down to the one open, each a link to its own address. */
+  private renderTrail(): void {
+    const sessionWide = !OF_A_CONVERSATION.includes(this.showing);
+    this.breadcrumb.element.hidden = sessionWide;
+    if (sessionWide) return;
+    const view = this.showing;
+    this.breadcrumb.update(pathTo(this.graph, this.view.conversation).map((id) => ({ id, label: id, href: formatRoute({ conversation: id, view }) })));
   }
 
   private renderGraph(): void {
@@ -695,11 +886,11 @@ export class Page {
   /** Opens a conversation the reader chose in a view that then gives way to it, and moves the focus to its title (A3). */
   private openFrom(id: string): void {
     if (!ActorIdBrand.is(id)) return;
-    this.open(id);
-    this.title.focus();
+    this.navigate(id, 'Conversation', true);
   }
 
-  open(conversation: ActorId): void {
+  /** Opens a conversation in a view, replacing what the address says with that, not adding a step to the history. */
+  open(conversation: ActorId, view: Showing): void {
     this.selection.abort();
     this.selection = new AbortController();
     this.view = emptyView(conversation);
@@ -713,15 +904,11 @@ export class Page {
     this.treeBox.replaceChildren();
     this.viewerTitle.textContent = '';
     this.viewerContent.textContent = '';
-    const fragment = new URLSearchParams(location.hash.startsWith('#') ? location.hash.slice(1) : '');
-    if (fragment.get('c') !== conversation) {
-      fragment.set('c', conversation);
-      history.replaceState(null, '', `${location.pathname}${location.search}#${fragment.toString()}`);
-    }
-    // The Files and Terminal tabs stay open on the next conversation; the graph gives way to it.
-    const showing = this.showing;
+    const fragment = formatRoute({ conversation, view });
+    if (location.hash !== fragment) history.replaceState(null, '', `${location.pathname}${location.search}${fragment}`);
+    // Shown afresh, as the conversation under it changed.
     this.showing = 'Conversation';
-    this.show(showing === 'Graph' ? 'Conversation' : showing);
+    this.show(view);
     this.renderList();
     this.renderMeta();
     void this.followConversation(conversation, this.selection.signal);
@@ -816,6 +1003,7 @@ export class Page {
     if (this.showing === 'Terminal') this.renderTerminal(false);
     this.streaming.textContent = this.view.streaming;
     this.streaming.hidden = this.view.streaming === '';
+    this.updateLazy();
     this.renderMeta();
     if (nearEnd) this.conversationPane.scrollTop = this.conversationPane.scrollHeight;
   }
@@ -833,13 +1021,15 @@ export class Page {
   }
 
   private renderMeta(): void {
+    this.renderTrail();
     const tabName = this.showing === 'Conversation' ? '' : `${this.showing} · `;
-    if (this.showing === 'Graph') {
-      this.title.textContent = 'The session graph';
-      this.meta.textContent = `${this.graph.conversations.length} conversations, ${this.graph.links.length} links`;
+    const sessionTitle = SESSION_TITLES[this.showing];
+    if (sessionTitle !== undefined) {
+      this.title.textContent = sessionTitle;
+      this.meta.textContent = this.showing === 'Graph' ? `${this.graph.conversations.length} conversations, ${this.graph.links.length} links` : '';
       this.hideComposer(true);
       this.side.hidden = true;
-      document.title = `The session graph · ${APP_NAME}`;
+      document.title = `${sessionTitle} · ${APP_NAME}`;
       return;
     }
     const id = this.view.conversation;
@@ -854,7 +1044,12 @@ export class Page {
     ];
     this.meta.textContent = parts.filter((part) => part !== '').join(' — ');
     const isMain = id === this.info.main;
-    this.hideComposer(!isMain || this.showing === 'Files');
+    this.hideComposer(!isMain || this.showing === 'Files' || this.showing === 'Details');
+    if (this.showing === 'Details') {
+      // The details hold their own table of nodes, and the asks of the agent.
+      this.side.hidden = true;
+      return;
+    }
 
     keepFocus(this.side, () => {
       const side: HTMLElement[] = [];

@@ -17,6 +17,14 @@
 //   POST /v3/signals                                   a signal query; the signals it picks (design 31)
 //   GET  /v3/commands                                  the prompt templates the user may run (30.2)
 //   POST /v3/commands                                  { line, priority }: runs "/name args"
+//   GET  /v3/signals/source                            where the signals are kept (31)
+//   GET  /v3/conversations/<id>/agent                  what an agent or a workflow is (32.3)
+//   GET  /v3/conversations/<id>/layer                  an agent's layer against its base, as a diff
+//   POST /v3/conversations/<id>/messages               { text, priority, trace? } to that agent
+//   POST /v3/conversations/<id>/cancel                 stops the agent, or cancels the workflow
+//   GET  /v3/turns                                     the main agent's turns (30.4), as `fwa turns`
+//   GET  /v3/turns/<n>/diff                            one turn's diff, as `fwa turns <n>`
+//   POST /v3/turns/<n>/rewind                          rewinds to the start of turn n, as `fwa rewind`
 //
 // A message's trace may also come as a W3C `traceparent` header, as an
 // instrumented HTTP client sends it; the body's, when it has one, is used.
@@ -88,6 +96,10 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 function wholeNumber(url: URL, name: string): number | undefined {
   const text = url.searchParams.get(name);
   return text !== null && /^(0|[1-9][0-9]{0,15})$/.test(text) ? Number(text) : undefined;
+}
+
+function turnNumber(segment: string | undefined): number | undefined {
+  return segment !== undefined && /^[1-9][0-9]{0,15}$/.test(segment) ? Number(segment) : undefined;
 }
 
 function conversationId(segment: string | undefined): string {
@@ -165,7 +177,7 @@ export async function clientHttpHandler(service: ClientService, token: string): 
     }
     if (!url.pathname.startsWith(CLIENT_API_PREFIX)) return refuse({ kind: 'NotFound', detail: `there is nothing at ${url.pathname}` });
     const segments = url.pathname.slice(CLIENT_API_PREFIX.length).split('/');
-    const route = `${request.method} ${segments.map((segment, index) => (segments[0] === 'conversations' && index === 1 ? '*' : segment)).join('/')}`;
+    const route = `${request.method} ${segments.map((segment, index) => ((segments[0] === 'conversations' || segments[0] === 'turns') && index === 1 ? '*' : segment)).join('/')}`;
 
     switch (route) {
       case 'GET session':
@@ -230,6 +242,43 @@ export async function clientHttpHandler(service: ClientService, token: string): 
         if (!parsed.ok) return refuse({ kind: 'BadRequest', detail: `the body does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` });
         const read = await service.signals(parsed.value);
         return read.ok ? reply(client.signalList, read.value) : refuse(read.error);
+      }
+      case 'GET signals/source':
+        return reply(client.signalSource, service.signalSource());
+      case 'GET conversations/*/agent': {
+        const info = service.agent(conversationId(segments[1]));
+        return info.ok ? reply(client.agentInfo, info.value) : refuse(info.error);
+      }
+      case 'GET conversations/*/layer': {
+        const layer = await service.layer(conversationId(segments[1]));
+        return layer.ok ? reply(client.layerDiff, layer.value) : refuse(layer.error);
+      }
+      case 'POST conversations/*/messages': {
+        const text = await bodyText(request);
+        if (text === undefined) return refuse({ kind: 'BadRequest', detail: `the body must be UTF-8 text of at most ${MAX_BODY_BYTES} bytes` });
+        const parsed = parseJson(client.sendRequest, text);
+        if (!parsed.ok) return refuse({ kind: 'BadRequest', detail: `the body does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` });
+        const traceparent = request.headers.get('traceparent');
+        const sent = service.sendTo(conversationId(segments[1]), parsed.value.trace.kind === 'None' && traceparent !== null ? { ...parsed.value, trace: some(traceparent) } : parsed.value);
+        return sent.ok ? new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } }) : refuse(sent.error);
+      }
+      case 'POST conversations/*/cancel': {
+        const cancelled = service.cancel(conversationId(segments[1]));
+        return cancelled.ok ? new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } }) : refuse(cancelled.error);
+      }
+      case 'GET turns':
+        return reply(client.turnList, await service.turns());
+      case 'GET turns/*/diff': {
+        const turn = turnNumber(segments[1]);
+        if (turn === undefined) return refuse({ kind: 'BadRequest', detail: 'a turn is a whole number, 1 or more' });
+        const diff = await service.turnDiff(turn);
+        return diff.ok ? reply(client.turnDiff, diff.value) : refuse(diff.error);
+      }
+      case 'POST turns/*/rewind': {
+        const turn = turnNumber(segments[1]);
+        if (turn === undefined) return refuse({ kind: 'BadRequest', detail: 'a turn is a whole number, 1 or more' });
+        const rewound = await service.rewind(turn);
+        return rewound.ok ? reply(client.rewound, { turn: rewound.value }) : refuse(rewound.error);
       }
       case 'GET commands':
         return reply(client.commandList, await service.commands());

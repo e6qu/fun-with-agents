@@ -26,25 +26,32 @@
   <div class="theme-slot"></div>
 </main>
 <div id="app" hidden>
-  <nav id="sidebar" aria-label="Conversations">
+  <nav id="sidebar" aria-label="Agents">
     <header>
       <h1>fun-with-agents</h1>
       <p id="identity"></p>
       <div class="theme-slot"></div>
+      <div id="jump" role="search" aria-label="Jump to"></div>
     </header>
-    <ul id="conversations"></ul>
+    <div id="conversations"></div>
   </nav>
   <main id="main" tabindex="-1">
     <header id="heading">
+      <div id="trail"></div>
       <h2 id="title" tabindex="-1"></h2>
       <p id="meta"></p>
       <p id="status"></p>
     </header>
-    <div class="tabs fwa-tablist" role="tablist" aria-label="Views of the open conversation">
+    <div class="tabs fwa-tablist" role="tablist" aria-label="Views">
       <button id="tab-conversation" type="button" role="tab" aria-controls="conversation" aria-selected="true">Conversation</button>
+      <button id="tab-details" type="button" role="tab" aria-controls="details" aria-selected="false">Details</button>
       <button id="tab-graph" type="button" role="tab" aria-controls="graph" aria-selected="false">Graph</button>
       <button id="tab-files" type="button" role="tab" aria-controls="files" aria-selected="false">Files</button>
       <button id="tab-terminal" type="button" role="tab" aria-controls="terminal" aria-selected="false">Terminal</button>
+      <button id="tab-turns" type="button" role="tab" aria-controls="turns" aria-selected="false">Turns</button>
+      <button id="tab-logs" type="button" role="tab" aria-controls="logs" aria-selected="false">Logs</button>
+      <button id="tab-traces" type="button" role="tab" aria-controls="traces" aria-selected="false">Traces</button>
+      <button id="tab-metrics" type="button" role="tab" aria-controls="metrics" aria-selected="false">Metrics</button>
     </div>
     <div id="body">
       <section id="conversation" class="fwa-tabpanel" tabindex="0">
@@ -69,6 +76,11 @@
         <p class="terminal-note">The programs this agent ran, in order. A run's output is recorded when it ends.</p>
         <div id="terminal-screen"></div>
       </section>
+      <section id="details" class="fwa-tabpanel view-pane" tabindex="0" hidden></section>
+      <section id="turns" class="fwa-tabpanel view-pane" tabindex="0" hidden></section>
+      <section id="logs" class="fwa-tabpanel view-pane" tabindex="0" hidden></section>
+      <section id="traces" class="fwa-tabpanel view-pane" tabindex="0" hidden></section>
+      <section id="metrics" class="fwa-tabpanel view-pane" tabindex="0" hidden></section>
       <aside id="side" aria-label="Todo and nodes" hidden></aside>
     </div>
     <form id="composer" aria-label="Message to the agent" hidden>

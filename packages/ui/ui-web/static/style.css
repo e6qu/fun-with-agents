@@ -38,28 +38,18 @@ html, body { height: 100%; }
 #sidebar h1 { margin: 0; font-size: var(--font-size-md); }
 #identity { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
 #forget-secrets { justify-self: start; font-family: var(--font-sans); }
-#conversations { list-style: none; margin: 0; padding: var(--space-2) 0; overflow: auto; flex: 1; }
-#conversations li.apart { margin-top: var(--space-3); border-top: 1px solid var(--color-border); padding-top: var(--space-2); }
-.conversation {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0 var(--space-3);
-  width: 100%;
-  min-height: var(--target-min);
-  text-align: left;
-  border: 0;
-  border-left: 3px solid transparent;
-  background: none;
-  padding: var(--space-2) var(--space-4);
-  cursor: pointer;
-}
-.conversation:hover { background: var(--color-hover); }
-.conversation[aria-current="true"] { background: var(--color-selected); border-left-color: var(--color-accent); }
-/* The rows fill a list that scrolls: a ring drawn outside them would be cut off (A12). */
-.conversation:focus-visible { outline-offset: calc(-1 * var(--focus-width)); }
-.conversation-id { font-family: var(--font-mono); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
-.conversation-role { grid-column: 1; color: var(--color-text-muted); font-size: var(--font-size-xs); }
-.conversation-state { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+#jump { margin-top: var(--space-1); }
+#jump label { font-size: var(--font-size-sm); font-weight: var(--font-weight-strong); }
+/* The agent tree (32.3): each row is its id over its role and state, the one open marked by a bar as well as its colour. */
+#conversations { margin: 0; padding: var(--space-2) var(--space-2); overflow: auto; flex: 1; }
+#conversations .conversation { flex-wrap: wrap; border-left: 3px solid transparent; padding-left: var(--space-2); }
+#conversations [aria-selected="true"] > .conversation { border-left-color: var(--color-accent); }
+#conversations .conversation-id { font-family: var(--font-mono); font-size: var(--font-size-sm); flex: 1 1 8rem; }
+#conversations .conversation-meta { margin-left: 0; flex-basis: 100%; padding-left: 0.9rem; white-space: normal; }
+#conversations > [role="tree"] > .apart { margin-top: var(--space-3); border-top: 1px solid var(--color-border); padding-top: var(--space-2); }
+
+#trail .fwa-breadcrumb-list { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+#trail .fwa-breadcrumb-link { min-height: var(--target-min); }
 
 #main { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
 #main:focus { outline: none; }
@@ -72,7 +62,7 @@ html, body { height: 100%; }
 #status.problem { color: var(--color-danger); }
 #main > .tabs { padding: 0 var(--space-4); background: var(--color-surface); }
 #body { flex: 1; display: flex; min-height: 0; }
-#conversation, #graph, #terminal { flex: 1; overflow: auto; padding: var(--space-4) var(--space-5) var(--space-6); min-width: 0; }
+#conversation, #graph, #terminal, .view-pane { flex: 1; overflow: auto; padding: var(--space-4) var(--space-5) var(--space-6); min-width: 0; }
 #files { flex: 1; display: flex; min-width: 0; min-height: 0; }
 #files-tree { width: 20rem; border-right: 1px solid var(--color-border); overflow: auto; padding: var(--space-3) var(--space-2) var(--space-6) var(--space-4); flex: none; }
 .files-bar { display: flex; gap: var(--space-3); align-items: center; justify-content: space-between; font-size: var(--font-size-xs); color: var(--color-text-muted); margin-bottom: var(--space-2); }
@@ -148,6 +138,38 @@ pre.terminal.output { border-top: 1px solid var(--color-term-border); border-top
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-5); padding: 0; margin: 0 0 var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); }
 .legend li { display: flex; align-items: center; gap: var(--space-2); }
 
+/* --- the views loaded on first use: details, turns, logs, traces, metrics (32.3) ---------------------------- */
+
+.view-pane { max-width: 72rem; }
+.view-note, .details-note { color: var(--color-text-muted); font-size: var(--font-size-sm); margin: 0 0 var(--space-3); }
+.view-tools { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: end; margin-bottom: var(--space-4); }
+.view-tools .fwa-field { display: grid; gap: var(--space-1); }
+.view-tools label { font-size: var(--font-size-sm); font-weight: var(--font-weight-strong); }
+.details-section { margin: 0 0 var(--space-5); }
+.details-section h3, .details-message h3, .turns-diff h3, .trace h3 { margin: 0 0 var(--space-2); font-size: var(--font-size-sm); }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-4); margin: 0; font-size: var(--font-size-sm); }
+.facts dt { color: var(--color-text-muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.details-objective { white-space: pre-wrap; overflow-wrap: anywhere; }
+.meters { display: grid; gap: var(--space-3); max-width: 32rem; }
+.details-asks { display: grid; gap: var(--space-4); margin: 0 0 var(--space-5); max-width: 48rem; }
+.details-message { display: grid; gap: var(--space-2); }
+.details-message textarea { width: 100%; resize: vertical; }
+.details-cancel { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+.details-cancel p { margin: 0; }
+.edges { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); font-size: var(--font-size-sm); }
+.edge summary { min-height: var(--target-min); display: flex; align-items: center; cursor: pointer; overflow-wrap: anywhere; }
+.turn-actions { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); }
+.turns-diff { margin-top: var(--space-5); }
+.turns-diff h3:focus { outline: none; }
+.turns-diff h3:focus-visible { outline: var(--focus-width) solid var(--color-focus); }
+.signals-count { color: var(--color-text-muted); font-size: var(--font-size-sm); margin: 0 0 var(--space-3); }
+.correlations { display: inline-flex; flex-wrap: wrap; gap: 0 var(--space-2); font-size: var(--font-size-xs); }
+.correlations button { min-block-size: 24px; }
+.trace { margin: 0 0 var(--space-5); }
+.view-pane table { max-width: 100%; }
+.view-pane .fwa-table-wrap, .view-pane table { overflow-wrap: anywhere; }
+
 /* --- narrow screens and zoom (A7) -------------------------------------------------------------------------- */
 
 @media (max-width: 800px) {
@@ -164,7 +186,7 @@ pre.terminal.output { border-top: 1px solid var(--color-term-border); border-top
 /* --- forced colours (A13) ---------------------------------------------------------------------------------- */
 
 @media (forced-colors: active) {
-  .conversation { border-left-color: Canvas; }
-  .conversation[aria-current="true"] { border-left-color: Highlight; }
+  #conversations .conversation { border-left-color: Canvas; }
+  #conversations [aria-selected="true"] > .conversation { border-left-color: Highlight; }
   .card { border-color: CanvasText; }
 }
