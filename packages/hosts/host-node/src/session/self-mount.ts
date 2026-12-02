@@ -23,9 +23,10 @@ import type { Identity, LayerId, Millis, Option, Sha256 } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import type { Observer, RealmClient } from '@fwa/runtime';
 import type { MountPiece, Store, StoredEvent } from '@fwa/ports';
-import { SELF_EVENT_VERSION, checkMount, replacedBuild, selfEventCodec } from '@fwa/self';
+import { SELF_EVENT_VERSION, checkMount, mountDigest, replacedBuild, selfEventCodec } from '@fwa/self';
 import type { BuildRef, DocumentFile, MountCheck, MountEntry, Replaced, SelfInstalled, SelfManifest, SourceFile } from '@fwa/self';
-import { CHUNK_SIZE, MOUNT_PIECE_BYTES, contentHash, hashContent } from '@fwa/workspace-core';
+import { MOUNT_PIECE_BYTES, chunkLengths, contentHash, hashContent, sameChunking } from '@fwa/workspace-core';
+import type { Chunking } from '@fwa/workspace-core';
 
 function workspacePath(text: string): WorkspacePath {
   const parsed = WorkspacePath.parse(text);
@@ -84,12 +85,15 @@ function describedFiles(content: BuildContent): MountFile[] {
   ];
 }
 
-/** The hash a workspace gives a file that holds this text: the hash of its chunks' hashes. */
-function workspaceHash(entry: MountFile): Sha256 {
+/** The hash a workspace that cuts content this way gives a file that holds this text: the hash of its chunks' hashes. */
+function workspaceHash(chunking: Chunking, entry: MountFile): Sha256 {
   if (entry.text === '') return contentHash([]);
-  // A character is at most three bytes of UTF-8 for each unit of the string, so this text is certainly one chunk.
-  if (entry.text.length * 3 <= CHUNK_SIZE) return contentHash([entry.sha256]);
-  return hashContent(new TextEncoder().encode(entry.text));
+  // A character is at most three bytes of UTF-8 for each unit of the string, and nothing up to the least chunk is cut, so this text is one chunk.
+  if (entry.text.length * 3 <= chunking.minBytes) return contentHash([entry.sha256]);
+  const bytes = new TextEncoder().encode(entry.text);
+  // Most source files are one chunk all the same: then that chunk's hash is the one the manifest gives.
+  if (chunkLengths(chunking, bytes).length === 1) return contentHash([entry.sha256]);
+  return hashContent(chunking, bytes);
 }
 
 interface ExpectedFile {
@@ -126,7 +130,7 @@ async function stageFiles(workspace: RealmClient, files: readonly { readonly pat
   for (const file of files) {
     const bytes = new TextEncoder().encode(file.text);
     let offset = 0;
-    // What does not fit beside the files already gathered goes in requests of its own, as whole chunks.
+    // What does not fit beside the files already gathered goes in requests of its own.
     if (bytes.length > room) {
       await flush();
       for (; bytes.length - offset > MOUNT_PIECE_BYTES; offset += MOUNT_PIECE_BYTES) {
@@ -240,21 +244,31 @@ export type MountsSettled =
   | { readonly kind: 'Intact' }
   | { readonly kind: 'Installed'; readonly replaced: Replaced };
 
-/** What the mounts are checked against. It needs no workspace, so it is hashed while the realm starts (3.8). */
-export interface ExpectedMounts {
-  readonly last: Option<SelfInstalled>;
-  readonly recorded: boolean;
-  readonly build: BuildRef;
-  readonly manifestText: () => string;
+interface MountFiles {
   readonly files: readonly MountFile[];
   readonly stubs: readonly MountFile[];
   readonly expected: readonly MountEntry[];
 }
 
-export function expectedMounts(store: Store, content: BuildContent): ExpectedMounts {
+/** What the mounts are checked against. It needs no workspace, so it is hashed while the realm starts (3.8). */
+export interface ExpectedMounts {
+  /** How the workspace cuts content into chunks (6.2): the hash it gives a file depends on it. */
+  readonly chunking: Chunking;
+  readonly last: Option<SelfInstalled>;
+  readonly recorded: boolean;
+  readonly build: Omit<BuildRef, 'chunking' | 'mounts'>;
+  readonly manifestText: () => string;
+  readonly mountFiles: () => MountFiles;
+}
+
+export function expectedMounts(store: Store, chunking: Chunking, content: BuildContent): ExpectedMounts {
   const key = hashBytes(new TextEncoder().encode(content.manifestJson));
   const last = lastInstalled(store);
-  const recorded = last.kind === 'Some' && last.value.build.manifest === key;
+  // The hash on record is of the file as the workspace cut it then. A record made before chunks were cut by
+  // their content, or under other chunking, is not taken at its word: the workspace now gives the same bytes
+  // another hash (6.2).
+  const recorded =
+    last.kind === 'Some' && last.value.build.manifest === key && last.value.build.chunking.kind === 'Some' && sameChunking(last.value.build.chunking.value, chunking);
 
   // The manifest as `/self/manifest.json` holds it: indented, so it can be read a part at a time. Indented it is
   // several megabytes, and making and hashing that is most of what an open would spend here. So when the last
@@ -266,14 +280,24 @@ export function expectedMounts(store: Store, content: BuildContent): ExpectedMou
     indented = some(text);
     return text;
   };
-  const stored = recorded ? last.value.build.stored : hashContent(new TextEncoder().encode(manifestText()));
-  const build: BuildRef = { identity: content.manifest.identity, source: content.manifest.source.hash, manifest: key, stored };
-  const files = describedFiles(content);
-  // The stubs are made from what the manifest says of the tools, so the same manifest means the same stubs.
-  const stubs = content.stubs.map((stub): MountFile => ({ path: workspacePath(stub.path), text: stub.text, sha256: hashText(stub.text) }));
-  const hashed = (entry: MountFile): ExpectedFile => ({ path: entry.path, hash: workspaceHash(entry) });
-  const expected = [...expectedEntries(SELF, [RUNTIME], [{ path: MANIFEST, hash: stored }, ...files.map(hashed)]), ...expectedEntries(TOOLS, [], stubs.map(hashed))];
-  return { last, recorded, build, manifestText, files, stubs, expected };
+  const stored = recorded ? last.value.build.stored : hashContent(chunking, new TextEncoder().encode(manifestText()));
+  const build = { identity: content.manifest.identity, source: content.manifest.source.hash, manifest: key, stored };
+  let made: Option<MountFiles> = none;
+  const mountFiles = (): MountFiles => {
+    if (made.kind === 'Some') return made.value;
+    const files = describedFiles(content);
+    // The stubs are made from what the manifest says of the tools, so the same manifest means the same stubs.
+    const stubs = content.stubs.map((stub): MountFile => ({ path: workspacePath(stub.path), text: stub.text, sha256: hashText(stub.text) }));
+    const hashed = (entry: MountFile): ExpectedFile => ({ path: entry.path, hash: workspaceHash(chunking, entry) });
+    const expected = [...expectedEntries(SELF, [RUNTIME], [{ path: MANIFEST, hash: stored }, ...files.map(hashed)]), ...expectedEntries(TOOLS, [], stubs.map(hashed))];
+    const value = { files, stubs, expected };
+    made = some(value);
+    return value;
+  };
+  // A record of this build that holds the digest of its mounts may spare the hashing of each file (below); without
+  // one, each file is hashed now.
+  if (!(recorded && last.value.build.mounts.kind === 'Some')) mountFiles();
+  return { chunking, last, recorded, build, manifestText, mountFiles };
 }
 
 /**
@@ -283,9 +307,9 @@ export function expectedMounts(store: Store, content: BuildContent): ExpectedMou
  * installed yet, which is also how a creation that was killed is finished.
  */
 export async function settleBuildMounts(deps: SelfMountDeps, mounts: ExpectedMounts, whenNew: () => Promise<void>): Promise<MountsSettled> {
-  const { last, recorded, build, manifestText, files, stubs, expected } = mounts;
-  const stored = build.stored;
-  const running = describeBuild(build.identity, build.source);
+  const { chunking, last, recorded, manifestText } = mounts;
+  const stored = mounts.build.stored;
+  const running = describeBuild(mounts.build.identity, mounts.build.source);
 
   // The mounts are read through the base layer, so first: no other layer may hold anything there.
   const overlaid = await deps.workspace.mountOverlays([SELF, TOOLS], SHOWN + 1);
@@ -295,7 +319,18 @@ export async function settleBuildMounts(deps: SelfMountDeps, mounts: ExpectedMou
         'The session is not opened (X2). The workspace was changed by something other than this program.',
     );
   }
-  const check = checkMount(MANIFEST, expected, [...(await listMount(deps, SELF)), ...(await listMount(deps, TOOLS))]);
+  const found = [...(await listMount(deps, SELF)), ...(await listMount(deps, TOOLS))];
+  // The last record is of this build cut this way, and holds the digest of the mounts it installed. The manifest
+  // hashes every other file, so the same manifest and chunking give the same mounts: when the listing has that
+  // digest, and the manifest the hash on record, the mounts are what was installed and checked then, and no
+  // file's hash is worked out again. Anything else is checked file by file below.
+  if (recorded && last.kind === 'Some' && last.value.build.mounts.kind === 'Some') {
+    const listedManifest = found.find((entry) => entry.path === MANIFEST);
+    if (listedManifest?.kind === 'File' && listedManifest.hash === stored && mountDigest(found) === last.value.build.mounts.value) return { kind: 'Intact' };
+  }
+  const { files, stubs, expected } = mounts.mountFiles();
+  const check = checkMount(MANIFEST, expected, found);
+  const build: BuildRef = { ...mounts.build, chunking: some(chunking), mounts: some(mountDigest(expected)) };
 
   if (check.kind === 'Altered') {
     throw new Error(
@@ -314,7 +349,7 @@ export async function settleBuildMounts(deps: SelfMountDeps, mounts: ExpectedMou
 
   // A record's word was taken for the hash and the file does not have it. If the record is wrong, installing
   // would not help: the next open would find the same difference and install again, every time.
-  if (recorded && hashContent(new TextEncoder().encode(manifestText())) !== stored) {
+  if (recorded && hashContent(chunking, new TextEncoder().encode(manifestText())) !== stored) {
     throw new Error(`log of ${SELF_LOG}: the last event gives ${stored} as the hash of ${MANIFEST} for the running build (${running}), which is not the hash of that build's manifest`);
   }
   const replaced: Replaced = check.kind === 'NoManifest' ? { kind: 'Nothing' } : await storedManifest(deps);

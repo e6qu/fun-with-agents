@@ -25,7 +25,7 @@ function exec(layer: LayerId, program: ExecRequest['program']): ExecRequest {
     layer,
     cwd: path('/workspace'),
     program,
-    access: { readable: [path('/workspace')], writable: [path('/workspace')] },
+    access: { readable: [path('/workspace')], writable: [path('/workspace')], protected: [] },
     limits: { wallMs: count(30_000), memoryBytes: count(256 * 1024 * 1024), outputBytes: count(64 * 1024), hostCalls: count(50) },
     seed: { time: must(Millis.parse(1_700_000_000_000)), random: 42 },
   };

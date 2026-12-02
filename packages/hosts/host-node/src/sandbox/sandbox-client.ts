@@ -34,6 +34,7 @@ export function sandboxSettingsOf(config: RealmSettings): SandboxSettings {
     maxLayerDepth: config.filesystem.maxLayerDepth,
     pageCacheBytes: config.filesystem.pageCacheBytes,
     processKillGraceMs: config.processKillGraceMs,
+    chunking: config.filesystem.chunking,
   };
 }
 

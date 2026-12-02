@@ -167,6 +167,29 @@ function boundLines(config: Config): readonly string[] {
   ];
 }
 
+/** What `project.protectedPaths` protects (30.1), and in `propose` mode what the agent may change of its own repository (18.4). */
+function protectionLines(config: Config): readonly string[] {
+  const paths = config.project.protectedPaths;
+  const lines: string[] =
+    paths.length === 0
+      ? [`  protected paths of the project: none; nothing under ${config.workingDirectory} is protected but what project.protectedPaths lists`]
+      : [`  protected paths of the project (project.protectedPaths, relative to ${config.workingDirectory}; nothing else is protected):`];
+  for (const entry of paths) {
+    const who = entry.roles.kind === 'All' ? 'every role' : `${quoted(entry.roles.names)} and the agents they start`;
+    lines.push(
+      entry.effect === 'Hidden'
+        ? `    "${entry.pattern}": hidden: \`fwa import\` leaves it out and \`fwa export\` never touches it`
+        : `    "${entry.pattern}": read-only for ${who}: no tool or program they run may write, rename, remove or chmod it`,
+    );
+  }
+  if (config.selfImprovement.mode === 'propose') {
+    lines.push(
+      `  its own repository, checked out under ${config.selfImprovement.repository.checkout} (18.4): it may change only what the agent-writable list covers and the protected-path list does not; anything else is read-only, and it suggests a change there as a diff with record_improvement`,
+    );
+  }
+  return lines;
+}
+
 function hookLines(config: Config): readonly string[] {
   if (config.hooks.length === 0) return ['  hooks: none'];
   return ['  hooks (each may deny what it is shown; none may allow what the rules deny):', ...config.hooks.map((hook) => `    "${hook.name}" (${hook.kind === 'Program' ? 'a sealed function' : 'a question to the decision service'}) at ${hook.points.join(', ')}; ${describeFilter(hook.filter)}`)];
@@ -187,6 +210,7 @@ export function policyReport(config: Config): readonly string[] {
     `  shell tool: ${config.shell}; self-improvement: ${config.selfImprovement.mode}; decision service: ${config.decisions.kind === 'On' ? `on, asked as "${config.decisions.service.role}"` : 'off'}`,
     `  never written by any role, whatever its paths say: ${NEVER_WRITTEN.join(', ')}`,
     `  MCP servers: ${config.extensions.mcp.servers.length === 0 ? 'none' : quoted(config.extensions.mcp.servers.map((server) => `${server.name} at ${server.url.host}`))}`,
+    ...protectionLines(config),
     ...boundLines(config),
     ...hookLines(config),
   ];

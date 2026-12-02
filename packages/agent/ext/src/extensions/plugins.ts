@@ -235,7 +235,7 @@ export const pluginCall: AgentTool<PluginHost> = agentTool<CallInput, PluginHost
           // A plugin has no clock and no randomness: the interface gives it neither.
           seed: { time: call.at, random: 0 },
           // What it may read is what it declared, which was just checked against the caller's policy, and its own module. It writes nothing.
-          access: { readable: [...manifest.needs.paths, module], writable: [] },
+          access: { readable: [...manifest.needs.paths, module], writable: [], protected: [] },
         },
         () => undefined,
       );

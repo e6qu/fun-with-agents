@@ -7,10 +7,10 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { MISSING_BLOB, err, filePatch, hashBytes, isNonEmpty, manifestChanges, ok, textOf } from '@fwa/core';
-import type { Result, Sha256 } from '@fwa/core';
+import { MISSING_BLOB, err, filePatch, hashBytes, isNonEmpty, manifestChanges, matchesPattern, ok, textOf } from '@fwa/core';
+import type { LayerId, ProjectProtectedPath, Result, Sha256 } from '@fwa/core';
 import type { FilePair, Project } from '@fwa/runtime';
-import { readListed, scanDirectory } from './scan.ts';
+import { hiddenPatterns, readListed, scanDirectory } from './scan.ts';
 import type { ImportLimits } from './scan.ts';
 
 /** The id git gives a blob: the SHA-1 of `blob <size>\0` and the content. */
@@ -60,16 +60,67 @@ async function replaceFile<T>(path: string, write: (descriptor: number) => Promi
   return written;
 }
 
-/** Writes the patch of everything changed since the import to `file`, one file at a time. Returns how many files it holds. */
-export async function exportPatch(project: Project, file: string): Promise<Result<number, string>> {
+/** What `project.protectedPaths` asks of an export (30.1). */
+export interface ExportGuard {
+  /** Hidden patterns: such a file is never written, and is left out of a patch. */
+  readonly hidden: readonly string[];
+  /** ReadOnly patterns that hold for every role: no agent could change such a file, so a change to one is refused. */
+  readonly readOnly: readonly string[];
+}
+
+export function exportGuard(paths: readonly ProjectProtectedPath[]): ExportGuard {
+  return {
+    hidden: hiddenPatterns(paths),
+    readOnly: paths.filter((entry) => entry.effect === 'ReadOnly' && entry.roles.kind === 'All').map((entry) => entry.pattern),
+  };
+}
+
+/** What an export wrote: how many files, and the changed paths it left alone because they are hidden. */
+export interface Exported {
+  readonly files: number;
+  readonly hidden: readonly string[];
+}
+
+const matchesAny = (patterns: readonly string[], path: string): boolean => patterns.some((pattern) => matchesPattern(pattern, path));
+
+/**
+ * The backstop (30.1): the session's changes since the import, refused when
+ * one is to a file that is read-only for every role. The filesystem refused
+ * every such change as it was made; one found here got past it, and is not
+ * carried out of the session. Otherwise, the changed paths that are hidden.
+ */
+async function checkGuard(project: Project, layer: LayerId, against: LayerId, guard: ExportGuard): Promise<Result<readonly string[], string>> {
+  const readOnly: string[] = [];
+  const hidden: string[] = [];
+  const listed = await project.eachPair(layer, against, (pair) => {
+    if (matchesAny(guard.readOnly, pair.path)) readOnly.push(pair.path);
+    else if (matchesAny(guard.hidden, pair.path)) hidden.push(pair.path);
+  });
+  if (!listed.ok) return listed;
+  if (isNonEmpty(readOnly)) {
+    return err(`the session changed files that project.protectedPaths makes read-only for every role, which no tool or program may do; nothing was written. Read-only:\n  ${readOnly.join('\n  ')}`);
+  }
+  return ok(hidden);
+}
+
+/** Writes the patch of everything changed since the import to `file`, one file at a time, hidden files left out. */
+export async function exportPatch(project: Project, file: string, guard: ExportGuard): Promise<Result<Exported, string>> {
   const base = project.importBase();
   if (!base.ok) return base;
+  const { layer } = base.value;
+  const { sealed } = base.value.move;
+  const checked = await checkGuard(project, layer, sealed, guard);
+  if (!checked.ok) return checked;
   const encoder = new TextEncoder();
-  return replaceFile(file, (descriptor) =>
-    project.eachPair(base.value.layer, base.value.move.sealed, (pair) => {
+  let files = 0;
+  const written = await replaceFile(file, (descriptor) =>
+    project.eachPair(layer, sealed, (pair) => {
+      if (matchesAny(guard.hidden, pair.path)) return;
       writeAll(descriptor, encoder.encode(pairPatch(pair)));
+      files++;
     }),
   );
+  return written.ok ? ok({ files, hidden: checked.value }) : written;
 }
 
 /** What a path in the directory holds now: the hash of a regular file, `Absent`, or something an export does not write over. */
@@ -114,18 +165,22 @@ function hashOf(side: FilePair['before']): Sha256 | undefined {
  * refused, with the files named, when the directory changed since the import:
  * a file the export writes must hold what the import copied, or already what
  * the export would write, so an export cut short can be run again to finish
- * it. Files are written whole, each by a rename, never through a link.
+ * it. Files are written whole, each by a rename, never through a link. A
+ * hidden file is never looked at, written or removed.
  */
-export async function exportTo(project: Project, directory: string, limits: ImportLimits): Promise<Result<number, string>> {
+export async function exportTo(project: Project, directory: string, limits: ImportLimits, guard: ExportGuard): Promise<Result<Exported, string>> {
   const base = project.importBase();
   if (!base.ok) return base;
   const { layer, manifest, move } = base.value;
-  const scanned = scanDirectory(directory, limits);
+  const checked = await checkGuard(project, layer, move.sealed, guard);
+  if (!checked.ok) return checked;
+  const scanned = scanDirectory(directory, limits, guard.hidden);
   if (!scanned.ok) return err(`${directory} cannot be compared with the import: ${scanned.error}`);
   const root = scanned.value.root;
   // First pass: what each changed file was and is to be, by hash; nothing is written yet.
   const planned: Planned[] = [];
   const listed = await project.eachPair(layer, move.sealed, (pair) => {
+    if (matchesAny(guard.hidden, pair.path)) return;
     planned.push({ path: pair.path, before: hashOf(pair.before), after: hashOf(pair.after) });
   });
   if (!listed.ok) return listed;
@@ -153,7 +208,10 @@ export async function exportTo(project: Project, directory: string, limits: Impo
     return err(`${directory} changed since it was imported (${move.source}); nothing was written. Changed:\n  ${[...new Set(conflicts)].sort().join('\n  ')}`);
   }
   // Second pass: each file read from the session and written, one at a time.
+  let files = 0;
   const written = await project.eachPair(layer, move.sealed, async (pair) => {
+    if (matchesAny(guard.hidden, pair.path)) return;
+    files++;
     const target = join(root, ...pair.path.split('/'));
     if (pair.after.kind === 'None') {
       if (lookAt(root, pair.path).kind === 'File') unlinkSync(target);
@@ -166,6 +224,6 @@ export async function exportTo(project: Project, directory: string, limits: Impo
       return ok(null);
     });
   });
-  return written;
+  return written.ok ? ok({ files, hidden: checked.value }) : written;
 }
 

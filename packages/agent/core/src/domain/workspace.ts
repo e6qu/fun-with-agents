@@ -5,6 +5,7 @@
 import type { Count, EventSeq, ExecutionId, LayerId, Millis, Sha256, WorkspacePath } from '../base/brand.ts';
 import type { Payload } from '../base/payload.ts';
 import type { NonEmptyArray, Option } from '../base/result.ts';
+import type { ProtectedChange, ProtectedZone } from '../control/protected-zones.ts';
 import type { FilePatch } from './patch.ts';
 
 export type EntryKind = 'File' | 'Directory';
@@ -55,19 +56,49 @@ export interface GrepLimits {
 }
 
 /**
- * Filesystem requests. Every one names the layer it works on. The three that
+ * How a chain's older snapshots are compacted (`project.retention`, 6.3).
+ * Every field is required; `keepRecent` is at least 1.
+ */
+export interface Retention {
+  /** The newest snapshots, kept as they are. */
+  readonly keepRecent: number;
+  /** Older snapshots are thinned to at most one in each stretch of this length. */
+  readonly olderEveryMs: number;
+  /** While the snapshots of the chain hold more bytes than this, the oldest are merged. */
+  readonly maxBytes: number;
+}
+
+/** What became of a snapshot's layer (6.3). */
+export type SnapshotState =
+  /** It is there to go back to; `bytes` is what its chunks hold beyond its ancestors'. */
+  | { readonly kind: 'Held'; readonly bytes: number }
+  /** Merged into the layer above it by retention (`project.retention`). */
+  | { readonly kind: 'Compacted' }
+  /** Merged by the cap on a chain's depth (`filesystem.maxLayerDepth`). */
+  | { readonly kind: 'Merged' }
+  /** Not in the workspace, and not merged: dropped by a rewind, or never there. */
+  | { readonly kind: 'Gone' };
+
+/**
+ * Filesystem requests. Every one names the layer it works on. Those that
  * move an agent between layers carry an idempotency `key`: asked again under
  * the same key, the workspace answers as it did the first time and does
  * nothing more (O4), so a request whose answer was lost can simply be repeated.
  */
 export type FsRequest =
   | { readonly kind: 'Read'; readonly layer: LayerId; readonly path: WorkspacePath; readonly range: ReadRange }
+  /**
+   * `protected`: the read-only zones of the agent that asks (18.4, 30.1). A
+   * file where a zone lets the agent only add files is written only when none
+   * is there; policy cannot see whether one is, the workspace can.
+   */
   | {
       readonly kind: 'Write';
       readonly layer: LayerId;
       readonly path: WorkspacePath;
       readonly content: Payload;
       readonly mode: WriteMode;
+      readonly protected: readonly ProtectedZone[];
       readonly guard: WriteGuard;
     }
   | {
@@ -94,10 +125,24 @@ export type FsRequest =
     }
   | { readonly kind: 'Stat'; readonly layer: LayerId; readonly path: WorkspacePath }
   | { readonly kind: 'MakeDirectory'; readonly layer: LayerId; readonly path: WorkspacePath }
-  | { readonly kind: 'Remove'; readonly layer: LayerId; readonly path: WorkspacePath; readonly recursive: boolean }
-  | { readonly kind: 'Move'; readonly layer: LayerId; readonly from: WorkspacePath; readonly to: WorkspacePath }
+  /**
+   * `protected`: the read-only zones of the agent that asks (18.4, 30.1). A
+   * directory removed or moved whole is refused when any file it holds, where
+   * it is or where it would go, is in one. Policy cannot see what a directory
+   * holds; the workspace can.
+   */
+  | { readonly kind: 'Remove'; readonly layer: LayerId; readonly path: WorkspacePath; readonly recursive: boolean; readonly protected: readonly ProtectedZone[] }
+  | { readonly kind: 'Move'; readonly layer: LayerId; readonly from: WorkspacePath; readonly to: WorkspacePath; readonly protected: readonly ProtectedZone[] }
   /** Seals `layer` and opens a new writable layer on top of it. */
   | { readonly kind: 'Snapshot'; readonly layer: LayerId; readonly label: string; readonly key: string }
+  /**
+   * A snapshot as a turn opens (30.4): `Snapshot`, then, in a transaction of
+   * its own under `<key>:compact`, merges away the chain's older snapshots
+   * that `retention` no longer keeps (6.3). Answered as `Snapshot` is.
+   */
+  | { readonly kind: 'SnapshotRetained'; readonly layer: LayerId; readonly label: string; readonly key: string; readonly retention: Retention }
+  /** What became of each of these snapshots' layers, and what each holds. Changes nothing. */
+  | { readonly kind: 'DescribeSnapshots'; readonly layers: readonly LayerId[] }
   /** Drops `layer` and every layer above `to`, then opens a new writable layer on `to`. */
   | { readonly kind: 'Rewind'; readonly layer: LayerId; readonly to: LayerId; readonly key: string }
   /** Opens a new writable layer on the sealed layer `base`. */
@@ -146,6 +191,8 @@ export type FsError =
   | { readonly kind: 'InvalidRange'; readonly detail: string }
   | { readonly kind: 'MergeConflict'; readonly paths: NonEmptyArray<WorkspacePath> }
   | { readonly kind: 'ReadOnlyMount'; readonly path: WorkspacePath }
+  /** A file in a read-only zone (18.4, 30.1) would be removed or moved. */
+  | ({ readonly kind: 'ProtectedPath' } & ProtectedChange)
   /** PJ5: the file exists and the agent has not read it in its layer. */
   | { readonly kind: 'NotReadBeforeWrite'; readonly path: WorkspacePath }
   /** PJ5: the file is no longer what the agent read, or last wrote. */
@@ -181,6 +228,7 @@ export type FsReply =
   | { readonly kind: 'Diffed'; readonly changes: readonly FileChange[] }
   | { readonly kind: 'Merged'; readonly changes: readonly FileChange[] }
   | { readonly kind: 'Sealed'; readonly layer: LayerId }
+  | { readonly kind: 'SnapshotsDescribed'; readonly snapshots: readonly { readonly layer: LayerId; readonly state: SnapshotState }[] }
   | { readonly kind: 'FsFailed'; readonly error: FsError };
 
 // Processes (design section 7).
@@ -264,10 +312,15 @@ export interface ExecRequest {
   readonly access: ProgramAccess;
 }
 
-/** Path prefixes a program may read and may write. A path under no prefix does not exist for it, or cannot be changed. */
+/**
+ * Path prefixes a program may read and may write. A path under no prefix does
+ * not exist for it, or cannot be changed. Inside `protected`, nothing can be
+ * changed either, whatever `writable` says (18.4, 30.1).
+ */
 export interface ProgramAccess {
   readonly readable: readonly WorkspacePath[];
   readonly writable: readonly WorkspacePath[];
+  readonly protected: readonly ProtectedZone[];
 }
 
 /**

@@ -3,8 +3,8 @@
 // instructions (O2), and every field says where it came from.
 
 import { describeDecisionFailure, hashText } from '@fwa/core';
-import type { ActorId, AgentError, AgentEvent, Identity, Millis } from '@fwa/core';
-import { fields, integer, list, oneOf, string, tagged, wire } from '@fwa/codec';
+import type { ActorId, AgentError, AgentEvent, Identity, Millis, Option } from '@fwa/core';
+import { fields, integer, list, oneOf, optional, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { buildIdentityCodec as build } from '../manifest/manifest.ts';
 
@@ -66,6 +66,12 @@ export interface ImprovementRecord {
   readonly rationale: Sourced<string>;
   readonly component: Sourced<string>;
   readonly evidence: Sourced<string>;
+  /**
+   * The change itself, as a unified diff against the agent's repository (18.4):
+   * how the agent suggests a change to a path it may not write, for the owner
+   * to read. Making the record makes no branch and no pull request.
+   */
+  readonly suggestedDiff: Option<Sourced<string>>;
   readonly build: Identity;
 }
 
@@ -106,7 +112,7 @@ export const bugRecordCodec: Codec<BugRecord> = tagged<BugRecord, 'kind'>('kind'
 
 export const selfRecordCodec: Codec<SelfRecord> = tagged<SelfRecord, 'kind'>('kind', {
   Bug: bugFields,
-  Improvement: { id: string, at: wire.millis, cause, summary: text, rationale: text, component: text, evidence: text, build },
+  Improvement: { id: string, at: wire.millis, cause, summary: text, rationale: text, component: text, evidence: text, suggestedDiff: optional(text), build },
 });
 
 function observed<T>(value: T): Sourced<T> {
@@ -334,6 +340,7 @@ export interface ImprovementReport {
   readonly rationale: string;
   readonly component: string;
   readonly evidence: string;
+  readonly suggestedDiff: Option<string>;
 }
 
 /**
@@ -369,6 +376,7 @@ export function reportedImprovement(identity: Identity, at: Millis, report: Impr
     rationale: from(report.rationale),
     component: from(report.component),
     evidence: from(report.evidence),
+    suggestedDiff: report.suggestedDiff.kind === 'Some' ? { kind: 'Some', value: from(report.suggestedDiff.value) } : report.suggestedDiff,
     build: identity,
   };
 }

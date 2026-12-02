@@ -38,6 +38,8 @@ import {
   utf8Decode,
 } from '@fwa/core';
 import type {
+  ProtectedRule,
+  ProtectedZone,
   NodeProgress,
   NodeState,
   SpawnSubject,
@@ -158,6 +160,8 @@ import type {
   TypeShape,
   TypecheckTarget,
   WaitTarget,
+  Retention,
+  SnapshotState,
   WorkspaceMove,
   WorkspaceOpBody,
   WorkspaceResultBody,
@@ -243,6 +247,13 @@ const grepGlob = tagged<Extract<FsRequest, { kind: 'Grep' }>['glob'], 'kind'>('k
   Matching: { pattern: string },
 });
 
+export const protectedZone: Codec<ProtectedZone> = tagged<ProtectedZone, 'kind'>('kind', {
+  Project: { root: workspacePath, readOnly: list(string) },
+  SelfCheckout: { root: workspacePath, writable: list(string), createOnly: list(string), denied: list(string) },
+});
+
+const protectedRule: Codec<ProtectedRule> = tagged<ProtectedRule, 'kind'>('kind', { Listed: { pattern: string }, Unlisted: {}, CreateOnly: { pattern: string } });
+
 const writeGuard: Codec<WriteGuard> = tagged<WriteGuard, 'kind'>('kind', { Unguarded: {}, Unread: {}, ReadAs: { hash: sha256 } });
 const pathGuard: Codec<PathGuard> = fields<PathGuard>({ path: workspacePath, guard: writeGuard });
 
@@ -255,9 +266,18 @@ const filePatch: Codec<FilePatch> = tagged<FilePatch, 'kind'>('kind', {
   Rename: { from: workspacePath, to: workspacePath, hunks: list(hunk) },
 });
 
+export const retention: Codec<Retention> = fields<Retention>({ keepRecent: integer, olderEveryMs: integer, maxBytes: integer });
+
+const snapshotState: Codec<SnapshotState> = tagged<SnapshotState, 'kind'>('kind', {
+  Held: { bytes: integer },
+  Compacted: {},
+  Merged: {},
+  Gone: {},
+});
+
 export const fsRequest: Codec<FsRequest> = tagged<FsRequest, 'kind'>('kind', {
   Read: { layer: layerId, path: workspacePath, range: readRange },
-  Write: { layer: layerId, path: workspacePath, content: payload, mode: writeMode, guard: writeGuard },
+  Write: { layer: layerId, path: workspacePath, content: payload, mode: writeMode, protected: list(protectedZone), guard: writeGuard },
   Edit: { layer: layerId, path: workspacePath, find: string, replace: string, occurrence: editOccurrence, guard: writeGuard },
   Patch: { layer: layerId, files: nonEmptyList(filePatch), guards: list(pathGuard) },
   List: { layer: layerId, path: workspacePath, depth: count },
@@ -265,9 +285,11 @@ export const fsRequest: Codec<FsRequest> = tagged<FsRequest, 'kind'>('kind', {
   Grep: { layer: layerId, base: workspacePath, pattern: string, caseSensitive: boolean, glob: grepGlob, limits: grepLimits },
   Stat: { layer: layerId, path: workspacePath },
   MakeDirectory: { layer: layerId, path: workspacePath },
-  Remove: { layer: layerId, path: workspacePath, recursive: boolean },
-  Move: { layer: layerId, from: workspacePath, to: workspacePath },
+  Remove: { layer: layerId, path: workspacePath, recursive: boolean, protected: list(protectedZone) },
+  Move: { layer: layerId, from: workspacePath, to: workspacePath, protected: list(protectedZone) },
   Snapshot: { layer: layerId, label: string, key: string },
+  SnapshotRetained: { layer: layerId, label: string, key: string, retention },
+  DescribeSnapshots: { layers: list(layerId) },
   Rewind: { layer: layerId, to: layerId, key: string },
   Fork: { base: layerId, label: string, key: string },
   Diff: { layer: layerId, against: layerId },
@@ -310,6 +332,7 @@ export const fsError: Codec<FsError> = tagged<FsError, 'kind'>('kind', {
   InvalidRange: { detail: string },
   MergeConflict: { paths: nonEmptyList(workspacePath) },
   ReadOnlyMount: { path: workspacePath },
+  ProtectedPath: { path: workspacePath, zone: oneOf(['Project', 'SelfCheckout']), rule: protectedRule },
   NotReadBeforeWrite: { path: workspacePath },
   ChangedSinceRead: { path: workspacePath, read: sha256, current: sha256 },
   PatchFailed: { path: workspacePath, hunk: integer, detail: string },
@@ -352,6 +375,7 @@ export const fsReply: Codec<FsReply> = tagged<FsReply, 'kind'>('kind', {
   Diffed: { changes: list(fileChange) },
   Merged: { changes: list(fileChange) },
   Sealed: { layer: layerId },
+  SnapshotsDescribed: { snapshots: list(fields({ layer: layerId, state: snapshotState })) },
   FsFailed: { error: fsError },
 });
 
@@ -383,6 +407,8 @@ export const processEnd: Codec<ProcessEnd> = tagged<ProcessEnd, 'kind'>('kind', 
   Killed: { detail: string },
 });
 
+const programAccess = fields({ readable: list(workspacePath), writable: list(workspacePath), protected: list(protectedZone) });
+
 export const execRequest: Codec<ExecRequest> = fields<ExecRequest>({
   execution: effectId,
   layer: layerId,
@@ -390,7 +416,7 @@ export const execRequest: Codec<ExecRequest> = fields<ExecRequest>({
   program,
   limits: processLimits,
   seed: fields({ time: millis, random: number }),
-  access: fields({ readable: list(workspacePath), writable: list(workspacePath) }),
+  access: programAccess,
 });
 
 /** A program run whose program the shell supplies: a command hook's (D52). */
@@ -400,7 +426,7 @@ const execSetting: Codec<Omit<ExecRequest, 'program'>> = fields<Omit<ExecRequest
   cwd: workspacePath,
   limits: processLimits,
   seed: fields({ time: millis, random: number }),
-  access: fields({ readable: list(workspacePath), writable: list(workspacePath) }),
+  access: programAccess,
 });
 
 // --- egress -------------------------------------------------------------------------
@@ -808,6 +834,7 @@ export const denial: Codec<Denial> = tagged<Denial, 'kind'>('kind', {
   PathNotAllowed: { path: workspacePath, access: oneOf(['Read', 'Write']), role: roleName },
   OutsideWriteScope: { path: workspacePath },
   ReadOnlyMount: { path: workspacePath },
+  ProtectedPath: { path: workspacePath, zone: oneOf(['Project', 'SelfCheckout']), rule: protectedRule },
   HookDenied: { hook: hookName, reason: string },
   Egress: { denial: egressDenial },
   RoleNotInCatalogue: { role: string },
@@ -1202,6 +1229,7 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   unseen: tagged<AgentState['unseen'], 'kind'>('kind', { None: {}, Since: { seq: eventSeq } }),
   files: list(fileRecord),
   snapshotTurn: integer,
+  turnSnapshotAt: optional(millis),
   skills: skillScope,
 });
 
@@ -1250,7 +1278,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
 });
 
 /** The version of the event wire shape (X16). Older logs load through `EVENT_UPGRADES`. */
-export const EVENT_SCHEMA_VERSION = 5;
+export const EVENT_SCHEMA_VERSION = 7;
 
 /**
  * Version 2 adds `skills` to the agent state a checkpoint holds (30.2). A
@@ -1292,18 +1320,73 @@ function addSnapshotTurn(text: string): string {
   return JSON.stringify({ ...event, state: { ...state, snapshotTurn: counters.userTurns } });
 }
 
+/** `value` with `protected: []` added to every program access in it that has none. */
+function withEmptyZones(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withEmptyZones);
+  if (typeof value !== 'object' || value === null) return value;
+  const out: { [key: string]: unknown } = {};
+  for (const [key, item] of Object.entries(value)) out[key] = withEmptyZones(item);
+  if (Array.isArray(out['readable']) && Array.isArray(out['writable']) && !('protected' in out)) out['protected'] = [];
+  // A workspace request to write, move or remove, which carries the zones from version 7.
+  const request =
+    (out['kind'] === 'Move' && 'from' in out && 'to' in out) || (out['kind'] === 'Remove' && 'recursive' in out) || (out['kind'] === 'Write' && 'content' in out && 'mode' in out);
+  if (request && 'layer' in out && !('protected' in out)) out['protected'] = [];
+  return out;
+}
+
+/**
+ * Version 7 gave a program's access, and a request to write, move or remove, the
+ * read-only zones they may not change (18.4, 30.1), wherever one is logged.
+ * One logged before then had none. A write of version 5 or later carries its
+ * read guard (PJ5) already; only the zones are added.
+ */
+function addProtectedZones(text: string): string {
+  if (!text.includes('"writable"') && !text.includes('"Move"') && !text.includes('"Remove"') && !text.includes('"Write"')) return text;
+  return JSON.stringify(withEmptyZones(JSON.parse(text)));
+}
+
+/**
+ * Version 6 gave the agent's state when the last turn snapshot was asked for
+ * (30.4), which `project.turnSnapshots` "Interval" measures from. A checkpoint
+ * written before then is given none: the next turn is snapshotted as it opens.
+ */
+function addTurnSnapshotAt(text: string): string {
+  const event: unknown = JSON.parse(text);
+  if (typeof event !== 'object' || event === null || !('kind' in event) || event.kind !== 'checkpoint' || !('state' in event)) return text;
+  const state = event.state;
+  if (typeof state !== 'object' || state === null || 'turnSnapshotAt' in state) return text;
+  return JSON.stringify({ ...event, state: { ...state, turnSnapshotAt: null } });
+}
+
 /**
  * Pure upgrade functions, one per past version: each turns the JSON text of an
  * event at version N into the text at version N + 1.
  */
-export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [addSkillScope, addAsides, addSnapshotTurn, addImagesAndReads];
+export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [
+  addSkillScope,
+  addAsides,
+  addSnapshotTurn,
+  addImagesAndReads,
+  addTurnSnapshotAt,
+  addProtectedZones,
+];
+
+/**
+ * The text of an effect waiting in an outbox, as this version writes it (X16).
+ * An outbox entry carries no version, and the only change to an effect that is
+ * upgraded is version 7's zones, which are added where missing; so the upgrade
+ * is safe to apply to an effect of any version.
+ */
+export function upgradedEffectText(text: string): string {
+  return addProtectedZones(text);
+}
 
 /**
  * The same for agent messages, which share the version number. Only version 5
- * changed one (a user message carries images); the earlier steps leave them as
+ * changed one (a user message carries images); the other steps leave them as
  * they are.
  */
-export const MESSAGE_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addMessageImages];
+export const MESSAGE_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addMessageImages, unchanged, unchanged];
 
 function unchanged(text: string): string {
   return text;

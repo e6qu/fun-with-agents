@@ -9,6 +9,7 @@ export interface RealmOptions {
   readonly pageCacheBytes: number;
   readonly maxFileBytes: number;
   readonly maxLayerDepth: number;
+  readonly chunking: { readonly minBytes: number; readonly averageBytes: number; readonly maxBytes: number };
   readonly stackBytes: number;
   readonly sitePackages: string;
   readonly workspaceMount: string;
@@ -18,6 +19,7 @@ export const realmOptions: Codec<RealmOptions> = fields<RealmOptions>({
   pageCacheBytes: integer,
   maxFileBytes: integer,
   maxLayerDepth: integer,
+  chunking: fields({ minBytes: integer, averageBytes: integer, maxBytes: integer }),
   stackBytes: integer,
   sitePackages: string,
   workspaceMount: string,

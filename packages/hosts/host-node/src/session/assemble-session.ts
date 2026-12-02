@@ -277,7 +277,13 @@ async function agentSide(options: AssembleOptions, identity: Identity, programHo
     sources: [...options.self.sources],
   });
   const callable = tools.descriptors.filter((descriptor) => !EXEC_TOOLS.includes(descriptor.name));
-  const mounts = expectedMounts(store, { manifest, manifestJson: selfManifestCodec.encode(manifest), documents, sources: options.self.sources, stubs: generateStubs(callable) });
+  const mounts = expectedMounts(store, config.filesystem.chunking, {
+    manifest,
+    manifestJson: selfManifestCodec.encode(manifest),
+    documents,
+    sources: options.self.sources,
+    stubs: generateStubs(callable),
+  });
 
   const hooks: Hooks =
     options.quickjs.kind === 'Some'

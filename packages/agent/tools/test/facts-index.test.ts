@@ -67,7 +67,7 @@ function world(options: World): { readonly host: IndexHost; readonly memory: Pro
   const host: IndexHost = {
     facts: options.facts === undefined ? memory : options.facts(memory),
     sandbox: {
-      access: () => ({ readable: [path('/workspace')], writable: [] }),
+      access: () => ({ readable: [path('/workspace')], writable: [], protected: [] }),
       fs,
       index: async (_call, _language, files) => {
         runs.push(files);

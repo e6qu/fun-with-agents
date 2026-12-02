@@ -348,7 +348,7 @@ async function measure(language: IndexedLanguage, generate: (i: number) => Gener
         const reply = await opened.workspace.fs({ kind: 'MakeDirectory', layer, path: ancestor });
         if (reply.kind === 'FsFailed' && reply.error.kind !== 'AlreadyExists') throw new Error(`could not make ${ancestor}: ${reply.error.kind}`);
       }
-      const reply = await opened.workspace.fs({ kind: 'Write', layer, path: at, content: textPayload(file.content), mode: 'Create', guard: { kind: 'Unguarded' } });
+      const reply = await opened.workspace.fs({ kind: 'Write', layer, path: at, content: textPayload(file.content), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
       if (reply.kind !== 'Written') throw new Error(`could not write ${at}`);
       files.push(at);
       bytes += file.content.length;
@@ -372,7 +372,7 @@ async function measure(language: IndexedLanguage, generate: (i: number) => Gener
           program: { kind: 'Index', language, files, within: none },
           limits: { ...limits, memoryBytes: count(memoryBytes) },
           seed: { time: time.value, random: 0 },
-          access: { readable: [path('/workspace')], writable: [] },
+          access: { readable: [path('/workspace')], writable: [], protected: [] },
         },
         () => undefined,
       );

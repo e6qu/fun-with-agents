@@ -272,13 +272,13 @@ test('a program that outlives its effect is killed', () => {
 });
 
 test('a program is told which paths it may read and write: the role\'s, narrowed by the task', () => {
-  assert.deepEqual(programAccess(params), { readable: lead.paths.map((rule) => rule.prefix), writable: lead.paths.filter((rule) => rule.access === 'ReadWrite').map((rule) => rule.prefix) });
+  assert.deepEqual(programAccess(params), { readable: lead.paths.map((rule) => rule.prefix), writable: lead.paths.filter((rule) => rule.access === 'ReadWrite').map((rule) => rule.prefix), protected: [] });
   const scoped = childParameters(params, actorId('main.1'), brief({ boundaries: { kind: 'WriteScope', paths: [path('/workspace/docs/out')] } }), layer('C1'), 1, params.self, []);
   assert.ok(scoped.ok);
-  assert.deepEqual(programAccess(scoped.value), { readable: ['/workspace/docs'], writable: ['/workspace/docs/out'] });
+  assert.deepEqual(programAccess(scoped.value), { readable: ['/workspace/docs'], writable: ['/workspace/docs/out'], protected: [] });
   const readOnly = childParameters(params, actorId('main.2'), brief(), layer('C1'), 1, params.self, []);
   assert.ok(readOnly.ok);
-  assert.deepEqual(programAccess(readOnly.value), { readable: ['/workspace/docs'], writable: [] });
+  assert.deepEqual(programAccess(readOnly.value), { readable: ['/workspace/docs'], writable: [], protected: [] });
   // A read-only task may still run programs: they can read and compute, and the workspace refuses their writes.
   assert.ok(authorize(readOnly.value, { kind: 'Exec', tool: tool('run_code'), program: { kind: 'JavaScript', code: '1' } }, model).ok);
 
@@ -287,7 +287,7 @@ test('a program is told which paths it may read and write: the role\'s, narrowed
   driver.reply([use('x', { kind: 'Exec', tool: tool('run_code'), program: { kind: 'JavaScript', code: '1' } })]);
   const exec = driver.last('WorkspaceOp');
   assert.ok(exec.body.kind === 'WorkspaceOp' && exec.body.op.kind === 'Exec');
-  assert.deepEqual(exec.body.op.request.access, { readable: ['/workspace/docs'], writable: ['/workspace/docs/out'] });
+  assert.deepEqual(exec.body.op.request.access, { readable: ['/workspace/docs'], writable: ['/workspace/docs/out'], protected: [] });
 });
 
 test('an acceptance check is a program the child must be allowed to run, and it only reads', () => {

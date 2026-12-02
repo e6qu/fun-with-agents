@@ -47,6 +47,7 @@ const fs = WorkspaceFs.open({
   pageCacheBytes: 1024 * 1024,
   maxFileBytes: 64 * 1024 * 1024,
   maxLayerDepth: 8,
+  chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
 });
 
 // Every piece is staged and durable where no layer shows it.

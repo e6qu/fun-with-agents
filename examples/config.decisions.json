@@ -944,7 +944,12 @@
   "filesystem": {
     "pageCacheBytes": 8388608,
     "maxFileBytes": 67108864,
-    "maxLayerDepth": 16
+    "maxLayerDepth": 16,
+    "chunking": {
+      "minBytes": 16384,
+      "averageBytes": 65536,
+      "maxBytes": 262144
+    }
   },
   "workingDirectory": "/workspace",
   "sandboxIdleStopMs": 600000,
@@ -1044,12 +1049,92 @@
     "kind": "Bell"
   },
   "project": {
-    "turnSnapshots": "Off",
+    "turnSnapshots": {
+      "kind": "Interval",
+      "minIntervalMs": 300000
+    },
+    "retention": {
+      "keepRecent": 8,
+      "olderEveryMs": 3600000,
+      "maxBytes": 1073741824
+    },
     "import": {
       "maxFiles": 10000,
       "maxFileBytes": 16777216,
       "maxTotalBytes": 268435456
-    }
+    },
+    "protectedPaths": [
+      {
+        "pattern": "CODEOWNERS",
+        "effect": "ReadOnly",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": ".github/CODEOWNERS",
+        "effect": "ReadOnly",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "docs/CODEOWNERS",
+        "effect": "ReadOnly",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/.env",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/.env.*",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/*.pem",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/*.key",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/id_rsa*",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/.npmrc",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/.pypirc",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      }
+    ]
   },
   "instructionFiles": {
     "kind": "WalkUp",

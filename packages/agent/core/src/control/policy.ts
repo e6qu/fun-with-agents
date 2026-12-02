@@ -10,7 +10,10 @@ import { err, ok } from '../base/result.ts';
 import type { Result } from '../base/result.ts';
 import type { FileOp, ToolAccess, ToolInvocation } from '../domain/tools.ts';
 import type { ProgramAccess } from '../domain/workspace.ts';
-import { patchPaths } from '../domain/patch.ts';
+import { protectedChange, protectedZones } from './protected-zones.ts';
+import type { ChangeReach, ProtectedChange } from './protected-zones.ts';
+import type { Option } from '../base/result.ts';
+import { patchExistingPaths, patchPaths } from '../domain/patch.ts';
 
 /**
  * Paths no role may write to, whatever its rules say (X2, section 10). `/.agent`
@@ -24,6 +27,13 @@ const READ_ONLY_MOUNTS: readonly string[] = ['/self', '/tools', '/.agent'];
 export interface PathUse {
   readonly path: WorkspacePath;
   readonly access: 'Read' | 'Write';
+  /**
+   * For a write, how much of the read-only zones it reaches (18.4, 30.1):
+   * `File`, the one path; `Subtree`, whatever a directory moved or removed
+   * whole may hold; `Directory`, a new directory, which holds nothing yet and
+   * is no file of any zone.
+   */
+  readonly reach: ChangeReach | 'Directory';
 }
 
 /** The paths a file operation touches and how. */
@@ -32,22 +42,34 @@ export function pathsOf(op: FileOp): readonly PathUse[] {
     case 'Read':
     case 'List':
     case 'Stat':
-      return [{ path: op.path, access: 'Read' }];
+      return [{ path: op.path, access: 'Read', reach: 'File' }];
     case 'Glob':
     case 'Grep':
-      return [{ path: op.base, access: 'Read' }];
+      return [{ path: op.base, access: 'Read', reach: 'File' }];
+    // A write that may make the file is checked as making it: the workspace knows whether one is
+    // there, and checks the zones the request carries again (18.4). An edit changes a file that is there.
     case 'Write':
+      return [{ path: op.path, access: 'Write', reach: op.mode === 'Overwrite' ? 'File' : 'NewFile' }];
     case 'Edit':
+      return [{ path: op.path, access: 'Write', reach: 'File' }];
     case 'MakeDirectory':
+      return [{ path: op.path, access: 'Write', reach: 'Directory' }];
+    // Each path is checked as a file here. What a directory holds is not known to policy: the
+    // workspace checks every file beneath it against the zones the request carries.
     case 'Remove':
-      return [{ path: op.path, access: 'Write' }];
+      return [{ path: op.path, access: 'Write', reach: 'File' }];
+    // A move never replaces what is at `to`: the workspace refuses one that would.
     case 'Move':
       return [
-        { path: op.from, access: 'Write' },
-        { path: op.to, access: 'Write' },
+        { path: op.from, access: 'Write', reach: 'File' },
+        { path: op.to, access: 'Write', reach: 'NewFile' },
       ];
     case 'Patch':
-      return op.files.flatMap((file) => patchPaths(file).map((path): PathUse => ({ path, access: 'Write' })));
+      // A file the patch creates, or renames to, must not exist yet: the workspace refuses one that does.
+      return op.files.flatMap((file) => {
+        const existing = patchExistingPaths(file);
+        return patchPaths(file).map((path): PathUse => ({ path, access: 'Write', reach: existing.includes(path) ? 'File' : 'NewFile' }));
+      });
     case 'Snapshot':
     case 'Rewind':
     case 'DiffChild':
@@ -117,6 +139,10 @@ function onReadOnlyMount(path: WorkspacePath): boolean {
 
 function checkPath(parameters: AgentParameters, role: RoleDefinition, use: PathUse): Result<true, Denial> {
   if (use.access === 'Write' && onReadOnlyMount(use.path)) return err({ kind: 'ReadOnlyMount', path: use.path });
+  if (use.access === 'Write' && use.reach !== 'Directory') {
+    const protectedHere = protectedChange(protectedZones(parameters.protection), use.path, use.reach);
+    if (protectedHere.kind === 'Some') return err({ kind: 'ProtectedPath', ...protectedHere.value });
+  }
   if (!pathAllowed(role.paths, use)) {
     return err({ kind: 'PathNotAllowed', path: use.path, access: use.access, role: role.name });
   }
@@ -130,9 +156,14 @@ function checkPath(parameters: AgentParameters, role: RoleDefinition, use: PathU
   return ok(true);
 }
 
-/** Whether this agent may write `path`: its role's rules, the read-only mounts and its own write scope. */
+/** Whether this agent may write the file `path`: its role's rules, the read-only mounts and zones, and its own write scope. */
 export function mayWrite(parameters: AgentParameters, path: WorkspacePath): Result<true, Denial> {
-  return checkPath(parameters, parameters.role, { path, access: 'Write' });
+  return checkPath(parameters, parameters.role, { path, access: 'Write', reach: 'File' });
+}
+
+/** Whether this agent may replace the directory `path` and whatever may come to lie beneath it, as `git_fetch` does. */
+export function mayReplaceTree(parameters: AgentParameters, path: WorkspacePath): Result<true, Denial> {
+  return checkPath(parameters, parameters.role, { path, access: 'Write', reach: 'Subtree' });
 }
 
 /**
@@ -207,9 +238,10 @@ export function programAccess(parameters: AgentParameters): ProgramAccess {
   const readable: WorkspacePath[] = [];
   for (const rule of rules) if (!readable.includes(rule.prefix)) readable.push(rule.prefix);
   const own = rules.filter((rule) => rule.access === 'ReadWrite').map((rule) => rule.prefix);
-  if (parameters.task.kind === 'Root') return { readable, writable: own };
+  const zones = protectedZones(parameters.protection);
+  if (parameters.task.kind === 'Root') return { readable, writable: own, protected: zones };
   const boundaries = parameters.task.brief.boundaries;
-  if (boundaries.kind === 'ReadOnly') return { readable, writable: [] };
+  if (boundaries.kind === 'ReadOnly') return { readable, writable: [], protected: zones };
   const writable: WorkspacePath[] = [];
   for (const prefix of own) {
     for (const scope of boundaries.paths) {
@@ -217,7 +249,7 @@ export function programAccess(parameters: AgentParameters): ProgramAccess {
       if (narrower !== undefined && !writable.includes(narrower)) writable.push(narrower);
     }
   }
-  return { readable, writable };
+  return { readable, writable, protected: zones };
 }
 
 /** How much of `path` a program with this access sees: all of it, only that it leads somewhere readable, or nothing. */
@@ -229,4 +261,9 @@ export function programSees(access: ProgramAccess, path: WorkspacePath): 'Whole'
 
 export function programMayWrite(access: ProgramAccess, path: WorkspacePath): boolean {
   return !onReadOnlyMount(path) && access.writable.some((prefix) => WorkspacePath.within(path, prefix));
+}
+
+/** Whether a program's change to `path` falls in one of its read-only zones (18.4, 30.1), and if so which. */
+export function programProtected(access: ProgramAccess, path: WorkspacePath, reach: ChangeReach): Option<ProtectedChange> {
+  return protectedChange(access.protected, path, reach);
 }

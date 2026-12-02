@@ -51,6 +51,7 @@ export const gitRequestCodec: Codec<GitRequest> = tagged<GitRequest, 'kind'>('ki
     author: identityCodec,
     at: wire.millis,
     maxPackBytes: integer,
+    protected: list(wire.protectedZone),
   },
   Settle: { layer: wire.layerId, directory: wire.workspacePath, commit: objectIdCodec },
 });

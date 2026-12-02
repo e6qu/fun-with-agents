@@ -185,6 +185,7 @@ export function errnoOf(error: FsError): number {
     case 'TooLarge':
       return ERRNO.EFBIG;
     case 'ReadOnlyMount':
+    case 'ProtectedPath':
     case 'LayerSealed':
       return ERRNO.EROFS;
     case 'InvalidRange':

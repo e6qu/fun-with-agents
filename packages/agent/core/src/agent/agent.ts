@@ -21,8 +21,9 @@ import type { AgentParameters, BoundName, LoopPattern } from '../domain/params.t
 import { memoryIndexPath, planFilePath } from '../domain/params.ts';
 import { hashText, jsonPayload, payloadHash, payloadSize, textPayload } from '../base/payload.ts';
 import type { Payload } from '../base/payload.ts';
-import { childParameters, findRole } from '../domain/params.ts';
+import { childParameters, findRole, turnSnapshotDue } from '../domain/params.ts';
 import { authorize, invocationAccess, mayWrite, programAccess } from '../control/policy.ts';
+import { protectedZones } from '../control/protected-zones.ts';
 import { scopeAllows } from '../domain/project.ts';
 import { describeDenial } from '../control/policy-types.ts';
 import type { Denial } from '../control/policy-types.ts';
@@ -375,7 +376,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         kind: 'WorkspaceOp',
         op: {
           kind: 'Fs',
-          request: { kind: 'Write', layer: tx.state.layer, path: plan, content, mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } },
+          request: { kind: 'Write', layer: tx.state.layer, path: plan, content, mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } },
           render: 'ForModel',
         },
       });
@@ -400,12 +401,15 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
    * agent's own snapshots, so it is asked again after a crash (O4).
    */
   function snapshotTurn(tx: Tx): boolean {
-    if (parameters.turnSnapshots === 'Off' || parameters.task.kind !== 'Root') return false;
+    if (parameters.task.kind !== 'Root') return false;
     if (tx.state.snapshotTurn === tx.state.counters.userTurns) return false;
+    if (!turnSnapshotDue(parameters.turnSnapshots, tx.state.counters.userTurnStartedAt, tx.state.turnSnapshotAt)) return false;
     const id = effectId(tx.state.seq, 'fs');
     const op: FileOp = { kind: 'Snapshot', label: `turn ${tx.state.counters.userTurns}` };
     emit(tx, { kind: 'tool_call', effect: id, ref: { kind: 'System', purpose: 'TurnSnapshot', index: 0 }, invocation: { kind: 'File', tool: SYSTEM_WRITE, op } });
-    push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Snapshot', layer: tx.state.layer, label: op.label, key: id }, render: 'ForModel' } });
+    // Retained: once the snapshot is taken, the workspace compacts the older ones under the same key (6.3).
+    const request: FsRequest = { kind: 'SnapshotRetained', layer: tx.state.layer, label: op.label, key: id, retention: parameters.retention };
+    push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request, render: 'ForModel' } });
     return true;
   }
 
@@ -557,7 +561,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         kind: 'WorkspaceOp',
         op: {
           kind: 'Fs',
-          request: { kind: 'Write', layer: tx.state.layer, path: path.value, content, mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } },
+          request: { kind: 'Write', layer: tx.state.layer, path: path.value, content, mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } },
           render: 'ForModel',
         },
       });
@@ -601,7 +605,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'Read':
         return ok({ kind: 'Read', layer, path: op.path, range: op.range });
       case 'Write':
-        return ok({ kind: 'Write', layer, path: op.path, content: op.content, mode: op.mode, guard: guardFor(state.files, op.path) });
+        return ok({ kind: 'Write', layer, path: op.path, content: op.content, mode: op.mode, protected: protectedZones(parameters.protection), guard: guardFor(state.files, op.path) });
       case 'Edit':
         return ok({
           kind: 'Edit',
@@ -624,10 +628,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         return ok({ kind: 'Stat', layer, path: op.path });
       case 'MakeDirectory':
         return ok({ kind: 'MakeDirectory', layer, path: op.path });
+      // What a directory holds is known only to the workspace: it checks each file against the zones.
       case 'Remove':
-        return ok({ kind: 'Remove', layer, path: op.path, recursive: op.recursive });
+        return ok({ kind: 'Remove', layer, path: op.path, recursive: op.recursive, protected: protectedZones(parameters.protection) });
       case 'Move':
-        return ok({ kind: 'Move', layer, from: op.from, to: op.to });
+        return ok({ kind: 'Move', layer, from: op.from, to: op.to, protected: protectedZones(parameters.protection) });
       case 'Snapshot':
         return ok({ kind: 'Snapshot', layer, label: op.label, key });
       case 'Rewind':
@@ -1078,7 +1083,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   }
 
   function checkAccess(): ProgramAccess {
-    return { readable: programAccess(parameters).readable, writable: [] };
+    return { readable: programAccess(parameters).readable, writable: [], protected: [] };
   }
 
   /**
@@ -1236,6 +1241,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'Forked':
       case 'Diffed':
       case 'Sealed':
+      case 'SnapshotsDescribed':
       case 'FsFailed':
         return [];
     }
