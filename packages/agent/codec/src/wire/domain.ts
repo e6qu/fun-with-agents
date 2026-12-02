@@ -145,6 +145,7 @@ import type {
   ToolPolling,
   ToolRunOutcome,
   TypeShape,
+  TypecheckTarget,
   WaitTarget,
   WorkspaceOpBody,
   WorkspaceResultBody,
@@ -348,6 +349,11 @@ export const program: Codec<Program> = tagged<Program, 'kind'>('kind', {
   Index: { language: oneOf(['TypeScript', 'Python']), files: list(workspacePath), within: optional(effectId) },
   Plugin: { module: workspacePath, tool: string, input: string },
   Tests: { root: workspacePath, files: list(workspacePath) },
+  Typecheck: {
+    target: tagged<TypecheckTarget, 'kind'>('kind', { Files: { files: nonEmptyList(workspacePath) }, Project: { tsconfig: workspacePath } }),
+    maxFiles: count,
+    maxDiagnostics: count,
+  },
   Wasi: { tool: string, args: list(string), stdin: string },
 });
 

@@ -110,6 +110,8 @@ export function describeProgram(program: Program): string {
       return `plugin ${program.module}, tool ${program.tool}:\n${program.input}`;
     case 'Tests':
       return `tests of the checkout at ${program.root}:\n${program.files.join('\n')}`;
+    case 'Typecheck':
+      return program.target.kind === 'Files' ? `TypeScript type check of:\n${program.target.files.join('\n')}` : `TypeScript type check of the project ${program.target.tsconfig}`;
     case 'Wasi':
       return `${describeCommandLine(program.tool, program.args)}${program.stdin === '' ? '' : `\nwith standard input:\n${program.stdin}`}`;
   }

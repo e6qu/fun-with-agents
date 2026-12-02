@@ -200,6 +200,7 @@ export const ALL_TOOLS = [
   'shell',
   'run_command',
   'run_tests',
+  'typecheck',
   'install',
   'git_fetch',
   'git_push',
@@ -322,11 +323,11 @@ function catalogue(options: ExampleOptions): object[] {
   const leadPaths = options.selfImprovement === 'propose' ? [...paths, { prefix: PROPOSALS_DIRECTORY, access: 'ReadWrite' }] : paths;
   return [
     { ...role('lead', 'lead', 'You are a careful software engineer. Work in small verified steps. Plan, edit code and give the final answer yourself; hand reading, searching and test running to other roles when that saves effort.', [...options.tools, ...improving]), paths: leadPaths },
-    role('implementer', 'lead', 'Make the one bounded code change your brief describes, inside its write scope, and verify it.', [...READ_ONLY, 'write_file', 'edit_file', 'apply_patch', 'make_dir', 'remove', 'move', 'run_code', 'run_python', 'shell', 'run_command', 'run_tests', 'install', 'todo']),
+    role('implementer', 'lead', 'Make the one bounded code change your brief describes, inside its write scope, and verify it.', [...READ_ONLY, 'write_file', 'edit_file', 'apply_patch', 'make_dir', 'remove', 'move', 'run_code', 'run_python', 'shell', 'run_command', 'run_tests', 'typecheck', 'install', 'todo']),
     role('reviewer', 'lead', 'Review the change described in your brief with fresh eyes. Report findings with a severity; do not fix them.', READ_ONLY),
     role('reader', 'economy', 'Read what your brief names and report exactly what it asks for. Quote; do not guess.', READ_ONLY),
     role('searcher', 'economy', 'Locate the code or facts your brief asks for. Report paths and line numbers.', READ_ONLY),
-    role('test-runner', 'economy', 'Run the tests or reproduction your brief describes and report the results exactly.', [...READ_ONLY, 'run_code', 'run_python', 'shell', 'run_command', 'run_tests']),
+    role('test-runner', 'economy', 'Run the tests or reproduction your brief describes and report the results exactly.', [...READ_ONLY, 'run_code', 'run_python', 'shell', 'run_command', 'run_tests', 'typecheck']),
     ...selfImprovementRoles,
     // DM3: the decision service is asked by the session, as a role no agent can be.
     ...(options.decisions.kind === 'On' ? [sending(DECISIONS_ROLE, 'Not an agent. The session puts its questions to the decision service as this role.')] : []),
@@ -592,7 +593,7 @@ export function exampleConfig(options: ExampleOptions): string {
         plugins: { wallMs: 10_000, memoryBytes: 67_108_864, outputBytes: 200_000 },
       },
       images: { mediaTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], maxBytes: 5_000_000, maxPerMessage: 8 },
-      typecheck: { maxFiles: 400, maxDiagnostics: 100, wallMs: 120_000, memoryBytes: 1_073_741_824 },
+      typecheck: { maxFiles: 400, maxDiagnostics: 100, wallMs: 50_000, memoryBytes: 536_870_912 },
       turnEndNotice: { kind: 'Bell' },
     },
     null,

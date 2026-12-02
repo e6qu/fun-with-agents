@@ -19,7 +19,7 @@ import type { CompiledPackages, Config, EvaluationPort, OpenedRealm, RealmClient
 import type { Hooks, ModelProvider, Store, Telemetry, Timers } from '@fwa/ports';
 import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { DocumentFile, SourceFile } from '@fwa/self';
-import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, gitTools, installTools, memoryTools, toolSearch } from '@fwa/tools';
+import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, gitTools, installTools, memoryTools, toolSearch, typecheckTool } from '@fwa/tools';
 import type { BuiltinTool, ToolRegistry } from '@fwa/tools';
 import { quickJsVersion, quickJsWasmSha256, wasiToolPins } from '@fwa/wasm-tools';
 import type { WasmModule } from '@fwa/wasm-tools';
@@ -27,7 +27,7 @@ import { settleBuildMounts } from './self-mount.ts';
 
 /** This build's own tools, apart from the search over the whole manifest. */
 function ownTools(): readonly BuiltinTool<SessionToolHost>[] {
-  return [...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, factsIndexTool, ...installTools, ...gitTools, ...memoryTools, ...skillTools, ...pluginTools, ...improveTools];
+  return [...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, factsIndexTool, typecheckTool, ...installTools, ...gitTools, ...memoryTools, ...skillTools, ...pluginTools, ...improveTools];
 }
 
 /** What a host can run of this build, beyond what every host runs (P7). */

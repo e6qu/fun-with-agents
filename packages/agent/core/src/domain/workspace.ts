@@ -213,12 +213,23 @@ export type Program =
    */
   | { readonly kind: 'Tests'; readonly root: WorkspacePath; readonly files: readonly WorkspacePath[] }
   /**
+   * The TypeScript compiler's type check, run in the JavaScript engine by a
+   * fixed program of the host (30.3). It reads the files of `target`, what
+   * they import, and the compiler's library files, which the host supplies; it
+   * writes nothing. It gives up past `maxFiles` source files, and reports at
+   * most `maxDiagnostics` diagnostics with the number there were.
+   */
+  | { readonly kind: 'Typecheck'; readonly target: TypecheckTarget; readonly maxFiles: Count; readonly maxDiagnostics: Count }
+  /**
    * One run of a WASI tool (D5, 7.4): `tool` names a binary of the host, never
    * a file in the workspace. `args` are its arguments after its name, and
    * `stdin` is what it reads as standard input. The shell runs the same tools
    * by name; this is the same run without a command line to parse.
    */
   | { readonly kind: 'Wasi'; readonly tool: string; readonly args: readonly string[]; readonly stdin: string };
+
+/** What a type check covers: the named files and what they import, or the project a tsconfig file describes. */
+export type TypecheckTarget = { readonly kind: 'Files'; readonly files: NonEmptyArray<WorkspacePath> } | { readonly kind: 'Project'; readonly tsconfig: WorkspacePath };
 
 export interface ProcessLimits {
   readonly wallMs: Count;

@@ -145,6 +145,10 @@ export function describeInvocation(invocation: ToolInvocation): { readonly title
           return { title: `Index ${program.files.length} ${program.language} files`, detail: plain(program.files.join('\n')) };
         case 'Tests':
           return { title: `Run ${program.files.length} test files`, detail: plain(program.files.join('\n')) };
+        case 'Typecheck':
+          return program.target.kind === 'Files'
+            ? { title: `Type check ${program.target.files.length} files`, detail: plain(program.target.files.join('\n')) }
+            : { title: 'Type check a project', detail: plain(program.target.tsconfig) };
       }
       break;
     }

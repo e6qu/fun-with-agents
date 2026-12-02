@@ -27,6 +27,7 @@ export interface RealmServeOptions {
   readonly sitePackages: WorkspacePath;
   readonly workspaceMount: WorkspacePath;
   readonly typescriptCompiler: Option<() => string>;
+  readonly typescriptLibrary: Option<(fileName: string) => Option<string>>;
   readonly stripTypes: ProcessRunnerOptions['stripTypes'];
   readonly stackBytes: number;
   /** Sends one message to the agent. Request 0 is the realm itself. */
@@ -55,6 +56,8 @@ export function programStripper(strip: (source: string) => string): ProcessRunne
 }
 
 /** Starts serving. What is returned takes each request the agent sends, as its encoded text. */
+export { TYPESCRIPT_LIBRARY_FILE } from './typecheck.ts';
+
 export function serveRealm(options: RealmServeOptions): (line: string) => void {
   const { fs, send } = options;
   const sitePackages = options.sitePackages;
@@ -68,6 +71,7 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
     sitePackages,
     workspaceMount: options.workspaceMount,
     typescriptCompiler: options.typescriptCompiler,
+    typescriptLibrary: options.typescriptLibrary,
     stripTypes: options.stripTypes,
     now: () => Date.now(),
     after: (delayMs, fire) => {

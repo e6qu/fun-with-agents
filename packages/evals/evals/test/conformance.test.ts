@@ -18,7 +18,7 @@ import { generatePrelude } from '@fwa/codemode';
 import { ZERO_USAGE, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { createHookRunner } from '@fwa/ext';
 import { openNodeSqlStore } from '@fwa/facts/node';
-import { NodeWorkspace, lineTelemetry, nodeTimers, openSqliteStore, silentTelemetry } from '@fwa/host-node';
+import { NodeWorkspace, lineTelemetry, nodeTimers, openSqliteStore, silentTelemetry, typescriptCompiler } from '@fwa/host-node';
 import { nodeToolRegistry } from '@fwa/host-node';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
 import { systemOneDecisions } from '@fwa/runtime';
@@ -179,7 +179,7 @@ run(
         stackBytes: 256 * 1024,
         quickjsWasm: quickjsPath,
         python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },
-        typescript: { kind: 'Compiler', source: createRequire(join(repository, 'package.json')).resolve('typescript/lib/typescript.js') },
+        typescript: typescriptCompiler(repository),
         wasiTools: wasiToolPins.map((pin) => ({ name: pin.name, wasm: join(repository, `packages/sandbox/wasm-tools/dist/${pin.name}.wasm`), sha256: pin.sha256 })),
         sitePackages: '/.agent/site-packages',
         workspaceMount: '/workspace',

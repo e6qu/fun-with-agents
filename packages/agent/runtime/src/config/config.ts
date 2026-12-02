@@ -942,6 +942,15 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   if (config.deadlines.workspaceOp <= longestProgram) {
     problems.push(`deadlines.workspaceOp (${config.deadlines.workspaceOp} ms) must be greater than processLimits.wallMs + processKillGraceMs (${longestProgram} ms): a file operation can wait behind a running program`);
   }
+  // A type check is a program run for a tool call: it ends by its own limit, then by the host, before the call is given up on.
+  const { typecheck } = config;
+  if (typecheck.maxFiles < 1 || typecheck.maxDiagnostics < 1 || typecheck.wallMs < 1 || typecheck.memoryBytes < 1) problems.push('typecheck: every limit must be at least 1');
+  const longestCheck = typecheck.wallMs + config.processKillGraceMs;
+  if (config.deadlines.runTool <= longestCheck) problems.push(`deadlines.runTool (${config.deadlines.runTool} ms) must be greater than typecheck.wallMs + processKillGraceMs (${longestCheck} ms)`);
+  if (config.deadlines.workspaceOp <= longestCheck) {
+    problems.push(`deadlines.workspaceOp (${config.deadlines.workspaceOp} ms) must be greater than typecheck.wallMs + processKillGraceMs (${longestCheck} ms): a file operation can wait behind a type check`);
+  }
+  if (config.images.maxPerMessage < 1 || config.images.maxBytes < 1) problems.push('images: every limit must be at least 1');
   return problems;
 }
 

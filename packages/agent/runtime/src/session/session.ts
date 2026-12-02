@@ -47,6 +47,7 @@ import type {
   StopReason,
   ToolInvocation,
   ToolRunOutcome,
+  TypecheckTarget,
   WorkspacePath,
 } from '@fwa/core';
 import { conformsTo, parseJson, wire } from '@fwa/codec';
@@ -56,7 +57,7 @@ import type { EgressProxy } from '@fwa/egress';
 import { coreFaultRecord, evaluationFailureRecord, reportedBug, reportedImprovement, selfRecordCodec } from '@fwa/self';
 import type { AutomaticLimit, EvaluationFailureSummary, Reproduction, SelfRecord, SourceEntry } from '@fwa/self';
 import { TRACE_LIMIT, renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
-import type { CallContext, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry } from '@fwa/tools';
+import type { CallContext, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry, TypecheckHost } from '@fwa/tools';
 import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
 import { agentParameters, decideFirstThresholds, publicConfigJson } from '../config/config.ts';
@@ -89,6 +90,7 @@ export type SessionNotice =
  */
 export type SessionToolHost = ToolHost &
   IndexHost &
+  TypecheckHost &
   InstallHost &
   GitHost &
   ImproveHost & {
@@ -639,7 +641,7 @@ export class Session {
     const checked = checkImage(reply.content.bytes, this.deps.config.images);
     if (!checked.ok) return none;
     const image = this.keepImage(actor, checked.value, reply.content.bytes);
-    return some({ content: textPayload(`${request.path}: a ${checked.value} image of ${image.size} bytes, shown to you with this result.`), image });
+    return some({ content: textPayload(`${request.path}: an image (${checked.value}) of ${image.size} bytes, shown to you with this result.`), image });
   }
 
   stop(): void {
@@ -1226,6 +1228,37 @@ export class Session {
     return { kind: 'Ended', end: result.end, value: result.value, stderr: result.stderr };
   }
 
+  /**
+   * Runs the type checker in the sandbox for a `typecheck` call (30.3): a
+   * program like any other, with the caller's own path rules, and the time and
+   * memory of the configuration's `typecheck` section in place of a program's.
+   */
+  private async runTypecheck(call: CallContext, target: TypecheckTarget): Promise<IndexerRun> {
+    const { workspace, config } = this.deps;
+    const { parameters } = this.agent(call.agent);
+    const execution = `${call.effect}.typecheck`;
+    if (!ExecutionId.is(execution)) throw new Error(`cannot form an execution id from "${execution}"`);
+    const signal = call.signal;
+    if (signal.aborted) return { kind: 'Abandoned' };
+    signal.addEventListener('abort', () => workspace.kill(execution), { once: true });
+    const limits = config.typecheck;
+    const result = await workspace.exec(
+      {
+        execution,
+        layer: call.layer,
+        cwd: parameters.workingDirectory,
+        program: { kind: 'Typecheck', target, maxFiles: limits.maxFiles, maxDiagnostics: limits.maxDiagnostics },
+        limits: { ...parameters.processLimits, wallMs: limits.wallMs, memoryBytes: limits.memoryBytes },
+        seed: { time: call.at, random: 0 },
+        access: programAccess(parameters),
+      },
+      // The checker has no tools. One that asks for a tool is not the checker.
+      () => workspace.kill(execution),
+    );
+    if (signal.aborted) return { kind: 'Abandoned' };
+    return { kind: 'Ended', end: result.end, value: result.value, stderr: result.stderr };
+  }
+
   private makeToolHost(): SessionToolHost {
     const { store, config } = this.deps;
     return {
@@ -1243,6 +1276,7 @@ export class Session {
         fs: (request) => this.deps.workspace.fs(request),
         index: (call, language, files) => this.runIndexer(call, language, files),
       },
+      typecheck: (call, target) => this.runTypecheck(call, target),
       // G7: an agent reads only its own conversation.
       searchHistory: (agent, query, limit) =>
         store

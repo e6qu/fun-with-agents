@@ -1,6 +1,6 @@
 // Project tools on a real session with a scripted model: read before write
-// (PJ5), apply_patch (PJ4) and images (PJ3), as the model sees them in its
-// requests.
+// (PJ5), apply_patch (PJ4), images (PJ3) and typecheck (30.3), as the model
+// sees them in its requests.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -125,11 +125,82 @@ test('PJ3: images sent with a message and read with read_file are logged by hash
 
     const second = scripted.requests[1]!.items;
     assert.deepEqual(second[0], { kind: 'User', text: 'What is this?', images: [jpeg] });
-    assert.deepEqual(toolResults(second), [`Ok: /workspace/pic.png: a image/png image of ${PNG.length} bytes, shown to you with this result.`]);
+    assert.deepEqual(toolResults(second), [`Ok: /workspace/pic.png: an image (image/png) of ${PNG.length} bytes, shown to you with this result.`]);
     const shown = second.flatMap((item) => (item.kind === 'ToolResults' ? item.results.flatMap((result) => result.images) : []));
     assert.deepEqual(shown, [png]);
     // Request one names the user's image; request two names it again and the one read_file showed.
     assert.deepEqual(fetched, [JPEG, JPEG, PNG]);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('30.3: typecheck runs the compiler in the sandbox over named files or a tsconfig and returns its diagnostics as data', async () => {
+  const tsconfig = JSON.stringify({ compilerOptions: { strict: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler' }, include: ['src'] });
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('c0', 'shell', { command: 'mkdir src' })),
+    reply(
+      call('c1', 'write_file', { path: 'bad.ts', content: 'export const x: number = "no";\n' }),
+      call('c2', 'write_file', { path: 'src/a.ts', content: "import { y } from './b';\nexport const z: string = y;\n" }),
+      call('c3', 'write_file', { path: 'src/b.ts', content: 'export const y = 1;\n' }),
+      call('c4', 'write_file', { path: 'tsconfig.json', content: tsconfig }),
+    ),
+    reply(call('c5', 'typecheck', { files: ['bad.ts'] })),
+    reply(call('c6', 'typecheck', { project: 'tsconfig.json' })),
+    reply(call('c7', 'typecheck', { files: ['src/b.ts'] }), call('c8', 'typecheck', { files: ['bad.ts'], project: 'tsconfig.json' })),
+    reply(say('Done.')),
+  ]);
+  const opened = await open(tempDirectory('typecheck'), config, scripted.provider);
+  try {
+    opened.session.send('Check the types.', 'Next');
+    await settled(opened);
+    const results = toolResults(scripted.requests[5]!.items);
+    const answer = (result: string | undefined): unknown => JSON.parse((result ?? '').replace(/^Ok: /, ''));
+    assert.deepEqual(answer(results[5]), {
+      passed: false,
+      files: 1,
+      errors: 1,
+      total: 1,
+      diagnostics: [{ file: '/workspace/bad.ts', line: 1, column: 14, code: 2322, category: 'Error', message: "Type 'string' is not assignable to type 'number'." }],
+    });
+    assert.deepEqual(answer(results[6]), {
+      passed: false,
+      files: 2,
+      errors: 1,
+      total: 1,
+      diagnostics: [{ file: '/workspace/src/a.ts', line: 2, column: 14, code: 2322, category: 'Error', message: "Type 'number' is not assignable to type 'string'." }],
+    });
+    assert.deepEqual(answer(results[7]), { passed: true, files: 1, errors: 0, total: 0, diagnostics: [] });
+    assert.equal(results[8], 'Error: give files or project, not both');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('30.3: typecheck keeps to the configured number of files and of diagnostics', async () => {
+  const limited = JSON.parse(config);
+  limited.typecheck.maxFiles = 1;
+  limited.typecheck.maxDiagnostics = 1;
+  const scripted = scriptedProvider('anthropic', [
+    reply(
+      call('c1', 'write_file', { path: 'a.ts', content: "import { y } from './b.ts';\nexport const z: string = y;\n" }),
+      call('c2', 'write_file', { path: 'b.ts', content: 'export const y = 1;\n' }),
+      call('c3', 'write_file', { path: 'two.ts', content: 'export const p: number = "1";\nexport const q: string = 2;\n' }),
+    ),
+    reply(call('c4', 'typecheck', { files: ['a.ts'] }), call('c5', 'typecheck', { files: ['two.ts'] })),
+    reply(say('Done.')),
+  ]);
+  const opened = await open(tempDirectory('typecheck-limits'), JSON.stringify(limited), scripted.provider);
+  try {
+    opened.session.send('Check the types.', 'Next');
+    await settled(opened);
+    const results = toolResults(scripted.requests[2]!.items);
+    assert.equal(
+      results[3],
+      'Error: the check loads more source files than one check may (typecheck.maxFiles is 1); check fewer files, or a tsconfig that includes fewer',
+    );
+    const two = JSON.parse((results[4] ?? '').replace(/^Ok: /, ''));
+    assert.deepEqual([two.passed, two.errors, two.total, two.diagnostics.length], [false, 2, 2, 1], 'two errors counted, one shown');
   } finally {
     await opened.workspace.terminate();
   }

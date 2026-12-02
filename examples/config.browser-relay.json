@@ -24,6 +24,7 @@
         "shell",
         "run_command",
         "run_tests",
+        "typecheck",
         "install",
         "git_fetch",
         "git_push",
@@ -130,6 +131,7 @@
         "shell",
         "run_command",
         "run_tests",
+        "typecheck",
         "install",
         "todo"
       ],
@@ -360,7 +362,8 @@
         "run_python",
         "shell",
         "run_command",
-        "run_tests"
+        "run_tests",
+        "typecheck"
       ],
       "paths": [
         {
@@ -713,8 +716,8 @@
   "typecheck": {
     "maxFiles": 400,
     "maxDiagnostics": 100,
-    "wallMs": 120000,
-    "memoryBytes": 1073741824
+    "wallMs": 50000,
+    "memoryBytes": 536870912
   },
   "turnEndNotice": {
     "kind": "Bell"

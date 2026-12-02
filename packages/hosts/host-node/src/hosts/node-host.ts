@@ -64,7 +64,7 @@ export function nodeHost(): RuntimeHost {
         realm.quickjsWasm,
         ...realm.wasiTools.map((tool) => tool.wasm),
         ...(realm.python.kind === 'Pyodide' ? [realm.python.wasm, realm.python.stdlib, realm.python.lock] : []),
-        ...(realm.typescript.kind === 'Compiler' ? [realm.typescript.source] : []),
+        ...(realm.typescript.kind === 'Compiler' ? [realm.typescript.source, ...realm.typescript.libraries] : []),
       ];
       return [
         '--permission',
