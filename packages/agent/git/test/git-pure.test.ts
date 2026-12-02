@@ -15,6 +15,7 @@ import {
   ObjectId,
   applyDelta,
   commitMessage,
+  createdAfter,
   encodeCommit,
   encodeTree,
   identityProblem,
@@ -356,34 +357,51 @@ function snapshot(commit: string, tree: string): Snapshot {
   return { commit: id(commit.repeat(40)), tree: id(tree.repeat(40)), files: [], trees: [] };
 }
 
-test('24.1 push: only a branch that is absent, or exactly at the base commit, is ever updated', () => {
+test('24.1, L1 push: only a branch that is absent, or that this directory created and is exactly at the base commit, is ever updated', () => {
   const author = { name: 'A', email: 'a@example.org' };
   const directory = WorkspacePath.parse('/workspace/repo');
   assert.ok(directory.ok);
   const base = snapshot('1', 'a');
-  const record: OriginRecord = { directory: directory.value, remote: 'https://git.example.org/r.git', ref: { kind: 'Branch', name: 'main' }, base, pending: none };
-  const push = (remoteBranch: Option<ObjectId>, tree: string, from: OriginRecord = record, message = 'm') => planPush(from, { branch: 'main', message, author, remoteBranch, tree: id(tree.repeat(40)) });
+  const record: OriginRecord = { directory: directory.value, remote: 'https://git.example.org/r.git', ref: { kind: 'Branch', name: 'main' }, base, pending: none, created: [] };
+  const push = (remoteBranch: Option<ObjectId>, tree: string, from: OriginRecord = record, message = 'm', branch = 'agent/work') => planPush(from, { branch, message, author, remoteBranch, tree: id(tree.repeat(40)) });
 
-  assert.deepEqual(push(some(base.commit), 'b'), { ok: true, value: { kind: 'Commit', parent: base, expected: some(base.commit), reuse: none } });
-  assert.deepEqual(push(none, 'b'), { ok: true, value: { kind: 'Commit', parent: base, expected: none, reuse: none } });
-  const elsewhere = push(some(id('9'.repeat(40))), 'b');
+  // The branch that was fetched is where the directory is based, and is still not moved: this directory did not create it.
+  assert.deepEqual(push(some(base.commit), 'b', record, 'm', 'main'), { ok: false, error: { kind: 'BranchNotCreatedHere', branch: 'main', remoteAt: base.commit } });
+  assert.deepEqual(push(none, 'b'), { ok: true, value: { kind: 'Commit', parent: base, expected: none, reuse: none, created: [] } });
+  const mine: OriginRecord = { ...record, created: ['agent/work'] };
+  assert.deepEqual(push(some(base.commit), 'b', mine), { ok: true, value: { kind: 'Commit', parent: base, expected: some(base.commit), reuse: none, created: ['agent/work'] } });
+  const elsewhere = push(some(id('9'.repeat(40))), 'b', mine);
   assert.equal(!elsewhere.ok && elsewhere.error.kind, 'NonFastForward');
-  const unchanged = push(some(base.commit), 'a');
+  const unchanged = push(some(base.commit), 'a', mine);
   assert.equal(!unchanged.ok && unchanged.error.kind, 'NothingToCommit');
+  // A branch someone else made under the same name, wherever it is, is refused before anything is compared.
+  assert.equal(push(some(base.commit), 'b', mine, 'm', 'agent/other').ok, false);
 
-  // A push was prepared and its answer lost.
+  // A push that creates the branch was prepared and its answer lost.
   const sent = snapshot('2', 'b');
-  const waiting: OriginRecord = { ...record, pending: some({ branch: 'main', message: 'm', author, seconds: 5, snapshot: sent }) };
-  // It arrived: the branch is at the commit that was sent, and nothing is sent again.
-  assert.deepEqual(push(some(sent.commit), 'b', waiting), { ok: true, value: { kind: 'AlreadyPushed', base: sent } });
+  const waiting: OriginRecord = { ...record, pending: some({ branch: 'agent/work', message: 'm', author, seconds: 5, snapshot: sent, creates: true }) };
+  // It arrived: the branch is at the commit that was sent, nothing is sent again, and the branch is now this directory's.
+  assert.deepEqual(push(some(sent.commit), 'b', waiting), { ok: true, value: { kind: 'AlreadyPushed', base: sent, created: ['agent/work'] } });
+  // It did not arrive, and someone else made the branch in the meantime: it is not moved.
+  const taken = push(some(base.commit), 'b', waiting);
+  assert.equal(!taken.ok && taken.error.kind, 'BranchNotCreatedHere');
   // It did not arrive: the same commit is sent again.
-  const again = push(some(base.commit), 'b', waiting);
-  assert.ok(again.ok && again.value.kind === 'Commit');
-  assert.deepEqual(again.value.reuse, waiting.pending);
+  const resent = push(none, 'b', waiting);
+  assert.ok(resent.ok && resent.value.kind === 'Commit');
+  assert.deepEqual(resent.value.reuse, waiting.pending);
   // It did not arrive and the message changed: a new commit.
-  const reworded = push(some(base.commit), 'b', waiting, 'other');
+  const reworded = push(none, 'b', waiting, 'other');
   assert.ok(reworded.ok && reworded.value.kind === 'Commit');
   assert.deepEqual(reworded.value.reuse, none);
-  // It arrived and the directory changed since: the next commit goes on top of it.
-  assert.deepEqual(push(some(sent.commit), 'c', waiting), { ok: true, value: { kind: 'Commit', parent: sent, expected: some(sent.commit), reuse: none } });
+  // It arrived and the directory changed since: the next commit goes on top of it, on the branch it created.
+  assert.deepEqual(push(some(sent.commit), 'c', waiting), { ok: true, value: { kind: 'Commit', parent: sent, expected: some(sent.commit), reuse: none, created: ['agent/work'] } });
+
+  // A push that moved a branch, rather than made it, is no claim on another one; one that made it is counted once.
+  const moved = { branch: 'agent/other', message: 'm', author, seconds: 5, snapshot: sent, creates: false };
+  assert.deepEqual(createdAfter(mine, moved), ['agent/work']);
+  assert.deepEqual(createdAfter(mine, { ...moved, branch: 'agent/work', creates: true }), ['agent/work']);
+  // Moving a branch it created, the same commit is sent again while the answer is lost.
+  const again = push(some(base.commit), 'b', { ...mine, pending: some({ ...moved, branch: 'agent/work' }) });
+  assert.ok(again.ok && again.value.kind === 'Commit');
+  assert.equal(again.value.reuse.kind, 'Some');
 });
