@@ -1,0 +1,313 @@
+// `fwa mcp serve` as another agent runs it (29.3, I3): a process started with
+// a role, spoken to over standard input and output by a scripted MCP client,
+// one JSON-RPC message per line. No MCP client library is a dependency of
+// this repository, so the client here is the protocol written out by hand,
+// both eras of it. Run by Node only: it starts the Node entry point.
+//
+// The session has no model of its own to call: the client chooses every
+// call, so no fake model is loaded, and the key is made up.
+
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import process from 'node:process';
+import { test } from 'node:test';
+import { tempDirectory } from '../test/support.ts';
+
+const root = resolve(import.meta.dirname, '../../../..');
+const CLI = resolve(root, 'packages/hosts/host-node/src/cli/cli.ts');
+const EXAMPLE = resolve(root, 'examples/config.claude.json');
+const REALM = resolve(root, 'examples/sandbox.json');
+const ENV = { PATH: process.env['PATH'] ?? '', ANTHROPIC_API_KEY: 'sk-ant-test-0000' };
+
+const MODERN = {
+  'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+  'io.modelcontextprotocol/clientCapabilities': {},
+  'io.modelcontextprotocol/clientInfo': { name: 'scripted-client', version: '1' },
+};
+
+type Bag = { readonly [key: string]: unknown };
+
+interface Answer {
+  readonly id: number | string | null;
+  readonly result?: Bag;
+  readonly error?: { readonly code: number; readonly message: string; readonly data?: Bag };
+}
+
+/**
+ * The example configuration, with a hook that refuses reading `secret.txt`
+ * and a role that holds `write_file` but may only read the workspace.
+ */
+function config(directory: string): string {
+  const raw = JSON.parse(readFileSync(EXAMPLE, 'utf8')) as { roles: { name: string; tools: string[]; paths: { prefix: string; access: string }[] }[]; hooks: unknown[] };
+  const reviewer = raw.roles.find((role) => role.name === 'reviewer');
+  assert.ok(reviewer !== undefined);
+  raw.roles.push({ ...reviewer, name: 'read-only-writer', tools: [...reviewer.tools, 'write_file'], paths: reviewer.paths.map((rule) => ({ ...rule, access: 'Read' })) });
+  raw.hooks = [
+    {
+      kind: 'Program',
+      name: 'no-secret-file',
+      points: ['BeforeToolCall'],
+      filter: { tools: { kind: 'Only', values: ['read_file'] }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } },
+      source: `if (JSON.stringify(event).includes("secret.txt")) return { kind: "Deny", reason: "secret.txt is not read over MCP" }; return { kind: "Allow" };`,
+    },
+  ];
+  const file = join(directory, 'config.json');
+  writeFileSync(file, JSON.stringify(raw));
+  return file;
+}
+
+interface Client {
+  readonly child: ChildProcessWithoutNullStreams;
+  /** Sends a request and waits for its answer. */
+  readonly ask: (method: string, params: Bag) => Promise<Answer>;
+  /** Sends a request without waiting; `answer` waits for it. */
+  readonly send: (method: string, params: Bag) => number;
+  readonly answer: (id: number | null) => Promise<Answer>;
+  readonly notify: (method: string, params: Bag) => void;
+  /** Writes a line as it is, for the malformed ones. */
+  readonly raw: (line: string) => void;
+  /** Closes standard input, as a client that is done does, and waits for the process to end. */
+  readonly close: () => Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }>;
+}
+
+function serve(configFile: string, directory: string, role: string, extra: readonly string[] = []): Client {
+  const child = spawn(process.execPath, [CLI, 'mcp', 'serve', '--config', configFile, '--dir', directory, '--role', role, ...extra], { cwd: root, env: ENV, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  let pending = '';
+  const answers = new Map<string, Answer>();
+  const waiting: (() => void)[] = [];
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk: string) => (stderr += chunk));
+  child.stdout.on('data', (chunk: string) => {
+    stdout += chunk;
+    pending += chunk;
+    const lines = pending.split('\n');
+    pending = lines.pop() ?? '';
+    for (const line of lines) {
+      // Standard output carries the protocol alone: every line is one JSON-RPC message.
+      const message = JSON.parse(line) as Answer;
+      answers.set(JSON.stringify(message.id), message);
+    }
+    for (const wake of waiting.splice(0)) wake();
+  });
+  const ended = new Promise<number | null>((done) => child.once('close', (code) => done(code)));
+  let next = 1;
+  const write = (message: Bag): void => {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  };
+  const answer = async (id: number | null): Promise<Answer> => {
+    const key = JSON.stringify(id);
+    const deadline = Date.now() + 90_000;
+    for (;;) {
+      const found = answers.get(key);
+      if (found !== undefined) {
+        answers.delete(key);
+        return found;
+      }
+      if (child.exitCode !== null) throw new Error(`the server ended before answering ${key}; it wrote: ${stderr}`);
+      if (Date.now() > deadline) throw new Error(`no answer to ${key}; standard error: ${stderr}`);
+      await new Promise<void>((wake) => {
+        waiting.push(wake);
+        setTimeout(wake, 200);
+      });
+    }
+  };
+  const send = (method: string, params: Bag): number => {
+    const id = next++;
+    write({ id, method, params });
+    return id;
+  };
+  return {
+    child,
+    send,
+    answer,
+    ask: (method, params) => answer(send(method, params)),
+    notify: (method, params) => write({ method, params }),
+    raw: (line) => child.stdin.write(`${line}\n`),
+    close: async () => {
+      child.stdin.end();
+      const code = await ended;
+      return { code, stdout, stderr };
+    },
+  };
+}
+
+function modern(params: Bag = {}): Bag {
+  return { ...params, _meta: MODERN };
+}
+
+function call(name: string, args: Bag): Bag {
+  return modern({ name, arguments: args });
+}
+
+function said(answer: Answer): { readonly text: string; readonly isError: boolean } {
+  assert.equal(answer.error, undefined, JSON.stringify(answer.error));
+  const result = answer.result;
+  assert.ok(result !== undefined);
+  const content = result['content'] as readonly { type: string; text: string }[];
+  assert.equal(content.length, 1);
+  assert.equal(content[0]?.type, 'text');
+  return { text: content[0]?.text ?? '', isError: result['isError'] === true };
+}
+
+function log(configFile: string, directory: string): string {
+  const ran = spawnSync(process.execPath, [CLI, 'log', '--config', configFile, '--dir', directory], { cwd: root, env: ENV, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(ran.status, 0, ran.stderr);
+  return ran.stdout;
+}
+
+test('29.3, I3: a client of revision 2026-07-28 lists the role\'s tools and calls them, each call checked by the session and written to its log', async () => {
+  const directory = tempDirectory('mcp-serve');
+  const configFile = config(directory);
+  const sessionDir = join(directory, 'session');
+  const client = serve(configFile, sessionDir, 'implementer');
+
+  const discovered = await client.ask('server/discover', modern());
+  assert.deepEqual(discovered.result?.['supportedVersions'], ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26']);
+  assert.equal(discovered.result?.['resultType'], 'complete');
+
+  const listed = await client.ask('tools/list', modern());
+  const names = (listed.result?.['tools'] as readonly { name: string; inputSchema: Bag }[]).map((tool) => tool.name);
+  // The role's tools, and nothing the role does not hold.
+  assert.ok(names.includes('write_file') && names.includes('shell'), names.join(', '));
+  assert.ok(!names.includes('spawn') && !names.includes('web_fetch') && !names.includes('self_config'), names.join(', '));
+  assert.equal(listed.result?.['cacheScope'], 'private');
+
+  assert.deepEqual(said(await client.ask('tools/call', call('write_file', { path: 'notes.txt', content: 'from the other agent' }))), { text: 'added /workspace/notes.txt', isError: false });
+  assert.deepEqual(said(await client.ask('tools/call', call('read_file', { path: 'notes.txt' }))), { text: 'from the other agent', isError: false });
+
+  // A hook decides, as it would for this agent's own model.
+  await client.ask('tools/call', call('write_file', { path: 'secret.txt', content: 'x' }));
+  const hooked = said(await client.ask('tools/call', call('read_file', { path: 'secret.txt' })));
+  assert.equal(hooked.isError, true);
+  assert.match(hooked.text, /secret\.txt is not read over MCP/);
+
+  // A tool the role does not hold is not run.
+  const foreign = said(await client.ask('tools/call', call('web_fetch', { url: 'https://example.com/' })));
+  assert.equal(foreign.isError, true);
+  assert.match(foreign.text, /web_fetch/);
+
+  // A revision this server does not speak is refused with the ones it does.
+  const old = await client.ask('tools/list', { _meta: { ...MODERN, 'io.modelcontextprotocol/protocolVersion': '2030-01-01' } });
+  assert.equal(old.error?.code, -32022);
+  assert.deepEqual(old.error?.data?.['requested'], '2030-01-01');
+
+  const ended = await client.close();
+  assert.equal(ended.code, 0, ended.stderr);
+
+  const written = log(configFile, sessionDir);
+  assert.match(written, /tool_call\t→ write_file/);
+  assert.match(written, /tool_result\t {2}ok: from the other agent/);
+  assert.match(written, /policy_denied\t {2}denied: HookDenied/);
+  assert.match(written, /policy_denied\t {2}denied: ToolNotAllowed/);
+});
+
+test('29.3: a client that starts with initialize is served by that handshake, and a session keeps the role it was made with', async () => {
+  const directory = tempDirectory('mcp-serve-legacy');
+  const configFile = config(directory);
+  const sessionDir = join(directory, 'session');
+  const client = serve(configFile, sessionDir, 'implementer');
+
+  // Before the handshake, a request without `_meta` says what is wrong.
+  const early = await client.ask('tools/list', {});
+  assert.equal(early.error?.code, -32602);
+
+  const initialized = await client.ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'scripted-client', version: '1' } });
+  assert.equal(initialized.result?.['protocolVersion'], '2025-06-18');
+  assert.deepEqual(initialized.result?.['capabilities'], { tools: { listChanged: false } });
+  client.notify('notifications/initialized', {});
+  assert.deepEqual((await client.ask('ping', {})).result, {});
+  const listed = await client.ask('tools/list', {});
+  assert.equal(listed.result?.['resultType'], undefined);
+  assert.deepEqual(said(await client.ask('tools/call', { name: 'write_file', arguments: { path: 'a.txt', content: 'one' } })), { text: 'added /workspace/a.txt', isError: false });
+
+  // Not JSON, and not a request: each said, and the server goes on.
+  client.raw('this is not json');
+  assert.equal((await client.answer(null)).error?.code, -32700);
+  assert.equal((await client.ask('resources/list', {})).error?.code, -32601);
+  assert.equal((await client.close()).code, 0);
+
+  // The same session again, by the same role: its work is there.
+  const again = serve(configFile, sessionDir, 'implementer');
+  assert.deepEqual(said(await again.ask('tools/call', call('read_file', { path: 'a.txt' }))), { text: 'one', isError: false });
+  assert.equal((await again.close()).code, 0);
+
+  // By another role: refused, before anything is opened.
+  const other = spawnSync(process.execPath, [CLI, 'mcp', 'serve', '--config', configFile, '--dir', sessionDir, '--role', 'reader'], { cwd: root, env: ENV, encoding: 'utf8', input: '' });
+  assert.equal(other.status, 1);
+  assert.equal(other.stdout, '');
+  assert.match(other.stderr, /made by fwa mcp serve for role "implementer"/);
+});
+
+test('29.3, S6: a role served over MCP is contained: its path rules refuse a write, and its programs reach neither the network nor the host\'s files', async () => {
+  const directory = tempDirectory('mcp-serve-contained');
+  const configFile = config(directory);
+
+  const reader = serve(configFile, join(directory, 'reader'), 'read-only-writer');
+  const refused = said(await reader.ask('tools/call', call('write_file', { path: 'x.txt', content: 'x' })));
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /\/workspace/);
+  assert.equal((await reader.close()).code, 0);
+
+  const runner = serve(configFile, join(directory, 'runner'), 'test-runner');
+  const program = said(
+    await runner.ask(
+      'tools/call',
+      call('run_code', {
+        code: `const out = [];
+for (const [name, run] of [["fetch", () => fetch("https://example.com")], ["process", () => process.env], ["require", () => require("node:fs")]]) {
+  try { await run(); out.push(name + ": ALLOWED"); } catch { out.push(name + ": denied"); }
+}
+console.log(out.join(", "));`,
+      }),
+    ),
+  );
+  assert.match(program.text, /fetch: denied, process: denied, require: denied/);
+  const shell = said(await runner.ask('tools/call', call('shell', { command: 'cat /etc/hostname' })));
+  assert.equal(shell.isError, true);
+  assert.match(shell.text, /no such file or directory: \/etc\/hostname/);
+  const net = said(await runner.ask('tools/call', call('shell', { command: 'curl https://example.com/' })));
+  assert.equal(net.isError, true);
+  assert.equal((await runner.close()).code, 0);
+});
+
+test('29.3, section 28: a served role can work in a named sandbox, whose working tree its other sessions share', async () => {
+  const directory = tempDirectory('mcp-serve-named');
+  const configFile = config(directory);
+  const where = ['--sandbox', 'shared', '--sandboxes', join(directory, 'sandboxes')];
+  const made = spawnSync(process.execPath, [CLI, 'sandbox', 'create', 'shared', '--sandboxes', join(directory, 'sandboxes'), '--config', REALM], { cwd: root, env: ENV, encoding: 'utf8', timeout: 120_000 });
+  assert.equal(made.status, 0, made.stderr);
+  try {
+    const writer = serve(configFile, join(directory, 'writer'), 'implementer', where);
+    assert.deepEqual(said(await writer.ask('tools/call', call('write_file', { path: 'shared.txt', content: 'left for the reader' }))), { text: 'added /workspace/shared.txt', isError: false });
+    assert.equal((await writer.close()).code, 0);
+    const reader = serve(configFile, join(directory, 'reader'), 'reader', where);
+    assert.deepEqual(said(await reader.ask('tools/call', call('read_file', { path: 'shared.txt' }))), { text: 'left for the reader', isError: false });
+    assert.equal((await reader.close()).code, 0);
+  } finally {
+    spawnSync(process.execPath, [CLI, 'sandbox', 'stop', 'shared', '--sandboxes', join(directory, 'sandboxes')], { cwd: root, env: ENV, encoding: 'utf8', timeout: 120_000 });
+  }
+});
+
+test('29.3: a role that holds spawn, and a command line without a role, are refused, and nothing is written to standard output', () => {
+  const directory = tempDirectory('mcp-serve-refused');
+  const configFile = config(directory);
+  const lead = spawnSync(process.execPath, [CLI, 'mcp', 'serve', '--config', configFile, '--dir', join(directory, 'lead'), '--role', 'lead'], { cwd: root, env: ENV, encoding: 'utf8', input: '' });
+  assert.equal(lead.status, 1);
+  assert.equal(lead.stdout, '');
+  assert.match(lead.stderr, /role "lead" holds spawn and spawn_workflow/);
+
+  const missing = spawnSync(process.execPath, [CLI, 'mcp', 'serve', '--config', configFile, '--dir', join(directory, 'x')], { cwd: root, env: ENV, encoding: 'utf8', input: '' });
+  assert.equal(missing.status, 2);
+  assert.equal(missing.stdout, '');
+  assert.match(missing.stderr, /needs --role <role>/);
+
+  const unknown = spawnSync(process.execPath, [CLI, 'mcp', 'serve', '--config', configFile, '--dir', join(directory, 'x'), '--role', 'nobody'], { cwd: root, env: ENV, encoding: 'utf8', input: '' });
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /no role "nobody"/);
+});

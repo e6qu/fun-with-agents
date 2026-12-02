@@ -1,0 +1,163 @@
+// `fwa mcp serve`: this agent's tools for another agent, over MCP on standard
+// input and output (29.3, I3). The other agent's model chooses the calls;
+// this process checks each one against one declared role's policy, hooks and
+// bounds, runs it in the session's sandbox, and writes it to the session's
+// log. The session is an ordinary one: `fwa log` reads it.
+//
+// The role is given on the command line and replaces the configuration's
+// root role for this session. A session made by `mcp serve` keeps its role:
+// it is written in the session directory, and a different one is refused.
+
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import process from 'node:process';
+import { createInterface } from 'node:readline';
+import { parseArgs } from 'node:util';
+import { none, some } from '@fwa/core';
+import type { Option } from '@fwa/core';
+import { configuredEvaluation } from '../evaluation/evaluators.ts';
+import type { HarnessLauncher } from '../evaluation/local.ts';
+import type { RuntimeHost } from '../hosts/runtime-host.ts';
+import { McpBridge } from '../mcp/mcp-bridge.ts';
+import { McpStdioServer } from '../mcp/mcp-stdio-server.ts';
+import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
+import type { NamedSandbox } from '../sandbox/sandbox-client.ts';
+import { parseSessionConfig } from '../session/assemble-session.ts';
+import { openNodeSession, openNodeSessionInSandbox } from '../session/open-session.ts';
+import type { NodeSessionOptions } from '../session/open-session.ts';
+import { silentTelemetry } from '../session/ports.ts';
+import { describeStop } from './cli-main.ts';
+import { INTEROP_USAGE, parsedArguments } from './usage.ts';
+
+/** The file in a session directory that names the role `mcp serve` made the session with. */
+const ROLE_FILE = 'mcp-serve-role';
+
+/** Tools that start another agent, which would need a model to run: a role holding one is not served. */
+const SPAWNING = ['spawn', 'spawn_workflow'];
+
+/**
+ * The configuration with `role` as its root role. Every other check is the
+ * configuration's own, made when the session opens; these are said first
+ * because the messages they give are clearer here.
+ */
+export function servedConfig(configText: string, role: string): string {
+  const raw: unknown = JSON.parse(configText);
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('the configuration is not a JSON object');
+  const config = parseSessionConfig(configText);
+  const found = config.roles.find((candidate) => candidate.name === role);
+  if (found === undefined) throw new Error(`--role: the configuration has no role "${role}"; it has ${config.roles.map((candidate) => `"${candidate.name}"`).join(', ')}`);
+  const spawning = found.tools.filter((tool) => SPAWNING.includes(tool));
+  if (spawning.length > 0) throw new Error(`--role: role "${role}" holds ${spawning.join(' and ')}, and fwa mcp serve has no model to run a child agent with; serve a role without it`);
+  return JSON.stringify({ ...raw, rootRole: role });
+}
+
+/** Refuses a session directory made for another role, or made by another command. */
+function checkRole(directory: string, role: string): void {
+  const file = join(directory, ROLE_FILE);
+  if (existsSync(file)) {
+    const recorded = readFileSync(file, 'utf8').trim();
+    if (recorded !== role) throw new Error(`the session in ${directory} was made by fwa mcp serve for role "${recorded}"; serve it with --role ${recorded}, or use a new directory`);
+    return;
+  }
+  if (existsSync(join(directory, 'session.sqlite'))) throw new Error(`the session in ${directory} was not made by fwa mcp serve; use a new directory`);
+}
+
+function recordRole(directory: string, role: string): void {
+  const file = join(directory, ROLE_FILE);
+  if (existsSync(file)) return;
+  // Written whole or not at all: a crash between the two leaves no half-written role.
+  writeFileSync(`${file}.tmp`, `${role}\n`);
+  renameSync(`${file}.tmp`, file);
+}
+
+interface ServeLine {
+  readonly config: string;
+  readonly directory: string;
+  readonly role: string;
+  readonly sandbox: Option<NamedSandbox>;
+}
+
+function parseLine(args: readonly string[]): { readonly kind: 'Help' } | { readonly kind: 'Wrong'; readonly reason: string } | { readonly kind: 'Line'; readonly line: ServeLine } {
+  const parsed = parsedArguments(() =>
+    parseArgs({
+      args: [...args],
+      allowPositionals: true,
+      options: {
+        help: { type: 'boolean', short: 'h' },
+        config: { type: 'string' },
+        dir: { type: 'string' },
+        role: { type: 'string' },
+        sandbox: { type: 'string' },
+        sandboxes: { type: 'string' },
+      },
+    }),
+  );
+  if (!parsed.ok) return { kind: 'Wrong', reason: parsed.error };
+  const { values, positionals } = parsed.value;
+  if (values.help === true || positionals[0] === 'help') return { kind: 'Help' };
+  if (positionals[0] !== 'serve') return { kind: 'Wrong', reason: positionals[0] === undefined ? 'it needs the command: serve' : `there is no command "mcp ${positionals[0]}"` };
+  if (positionals.length > 1) return { kind: 'Wrong', reason: `\`mcp serve\` takes no arguments; it was given "${positionals.slice(1).join(' ')}"` };
+  if (values.config === undefined) return { kind: 'Wrong', reason: '`mcp serve` needs --config <file>' };
+  if (values.dir === undefined) return { kind: 'Wrong', reason: '`mcp serve` needs --dir <session directory>' };
+  if (values.role === undefined || values.role === '') return { kind: 'Wrong', reason: '`mcp serve` needs --role <role>' };
+  if ((values.sandbox === undefined) !== (values.sandboxes === undefined)) return { kind: 'Wrong', reason: '--sandbox <name> and --sandboxes <directory> go together: give both, or neither' };
+  if (values.sandbox !== undefined) {
+    const problem = sandboxNameProblem(values.sandbox);
+    if (problem.kind === 'Some') return { kind: 'Wrong', reason: problem.value };
+  }
+  const sandbox = values.sandbox !== undefined && values.sandboxes !== undefined ? some({ name: values.sandbox, sandboxes: values.sandboxes }) : none;
+  return { kind: 'Line', line: { config: values.config, directory: values.dir, role: values.role, sandbox } };
+}
+
+/** Runs `fwa mcp` with the arguments after its name, until the client closes standard input. Returns the exit code. */
+export async function mcpCommand(host: RuntimeHost, harness: HarnessLauncher, args: readonly string[]): Promise<number> {
+  const parsed = parseLine(args);
+  if (parsed.kind === 'Help') {
+    process.stderr.write(`${INTEROP_USAGE}\n`);
+    return 0;
+  }
+  if (parsed.kind === 'Wrong') {
+    // Standard output belongs to the protocol, even for a mistake.
+    process.stderr.write(`fwa mcp: ${parsed.reason}\n\n${INTEROP_USAGE}\n`);
+    return 2;
+  }
+  const { line } = parsed;
+  const configText = servedConfig(readFileSync(line.config, 'utf8'), line.role);
+  checkRole(line.directory, line.role);
+
+  const bridge = new McpBridge({ describeStop });
+  const options: NodeSessionOptions = {
+    host,
+    directory: line.directory,
+    session: 'main',
+    configText,
+    environment: process.env,
+    fetch: globalThis.fetch,
+    providers: bridge.providers(),
+    evaluation: configuredEvaluation(parseSessionConfig(configText), { harness, environment: process.env, now: () => Date.now() }),
+    telemetry: silentTelemetry,
+    notify: bridge.notify,
+    diagnostics: (text) => process.stderr.write(text),
+  };
+  const opened = line.sandbox.kind === 'Some' ? await openNodeSessionInSandbox(options, line.sandbox.value) : await openNodeSession(options);
+  recordRole(line.directory, line.role);
+  bridge.attach(opened.session);
+
+  const identity = { name: 'fwa', version: '0.1.0' };
+  const instructions = `The tools of role "${line.role}" of an fwa session. Each call is checked against that role's policy and recorded in the session's log; a call the policy refuses comes back as an error that says why.`;
+  const server = new McpStdioServer(bridge, identity, instructions, (text) => process.stdout.write(text));
+  process.stderr.write(`fwa mcp serve: role "${line.role}", session in ${line.directory}\n`);
+
+  const lines = createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY });
+  lines.on('line', (text) => server.receive(text));
+  await new Promise<void>((resolve) => {
+    lines.once('close', resolve);
+    process.once('SIGINT', () => lines.close());
+    process.once('SIGTERM', () => lines.close());
+  });
+  // The client has gone: a call still running is stopped as a user's stop does, and the session closes.
+  bridge.stopAll();
+  await server.settled();
+  await opened.workspace.terminate();
+  return 0;
+}

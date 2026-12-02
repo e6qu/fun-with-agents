@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   InjectedData,
   MailBody,
@@ -41,6 +41,7 @@ import type {
   SessionId,
   StateMaterial,
   StopReason,
+  ToolDefinition,
   ToolInvocation,
   ToolRunOutcome,
   WorkspacePath,
@@ -604,6 +605,12 @@ export class Session {
 
   stateOf(actor: ActorId): AgentState {
     return this.agent(actor).runner.state;
+  }
+
+  /** The tools an agent's next model request offers it, as the core builds them: what `fwa mcp serve` lists to its client (29.3). */
+  toolsOffered(actor: ActorId): readonly ToolDefinition[] {
+    const agent = this.agent(actor);
+    return toolDefinitions(agent.parameters, agent.runner.state.loadedTools);
   }
 
   /** A workflow's own record: its node states (G1, 21.1). */
