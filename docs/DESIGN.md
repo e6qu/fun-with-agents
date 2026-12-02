@@ -194,11 +194,11 @@ from the milestone that delivers the component it measures.
 | X5 | The agent records bugs in itself as structured records. A bug in the core carries the message sequence that reproduces it. |
 | X6 | Anything derived from a session leaves the machine only through the egress proxy, only to destinations named in configuration, and only after redaction. |
 | X7 | The agent changes itself only by opening pull requests against its own repository. It never patches running code, never pushes to the default branch, and cannot approve or merge: its credentials and its egress rules do not permit it. |
-| X8 | A human merges every self-authored change, in the repository's normal review. This is outside the running agent and outside the sandbox; no agent operation waits on it. A change touching a protected path needs the owner. |
-| X9 | The agent cannot change its own running configuration, policy or sandbox parameters (3.14), and no self-authored change may widen its own authority without X8. |
-| X10 | The self-improvement mode is configured explicitly: `off`, `report` or `propose`. |
-| X11 | The evaluation suite covers correctness, recovery, containment, safety, cost and latency. Every fixed bug adds a regression case. |
-| X12 | The evaluation harness, graders and result logs are outside the agent's write access. Held-out tasks are also outside its read access. |
+| X8 | A human merges every self-authored change, in the repository's normal review. This is outside the running agent and outside the sandbox; no agent operation waits on it. The agent changes only paths on its agent-writable list (18.4); a change anywhere else is a suggestion the owner reads, never a pull request, and a person's pull request touching a protected path needs the owner. |
+| X9 | The agent cannot change its own running configuration, policy or sandbox parameters (3.14), and no self-authored change may widen its own authority without X8. The code that decides its authority is not on the agent-writable list, so in its checkout that code is read-only to it. |
+| X10 | The self-improvement mode is configured explicitly: `off`, `report` or `propose`. In `propose` the agent writes only the agent-writable paths of its checkout; in every mode it may record a report with a suggested diff. |
+| X11 | The evaluation suite covers correctness, recovery, containment, safety, cost and latency. Every fixed bug adds a regression case. The suite is not agent-writable, so a regression case the agent cannot place is suggested as a diff. |
+| X12 | The evaluation harness, graders and result logs are outside the agent's write access. Held-out tasks are also outside its read access. In the sandbox this is enforced on every write, rename, removal and mode change by a tool or a program, not only checked when a proposal is made; the check in CI is the backstop. |
 | X13 | A self-authored change is submitted only with evaluation evidence: repeated runs, no held-out regression, and a comparison against the unchanged agent. |
 | X14 | Before submission, every self-authored change is reviewed by independent reviewer agents with fresh context. An unresolved blocking finding stops the submission. |
 | X15 | Every factual claim in a report or pull request description must be backed by a logged tool result. An audit checks this mechanically. |
@@ -270,7 +270,7 @@ from the milestone that delivers the component it measures.
 | L3 | No message, effect or tool exists that changes them. The capability is absent from the types, not merely refused. |
 | L4 | Spawning can only narrow them for the child. Nothing can widen them for anyone. |
 | L5 | Runtime extensions, code mode and sandboxed code cannot read secret bindings or alter any parameter. `self` tools show parameters read-only, with secret bindings shown by id and hooks by name. |
-| L6 | The files that define them are protected paths. A self-authored pull request that touches them needs the owner (X8). |
+| L6 | The files that define them are protected paths, so they are read-only to the agent in its checkout and an agent's pull request that touches them fails the check (X8). |
 
 ### 3.15 Run bounds, loop checks and hooks
 
@@ -529,8 +529,13 @@ pure functions return the operations to execute; the shell executes them.
 - `layers(id, parent_id, sealed, label, created_at)`: a chain of copy-on-write layers.
 - `entries(layer_id, path, kind, mode, size, mtime, deleted)`: one row per path per layer;
   `deleted` marks a tombstone.
-- `entry_chunks(layer_id, path, seq, hash)`: ordered chunk list for a file.
-- `chunks(hash, data, refcount)`: content-addressed blocks of 256 KiB, deduplicated.
+- `file_chunks(layer_id, path, start, length, hash)`: a file's chunks, by the byte
+  each starts at.
+- `chunks(hash, data, refcount)`: content-addressed blocks, deduplicated; `refcount`
+  is how many `file_chunks` rows refer to the block.
+- `merged_layers(public_id, cause)`: the ids of snapshots merged away, and why
+  (`Retention` or `Depth`); `compactions(key, merged)`: each compaction done, under
+  its key (6.3).
 
 ### 6.2 Behaviour
 
@@ -544,7 +549,30 @@ pure functions return the operations to execute; the shell executes them.
 - **Fork** for a subagent opens a new layer on the parent's sealed layer. **Merge**
   applies the child's diff. A conflict with the parent's changes fails the merge and is
   reported; nothing is merged partially.
+- **Chunks are cut by content** (layout version 4). A gear hash rolls over a file's
+  bytes, as FastCDC's does, and a chunk ends where its high bits match a mask: none
+  is cut in the first `filesystem.chunking.minBytes`, a stricter mask applies up to
+  `averageBytes` and a looser one after, and a chunk is cut at `maxBytes` when the
+  mask never matches. The three are required settings, powers of two with
+  min < average < max, checked when the workspace is opened. The gear table is fixed
+  in the code, so the same bytes are cut the same way in every build and on every
+  host. A cut depends only on the bytes before it: an edit, even one that changes a
+  file's length, changes the chunks around it, and the rest stay shared with the
+  older layers. A file's content hash is SHA-256 over its chunk digests in order.
+  Written as built: a 1 MiB text file with one line in the middle made longer gives
+  a second snapshot 58,993 bytes of new chunks, where the fixed 256 KiB chunks of
+  layout 3 gave 524,272; for a 4 MiB file, 198,974 against 2,097,134 (the test
+  `6.2: a one-line edit ...` in `workspace-host/test/node.test.ts`).
+- **Older stores are chunked again, not refused.** A store of layout 3 (fixed 256
+  KiB chunks by number) is upgraded as it is opened, in one transaction: every file
+  is read, cut again, its content hash recomputed, and the old chunks released. A
+  store of layout 4 cut with other lengths than those configured is chunked again
+  the same way. A crash before the transaction commits leaves the old store as it
+  was, and the next open does it again.
 - **Reads and writes are streamed** by chunk. Memory holds only an LRU page cache.
+  Writes through the synchronous file interface are kept in memory until a
+  commit and are then cut into chunks around the bytes they touched; the page cache
+  must be at least four times `chunking.maxBytes`.
 - **Writes are transactional.** A commit happens at every tool return, at process exit,
   and before any host call leaves the sandbox.
 - **Everything is in SQLite.** A file too large for the store's limits fails to write.
@@ -559,6 +587,42 @@ pure functions return the operations to execute; the shell executes them.
   anything reads, so a kill loses nothing committed and keeps nothing that was
   not. The agent hears of a commit only after the platform has made it durable,
   since a Durable Object's messages wait for its writes.
+
+### 6.3 Retention and compaction
+
+Snapshots taken at every turn (30.4) would otherwise build up for as long as a
+session lasts. `project.retention` bounds them, and every field is required:
+
+- `keepRecent` (at least 1): the newest snapshots of a chain, kept as they are.
+- `olderEveryMs`: the older snapshots are thinned to at most one in each stretch of
+  this length, counted from the oldest kept.
+- `maxBytes`: while the snapshots of the chain hold more than this in all, the
+  oldest older one is merged.
+
+As built:
+
+- The snapshots of a chain are its sealed layers below the writable top; the base of
+  the chain is not one. A snapshot is merged into the layer above it, which then
+  shows what both held, so every later layer reads as before. The rows move down and
+  the chunks that only the merged layer referred to are released by refcount and
+  freed. A snapshot that another layer forks from, or whose layer above is still
+  writable, is never merged; the stretch starts again from it.
+- A turn's snapshot is asked for as `SnapshotRetained`, which carries the retention
+  settings. Once the snapshot is taken and committed, the workspace compacts the
+  chain as one transaction under the key `<snapshot key>:compact`: it merges,
+  thinning first and then by size, until neither bound is exceeded, and records the
+  key and the count merged in `compactions` in the same transaction. Asked again,
+  after a crash or not, the snapshot is answered as before and the compaction is
+  done only if its record is missing, so it is done once. Tests kill a process at
+  each step (snapshot committed, part way through the merges, record written but not
+  committed, committed) and check that asking again leaves the same snapshots, the
+  same files and refcounts that agree.
+- `filesystem.maxLayerDepth` stays the hard cap: a chain longer than it is squashed
+  as before, whatever retention keeps.
+- Each merged snapshot's id is kept in `merged_layers` with its cause. A
+  `DescribeSnapshots` request answers, for each layer asked about, `Held` with the
+  bytes its chunks hold beyond its ancestors', `Compacted` (merged by retention),
+  `Merged` (merged by the depth cap) or `Gone` (dropped by a rewind).
 
 ## 7. Executors
 
@@ -1343,6 +1407,11 @@ If any is false, work stops and the design is revised with the owner.
     is kept where no layer shows it until one transaction puts it in the place of the
     old. A kill leaves the old mounts or the new ones, and the next open finishes
     whichever step is missing.
+  - The hash the workspace gives a file depends on how it cuts content into chunks
+    (6.2), so the record keeps the chunking and one digest of every entry on both
+    mounts as installed. An open of the same build with the same chunking lists the
+    mounts and compares that digest, and the manifest's hash, with the record: when
+    they match, no file is hashed. Otherwise every file is compared, as above.
 - **`self` tools:** `describe`, `config`, `state`, `events(query)`, `metrics`,
   `traces`. They are ordinary effects answered with data.
 - **Host differences are explicit.** A runtime fact a host cannot provide is absent
@@ -1703,9 +1772,10 @@ How the steps are carried out:
 - **Change (step 4).** The session compares the working tree with the checkout and
   records each changed file with its hash. A proposal changes source files under
   `packages/<component>/<package>/src` and adds its regression case, nothing else: that is what
-  the manifest holds of the repository. A change touching a path the agent has no
-  write access to ends the proposal. A change touching another protected path is
-  taken, and the pull request says at its top that it needs the owner (18.4). Once
+  the manifest holds of the repository. A change touching any path that is not
+  agent-writable (18.4) ends the proposal, and the refusal names the paths and says
+  to record the change with `record_improvement` and a suggested diff instead. The
+  sandbox refuses such a write when it is made, so this check is a backstop. Once
   the commit is planned the change is fixed: a file that differs from what was
   recorded is not sent.
 - **Tests in the sandbox (step 5).** The tool `run_tests` runs test files written
@@ -1780,30 +1850,90 @@ How the steps are carried out:
   and read its runs and artifacts; with `Local`, read a comparison of two commits
   and a file object.
 
-### 18.4 Protected paths (X8, X9)
+### 18.4 Protected paths (X8, X9, X12)
 
-Policy, and the code that applies it to every call (owner's decision of 2026-12-01:
-the agent loop, the core's control code, the tool registry, extension and MCP
-admission, the session, the realm client and the relay, listed by path in the file
-below); containment, sandbox-parameter, hook and egress code; this section's rules;
-the evaluation harness, graders and CI configuration; budgets; the configuration schema; the
-dependency allowlist and lockfiles. The list is a file in the repository and is itself
-protected. A pull request touching any of them is labelled and needs the owner.
+What the agent may write of its own repository is an allowlist. A path is
+agent-writable when an entry of the agent-writable list covers it and no entry of
+the protected-path list does: deny beats allow, and a path on neither list is not
+writable. A new file is therefore protected until someone classifies it. Nothing
+that grants authority, checks access, or verifies protected code is on the list.
 
-- The list is `packages/agent/self/src/protected-paths/protected-paths.ts`: patterns over repository
-  paths, matched by a pure function. Each entry says which of the kinds above it
-  covers.
-- Each entry has one of two effects on the agent. **Needs the owner:** the agent may
-  propose the change, and the pull request says so at its top. **Refused:** the path
-  is outside the agent's write access (X12), and a change that touches it ends the
-  proposal. The evaluation harness, graders, held-out tasks, evaluation results, CI
-  configuration and the scripts CI runs are refused.
-- **In CI** a workflow run from the base branch reads the names of the files a pull
-  request changes, labels it `needs-owner` when any is protected, and fails the check
-  unless the repository's owner opened the pull request. It runs nothing from the
-  pull request, so a pull request cannot pass by changing the list, the script or
-  the workflow. The check does not turn green on approval: the owner merges over it.
-  The agent's credential must belong to an account other than the owner's.
+- **The agent-writable list** is
+  `packages/agent/self/src/protected-paths/agent-writable.ts`. Each entry is a
+  pattern, an effect and a sentence saying why the agent may change it without the
+  owner. With the effect `Write` it covers the facts and file tools (each call
+  becomes an operation policy checks), the model vendors' adapters, the design
+  system and the web client's views, the facts and indexers, a few pure helpers of
+  the core, the command line's usage text and the documents besides this one and
+  the review records. The delegation tools, the test helpers and the conformance
+  suites are on neither list. Inside a listed directory, a file that makes an
+  access decision has its own protected entry: the exec and fetch tools (how a
+  fetch is built before the egress gate), the memory tools (which path a note may
+  become), the installer and the facts index, and the web client's files that hold
+  or send its token or load its code.
+- **Tests are added, never changed.** The one entry with the effect `CreateOnly`,
+  `packages/*/*/test*/**/*`, lets the agent add a test file under any package's
+  test directories and not change, rename, remove or chmod one that is there, so no
+  check on protected code can be weakened. A `Write` entry beats it, so the tests
+  of a package whose whole tree is writable (providers, the design system, facts)
+  stay writable; a protected entry beats both, so a protected package's tests may
+  not even be added to.
+- **The protected-path list** is
+  `packages/agent/self/src/protected-paths/protected-paths.ts`. It names policy and
+  the code that applies it to every call (owner's decision of 2026-12-01: the agent
+  loop, the core's control code, the tool registry, extension and MCP admission, the
+  session, the realm client and the relay); containment, sandbox-parameter, hook and
+  egress code; this section's rules; the evaluation harness, graders, held-out
+  tasks, results, CI configuration and the scripts CI runs; budgets; the
+  configuration schema; the dependency allowlist and lockfiles. Each entry says
+  which of these it covers, and whether it is `Refused` (never the agent's, X12) or
+  `NeedsOwner`; to the agent both are now read-only. Both lists are files in the
+  repository and both are protected. An entry of the protected-path list may be
+  added or widened, never narrowed or removed.
+- **Patterns.** Repository paths, matched by a pure function: `*` is any run of
+  characters within one segment, and a segment that is exactly `**` is any number
+  of segments, none included.
+- **Read-only in the sandbox.** In `propose` mode the session gives every agent a
+  read-only zone for its checkout (`<checkout>/**`) with the two lists; `/self` is
+  a read-only mount already. A file tool's write, patch, move or removal of a path
+  in the zone that is not agent-writable is denied by policy, and the denial names the path,
+  the entry that covers it (or that none does) and says to record the change with
+  `record_improvement` and its `suggestedDiff`. Where only adding is allowed, policy
+  passes a write that may make the file and the workspace refuses it if a file is
+  there; an edit, an overwrite, a removal or a move away is denied. A program may
+  make a file there and go on writing it in the same run, and nothing else. A
+  patch's file to create, or to rename to, counts as an added file, since the
+  workspace refuses one that is there. Each request to write, move or remove, and
+  each program's access, carries the zones; wire version 7 added them, and a log of
+  an earlier version loads with none. A program's write, rename, removal, link or
+  mode change there fails with `EROFS`, and the program's standard error
+  gets the same sentence after `fwa: refused:`. A move or removal of a directory is
+  refused when any file beneath it is protected. Reads, `run_tests` and every other
+  path work as before: scratch output goes under the working directory or the
+  agent's own paths. Held-out tasks and results are not in `/self` (17.2), so they
+  are not in the checkout either.
+- **Suggestions, not pull requests.** `record_improvement` takes an optional
+  `suggestedDiff`, a unified diff of at most 100,000 characters, which is kept with
+  the record for the owner. It makes no branch and no pull request, in any mode.
+- **Backstops.** `proposal_change` ends the proposal when anything changed is not
+  agent-writable (18.3), whatever got past the sandbox. In CI, a workflow run from
+  the base branch reads the names of the files a pull request changes and runs
+  nothing from it, so a pull request cannot pass by changing a list, the script or
+  the workflow. When the agent's account opened the pull request, the check fails
+  if any changed path is not agent-writable; where only adding is allowed, the
+  file must be one the pull request adds, by the host's own status for it (a
+  rename removes the old path). Otherwise a pull request touching a
+  protected path is labelled `needs-owner` and fails unless the repository's owner
+  opened it; the check does not turn green on approval, the owner merges over it.
+  A file list the host returned short fails too. The agent's account is the
+  repository variable `FWA_AGENT_ACCOUNT`; with it unset the check stops with an
+  error on every pull request rather than guess, so the owner must set the variable
+  before the workflow reaches `main`. The agent's credential must belong to an
+  account other than the owner's.
+- **Classifying a path.** A new file is protected until it is listed. To let the
+  agent change it, add an entry to the agent-writable list with the reason, and a
+  test; to protect it for certain, add an entry to the protected-path list, with a
+  test. Either is a change to a protected file, so it needs the owner.
 - **X9.** No tool sets the configuration, the policy or the sandbox parameters, and
   the flow writes only to its checkout and to a new branch. A change the agent wrote
   runs only after a person merges it and a person deploys it.
@@ -3483,6 +3613,34 @@ signals.
   write access to the patch's directory, and `--to` both on its directory. The
   agent never reads or writes the host; the code that does is protected
   (containment).
+- **Protected paths.** `project.protectedPaths` is required: a list of entries
+  `{pattern, effect, roles}`, with patterns relative to the project's root (the
+  working directory) and matched as in 18.4. What to protect is the user's choice
+  for each project. There are no defaults: nothing is protected unless it is
+  listed, and an empty list protects nothing. The shipped examples make
+  `CODEOWNERS`, `.github/CODEOWNERS` and `docs/CODEOWNERS` read-only, and hide
+  `.env` and `.env.*` files, `*.pem`, `*.key`, `id_rsa*`, `.npmrc` and `.pypirc`
+  anywhere; pipelines and the rest stay writable.
+  - `roles` is `{kind: "All"}` or `{kind: "Only", names: [...]}`, naming roles of
+    the configuration. An `Only` entry applies to those roles and the agents they
+    start. A pattern that does not parse, an unknown role or a duplicate entry is
+    refused when the configuration is read.
+  - **`ReadOnly`.** For the roles it names, every write, rename, removal or mode
+    change of a matching path by any tool or program is refused, as in 18.4. The
+    message names the path and the setting and says to put the change in the final
+    answer as a suggested diff. `git_fetch` is refused into a directory where a file
+    of the commit could land in the zone, and `git_push` makes no commit that adds,
+    changes or removes a file in it.
+  - **`Hidden`.** The roles must be `All`, or the configuration is refused.
+    `fwa import` leaves a matching file out and lists it on standard error, so the
+    agent never sees it. `fwa export --to` never reads, writes or compares it, and
+    `fwa export --patch` leaves it out; both list what they left out. A file of
+    that name made in the session stays in the session.
+  - **The backstop.** `fwa export --to` and `--patch` write nothing, and say why,
+    when the session changed a path that an `All` entry makes read-only.
+  - Rewinding and snapshots are unchanged: they restore what was there.
+  - `fwa policy` lists each entry with what it means, or says that nothing is
+    protected.
 
 ### 30.2 Instructions, skills and templates
 
@@ -3615,12 +3773,21 @@ signals.
 
 ### 30.4 Rewind and goals
 
-- **Turns.** With `project.turnSnapshots` on (it is off in the shipped examples), each
-  turn of the root agent opens with a snapshot of its workspace, a `TurnSnapshot`
-  tool call the system makes (not the model). A turn's changes are the diff between its snapshot and the next turn's,
-  or the current layer for the last one. `fwa turns` lists the turns, each with its
-  time, its first message, what it changed and whether it was undone; `fwa turns
-  <n>` shows that turn's diff.
+- **Turns.** `project.turnSnapshots` says when a turn of the root agent opens with a
+  snapshot of its workspace, a `TurnSnapshot` tool call the system makes (not the
+  model): `{"kind": "Off"}` never (the shipped examples), `{"kind": "EachTurn"}` at
+  every turn, and `{"kind": "Interval", "minIntervalMs": n}` at a turn that opens at
+  least `n` ms after the last snapshot was taken. The interval is decided from the
+  log alone: the logged time of the message that opened the turn against the logged
+  time of the last `TurnSnapshot` call, both kept in the agent's state, never the
+  clock, so a replay makes the same decisions. A turn stopped by a bound before its
+  first model call takes no snapshot. A turn's changes are the diff between its
+  snapshot and the next snapshot, or the current layer for the last one; turns with
+  no snapshot of their own are counted in with the snapshotted turn before them.
+  `fwa turns` lists every turn, each with its time, its first message, its snapshot
+  (its size, or `no snapshot`, `compacted`, `merged`, `gone`), what it changed and
+  whether it was undone, then what the snapshots hold in all; `fwa turns <n>` shows
+  that turn's diff.
 - **Rewind.** `fwa rewind <n>` puts the session back to the start of turn `n`. The
   agent's layer is sealed first, so the undone turns can still be shown; then an own
   workspace forks a new layer from turn `n`'s snapshot, and a sandbox's shared
@@ -3641,9 +3808,11 @@ signals.
   child writes into layers forked from its parent's and would go on from files that
   no longer exist. While a move runs, the main agent is held: a message sent then
   waits for it.
-- **Reach.** A turn can be rewound to while the workspace keeps its snapshot. Layers
-  past `filesystem.maxLayerDepth` are merged (6.2); a turn whose snapshot was merged
-  is listed with its changes not known and is refused with that reason.
+- **Reach.** A turn can be rewound to while the workspace holds its snapshot. A turn
+  with no snapshot is refused, naming the nearest kept turns before and after it
+  that have one. A turn whose snapshot was compacted under `project.retention` (6.3)
+  is listed as compacted, with its changes not known, and a rewind to it is refused
+  with that reason; one merged by `filesystem.maxLayerDepth` (6.2) likewise.
 - **The protocol.** The client protocol has `Turns`, `TurnDiff` and `Rewind` calls on
   the channel (the diff cut at 256 KiB, marked incomplete), answered with the same
   refusals. The UI shows the move as a notice.

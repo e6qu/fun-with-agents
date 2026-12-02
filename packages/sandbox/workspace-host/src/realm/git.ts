@@ -15,8 +15,8 @@
 // snapshots, forks and merges as installed packages do. It is found by the
 // directory's path, so a directory that is moved is no longer known.
 
-import { WorkspacePath, hashText, none, some } from '@fwa/core';
-import type { EntryInfo, FsError, LayerId, Sha256, SyncFs } from '@fwa/core';
+import { WorkspacePath, hashText, none, protectedChange, some } from '@fwa/core';
+import type { EntryInfo, FsError, LayerId, ProtectedZone, Sha256, SyncFs } from '@fwa/core';
 import { encodeJsonBytes, parseJsonBytes } from '@fwa/codec';
 import {
   commitMessage,
@@ -363,6 +363,29 @@ function build(view: SyncFs, directory: WorkspacePath, known: readonly Snapshot[
   return fine({ tree: root.value.id, files, trees, blobs });
 }
 
+/**
+ * The first file a commit of `files` on top of `parent` would add, change or
+ * remove inside a read-only zone (18.4, 30.1), as a failure; none when there is
+ * none. The filesystem refuses such a change when it is made; this is the
+ * backstop, so that a push never carries one.
+ */
+function protectedInCommit(directory: WorkspacePath, zones: readonly ProtectedZone[], parent: Snapshot, files: readonly TreeFile[]): RealmFailure | undefined {
+  if (zones.length === 0) return undefined;
+  const key = (file: TreeFile): string => (file.kind === 'File' ? `${file.mode} ${file.id}` : `submodule ${file.id}`);
+  const before = new Map(parent.files.map((file) => [file.path, key(file)]));
+  const after = new Map(files.map((file) => [file.path, key(file)]));
+  // A file the parent does not have is added: where a zone lets the agent only add files, that is allowed.
+  const changed: (readonly [string, 'File' | 'NewFile'])[] = [...after].filter(([path, value]) => before.get(path) !== value).map(([path]) => [path, before.has(path) ? 'File' : 'NewFile'] as const);
+  for (const path of before.keys()) if (!after.has(path)) changed.push([path, 'File']);
+  for (const [relative, reach] of changed) {
+    const full = WorkspacePath.parse(`${directory}/${relative}`);
+    if (!full.ok) continue; // the tree's own paths were checked as it was built
+    const found = protectedChange(zones, full.value, reach);
+    if (found.kind === 'Some') return { kind: 'Filesystem', error: { kind: 'ProtectedPath', ...found.value } };
+  }
+  return undefined;
+}
+
 function prepare(fs: GitFs, request: Extract<GitRequest, { kind: 'Prepare' }>): GitReply {
   const view = fs.view(request.layer);
   const record = readRecord(view, request.directory);
@@ -386,6 +409,8 @@ function prepare(fs: GitFs, request: Extract<GitRequest, { kind: 'Prepare' }>): 
   }
 
   const { parent, reuse } = planned.value;
+  const guarded = protectedInCommit(request.directory, request.protected, parent, built.value.files);
+  if (guarded !== undefined) return failed(guarded);
   // A commit made for this same push before is made again exactly, with the time it had then.
   const seconds = reuse.kind === 'Some' ? reuse.value.seconds : Math.floor(request.at / 1000);
   const commitBytes = encodeCommit({ tree: built.value.tree, parents: [parent.commit], author: request.author, committer: request.author, seconds, message: message.value });

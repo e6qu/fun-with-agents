@@ -74,6 +74,39 @@ local cache; fetch them once:
 bash scripts/fetch-test-wheels.sh
 ```
 
+### Classifying a new path
+
+When the agent improves itself (`selfImprovement.mode` `propose`, section 18 of the
+design), it may change a file of this repository only when the agent-writable list
+(`packages/agent/self/src/protected-paths/agent-writable.ts`) covers it and the
+protected-path list (`protected-paths.ts` beside it) does not. A file on neither list
+is protected, so a new file is read-only to the agent until someone classifies it:
+
+- If the agent may change it without the owner, add an entry to the agent-writable
+  list with a sentence saying why that is safe. Only code that cannot widen the
+  agent's authority belongs there: nothing that grants authority, checks access or
+  verifies protected code, so no policy, containment, egress, hooks, budgets,
+  configuration schema, evaluation harness, CI, dependencies, test helpers or
+  conformance suites. Use the effect `CreateOnly` where the agent may add files but
+  not change those that are there, as for tests.
+- In a writable directory, give each file that makes an access decision (a path
+  check, which role may do what, how a request is built before the egress gate,
+  where a credential is kept or sent) its own entry on the protected-path list.
+- If it belongs to one of those, add an entry to the protected-path list saying
+  which, so it stays protected even when a wider writable pattern covers it.
+- Add a test for the new entry (`agent-writable.test.ts` or `protected.test.ts` in
+  `packages/agent/self/test`).
+  Entries of the protected-path list are only added or widened, never narrowed.
+
+Both lists are themselves protected, so a change to either needs the owner. Where the
+agent wants a change it may not make, it records a report with a suggested diff
+(`record_improvement`) for the owner to apply.
+
+The CI check for protected paths (`.github/workflows/protected-paths.yml`) needs the
+repository variable `FWA_AGENT_ACCOUNT`, the account the agent opens pull requests
+with. Set it before the workflow reaches `main`: while it is unset, the check stops
+with an error on every pull request.
+
 ## Running it
 
 ```bash
@@ -114,11 +147,70 @@ node packages/hosts/host-node/src/cli/cli.ts export --patch changes.patch --conf
 node packages/hosts/host-node/src/cli/cli.ts export --to ~/code/app --config examples/config.claude.json --dir ./session
 ```
 
-With `"turnSnapshots": "On"` in the configuration's `project` section (the examples
-have it off), each turn of the session starts with a snapshot of its files. `turns`
-lists the turns with what each changed, `turns <n>` shows that turn's diff, and
-`rewind <n>` puts the files and the conversation back to the start of turn `n`. A
-rewind is refused while a turn, a subagent or a workflow of the session is running:
+Which files of a project the agent may not change, or may not see, is your choice for
+each project, set in `project.protectedPaths`. Nothing is protected unless it is
+listed there. Each entry has a pattern relative to the project's root (`*` within one
+path segment, `**` for any number of segments), an effect and the roles it applies
+to:
+
+- `ReadOnly`: no tool or program of those roles, or of the agents they start, may
+  write, rename, remove or change the mode of a matching file. The agent is told to
+  put the change in its final answer as a suggested diff, and `export` refuses to
+  carry such a change should one get past.
+- `Hidden`: `import` leaves a matching file out and lists it, and `export` never
+  touches it, so the agent never sees it. Its roles must be `{"kind": "All"}`.
+
+The examples protect only the `CODEOWNERS` files and hide secrets (`.env` files,
+keys, `.npmrc`, `.pypirc`); the agent may change pipelines and everything else.
+To lock the CI pipelines against every agent, add:
+
+```json
+{ "pattern": ".github/workflows/**", "effect": "ReadOnly", "roles": { "kind": "All" } }
+```
+
+or let only the lead change them by protecting them from the other roles:
+
+```json
+{ "pattern": ".github/workflows/**", "effect": "ReadOnly", "roles": { "kind": "Only", "names": ["implementer", "reviewer", "reader", "searcher", "test-runner"] } }
+```
+
+`fwa policy --config <file>` lists the protected paths with what each means.
+
+`turnSnapshots` in the configuration's `project` section says when a turn of the
+session starts with a snapshot of its files. The Node-host examples take one when a
+turn starts at least five minutes after the last snapshot; the browser examples take
+none, since that host has no `rewind`. To snapshot every turn, or none:
+
+```json
+"turnSnapshots": { "kind": "Interval", "minIntervalMs": 300000 },
+"turnSnapshots": { "kind": "EachTurn" },
+"turnSnapshots": { "kind": "Off" },
+```
+
+`retention`, in the same section, keeps the snapshots from piling up: the newest
+`keepRecent` are kept as they are, the older ones are thinned to one in each
+`olderEveryMs`, and the oldest are merged while all of them hold more than
+`maxBytes`. The examples keep 8, then one an hour, within 1 GiB:
+
+```json
+"retention": { "keepRecent": 8, "olderEveryMs": 3600000, "maxBytes": 1073741824 },
+```
+
+Files are stored in chunks cut by their content, so a snapshot after a small edit
+stores only the chunks around it. Their lengths are `chunking` in the `filesystem`
+section, in bytes, powers of two with min < average < max:
+
+```json
+"chunking": { "minBytes": 16384, "averageBytes": 65536, "maxBytes": 262144 },
+```
+
+`turns` lists the turns, each with its snapshot's size (or `no snapshot`, or
+`compacted` once retention merged it) and what it changed, then what the snapshots
+hold in all; `turns <n>` shows that turn's diff, and `rewind <n>` puts the files and
+the conversation back to the start of turn `n`. A rewind to a turn without a
+snapshot is refused, naming the nearest turns that have one; a rewind to a compacted
+turn is refused with that reason; and a rewind is refused while a turn, a subagent
+or a workflow of the session is running:
 
 ```bash
 node packages/hosts/host-node/src/cli/cli.ts turns --config examples/config.claude.json --dir ./session

@@ -676,7 +676,7 @@ export class Session {
       const report = { summary: input.summary, expected: input.expected, actual: input.actual, severity: input.severity, component: input.component, reproduction };
       return this.keep(reportedBug(identity, timers.now(), report, 'user', 'user_reported', 'user_reported'));
     }
-    return this.keep(reportedImprovement(identity, timers.now(), { summary: input.summary, rationale: input.rationale, component: input.component, evidence: input.evidence }, 'user', 'user_reported'));
+    return this.keep(reportedImprovement(identity, timers.now(), { summary: input.summary, rationale: input.rationale, component: input.component, evidence: input.evidence, suggestedDiff: none }, 'user', 'user_reported'));
   }
 
   /** 18.1: a record made from a failed evaluation task, as the evaluation suite summarises it. */

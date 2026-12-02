@@ -47,6 +47,7 @@ function tree(): Tree {
     pageCacheBytes: 2 * 1024 * 1024,
     maxFileBytes: 64 * 1024 * 1024,
     maxLayerDepth: 8,
+    chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
   });
   const view = fs.view(root);
   return {
@@ -56,7 +57,7 @@ function tree(): Tree {
       const parents = name.split('/').slice(1, -1);
       parents.forEach((_segment, index) => view.makeDirectory(path(`/${parents.slice(0, index + 1).join('/')}`), 0o755));
       fs.commit();
-      const reply = fs.handle({ kind: 'Write', layer: root, path: path(name), content: textPayload(content), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } });
+      const reply = fs.handle({ kind: 'Write', layer: root, path: path(name), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
       assert.equal(reply.kind, 'Written', `${name} was not written`);
     },
     text: (name) => {

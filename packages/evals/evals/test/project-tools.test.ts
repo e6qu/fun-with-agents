@@ -133,7 +133,7 @@ test('PJ3: images sent with a message and read with read_file are logged by hash
   try {
     const path = WorkspacePath.parse('/workspace/pic.png');
     assert.ok(path.ok);
-    const written = await opened.workspace.fs({ kind: 'Write', layer: mainState(opened).layer, path: path.value, content: { mediaType: OCTET_STREAM, bytes: PNG }, mode: 'Create', guard: { kind: 'Unguarded' } });
+    const written = await opened.workspace.fs({ kind: 'Write', layer: mainState(opened).layer, path: path.value, content: { mediaType: OCTET_STREAM, bytes: PNG }, mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
     assert.equal(written.kind, 'Written');
 
     const tooMany = opened.session.sendWithImages(none, 'Nine.', Array.from({ length: 9 }, () => JPEG), 'Next');

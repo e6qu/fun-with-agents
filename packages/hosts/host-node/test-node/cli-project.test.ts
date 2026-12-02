@@ -1,6 +1,6 @@
 // `fwa import`, `diff`, `export`, `turns` and `rewind` as a user runs them
 // (design 30.1, 30.4), each command its own process, on the shipped example
-// configuration with turn snapshots turned on. Run by Node only: it starts the Node entry point. The model
+// configuration with the turn snapshot setting each test states. Run by Node only: it starts the Node entry point. The model
 // is the far end of the network, scripted (`fake-anthropic.ts`).
 
 import assert from 'node:assert/strict';
@@ -16,11 +16,11 @@ const CLI = resolve(root, 'packages/hosts/host-node/src/cli/cli.ts');
 const FAKE = resolve(import.meta.dirname, 'fake-anthropic.ts');
 const EXAMPLE = resolve(root, 'examples/config.claude.json');
 
-/** The shipped example with each turn snapshotted, which a user turns on to rewind (30.4); the example has it off. */
-function withTurnSnapshots(directory: string): string {
+/** The shipped example with `project.turnSnapshots` set to `setting` (30.4); the example takes one at most every five minutes. */
+function withTurnSnapshots(directory: string, setting: string): string {
   const file = join(directory, 'config.json');
   const text = readFileSync(EXAMPLE, 'utf8');
-  const changed = text.replace('"turnSnapshots": "Off"', '"turnSnapshots": "On"');
+  const changed = text.replace(/"turnSnapshots": \{[^}]*\}/, `"turnSnapshots": ${setting}`);
   assert.notEqual(changed, text);
   writeFileSync(file, changed);
   return file;
@@ -45,11 +45,16 @@ test('PJ1, PJ6: a directory is imported, compared, exported and a turn rewound, 
   writeFileSync(join(source, 'src/main.ts'), 'console.log(1);\n');
   mkdirSync(join(source, 'out'));
   writeFileSync(join(source, 'out/main.js'), 'ignored\n');
-  const session = ['--config', withTurnSnapshots(parent), '--dir', join(parent, 'session')];
+  // Files the shipped example hides (30.1): never imported, and never touched by an export.
+  writeFileSync(join(source, '.env'), 'TOKEN=on-the-host-only\n');
+  mkdirSync(join(source, 'keys'));
+  writeFileSync(join(source, 'keys/deploy.pem'), 'a key\n');
+  const session = ['--config', withTurnSnapshots(parent, '{ "kind": "EachTurn" }'), '--dir', join(parent, 'session')];
 
   const imported = fwa(['import', source, ...session]);
   assert.equal(imported.status, 0, imported.stderr);
   assert.match(imported.stdout, /^imported 2 files \(\d+ bytes\) from .*project into \/workspace; sha256 of the list of files [0-9a-f]{64}\n$/);
+  assert.match(imported.stderr, /^# left out, hidden by project\.protectedPaths: \.env\n# left out, hidden by project\.protectedPaths: keys\/deploy\.pem\n/);
   const logged = fwa(['log', ...session]);
   assert.match(logged.stdout, /\tworkspace_moved\t# workspace: imported 2 files from .*project\n/);
 
@@ -64,11 +69,12 @@ test('PJ1, PJ6: a directory is imported, compared, exported and a turn rewound, 
   assert.equal(ran.status, 0, ran.stderr);
   const turns = fwa(['turns', ...session]);
   assert.equal(turns.status, 0, turns.stderr);
-  assert.match(turns.stdout, /^1\tkept\t\S+\tno files changed\tSay done\.\n$/);
+  assert.match(turns.stdout, /^1\tkept\t\S+\tsnapshot \d+(\.\d)? (B|KiB)\tno files changed\tSay done\.\n# 1 snapshot held, \d+(\.\d)? (B|KiB) in all\n$/);
   assert.deepEqual(fwa(['turns', '1', ...session]), { status: 0, stdout: '', stderr: '' });
 
   // Written into the directory it came from, unchanged since: nothing to write. Changed since: refused, by file.
   assert.equal(fwa(['export', '--to', source, ...session]).status, 0);
+  assert.equal(readFileSync(join(source, '.env'), 'utf8'), 'TOKEN=on-the-host-only\n');
   writeFileSync(join(source, 'src/main.ts'), 'console.log(2);\n');
   const refused = fwa(['export', '--to', source, ...session]);
   assert.equal(refused.status, 1);
@@ -84,6 +90,19 @@ test('PJ1, PJ6: a directory is imported, compared, exported and a turn rewound, 
   const escaped = fwa(['import', source, ...session]);
   assert.equal(escaped.status, 1);
   assert.match(escaped.stderr, /^fwa: nothing was imported: escape is a symbolic link that leads out of the directory/);
+});
+
+test('PJ6, 30.4: with turn snapshots off a turn is listed with no snapshot, and a rewind to it is refused', () => {
+  const parent = tempDirectory('cli-project-off');
+  const session = ['--config', withTurnSnapshots(parent, '{ "kind": "Off" }'), '--dir', join(parent, 'session')];
+  const ran = fwa(['run', ...session, 'Say done.']);
+  assert.equal(ran.status, 0, ran.stderr);
+  const turns = fwa(['turns', ...session]);
+  assert.equal(turns.status, 0, turns.stderr);
+  assert.match(turns.stdout, /^1\tkept\t\S+\tno snapshot\tchanges not known: no snapshot was taken as it opened .*\tSay done\.\n# 0 snapshots held, 0 B in all\n$/);
+  const refused = fwa(['rewind', '1', ...session]);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /^fwa: turn 1 cannot be gone back to: no snapshot was taken as it opened \(project\.turnSnapshots\); no turn of this session has a snapshot to go back to\n$/);
 });
 
 test('PJ1: the project commands are told what they do not take', () => {

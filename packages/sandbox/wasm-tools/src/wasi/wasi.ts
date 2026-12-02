@@ -335,6 +335,7 @@ function errnoOf(error: FsError): number {
     case 'TooLarge':
       return E.FBIG;
     case 'ReadOnlyMount':
+    case 'ProtectedPath':
     case 'LayerSealed':
       return E.ROFS;
     default:

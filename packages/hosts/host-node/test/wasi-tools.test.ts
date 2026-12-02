@@ -30,7 +30,7 @@ const text = (bytes: Uint8Array): string => {
 
 const MIB = 1024 * 1024;
 let counter = 0;
-const EVERYTHING: ExecRequest['access'] = { readable: [path('/')], writable: [path('/workspace')] };
+const EVERYTHING: ExecRequest['access'] = { readable: [path('/')], writable: [path('/workspace')], protected: [] };
 
 interface Asked {
   readonly limits?: Partial<ExecRequest['limits']>;
@@ -87,7 +87,7 @@ async function out(command: string, asked: Asked = {}): Promise<string> {
 }
 
 async function write(name: string, content: string): Promise<void> {
-  const reply = await workspace.fs({ kind: 'Write', layer: root, path: path(name), content: textPayload(content), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } });
+  const reply = await workspace.fs({ kind: 'Write', layer: root, path: path(name), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
   assert.equal(reply.kind, 'Written', `${name} was not written`);
 }
 
@@ -190,7 +190,7 @@ test('D5: the clock and the random numbers a tool sees come from the seed of the
 
 test('O1: a tool reads and writes only inside the prefixes of its caller', async () => {
   await out('mkdir -p pub/out private && echo open > pub/readme && echo closed > private/secret && sqlite3 private/private.db "create table t(a); insert into t values (1);" && cp private/private.db pub/readonly.db');
-  const access: ExecRequest['access'] = { readable: [path('/workspace/pub')], writable: [path('/workspace/pub/out')] };
+  const access: ExecRequest['access'] = { readable: [path('/workspace/pub')], writable: [path('/workspace/pub/out')], protected: [] };
   const limited: Asked = { access, cwd: '/workspace/pub' };
 
   assert.equal(await out(`awk '{ print "read", $0 }' readme`, limited), 'read open\n');

@@ -291,7 +291,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
   try {
     // Before any agent runs, on every host: `/self` is the running build's, or the session is not opened (X2).
     await settleBuildMounts(
-      { workspace: opened.workspace, root: opened.root, store, now: timers.now, log },
+      { workspace: opened.workspace, root: opened.root, store, now: timers.now, chunking: config.filesystem.chunking, log },
       { manifest, manifestJson, documents, sources: options.self.sources, stubs: generateStubs(callable) },
       () => makeDirectories(opened.workspace, opened.root, config),
     );

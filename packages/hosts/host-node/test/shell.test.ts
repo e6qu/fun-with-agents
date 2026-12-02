@@ -20,7 +20,7 @@ const text = (bytes: Uint8Array): string => {
 };
 
 let counter = 0;
-const EVERYTHING: ExecRequest['access'] = { readable: [path('/')], writable: [path('/workspace')] };
+const EVERYTHING: ExecRequest['access'] = { readable: [path('/')], writable: [path('/workspace')], protected: [] };
 function request(layer: LayerId, command: string, limits: Partial<ExecRequest['limits']> = {}, access: ExecRequest['access'] = EVERYTHING, cwd = '/workspace'): ExecRequest {
   return {
     execution: must(EffectId.parse(`main#${++counter}:exec`)),
@@ -194,7 +194,7 @@ test('T8: a command of assignments alone has the status of its last command subs
 });
 
 test('principle 1: a command substitution whose output is not text fails the command, and says so', async () => {
-  const written = await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/binary.bin'), content: octetPayload(new Uint8Array([0xff, 0xfe, 0x00])), mode: 'Create', guard: { kind: 'Unguarded' } });
+  const written = await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/binary.bin'), content: octetPayload(new Uint8Array([0xff, 0xfe, 0x00])), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
   assert.equal(written.kind, 'Written');
   const ran = await sh('echo "[$(cat binary.bin)]"; echo next');
   assert.equal(ran.out, 'next\n');
@@ -294,9 +294,9 @@ test('L1: a command sees and writes only the paths its agent may', async () => {
   for (const made of ['/workspace/pub', '/workspace/pub/out', '/workspace/private']) {
     assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(made) })).kind, 'DirectoryMade');
   }
-  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/pub/readme'), content: textPayload('public\n'), mode: 'Create', guard: { kind: 'Unguarded' } })).kind, 'Written');
-  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/private/key'), content: textPayload('secret\n'), mode: 'Create', guard: { kind: 'Unguarded' } })).kind, 'Written');
-  const access = { readable: [path('/workspace/pub')], writable: [path('/workspace/pub/out')] };
+  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/pub/readme'), content: textPayload('public\n'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
+  assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/private/key'), content: textPayload('secret\n'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
+  const access = { readable: [path('/workspace/pub')], writable: [path('/workspace/pub/out')], protected: [] };
   const run = async (command: string) => {
     const result = await workspace.exec(request(root, command, {}, access, '/workspace/pub'), () => undefined);
     assert.equal(result.end.kind, 'Exited', command);

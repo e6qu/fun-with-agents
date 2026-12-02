@@ -6,7 +6,7 @@
 // layer operations are idempotent under their keys (O4), and the message that
 // tells the agent is committed in the same transaction that closes the record.
 
-import { OCTET_STREAM, WorkspacePath, describeFsError, err, hashBytes, isNonEmpty, latestImport, listTurns, none, ok, some, textOf, unifiedHunks } from '@fwa/core';
+import { OCTET_STREAM, WorkspacePath, describeFsError, err, hashBytes, isNonEmpty, latestImport, listTurns, nearestRewindable, none, ok, some, textOf, unifiedHunks } from '@fwa/core';
 import type {
   AgentEvent,
   AgentMessage,
@@ -21,6 +21,7 @@ import type {
   Result,
   Sha256,
   SignalAttribute,
+  SnapshotState,
   TurnRecord,
   WorkspaceMove,
 } from '@fwa/core';
@@ -98,8 +99,12 @@ export interface FilePair {
   readonly after: Option<Uint8Array>;
 }
 
-/** A turn, and what it changed when its layers are still there to compare. */
+/** A turn's snapshot: none taken as it opened, or what became of the one that was (6.3). */
+export type TurnSnapshotView = { readonly kind: 'None' } | SnapshotState;
+
+/** A turn, its snapshot, and what it changed when its layers are still there to compare. */
 export interface TurnView extends TurnRecord {
+  readonly snapshot: TurnSnapshotView;
   readonly changes: Result<readonly FileChange[], string>;
 }
 
@@ -189,13 +194,17 @@ export class Project {
   }
 
   private async rewinding(turn: number): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Rewound' }>, ProjectError>> {
-    const target = this.turnRecords().find((record) => record.turn === turn);
+    const records = this.turnRecords();
+    const target = records.find((record) => record.turn === turn);
     if (target === undefined) return err(`there is no turn ${turn}; \`fwa turns\` lists them`);
     if (target.state === 'Undone') return err(`turn ${turn} was undone by an earlier rewind`);
-    if (target.start.kind === 'None') return err(`turn ${turn} has no snapshot of its start to go back to; turns are snapshotted with project.turnSnapshots "On"`);
-    // Asked before anything moves: a layer the workspace no longer keeps cannot be gone back to.
-    const there = await this.host.workspace.fs({ kind: 'Diff', layer: target.start.value, against: target.start.value });
-    if (there.kind === 'FsFailed') return err(`turn ${turn} cannot be gone back to: ${this.layerProblem(describeFsError(there.error))}`);
+    // Asked before anything moves: only a snapshot the workspace still holds can be gone back to (6.3).
+    const snapshots = await this.snapshots(records);
+    const held = (record: TurnRecord): boolean => snapshotOf(snapshots, record).kind === 'Held';
+    if (target.start.kind === 'None' || !held(target)) {
+      const why = unheld(snapshotOf(snapshots, target));
+      return err(`turn ${turn} cannot be gone back to: ${why}; ${nearest(nearestRewindable(records, turn, held))}`);
+    }
     const started = this.begin();
     if (!started.ok) return started;
     const intent: Extract<MoveIntent, { readonly kind: 'Rewind' }> = {
@@ -232,17 +241,24 @@ export class Project {
 
   /** The turns of the main agent, each with what it changed (30.4). */
   async turns(): Promise<readonly TurnView[]> {
+    const records = this.turnRecords();
+    const snapshots = await this.snapshots(records);
     const views: TurnView[] = [];
-    for (const record of this.turnRecords()) views.push({ ...record, changes: await this.turnChanges(record) });
+    for (const record of records) {
+      const snapshot = snapshotOf(snapshots, record);
+      views.push({ ...record, snapshot, changes: await this.turnChanges(record, snapshot) });
+    }
     return views;
   }
 
   /** The unified diff of one turn's changes, as `fwa turns <n>` shows it. */
   async turnDiff(turn: number): Promise<Result<string, ProjectError>> {
-    const record = this.turnRecords().find((candidate) => candidate.turn === turn);
+    const records = this.turnRecords();
+    const record = records.find((candidate) => candidate.turn === turn);
     if (record === undefined) return err(`there is no turn ${turn}; \`fwa turns\` lists them`);
-    const span = this.turnSpan(record);
-    if (!span.ok) return span;
+    const snapshot = snapshotOf(await this.snapshots(records), record);
+    const span = this.turnSpan(record, snapshot);
+    if (!span.ok) return err(`turn ${turn}: ${span.error}`);
     return this.unified(span.value.layer, span.value.against);
   }
 
@@ -411,7 +427,7 @@ export class Project {
       // The host directory is the user's and may change under the import: what goes in is what was listed.
       const hash = hashBytes(bytes);
       if (hash !== entry.hash) return err(`${entry.path} changed while it was being imported`);
-      const reply = await this.host.workspace.fs({ kind: 'Write', layer, path: path.value, content: { mediaType: OCTET_STREAM, bytes }, mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } });
+      const reply = await this.host.workspace.fs({ kind: 'Write', layer, path: path.value, content: { mediaType: OCTET_STREAM, bytes }, mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
       if (reply.kind === 'FsFailed') return err(`${entry.path}: ${describeFsError(reply.error)}`);
     }
     return ok(null);
@@ -460,8 +476,23 @@ export class Project {
     return listTurns(this.host.events());
   }
 
-  private turnSpan(record: TurnRecord): Result<{ readonly layer: LayerId; readonly against: LayerId }, ProjectError> {
-    if (record.start.kind === 'None') return err('its start was not sealed (project.turnSnapshots was "Off")');
+  /** What became of each turn's snapshot, asked of the workspace in one request. */
+  private async snapshots(records: readonly TurnRecord[]): Promise<ReadonlyMap<LayerId, SnapshotState>> {
+    const layers = records.flatMap((record) => (record.start.kind === 'Some' ? [record.start.value] : []));
+    if (layers.length === 0) return new Map();
+    const reply = await this.ask({ kind: 'DescribeSnapshots', layers }, 'describing the snapshots');
+    if (reply.kind !== 'SnapshotsDescribed') throw new Error(`the workspace answered a description of its snapshots with ${reply.kind}`);
+    return new Map(reply.snapshots.map((snapshot) => [snapshot.layer, snapshot.state]));
+  }
+
+  /**
+   * The layers a turn's changes lie between. A turn with no snapshot of its
+   * own is counted in with the snapshotted turn before it (30.4), and a turn
+   * whose snapshot was merged away is known only together with its neighbour.
+   */
+  private turnSpan(record: TurnRecord, snapshot: TurnSnapshotView): Result<{ readonly layer: LayerId; readonly against: LayerId }, ProjectError> {
+    if (record.start.kind === 'None') return err(`no snapshot was taken as it opened (project.turnSnapshots), so its changes are counted with the snapshotted turn before it`);
+    if (snapshot.kind !== 'Held') return err(unheld(snapshot));
     switch (record.end.kind) {
       case 'Sealed':
         return ok({ layer: record.end.layer, against: record.start.value });
@@ -472,15 +503,15 @@ export class Project {
     }
   }
 
-  private async turnChanges(record: TurnRecord): Promise<Result<readonly FileChange[], string>> {
-    const span = this.turnSpan(record);
+  private async turnChanges(record: TurnRecord, snapshot: TurnSnapshotView): Promise<Result<readonly FileChange[], string>> {
+    const span = this.turnSpan(record, snapshot);
     if (!span.ok) return span;
     return this.changes(span.value.layer, span.value.against);
   }
 
   private layerProblem(detail: string): string {
     if (detail.includes('not found') || detail.includes('NotFound')) {
-      return `${detail}: the workspace no longer keeps that layer (it keeps a chain of filesystem.maxLayerDepth layers, and merges the oldest)`;
+      return `${detail}: the workspace no longer keeps that layer (a newer snapshot was compacted under project.retention, or merged under filesystem.maxLayerDepth)`;
     }
     return detail;
   }
@@ -503,6 +534,37 @@ export class Project {
     if (reply.kind !== 'ReadDone') throw new Error(`the workspace answered a read with ${reply.kind}`);
     return reply.content.bytes;
   }
+}
+
+/** The state of a turn's snapshot; `None` when no snapshot was taken as it opened. */
+function snapshotOf(snapshots: ReadonlyMap<LayerId, SnapshotState>, record: TurnRecord): TurnSnapshotView {
+  if (record.start.kind === 'None') return { kind: 'None' };
+  const state = snapshots.get(record.start.value);
+  if (state === undefined) throw new Error(`the workspace did not describe the snapshot ${record.start.value} of turn ${record.turn}`);
+  return state;
+}
+
+/** Why a turn's snapshot cannot be gone back to or compared from. */
+function unheld(snapshot: TurnSnapshotView): string {
+  switch (snapshot.kind) {
+    case 'None':
+      return 'no snapshot was taken as it opened (project.turnSnapshots)';
+    case 'Compacted':
+      return 'its snapshot was compacted (project.retention merged it into the snapshot after it)';
+    case 'Merged':
+      return 'its snapshot was merged into the snapshot after it (the chain of layers is capped at filesystem.maxLayerDepth)';
+    case 'Gone':
+      return 'the workspace no longer holds its snapshot';
+    case 'Held':
+      return 'its snapshot is held';
+  }
+}
+
+/** Names the turns nearest a refused one that can be gone back to. */
+function nearest(found: { readonly before: Option<number>; readonly after: Option<number> }): string {
+  const named = [...(found.before.kind === 'Some' ? [found.before.value] : []), ...(found.after.kind === 'Some' ? [found.after.value] : [])];
+  if (named.length === 0) return 'no turn of this session has a snapshot to go back to';
+  return named.length === 1 ? `the nearest turn with a snapshot is ${named.join('')}` : `the nearest turns with a snapshot are ${named.join(' and ')}`;
 }
 
 /** One file's part of a unified diff; a binary file is named, as `git diff` names one without `--binary`. */

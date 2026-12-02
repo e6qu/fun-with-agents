@@ -6,6 +6,7 @@ import { hashText } from '../base/payload.ts';
 import type { Sha256, ToolName } from '../base/brand.ts';
 import type { ToolDescriptor, ToolInvocation, ToolSourceStyle, FileOp } from '../domain/tools.ts';
 import type { FsError, Program } from '../domain/workspace.ts';
+import { describeProtectedChange } from '../control/protected-zones.ts';
 import { patchPaths } from '../domain/patch.ts';
 import type { FilePatch } from '../domain/patch.ts';
 import type { TypeShape } from '../base/shape.ts';
@@ -50,6 +51,8 @@ export function describeFsError(error: FsError): string {
       return `merge conflict in: ${error.paths.join(', ')}`;
     case 'ReadOnlyMount':
       return `read-only mount: ${error.path}`;
+    case 'ProtectedPath':
+      return describeProtectedChange(error);
     case 'NotReadBeforeWrite':
       return `refused: ${error.path} exists and you have not read it in this layer. Read it with read_file first, then make the change.`;
     case 'ChangedSinceRead':

@@ -1,65 +1,23 @@
-// The matcher for the protected-path list (18.4). Pure: a list and a path in,
-// the entries that cover the path out.
+// The protected-path list and the agent-writable list read together (18.4).
+// Pure: the lists and a path in, what they say of it out. The matcher itself
+// is the core's, shared with the read-only zones the host enforces.
 
+import { agentAccess, matchesPattern, patternMatchesSegments, repositoryPath } from '@fwa/core';
+import type { AgentAccess, RepositoryPath } from '@fwa/core';
 import type { ProtectedEntry } from './protected-paths.ts';
+import type { WritableEntry } from './agent-writable.ts';
 
-/** Matches one segment against a segment pattern in which `*` is any run of characters. */
-function segmentMatches(pattern: string, segment: string): boolean {
-  const parts = pattern.split('*');
-  const first = parts[0];
-  if (first === undefined) return false;
-  if (parts.length === 1) return pattern === segment;
-  if (!segment.startsWith(first)) return false;
-  let at = first.length;
-  for (let index = 1; index < parts.length; index += 1) {
-    const part = parts[index];
-    if (part === undefined) return false;
-    if (index === parts.length - 1) {
-      // The last literal must end the segment, after everything already matched.
-      return segment.length - part.length >= at && segment.endsWith(part);
-    }
-    const found = segment.indexOf(part, at);
-    if (found < 0) return false;
-    at = found + part.length;
-  }
-  return true;
+export { matchesPattern, repositoryPath };
+export type { AgentAccess, RepositoryPath };
+
+/** One path a change touches, and how: a file added where none was, changed, or removed (a rename is both). */
+export interface PathChange {
+  readonly path: string;
+  readonly change: 'Added' | 'Modified' | 'Removed';
 }
 
-function segmentsMatch(pattern: readonly string[], p: number, path: readonly string[], s: number): boolean {
-  const head = pattern[p];
-  if (head === undefined) return s === path.length;
-  if (head === '**') {
-    for (let skip = s; skip <= path.length; skip += 1) {
-      if (segmentsMatch(pattern, p + 1, path, skip)) return true;
-    }
-    return false;
-  }
-  const segment = path[s];
-  if (segment === undefined) return false;
-  return segmentMatches(head, segment) && segmentsMatch(pattern, p + 1, path, s + 1);
-}
-
-/**
- * A repository path in the one form the matcher compares: no leading `./` or
- * `/`, forward slashes, no empty, `.` or `..` segment. A path that climbs out
- * (`..`) has no such form: it is `Unusable`, and the caller treats it as protected.
- */
-export type RepositoryPath = { readonly kind: 'Path'; readonly segments: readonly string[] } | { readonly kind: 'Unusable'; readonly path: string };
-
-export function repositoryPath(path: string): RepositoryPath {
-  const segments: string[] = [];
-  for (const segment of path.split(/[\\/]/)) {
-    if (segment === '' || segment === '.') continue;
-    if (segment === '..') return { kind: 'Unusable', path };
-    segments.push(segment);
-  }
-  return segments.length === 0 ? { kind: 'Unusable', path } : { kind: 'Path', segments };
-}
-
-export function matchesPattern(pattern: string, path: string): boolean {
-  const parsed = repositoryPath(path);
-  if (parsed.kind === 'Unusable') return false;
-  return segmentsMatch(pattern.split('/'), 0, parsed.segments, 0);
+function patternsOf(writable: readonly WritableEntry[], effect: WritableEntry['effect']): readonly string[] {
+  return writable.filter((entry) => entry.effect === effect).map((entry) => entry.pattern);
 }
 
 export type Protection =
@@ -71,7 +29,7 @@ export type Protection =
 export function protectionOf(list: readonly ProtectedEntry[], path: string): Protection {
   const parsed = repositoryPath(path);
   if (parsed.kind === 'Unusable') return { kind: 'Protected', path, agent: 'Refused', covers: ['a path that is not inside the repository'] };
-  const entries = list.filter((entry) => segmentsMatch(entry.pattern.split('/'), 0, parsed.segments, 0));
+  const entries = list.filter((entry) => patternMatchesSegments(entry.pattern, parsed.segments));
   if (entries.length === 0) return { kind: 'Unprotected' };
   const covers: string[] = [];
   for (const entry of entries) {
@@ -94,4 +52,61 @@ export function protectedAmong(list: readonly ProtectedEntry[], paths: readonly 
     if (found.kind === 'Protected') out.push({ path: found.path, agent: found.agent, covers: found.covers });
   }
   return out;
+}
+
+/**
+ * What the agent may do to a repository path (18.4, X12): `Write` when a
+ * `Write` entry of `writable` covers it, `CreateOnly` when only a `CreateOnly`
+ * entry does, and `None` when no entry does or an entry of `denied` does. Deny
+ * beats allow; a path that cannot be normalised is `None`.
+ */
+export function agentAccessOf(writable: readonly WritableEntry[], denied: readonly ProtectedEntry[], path: string): AgentAccess {
+  const parsed = repositoryPath(path);
+  if (parsed.kind === 'Unusable') return 'None';
+  return agentAccess(
+    patternsOf(writable, 'Write'),
+    patternsOf(writable, 'CreateOnly'),
+    denied.map((entry) => entry.pattern),
+    parsed.segments,
+  );
+}
+
+/** Whether the agent may make any change to a repository path: add, change, rename or remove it. */
+export function isAgentWritable(writable: readonly WritableEntry[], denied: readonly ProtectedEntry[], path: string): boolean {
+  return agentAccessOf(writable, denied, path) === 'Write';
+}
+
+/** Why the agent may not make one change: protected entries cover the path, no writable entry does, or it may only add files there. */
+export interface NotWritable {
+  readonly path: string;
+  /** What the protected entries that cover it protect; empty when only the writable list leaves it out. */
+  readonly covers: readonly string[];
+  /** The agent may add a file there, and this change changes or removes one that is there. */
+  readonly addOnly: boolean;
+}
+
+/** The changes among `changes` the agent may not make, in the order given. */
+export function notAgentWritable(writable: readonly WritableEntry[], denied: readonly ProtectedEntry[], changes: readonly PathChange[]): readonly NotWritable[] {
+  const out: NotWritable[] = [];
+  for (const { path, change } of changes) {
+    const access = agentAccessOf(writable, denied, path);
+    if (access === 'Write' || (access === 'CreateOnly' && change === 'Added')) continue;
+    const found = protectionOf(denied, path);
+    out.push({ path, covers: found.kind === 'Protected' ? found.covers : [], addOnly: access === 'CreateOnly' });
+  }
+  return out;
+}
+
+/** What a `NotWritable` says, for a person or the agent to read. */
+export function describeNotWritable(outside: NotWritable): string {
+  if (outside.addOnly) return 'a file that is there already, where the agent may only add files';
+  return outside.covers.length === 0 ? 'on no entry of the agent-writable list' : outside.covers.join(', ');
+}
+
+/** The two lists' patterns, as the read-only zone of a proposal checkout takes them. */
+export function checkoutLists(
+  writable: readonly WritableEntry[],
+  denied: readonly ProtectedEntry[],
+): { readonly writable: readonly string[]; readonly createOnly: readonly string[]; readonly denied: readonly string[] } {
+  return { writable: patternsOf(writable, 'Write'), createOnly: patternsOf(writable, 'CreateOnly'), denied: denied.map((entry) => entry.pattern) };
 }

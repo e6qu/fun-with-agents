@@ -50,7 +50,7 @@ test('a record by a user marks every field as the user\'s (18.1)', () => {
   const bug = reportedBug(IDENTITY, millis(1), { summary: 's', expected: 'e', actual: 'a', severity: 'low', component: 'c', reproduction: { kind: 'Description', text: 'r' } }, 'user', 'user_reported', 'user_reported');
   assert.equal(bug.cause, 'user');
   assert.deepEqual([bug.summary.origin, bug.reproduction.origin], ['user_reported', 'user_reported']);
-  const candidate = reportedImprovement(IDENTITY, millis(1), { summary: 's', rationale: 'r', component: 'c', evidence: '' }, 'user', 'user_reported');
+  const candidate = reportedImprovement(IDENTITY, millis(1), { summary: 's', rationale: 'r', component: 'c', evidence: '', suggestedDiff: { kind: 'None' } }, 'user', 'user_reported');
   assert.equal(candidate.kind, 'Improvement');
   assert.equal(candidate.evidence.origin, 'user_reported');
 });

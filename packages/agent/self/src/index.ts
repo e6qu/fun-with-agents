@@ -2,6 +2,7 @@ export * from './manifest/manifest.ts';
 export * from './manifest/mount.ts';
 export * from './review/records.ts';
 export * from './protected-paths/protected-paths.ts';
+export * from './protected-paths/agent-writable.ts';
 export * from './protected-paths/protected.ts';
 export * from './protected-paths/protected-check.ts';
 export * from './review/review.ts';

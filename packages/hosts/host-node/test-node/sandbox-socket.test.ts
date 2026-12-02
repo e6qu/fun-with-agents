@@ -17,7 +17,14 @@ import { SandboxNotices, makeSandbox, sandboxPaths, sandboxRealmStarter, sandbox
 import { none } from '@fwa/core';
 
 const CLI = join(import.meta.dirname, '../src/cli/cli.ts');
-const SETTINGS = { workingDirectory: '/workspace', maxFileBytes: 64 * 1024 * 1024, maxLayerDepth: 16, pageCacheBytes: 8 * 1024 * 1024, processKillGraceMs: 2_000 };
+const SETTINGS = {
+  workingDirectory: '/workspace',
+  maxFileBytes: 64 * 1024 * 1024,
+  maxLayerDepth: 16,
+  pageCacheBytes: 8 * 1024 * 1024,
+  processKillGraceMs: 2_000,
+  chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
+};
 // Longer than any test here takes: none of them waits for the idle stop but the one that sets its own.
 const IDLE_STOP_MS = 600_000;
 

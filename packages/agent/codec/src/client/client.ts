@@ -295,10 +295,27 @@ export interface TurnSummary {
   readonly opening: string;
   /** `Undone` once a rewind went back to it or to a turn before it; only a `Kept` turn can be rewound to. */
   readonly state: 'Kept' | 'Undone';
-  /** Whether its start was sealed, so that it can be gone back to. */
+  /** Whether its start was sealed and is still held, so that it can be gone back to. */
   readonly rewindable: boolean;
+  /** The snapshot taken as it opened (30.4), and what became of it (6.3). */
+  readonly snapshot: TurnSnapshotSummary;
+  /** The last turn its changes run through: turns after it with no snapshot of their own are counted in with it. */
+  readonly through: number;
   readonly changes: TurnChanges;
 }
+
+/**
+ * A turn's snapshot: `None` when none was taken as it opened, `Held` with the
+ * bytes its chunks hold beyond the snapshots before it, `Compacted` when
+ * `project.retention` merged it, `Merged` when `filesystem.maxLayerDepth`
+ * did, `Gone` when a rewind dropped it.
+ */
+export type TurnSnapshotSummary =
+  | { readonly kind: 'None' }
+  | { readonly kind: 'Held'; readonly bytes: number }
+  | { readonly kind: 'Compacted' }
+  | { readonly kind: 'Merged' }
+  | { readonly kind: 'Gone' };
 
 export interface TurnList {
   readonly turns: readonly TurnSummary[];
@@ -316,6 +333,14 @@ const turnChanges: Codec<TurnChanges> = tagged<TurnChanges, 'kind'>('kind', {
   NotKnown: { reason: string },
 });
 
+const turnSnapshotSummary: Codec<TurnSnapshotSummary> = tagged<TurnSnapshotSummary, 'kind'>('kind', {
+  None: {},
+  Held: { bytes: integer },
+  Compacted: {},
+  Merged: {},
+  Gone: {},
+});
+
 export const turnList: Codec<TurnList> = fields<TurnList>({
   turns: list(
     fields<TurnSummary>({
@@ -325,6 +350,8 @@ export const turnList: Codec<TurnList> = fields<TurnList>({
       opening: string,
       state: oneOf(['Kept', 'Undone']),
       rewindable: boolean,
+      snapshot: turnSnapshotSummary,
+      through: integer,
       changes: turnChanges,
     }),
   ),

@@ -18,7 +18,7 @@
 // and its tests run on Node and Deno against a stand-in for one.
 
 import { Count, EffectId, Millis, Sha256, WorkspacePath, hashBytes, jsonPayload, textPayload } from '@fwa/core';
-import type { ExecRequest, FsError, FsReply, LayerId, ProgramAccess } from '@fwa/core';
+import type { ExecRequest, FsError, FsReply, LayerId, ProgramAccess, ProtectedZone } from '@fwa/core';
 import type { HostCallRequest, ProcessResult, Workspace } from '@fwa/ports';
 import { branded, caseList, check, equal, fail, show, text } from './expect.ts';
 import type { ConformanceCase } from './expect.ts';
@@ -71,7 +71,7 @@ export function workspaceConformanceCases(open: () => Promise<WorkspaceUnderTest
         layer: realm.layer,
         cwd: path(dir),
         program,
-        access: options.access ?? { readable: [path('/')], writable: [path(dir)] },
+        access: options.access ?? { readable: [path('/')], writable: [path(dir)], protected: [] },
         limits: { wallMs: count(30_000), memoryBytes: count(128 * 1024 * 1024), outputBytes: count(64 * 1024), hostCalls: count(50), ...options.limits },
         seed: { time: branded(Millis.parse, 1_700_000_000_000), random: 42 },
       };
@@ -83,15 +83,15 @@ export function workspaceConformanceCases(open: () => Promise<WorkspaceUnderTest
   add('Workspace: file operations reach the realm and come back typed (section 6)', async () => {
     const { dir, fs } = await subject();
     const file = path(`${dir}/notes.txt`);
-    equal(expectReply(await fs({ kind: 'Write', path: file, content: textPayload('one\ntwo\n'), mode: 'Create', guard: { kind: 'Unguarded' } }), 'Written').change.kind, 'Added', 'a new file');
-    expectError(await fs({ kind: 'Write', path: file, content: textPayload('again'), mode: 'Create', guard: { kind: 'Unguarded' } }), 'AlreadyExists');
+    equal(expectReply(await fs({ kind: 'Write', path: file, content: textPayload('one\ntwo\n'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }), 'Written').change.kind, 'Added', 'a new file');
+    expectError(await fs({ kind: 'Write', path: file, content: textPayload('again'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }), 'AlreadyExists');
     const read = expectReply(await fs({ kind: 'Read', path: file, range: { kind: 'Whole' } }), 'ReadDone');
     equal(text(read.content.bytes), 'one\ntwo\n', 'its content');
     equal(read.info.size, 8, 'its size');
     equal(expectReply(await fs({ kind: 'Edit', path: file, find: 'two', replace: 'three', occurrence: 'ExactlyOne', guard: { kind: 'Unguarded' } }), 'Edited').replacements, 1, 'an edit');
     equal(text(expectReply(await fs({ kind: 'Read', path: file, range: { kind: 'Lines', from: 2, count: 1 } }), 'ReadDone').content.bytes), 'three\n', 'a line range');
     expectReply(await fs({ kind: 'MakeDirectory', path: path(`${dir}/sub`) }), 'DirectoryMade');
-    expectReply(await fs({ kind: 'Move', from: file, to: path(`${dir}/sub/moved.txt`) }), 'Moved');
+    expectReply(await fs({ kind: 'Move', from: file, to: path(`${dir}/sub/moved.txt`), protected: [] }), 'Moved');
     equal(expectReply(await fs({ kind: 'List', path: path(dir), depth: count(2) }), 'Listed').entries.map((entry) => entry.path), [`${dir}/sub`, `${dir}/sub/moved.txt`], 'a listing');
     equal(expectReply(await fs({ kind: 'Glob', base: path(dir), pattern: '**/*.txt' }), 'Globbed').paths, [`${dir}/sub/moved.txt`], 'a glob');
     const grep = expectReply(
@@ -100,8 +100,8 @@ export function workspaceConformanceCases(open: () => Promise<WorkspaceUnderTest
     );
     equal(grep.matches.map((match) => [match.path, match.line, match.text]), [[`${dir}/sub/moved.txt`, 2, 'three']], 'a search');
     expectError(await fs({ kind: 'Read', path: file, range: { kind: 'Whole' } }), 'NotFound');
-    expectError(await fs({ kind: 'Remove', path: path(`${dir}/sub`), recursive: false }), 'DirectoryNotEmpty');
-    expectReply(await fs({ kind: 'Remove', path: path(`${dir}/sub`), recursive: true }), 'Removed');
+    expectError(await fs({ kind: 'Remove', path: path(`${dir}/sub`), recursive: false, protected: [] }), 'DirectoryNotEmpty');
+    expectReply(await fs({ kind: 'Remove', path: path(`${dir}/sub`), recursive: true, protected: [] }), 'Removed');
     expectError(await fs({ kind: 'Stat', path: path(`${dir}/sub`) }), 'NotFound');
   });
 
@@ -161,7 +161,7 @@ return { file: typeof file, fileText: file, number: typeof number, structured: t
 
   add('Workspace: Python runs against the same files, and the run reports what it changed (7.2)', async () => {
     const { dir, fs, run } = await subject();
-    expectReply(await fs({ kind: 'Write', path: path(`${dir}/in.txt`), content: textPayload('from the agent'), mode: 'Create', guard: { kind: 'Unguarded' } }), 'Written');
+    expectReply(await fs({ kind: 'Write', path: path(`${dir}/in.txt`), content: textPayload('from the agent'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }), 'Written');
     const result = await run({ kind: 'Python', code: 'import os\nprint(open("in.txt").read())\nopen("out.txt", "w").write("from python")\nprint(sorted(os.listdir(".")))' }).result;
     exited(result, 'the program');
     equal(text(result.stdout), "from the agent\n['in.txt', 'out.txt']\n", 'its output');
@@ -185,9 +185,9 @@ return { file: typeof file, fileText: file, number: typeof number, structured: t
   add('Workspace: a program sees and writes only the paths its caller may (L1, O1)', async () => {
     const { dir, fs, run } = await subject();
     for (const sub of ['pub', 'pub/out', 'private']) expectReply(await fs({ kind: 'MakeDirectory', path: path(`${dir}/${sub}`) }), 'DirectoryMade');
-    expectReply(await fs({ kind: 'Write', path: path(`${dir}/pub/readme`), content: textPayload('public'), mode: 'Create', guard: { kind: 'Unguarded' } }), 'Written');
-    expectReply(await fs({ kind: 'Write', path: path(`${dir}/private/key`), content: textPayload('secret'), mode: 'Create', guard: { kind: 'Unguarded' } }), 'Written');
-    const access: ProgramAccess = { readable: [path(`${dir}/pub`)], writable: [path(`${dir}/pub/out`)] };
+    expectReply(await fs({ kind: 'Write', path: path(`${dir}/pub/readme`), content: textPayload('public'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }), 'Written');
+    expectReply(await fs({ kind: 'Write', path: path(`${dir}/private/key`), content: textPayload('secret'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }), 'Written');
+    const access: ProgramAccess = { readable: [path(`${dir}/pub`)], writable: [path(`${dir}/pub/out`)], protected: [] };
     const code = [
       'import os',
       'def attempt(run):',
@@ -209,6 +209,119 @@ return { file: typeof file, fileText: file, number: typeof number, structured: t
     equal(lines[3], '4', 'a writable path');
     equal(result.changes.map((change) => change.path), [`${dir}/pub/out/result`], 'the one change');
     equal(text(expectReply(await fs({ kind: 'Read', path: path(`${dir}/pub/readme`), range: { kind: 'Whole' } }), 'ReadDone').content.bytes), 'public', 'untouched');
+  });
+
+  add('Workspace: a file in a read-only zone is not written, truncated, renamed, removed or chmodded by a program, and a directory holding one is not moved or removed whole (18.4, 30.1)', async () => {
+    const { dir, fs, run } = await subject();
+    for (const sub of ['kept', 'kept/deep', 'free']) expectReply(await fs({ kind: 'MakeDirectory', path: path(`${dir}/${sub}`) }), 'DirectoryMade');
+    for (const file of ['kept/deep/CODEOWNERS', 'free/notes']) expectReply(await fs({ kind: 'Write', path: path(`${dir}/${file}`), content: textPayload('as it was\n'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }), 'Written');
+    const zones: readonly ProtectedZone[] = [{ kind: 'Project', root: path(dir), readOnly: ['**/CODEOWNERS'] }];
+    // The workspace's own operations: what a directory holds is checked, where it is and where it would go.
+    for (const request of [
+      { kind: 'Move', from: path(`${dir}/kept`), to: path(`${dir}/elsewhere`), protected: zones },
+      { kind: 'Move', from: path(`${dir}/free/notes`), to: path(`${dir}/free/CODEOWNERS`), protected: zones },
+      { kind: 'Remove', path: path(`${dir}/kept`), recursive: true, protected: zones },
+    ] as const) {
+      const refused = await fs(request);
+      check(refused.kind === 'FsFailed' && refused.error.kind === 'ProtectedPath', `${request.kind} is refused for the zone (got ${show(refused)})`);
+    }
+    expectReply(await fs({ kind: 'Move', from: path(`${dir}/free/notes`), to: path(`${dir}/free/moved`), protected: zones }), 'Moved');
+    // A program, however it goes about it, with the same zones in its access.
+    const access: ProgramAccess = { readable: [path('/')], writable: [path(dir)], protected: zones };
+    const code = [
+      'import os',
+      'def attempt(run):',
+      '    try:',
+      '        run()',
+      '        return "changed"',
+      '    except OSError as error:',
+      '        return type(error).__name__',
+      `target = "${dir}/kept/deep/CODEOWNERS"`,
+      'def append():',
+      '    with open(target, "a") as appended:',
+      '        appended.write("x")',
+      'print(open(target).read().strip())',
+      'print(attempt(lambda: open(target, "w").write("x")))',
+      // Buffered: the write reaches the workspace when the file is closed.
+      'print(attempt(append))',
+      'print(attempt(lambda: os.rename(target, target + ".old")))',
+      'print(attempt(lambda: os.remove(target)))',
+      'print(attempt(lambda: os.chmod(target, 0o600)))',
+      `print(attempt(lambda: os.rename("${dir}/kept", "${dir}/gone")))`,
+      `print(attempt(lambda: open("${dir}/free/made", "w").write("made")))`,
+    ].join('\n');
+    const result = await run({ kind: 'Python', code }, { access }).result;
+    exited(result, 'the program');
+    const lines = text(result.stdout).trim().split('\n');
+    equal(lines[0], 'as it was', 'a file in a zone is read');
+    for (const [index, what] of ['a write', 'an append', 'a rename', 'a removal', 'a chmod', 'a rename of the directory holding it'].entries()) {
+      check((lines[index + 1] ?? '').endsWith('Error'), `${what} is refused (got ${lines[index + 1] ?? ''})`);
+    }
+    equal(lines[7], 'changed', 'a file outside the zone is written');
+    check(text(result.stderr).includes(`fwa: refused: ${dir}/kept/deep/CODEOWNERS is read-only: project.protectedPaths protects it ("**/CODEOWNERS")`), `the error output names the path and the setting (got ${text(result.stderr)})`);
+    const shell = await run({ kind: 'Shell', command: 'echo x > kept/deep/CODEOWNERS; echo status $?' }, { access }).result;
+    equal(text(shell.stdout), 'status 1\n', 'a redirection into the zone fails');
+    check(text(shell.stderr).includes(`fwa: refused: ${dir}/kept/deep/CODEOWNERS is read-only`), `the shell's error output names it (got ${text(shell.stderr)})`);
+    equal(text(expectReply(await fs({ kind: 'Read', path: path(`${dir}/kept/deep/CODEOWNERS`), range: { kind: 'Whole' } }), 'ReadDone').content.bytes), 'as it was\n', 'untouched');
+  });
+
+  add('Workspace: where a zone lets the agent only add files, a new file is made and written, and one that was there is not written, renamed or removed, by a tool or a program (18.4)', async () => {
+    const { dir, fs, run } = await subject();
+    for (const sub of ['p.1', 'p.1/docs', 'p.1/test']) expectReply(await fs({ kind: 'MakeDirectory', path: path(`${dir}/${sub}`) }), 'DirectoryMade');
+    for (const file of ['p.1/test/old.test.ts', 'p.1/docs/a.test.ts']) expectReply(await fs({ kind: 'Write', path: path(`${dir}/${file}`), content: textPayload('as it was\n'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }), 'Written');
+    const zones: readonly ProtectedZone[] = [{ kind: 'SelfCheckout', root: path(dir), writable: ['docs/**'], createOnly: ['test/**'], denied: [] }];
+    const old = path(`${dir}/p.1/test/old.test.ts`);
+    // The workspace's own operations.
+    for (const mode of ['CreateOrOverwrite', 'Overwrite'] as const) {
+      const refused = await fs({ kind: 'Write', path: old, content: textPayload('changed'), mode, protected: zones, guard: { kind: 'Unguarded' } });
+      check(refused.kind === 'FsFailed' && refused.error.kind === 'ProtectedPath', `a ${mode} write of a file that is there is refused (got ${show(refused)})`);
+    }
+    for (const request of [
+      { kind: 'Move', from: old, to: path(`${dir}/p.1/test/renamed.test.ts`), protected: zones },
+      { kind: 'Remove', path: old, recursive: false, protected: zones },
+      { kind: 'Remove', path: path(`${dir}/p.1/test`), recursive: true, protected: zones },
+    ] as const) {
+      const refused = await fs(request);
+      check(refused.kind === 'FsFailed' && refused.error.kind === 'ProtectedPath', `${request.kind} is refused for the zone (got ${show(refused)})`);
+    }
+    expectReply(await fs({ kind: 'Write', path: path(`${dir}/p.1/test/new.test.ts`), content: textPayload('new'), mode: 'CreateOrOverwrite', protected: zones, guard: { kind: 'Unguarded' } }), 'Written');
+    expectReply(await fs({ kind: 'Move', from: path(`${dir}/p.1/docs/a.test.ts`), to: path(`${dir}/p.1/test/moved.test.ts`), protected: zones }), 'Moved');
+    // A program, with the same zones in its access: what it makes it may go on writing.
+    const access: ProgramAccess = { readable: [path('/')], writable: [path(dir)], protected: zones };
+    const code = [
+      'import os',
+      'def attempt(run):',
+      '    try:',
+      '        run()',
+      '        return "changed"',
+      '    except OSError as error:',
+      '        return type(error).__name__',
+      `old = "${dir}/p.1/test/old.test.ts"`,
+      `made = "${dir}/p.1/test/made.test.ts"`,
+      'def make():',
+      '    with open(made, "w") as file:',
+      '        file.write("one")',
+      'def append():',
+      '    with open(made, "a") as file:',
+      '        file.write(" two")',
+      'print(attempt(make))',
+      'print(attempt(append))',
+      'print(attempt(lambda: open(old, "w").write("x")))',
+      'print(attempt(lambda: os.rename(old, old + ".gone")))',
+      'print(attempt(lambda: os.remove(old)))',
+      'print(open(made).read())',
+    ].join('\n');
+    const result = await run({ kind: 'Python', code }, { access }).result;
+    exited(result, 'the program');
+    const lines = text(result.stdout).trim().split('\n');
+    equal(lines[0], 'changed', 'a new file is made');
+    equal(lines[1], 'changed', 'the file this run made is written again');
+    for (const [index, what] of ['a write', 'a rename', 'a removal'].entries()) {
+      check((lines[index + 2] ?? '').endsWith('Error'), `${what} of a file that was there is refused (got ${lines[index + 2] ?? ''})`);
+    }
+    equal(lines[5], 'one two', 'what the program wrote');
+    check(text(result.stderr).includes(`fwa: refused: ${dir}/p.1/test/old.test.ts is a file that is there already`), `the error output names the path (got ${text(result.stderr)})`);
+    equal(text(expectReply(await fs({ kind: 'Read', path: old, range: { kind: 'Whole' } }), 'ReadDone').content.bytes), 'as it was\n', 'untouched');
   });
 
   add('Workspace: a wheel is checked against its hash, unpacked into site-packages, imported, and not unpacked twice (S10)', async () => {
@@ -245,7 +358,7 @@ return { file: typeof file, fileText: file, number: typeof number, structured: t
 
   add('Workspace: a program that will not stop is ended by the hard kill; what was committed is there and the next request is served (7.1, S4)', async () => {
     const { dir, fs, run } = await subject();
-    expectReply(await fs({ kind: 'Write', path: path(`${dir}/kept.txt`), content: textPayload('written before the kill'), mode: 'Create', guard: { kind: 'Unguarded' } }), 'Written');
+    expectReply(await fs({ kind: 'Write', path: path(`${dir}/kept.txt`), content: textPayload('written before the kill'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }), 'Written');
     // A Python sleep cannot be interrupted from inside the realm: only the hard kill ends it.
     const stuck = await run({ kind: 'Python', code: 'import time\ntime.sleep(120)' }, { limits: { wallMs: count(8_000) } }).result;
     equal(stuck.end.kind, 'Killed', 'the end');
