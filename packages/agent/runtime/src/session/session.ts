@@ -781,11 +781,16 @@ export class Session {
 
   /**
    * Switches the main agent to the model the configuration names `name` (9.3).
-   * Only the user can: no tool reaches this. The switch waits for the running
-   * turn to end, and is an event in the agent's log, so it replays. It changes
-   * the model and nothing else: the role, its grants and its sandbox stay.
+   * Only the user can: no tool reaches this. It is made between turns, and is
+   * an event in the agent's log, so it replays. It changes the model and
+   * nothing else: the role, its grants and its sandbox stay. A switch after the
+   * first turn summarizes the conversation for the new model, a model call that
+   * ends with a stop of its own.
    */
   changeModel(name: string): Result<ModelRef, string> {
+    // The core refuses a switch while a turn runs with an error in the log; refused here, the user is told why instead.
+    const phase = this.stateOf(MAIN_AGENT).phase.kind;
+    if (phase !== 'Idle' && phase !== 'Stopped') return err('the model can be changed only between turns: wait for this one to end, or stop it');
     const { current, choices } = this.modelChoices();
     const chosen = chooseModel(choices, current.provider, name);
     if (!chosen.ok) return chosen;

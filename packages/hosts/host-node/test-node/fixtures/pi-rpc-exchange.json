@@ -1,0 +1,98 @@
+{
+  "about": "Exchanges in pi's RPC mode, transcribed from pi's docs/rpc.md and docs/rpc-commands.md: each command as pi's documentation sends it, and its response as documented. A value written \"<string>\", \"<number>\", \"<boolean>\", \"<object>\" or \"<array>\" stands for any value of that type; an object lists the fields the response must have, and may have more. Fields pi documents that an fwa session has nothing for (sessionFile, contextUsage) are not listed: DESIGN 29.5 says why. The model answers every request \"Done.\".",
+  "exchanges": [
+    {
+      "send": { "id": "req-1", "type": "get_state" },
+      "expect": {
+        "id": "req-1",
+        "type": "response",
+        "command": "get_state",
+        "success": true,
+        "data": {
+          "model": { "id": "<string>", "name": "<string>", "api": "anthropic-messages", "provider": "anthropic", "input": "<array>", "maxTokens": "<number>", "cost": { "input": "<number>", "output": "<number>", "cacheRead": "<number>", "cacheWrite": "<number>" } },
+          "thinkingLevel": "high",
+          "isStreaming": false,
+          "isCompacting": false,
+          "steeringMode": "all",
+          "followUpMode": "one-at-a-time",
+          "sessionId": "<string>",
+          "autoCompactionEnabled": true,
+          "messageCount": 0,
+          "pendingMessageCount": 0
+        }
+      }
+    },
+    {
+      "send": { "id": "req-2", "type": "prompt", "message": "Hello, world!" },
+      "expect": { "id": "req-2", "type": "response", "command": "prompt", "success": true, "data": { "disposition": "started" } },
+      "events": ["agent_start", "turn_start", "message_start", "message_end", "message_start", "message_update", "message_end", "turn_end", "agent_end", "agent_settled"]
+    },
+    {
+      "send": { "type": "get_messages" },
+      "expect": {
+        "type": "response",
+        "command": "get_messages",
+        "success": true,
+        "data": {
+          "messages": [
+            { "role": "user", "content": "Hello, world!", "timestamp": "<number>" },
+            { "role": "assistant", "content": [{ "type": "text", "text": "Done." }], "api": "anthropic-messages", "provider": "anthropic", "model": "<string>", "usage": { "input": "<number>", "output": "<number>", "cacheRead": "<number>", "cacheWrite": "<number>", "totalTokens": "<number>", "cost": { "input": "<number>", "output": "<number>", "cacheRead": "<number>", "cacheWrite": "<number>", "total": "<number>" } }, "stopReason": "stop", "timestamp": "<number>" }
+          ]
+        }
+      }
+    },
+    {
+      "send": { "type": "get_last_assistant_text" },
+      "expect": { "type": "response", "command": "get_last_assistant_text", "success": true, "data": { "text": "Done." } }
+    },
+    {
+      "send": { "type": "get_session_stats" },
+      "expect": {
+        "type": "response",
+        "command": "get_session_stats",
+        "success": true,
+        "data": { "sessionId": "<string>", "userMessages": 1, "assistantMessages": 1, "toolCalls": 0, "toolResults": 0, "totalMessages": 2, "tokens": { "input": "<number>", "output": "<number>", "cacheRead": "<number>", "cacheWrite": "<number>", "total": "<number>" }, "cost": "<number>" }
+      }
+    },
+    {
+      "send": { "type": "get_available_models" },
+      "expect": { "type": "response", "command": "get_available_models", "success": true, "data": { "models": "<array>" } }
+    },
+    {
+      "send": { "type": "get_available_thinking_levels" },
+      "expect": { "type": "response", "command": "get_available_thinking_levels", "success": true, "data": { "levels": ["high"] } }
+    },
+    {
+      "send": { "id": "req-3", "type": "set_model", "provider": "invalid", "modelId": "model" },
+      "expect": { "id": "req-3", "type": "response", "command": "set_model", "success": false, "error": "<string>" }
+    },
+    {
+      "send": { "type": "cycle_model" },
+      "expect": { "type": "response", "command": "cycle_model", "success": true, "data": null }
+    },
+    {
+      "send": { "type": "get_commands" },
+      "expect": { "type": "response", "command": "get_commands", "success": true, "data": { "commands": "<array>" } }
+    },
+    {
+      "send": { "type": "abort" },
+      "expect": { "type": "response", "command": "abort", "success": true }
+    },
+    {
+      "send": { "type": "clear_queue" },
+      "expect": { "type": "response", "command": "clear_queue", "success": false, "error": "<string>" }
+    },
+    {
+      "send": { "id": "req-1", "type": "bash", "command": "ls -la" },
+      "expect": { "id": "req-1", "type": "response", "command": "bash", "success": false, "error": "<string>" }
+    },
+    {
+      "send": { "type": "set_thinking_level", "level": "high" },
+      "expect": { "type": "response", "command": "set_thinking_level", "success": false, "error": "<string>" }
+    },
+    {
+      "send": "{\"type\": \"get_state\"",
+      "expect": { "type": "response", "command": "parse", "success": false, "error": "<string>" }
+    }
+  ]
+}
