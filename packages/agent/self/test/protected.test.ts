@@ -40,6 +40,9 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
   const needsOwner = [
     // policy
     'packages/agent/core/src/control/policy.ts',
+    // what `fwa policy` shows a configuration grants (Y2)
+    'packages/agent/runtime/src/config/policy-report.ts',
+    'packages/hosts/host-node/src/cli/cli-policy.ts',
     // policy enforcement: the counters the bounds are checked against
     'packages/agent/core/src/agent/agent-apply.ts',
     // containment
@@ -52,6 +55,10 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
     'packages/hosts/host-node/src/cli/deno-launch.ts',
     'packages/hosts/host-node/src/sandbox/sandbox-process.ts',
     'packages/hosts/host-node/src/sandbox/sandbox-launch.ts',
+    // C1: who may own a named sandbox, and the check of a deployed confinement (30.7)
+    'packages/hosts/host-node/src/sandbox/sandbox-ownership.ts',
+    'packages/hosts/host-node/src/sandbox/sandbox-verify.ts',
+    'packages/hosts/host-node/src/sandbox/verify-probe.ts',
     'packages/agent/ports/src/realm/realm-protocol.ts',
     'packages/hosts/host-browser/src/web/realm-worker.ts',
     'packages/hosts/host-browser/src/node/dev-server.ts',
@@ -76,6 +83,8 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
     'packages/agent/core/src/control/decision-state.ts',
     'packages/agent/runtime/src/decisions/systemone.ts',
     'packages/agent/runtime/src/config/decisions-config.ts',
+    'packages/agent/runtime/src/config/hooks-config.ts',
+    'packages/hosts/host-node/src/session/node-config.ts',
     // egress
     'packages/egress/egress/src/pure/rules.ts',
     // D53: the whole egress component, so a package added beside the proxy is covered too.
@@ -162,4 +171,20 @@ test('18.4: the code that builds the proxy, hands it the environment and the tra
   ];
   for (const path of egress) assert.equal(agentOf(path), 'NeedsOwner', path);
   for (const path of egress) assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes('egress'), path);
+});
+
+test('18.4, 29.4: the two servers another agent reaches this one through need the owner: mcp serve as policy enforcement, egress serve as egress', () => {
+  const served = [
+    ['packages/hosts/host-node/src/cli/cli-mcp.ts', 'policy enforcement'],
+    ['packages/hosts/host-node/src/mcp/mcp-bridge.ts', 'policy enforcement'],
+    ['packages/hosts/host-node/src/mcp/mcp-stdio-server.ts', 'policy enforcement'],
+    ['packages/hosts/host-node/src/cli/cli-egress.ts', 'egress'],
+    ['packages/hosts/host-node/src/egress/edge-ledger.ts', 'egress'],
+    ['packages/hosts/host-node/src/egress/edge-hooks.ts', 'egress'],
+    ['packages/egress/egress/src/edge/edge-server.ts', 'egress'],
+  ] as const;
+  for (const [path, covers] of served) {
+    assert.equal(agentOf(path), 'NeedsOwner', path);
+    assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes(covers), path);
+  }
 });

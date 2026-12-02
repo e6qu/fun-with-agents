@@ -183,11 +183,12 @@ test('the server refuses what it should, and serves the web client without a tok
     assert.equal(page.status, 200);
     const html = await page.text();
     const policy = page.headers.get('content-security-policy') ?? '';
-    assert.match(policy, /default-src 'none'; script-src 'self' 'sha256-[A-Za-z0-9+/=]+'; style-src 'self'/);
+    // Two inline scripts, each named by its hash: the theme's boot script and the import map.
+    assert.match(policy, /default-src 'none'; script-src 'self'(?: 'sha256-[A-Za-z0-9+/=]+'){2}; style-src 'self'/);
     assert.doesNotMatch(policy, /unsafe/);
-    assert.match(html, /<script type="importmap">\{"imports":\{"@fwa\/core":"\/ui\/core\/index\.ts","@fwa\/codec":"\/ui\/codec\/index\.ts"\}\}<\/script>/);
+    assert.match(html, /<script type="importmap">\{"imports":\{"@fwa\/core":"\/ui\/core\/index\.ts","@fwa\/codec":"\/ui\/codec\/index\.ts","@fwa\/design":"\/ui\/design\/index\.ts"\}\}<\/script>/);
     assert.ok(!html.includes(TOKEN));
-    for (const path of ['/ui/app/dom/main.ts', '/ui/app/pure/view.ts', '/ui/core/index.ts', '/ui/codec/client/client.ts']) {
+    for (const path of ['/ui/app/dom/main.ts', '/ui/app/pure/view.ts', '/ui/core/index.ts', '/ui/codec/client/client.ts', '/ui/design/index.ts', '/ui/design/components/tree.ts']) {
       const script = await fetch(`${served.base}${path}`);
       assert.equal(script.status, 200, path);
       assert.equal(script.headers.get('content-type'), 'text/javascript; charset=utf-8');
@@ -199,7 +200,7 @@ test('the server refuses what it should, and serves the web client without a tok
         assert.ok(webClientAssets().has(target), `${path} imports ${target}`);
       }
     }
-    assert.equal((await fetch(`${served.base}/ui/style.css`)).headers.get('content-type'), 'text/css; charset=utf-8');
+    for (const path of ['/ui/style.css', '/ui/design/tokens.css', '/ui/design/components.css']) assert.equal((await fetch(`${served.base}${path}`)).headers.get('content-type'), 'text/css; charset=utf-8', path);
     assert.equal((await fetch(`${served.base}/ui/app/../../../package.json`)).status, 404);
     assert.equal((await fetch(`${served.base}/`, { method: 'POST' })).status, 405);
   } finally {

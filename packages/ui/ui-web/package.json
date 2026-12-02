@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@fwa/core": "workspace:*",
-    "@fwa/codec": "workspace:*"
+    "@fwa/codec": "workspace:*",
+    "@fwa/design": "workspace:*"
   }
 }

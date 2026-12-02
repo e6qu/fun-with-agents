@@ -14,7 +14,7 @@ import type {
   FileChange,
   FsReply,
   FsRequest,
-  HookAnswer,
+  ProgramHookAnswer,
   HookEvent,
   HookName,
   HostCallResult,
@@ -201,8 +201,12 @@ export interface PackageInstaller {
 // --- the rest ------------------------------------------------------------------------
 
 export interface Hooks {
-  /** Runs a hook function in a capability-free QuickJS instance, under a deadline (H3). */
-  readonly run: (hook: HookName, event: HookEvent, deadlineMs: number) => Promise<HookAnswer>;
+  /**
+   * Runs a hook function in a capability-free QuickJS instance, under a
+   * deadline (H3). A `Rewrite` carries new arguments as the hook gave them;
+   * the caller decides whether a rewrite may stand where the hook ran (D51).
+   */
+  readonly run: (hook: HookName, event: HookEvent, deadlineMs: number) => Promise<ProgramHookAnswer>;
 }
 
 /** On whose behalf a question is asked: what it sends is recorded with that effect's answer (E8). */

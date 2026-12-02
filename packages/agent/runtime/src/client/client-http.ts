@@ -15,6 +15,8 @@
 //   GET  /v3/records
 //   POST /v3/records                                   a bug or an improvement candidate (18.1)
 //   POST /v3/signals                                   a signal query; the signals it picks (design 31)
+//   GET  /v3/commands                                  the prompt templates the user may run (30.2)
+//   POST /v3/commands                                  { line, priority }: runs "/name args"
 //
 // A message's trace may also come as a W3C `traceparent` header, as an
 // instrumented HTTP client sends it; the body's, when it has one, is used.
@@ -228,6 +230,17 @@ export async function clientHttpHandler(service: ClientService, token: string): 
         if (!parsed.ok) return refuse({ kind: 'BadRequest', detail: `the body does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` });
         const read = await service.signals(parsed.value);
         return read.ok ? reply(client.signalList, read.value) : refuse(read.error);
+      }
+      case 'GET commands':
+        return reply(client.commandList, await service.commands());
+      case 'POST commands': {
+        const text = await bodyText(request);
+        if (text === undefined) return refuse({ kind: 'BadRequest', detail: `the body must be UTF-8 text of at most ${MAX_BODY_BYTES} bytes` });
+        const parsed = parseJson(client.commandRequest, text);
+        if (!parsed.ok) return refuse({ kind: 'BadRequest', detail: `the body does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` });
+        const traceparent = request.headers.get('traceparent');
+        const sent = await service.command(parsed.value.trace.kind === 'None' && traceparent !== null ? { ...parsed.value, trace: some(traceparent) } : parsed.value);
+        return sent.ok ? reply(client.commandSent, sent.value) : refuse(sent.error);
       }
       default:
         return refuse({ kind: 'NotFound', detail: `there is nothing at ${request.method} ${url.pathname}` });

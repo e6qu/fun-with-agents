@@ -46,6 +46,10 @@ export interface ClientApi {
   readonly files: (conversation: ActorId, path: string) => Promise<client.WorkspaceListing>;
   /** Up to `length` bytes of one file of that layer, from `offset`. Read-only. */
   readonly file: (conversation: ActorId, path: string, offset: number, length: number) => Promise<client.FilePiece>;
+  /** The user's commands, the prompt templates (30.2). */
+  readonly commands: () => Promise<client.CommandList>;
+  /** Runs `/name args`: the template, expanded, is sent as a user message. An unknown command is refused with the list. */
+  readonly command: (line: string, priority: Priority) => Promise<client.CommandSent>;
 }
 
 /** The client protocol over HTTP. */
@@ -101,6 +105,18 @@ export class Api implements ClientApi {
 
   async stop(): Promise<void> {
     await this.request(`${PREFIX}stop`, { method: 'POST' });
+  }
+
+  commands(): Promise<client.CommandList> {
+    return this.read(`${PREFIX}commands`, client.commandList);
+  }
+
+  async command(line: string, priority: Priority): Promise<client.CommandSent> {
+    const path = `${PREFIX}commands`;
+    const response = await this.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: client.commandRequest.encode({ line, priority, trace: none }) });
+    const parsed = parseJson(client.commandSent, await response.text());
+    if (!parsed.ok) throw new ApiError('Protocol', `${path}: the answer does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}`);
+    return parsed.value;
   }
 
   async follow(conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> {

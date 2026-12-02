@@ -59,6 +59,11 @@ export function realmRuntimeDirectory(database: string): string {
  */
 export const NO_REMOTE_CODE: readonly string[] = ['--no-remote', '--node-modules-dir=manual', `--deny-import=${DENO_IMPORT_HOSTS.join(',')}`];
 
+/** What `fwa policy` may do on Deno (30.7): read the configuration it reports on, and nothing else. */
+export function denoPolicyPermissions(configFile: string): readonly string[] {
+  return ['--no-prompt', ...NO_REMOTE_CODE, `--allow-read=${listed([configFile])}`];
+}
+
 /**
  * What `fwa sandbox` may do on Deno (section 28): read this checkout, the
  * configuration a sandbox is made with and the directory sandboxes are in,
@@ -74,6 +79,8 @@ export function denoSandboxCommandPermissions(repository: string, sandboxes: str
     `--allow-run=${listed([deno().execPath()])}`,
     ...(sockets.length === 0 ? [] : [`--allow-net=${listed(sockets.map((socket) => `unix:${socket}`))}`]),
     '--allow-env=NODE_V8_COVERAGE',
+    // Its user's id, to check that a sandbox's directory is that user's alone before its socket is believed (C1).
+    '--allow-sys=uid',
   ];
 }
 
@@ -101,6 +108,8 @@ export function denoSandboxPermissions(repository: string, sandboxDirectory: str
     `--allow-net=${listed([`unix:${socket}`])}`,
     // Read by Deno's own code each time a child process is started.
     '--allow-env=NODE_V8_COVERAGE',
+    // Its user's id, to check that the directory it serves is that user's alone (C1).
+    '--allow-sys=uid',
   ];
 }
 
@@ -169,6 +178,8 @@ export interface DenoAgentAccess {
   /** The repository: the agent reads its own source, its documents and the executors' binaries from it. */
   readonly repository: string;
   readonly configFile: string;
+  /** The files the command line names for the process to read besides the configuration: \`run\`'s goal and schema (30.4, 30.5). */
+  readonly inputFiles: readonly string[];
   /** The session directory: the event store, the project memory and the workspace database. */
   readonly sessionDirectory: string;
   /** Where the session writes its signals (31): under the session directory unless configured elsewhere. */
@@ -198,12 +209,20 @@ export interface Serving {
  * refuse cannot leave the process either: the hosts in the rules are the only
  * ones the runtime will connect to.
  */
-export function denoAgentAccess(config: Config, configFile: string, sessionDirectory: string, serving: Option<Serving>, sandbox: Option<SandboxAccess>): DenoAgentAccess {
+export function denoAgentAccess(
+  config: Config,
+  configFile: string,
+  inputFiles: readonly string[],
+  sessionDirectory: string,
+  serving: Option<Serving>,
+  sandbox: Option<SandboxAccess>,
+): DenoAgentAccess {
   return {
     serving,
     sandbox,
     repository: resolve(here, '../../../../..'),
     configFile: resolve(configFile),
+    inputFiles: inputFiles.map((file) => resolve(file)),
     sessionDirectory: resolve(sessionDirectory),
     signalDirectory: signalDirectory(config.observability, resolve(sessionDirectory)),
     egressHosts: [...new Set(config.egress.rules.map((rule) => String(rule.host)))],
@@ -229,7 +248,7 @@ export function denoAgentPermissions(access: DenoAgentAccess): readonly string[]
   return [
     '--no-prompt',
     ...NO_REMOTE_CODE,
-    `--allow-read=${listed([access.repository, access.configFile, access.sessionDirectory, access.signalDirectory, ...sandbox.map((place) => place.directory)])}`,
+    `--allow-read=${listed([access.repository, access.configFile, ...access.inputFiles, access.sessionDirectory, access.signalDirectory, ...sandbox.map((place) => place.directory)])}`,
     `--allow-write=${listed([access.sessionDirectory, access.signalDirectory, ...sandbox.map((place) => place.socket)])}`,
     // The realm is this same binary; `git` gives the commit in the agent's identity (section 16).
     `--allow-run=${listed([deno().execPath(), 'git'])}`,
@@ -237,5 +256,7 @@ export function denoAgentPermissions(access: DenoAgentAccess): readonly string[]
     `--allow-env=${listed([...access.secretVariables, ...(access.serving.kind === 'Some' ? [access.serving.value.tokenVariable] : []), 'NODE_V8_COVERAGE'])}`,
     // Deno's network permission covers both connecting and listening: the egress hosts are connected to, the one address of `serve` is listened on.
     ...(net.length === 0 ? [] : [`--allow-net=${listed(net)}`]),
+    // In a named sandbox: its user's id, to check that the sandbox's directory is that user's alone before joining (C1).
+    ...(sandbox.length === 0 ? [] : ['--allow-sys=uid']),
   ];
 }

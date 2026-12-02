@@ -1,6 +1,7 @@
 export * from './session/runner.ts';
 export * from './config/config.ts';
 export { observabilityConfig } from './config/observability-config.ts';
+export * from './config/policy-report.ts';
 export * from './decisions/systemone.ts';
 export * from './decisions/ask.ts';
 export * from './session/session.ts';
@@ -24,3 +25,4 @@ export * from './observability/observer.ts';
 export * from './observability/console.ts';
 export * from './observability/egress-signals.ts';
 export * from './observability/trace-book.ts';
+export * from './project/templates.ts';

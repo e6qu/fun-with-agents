@@ -143,6 +143,11 @@ export class ChannelApi implements ClientApi {
     await this.ask('Stopping', (id) => ({ kind: 'Stop', id }));
   };
 
+  readonly commands = async (): Promise<client.CommandList> => (await this.ask('Commands', (id) => ({ kind: 'Commands', id }))).list;
+
+  readonly command = async (line: string, priority: Priority): Promise<client.CommandSent> =>
+    (await this.ask('CommandSent', (id) => ({ kind: 'Command', id, request: { line, priority, trace: none } }))).sent;
+
   readonly files = async (conversation: ActorId, path: string): Promise<client.WorkspaceListing> =>
     (await this.ask('Files', (id) => ({ kind: 'Files', id, conversation, path }))).listing;
 

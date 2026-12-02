@@ -5,6 +5,7 @@
 import process from 'node:process';
 import { ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler } from '@fwa/runtime';
 import { openForCommandLine } from './cli-main.ts';
+import { policyHeader } from './cli-policy.ts';
 import type { ServeLine } from './cli-main.ts';
 import type { HarnessLauncher } from '../evaluation/local.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
@@ -47,6 +48,8 @@ export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line
     assets: webClientAssets(),
     log: opened.signals.observer('server'),
   });
+  // Y2: whoever starts the server sees first what the agent may do without asking.
+  process.stderr.write(policyHeader(line.config));
   // A server runs for long: its memory is sampled while it does (OB3).
   const stopSampling = sampleMemoryEvery(opened.signals.observer('host'));
   process.stderr.write(`serving the session in ${line.directory} at http://${host.includes(':') ? `[${host}]` : host}:${server.port}/ (the token is in ${tokenEnv})\n`);

@@ -50,6 +50,7 @@ export function sandboxDriverProcess(module: string, args: readonly string[], ro
     `--allow-run=${deno().execPath()},git`,
     '--allow-env=NODE_V8_COVERAGE',
     `--allow-net=${sockets.map((socket) => `unix:${socket}`).join(',')}`,
+    '--allow-sys=uid',
   ];
   return { command: deno().execPath(), args: ['run', ...permissions, module, ...args] };
 }
@@ -63,6 +64,6 @@ export function sandboxDriverProcess(module: string, args: readonly string[], ro
  */
 export function agentProcess(module: string, args: readonly string[], sessionDirectory: string, configFile: string): { readonly command: string; readonly args: readonly string[] } {
   if (!onDeno) return { command: process.execPath, args: ['--no-warnings', module, ...args] };
-  const permissions = denoAgentPermissions({ repository, configFile, sessionDirectory, signalDirectory: resolve(sessionDirectory, TEST_OBSERVABILITY.directory), egressHosts: [], secretVariables: [], serving: none, sandbox: none });
+  const permissions = denoAgentPermissions({ repository, configFile, inputFiles: [], sessionDirectory, signalDirectory: resolve(sessionDirectory, TEST_OBSERVABILITY.directory), egressHosts: [], secretVariables: [], serving: none, sandbox: none });
   return { command: deno().execPath(), args: ['run', ...permissions, module, ...args] };
 }

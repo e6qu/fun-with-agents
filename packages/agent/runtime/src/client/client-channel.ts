@@ -29,6 +29,12 @@ export const MAX_CHANNEL_MESSAGE_BYTES = 1024 * 1024;
 
 /** How many calls may arrive behind `Hello` before the token is accepted. */
 const MAX_EARLY_CALLS = 64;
+/**
+ * How much those calls may come to together, in UTF-16 code units (C1): as much
+ * as one message, so a channel whose token is not yet accepted holds no more
+ * than two messages, however many it sends.
+ */
+const MAX_EARLY_UNITS = MAX_CHANNEL_MESSAGE_BYTES;
 
 /** How a channel is ended. The codes are WebSocket's (RFC 6455, 7.4.1). */
 export type ChannelClose =
@@ -97,6 +103,7 @@ export async function clientChannelHandler(service: ClientService, token: string
     const follows = new Map<number, Following>();
     // A client may send calls right behind its Hello; they wait while the token is checked.
     const early: string[] = [];
+    let earlyUnits = 0;
 
     const end = (close: ChannelClose): void => {
       if (state === 'Gone') return;
@@ -189,6 +196,12 @@ export async function clientChannelHandler(service: ClientService, token: string
           const read = await service.signals(request.query);
           return read.ok ? answer(id, { kind: 'Signals', list: read.value }) : refuse(id, read.error);
         }
+        case 'Commands':
+          return answer(id, { kind: 'Commands', list: await service.commands() });
+        case 'Command': {
+          const sent = await service.command(request.request);
+          return sent.ok ? answer(id, { kind: 'CommandSent', sent: sent.value }) : refuse(id, sent.error);
+        }
       }
     };
 
@@ -209,7 +222,9 @@ export async function clientChannelHandler(service: ClientService, token: string
       receive: (text) => {
         if (state === 'Gone') return;
         if (state === 'Checking') {
+          earlyUnits += text.length;
           if (early.length >= MAX_EARLY_CALLS) end({ kind: 'PolicyViolation', reason: `more than ${MAX_EARLY_CALLS} calls were sent before the token was accepted` });
+          else if (earlyUnits > MAX_EARLY_UNITS) end({ kind: 'PolicyViolation', reason: `the calls sent before the token was accepted came to more than ${MAX_EARLY_UNITS} characters` });
           else early.push(text);
           return;
         }

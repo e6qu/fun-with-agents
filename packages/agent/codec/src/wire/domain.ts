@@ -27,8 +27,13 @@ import {
   Sha256,
   TokenCount,
   ToolName,
+  ToolPattern,
   ToolSource,
   WorkspacePath,
+  err,
+  jsonPayload,
+  ok,
+  utf8Decode,
 } from '@fwa/core';
 import type {
   NodeProgress,
@@ -50,12 +55,14 @@ import type {
   AgentEvent,
   AgentMessage,
   AgentState,
+  AsideThen,
   AssistantMessage,
   AssistantPart,
   Boundaries,
   Brief,
   BriefContext,
   BudgetShare,
+  Goal,
   CallRef,
   ChildRecord,
   Continuation,
@@ -105,7 +112,9 @@ import type {
   HookRef,
   HookVerdict,
   HostCallResult,
+  HookOutput,
   HttpHeader,
+  Payload,
   HttpsUrl,
   LoopState,
   MailBody,
@@ -134,6 +143,8 @@ import type {
   ToolOutcome,
   ToolPolling,
   ToolRunOutcome,
+  SkillScope,
+  SkillTools,
   TypeShape,
   WaitTarget,
   WorkspaceOpBody,
@@ -168,6 +179,7 @@ export const effectId = brandedText(EffectId);
 export const callId = brandedText(CallId);
 export const layerId = brandedText(LayerId);
 export const toolName = brandedText(ToolName);
+export const toolPattern = brandedText(ToolPattern);
 export const toolSource = brandedText(ToolSource);
 export const roleName = brandedText(RoleName);
 export const hookName = brandedText(HookName);
@@ -339,6 +351,16 @@ export const execRequest: Codec<ExecRequest> = fields<ExecRequest>({
   access: fields({ readable: list(workspacePath), writable: list(workspacePath) }),
 });
 
+/** A program run whose program the shell supplies: a command hook's (D52). */
+const execSetting: Codec<Omit<ExecRequest, 'program'>> = fields<Omit<ExecRequest, 'program'>>({
+  execution: effectId,
+  layer: layerId,
+  cwd: workspacePath,
+  limits: processLimits,
+  seed: fields({ time: millis, random: number }),
+  access: fields({ readable: list(workspacePath), writable: list(workspacePath) }),
+});
+
 // --- egress -------------------------------------------------------------------------
 
 export const httpMethod = oneOf(HTTP_METHODS);
@@ -420,6 +442,9 @@ const acceptanceCheck: Codec<AcceptanceCheck> = tagged<AcceptanceCheck, 'kind'>(
   Executable: { name: string, tool: toolName, program },
   ModelJudged: { name: string, criterion: string },
 });
+
+/** 30.4: a goal with no check does not parse. */
+export const goal: Codec<Goal> = fields<Goal>({ objective: string, acceptance: nonEmptyList(acceptanceCheck) });
 
 const budgetShare: Codec<BudgetShare> = fields<BudgetShare>({ tokens: tokenCount, spend: microUsd, wallMs: count });
 const roleUse: Codec<RoleUse> = fields<RoleUse>({ role: roleName, withoutTools: list(toolName), extraInstructions: string });
@@ -618,6 +643,11 @@ export const hookEvent: Codec<HookEvent> = tagged<HookEvent, 'point'>('point', {
     filesChanged: integer,
     acceptance: list(fields({ name: string, passed: boolean })),
   },
+  UserPromptSubmit: { agent: actorId, role: roleName, text: string },
+  SubagentStop: { agent: actorId, role: roleName, child: actorId, what: oneOf(['Task', 'Workflow']), outcome: oneOf(['Succeeded', 'Failed']) },
+  SessionEnd: { agent: actorId, role: roleName, reason: stopKind },
+  AfterCompaction: { agent: actorId, role: roleName, epoch: integer, reason: oneOf(['Compaction', 'Handoff', 'ModelChanged']) },
+  Notification: { agent: actorId, role: roleName, notification: oneOf(['TurnEnded']), reason: stopKind },
 });
 
 /** What an egress hook is told about a request made inside an effect (26.3). */
@@ -633,8 +663,35 @@ export const hookVerdict: Codec<HookVerdict> = tagged<HookVerdict, 'kind'>('kind
   AddContext: { text: string },
 });
 
+/**
+ * New arguments for a call, as a hook gives them (D51): any JSON object. They
+ * are kept as JSON text, as a model's arguments are, for the tool's own parser.
+ */
+const callArguments: Codec<Payload> = {
+  shape: { kind: 'Unknown' },
+  read: (input, path) =>
+    typeof input === 'object' && input !== null && !Array.isArray(input)
+      ? ok(jsonPayload(JSON.stringify(input)))
+      : err(parseError(path, "an object of the call's arguments", input)),
+  encode: (value) => {
+    const text = utf8Decode(value.bytes);
+    if (text.kind === 'NotUtf8') throw new Error('call arguments are not UTF-8 text');
+    return text.text;
+  },
+};
+
+/** What a program hook must return (H2, D51). Anything else does not parse. */
+export const hookOutput: Codec<HookOutput> = tagged<HookOutput, 'kind'>('kind', {
+  Allow: {},
+  Deny: { reason: string },
+  AddContext: { text: string },
+  Rewrite: { reason: string, arguments: callArguments },
+});
+
 const hookAnswer: Codec<HookAnswer> = tagged<HookAnswer, 'kind'>('kind', {
   Verdict: { verdict: hookVerdict },
+  Rewritten: { reason: string, arguments: payload, original: toolInvocation, rewritten: toolInvocation },
+  Ran: { end: processEnd, stdout: payload, stderr: payload, changes: list(fileChange) },
   Threw: { message: string },
   Malformed: { detail: string },
   TimedOut: {},
@@ -716,6 +773,7 @@ export const denial: Codec<Denial> = tagged<Denial, 'kind'>('kind', {
   UnknownChild: { child: actorId },
   NotSupported: { feature: string },
   ExtensionNeedsExceedPolicy: { extension: string, role: roleName, need: extensionNeed },
+  ToolNotAllowedBySkill: { tool: string, skills: nonEmptyList(string) },
 });
 
 // --- protocol ---------------------------------------------------------------------------------
@@ -792,10 +850,15 @@ export const directoryRecord: Codec<DirectoryRecord> = tagged<DirectoryRecord, '
   State: { id: actorId, state: string, at: millis },
 });
 
+const skillTools: Codec<SkillTools> = tagged<SkillTools, 'kind'>('kind', { AllOfRole: {}, Only: { tools: list(toolName) } });
+
+const skillScope: Codec<SkillScope> = tagged<SkillScope, 'kind'>('kind', { Unscoped: {}, Scoped: { skills: nonEmptyList(string), tools: list(toolName) } });
+
 const toolRunOutcome: Codec<ToolRunOutcome> = tagged<ToolRunOutcome, 'kind'>('kind', {
   Succeeded: { content: payload },
   Failed: { message: string },
   Denied: { denial },
+  SkillLoaded: { content: payload, skill: string, tools: skillTools },
 });
 
 const effectFailure: Codec<EffectFailure> = tagged<EffectFailure, 'kind'>('kind', {
@@ -822,6 +885,7 @@ const judgeResult = tagged<Extract<AgentMessage, { kind: 'JudgeResult' }>['resul
 
 export const agentMessage: Codec<AgentMessage> = tagged<AgentMessage, 'kind'>('kind', {
   UserMessage: { at: millis, text: string, priority },
+  UserGoal: { at: millis, goal, priority },
   StopRequested: { at: millis },
   CancelRequested: { at: millis, by: actorId },
   ModelChanged: { at: millis, model: modelRef },
@@ -858,9 +922,10 @@ const callPurpose = oneOf(['Turn', 'Summary', 'Judge']);
 
 const effectBody: Codec<EffectBody> = tagged<EffectBody, 'kind'>('kind', {
   CallModel: { purpose: callPurpose, model: modelRef, fromSeq: eventSeq, throughSeq: eventSeq },
-  Judge: { model: modelRef, role: roleName, name: string, criterion: string, answer: string, layer: layerId, throughSeq: eventSeq },
+  Judge: { model: modelRef, role: roleName, objective: string, name: string, criterion: string, answer: string, layer: layerId, throughSeq: eventSeq },
   RunTool: { tool: toolName, args: payload, caller: callRef, layer: layerId },
   RunHook: { hook: hookName, event: hookEvent },
+  RunHookCommand: { hook: hookName, event: hookEvent, request: execSetting },
   Egress: { request: egressRequest },
   WorkspaceOp: { op: workspaceOpBody },
   SendMail: { to: actorId, body: mailBody },
@@ -920,15 +985,22 @@ const continuation: Codec<Continuation> = tagged<Continuation, 'kind'>('kind', {
   Stop: { reason: stopReason },
 });
 
+const asideThen: Codec<AsideThen> = tagged<AsideThen, 'kind'>('kind', {
+  Deliver: { text: string, priority },
+  Note: {},
+});
+
 const gateSite: Codec<GateSite> = tagged<GateSite, 'kind'>('kind', {
   Hold: { then: continuation },
   Slot: { ref: callRef, when: oneOf(['Before', 'After']) },
+  Aside: { then: asideThen },
 });
 
 const modelSwitch: Codec<ModelSwitch> = tagged<ModelSwitch, 'kind'>('kind', { NoSwitch: {}, SwitchTo: { model: modelRef } });
 
 const messageKind = oneOf([
   'UserMessage',
+  'UserGoal',
   'StopRequested',
   'CancelRequested',
   'ModelChanged',
@@ -1051,6 +1123,7 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   seq: eventSeq,
   phase,
   hold,
+  asides: list(fields({ gate, then: asideThen })),
   epoch,
   model: modelRef,
   layer: layerId,
@@ -1064,15 +1137,19 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   steering: oneOf(['None', 'Interrupted']),
   lastSealed: layerId,
   completion: oneOf(['Open', 'Verifying']),
+  goal: optional(goal),
   lastReply: string,
   instructions: oneOf(['NotLoaded', 'Loaded']),
   unseen: tagged<AgentState['unseen'], 'kind'>('kind', { None: {}, Since: { seq: eventSeq } }),
+  skills: skillScope,
 });
 
 const base = { seq: eventSeq, at: millis };
 
 export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', {
   user_message: { ...base, text: string, priority },
+  goal_set: { ...base, goal },
+  goal_unmet: { ...base, failed: nonEmptyList(string) },
   model_call: { ...base, effect: effectId, purpose: callPurpose, model: modelRef, fromSeq: eventSeq, switchTo: modelSwitch },
   assistant_message: { ...base, effect: effectId, message: assistantMessage },
   judge_message: { ...base, effect: effectId, message: assistantMessage },
@@ -1082,6 +1159,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
   tool_call: { ...base, effect: effectId, ref: callRef, invocation: toolInvocation },
   host_call: { ...base, execution: effectId, index: integer, argHash: sha256, invocation: toolInvocation },
   tool_result: { ...base, ref: callRef, outcome: toolOutcome },
+  skill_loaded: { ...base, ref: callRef, skill: string, tools: skillTools },
   tool_outcome_unknown: { ...base, ref: callRef },
   policy_denied: { ...base, ref: callRef, denial },
   egress_request: { ...base, record: egressRecord },
@@ -1110,14 +1188,48 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
 });
 
 /** The version of the event wire shape (X16). Older logs load through `EVENT_UPGRADES`. */
-export const EVENT_SCHEMA_VERSION = 1;
+export const EVENT_SCHEMA_VERSION = 3;
+
+/**
+ * Version 2 adds `skills` to the agent state a checkpoint holds (30.2). A
+ * checkpoint written before then was written with no skill in use.
+ */
+function addSkillScope(text: string): string {
+  const event: unknown = JSON.parse(text);
+  if (typeof event !== 'object' || event === null || !('kind' in event) || event.kind !== 'checkpoint') return text;
+  if (!('state' in event) || typeof event.state !== 'object' || event.state === null || 'skills' in event.state) return text;
+  return JSON.stringify({ ...event, state: { ...event.state, skills: { kind: 'Unscoped' } } });
+}
+
+/**
+ * Version 3 gave the agent's state the hooks it awaits beside the main line
+ * (26.4). A checkpoint written before them awaited none. Other actors' events
+ * share the version number and pass through unchanged.
+ */
+function addAsides(text: string): string {
+  const event: unknown = JSON.parse(text);
+  if (typeof event !== 'object' || event === null || !('kind' in event) || event.kind !== 'checkpoint' || !('state' in event)) return text;
+  const state = event.state;
+  if (typeof state !== 'object' || state === null || !('hold' in state) || 'asides' in state) return text;
+  return JSON.stringify({ ...event, state: { ...state, asides: [] } });
+}
 
 /**
  * Pure upgrade functions, one per past version: each turns the JSON text of an
- * event at version N into the text at version N + 1. Empty while there is only
- * one version.
+ * event at version N into the text at version N + 1.
  */
-export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [];
+export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [addSkillScope, addAsides];
+
+/** The text of a stored event of `version`, upgraded to the current version. */
+export function upgradedEventText(text: string, version: number): string {
+  let out = text;
+  for (let at = version; at < EVENT_SCHEMA_VERSION; at++) {
+    const upgrade = EVENT_UPGRADES[at - 1];
+    if (upgrade === undefined) throw new Error(`no upgrade from event version ${at}`);
+    out = upgrade(out);
+  }
+  return out;
+}
 
 // --- the session directory actor ---------------------------------------------------------------------
 

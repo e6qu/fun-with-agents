@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { none } from '@fwa/core';
 import { client, wire } from '@fwa/codec';
-import { DIRECTORY, MAIN_AGENT } from '@fwa/runtime';
+import { DIRECTORY, MAIN_AGENT, clientChannelHandler } from '@fwa/runtime';
+import type { ChannelClose } from '@fwa/runtime';
 import { call, reply, say, scriptedProvider } from '../src/index.ts';
 import { TOKEN, acceptFor, answerTo, channelReply, rawWebSocket, serve, welcomedChannel } from './server-support.ts';
 import type { RawSocket } from './server-support.ts';
@@ -317,6 +318,40 @@ test('W1: only so many channels may wait for their token at once; one more is to
     fourth.text(JSON.stringify({ kind: 'Hello', token: TOKEN }));
     assert.equal(channelReply(await fourth.next()).kind, 'Welcome');
     for (const socket of [first, second, fourth]) socket.socket.destroy();
+  } finally {
+    await served.close();
+  }
+});
+
+test('W1, C1: the calls a channel sends behind its Hello, held while the token is checked, may come to no more than one message', async () => {
+  const served = await serve('channel-early', scriptedProvider('anthropic', [reply(say('Hello.'))]).provider);
+  try {
+    const handler = await clientChannelHandler(served.service, TOKEN, { helloDeadlineMs: 10_000, maxWaiting: 16, log: served.opened.signals.observer('server') });
+    const opened = (): { readonly closes: ChannelClose[]; readonly sent: string[]; readonly receive: (text: string) => void } => {
+      const closes: ChannelClose[] = [];
+      const sent: string[] = [];
+      const end = handler({ send: async (text) => void sent.push(text), close: (close) => void closes.push(close) });
+      return { closes, sent, receive: end.receive };
+    };
+    const hello = JSON.stringify({ kind: 'Hello', token: TOKEN });
+    const big = (id: number): string => JSON.stringify({ kind: 'Send', id, request: { text: 'x'.repeat(600 * 1024), priority: 'Next' } });
+
+    // Two calls of 600 KiB each arrive before the digest of the token is done: the second is more than it may hold.
+    const flooded = opened();
+    flooded.receive(hello);
+    flooded.receive(big(1));
+    flooded.receive(big(2));
+    assert.equal(flooded.closes.length, 1);
+    assert.deepEqual(flooded.closes[0], { kind: 'PolicyViolation', reason: 'the calls sent before the token was accepted came to more than 1048576 characters' });
+
+    // One such call is held, and answered once the token is accepted.
+    const held = opened();
+    held.receive(hello);
+    held.receive(JSON.stringify({ kind: 'Follow', id: 1, conversation: MAIN_AGENT, from: 0 }));
+    for (let tries = 0; tries < 200 && held.sent.length < 2; tries++) await sleep(10);
+    assert.deepEqual(held.closes, []);
+    assert.equal(channelReply({ kind: 'Text', text: held.sent[0] ?? '' }).kind, 'Welcome');
+    assert.deepEqual(JSON.parse(held.sent[1] ?? ''), { kind: 'Answer', id: 1, answer: { kind: 'Following' } });
   } finally {
     await served.close();
   }

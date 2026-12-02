@@ -162,7 +162,7 @@ test('M5: `run` and `chat` on a session that has ended and cannot be resumed say
 
   assert.equal(fwa('say', ['run', ...session(directory, config), 'First.']).status, 0);
   const limited = fwa('say', ['run', ...session(directory, config), 'Second.']);
-  assert.equal(limited.status, 1, limited.stderr);
+  assert.equal(limited.status, 4, `30.5: a run stopped by a bound exits with the code for LimitReached: ${limited.stderr}`);
   assert.match(limited.stderr, /! stopped: LimitReached \(ModelTurnsPerSession\)/);
 
   const ended = fwa('say', ['run', ...session(directory, config), 'Third.']);
@@ -190,7 +190,7 @@ test('K1, M5: Ctrl-C stops the turn that is running, in `run` and in `chat`, and
     await run.until(ASKED);
     run.child.kill('SIGINT');
     const end = await run.ended;
-    assert.deepEqual(end, { code: 1, signal: null }, run.stderr());
+    assert.deepEqual(end, { code: 7, signal: null }, run.stderr());
     assert.match(run.stderr(), /\^C stopping the turn/);
     assert.match(run.stderr(), /! stopped: UserStopped/);
   } finally {
@@ -248,6 +248,8 @@ test('M5: help is printed with exit 0, and a command line that is not taken is r
     [['run', ...session(directory), '--sandbox', '../x', '--sandboxes', directory, 'go'], /^fwa: "\.\.\/x" is not a sandbox name/],
     [['run', ...session(directory), '--bogus', 'go'], /^fwa: Unknown option '--bogus'/],
     [['log', ...session(directory), '--listen', '127.0.0.1:1'], /^fwa: --listen is an option of `serve` only/],
+    [['chat', ...session(directory), '--goal', 'goal.json'], /^fwa: --goal is an option of `run` only/],
+    [['log', ...session(directory), '--goal', 'g', '--json-schema', 's'], /^fwa: --goal, --json-schema are options of `run` only/],
     [['serve', ...session(directory), '--listen', '127.0.0.1:1', '--token-env', 'T'], /^fwa: `serve` needs --follow-queue <frames>/],
     [['serve', ...session(directory), 'somewhere'], /^fwa: `serve` takes no arguments/],
     [['sandbox', 'frob', '--sandboxes', directory], /^fwa sandbox: there is no command "frob"\n\nnamed sandboxes/],

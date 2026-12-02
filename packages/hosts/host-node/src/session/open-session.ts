@@ -20,7 +20,8 @@ import type { Config, EvaluationPort, Observer, OpenedRealm, Session, SessionNot
 import type { ModelProvider, Store, Telemetry } from '@fwa/ports';
 import type { ToolRegistry } from '@fwa/tools';
 import { compileQuickJs } from '@fwa/wasm-tools';
-import { RUN_TIME_PROFILE, assembleSession, hostToolRegistry, parseSessionConfig } from './assemble-session.ts';
+import { RUN_TIME_PROFILE, assembleSession, hostToolRegistry } from './assemble-session.ts';
+import { parseNodeSessionConfig } from './node-config.ts';
 import { NodeWorkspace } from '../realm/node-workspace.ts';
 import { realmOptionsFor } from '../realm/realm-files.ts';
 import { nodeTimers } from './ports.ts';
@@ -116,7 +117,7 @@ function bindTo(store: Store, sandbox: NamedSandbox, joined: Joined): Option<str
 }
 
 async function openPlaced(options: NodeSessionOptions, placement: Placement): Promise<NodeSession> {
-  const config = parseSessionConfig(options.configText);
+  const config = parseNodeSessionConfig(options.configText);
   // A browser's configuration names two origins and where its keys are; neither means anything here.
   if (config.browser.kind !== 'NoBrowser') throw new Error('this configuration is for the browser host (browser.kind is "Browser"); on this host it must be "NoBrowser"');
 

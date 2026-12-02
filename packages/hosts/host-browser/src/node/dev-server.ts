@@ -20,7 +20,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import type { Option } from '@fwa/core';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
-import { readSelfSources, repoRoot, startHttpServer } from '@fwa/host-node';
+import { inlineScriptHashes, readSelfSources, repoRoot, startHttpServer } from '@fwa/host-node';
 import type { RunningServer } from '@fwa/host-node';
 import type { Config, Observer } from '@fwa/runtime';
 import { wasiToolPins } from '@fwa/wasm-tools';
@@ -107,12 +107,13 @@ function frameDocument(appOrigin: string): string {
  * The app origin's policy. Scripts and styles from this origin only; the one
  * frame is the sandbox; connections go to this origin and to where the egress
  * proxy sends: the relay, or with `local-key` the hosts the egress rules name.
+ * The page's one inline script, the theme's boot script, is named by its hash.
  */
-function appPolicy(config: Config, browser: BrowserConfig): string {
+function appPolicy(config: Config, browser: BrowserConfig, inlineScripts: readonly string[]): string {
   const reach = browser.modelAccess.kind === 'relay' ? [browser.modelAccess.origin] : [...new Set(config.egress.rules.map((rule) => `https://${rule.host}`))];
   return [
     "default-src 'none'",
-    "script-src 'self' 'wasm-unsafe-eval'",
+    ["script-src 'self' 'wasm-unsafe-eval'", ...inlineScripts].join(' '),
     "style-src 'self'",
     "img-src 'self'",
     `connect-src ${["'self'", ...reach].join(' ')}`,
@@ -188,11 +189,15 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
   const typescript = createRequire(join(repoRoot, 'package.json')).resolve('typescript/lib/typescript.js');
   const self = readSelfSources('browser', options.commit);
 
-  const page = served(HTML, TEXT.encode(pageDocument()));
+  const pageHtml = pageDocument();
+  const page = served(HTML, TEXT.encode(pageHtml));
+  const css = (path: string): Served => served('text/css; charset=utf-8', readFileSync(join(repoRoot, path)));
   const app = new Map<string, Served>([
     ['/', page],
     ['/index.html', page],
-    ['/ui/style.css', served('text/css; charset=utf-8', readFileSync(join(repoRoot, 'packages/ui/ui-web/static/style.css')))],
+    ['/ui/style.css', css('packages/ui/ui-web/static/style.css')],
+    ['/ui/design/tokens.css', css('packages/ui/design/styles/tokens.css')],
+    ['/ui/design/components.css', css('packages/ui/design/styles/components.css')],
     [PATHS.page, served(JS, built.page)],
     [PATHS.agentWorker, served(JS, built.agent)],
     [PATHS.boot, served(JSON_TYPE, TEXT.encode(bootInfo.encode({ session: options.session, config: options.configText, followQueue: options.followQueue })))],
@@ -217,7 +222,7 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
     [PATHS.realmWorker, served(JS, built.realm)],
   ]);
 
-  const appHeaders = { 'content-security-policy': appPolicy(config, browser) };
+  const appHeaders = { 'content-security-policy': appPolicy(config, browser, inlineScriptHashes(pageHtml)) };
   const appServer = await startHttpServer({ host: options.app.host, port: options.app.port, handler: handler(app, () => appHeaders), log: options.log });
   let sandboxServer: RunningServer;
   try {

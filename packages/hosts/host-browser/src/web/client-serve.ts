@@ -83,6 +83,24 @@ export function serveClient(service: ClientService, post: (id: number, reply: Cl
           (cause: unknown) => post(id, refused({ kind: 'ServerError', detail: `the workspace could not be read: ${cause instanceof Error ? cause.message : String(cause)}` })),
         );
         return;
+      case 'Commands':
+        void service.commands().then(
+          (list) => post(id, { kind: 'Ok', body: client.commandList.encode(list) }),
+          (cause: unknown) => post(id, refused({ kind: 'ServerError', detail: `the prompt templates could not be read: ${cause instanceof Error ? cause.message : String(cause)}` })),
+        );
+        return;
+      case 'Command': {
+        const request = parseJson(client.commandRequest, call.body);
+        if (!request.ok) {
+          post(id, refused({ kind: 'BadRequest', detail: `the command does not parse at ${request.error.path}: expected ${request.error.expected}` }));
+          return;
+        }
+        void service.command(request.value).then(
+          (sent) => post(id, sent.ok ? { kind: 'Ok', body: client.commandSent.encode(sent.value) } : refused(sent.error)),
+          (cause: unknown) => post(id, refused({ kind: 'ServerError', detail: `the prompt templates could not be read: ${cause instanceof Error ? cause.message : String(cause)}` })),
+        );
+        return;
+      }
       case 'Follow': {
         if (follows.has(id) || call.credit < 1) {
           post(id, refused({ kind: 'BadRequest', detail: 'a follow needs an id of its own and credit for at least one frame' }));

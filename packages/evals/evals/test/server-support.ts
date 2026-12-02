@@ -36,13 +36,18 @@ export interface ServeOptions {
   readonly maxWaiting: number;
 }
 
-export async function serve(name: string, provider: ModelProvider, options: ServeOptions = { followQueueLimit: 10_000, helloDeadlineMs: 10_000, maxWaiting: 16 }): Promise<Served> {
+export async function serve(
+  name: string,
+  provider: ModelProvider,
+  options: ServeOptions = { followQueueLimit: 10_000, helloDeadlineMs: 10_000, maxWaiting: 16 },
+  configText: string = exampleConfig(DEFAULT_EXAMPLE),
+): Promise<Served> {
   const fanout = new NoticeFanout();
   const opened = await openNodeSession({
     host: hostUnderTest(),
     directory: tempDirectory(name),
     session: 'test',
-    configText: exampleConfig(DEFAULT_EXAMPLE),
+    configText,
     environment: {},
     fetch: offline,
     providers: [provider],

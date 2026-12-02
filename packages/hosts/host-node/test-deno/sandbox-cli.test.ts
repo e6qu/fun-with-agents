@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -43,4 +44,23 @@ test('on Deno the launcher makes, lists and stops a named sandbox, and a session
     const stopped = launch(['sandbox', 'stop', 'deno', ...where]);
     assert.equal(stopped.status, 0, stopped.stderr);
   }
+});
+
+test('30.7, C1: on Deno, `fwa sandbox verify` through the launcher finds each containment check holding, and leaves nothing behind', () => {
+  const sandboxes = join(tempDirectory('deno-verify'), 'sandboxes');
+  const ran = spawnSync(host.binary, ['run', '--no-prompt', `--allow-read=${configFile},${sandboxes}`, `--allow-run=${host.binary}`, launcher, 'sandbox', 'verify', '--sandboxes', sandboxes, '--config', configFile], {
+    env: environment,
+    encoding: 'utf8',
+    timeout: 300_000,
+  });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.match(ran.stdout, /^# containment of a realm on deno, /);
+  assert.match(ran.stdout, /^# every check passed \(\d+\)$/m);
+  assert.doesNotMatch(ran.stdout, /^FAIL/m);
+  // Deno's own refusal, not a missing file.
+  assert.match(ran.stdout, /^pass {2}readConfig: it cannot read the configuration \(.*(NotCapable|Requires read access)/m);
+  // The variable that holds the key is set for the launcher, and the realm is still not given it.
+  assert.match(ran.stdout, /^pass {2}environmentGiven: /m);
+  assert.match(ran.stdout, /^pass {2}secrets: /m);
+  assert.deepEqual(readdirSync(sandboxes), [], 'the realm it made is removed');
 });

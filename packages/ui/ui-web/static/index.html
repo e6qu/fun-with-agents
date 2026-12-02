@@ -5,81 +5,88 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>fun-with-agents</title>
+<script>try{var t=localStorage.getItem("fwa.theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="/ui/design/tokens.css">
+<link rel="stylesheet" href="/ui/design/components.css">
 <link rel="stylesheet" href="/ui/style.css">
 <!--IMPORT_MAP-->
 <script type="module" src="/ui/app/dom/main.ts"></script>
 </head>
 <body>
+<a class="fwa-skip-link" href="#main">Skip to the main content</a>
 <main id="gate" hidden>
-  <form id="gate-form">
-    <h1>fun-with-agents</h1>
+  <form id="gate-form" aria-labelledby="gate-heading">
+    <h1 id="gate-heading" tabindex="-1">fun-with-agents</h1>
     <p>This page reads a session through its server. Give it the token the server was started with.</p>
-    <label for="gate-token">Token</label>
-    <input id="gate-token" type="password" autocomplete="off" required>
-    <button type="submit">Open the session</button>
+    <label for="gate-token" class="fwa-field-label">Token</label>
+    <input id="gate-token" class="fwa-input" type="password" autocomplete="off" required>
+    <button type="submit" class="fwa-button fwa-button--primary">Open the session</button>
     <p id="gate-problem" role="alert"></p>
   </form>
+  <div class="theme-slot"></div>
 </main>
 <div id="app" hidden>
   <nav id="sidebar" aria-label="Conversations">
     <header>
       <h1>fun-with-agents</h1>
       <p id="identity"></p>
+      <div class="theme-slot"></div>
     </header>
-    <div class="tabs" role="tablist">
-      <button id="tab-conversation" type="button" role="tab" aria-selected="true">Conversation</button>
-      <button id="tab-graph" type="button" role="tab" aria-selected="false">Graph</button>
-      <button id="tab-files" type="button" role="tab" aria-selected="false">Files</button>
-      <button id="tab-terminal" type="button" role="tab" aria-selected="false">Terminal</button>
-    </div>
     <ul id="conversations"></ul>
   </nav>
-  <div id="main">
+  <main id="main" tabindex="-1">
     <header id="heading">
-      <h2 id="title"></h2>
+      <h2 id="title" tabindex="-1"></h2>
       <p id="meta"></p>
-      <p id="status" role="status"></p>
+      <p id="status"></p>
     </header>
+    <div class="tabs fwa-tablist" role="tablist" aria-label="Views of the open conversation">
+      <button id="tab-conversation" type="button" role="tab" aria-controls="conversation" aria-selected="true">Conversation</button>
+      <button id="tab-graph" type="button" role="tab" aria-controls="graph" aria-selected="false">Graph</button>
+      <button id="tab-files" type="button" role="tab" aria-controls="files" aria-selected="false">Files</button>
+      <button id="tab-terminal" type="button" role="tab" aria-controls="terminal" aria-selected="false">Terminal</button>
+    </div>
     <div id="body">
-      <section id="conversation" aria-label="Conversation">
+      <section id="conversation" class="fwa-tabpanel" tabindex="0">
         <div id="items"></div>
-        <pre id="streaming" hidden aria-live="off"></pre>
+        <pre id="streaming" hidden></pre>
       </section>
-      <section id="graph" aria-label="Graph" hidden></section>
-      <section id="files" aria-label="Files" hidden>
+      <section id="graph" class="fwa-tabpanel" hidden></section>
+      <section id="files" class="fwa-tabpanel" hidden>
         <div id="files-tree">
           <div class="files-bar">
             <span>The agent's workspace, read-only, as it is now.</span>
-            <button id="files-refresh" type="button">Refresh</button>
+            <button id="files-refresh" type="button" class="fwa-button">Refresh</button>
           </div>
-          <ul id="tree" role="tree" aria-label="Files of the workspace"></ul>
+          <div id="tree"></div>
         </div>
-        <div id="viewer" aria-live="polite">
-          <p id="viewer-title"></p>
+        <div id="viewer">
+          <p id="viewer-title" aria-live="polite"></p>
           <pre id="viewer-content"></pre>
         </div>
       </section>
-      <section id="terminal" aria-label="Terminal" hidden>
+      <section id="terminal" class="fwa-tabpanel" tabindex="0" hidden>
         <p class="terminal-note">The programs this agent ran, in order. A run's output is recorded when it ends.</p>
-        <div id="terminal-screen" role="log" aria-label="Program runs"></div>
+        <div id="terminal-screen"></div>
       </section>
-      <aside id="side" hidden></aside>
+      <aside id="side" aria-label="Todo and nodes" hidden></aside>
     </div>
-    <form id="composer" hidden>
-      <label for="input" class="visually-hidden">Message to the agent</label>
-      <textarea id="input" rows="3" placeholder="Message the agent. Ctrl+Enter sends."></textarea>
+    <form id="composer" aria-label="Message to the agent" hidden>
+      <label for="input" class="fwa-visually-hidden">Message to the agent</label>
+      <textarea id="input" class="fwa-input" rows="3" aria-describedby="input-help"></textarea>
       <div class="composer-row">
+        <p id="input-help" class="fwa-field-help">Ctrl+Enter sends.</p>
         <label for="priority">Deliver</label>
-        <select id="priority">
+        <select id="priority" class="fwa-select">
           <option value="Next">after the current step</option>
           <option value="Interrupt">now, interrupting</option>
           <option value="Later">when the agent is idle</option>
         </select>
-        <button id="stop" type="button">Stop</button>
-        <button type="submit" class="primary">Send</button>
+        <button id="stop" type="button" class="fwa-button fwa-button--danger">Stop</button>
+        <button type="submit" class="fwa-button fwa-button--primary">Send</button>
       </div>
     </form>
-  </div>
+  </main>
 </div>
 </body>
 </html>

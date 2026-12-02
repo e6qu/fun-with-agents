@@ -87,6 +87,11 @@ export class PortApi implements ClientApi {
     await this.ask({ kind: 'Stop' });
   };
 
+  readonly commands = (): Promise<client.CommandList> => this.read({ kind: 'Commands' }, client.commandList);
+
+  readonly command = (line: string, priority: Priority): Promise<client.CommandSent> =>
+    this.read({ kind: 'Command', body: client.commandRequest.encode({ line, priority, trace: none }) }, client.commandSent);
+
   readonly follow = (conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> => {
     if (signal.aborted) return Promise.resolve({ kind: 'Aborted' });
     const id = this.nextId++;
