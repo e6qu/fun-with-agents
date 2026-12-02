@@ -100,6 +100,17 @@ On Node 26, from source:
   tab with the conversation's program runs in order; and a Files tab with the
   workspace of the open conversation's agent as a tree, whose files open read-only.
   A client detaches and reattaches by sequence number.
+- The design system, themes and accessibility (32.1, 32.2, UI1 to UI3, D57):
+  `packages/ui/design` holds the tokens in a light and a dark theme, with every
+  colour pair's contrast checked in both, and the components in plain TypeScript
+  and DOM, each with a Storybook story (`pnpm run storybook:build`). The web client
+  and the browser host's pages are built on them, with a light, dark or system
+  toggle kept in `localStorage` and applied before the first paint. The fifteen
+  accessibility findings of the third review (A1 to A15) are fixed.
+  `pnpm run test:a11y` runs axe-core on every story and every view of the web
+  client in both schemes, and keyboard tests of each pattern, in Chromium; CI runs
+  it in the `a11y` job. No screen reader was used: what is checked is what axe and
+  the keyboard tests check.
 - Named sandboxes (section 28, D49), on Node and on Deno: `fwa sandbox create`,
   `start`, `stop`, `status` and `list`, and `--sandbox <name> --sandboxes <directory>`
   on `run`, `chat`, `serve` and the commands that read a session. A sandbox is a
@@ -1510,5 +1521,6 @@ component directories (D53); the entry points of section 29 (`fwa rpc`, `run --e
 jsonl`, `fwa acp`, pi's RPC dialect, `fwa mcp serve`, `fwa egress serve`, export to pi);
 section 30 (import, diff and export, instructions, skills and templates, images,
 `apply_patch`, `typecheck`, read before write, rewind, goals, structured output and exit
-codes, chat parity, notifications); observability (31); the design system, themes,
-accessibility and agents UI (32); and the Pages site.
+codes, chat parity, notifications); observability (31); the agents, workflows and
+navigation views (32.3); and the Pages site (32.4), which is to publish the Storybook
+build.

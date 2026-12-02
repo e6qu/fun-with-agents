@@ -124,6 +124,26 @@ jobs:
         run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
       - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test:browser
 
+  # Accessibility (design 32.2): axe-core, pinned in the lockfile, on every view
+  # of the web client and every story of the design system, in the light and
+  # the dark scheme, and the keyboard paths through each pattern, in the same
+  # Chromium as the browser host. Storybook is built too, as the site will
+  # publish it (32.4), so that a story that does not build fails here.
+  a11y:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install the Chromium that the pinned Playwright runs, and the system libraries it needs
+        run: pnpm --filter @fwa/host-browser exec playwright install --with-deps --only-shell chromium
+      - run: pnpm run storybook:build
+      - run: pnpm run test:a11y
+
   # The wasmtime host (design P5, 7.3): the agent and the realm built as two
   # WebAssembly components and run by the Python host under wasmtime. The
   # component toolchain is installed on its own, from its lock file, and the

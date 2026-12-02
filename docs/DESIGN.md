@@ -3238,6 +3238,45 @@ notification) when a turn ends.
 - **Components** in plain TypeScript and DOM, each with a Storybook story in both
   themes.
 
+As built, in `packages/ui/design` (`@fwa/design`):
+
+- **Tokens** are CSS custom properties in `styles/tokens.css`: 41 colours, and
+  type, space, radius, elevation, motion, focus and the 24 pixel target size.
+  Every colour is a `light-dark()` pair of hex values. The root's `color-scheme`
+  is `light dark`, and `data-theme="light"` or `"dark"` on the root fixes one, so
+  the system's choice is followed live with no script. Reduced motion sets the
+  motion tokens to zero.
+- **Contrast** is computed from the stylesheet itself (`src/pure/contrast.ts`).
+  `src/pure/pairs.ts` lists 105 pairs of foreground and background, each text
+  (4.5:1) or a UI part (3:1). A test checks every pair in both themes, and fails
+  on a colour token that no pair covers unless it is listed as decorative with a
+  reason (two borders are).
+- **Theme.** The toggle is three radio buttons named "Theme". The choice is kept
+  under `fwa.theme` in `localStorage`, inside `try`, and a choice made in another
+  tab is followed. The boot script (`THEME_BOOT_SCRIPT` in `src/pure/boot.ts`) is
+  inline in the head before any stylesheet, and the pages' policies name it by
+  its hash. Graphs, diffs, code and the terminal draw with the same tokens. The
+  terminal is dark in both themes, with its own tokens (`--color-term-*`), which
+  are checked like the rest.
+- **Components**, each its own module under `src/components`: buttons and icon
+  buttons, status badges (a dot and the status in words), tags, the skip link,
+  tabs, the tree, the graph (a drawing whose boxes are buttons, and the links as
+  a list), the dialog, the announcer (polite and assertive live regions), toasts,
+  split panes, toolbars, data tables, form fields, code and diff blocks, and the
+  terminal. They import only one another, so the server sends them as it sends
+  the web client, with their types removed. None writes a `style` attribute,
+  which the pages' policies refuse; a computed size is set through the style
+  object. `keepFocus` and keyed redraws keep the focus on the same item when a
+  view is drawn again.
+- **Storybook** (`@storybook/html-vite`, pinned, a development dependency only)
+  has one story per component, with a toolbar that chooses light, dark or the
+  system's theme. `pnpm run storybook:build` writes the static build to
+  `build/storybook` for the site (32.4) to publish.
+- **The web client and the browser host's pages** use the components and the
+  tokens. The tabs, the tree, the graph and the terminal are the design
+  system's; the conversation's cards, the side panel and the composer are styled
+  on the tokens in `packages/ui/ui-web/static/style.css`.
+
 ### 32.2 Accessibility
 
 WCAG 2.2 AA and WAI-ARIA 1.2: landmarks, headings, labels, live regions for streamed
@@ -3245,6 +3284,44 @@ output, the tree pattern for file and agent trees, the grid or tree pattern for
 graphs, visible focus, no keyboard traps, targets of at least 24 by 24 pixels, and
 reduced motion honoured. Tests run axe-core on every view in both themes and
 keyboard paths through each pattern, in Chromium.
+
+As built:
+
+- **Patterns.** Tabs follow the APG tabs pattern with automatic activation. The
+  file tree follows the tree pattern: one item in the tab order, arrows, Home,
+  End, type-ahead, `aria-expanded` on branches and `aria-selected` on the file
+  shown. The graph is a group of buttons moved through with the arrows, Home and
+  End. Each box is named by the text it shows, and the rest is read as its
+  description. The links are also listed as buttons under the drawing, since a
+  line cannot be reached by the keyboard. The dialog is the native `<dialog>`:
+  Escape closes it and the focus returns to what opened it.
+- **Focus.** Opening a conversation from the graph, a link or a node of a
+  workflow moves the focus to its title. A redraw gives the focus back to the
+  item that had it. A composer hidden while it has the focus gives it to the
+  title. Rows in a scrolled list draw their focus ring inside, so it is never
+  cut off.
+- **Live regions.** New messages from the agent and the end of a turn are read
+  out politely once the conversation has caught up, and failures assertively.
+  The terminal is a log whose runs are added, not redrawn. Only the title of the
+  file shown is live, not its text.
+- **Reflow and forced colours.** Below 800 pixels the side panel is stacked under
+  the view it is beside. In forced colours the status dots keep their colour and
+  the current conversation is marked with `Highlight`.
+- **Tests.** `pnpm run test:a11y` runs axe-core (pinned) against WCAG 2.0 to 2.2
+  A and AA. It checks every story, and every view of the web client (the gate,
+  the conversation, the graph, the files, the terminal, a workflow, and a narrow
+  window), in the light and the dark scheme. The browser host's key gate is
+  checked in its own browser test. Keyboard tests cover:
+  - the tab order through each page and back, with no trap and the focus shown
+    at every stop;
+  - the skip link;
+  - the arrow keys in the tabs, the tree, the graph, toolbars and split panes;
+  - Escape in the dialog, with the focus returned;
+  - the focus moving to a conversation's title when it is opened.
+
+  axe is put into the page through the debugging protocol, so each page is
+  checked under its own content security policy. A test checks that the checker
+  finds known faults. The CI job `a11y` builds Storybook and runs these tests.
 
 ### 32.3 Agents, workflows and navigation
 
