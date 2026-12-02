@@ -1167,6 +1167,8 @@
       "logs": "on",
       "traces": "on",
       "metrics": "on"
-    }
+    },
+    "maxFileBytes": 16777216,
+    "maxFiles": 8
   }
 }

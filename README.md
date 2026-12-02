@@ -301,7 +301,10 @@ Every process (a session, a server, a named sandbox, a relay) writes logs, trace
 metrics as OTLP/JSON lines files in the directory the configuration's
 `observability.directory` names. A relative one is under the directory of what
 writes (a session's directory, a named sandbox's, or the relay configuration's), so
-the session above writes to `./session/signals`. Nothing is sent anywhere. To read them:
+the session above writes to `./session/signals`. Nothing is sent anywhere. A file
+that passes `observability.maxFileBytes` is renamed to the next numbered file
+(`…logs.1.jsonl`, `…logs.2.jsonl`), and past `observability.maxFiles` of those the
+oldest are deleted. To read them, across the numbered files in order:
 
 ```bash
 node packages/hosts/host-node/src/cli/cli.ts logs --signals ./session/signals --limit 50 --level warn

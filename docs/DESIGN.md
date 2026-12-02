@@ -3821,9 +3821,19 @@ Decisions taken when it was built (2026-12-02):
   is under the directory of what writes: the session's, the named sandbox's, the
   relay configuration's, or the `--dir` of `fwa egress serve`. A reader skips a last line not yet ended and fails on any
   other line that does not parse, naming the file and line.
+- **Rotation.** When an append takes a file past `observability.maxFileBytes`, the
+  file is renamed to the next numbered file of its kind
+  (`<role>-<pid>-<started ms>.logs.1.jsonl`, then `.2`) and the next signal begins a
+  new one. A rotated file holds whole lines, so it may pass the limit by the line that
+  took it past. Past `observability.maxFiles` numbered files of a kind, the process
+  deletes its oldest. Rotated names still end in `.jsonl`. A reader, and so `fwa
+  logs`, `traces` and `metrics`, reads each process's numbered files in number order
+  and then the one being written. A numbered file that appears while it reads means a
+  rotation moved lines under it: it reads again, and fails after eight tries in a row.
 - **The configuration.** `observability` is required: the directory, the least log
-  level of each of the twelve components, and `on` or `off` for logs, traces and
-  metrics. A level applies to logs only. A directory may not hold a comma, since
+  level of each of the twelve components, `on` or `off` for logs, traces and
+  metrics, and the rotation's `maxFileBytes` and `maxFiles`, each at least 1. A level
+  applies to logs only. A directory may not hold a comma, since
   Deno's permission lists are separated by commas.
 - **Traces.** A trace is one turn of one agent: an `invoke_agent` span from its first
   effect to its stop, with a `chat <model>` span per model call, an `execute_tool

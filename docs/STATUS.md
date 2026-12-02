@@ -1851,6 +1851,12 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     left waiting by a build older than that cannot be upgraded and does not parse.
   - The evaluation harness reads a session's log through the upgrades (17.2), where
     it parsed each event as the current version. A test grades a version 4 log.
+  - Signal files are rotated (31). `observability.maxFileBytes` and
+    `observability.maxFiles` are new required settings; the examples rotate past
+    16 MiB and keep eight numbered files of each kind. A file is rotated after the
+    append that takes it past the limit, so a rotated file may pass it by one line.
+    A named sandbox made before this has no rotation settings and is refused by name,
+    to be made again.
 
 ## Not verified for observability
 
@@ -1858,8 +1864,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   rules and a test checks the fields a Collector reads, but no Collector was run.
 - The console lines on the platforms: Workers Logs and `wrangler tail` were not
   used, and a browser's console was read only through the test harness.
-- Volume: nothing rotates or removes signal files, and a long session's files were
-  not measured. A debug level writes a line for every step.
+- Volume: a long session's files were not measured. A debug level writes a line for
+  every step. Files are rotated and the oldest deleted (`maxFileBytes`, `maxFiles`),
+  but a Collector following a file across its rename was not run.
 - The cost of a synchronous append per signal on a slow disk.
 
 ## Not verified for `fwa mcp serve` and `fwa egress serve`

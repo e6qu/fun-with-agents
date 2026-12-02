@@ -48,7 +48,14 @@ export interface ProcessSignals {
 
 export function openProcessSignals(options: ProcessSignalsOptions): ProcessSignals {
   const directory = signalDirectory(options.settings, options.base);
-  const files = signalFiles({ directory, role: options.role, startedMs: options.now(), version: options.version });
+  const files = signalFiles({
+    directory,
+    role: options.role,
+    startedMs: options.now(),
+    version: options.version,
+    maxFileBytes: options.settings.maxFileBytes,
+    maxFiles: options.settings.maxFiles,
+  });
   const telemetry = observed(teeTelemetry(files, (signal) => options.also.emit(signal)), options.settings, options.redact);
   return {
     telemetry,
