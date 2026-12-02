@@ -1,6 +1,6 @@
 // `fwa import`, `diff`, `export`, `turns` and `rewind` as a user runs them
 // (design 30.1, 30.4), each command its own process, on the shipped example
-// configuration with turn snapshots turned on. Run by Node only: it starts the Node entry point. The model
+// configuration with the turn snapshot setting each test states. Run by Node only: it starts the Node entry point. The model
 // is the far end of the network, scripted (`fake-anthropic.ts`).
 
 import assert from 'node:assert/strict';
@@ -16,11 +16,11 @@ const CLI = resolve(root, 'packages/hosts/host-node/src/cli/cli.ts');
 const FAKE = resolve(import.meta.dirname, 'fake-anthropic.ts');
 const EXAMPLE = resolve(root, 'examples/config.claude.json');
 
-/** The shipped example with each turn snapshotted, which a user turns on to rewind (30.4); the example has it off. */
-function withTurnSnapshots(directory: string): string {
+/** The shipped example with `project.turnSnapshots` set to `setting` (30.4); the example takes one at most every five minutes. */
+function withTurnSnapshots(directory: string, setting: string): string {
   const file = join(directory, 'config.json');
   const text = readFileSync(EXAMPLE, 'utf8');
-  const changed = text.replace(/"turnSnapshots": \{\s*"kind": "Off"\s*\}/, '"turnSnapshots": { "kind": "EachTurn" }');
+  const changed = text.replace(/"turnSnapshots": \{[^}]*\}/, `"turnSnapshots": ${setting}`);
   assert.notEqual(changed, text);
   writeFileSync(file, changed);
   return file;
@@ -45,7 +45,7 @@ test('PJ1, PJ6: a directory is imported, compared, exported and a turn rewound, 
   writeFileSync(join(source, 'src/main.ts'), 'console.log(1);\n');
   mkdirSync(join(source, 'out'));
   writeFileSync(join(source, 'out/main.js'), 'ignored\n');
-  const session = ['--config', withTurnSnapshots(parent), '--dir', join(parent, 'session')];
+  const session = ['--config', withTurnSnapshots(parent, '{ "kind": "EachTurn" }'), '--dir', join(parent, 'session')];
 
   const imported = fwa(['import', source, ...session]);
   assert.equal(imported.status, 0, imported.stderr);
@@ -87,7 +87,8 @@ test('PJ1, PJ6: a directory is imported, compared, exported and a turn rewound, 
 });
 
 test('PJ6, 30.4: with turn snapshots off a turn is listed with no snapshot, and a rewind to it is refused', () => {
-  const session = ['--config', EXAMPLE, '--dir', join(tempDirectory('cli-project-off'), 'session')];
+  const parent = tempDirectory('cli-project-off');
+  const session = ['--config', withTurnSnapshots(parent, '{ "kind": "Off" }'), '--dir', join(parent, 'session')];
   const ran = fwa(['run', ...session, 'Say done.']);
   assert.equal(ran.status, 0, ran.stderr);
   const turns = fwa(['turns', ...session]);

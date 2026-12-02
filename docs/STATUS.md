@@ -1911,13 +1911,13 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   - An import into a named sandbox's shared tree tells only the importing session;
     a rewind tells every session in it, as a sandbox rewind did before.
   - New required settings: `project.turnSnapshots` and `project.import.maxFiles`,
-    `maxFileBytes` and `maxTotalBytes`. Turn snapshots are off in the shipped examples
-    and the test fixtures, so a rewind needs them turned on. The reason: the
-    protected regression case `stopped-by-turn-bound-takes-next-message` replays a
-    recorded log under the configuration being evaluated and expects a message that
-    opens a turn to be followed by a model call; with snapshots on, a snapshot comes
-    first, and the scripted evaluation on `examples/config.claude.json` fails that
-    case. Whether the case should allow the snapshot is a question for the owner.
+    `maxFileBytes` and `maxTotalBytes`. The Node-host examples take a turn snapshot
+    at most every five minutes (`Interval`); the browser examples and the test
+    fixtures have them off. The protected regression case
+    `stopped-by-turn-bound-takes-next-message` replays a recorded log and expects a
+    message that opens a turn to be followed by a model call, so the case now sets
+    `project.turnSnapshots` to `Off` itself (owner's decision of 2026-12-02); without
+    that setting it fails under the examples.
   - The client protocol gained `Turns`, `TurnDiff` and `Rewind` on the channel within
     version 2, and no HTTP routes. The version should be raised when this is merged
     with the other changes to the protocol, once, since `/v2` is written into many

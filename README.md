@@ -115,12 +115,14 @@ node packages/hosts/host-node/src/cli/cli.ts export --to ~/code/app --config exa
 ```
 
 `turnSnapshots` in the configuration's `project` section says when a turn of the
-session starts with a snapshot of its files. The examples have it off. To snapshot
-every turn, or a turn that starts at least ten minutes after the last snapshot:
+session starts with a snapshot of its files. The Node-host examples take one when a
+turn starts at least five minutes after the last snapshot; the browser examples take
+none, since that host has no `rewind`. To snapshot every turn, or none:
 
 ```json
+"turnSnapshots": { "kind": "Interval", "minIntervalMs": 300000 },
 "turnSnapshots": { "kind": "EachTurn" },
-"turnSnapshots": { "kind": "Interval", "minIntervalMs": 600000 },
+"turnSnapshots": { "kind": "Off" },
 ```
 
 `retention`, in the same section, keeps the snapshots from piling up: the newest
