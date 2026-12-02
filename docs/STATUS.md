@@ -119,6 +119,38 @@ On Node 26, from source:
   command line is tested on Node (`test-node/cli-sandbox.test.ts`) and through the
   Deno launcher (`test-deno/sandbox-cli.test.ts`), and the socket refusing another
   user, as root, on Node (`test-node/sandbox-socket.test.ts`).
+- Parts that work without the rest (section 29, I1, I6):
+  - The port interfaces and the workspace channel's protocol are in `@fwa/ports`
+    (`packages/agent/ports`), and the pure git code they need is in `@fwa/git`
+    (`packages/agent/git`). The two providers and `workspace-host` no longer depend on
+    `@fwa/runtime`; the providers need `core`, `codec` and `ports` only.
+    `packages/evals/evals/test/parts-alone.test.ts` follows each part's declared
+    dependencies and reads its sources, and fails if a provider or `workspace-host`
+    reaches the session again.
+  - The configuration is parsed in sections, and the session's parser is their
+    composition. `fwa sandbox create` takes a file of the realm's settings only
+    (`examples/sandbox.json`), and `fwa relay` a file of the egress and browser
+    settings only (`examples/relay.json`). In both, every key is required, and a key of
+    another section is refused with the list of the keys the file takes.
+  - `examples/foreign-loop` drives `makeAgent` with a loop of its own, a scripted model
+    and a workspace in memory, and depends on `@fwa/core` alone. Its README states the
+    effect performer's contract. `packages/evals/evals/test/foreign-loop.test.ts` runs a
+    turn through it and restarts it twice in the middle of one.
+- Parts that still cannot be used alone, and why:
+  - `workspace-host` brings Pyodide: the realm runs Python, and it has no build without it.
+  - `runtime` brings `tools`, `egress`, `facts`, `self` and `python` (and so Pyodide):
+    the session renders tool results with the tools' code, runs egress hooks, holds the
+    self-improvement service and its tools, and its GitHub Actions evaluator unpacks zip
+    files with the reader in `@fwa/python/install`.
+  - `tools` needs `egress` (the proxy type and URL parsing, for `web_fetch` and git) and
+    `facts` (the fact tools).
+    It is usable as an MCP server only through the Node host's `fwa mcp serve`.
+  - `ext` (hooks, MCP, extensions) depends on `runtime`.
+  - `@fwa/ports` is not types only: it carries the realm protocol's codecs as well,
+    because both ends of the channel must decode the same way.
+  - Only the realm's and the relay's settings have parsers of their own. The other
+    sections (policy, run, context, improvement, extensions) are checked against each
+    other, so they are parsed as one session file.
 - The evaluation suite (17.1 to 17.3, 22.9): thirteen tasks (nine development, four
   held-out) and one regression case, each run in a fresh session in a process of its
   own and graded by file checks, programs run in the finished workspace, predicates

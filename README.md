@@ -16,6 +16,7 @@ of truth; [docs/STATUS.md](docs/STATUS.md) says which parts are implemented.
 | `egress/egress` | The egress proxy: rules, secret attachment by destination, scanning, redaction, budgets |
 | `agent/facts` | The fact graph: typed triples, a registered vocabulary, queries and the map view |
 | `agent/codemode`, `agent/self` | Code-mode stubs and prelude; the self-manifest and bug records |
+| `agent/ports`, `agent/git` | The port interfaces the runtime is given and the workspace channel's protocol; the pure git code (objects, packs, SHA-1, inflate) |
 | `agent/runtime` | The imperative shell every host shares: actor runner, session, configuration |
 | `agent/tools`, `agent/ext` | Built-in tools; the hook runner |
 | `providers/provider-anthropic`, `providers/provider-openai` | The two model adapters, each on its vendor's official SDK |
@@ -37,7 +38,9 @@ Inside a package, `src/` holds `index.ts` and one directory per concern:
 | `core` | `base` (brands, results, hashes, shapes), `agent` (events, state, `step`, `apply`, context), `control` (policy, bounds, loop checks, hooks), `delegation` (briefs, the judge, workflows, the directory), `domain` (types of the workspace, egress, tools, parameters) |
 | `codec` | `combinators` (the codec type and its combinators), `wire` (the codecs of the domain types, exported as `wire`), `client` (the client protocol), `json-schema` (writing and reading JSON Schema) |
 | `codemode` | `stubs` (the typed `.d.ts` stubs), `prelude` (the `tools` object a program is given) |
-| `runtime` | `session`, `client`, `realm`, `config`, `ports`, `store`, `improve`, `evaluation`, `decisions` (the decision service's adapter, section 27), `conformance` (a suite for each port that has one, for every host) |
+| `ports` | `ports` (the port interfaces), `realm` (the workspace channel's messages and their codecs) |
+| `git` | `objects` (SHA-1 and objects), `pack` (packs and inflate), `wire` (pkt-line), `model` (what is fetched and pushed, and its codecs) |
+| `runtime` | `session`, `client`, `realm`, `config`, `store`, `improve`, `evaluation`, `decisions` (the decision service's adapter, section 27), `conformance` (a suite for each port that has one, for every host) |
 | `tools` | `registry`, `workspace`, `agents`, `facts`, `git` |
 | `workspace-core` | `paths`, `content`, `layers`, `shell` |
 | `workspace-host` | `fs`, `shell`, `realm` |

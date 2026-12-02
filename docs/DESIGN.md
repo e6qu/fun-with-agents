@@ -3095,14 +3095,15 @@ and gives them to the runtime. Section 7.3 lists what differs per host.
 
 | Part | Package directory | Seam | Can be used alone |
 |---|---|---|---|
-| Pure core | `agent/core`, `agent/codec` | `step`/`apply`, `makeAgent` | Yes: another loop can drive it (I6) |
-| Runtime | `agent/runtime` | The ports of 5.2 | With any implementation of the ports |
-| Tools | `agent/tools`, `agent/ext` | Tool definitions; MCP | As an MCP server (I3) |
-| Sandbox | `sandbox/*` | The workspace channel; MCP | As an MCP server, or a named sandbox (28) |
-| Egress proxy | `egress/egress` | HTTP | As a reverse proxy (I5) |
-| Providers | `providers/*` | `ModelProvider` | Behind the egress proxy |
+| Pure core | `agent/core`, `agent/codec` | `step`/`apply`, `makeAgent` | Yes: another loop can drive it (I6). `examples/foreign-loop` does, with `@fwa/core` as its one dependency |
+| Ports | `agent/ports`, `agent/git` | The port interfaces of 5.2; the workspace channel's protocol and its codecs | Yes: needs `core` and `codec` only |
+| Runtime | `agent/runtime` | The ports of 5.2, from `agent/ports` | With any implementation of the ports. It still brings `tools`, `egress`, `facts`, `self` and `python` (and so Pyodide) |
+| Tools | `agent/tools`, `agent/ext`, `agent/codemode` | Tool definitions; MCP | As an MCP server (I3), through `fwa mcp serve` of the Node host. The package needs `egress` and `facts` |
+| Sandbox | `sandbox/*`, with its channel's protocol in `agent/ports` | The workspace channel; MCP | As an MCP server, or a named sandbox (28) that `fwa sandbox create` makes from a file of the realm's settings only. `workspace-host` needs no session; it brings Pyodide |
+| Egress proxy | `egress/egress` | HTTP | As a reverse proxy (I5). `fwa relay` takes a file of the egress and browser settings only |
+| Providers | `providers/*` | `ModelProvider`, from `agent/ports` | Behind the egress proxy. Each needs `core`, `codec` and `ports`, not the session or Pyodide |
 | Decision models | `agent/core`, `agent/runtime` | One HTTPS request (27.2) | Any service speaking that request |
-| Hooks | `agent/ext` | `Hooks` port; hooks file | Declarations only |
+| Hooks | `agent/core`, `agent/ext` | `Hooks` port; hooks file | Declarations only |
 | Hosts | `hosts/*` | Configuration and the CLI | Each is one assembly |
 | UI | `ui/*` | Client protocol v2 | Against any server speaking it |
 
