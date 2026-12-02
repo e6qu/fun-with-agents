@@ -26,6 +26,7 @@ import { nodeTimers } from './ports.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import type { Joined, NamedSandbox } from '../sandbox/sandbox-client.ts';
 import { readSelfSources, repoRoot } from './self-sources.ts';
+import { holdSessionDirectory } from './session-lock.ts';
 import { openSqliteStore } from './sqlite-store.ts';
 
 /** The Node host's manifest (P7): every tool this build can run by itself. */
@@ -111,6 +112,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   if (config.browser.kind !== 'NoBrowser') throw new Error('this configuration is for the browser host (browser.kind is "Browser"); on this host it must be "NoBrowser"');
 
   mkdirSync(options.directory, { recursive: true });
+  holdSessionDirectory(options.directory);
   const store = openSqliteStore(join(options.directory, 'session.sqlite'));
   if (placement.kind === 'Own') {
     const recorded = store.getValue(SANDBOX_KEY);

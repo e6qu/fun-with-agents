@@ -16,7 +16,6 @@ import { chmodSync, existsSync, rmSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import type { Socket } from 'node:net';
 import process from 'node:process';
-import { DatabaseSync } from 'node:sqlite';
 import { EffectId, none, some } from '@fwa/core';
 import type { ExecRequest, FsRequest, LayerId, Option } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
@@ -32,6 +31,7 @@ import type { Waiting } from './pure/turns.ts';
 import { joinedNotice, rewoundByOther, rewoundBySelf, settingsDifferences } from './pure/sandbox-rules.ts';
 import { REALM_LINE, SANDBOX_LINE, SANDBOX_PROTOCOL, fromSandbox, toSandbox } from './sandbox-protocol.ts';
 import type { FromSandbox, SandboxPaths, SandboxStatus, ToSandbox } from './sandbox-protocol.ts';
+import { takeProcessLock } from './process-lock.ts';
 import { openSandboxRecords } from './sandbox-records.ts';
 import type { Member } from './sandbox-records.ts';
 
@@ -79,26 +79,6 @@ type RealmState =
   | { readonly kind: 'Starting'; readonly ready: Promise<Realm> }
   | { readonly kind: 'Running'; readonly realm: Realm };
 
-/**
- * Takes the sandbox's process lock, or throws when another process holds it.
- * Taken before the socket is probed and replaced: with a probe alone, two
- * processes started together could both find nothing there, and the second
- * would unlink the first's socket and serve the same database beside it. The
- * system lets go of the lock when the process ends, however it ends.
- */
-function takeProcessLock(file: string, name: string): DatabaseSync {
-  const lock = new DatabaseSync(file);
-  try {
-    // In exclusive locking mode SQLite keeps the lock this transaction takes until the connection closes.
-    lock.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;');
-  } catch (cause) {
-    lock.close();
-    if (cause instanceof Error && cause.message.includes('database is locked')) throw new Error(`sandbox "${name}" already has a process: it holds ${file}`);
-    throw cause;
-  }
-  return lock;
-}
-
 function log(text: string): void {
   process.stderr.write(`${new Date().toISOString()} ${text}${text.endsWith('\n') ? '' : '\n'}`);
 }
@@ -109,9 +89,12 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   const settings = records.settings;
   const realmOptions = realmOptionsFor(paths.database, settings);
 
-  const lock = takeProcessLock(paths.lock, records.name);
+  // Taken before the socket is probed and replaced: with a probe alone, two processes started together could
+  // both find nothing there, and the second would unlink the first's socket and serve the same database beside it.
+  const lock = takeProcessLock(paths.lock);
+  if (lock.kind === 'None') throw new Error(`sandbox "${records.name}" already has a process: it holds ${paths.lock}`);
   // Held until the process ends; the reference keeps the connection, and with it the lock, from being collected.
-  process.once('exit', () => lock.close());
+  process.once('exit', () => lock.value.close());
   if (await answers(paths.socket)) throw new Error(`sandbox "${records.name}" already has a process: its socket answers`);
   // A socket file with nothing behind it is what a killed process leaves; it is in the way of listening.
   rmSync(paths.socket, { force: true });

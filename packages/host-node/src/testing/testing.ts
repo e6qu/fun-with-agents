@@ -12,6 +12,8 @@ import { NO_REMOTE_CODE, denoAgentPermissions, denoHost } from '../hosts/deno-ho
 import { nodeHost } from '../hosts/node-host.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 
+export { letGoOfSessionDirectory } from '../session/session-lock.ts';
+
 const onDeno = 'Deno' in globalThis;
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 
