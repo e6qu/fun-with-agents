@@ -84,6 +84,14 @@ ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts run --config 
 configuration names the environment variable each secret is read from; only the
 egress proxy reads it.
 
+The example configurations read every `AGENTS.md` from the working directory
+(`/workspace`) up to the walk's root (`instructionFiles`), as project text the agent
+treats as data. A skill can be a directory with only a `SKILL.md`; its `allowed-tools`
+limits what the agent may call until the turn ends. Each `<name>.md` in
+`/workspace/prompts` (`promptTemplates`) is a command: typing `/name args` at the
+`chat` prompt or in the web client sends the template, with `$ARGUMENTS` or `$1` to
+`$9` filled in, as your message. An unknown command is refused with the list.
+
 On Deno, a launcher works out the permissions from the configuration and starts the
 same command line with them:
 

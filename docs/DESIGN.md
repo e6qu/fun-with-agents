@@ -3155,11 +3155,57 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
 - **Instructions.** AGENTS.md and CLAUDE.md files are named in configuration, with the
   rule for walking up from the working directory. Their text goes into the system
   context as untrusted project text.
+  - The setting is `instructionFiles`, required: `None`, or `WalkUp` with the file
+    names and a `root`. The walk looks in the working directory and each directory
+    above it up to `root`, which must be the working directory or above it.
+    Directories below the working directory are not read.
+  - The files are read at the start of each epoch, after those listed in
+    `projectInstructions`: outermost directory first, and in one directory in the
+    order the names are given. A name that is not there is left out.
+  - Each file is a data item labelled with its path and the directory it covers,
+    saying that where files disagree the deeper one applies. Nothing of it goes into
+    the system prompt.
+  - Read once per epoch, the items are the same bytes in the same place until the
+    next compaction (C5), and that compaction reads them again as they are then (C6).
+  - A name given twice, or a walked file also listed in `projectInstructions`, is
+    refused when the configuration is read.
 - **Skills.** A `SKILL.md` (Agent Skills) is loaded beside `skill.json`. One that
   declares no needs is instructions only. `allowed-tools` narrows the role's policy
   for the skill; it never widens it.
+  - A directory with only a `SKILL.md` is a skill whose front matter gives `name`
+    (the directory's name) and `description`; it declares no needs. The front matter
+    may also have `license`, `compatibility`, `metadata` and `allowed-tools`; any
+    other key is refused, and the skill is listed with the reason.
+  - Beside a `skill.json`, a `SKILL.md` with front matter must give the same name;
+    the manifest's needs stand and its `allowed-tools` applies.
+  - `allowed-tools` is a list, or one line separated by spaces or commas, of tool
+    names. A pattern such as `Bash(git:*)` is not a tool name and is refused.
+  - Disclosure is progressive: the index lists names and descriptions; the body is
+    read by `skill_load`, without its front matter.
+  - Loading a skill with `allowed-tools` records a `skill_loaded` event. Until the
+    turn ends, a call of a tool outside the list is denied (`ToolNotAllowedBySkill`)
+    after the role's own check. Two such skills allow only what both allow.
+    `skill_index` and `skill_load` stay allowed. A child agent does not inherit the
+    narrowing. A named tool the role does not hold stays unavailable, and the load
+    result says so.
 - **Templates.** Prompt templates are user commands (`/name args`) in chat, the web UI
   and RPC.
+  - The setting is `promptTemplates`, required: `None`, or `Directory` with a
+    workspace path. Each `<name>.md` there, with a name of lower-case letters,
+    digits, `-` and `_`, is the command `/name`; other files are not listed.
+  - Templates are read from the main agent's current layer each time commands are
+    listed or run, so one written in the session is found.
+  - Front matter may give `description` and `argument-hint`; any other key makes the
+    template unusable, and it is listed with the reason. Without a description, the
+    first line of the body is shown.
+  - `$ARGUMENTS` is the arguments as typed, `$1` to `$9` are single arguments (a
+    double-quoted run is one), and `$$` is a dollar sign. Too few arguments, or more
+    than a template that has no `$ARGUMENTS` uses, is refused.
+  - The expanded text is sent as the user's message; the agent never runs a
+    template. An unknown command is refused with the list of commands.
+  - The client protocol has `GET commands` and `POST commands` over HTTP, and
+    `Commands` and `Command` on the channel and in the browser host's messages.
+    `chat` and the web UI send a line that starts with `/name` this way.
 
 ### 30.3 Tools
 
