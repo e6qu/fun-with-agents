@@ -240,15 +240,20 @@ export type MountsSettled =
   | { readonly kind: 'Intact' }
   | { readonly kind: 'Installed'; readonly replaced: Replaced };
 
-/**
- * Makes the workspace's read-only mounts the running build's, or throws when
- * `/self` claims to be the running build's and is not (X2). `whenNew` makes
- * what a new workspace needs beside its mounts; it runs when nothing was
- * installed yet, which is also how a creation that was killed is finished.
- */
-export async function settleBuildMounts(deps: SelfMountDeps, content: BuildContent, whenNew: () => Promise<void>): Promise<MountsSettled> {
+/** What the mounts are checked against. It needs no workspace, so it is hashed while the realm starts (3.8). */
+export interface ExpectedMounts {
+  readonly last: Option<SelfInstalled>;
+  readonly recorded: boolean;
+  readonly build: BuildRef;
+  readonly manifestText: () => string;
+  readonly files: readonly MountFile[];
+  readonly stubs: readonly MountFile[];
+  readonly expected: readonly MountEntry[];
+}
+
+export function expectedMounts(store: Store, content: BuildContent): ExpectedMounts {
   const key = hashBytes(new TextEncoder().encode(content.manifestJson));
-  const last = lastInstalled(deps.store);
+  const last = lastInstalled(store);
   const recorded = last.kind === 'Some' && last.value.build.manifest === key;
 
   // The manifest as `/self/manifest.json` holds it: indented, so it can be read a part at a time. Indented it is
@@ -263,6 +268,23 @@ export async function settleBuildMounts(deps: SelfMountDeps, content: BuildConte
   };
   const stored = recorded ? last.value.build.stored : hashContent(new TextEncoder().encode(manifestText()));
   const build: BuildRef = { identity: content.manifest.identity, source: content.manifest.source.hash, manifest: key, stored };
+  const files = describedFiles(content);
+  // The stubs are made from what the manifest says of the tools, so the same manifest means the same stubs.
+  const stubs = content.stubs.map((stub): MountFile => ({ path: workspacePath(stub.path), text: stub.text, sha256: hashText(stub.text) }));
+  const hashed = (entry: MountFile): ExpectedFile => ({ path: entry.path, hash: workspaceHash(entry) });
+  const expected = [...expectedEntries(SELF, [RUNTIME], [{ path: MANIFEST, hash: stored }, ...files.map(hashed)]), ...expectedEntries(TOOLS, [], stubs.map(hashed))];
+  return { last, recorded, build, manifestText, files, stubs, expected };
+}
+
+/**
+ * Makes the workspace's read-only mounts the running build's, or throws when
+ * `/self` claims to be the running build's and is not (X2). `whenNew` makes
+ * what a new workspace needs beside its mounts; it runs when nothing was
+ * installed yet, which is also how a creation that was killed is finished.
+ */
+export async function settleBuildMounts(deps: SelfMountDeps, mounts: ExpectedMounts, whenNew: () => Promise<void>): Promise<MountsSettled> {
+  const { last, recorded, build, manifestText, files, stubs, expected } = mounts;
+  const stored = build.stored;
   const running = describeBuild(build.identity, build.source);
 
   // The mounts are read through the base layer, so first: no other layer may hold anything there.
@@ -273,11 +295,6 @@ export async function settleBuildMounts(deps: SelfMountDeps, content: BuildConte
         'The session is not opened (X2). The workspace was changed by something other than this program.',
     );
   }
-  const files = describedFiles(content);
-  // The stubs are made from what the manifest says of the tools, so the same manifest means the same stubs.
-  const stubs = content.stubs.map((stub): MountFile => ({ path: workspacePath(stub.path), text: stub.text, sha256: hashText(stub.text) }));
-  const hashed = (entry: MountFile): ExpectedFile => ({ path: entry.path, hash: workspaceHash(entry) });
-  const expected = [...expectedEntries(SELF, [RUNTIME], [{ path: MANIFEST, hash: stored }, ...files.map(hashed)]), ...expectedEntries(TOOLS, [], stubs.map(hashed))];
   const check = checkMount(MANIFEST, expected, [...(await listMount(deps, SELF)), ...(await listMount(deps, TOOLS))]);
 
   if (check.kind === 'Altered') {
