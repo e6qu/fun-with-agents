@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { none, some } from '@fwa/core';
 import { describeConfigError, parseConfig } from '@fwa/runtime';
-import { parseCommandLine } from './cli-main.ts';
+import { inputFilesOf, parseCommandLine } from './cli-main.ts';
 import { parsedArguments } from './usage.ts';
 import { deno } from '../hosts/deno-api.ts';
 import { denoAgentAccess, denoAgentPermissions, denoPolicyPermissions, denoSandboxCommandPermissions } from '../hosts/deno-host.ts';
@@ -73,7 +73,7 @@ function sessionPermissions(): readonly string[] {
   // `serve` is given the one address it was told to listen on and the variable that holds its token; nothing else is.
   const serving = line.command === 'serve' ? some({ listen: line.serve.listen, tokenVariable: line.serve.tokenEnv }) : none;
   const place = line.sandbox.kind === 'Some' ? some(sandboxPaths(resolve(line.sandbox.value.sandboxes), line.sandbox.value.name)) : none;
-  return denoAgentPermissions(denoAgentAccess(config.value, line.config, line.directory, serving, place.kind === 'Some' ? some({ directory: place.value.directory, socket: place.value.socket }) : none));
+  return denoAgentPermissions(denoAgentAccess(config.value, line.config, inputFilesOf(line), line.directory, serving, place.kind === 'Some' ? some({ directory: place.value.directory, socket: place.value.socket }) : none));
 }
 
 async function launch(): Promise<number> {

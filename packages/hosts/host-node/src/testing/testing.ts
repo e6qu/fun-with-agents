@@ -50,6 +50,6 @@ export function sandboxDriverProcess(module: string, args: readonly string[], ro
  */
 export function agentProcess(module: string, args: readonly string[], sessionDirectory: string, configFile: string): { readonly command: string; readonly args: readonly string[] } {
   if (!onDeno) return { command: process.execPath, args: ['--no-warnings', module, ...args] };
-  const permissions = denoAgentPermissions({ repository, configFile, sessionDirectory, egressHosts: [], secretVariables: [], serving: none, sandbox: none });
+  const permissions = denoAgentPermissions({ repository, configFile, inputFiles: [], sessionDirectory, egressHosts: [], secretVariables: [], serving: none, sandbox: none });
   return { command: deno().execPath(), args: ['run', ...permissions, module, ...args] };
 }

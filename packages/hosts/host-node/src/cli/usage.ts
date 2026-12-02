@@ -3,10 +3,29 @@
 // that code.
 
 import { err, ok } from '@fwa/core';
-import type { Result } from '@fwa/core';
+import type { Result, StopReason } from '@fwa/core';
+
+/** The exit code of \`fwa run\` for each reason a session stops (30.5). */
+export const RUN_EXIT_CODES = {
+  Completed: 0,
+  Failed: 3,
+  LimitReached: 4,
+  LoopDetected: 5,
+  HookFailed: 6,
+  UserStopped: 7,
+  Cancelled: 8,
+  CoreFault: 9,
+  RecoveryFailed: 10,
+} as const satisfies Record<StopReason['kind'], number>;
+
+/** The exit code of a run whose final answer does not conform to its --json-schema. */
+export const NONCONFORMING_ANSWER = 11;
+/** The exit code of a run the user ended with a second Ctrl-C. */
+export const INTERRUPTED = 130;
 
 export const USAGE = `usage:
-  fwa run  --config <file> --dir <session directory> "<prompt>"
+  fwa run  --config <file> --dir <session directory> [--goal <file>]
+           [--json-schema <file>] "<prompt>"
   fwa chat --config <file> --dir <session directory>
   fwa log  --config <file> --dir <session directory>
   fwa record  --config <file> --dir <session directory> '<record as JSON>'
@@ -26,6 +45,24 @@ A session is open in one process at a time: \`run\`, \`chat\`, \`record\` and
 turn that is running; a second one ends the process (the session resumes where
 it was when it is opened again). In \`chat\`, Ctrl-C at the prompt ends the chat.
 
+\`run --goal <file>\` makes the prompt a goal (section 30.4 of the design): when
+the agent finishes, the acceptance checks in the file run against the
+workspace, and while one fails the agent is told which and keeps working, until
+every check passes or a bound stops it. The file holds the checks, written as a
+brief's are:
+  {"acceptance":[{"kind":"Executable","name":"","language":"Python|JavaScript","code":""},
+                 {"kind":"ModelJudged","name":"","criterion":""}]}
+\`run --json-schema <file>\` asks for a final answer that is one JSON value
+conforming to the schema in the file; the answer goes to standard output, and
+what the agent says before it goes to standard error.
+
+\`run\` exits with ${RUN_EXIT_CODES.Completed} when the turn completed, ${RUN_EXIT_CODES.Failed} when it failed, ${RUN_EXIT_CODES.LimitReached} when a bound
+was reached, ${RUN_EXIT_CODES.LoopDetected} when a loop was detected, ${RUN_EXIT_CODES.HookFailed} when a hook failed, ${RUN_EXIT_CODES.UserStopped} when it was stopped,
+${RUN_EXIT_CODES.Cancelled} when it was cancelled, ${RUN_EXIT_CODES.CoreFault} when the core faulted, ${RUN_EXIT_CODES.RecoveryFailed} when the session could not be
+recovered, ${NONCONFORMING_ANSWER} when the final answer does not conform to --json-schema,
+1 when the session refused the prompt or the goal or could not be opened, 2 on
+a usage error, and ${INTERRUPTED} when a second Ctrl-C ended it.
+
 \`log\`, \`records\` and \`decisions\` only read the session's store: they start
 nothing, resume nothing, join no sandbox, and can be run while another process
 has the session open. A directory that holds no session is refused.
@@ -40,7 +77,7 @@ the agent is never instructed by one.
 (section 27 of the design): how often each decision point was asked, what was
 decided, what it cost, and how shadow answers compare with the judge's.
 
-Every option is required. Secrets are read from the environment variables the
+Every option is required, apart from those in brackets and --trace. Secrets are read from the environment variables the
 configuration names, by the egress proxy alone.`;
 
 export const SERVE_USAGE = `also:

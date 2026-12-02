@@ -164,6 +164,8 @@ export interface DenoAgentAccess {
   /** The repository: the agent reads its own source, its documents and the executors' binaries from it. */
   readonly repository: string;
   readonly configFile: string;
+  /** The files the command line names for the process to read besides the configuration: \`run\`'s goal and schema (30.4, 30.5). */
+  readonly inputFiles: readonly string[];
   /** The session directory: the event store, the project memory and the workspace database. */
   readonly sessionDirectory: string;
   /** The hosts the egress rules name. The proxy's transport is the only code that connects (E1), and only over HTTPS. */
@@ -191,12 +193,20 @@ export interface Serving {
  * refuse cannot leave the process either: the hosts in the rules are the only
  * ones the runtime will connect to.
  */
-export function denoAgentAccess(config: Config, configFile: string, sessionDirectory: string, serving: Option<Serving>, sandbox: Option<SandboxAccess>): DenoAgentAccess {
+export function denoAgentAccess(
+  config: Config,
+  configFile: string,
+  inputFiles: readonly string[],
+  sessionDirectory: string,
+  serving: Option<Serving>,
+  sandbox: Option<SandboxAccess>,
+): DenoAgentAccess {
   return {
     serving,
     sandbox,
     repository: resolve(here, '../../../../..'),
     configFile: resolve(configFile),
+    inputFiles: inputFiles.map((file) => resolve(file)),
     sessionDirectory: resolve(sessionDirectory),
     egressHosts: [...new Set(config.egress.rules.map((rule) => String(rule.host)))],
     secretVariables: [...new Set(config.secrets.names.map((entry) => entry.variable))],
@@ -221,7 +231,7 @@ export function denoAgentPermissions(access: DenoAgentAccess): readonly string[]
   return [
     '--no-prompt',
     ...NO_REMOTE_CODE,
-    `--allow-read=${listed([access.repository, access.configFile, access.sessionDirectory, ...sandbox.map((place) => place.directory)])}`,
+    `--allow-read=${listed([access.repository, access.configFile, ...access.inputFiles, access.sessionDirectory, ...sandbox.map((place) => place.directory)])}`,
     `--allow-write=${listed([access.sessionDirectory, ...sandbox.map((place) => place.socket)])}`,
     // The realm is this same binary; `git` gives the commit in the agent's identity (section 16).
     `--allow-run=${listed([deno().execPath(), 'git'])}`,
