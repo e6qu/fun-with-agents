@@ -49,3 +49,11 @@ test('T4: a tool named like a discovery function is refused, so it cannot hide t
   assert.throws(() => generatePrelude([descriptor('read_file'), descriptor('search')]), /"search".*tools\.search/);
   assert.throws(() => generatePrelude([descriptor('describe')]), /"describe".*tools\.describe/);
 });
+
+test('section 10: a tool named by a reserved word is refused with the reason, since its stub could not declare it', () => {
+  for (const name of ['delete', 'new', 'import', 'class']) {
+    assert.throws(() => generateStub(descriptor(name)), new RegExp(`"${name}": it is a reserved word`));
+    assert.throws(() => generatePrelude([descriptor(name)]), /reserved word/);
+  }
+  assert.match(generateStub(descriptor('delete_file')), /export declare function delete_file\(/);
+});
