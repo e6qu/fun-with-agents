@@ -7,7 +7,7 @@
 // where the configuration reads which mode provides which.
 
 import type { Option, ToolRunOutcome } from '@fwa/core';
-import { boolean, fields, integer, list, string, tagged } from '@fwa/codec';
+import { boolean, fields, integer, list, optional, string, tagged } from '@fwa/codec';
 import { findingSeverityCodec, reportCodec, resultRefCodec, reviewAspectCodec, severityCodec } from '@fwa/self';
 import type { FindingSeverity, Report, ResultRef, ReviewAspect, Severity } from '@fwa/self';
 import { agentTool, describe } from '@fwa/tools';
@@ -71,18 +71,24 @@ interface RecordImprovementArgs {
   readonly rationale: string;
   readonly component: string;
   readonly evidence: string;
+  readonly suggestedDiff: Option<string>;
   readonly untrusted: boolean;
 }
 
 const recordImprovement = agentTool<RecordImprovementArgs, ImproveHost>(
-  describe('record_improvement', 'Mutating', 'Record an improvement candidate for yourself: not a fault, but something this program could do better. Kept locally, beside the bug records.'),
+  describe(
+    'record_improvement',
+    'Mutating',
+    'Record an improvement candidate for yourself: not a fault, but something this program could do better. Kept locally, beside the bug records. This is also how you suggest a change to a path of your own repository you may not write: give the change as suggestedDiff, for the owner to review. It makes no branch and no pull request.',
+  ),
   fields<RecordImprovementArgs>(
-    { summary: string, rationale: string, component: string, evidence: string, untrusted: boolean },
+    { summary: string, rationale: string, component: string, evidence: string, suggestedDiff: optional(string), untrusted: boolean },
     {
       summary: 'One sentence.',
       rationale: 'Why it would be better.',
       component: 'The package or part it concerns.',
       evidence: 'What you saw that suggests it. May be empty.',
+      suggestedDiff: 'Optional. The change you suggest, as a unified diff against your repository (paths as in the repository, as `git diff` writes them).',
       untrusted: UNTRUSTED,
     },
   ),

@@ -234,6 +234,13 @@ const grepGlob = tagged<Extract<FsRequest, { kind: 'Grep' }>['glob'], 'kind'>('k
   Matching: { pattern: string },
 });
 
+export const protectedZone: Codec<ProtectedZone> = tagged<ProtectedZone, 'kind'>('kind', {
+  Project: { root: workspacePath, readOnly: list(string) },
+  SelfCheckout: { root: workspacePath, writable: list(string), denied: list(string) },
+});
+
+const protectedRule: Codec<ProtectedRule> = tagged<ProtectedRule, 'kind'>('kind', { Listed: { pattern: string }, Unlisted: {} });
+
 export const fsRequest: Codec<FsRequest> = tagged<FsRequest, 'kind'>('kind', {
   Read: { layer: layerId, path: workspacePath, range: readRange },
   Write: { layer: layerId, path: workspacePath, content: payload, mode: writeMode },
@@ -243,8 +250,8 @@ export const fsRequest: Codec<FsRequest> = tagged<FsRequest, 'kind'>('kind', {
   Grep: { layer: layerId, base: workspacePath, pattern: string, caseSensitive: boolean, glob: grepGlob, limits: grepLimits },
   Stat: { layer: layerId, path: workspacePath },
   MakeDirectory: { layer: layerId, path: workspacePath },
-  Remove: { layer: layerId, path: workspacePath, recursive: boolean },
-  Move: { layer: layerId, from: workspacePath, to: workspacePath },
+  Remove: { layer: layerId, path: workspacePath, recursive: boolean, protected: list(protectedZone) },
+  Move: { layer: layerId, from: workspacePath, to: workspacePath, protected: list(protectedZone) },
   Snapshot: { layer: layerId, label: string, key: string },
   Rewind: { layer: layerId, to: layerId, key: string },
   Fork: { base: layerId, label: string, key: string },
@@ -280,6 +287,7 @@ export const fsError: Codec<FsError> = tagged<FsError, 'kind'>('kind', {
   InvalidRange: { detail: string },
   MergeConflict: { paths: nonEmptyList(workspacePath) },
   ReadOnlyMount: { path: workspacePath },
+  ProtectedPath: { path: workspacePath, zone: oneOf(['Project', 'SelfCheckout']), rule: protectedRule },
 });
 
 export const entryInfo: Codec<EntryInfo> = fields<EntryInfo>({
@@ -342,11 +350,6 @@ export const processEnd: Codec<ProcessEnd> = tagged<ProcessEnd, 'kind'>('kind', 
   Exited: { code: integer },
   LimitExceeded: { limit: oneOf(['Time', 'Memory', 'Output', 'HostCalls']) },
   Killed: { detail: string },
-});
-
-const protectedZone: Codec<ProtectedZone> = tagged<ProtectedZone, 'kind'>('kind', {
-  Project: { root: workspacePath, readOnly: list(string) },
-  SelfCheckout: { root: workspacePath, writable: list(string), denied: list(string) },
 });
 
 const programAccess = fields({ readable: list(workspacePath), writable: list(workspacePath), protected: list(protectedZone) });
@@ -775,7 +778,7 @@ export const denial: Codec<Denial> = tagged<Denial, 'kind'>('kind', {
   PathNotAllowed: { path: workspacePath, access: oneOf(['Read', 'Write']), role: roleName },
   OutsideWriteScope: { path: workspacePath },
   ReadOnlyMount: { path: workspacePath },
-  ProtectedPath: { path: workspacePath, zone: oneOf(['Project', 'SelfCheckout']), rule: tagged<ProtectedRule, 'kind'>('kind', { Listed: { pattern: string }, Unlisted: {} }) },
+  ProtectedPath: { path: workspacePath, zone: oneOf(['Project', 'SelfCheckout']), rule: protectedRule },
   HookDenied: { hook: hookName, reason: string },
   Egress: { denial: egressDenial },
   RoleNotInCatalogue: { role: string },
@@ -1258,16 +1261,19 @@ function withEmptyZones(value: unknown): unknown {
   const out: { [key: string]: unknown } = {};
   for (const [key, item] of Object.entries(value)) out[key] = withEmptyZones(item);
   if (Array.isArray(out['readable']) && Array.isArray(out['writable']) && !('protected' in out)) out['protected'] = [];
+  // A workspace request to move or remove, which carries the zones from version 5.
+  const request = (out['kind'] === 'Move' && 'from' in out && 'to' in out) || (out['kind'] === 'Remove' && 'recursive' in out);
+  if (request && 'layer' in out && !('protected' in out)) out['protected'] = [];
   return out;
 }
 
 /**
- * Version 5 gave a program's access the read-only zones it may not change
- * (18.4, 30.1), wherever an access is logged: in a program run's effect and
- * in a checkpoint's pending effects. One logged before then had none.
+ * Version 5 gave a program's access, and a request to move or remove, the
+ * read-only zones they may not change (18.4, 30.1), wherever one is logged.
+ * One logged before then had none.
  */
 function addProtectedZones(text: string): string {
-  if (!text.includes('"writable"')) return text;
+  if (!text.includes('"writable"') && !text.includes('"Move"') && !text.includes('"Remove"')) return text;
   return JSON.stringify(withEmptyZones(JSON.parse(text)));
 }
 
@@ -1276,6 +1282,16 @@ function addProtectedZones(text: string): string {
  * event at version N into the text at version N + 1.
  */
 export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [addSkillScope, addAsides, addSnapshotTurn, addProtectedZones];
+
+/**
+ * The text of an effect waiting in an outbox, as this version writes it (X16).
+ * An outbox entry carries no version, and the only change to an effect so far
+ * is version 5's zones, which are added where missing; so the upgrade is safe
+ * to apply to an effect of any version.
+ */
+export function upgradedEffectText(text: string): string {
+  return addProtectedZones(text);
+}
 
 /** The text of a stored event of `version`, upgraded to the current version. */
 export function upgradedEventText(text: string, version: number): string {

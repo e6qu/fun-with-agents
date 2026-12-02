@@ -20,7 +20,7 @@ import type { Opened } from './support.ts';
 
 export const config = exampleConfig({ ...DEFAULT_EXAMPLE, selfImprovement: 'propose' });
 export const BASE = `/repos/${EXAMPLE_REPOSITORY.owner}/${EXAMPLE_REPOSITORY.name}`;
-export const SOURCE = 'packages/agent/tools/src/registry/render.ts';
+export const SOURCE = 'packages/agent/tools/src/workspace/file-tools.ts';
 export const original = readFileSync(fileURLToPath(new URL(`../../../../${SOURCE}`, import.meta.url)), 'utf8');
 export const changed = `${original}\n// The scripted change of the proposal test.\n`;
 export const REGRESSION = "import { test } from 'node:test';\n\ntest('reading a file that is not there says which file', () => {\n  // The scripted regression case of the proposal test.\n});\n";

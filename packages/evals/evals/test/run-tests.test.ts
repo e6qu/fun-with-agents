@@ -4,6 +4,8 @@
 // The scripted model asks; what is checked is what the sandbox does.
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say } from '../src/index.ts';
 import { configuredEvaluation } from '@fwa/host-node';
@@ -105,6 +107,36 @@ test('18.3 step 5: in a proposal, the regression case runs in the sandbox agains
     const seq = resultSeq(opened, 'x2');
     await turn(opened, 'Record the tests step.', [reply(call('x3', 'proposal_tests', { proposal, results: [{ agent: 'main', seq }] })), reply(say('Recorded.'))]);
     assert.match(told(opened).at(-1) ?? '', /^Ok: recorded: the cited results are in the log\. Next: call proposal_push\.$/);
+  } finally {
+    await opened.opened.workspace.terminate();
+  }
+});
+
+/** The core's own tests of the read-only zones: they import nothing but the core and node:test. */
+const PROTECTION_TESTS = readFileSync(fileURLToPath(new URL('../../../agent/core/test/protection.test.ts', import.meta.url)), 'utf8');
+
+test('18.4: in a proposal checkout, whose source is read-only, the agent\'s tests run against the checked-out core, and scratch output goes to the workspace', async () => {
+  const opened = await session('run-tests-read-only');
+  try {
+    const record = await recordTheBug(opened);
+    const proposal = `${record}.1`;
+    const root = `/proposals/${proposal}`;
+    const tests = `${root}/packages/agent/core/test/protection.test.ts`;
+    await turn(opened, 'Begin a proposal and run the core\'s tests in it.', [
+      reply(call('p1', 'proposal_begin', { record })),
+      reply(call('p2', 'write_file', { path: tests, content: PROTECTION_TESTS })),
+      reply(call('p3', 'run_tests', { root, files: [tests] })),
+      // Scratch output: the workspace takes it, the checkout's source does not.
+      reply(call('p4', 'shell', { command: `grep -c export ${root}/packages/agent/core/src/index.ts > /workspace/exports.txt; echo status $?; cat /workspace/exports.txt` })),
+      reply(call('p5', 'shell', { command: `grep -c export ${root}/packages/agent/core/src/index.ts > ${root}/packages/agent/core/src/exports.txt; echo status $?` })),
+      reply(say('Ran them.')),
+    ]);
+    const [ran, scratch, refused] = told(opened).slice(-3);
+    assert.match(ran ?? '', /ok 18\.4: the agent may write a path the writable list covers and no denied pattern does/);
+    assert.match(ran ?? '', /6 passed, 0 failed, 0 skipped, in 1 file/);
+    assert.match(scratch ?? '', /status 0\n\d+\n/);
+    assert.ok((refused ?? '').includes('status 1'), refused);
+    assert.ok((refused ?? '').includes(`fwa: refused: ${root}/packages/agent/core/src/exports.txt is protected: no entry of the agent-writable list covers it`), refused);
   } finally {
     await opened.opened.workspace.terminate();
   }

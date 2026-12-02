@@ -11,9 +11,12 @@
 // one segment; a segment that is exactly `**` stands for any number of
 // segments, none included.
 //
-// `NeedsOwner`: a pull request touching the path is marked and needs the owner.
-// `Refused`: also outside the agent's write access (X12), so the proposal flow
-// refuses a change that touches it; a person's pull request is still marked.
+// To the agent every entry is read-only in its checkout, whatever the effect:
+// it suggests a change there as a diff. A person's pull request touching any
+// entry is marked and needs the owner.
+// `NeedsOwner`: the owner reviews each change to it.
+// `Refused`: never the agent's to write (X12): the evaluation harness, graders,
+// held-out tasks, results, CI and the scripts CI runs.
 
 export interface ProtectedEntry {
   readonly pattern: string;

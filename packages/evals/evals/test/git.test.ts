@@ -234,6 +234,34 @@ test('24.2: a host or a repository the rules do not name is never asked, a rule 
   }
 });
 
+test('24.1, 30.1: a fetch is refused where a file of the commit could land in a read-only zone, and goes ahead beside it', async () => {
+  const { repo, tip } = project();
+  const server = serve(repo);
+  const scripted = scriptedProvider('anthropic', [
+    reply(
+      call('c1', 'git_fetch', { remote: REMOTE, ref: MAIN, directory: 'vendor/project' }),
+      call('c2', 'git_fetch', { remote: REMOTE, ref: MAIN, directory: 'project' }),
+    ),
+    reply(say('Fetched one.')),
+  ]);
+  const config = JSON.parse(gitConfig());
+  config.project.protectedPaths = [{ pattern: 'vendor/project/CODEOWNERS', effect: 'ReadOnly', roles: { kind: 'All' } }];
+  const opened = await open(tempDirectory('git-zone'), JSON.stringify(config), scripted.provider, server.fetch, ENVIRONMENT);
+  try {
+    opened.session.send('Fetch it twice.', 'Next');
+    assert.deepEqual((await settled(opened)).phase, COMPLETED);
+    const [vendored, beside] = results(scripted);
+    assert.equal(
+      vendored,
+      'Error: PathDenied: a file of the commit could land in a read-only zone beneath /workspace/vendor/project: /workspace/vendor/project is read-only: project.protectedPaths protects it ("vendor/project/CODEOWNERS"), so no tool or program may write, rename, remove or chmod it. Put the change you want in your final answer as a suggested diff instead',
+    );
+    assert.match(beside ?? '', new RegExp(`^Ok: Fetched branch main of ${REMOTE} into /workspace/project: commit ${tip}`));
+    await assert.rejects(readFile(opened, '/workspace/vendor/project/README.md'));
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
 test('24.1: a branch that moved since the fetch is not pushed over, and the agent has no way to force it', async () => {
   const { repo } = project();
   let moved = '';

@@ -10,11 +10,14 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, sy
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { WorkspacePath, textPayload } from '@fwa/core';
 import type { WorkspaceMove } from '@fwa/core';
-import { exportPatch, exportTo, readListed, scanDirectory } from '@fwa/host-node';
+import { exportGuard, exportPatch, exportTo, hiddenPatterns, readListed, scanDirectory } from '@fwa/host-node';
 import type { ImportLimits, Scan } from '@fwa/host-node';
 import { agentProcess, letGoOfSessionDirectory } from '@fwa/host-node/testing';
-import { ClientService, NoticeFanout } from '@fwa/runtime';
+import { ClientService, NoticeFanout, describeConfigError, parseConfig } from '@fwa/runtime';
+import type { Config } from '@fwa/runtime';
+import { hostToolRegistry } from '@fwa/host-node/assemble';
 import type { ModelProvider } from '@fwa/ports';
 import { client, parseJson } from '@fwa/codec';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider, scriptedProviderByAgent } from '../src/index.ts';
@@ -24,6 +27,20 @@ import type { Opened } from './support.ts';
 
 const config = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory', turnSnapshots: 'On' });
 const LIMITS: ImportLimits = { maxFiles: 10_000, maxFileBytes: 16_777_216, maxTotalBytes: 268_435_456 };
+/** What the shipped example protects (30.1), as the session reads it. */
+const GUARD = exportGuard(parsedConfig(config).project.protectedPaths);
+
+function parsedConfig(text: string): Config {
+  const parsed = parseConfig(text, hostToolRegistry().descriptors);
+  if (!parsed.ok) throw new Error(describeConfigError(parsed.error));
+  return parsed.value;
+}
+
+function workspacePath(text: string): WorkspacePath {
+  const parsed = WorkspacePath.parse(text);
+  if (!parsed.ok) throw new Error(`not a workspace path: ${text}`);
+  return parsed.value;
+}
 
 function write(root: string, path: string, content: string | Uint8Array): void {
   mkdirSync(join(root, path, '..'), { recursive: true });
@@ -31,7 +48,7 @@ function write(root: string, path: string, content: string | Uint8Array): void {
 }
 
 function scanned(directory: string, limits: ImportLimits = LIMITS): Scan {
-  const scan = scanDirectory(directory, limits);
+  const scan = scanDirectory(directory, limits, GUARD.hidden);
   if (!scan.ok) throw new Error(scan.error);
   return scan.value;
 }
@@ -129,7 +146,7 @@ test('PJ1: a symbolic link that leaves the directory refuses the import, and the
   write(source, 'b.txt', 'bb\n');
   write(parent, 'secret', 'outside\n');
   symlinkSync(join(parent, 'secret'), join(source, 'escape'));
-  const escaped = scanDirectory(source, LIMITS);
+  const escaped = scanDirectory(source, LIMITS, GUARD.hidden);
   assert.ok(!escaped.ok);
   assert.match(escaped.error, /^escape is a symbolic link that leads out of the directory/);
   // A link through a link inside the tree that ends outside it is refused too.
@@ -137,19 +154,19 @@ test('PJ1: a symbolic link that leaves the directory refuses the import, and the
   const second = join(parent, 'second');
   write(second, 'a.txt', 'a\n');
   symlinkSync(join(parent, 'other'), join(second, 'hop-target'));
-  const hop = scanDirectory(second, LIMITS);
+  const hop = scanDirectory(second, LIMITS, GUARD.hidden);
   assert.ok(!hop.ok && /hop-target is a symbolic link that leads out/.test(hop.error));
 
   const plain = join(parent, 'plain');
   write(plain, 'a.txt', 'a\n');
   write(plain, 'b.txt', 'bb\n');
-  const files = scanDirectory(plain, { ...LIMITS, maxFiles: 1 });
+  const files = scanDirectory(plain, { ...LIMITS, maxFiles: 1 }, GUARD.hidden);
   assert.ok(!files.ok && /more than project\.import\.maxFiles \(1\)/.test(files.error));
-  const big = scanDirectory(plain, { ...LIMITS, maxFileBytes: 2 });
+  const big = scanDirectory(plain, { ...LIMITS, maxFileBytes: 2 }, GUARD.hidden);
   assert.ok(!big.ok && /^b\.txt is 3 bytes, over project\.import\.maxFileBytes \(2\)/.test(big.error));
-  const total = scanDirectory(plain, { ...LIMITS, maxTotalBytes: 4 });
+  const total = scanDirectory(plain, { ...LIMITS, maxTotalBytes: 4 }, GUARD.hidden);
   assert.ok(!total.ok && /more than project\.import\.maxTotalBytes \(4\)/.test(total.error));
-  assert.ok(scanDirectory(plain, { ...LIMITS, maxFiles: 2, maxTotalBytes: 5 }).ok);
+  assert.ok(scanDirectory(plain, { ...LIMITS, maxFiles: 2, maxTotalBytes: 5 }, GUARD.hidden).ok);
 });
 
 test('PJ1: `diff` shows the changes since the import; the patch, binary files included, applies with `git apply`; `export --to` writes them and refuses a directory changed since', async () => {
@@ -194,8 +211,8 @@ test('PJ1: `diff` shows the changes since the import; the patch, binary files in
     const copy = join(parent, 'copy');
     cpSync(source, copy, { recursive: true, verbatimSymlinks: true });
     const patch = join(parent, 'changes.patch');
-    const files = await exportPatch(opened.session.project, patch);
-    assert.deepEqual(files, { ok: true, value: 6 });
+    const files = await exportPatch(opened.session.project, patch, GUARD);
+    assert.deepEqual(files, { ok: true, value: { files: 6, hidden: [] } });
     assert.match(readFileSync(patch, 'utf8'), /GIT binary patch\nliteral 3\n/);
     git(copy, 'apply', '--check', patch);
     git(copy, 'apply', patch);
@@ -206,9 +223,9 @@ test('PJ1: `diff` shows the changes since the import; the patch, binary files in
     assert.equal(existsSync(join(copy, 'sub/code.ts')), false);
 
     // Written into the directory itself, the changes give what the patch gave; written again, nothing changes.
-    assert.deepEqual(await exportTo(opened.session.project, source, LIMITS), { ok: true, value: 6 });
+    assert.deepEqual(await exportTo(opened.session.project, source, LIMITS, GUARD), { ok: true, value: { files: 6, hidden: [] } });
     assert.deepEqual(tree(source), tree(copy));
-    assert.deepEqual(await exportTo(opened.session.project, source, LIMITS), { ok: true, value: 6 });
+    assert.deepEqual(await exportTo(opened.session.project, source, LIMITS, GUARD), { ok: true, value: { files: 6, hidden: [] } });
     assert.deepEqual(tree(source), tree(copy));
 
     // A directory the user changed since the import is refused, the files named, and nothing is written.
@@ -217,10 +234,81 @@ test('PJ1: `diff` shows the changes since the import; the patch, binary files in
     write(pristine, 'docs/new.txt', 'mine\n');
     write(pristine, 'build/out.txt', 'ignored, so not compared\n');
     const untouched = tree(pristine);
-    const refused = await exportTo(opened.session.project, pristine, LIMITS);
+    const refused = await exportTo(opened.session.project, pristine, LIMITS, GUARD);
     assert.ok(!refused.ok);
     assert.match(refused.error, /changed since it was imported .*; nothing was written\. Changed:\n  README\.md \(changed\)\n  docs\/new\.txt \(added\)\n  sub\/code\.ts \(changed\)$/);
     assert.deepEqual(tree(pristine), untouched);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('30.1: a hidden file is not imported and never touched by an export; a read-only file is refused to the agent, and a change to one that got past is not exported; rewind still works', async () => {
+  const parent = tempDirectory('checkout-protected');
+  const source = join(parent, 'project');
+  write(source, 'README.md', 'hello\n');
+  write(source, 'CODEOWNERS', '* @owner\n');
+  write(source, '.env', 'TOKEN=on-the-host-only\n');
+  write(source, 'app/.env.local', 'TOKEN=local\n');
+  write(source, 'keys/server.pem', 'a key\n');
+  const scripted = scriptedProvider('anthropic', [
+    reply(
+      call('r1', 'read_file', { path: '.env' }),
+      call('w1', 'write_file', { path: 'README.md', content: 'hello\nworld\n' }),
+      call('w2', 'write_file', { path: 'CODEOWNERS', content: '* @agent\n' }),
+      call('w3', 'write_file', { path: '.env', content: 'TOKEN=made-in-the-session\n' }),
+      call('s1', 'shell', { command: 'echo "* @agent" > CODEOWNERS; echo status $?' }),
+    ),
+    reply(say('Changed.')),
+  ]);
+  const opened = await open(join(parent, 'session'), config, scripted.provider);
+  try {
+    // Imported with the hidden files left out and listed.
+    const scan = await importInto(opened, source);
+    assert.deepEqual(scan.hidden, ['.env', 'app/.env.local', 'keys/server.pem']);
+    assert.deepEqual(scan.entries.map((entry) => entry.path), ['CODEOWNERS', 'README.md']);
+    for (const file of ['.env', 'app/.env.local', 'keys/server.pem']) await assert.rejects(readFile(opened, `/workspace/${file}`), file);
+
+    opened.session.send('Change the files.', 'Next');
+    await settled(opened);
+    const results = toolResults(scripted.requests[1]!.items);
+    assert.match(results[0] ?? '', /^Error: /, 'the hidden file is not in the workspace');
+    assert.match(results[1] ?? '', /^Ok: /);
+    assert.equal(results[2], 'Error: denied: /workspace/CODEOWNERS is read-only: project.protectedPaths protects it ("CODEOWNERS"), so no tool or program may write, rename, remove or chmod it. Put the change you want in your final answer as a suggested diff instead');
+    assert.match(results[3] ?? '', /^Ok: /, 'a file of a hidden name made in the session is the session\'s');
+    assert.ok((results[4] ?? '').includes('status 1') && (results[4] ?? '').includes('fwa: refused: /workspace/CODEOWNERS is read-only'), results[4]);
+    assert.equal(await readFile(opened, '/workspace/CODEOWNERS'), '* @owner\n');
+
+    // The export writes the change, leaves the hidden file on the host as it is, and says so.
+    const patch = join(parent, 'changes.patch');
+    assert.deepEqual(await exportPatch(opened.session.project, patch, GUARD), { ok: true, value: { files: 1, hidden: ['.env'] } });
+    assert.doesNotMatch(readFileSync(patch, 'utf8'), /\.env|made-in-the-session/);
+    assert.deepEqual(await exportTo(opened.session.project, source, LIMITS, GUARD), { ok: true, value: { files: 1, hidden: ['.env'] } });
+    assert.equal(readFileSync(join(source, 'README.md'), 'utf8'), 'hello\nworld\n');
+    assert.equal(readFileSync(join(source, '.env'), 'utf8'), 'TOKEN=on-the-host-only\n');
+    // A change to the hidden file on the host is no conflict: the export never looks at it.
+    write(source, '.env', 'TOKEN=changed-on-the-host\n');
+    assert.ok((await exportTo(opened.session.project, source, LIMITS, GUARD)).ok);
+    assert.equal(readFileSync(join(source, '.env'), 'utf8'), 'TOKEN=changed-on-the-host\n');
+
+    // Were a hole in the filesystem to let a change to a read-only file through, the export refuses to carry it.
+    const layer = mainState(opened).layer;
+    const injected = await opened.workspace.fs({ kind: 'Write', layer, path: workspacePath('/workspace/CODEOWNERS'), content: textPayload('* @agent\n'), mode: 'CreateOrOverwrite' });
+    assert.equal(injected.kind, 'Written');
+    const untouched = tree(source);
+    for (const refused of [await exportTo(opened.session.project, source, LIMITS, GUARD), await exportPatch(opened.session.project, join(parent, 'refused.patch'), GUARD)]) {
+      assert.deepEqual(refused, { ok: false, error: 'the session changed files that project.protectedPaths makes read-only for every role, which no tool or program may do; nothing was written. Read-only:\n  CODEOWNERS' });
+    }
+    assert.deepEqual(tree(source), untouched);
+    assert.equal(existsSync(join(parent, 'refused.patch')), false);
+
+    // The turn is listed with what it changed, and a rewind puts the files back.
+    const turns = await opened.session.project.turns();
+    assert.equal(turns.length, 1);
+    assert.ok((await opened.session.project.rewind(1)).ok);
+    assert.equal(await readFile(opened, '/workspace/README.md'), 'hello\n');
+    assert.equal(await readFile(opened, '/workspace/CODEOWNERS'), '* @owner\n');
+    await assert.rejects(readFile(opened, '/workspace/.env'));
   } finally {
     await opened.workspace.terminate();
   }

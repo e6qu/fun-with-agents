@@ -2,7 +2,7 @@
 // errors and waste, found mechanically. The result is a digest the agent can
 // read, and improvement candidates that are recorded without anyone asking.
 
-import { hashText, invocationHash } from '@fwa/core';
+import { hashText, invocationHash, none } from '@fwa/core';
 import type { ActorId, AgentEvent, Identity, Millis } from '@fwa/core';
 import { fields, integer, list, string, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
@@ -119,6 +119,7 @@ function candidate(identity: Identity, at: Millis, what: string, summary: string
     rationale: observed(rationale),
     component: observed('agent'),
     evidence: observed(evidence),
+    suggestedDiff: none,
     build: identity,
   };
 }

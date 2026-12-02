@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { none } from '@fwa/core';
 import type { FsReply, FsRequest } from '@fwa/core';
-import { openNodeSession, readListed, scanDirectory, silentTelemetry } from '@fwa/host-node';
+import { hiddenPatterns, openNodeSession, readListed, scanDirectory, silentTelemetry } from '@fwa/host-node';
 import { hostUnderTest } from '@fwa/host-node/testing';
 import { MAIN_AGENT } from '@fwa/runtime';
 import { isScript, scriptedProvider } from '../scripted/scripted.ts';
@@ -70,7 +70,7 @@ Object.defineProperty(workspace, 'fs', {
 await opened.session.settled();
 moving = true;
 if (action === 'import') {
-  const scan = scanDirectory(argument, opened.config.project.import);
+  const scan = scanDirectory(argument, opened.config.project.import, hiddenPatterns(opened.config.project.protectedPaths));
   if (!scan.ok) throw new Error(scan.error);
   const { root } = scan.value;
   const imported = await opened.session.project.importFiles({ ...scan.value, source: root, read: async (path) => readListed(root, path) });

@@ -449,7 +449,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     }
     view.commit();
     const { opened } = snapshot(fs, root, 's');
-    expectReply(fs.handle({ kind: 'Remove', layer: opened, path: p('/f00700'), recursive: false }), 'Removed');
+    expectReply(fs.handle({ kind: 'Remove', layer: opened, path: p('/f00700'), recursive: false, protected: [] }), 'Removed');
     put(fs, opened, '/f00511', 'changed');
     const expected = names.filter((name) => name !== '/f00700');
     equal(listPaths(fs, opened, '/', 1), expected, 'listing across pages and layers');
@@ -542,12 +542,12 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     mkdir(fs, root, '/d/e');
     const inner = put(fs, root, '/d/e/f', 'inner');
     const outer = put(fs, root, '/g', 'outer');
-    equal(expectError(fs.handle({ kind: 'Remove', layer: root, path: p('/d'), recursive: false }), 'DirectoryNotEmpty').path, '/d', 'not empty');
-    expectError(fs.handle({ kind: 'Remove', layer: root, path: p('/zz'), recursive: true }), 'NotFound');
-    expectError(fs.handle({ kind: 'Remove', layer: root, path: p('/'), recursive: true }), 'ReadOnlyMount');
-    const file = expectReply(fs.handle({ kind: 'Remove', layer: root, path: p('/g'), recursive: false }), 'Removed');
+    equal(expectError(fs.handle({ kind: 'Remove', layer: root, path: p('/d'), recursive: false, protected: [] }), 'DirectoryNotEmpty').path, '/d', 'not empty');
+    expectError(fs.handle({ kind: 'Remove', layer: root, path: p('/zz'), recursive: true, protected: [] }), 'NotFound');
+    expectError(fs.handle({ kind: 'Remove', layer: root, path: p('/'), recursive: true, protected: [] }), 'ReadOnlyMount');
+    const file = expectReply(fs.handle({ kind: 'Remove', layer: root, path: p('/g'), recursive: false, protected: [] }), 'Removed');
     equal(file.changes, [{ kind: 'Removed', path: '/g', before: outer.kind === 'Added' ? outer.hash : '' }], 'file change');
-    const tree = expectReply(fs.handle({ kind: 'Remove', layer: root, path: p('/d'), recursive: true }), 'Removed');
+    const tree = expectReply(fs.handle({ kind: 'Remove', layer: root, path: p('/d'), recursive: true, protected: [] }), 'Removed');
     equal(
       tree.changes,
       [
@@ -569,19 +569,19 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     put(fs, root, '/g', 'outer');
     const { opened } = snapshot(fs, root, 's');
     const hash = expectedHash(utf8Encode('outer'));
-    const moved = expectReply(fs.handle({ kind: 'Move', layer: opened, from: p('/g'), to: p('/d/g2') }), 'Moved');
+    const moved = expectReply(fs.handle({ kind: 'Move', layer: opened, from: p('/g'), to: p('/d/g2'), protected: [] }), 'Moved');
     equal(moved.changes, [{ kind: 'Removed', path: '/g', before: hash }, { kind: 'Added', path: '/d/g2', hash }], 'file move');
-    expectReply(fs.handle({ kind: 'Move', layer: opened, from: p('/d'), to: p('/k') }), 'Moved');
+    expectReply(fs.handle({ kind: 'Move', layer: opened, from: p('/d'), to: p('/k'), protected: [] }), 'Moved');
     equal(listPaths(fs, opened, '/', 9), ['/k', '/k/e', '/k/e/f', '/k/g2'], 'tree after moves');
     equal(readText(fs, opened, '/k/e/f'), 'inner', 'moved content');
     equal(readText(fs, opened, '/k/g2'), 'outer', 'moved content');
     equal(listPaths(fs, root, '/', 9), ['/d', '/d/e', '/d/e/f', '/g'], 'the snapshot is unchanged');
     put(fs, opened, '/other', 'x');
-    equal(expectError(fs.handle({ kind: 'Move', layer: opened, from: p('/other'), to: p('/k/g2') }), 'AlreadyExists').path, '/k/g2', 'target exists');
-    equal(expectError(fs.handle({ kind: 'Move', layer: opened, from: p('/zz'), to: p('/y') }), 'NotFound').path, '/zz', 'missing source');
-    equal(expectError(fs.handle({ kind: 'Move', layer: opened, from: p('/other'), to: p('/no/y') }), 'NotFound').path, '/no', 'missing target parent');
-    expectError(fs.handle({ kind: 'Move', layer: opened, from: p('/k'), to: p('/k/e/k') }), 'InvalidRange');
-    expectError(fs.handle({ kind: 'Move', layer: opened, from: p('/'), to: p('/k/r') }), 'ReadOnlyMount');
+    equal(expectError(fs.handle({ kind: 'Move', layer: opened, from: p('/other'), to: p('/k/g2'), protected: [] }), 'AlreadyExists').path, '/k/g2', 'target exists');
+    equal(expectError(fs.handle({ kind: 'Move', layer: opened, from: p('/zz'), to: p('/y'), protected: [] }), 'NotFound').path, '/zz', 'missing source');
+    equal(expectError(fs.handle({ kind: 'Move', layer: opened, from: p('/other'), to: p('/no/y'), protected: [] }), 'NotFound').path, '/no', 'missing target parent');
+    expectError(fs.handle({ kind: 'Move', layer: opened, from: p('/k'), to: p('/k/e/k'), protected: [] }), 'InvalidRange');
+    expectError(fs.handle({ kind: 'Move', layer: opened, from: p('/'), to: p('/k/r'), protected: [] }), 'ReadOnlyMount');
     checkRefcounts(store);
   });
 
@@ -598,8 +598,8 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
       grep(fs, ghost, { base: '/', pattern: 'x' }),
       fs.handle({ kind: 'Stat', layer: ghost, path }),
       fs.handle({ kind: 'MakeDirectory', layer: ghost, path }),
-      fs.handle({ kind: 'Remove', layer: ghost, path, recursive: true }),
-      fs.handle({ kind: 'Move', layer: ghost, from: path, to: p('/b') }),
+      fs.handle({ kind: 'Remove', layer: ghost, path, recursive: true, protected: [] }),
+      fs.handle({ kind: 'Move', layer: ghost, from: path, to: p('/b'), protected: [] }),
       fs.handle({ kind: 'Snapshot', layer: ghost, label: 's', key: nextKey() }),
       fs.handle({ kind: 'Rewind', layer: ghost, to: root, key: nextKey() }),
       fs.handle({ kind: 'Rewind', layer: root, to: ghost, key: nextKey() }),
@@ -627,8 +627,8 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
       write(fs, root, '/b', 'x'),
       fs.handle({ kind: 'Edit', layer: root, path: p('/a'), find: 'x', replace: 'y', occurrence: 'All' }),
       fs.handle({ kind: 'MakeDirectory', layer: root, path: p('/e') }),
-      fs.handle({ kind: 'Remove', layer: root, path: p('/a'), recursive: false }),
-      fs.handle({ kind: 'Move', layer: root, from: p('/a'), to: p('/b') }),
+      fs.handle({ kind: 'Remove', layer: root, path: p('/a'), recursive: false, protected: [] }),
+      fs.handle({ kind: 'Move', layer: root, from: p('/a'), to: p('/b'), protected: [] }),
       fs.handle({ kind: 'Snapshot', layer: root, label: 's', key: nextKey() }),
     ];
     for (const reply of replies) equal(expectError(reply, 'LayerSealed').layer, root, 'layer');
@@ -695,8 +695,8 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     put(fs, root, '/d/y', 'y');
     put(fs, root, '/f', 'f');
     const top = snapshot(fs, root, 's').opened;
-    expectReply(fs.handle({ kind: 'Remove', layer: top, path: p('/f'), recursive: false }), 'Removed');
-    expectReply(fs.handle({ kind: 'Remove', layer: top, path: p('/d'), recursive: true }), 'Removed');
+    expectReply(fs.handle({ kind: 'Remove', layer: top, path: p('/f'), recursive: false, protected: [] }), 'Removed');
+    expectReply(fs.handle({ kind: 'Remove', layer: top, path: p('/d'), recursive: true, protected: [] }), 'Removed');
     equal(listPaths(fs, top, '/', 9), [], 'everything is hidden above');
     equal(listPaths(fs, root, '/', 9), ['/d', '/d/x', '/d/y', '/f'], 'and still there below');
     expectError(read(fs, top, '/d/x'), 'NotFound');
@@ -775,9 +775,9 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     const second = snapshot(fs, first, 'second').opened;
     put(fs, second, '/mod', 'after');
     put(fs, second, '/same', 'same');
-    expectReply(fs.handle({ kind: 'Remove', layer: second, path: p('/temp'), recursive: false }), 'Removed');
-    expectReply(fs.handle({ kind: 'Remove', layer: second, path: p('/old'), recursive: true }), 'Removed');
-    expectReply(fs.handle({ kind: 'Remove', layer: second, path: p('/swap'), recursive: false }), 'Removed');
+    expectReply(fs.handle({ kind: 'Remove', layer: second, path: p('/temp'), recursive: false, protected: [] }), 'Removed');
+    expectReply(fs.handle({ kind: 'Remove', layer: second, path: p('/old'), recursive: true, protected: [] }), 'Removed');
+    expectReply(fs.handle({ kind: 'Remove', layer: second, path: p('/swap'), recursive: false, protected: [] }), 'Removed');
     mkdir(fs, second, '/swap');
     mkdir(fs, second, '/new');
     put(fs, second, '/new/f', 'added');
@@ -817,7 +817,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     const main = snapshot(fs, root, 'main').opened;
     const child = fork(fs, root, 'child');
     put(fs, child, '/edit', 'v2');
-    expectReply(fs.handle({ kind: 'Remove', layer: child, path: p('/d'), recursive: true }), 'Removed');
+    expectReply(fs.handle({ kind: 'Remove', layer: child, path: p('/d'), recursive: true, protected: [] }), 'Removed');
     mkdir(fs, child, '/out');
     put(fs, child, '/out/big', pattern(600_000, 7).join(',').slice(0, 600_000));
     const childTop = snapshot(fs, child, 'more').opened;
@@ -862,8 +862,8 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     seal(fs, child);
     put(fs, main, '/both', 'main');
     put(fs, main, '/same', 'identical');
-    expectReply(fs.handle({ kind: 'Remove', layer: main, path: p('/gone'), recursive: false }), 'Removed');
-    expectReply(fs.handle({ kind: 'Remove', layer: main, path: p('/dir'), recursive: true }), 'Removed');
+    expectReply(fs.handle({ kind: 'Remove', layer: main, path: p('/gone'), recursive: false, protected: [] }), 'Removed');
+    expectReply(fs.handle({ kind: 'Remove', layer: main, path: p('/dir'), recursive: true, protected: [] }), 'Removed');
     const before = listPaths(fs, main, '/', 9);
     const conflict = expectError(fs.handle({ kind: 'Merge', child, into: main }), 'MergeConflict');
     equal(conflict.paths, ['/both', '/dir/inside', '/gone'], 'conflicting paths');
@@ -900,7 +900,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
       ids.push(top);
       put(fs, top, `/d/file${i}`, `content ${i}`);
       put(fs, top, '/counter', String(i));
-      if (i === 2) expectReply(fs.handle({ kind: 'Remove', layer: top, path: p('/doomed'), recursive: false }), 'Removed');
+      if (i === 2) expectReply(fs.handle({ kind: 'Remove', layer: top, path: p('/doomed'), recursive: false, protected: [] }), 'Removed');
     }
     equal(fs.layers().length, 3, 'layers after squashing');
     equal(
@@ -975,11 +975,11 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     equal(chunkRows(store), 3, 'changing the tail adds one chunk');
     equal(scalar(store, 'SELECT MAX(refcount) FROM chunks'), 2, 'the shared first chunk stays shared');
     checkRefcounts(store);
-    expectReply(fs.handle({ kind: 'Remove', layer: root, path: p('/one'), recursive: false }), 'Removed');
+    expectReply(fs.handle({ kind: 'Remove', layer: root, path: p('/one'), recursive: false, protected: [] }), 'Removed');
     equal(chunkRows(store), 2, 'chunks after removing one file');
     writeBinary('/two', Uint8Array.of(1, 2, 3));
     equal(chunkRows(store), 1, 'overwriting releases the old chunks');
-    expectReply(fs.handle({ kind: 'Remove', layer: root, path: p('/two'), recursive: false }), 'Removed');
+    expectReply(fs.handle({ kind: 'Remove', layer: root, path: p('/two'), recursive: false, protected: [] }), 'Removed');
     equal(chunkRows(store), 0, 'no file, no chunk');
     equal(scalar(store, 'SELECT COUNT(*) FROM entry_chunks'), 0, 'no chunk list rows either');
   });

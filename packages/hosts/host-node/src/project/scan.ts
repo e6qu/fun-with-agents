@@ -5,8 +5,8 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { Sha256, err, isIgnored, manifestDigest, none, ok, parseIgnore, some } from '@fwa/core';
-import type { IgnoreRule, ManifestEntry, Option, Result } from '@fwa/core';
+import { Sha256, err, isIgnored, manifestDigest, matchesPattern, none, ok, parseIgnore, some } from '@fwa/core';
+import type { IgnoreRule, ManifestEntry, Option, ProjectProtectedPath, Result } from '@fwa/core';
 
 export interface ImportLimits {
   readonly maxFiles: number;
@@ -22,6 +22,13 @@ export interface Scan {
   readonly bytes: number;
   /** Entries left out because they are neither regular files nor directories, or are links that stay in the tree. */
   readonly skipped: readonly string[];
+  /** Paths left out because a Hidden entry of `project.protectedPaths` names them (30.1); a directory ends in "/". */
+  readonly hidden: readonly string[];
+}
+
+/** The patterns of the Hidden entries of `project.protectedPaths` (30.1): what an import leaves out and an export never touches. */
+export function hiddenPatterns(paths: readonly ProjectProtectedPath[]): readonly string[] {
+  return paths.filter((entry) => entry.effect === 'Hidden').map((entry) => entry.pattern);
 }
 
 const READ_PIECE = 1 << 20;
@@ -72,11 +79,13 @@ function leavesTree(root: string, link: string): Option<string> {
 /**
  * Lists what an import of `directory` copies: every regular file that the
  * repository's `.gitignore` files do not leave out, with its size and hash.
- * `.git` is never entered. A symbolic link that leads out of the directory is
- * refused; one that stays in it is left out, as is anything else that is not
- * a regular file or a directory. Over a limit, the scan is refused.
+ * `.git` is never entered. A path that one of the `hidden` patterns matches is
+ * left out and listed, before anything else is asked of it (30.1). A symbolic
+ * link that leads out of the directory is refused; one that stays in it is
+ * left out, as is anything else that is not a regular file or a directory.
+ * Over a limit, the scan is refused.
  */
-export function scanDirectory(directory: string, limits: ImportLimits): Result<Scan, string> {
+export function scanDirectory(directory: string, limits: ImportLimits, hidden: readonly string[]): Result<Scan, string> {
   let root: string;
   try {
     root = realpathSync(directory);
@@ -86,6 +95,8 @@ export function scanDirectory(directory: string, limits: ImportLimits): Result<S
   if (!lstatSync(root).isDirectory()) return err(`${directory} is not a directory`);
   const entries: ManifestEntry[] = [];
   const skipped: string[] = [];
+  const leftHidden: string[] = [];
+  const isHidden = (path: string): boolean => hidden.some((pattern) => matchesPattern(pattern, path));
   let bytes = 0;
   const walk = (dir: string, rules: readonly IgnoreRule[]): Result<null, string> => {
     const base = relative(root, dir).split(sep).join('/');
@@ -103,11 +114,19 @@ export function scanDirectory(directory: string, limits: ImportLimits): Result<S
       const stats = lstatSync(full);
       if (stats.isDirectory()) {
         if (name === '.git' || isIgnored(here, path, true)) continue;
+        if (isHidden(path)) {
+          leftHidden.push(`${path}/`);
+          continue;
+        }
         const inner = walk(full, here);
         if (!inner.ok) return inner;
         continue;
       }
       if (isIgnored(here, path, false)) continue;
+      if (isHidden(path)) {
+        leftHidden.push(path);
+        continue;
+      }
       if (stats.isSymbolicLink()) {
         const leaves = leavesTree(root, full);
         if (leaves.kind === 'Some') return err(`${path} is a symbolic link that ${leaves.value}; an import copies nothing from outside the directory`);
@@ -129,7 +148,7 @@ export function scanDirectory(directory: string, limits: ImportLimits): Result<S
   };
   const walked = walk(root, []);
   if (!walked.ok) return walked;
-  return ok({ root, entries, digest: manifestDigest(entries), bytes, skipped });
+  return ok({ root, entries, digest: manifestDigest(entries), bytes, skipped, hidden: leftHidden });
 }
 
 /** One listed file's bytes, read now from under `root`, never through a link at its last part. */

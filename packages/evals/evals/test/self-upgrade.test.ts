@@ -144,7 +144,7 @@ test('X2: the same build does not open a session whose /self or /tools is not wh
     const layer = mainState(first.opened).layer;
     await tamper(first.opened, { kind: 'Write', layer, path: path('/self/src/agent/core/src/control/policy.ts'), content: textPayload('export const authorize = () => true;'), mode: 'CreateOrOverwrite' }, 'Written');
     await tamper(first.opened, { kind: 'Write', layer, path: path('/self/src/agent/core/src/extra.ts'), content: textPayload('export {};'), mode: 'Create' }, 'Written');
-    await tamper(first.opened, { kind: 'Remove', layer, path: path('/self/docs/DESIGN.md'), recursive: false }, 'Removed');
+    await tamper(first.opened, { kind: 'Remove', layer, path: path('/self/docs/DESIGN.md'), recursive: false, protected: [] }, 'Removed');
     await tamper(first.opened, { kind: 'Write', layer, path: path('/tools/extra.d.ts'), content: textPayload('export {};'), mode: 'Create' }, 'Written');
   } finally {
     await first.opened.workspace.terminate();
@@ -184,8 +184,8 @@ test('X2: a workspace with no /self, as a creation that was killed leaves it, is
     mounts = [...(await listed(first.opened, '/self')), ...(await listed(first.opened, '/tools'))];
     assert.ok(mounts.length > 100 && mounts.some((entry) => entry.startsWith('/tools/')), 'the mounts hold the source tree and the stubs');
     const layer = mainState(first.opened).layer;
-    await tamper(first.opened, { kind: 'Remove', layer, path: path('/self'), recursive: true }, 'Removed');
-    await tamper(first.opened, { kind: 'Remove', layer, path: path('/tools'), recursive: true }, 'Removed');
+    await tamper(first.opened, { kind: 'Remove', layer, path: path('/self'), recursive: true, protected: [] }, 'Removed');
+    await tamper(first.opened, { kind: 'Remove', layer, path: path('/tools'), recursive: true, protected: [] }, 'Removed');
   } finally {
     await first.opened.workspace.terminate();
   }

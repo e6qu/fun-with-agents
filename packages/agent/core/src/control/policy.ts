@@ -50,13 +50,14 @@ export function pathsOf(op: FileOp): readonly PathUse[] {
       return [{ path: op.path, access: 'Write', reach: 'File' }];
     case 'MakeDirectory':
       return [{ path: op.path, access: 'Write', reach: 'Directory' }];
+    // Each path is checked as a file here. What a directory holds is not known to policy: the
+    // workspace checks every file beneath it against the zones the request carries.
     case 'Remove':
-      return [{ path: op.path, access: 'Write', reach: op.recursive ? 'Subtree' : 'File' }];
+      return [{ path: op.path, access: 'Write', reach: 'File' }];
     case 'Move':
-      // Whether `from` is a directory is not known here: a move is checked as if it were one.
       return [
-        { path: op.from, access: 'Write', reach: 'Subtree' },
-        { path: op.to, access: 'Write', reach: 'Subtree' },
+        { path: op.from, access: 'Write', reach: 'File' },
+        { path: op.to, access: 'Write', reach: 'File' },
       ];
     case 'Snapshot':
     case 'Rewind':

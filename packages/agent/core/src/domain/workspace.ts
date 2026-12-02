@@ -5,7 +5,7 @@
 import type { Count, EventSeq, ExecutionId, LayerId, Millis, Sha256, WorkspacePath } from '../base/brand.ts';
 import type { Payload } from '../base/payload.ts';
 import type { NonEmptyArray, Option } from '../base/result.ts';
-import type { ProtectedZone } from '../control/protected-zones.ts';
+import type { ProtectedChange, ProtectedZone } from '../control/protected-zones.ts';
 
 export type EntryKind = 'File' | 'Directory';
 
@@ -70,8 +70,14 @@ export type FsRequest =
     }
   | { readonly kind: 'Stat'; readonly layer: LayerId; readonly path: WorkspacePath }
   | { readonly kind: 'MakeDirectory'; readonly layer: LayerId; readonly path: WorkspacePath }
-  | { readonly kind: 'Remove'; readonly layer: LayerId; readonly path: WorkspacePath; readonly recursive: boolean }
-  | { readonly kind: 'Move'; readonly layer: LayerId; readonly from: WorkspacePath; readonly to: WorkspacePath }
+  /**
+   * `protected`: the read-only zones of the agent that asks (18.4, 30.1). A
+   * directory removed or moved whole is refused when any file it holds, where
+   * it is or where it would go, is in one. Policy cannot see what a directory
+   * holds; the workspace can.
+   */
+  | { readonly kind: 'Remove'; readonly layer: LayerId; readonly path: WorkspacePath; readonly recursive: boolean; readonly protected: readonly ProtectedZone[] }
+  | { readonly kind: 'Move'; readonly layer: LayerId; readonly from: WorkspacePath; readonly to: WorkspacePath; readonly protected: readonly ProtectedZone[] }
   /** Seals `layer` and opens a new writable layer on top of it. */
   | { readonly kind: 'Snapshot'; readonly layer: LayerId; readonly label: string; readonly key: string }
   /** Drops `layer` and every layer above `to`, then opens a new writable layer on `to`. */
@@ -115,7 +121,9 @@ export type FsError =
   | { readonly kind: 'InvalidPattern'; readonly pattern: string; readonly detail: string }
   | { readonly kind: 'InvalidRange'; readonly detail: string }
   | { readonly kind: 'MergeConflict'; readonly paths: NonEmptyArray<WorkspacePath> }
-  | { readonly kind: 'ReadOnlyMount'; readonly path: WorkspacePath };
+  | { readonly kind: 'ReadOnlyMount'; readonly path: WorkspacePath }
+  /** A file in a read-only zone (18.4, 30.1) would be removed or moved. */
+  | ({ readonly kind: 'ProtectedPath' } & ProtectedChange);
 
 export type FsReply =
   | {

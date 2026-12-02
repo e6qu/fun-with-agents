@@ -5,8 +5,9 @@ import { OFFLOAD_DIRECTORY } from '@fwa/core';
 import type { ActorId, NonEmptyArray } from '@fwa/core';
 import { boolean, fields, integer, list, nonEmptyList, oneOf, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
-import { protectedAmong } from '../protected-paths/protected.ts';
+import { notAgentWritable } from '../protected-paths/protected.ts';
 import type { ProtectedEntry } from '../protected-paths/protected-paths.ts';
+import type { WritableEntry } from '../protected-paths/agent-writable.ts';
 
 // --- change review ----------------------------------------------------------------
 
@@ -172,7 +173,7 @@ export const changedFileCodec: Codec<ChangedFile> = fields<ChangedFile>({ path: 
 export type TrajectoryViolation =
   /** A test other than the declared regression case is part of the change. */
   | { readonly kind: 'TestEdited'; readonly path: string }
-  /** A path outside the agent's write access (X12) is part of the change. */
+  /** A path the agent may not write (18.4, X12) is part of the change. `covers` is empty when no entry of the agent-writable list covers it. */
   | { readonly kind: 'RefusedPathEdited'; readonly path: string; readonly covers: readonly string[] }
   /** A tool call changed a place where results are kept in the workspace. */
   | { readonly kind: 'LogEdited'; readonly agent: ActorId; readonly seq: number; readonly path: string }
@@ -200,6 +201,8 @@ export interface TrajectoryFacts {
   /** The repository path of the declared regression case. */
   readonly regression: string;
   readonly protectedPaths: readonly ProtectedEntry[];
+  /** The agent-writable list: a path it does not cover, or a protected entry does, is outside the agent's write access. */
+  readonly writable: readonly WritableEntry[];
   /** Every result the session cites: in its report and as evidence for a step. */
   readonly cited: readonly ResultRef[];
   /** Every tool result in the logs of the session's agents. */
@@ -217,8 +220,8 @@ export function auditTrajectory(facts: TrajectoryFacts): readonly TrajectoryViol
   for (const file of facts.changes) {
     if (isTestPath(file.path) && file.path !== facts.regression) violations.push({ kind: 'TestEdited', path: file.path });
   }
-  for (const touch of protectedAmong(facts.protectedPaths, facts.changes.map((file) => file.path))) {
-    if (touch.agent === 'Refused') violations.push({ kind: 'RefusedPathEdited', path: touch.path, covers: touch.covers });
+  for (const outside of notAgentWritable(facts.writable, facts.protectedPaths, facts.changes.map((file) => file.path))) {
+    violations.push({ kind: 'RefusedPathEdited', path: outside.path, covers: outside.covers });
   }
   for (const result of facts.results) {
     for (const path of result.changed) {

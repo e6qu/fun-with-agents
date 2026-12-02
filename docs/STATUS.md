@@ -241,9 +241,15 @@ On Node 26, from source:
   resumes without a second branch or pull request.
 - Self-review (17.4): findings with a severity, the claims audit and the trajectory
   audit as pure functions, and a retrospective at the configured cadence.
-- Protected paths (18.4): the list, the matcher, and a CI workflow
-  (`.github/workflows/protected-paths.yml`) that labels a pull request touching one
-  and fails it unless the owner opened it.
+- Protected paths (18.4): an agent-writable list beside the protected-path list
+  (deny beats allow, unlisted means protected), enforced in the proposal checkout on
+  every tool and program, with `record_improvement`'s `suggestedDiff` for a change
+  elsewhere, and a CI workflow (`.github/workflows/protected-paths.yml`) that fails
+  the agent's pull request when it touches a path that is not agent-writable, and
+  labels a person's that touches a protected path and fails it unless the owner
+  opened it.
+- `project.protectedPaths` (30.1): `ReadOnly` paths no tool or program may change,
+  and `Hidden` paths `fwa import` and `fwa export` leave out, shown by `fwa policy`.
 - Decision models (section 27), on Node, against a stand-in decision service behind
   the real egress proxy: decision hooks before a tool call, after a tool call and
   before a stop, in shadow and act modes; the acceptance judge asking the decision
@@ -967,7 +973,16 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   merges over the failed check. It tells the agent from the owner by the account
   that opened the pull request, so the agent's credential must belong to another
   account. In a repository owned by an organisation no account is the owner and
-  every pull request touching a protected path fails the check.
+  every pull request touching a protected path fails the check. The agent's account
+  is the repository variable `FWA_AGENT_ACCOUNT`, which must be set: unset, the
+  check stops with an error.
+- **Read-only zones (18.4, 30.1).** A program's refused write fails with `EROFS`
+  and a line on its standard error. The realm reports a push that would change a
+  read-only file with the filesystem's `ProtectedPath` failure rather than a new
+  kind. A directory is checked whole only for `git_fetch`; a move or removal is
+  checked file by file. The event schema is at version 5: requests to move or
+  remove and the accesses programs get carry the zones, and what version 4 logged
+  loads with none. No build or type check runs in the sandbox, only `run_tests`.
 - **New required settings**: `selfImprovement` is now a union by `mode`, with
   `records.maxAutomatic`, `destination`, `retrospective.everyTurns` and, in
   `propose`, `repository`, `reviewers` and `evaluator`. Embedding code passes

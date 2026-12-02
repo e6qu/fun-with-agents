@@ -886,7 +886,6 @@ function checkDelegatedEgress(config: Config): readonly string[] {
  * Checks that cannot be expressed by the shape alone. `manifest` is the host's
  * own tool list (P7); the tools of MCP servers are named by the configuration itself.
  */
-/** The instruction files are found by rules that give each file once (30.2). */
 /** The project's protected paths (30.1): usable patterns, roles that exist, and a hidden file hidden from every role. */
 function checkProtectedPaths(config: Config): readonly string[] {
   const problems: string[] = [];
@@ -908,6 +907,7 @@ function checkProtectedPaths(config: Config): readonly string[] {
   return problems;
 }
 
+/** The project's protected paths are usable, and the instruction files are found by rules that give each file once (30.1, 30.2). */
 function checkProject(config: Config): readonly string[] {
   const protectedPaths = checkProtectedPaths(config);
   const files = config.instructionFiles;

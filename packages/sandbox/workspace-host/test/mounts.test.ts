@@ -103,7 +103,7 @@ test('X2: a mount is replaced in the base layer although it is sealed, and every
   assert.deepEqual(listing(fs, root), OLD_LISTING);
   assert.deepEqual(fs.mountOverlays([path('/self'), path('/tools')], 8), [], 'what is staged is no layer above the base');
   assert.equal(fs.handle({ kind: 'Write', layer: upper, path: path('/meanwhile.txt'), content: textPayload('meanwhile'), mode: 'Create' }).kind, 'Written');
-  assert.equal(fs.handle({ kind: 'Remove', layer: upper, path: path('/meanwhile.txt'), recursive: false }).kind, 'Removed');
+  assert.equal(fs.handle({ kind: 'Remove', layer: upper, path: path('/meanwhile.txt'), recursive: false, protected: [] }).kind, 'Removed');
   fs.commitMounts();
 
   for (const layer of [root, upper, forked.opened]) {
@@ -191,7 +191,7 @@ test('X2: a replacement that cannot be made whole is not made at all', () => {
   if (snapshot.kind !== 'Snapshotted') return;
   assert.deepEqual(fs.mountOverlays([path('/self'), path('/tools')], 8), []);
   assert.equal(fs.handle({ kind: 'Write', layer: snapshot.opened, path: path('/self/src/a.ts'), content: textPayload('edited'), mode: 'CreateOrOverwrite' }).kind, 'Written');
-  assert.equal(fs.handle({ kind: 'Remove', layer: snapshot.opened, path: path('/self/src/removed.ts'), recursive: false }).kind, 'Removed');
+  assert.equal(fs.handle({ kind: 'Remove', layer: snapshot.opened, path: path('/self/src/removed.ts'), recursive: false, protected: [] }).kind, 'Removed');
   assert.equal(fs.handle({ kind: 'Write', layer: snapshot.opened, path: path('/selfish.txt'), content: textPayload('beside'), mode: 'Create' }).kind, 'Written');
   // A changed file and a removed one both count; a neighbour whose name only starts the same does not.
   assert.deepEqual(fs.mountOverlays([path('/self'), path('/tools')], 8), ['/self/src/a.ts', '/self/src/removed.ts']);

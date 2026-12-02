@@ -11,9 +11,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { LayerId, Millis, WorkspacePath, concatBytes, none, some, utf8Decode, utf8Encode } from '@fwa/core';
-import type { Option, SyncFs } from '@fwa/core';
+import type { Option, ProtectedZone, SyncFs } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import { ObjectId, gitReplyCodec, gitRequestCodec, objectId } from '@fwa/git';
+import { ObjectId, describeRealmFailure, gitReplyCodec, gitRequestCodec, objectId } from '@fwa/git';
 import type { GitReply, GitRequest, PackLimits } from '@fwa/git';
 import { WorkspaceFs } from '../src/index.ts';
 import { GIT_RECORDS, handleGit } from '../src/realm/git.ts';
@@ -143,6 +143,7 @@ function prepare(ws: Workspace, directory: string, over: Partial<Extract<GitRequ
     author: AUTHOR,
     at: millis(1_750_000_000_123),
     maxPackBytes: 1 << 24,
+    protected: [],
     ...over,
   });
 }
@@ -519,9 +520,30 @@ test('24.1, L1 push: a branch this directory did not create is never moved, even
   // Another branch, though it be at the same commit, is still not this directory's.
   assert.equal(refusal(prepare(ws, '/workspace/project', { branch: 'agent/other', remoteBranch: some(made.commit) })), 'BranchNotCreatedHere');
   // The request has no field that could say "force".
-  const request: unknown = JSON.parse(gitRequestCodec.encode({ kind: 'Prepare', layer: ws.root, directory: path('/workspace/project'), branch: 'x', remoteBranch: none, message: 'm', author: AUTHOR, at: millis(1), maxPackBytes: 1 }));
+  const request: unknown = JSON.parse(gitRequestCodec.encode({ kind: 'Prepare', layer: ws.root, directory: path('/workspace/project'), branch: 'x', remoteBranch: none, message: 'm', author: AUTHOR, at: millis(1), maxPackBytes: 1, protected: [] }));
   assert.equal(parseJson(gitRequestCodec, JSON.stringify(request)).ok, true);
   assert.equal(parseJson(gitRequestCodec, JSON.stringify({ ...(request as object), force: true })).ok, false);
+});
+
+test('18.4, 30.1 push: a commit that adds, changes or removes a file in a read-only zone is not made, and one beside the zone is', () => {
+  const { ws } = fetched();
+  const zones: readonly ProtectedZone[] = [{ kind: 'Project', root: path('/workspace/project'), readOnly: ['docs/**', 'CODEOWNERS'] }];
+  const refused = (): string => {
+    const reply = prepare(ws, '/workspace/project', { protected: zones });
+    assert.ok(reply.kind === 'GitFailed' && reply.failure.kind === 'Filesystem' && reply.failure.error.kind === 'ProtectedPath', JSON.stringify(reply).slice(0, 300));
+    return describeRealmFailure(reply.failure);
+  };
+  writeText(ws.view, '/workspace/project/docs/deep/a/b.txt', 'changed\n');
+  assert.equal(refused(), '/workspace/project/docs/deep/a/b.txt is read-only: project.protectedPaths protects it ("docs/**"), so no tool or program may write, rename, remove or chmod it. Put the change you want in your final answer as a suggested diff instead');
+  assert.ok(ws.view.remove(path('/workspace/project/docs/deep/a/b.txt')).ok);
+  assert.match(refused(), /^\/workspace\/project\/docs\/deep\/a\/b\.txt is read-only/, 'a removal');
+  writeText(ws.view, '/workspace/project/docs/deep/a/b.txt', 'deep\n');
+  writeText(ws.view, '/workspace/project/CODEOWNERS', '* @owner\n');
+  assert.match(refused(), /^\/workspace\/project\/CODEOWNERS is read-only/, 'an addition');
+  assert.ok(ws.view.remove(path('/workspace/project/CODEOWNERS')).ok);
+  // A change beside the zone is pushed, with the zone's files as they were.
+  writeText(ws.view, '/workspace/project/README.md', '# Changed\n');
+  assert.equal(prepare(ws, '/workspace/project', { protected: zones }).kind, 'Prepared');
 });
 
 test('24.1 push: nothing to commit, an unsafe name, a directory that was not fetched and a pack over the limit are typed failures', () => {
@@ -602,7 +624,7 @@ test('24.1 and K1: a push killed after its commit was made does not make a secon
   let ws = reopened(file);
   writeText(ws.view, '/workspace/project/README.md', 'changed before the kill\n');
   ws.fs.commit();
-  const push = (at: number, remoteBranch: Option<ObjectId>): GitRequest => ({ kind: 'Prepare', layer, directory: path('/workspace/project'), branch: 'agent/work', remoteBranch, message: 'Change it', author: AUTHOR, at: millis(at), maxPackBytes: 1 << 24 });
+  const push = (at: number, remoteBranch: Option<ObjectId>): GitRequest => ({ kind: 'Prepare', layer, directory: path('/workspace/project'), branch: 'agent/work', remoteBranch, message: 'Change it', author: AUTHOR, at: millis(at), maxPackBytes: 1 << 24, protected: [] });
 
   // Killed with the commit made and answered, which is when the tool sends it; whether the remote took it is not known here.
   const sent = prepared(replyOf(runKilled(file, push(1_750_000_000_000, none), 'answered')));

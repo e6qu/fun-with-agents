@@ -136,6 +136,33 @@ test('30.2, PJ2: the instruction files and the template directory are required s
   assert.match(parsed({ promptTemplates: { kind: 'Directory', path: 'prompts' } }), /\$\.promptTemplates\.path/);
 });
 
+test('30.1: the protected paths are a required setting of the project; each entry names its roles, a Hidden entry is for every role, and a pattern or a role that cannot be used is refused', () => {
+  const parsed = (protectedPaths: ExampleOptions['protectedPaths'], change: (settings: ReturnType<typeof JSON.parse>) => void = () => {}): string => {
+    const settings = JSON.parse(exampleConfig({ ...DEFAULT_EXAMPLE, protectedPaths }));
+    change(settings);
+    return problem(parseConfig(JSON.stringify(settings), hostToolRegistry().descriptors));
+  };
+  // The shipped list, an empty one (nothing is protected unless listed), and pipelines locked for one role.
+  assert.equal(parsed(DEFAULT_EXAMPLE.protectedPaths), 'accepted');
+  assert.equal(parsed([]), 'accepted');
+  assert.equal(parsed([{ pattern: '.github/workflows/**', effect: 'ReadOnly', roles: { kind: 'Only', names: ['lead'] } }]), 'accepted');
+  assert.match(parsed([], (s) => delete s.project.protectedPaths), /\$\.project\.protectedPaths: expected a value, found nothing/);
+  assert.match(parsed([], (s) => { s.project.protectedPaths = [{ pattern: 'CODEOWNERS', effect: 'ReadOnly' }]; }), /\$\.project\.protectedPaths\[0\]\.roles: expected a value, found nothing/);
+  assert.match(
+    parsed([{ pattern: '**/.env', effect: 'Hidden', roles: { kind: 'Only', names: ['lead'] } }]),
+    /project\.protectedPaths "\*\*\/\.env" is Hidden for some roles only: a Hidden file is left out of the workspace for every agent, so its roles must be \{ "kind": "All" \}/,
+  );
+  assert.match(parsed([{ pattern: '/etc/passwd', effect: 'ReadOnly', roles: { kind: 'All' } }]), /project\.protectedPaths "\/etc\/passwd": /);
+  assert.match(parsed([{ pattern: 'CODEOWNERS', effect: 'ReadOnly', roles: { kind: 'Only', names: ['nobody'] } }]), /names role "nobody", which is not in the role catalogue/);
+  assert.match(
+    parsed([
+      { pattern: 'CODEOWNERS', effect: 'ReadOnly', roles: { kind: 'All' } },
+      { pattern: 'CODEOWNERS', effect: 'Hidden', roles: { kind: 'All' } },
+    ]),
+    /project\.protectedPaths "CODEOWNERS" is listed twice/,
+  );
+});
+
 const REVIEW_SKILL = ['---', 'name: review', 'description: How to review a change in this repository.', 'allowed-tools: read_file grep', '---', '', 'Read the change; do not edit anything.', ''].join('\n');
 
 test('30.2, D21: a skill that is only a SKILL.md is listed, its body read on use, and its allowed-tools narrow the turn, never past it', async () => {

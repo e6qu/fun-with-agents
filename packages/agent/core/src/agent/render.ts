@@ -6,6 +6,7 @@ import { hashText } from '../base/payload.ts';
 import type { Sha256, ToolName } from '../base/brand.ts';
 import type { ToolDescriptor, ToolInvocation, ToolSourceStyle, FileOp } from '../domain/tools.ts';
 import type { FsError, Program } from '../domain/workspace.ts';
+import { describeProtectedChange } from '../control/protected-zones.ts';
 import type { TypeShape } from '../base/shape.ts';
 import { toHex } from '../base/bytes.ts';
 import { sha256Bytes } from '../base/sha256.ts';
@@ -48,6 +49,8 @@ export function describeFsError(error: FsError): string {
       return `merge conflict in: ${error.paths.join(', ')}`;
     case 'ReadOnlyMount':
       return `read-only mount: ${error.path}`;
+    case 'ProtectedPath':
+      return describeProtectedChange(error);
   }
 }
 

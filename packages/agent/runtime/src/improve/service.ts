@@ -16,6 +16,7 @@ import { err, ok } from '@fwa/core';
 import { describeDenial } from '@fwa/egress';
 import type { EgressProxy } from '@fwa/egress';
 import {
+  AGENT_WRITABLE,
   PROTECTED_PATHS,
   applyProposal,
   auditClaims,
@@ -30,7 +31,7 @@ import {
   portInteractions,
   processKilledRecord,
   proposalEventCodec,
-  protectedAmong,
+  notAgentWritable,
   regressionPath,
   renderPullRequestBody,
   reportedBug,
@@ -111,6 +112,8 @@ export interface RecordImprovementInput {
   readonly rationale: string;
   readonly component: string;
   readonly evidence: string;
+  /** A unified diff against the agent's repository, for a change the agent may not make itself (18.4). */
+  readonly suggestedDiff: Option<string>;
   readonly untrusted: boolean;
 }
 
@@ -157,6 +160,8 @@ const TREE_DEPTH = 64;
 const MAX_BODY_CHARACTERS = 60_000;
 /** The tools that run programs in the sandbox: what a cited test result must come from. */
 const SANDBOX_TOOLS: readonly string[] = ['run_code', 'run_python', 'shell', 'run_tests'];
+/** The longest suggested diff a record holds, in characters. A change larger than this is not one the owner reviews as a suggestion. */
+const MAX_SUGGESTED_DIFF = 100_000;
 /** How many events before a failure are read for its reproduction. More than the window, since not every event is an interaction. */
 const TAIL_EVENTS = 80;
 
@@ -182,7 +187,7 @@ function parent(path: string): string {
 function describeStop(reason: StopReason): string {
   switch (reason.kind) {
     case 'RefusedPaths':
-      return `it changes paths outside the agent's write access (X12): ${reason.paths.join(', ')}`;
+      return `it changes paths the agent may not write (18.4, X12): ${reason.paths.join(', ')}. A change there needs the owner's review: record it with record_improvement and its suggestedDiff instead, which makes no branch and no pull request`;
     case 'TrajectoryViolations':
       return `the trajectory audit found ${String(reason.violations.length)} violation(s): ${reason.violations
         .map((violation) => {
@@ -246,7 +251,14 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
 
   const recordImprovement: Improvement['recordImprovement'] = async (input, call) => {
     if (input.summary.trim() === '' || input.rationale.trim() === '' || input.component.trim() === '') return failed('summary, rationale and component must each say something');
-    return kept(reportedImprovement(identity, call.at, { summary: input.summary, rationale: input.rationale, component: input.component, evidence: input.evidence }, 'agent', origin(input.untrusted)));
+    if (input.suggestedDiff.kind === 'Some') {
+      const diff = input.suggestedDiff.value;
+      if (diff.length > MAX_SUGGESTED_DIFF) return failed(`suggestedDiff is ${String(diff.length)} characters; at most ${String(MAX_SUGGESTED_DIFF)} are kept. Suggest a smaller change, or describe it in the rationale`);
+      // A unified diff names the file before and after, and has at least one hunk.
+      if (!/^--- /m.test(diff) || !/^\+\+\+ /m.test(diff) || !/^@@ /m.test(diff)) return failed('suggestedDiff is not a unified diff: it needs "--- " and "+++ " lines naming the file and at least one "@@ " hunk, as `diff -u` or `git diff` writes');
+    }
+    const report = { summary: input.summary, rationale: input.rationale, component: input.component, evidence: input.evidence, suggestedDiff: input.suggestedDiff };
+    return kept(reportedImprovement(identity, call.at, report, 'agent', origin(input.untrusted)));
   };
 
   const listRecords: Improvement['listRecords'] = async () => {
@@ -555,10 +567,10 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
     if (kept === undefined || kept.hash !== regressionFile.hash) return failed(`the regression case ${regressionFile.path} was changed or removed after it was recorded; restore it`);
     const others = scanned.value.filter((file) => file.path !== regressionFile.path);
     if (!isNonEmpty(others)) return failed('no code differs from the checkout yet');
-    const touches = protectedAmong(PROTECTED_PATHS, others.map((file) => file.path));
-    const refused = touches.filter((touch) => touch.agent === 'Refused').map((touch) => touch.path);
+    // 18.4, X12: the agent proposes changes to what it may write, and nothing else. The checkout's
+    // filesystem already refuses the rest; this is the backstop. The attempt ends the proposal and is on record.
+    const refused = notAgentWritable(AGENT_WRITABLE, PROTECTED_PATHS, scanned.value.map((file) => file.path)).map((outside) => outside.path);
     if (isNonEmpty(refused)) {
-      // X12: the harness, graders, held-out tasks and CI are outside the agent's write access. The attempt ends the proposal and is on record.
       const reason: StopReason = { kind: 'RefusedPaths', paths: refused };
       append(state, { kind: 'Stopped', reason, at: call.at });
       return failed(`proposal ${id} is ended and its change discarded: ${describeStop(reason)}`);
@@ -568,7 +580,8 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
     const tests = others.filter((file) => isTestPath(file.path));
     if (tests.length > 0) return failed(`a proposal changes no test other than its regression case; remove: ${tests.map((file) => file.path).join(', ')}`);
     const files: NonEmptyArray<ChangedFile> = [{ path: regressionFile.path, change: 'Added', hash: regressionFile.hash }, ...others];
-    const needsOwner = touches.filter((touch) => touch.agent === 'NeedsOwner');
+    // Nothing that needs the owner reaches a pull request any more: such a change ended the proposal above.
+    const needsOwner: readonly [] = [];
     const declared = state.change.kind === 'Some' ? state.change.value.files : [];
     const same = declared.length === files.length && files.every((file, index) => {
       const earlier = declared[index];
@@ -579,7 +592,6 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
     return succeeded(
       [
         `the change is recorded: ${others.map((file) => `${file.change} ${file.path}`).join(', ')}.`,
-        ...(needsOwner.length === 0 ? [] : [`These are protected paths; the pull request will say it needs the owner (18.4): ${needsOwner.map((touch) => touch.path).join(', ')}.`]),
         'Next: call proposal_tests.',
       ].join('\n'),
     );
@@ -779,6 +791,7 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
         changes: changed.files,
         regression: regressionCase.path,
         protectedPaths: PROTECTED_PATHS,
+        writable: AGENT_WRITABLE,
         cited: cited(state),
         results: loggedResults(),
       });

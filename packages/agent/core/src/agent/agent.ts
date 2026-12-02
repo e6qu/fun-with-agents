@@ -23,6 +23,7 @@ import { hashText, jsonPayload, payloadHash, payloadSize, textPayload } from '..
 import type { Payload } from '../base/payload.ts';
 import { childParameters, findRole } from '../domain/params.ts';
 import { authorize, invocationAccess, mayWrite, programAccess } from '../control/policy.ts';
+import { protectedZones } from '../control/protected-zones.ts';
 import { scopeAllows } from '../domain/project.ts';
 import { describeDenial } from '../control/policy-types.ts';
 import type { Denial } from '../control/policy-types.ts';
@@ -589,10 +590,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         return ok({ kind: 'Stat', layer, path: op.path });
       case 'MakeDirectory':
         return ok({ kind: 'MakeDirectory', layer, path: op.path });
+      // What a directory holds is known only to the workspace: it checks each file against the zones.
       case 'Remove':
-        return ok({ kind: 'Remove', layer, path: op.path, recursive: op.recursive });
+        return ok({ kind: 'Remove', layer, path: op.path, recursive: op.recursive, protected: protectedZones(parameters.protection) });
       case 'Move':
-        return ok({ kind: 'Move', layer, from: op.from, to: op.to });
+        return ok({ kind: 'Move', layer, from: op.from, to: op.to, protected: protectedZones(parameters.protection) });
       case 'Snapshot':
         return ok({ kind: 'Snapshot', layer, label: op.label, key });
       case 'Rewind':

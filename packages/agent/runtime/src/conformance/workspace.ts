@@ -18,7 +18,7 @@
 // and its tests run on Node and Deno against a stand-in for one.
 
 import { Count, EffectId, Millis, Sha256, WorkspacePath, hashBytes, jsonPayload, textPayload } from '@fwa/core';
-import type { ExecRequest, FsError, FsReply, LayerId, ProgramAccess } from '@fwa/core';
+import type { ExecRequest, FsError, FsReply, LayerId, ProgramAccess, ProtectedZone } from '@fwa/core';
 import type { HostCallRequest, ProcessResult, Workspace } from '@fwa/ports';
 import { branded, caseList, check, equal, fail, show, text } from './expect.ts';
 import type { ConformanceCase } from './expect.ts';
@@ -91,7 +91,7 @@ export function workspaceConformanceCases(open: () => Promise<WorkspaceUnderTest
     equal(expectReply(await fs({ kind: 'Edit', path: file, find: 'two', replace: 'three', occurrence: 'ExactlyOne' }), 'Edited').replacements, 1, 'an edit');
     equal(text(expectReply(await fs({ kind: 'Read', path: file, range: { kind: 'Lines', from: 2, count: 1 } }), 'ReadDone').content.bytes), 'three\n', 'a line range');
     expectReply(await fs({ kind: 'MakeDirectory', path: path(`${dir}/sub`) }), 'DirectoryMade');
-    expectReply(await fs({ kind: 'Move', from: file, to: path(`${dir}/sub/moved.txt`) }), 'Moved');
+    expectReply(await fs({ kind: 'Move', from: file, to: path(`${dir}/sub/moved.txt`), protected: [] }), 'Moved');
     equal(expectReply(await fs({ kind: 'List', path: path(dir), depth: count(2) }), 'Listed').entries.map((entry) => entry.path), [`${dir}/sub`, `${dir}/sub/moved.txt`], 'a listing');
     equal(expectReply(await fs({ kind: 'Glob', base: path(dir), pattern: '**/*.txt' }), 'Globbed').paths, [`${dir}/sub/moved.txt`], 'a glob');
     const grep = expectReply(
@@ -100,8 +100,8 @@ export function workspaceConformanceCases(open: () => Promise<WorkspaceUnderTest
     );
     equal(grep.matches.map((match) => [match.path, match.line, match.text]), [[`${dir}/sub/moved.txt`, 2, 'three']], 'a search');
     expectError(await fs({ kind: 'Read', path: file, range: { kind: 'Whole' } }), 'NotFound');
-    expectError(await fs({ kind: 'Remove', path: path(`${dir}/sub`), recursive: false }), 'DirectoryNotEmpty');
-    expectReply(await fs({ kind: 'Remove', path: path(`${dir}/sub`), recursive: true }), 'Removed');
+    expectError(await fs({ kind: 'Remove', path: path(`${dir}/sub`), recursive: false, protected: [] }), 'DirectoryNotEmpty');
+    expectReply(await fs({ kind: 'Remove', path: path(`${dir}/sub`), recursive: true, protected: [] }), 'Removed');
     expectError(await fs({ kind: 'Stat', path: path(`${dir}/sub`) }), 'NotFound');
   });
 
@@ -209,6 +209,60 @@ return { file: typeof file, fileText: file, number: typeof number, structured: t
     equal(lines[3], '4', 'a writable path');
     equal(result.changes.map((change) => change.path), [`${dir}/pub/out/result`], 'the one change');
     equal(text(expectReply(await fs({ kind: 'Read', path: path(`${dir}/pub/readme`), range: { kind: 'Whole' } }), 'ReadDone').content.bytes), 'public', 'untouched');
+  });
+
+  add('Workspace: a file in a read-only zone is not written, truncated, renamed, removed or chmodded by a program, and a directory holding one is not moved or removed whole (18.4, 30.1)', async () => {
+    const { dir, fs, run } = await subject();
+    for (const sub of ['kept', 'kept/deep', 'free']) expectReply(await fs({ kind: 'MakeDirectory', path: path(`${dir}/${sub}`) }), 'DirectoryMade');
+    for (const file of ['kept/deep/CODEOWNERS', 'free/notes']) expectReply(await fs({ kind: 'Write', path: path(`${dir}/${file}`), content: textPayload('as it was\n'), mode: 'Create' }), 'Written');
+    const zones: readonly ProtectedZone[] = [{ kind: 'Project', root: path(dir), readOnly: ['**/CODEOWNERS'] }];
+    // The workspace's own operations: what a directory holds is checked, where it is and where it would go.
+    for (const request of [
+      { kind: 'Move', from: path(`${dir}/kept`), to: path(`${dir}/elsewhere`), protected: zones },
+      { kind: 'Move', from: path(`${dir}/free/notes`), to: path(`${dir}/free/CODEOWNERS`), protected: zones },
+      { kind: 'Remove', path: path(`${dir}/kept`), recursive: true, protected: zones },
+    ] as const) {
+      const refused = await fs(request);
+      check(refused.kind === 'FsFailed' && refused.error.kind === 'ProtectedPath', `${request.kind} is refused for the zone (got ${show(refused)})`);
+    }
+    expectReply(await fs({ kind: 'Move', from: path(`${dir}/free/notes`), to: path(`${dir}/free/moved`), protected: zones }), 'Moved');
+    // A program, however it goes about it, with the same zones in its access.
+    const access: ProgramAccess = { readable: [path('/')], writable: [path(dir)], protected: zones };
+    const code = [
+      'import os',
+      'def attempt(run):',
+      '    try:',
+      '        run()',
+      '        return "changed"',
+      '    except OSError as error:',
+      '        return type(error).__name__',
+      `target = "${dir}/kept/deep/CODEOWNERS"`,
+      'def append():',
+      '    with open(target, "a") as appended:',
+      '        appended.write("x")',
+      'print(open(target).read().strip())',
+      'print(attempt(lambda: open(target, "w").write("x")))',
+      // Buffered: the write reaches the workspace when the file is closed.
+      'print(attempt(append))',
+      'print(attempt(lambda: os.rename(target, target + ".old")))',
+      'print(attempt(lambda: os.remove(target)))',
+      'print(attempt(lambda: os.chmod(target, 0o600)))',
+      `print(attempt(lambda: os.rename("${dir}/kept", "${dir}/gone")))`,
+      `print(attempt(lambda: open("${dir}/free/made", "w").write("made")))`,
+    ].join('\n');
+    const result = await run({ kind: 'Python', code }, { access }).result;
+    exited(result, 'the program');
+    const lines = text(result.stdout).trim().split('\n');
+    equal(lines[0], 'as it was', 'a file in a zone is read');
+    for (const [index, what] of ['a write', 'an append', 'a rename', 'a removal', 'a chmod', 'a rename of the directory holding it'].entries()) {
+      check((lines[index + 1] ?? '').endsWith('Error'), `${what} is refused (got ${lines[index + 1] ?? ''})`);
+    }
+    equal(lines[7], 'changed', 'a file outside the zone is written');
+    check(text(result.stderr).includes(`fwa: refused: ${dir}/kept/deep/CODEOWNERS is read-only: project.protectedPaths protects it ("**/CODEOWNERS")`), `the error output names the path and the setting (got ${text(result.stderr)})`);
+    const shell = await run({ kind: 'Shell', command: 'echo x > kept/deep/CODEOWNERS; echo status $?' }, { access }).result;
+    equal(text(shell.stdout), 'status 1\n', 'a redirection into the zone fails');
+    check(text(shell.stderr).includes(`fwa: refused: ${dir}/kept/deep/CODEOWNERS is read-only`), `the shell's error output names it (got ${text(shell.stderr)})`);
+    equal(text(expectReply(await fs({ kind: 'Read', path: path(`${dir}/kept/deep/CODEOWNERS`), range: { kind: 'Whole' } }), 'ReadDone').content.bytes), 'as it was\n', 'untouched');
   });
 
   add('Workspace: a wheel is checked against its hash, unpacked into site-packages, imported, and not unpacked twice (S10)', async () => {
