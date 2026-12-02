@@ -50,6 +50,24 @@ export interface ClientApi {
   readonly commands: () => Promise<client.CommandList>;
   /** Runs `/name args`: the template, expanded, is sent as a user message. An unknown command is refused with the list. */
   readonly command: (line: string, priority: Priority) => Promise<client.CommandSent>;
+  /** What one agent or workflow is, with what may be done to it now (32.3). */
+  readonly agent: (conversation: ActorId) => Promise<client.AgentInfo>;
+  /** An agent's layer against its base, as a diff (32.3). */
+  readonly layer: (conversation: ActorId) => Promise<client.LayerDiff>;
+  /** A message to one agent (32.3). Refused, with the reason, when that agent takes none now. */
+  readonly sendTo: (conversation: ActorId, text: string, priority: Priority) => Promise<void>;
+  /** Stops an agent, or cancels a workflow (32.3). Refused, with the reason, when nothing runs. */
+  readonly cancel: (conversation: ActorId) => Promise<void>;
+  /** The main agent's turns (30.4), as `fwa turns`. */
+  readonly turns: () => Promise<client.TurnList>;
+  /** One turn's diff, as `fwa turns <n>`. */
+  readonly turnDiff: (turn: number) => Promise<client.TurnDiff>;
+  /** Rewinds to the start of `turn`, as `fwa rewind`. */
+  readonly rewind: (turn: number) => Promise<number>;
+  /** The signals a query picks (31), as `fwa logs|traces|metrics` reads them. */
+  readonly signals: (query: client.SignalQuery) => Promise<client.SignalList>;
+  /** Where the signals are kept (31). */
+  readonly signalSource: () => Promise<client.SignalSource>;
 }
 
 /** The client protocol over HTTP. */
@@ -111,12 +129,55 @@ export class Api implements ClientApi {
     return this.read(`${PREFIX}commands`, client.commandList);
   }
 
-  async command(line: string, priority: Priority): Promise<client.CommandSent> {
-    const path = `${PREFIX}commands`;
-    const response = await this.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: client.commandRequest.encode({ line, priority, trace: none }) });
-    const parsed = parseJson(client.commandSent, await response.text());
+  command(line: string, priority: Priority): Promise<client.CommandSent> {
+    return this.post(`${PREFIX}commands`, client.commandRequest.encode({ line, priority, trace: none }), client.commandSent);
+  }
+
+  private async post<T>(path: string, body: string, codec: Codec<T>): Promise<T> {
+    const response = await this.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    const parsed = parseJson(codec, await response.text());
     if (!parsed.ok) throw new ApiError('Protocol', `${path}: the answer does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}`);
     return parsed.value;
+  }
+
+  agent(conversation: ActorId): Promise<client.AgentInfo> {
+    return this.read(`${PREFIX}conversations/${encodeURIComponent(conversation)}/agent`, client.agentInfo);
+  }
+
+  layer(conversation: ActorId): Promise<client.LayerDiff> {
+    return this.read(`${PREFIX}conversations/${encodeURIComponent(conversation)}/layer`, client.layerDiff);
+  }
+
+  async sendTo(conversation: ActorId, text: string, priority: Priority): Promise<void> {
+    await this.request(`${PREFIX}conversations/${encodeURIComponent(conversation)}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: client.sendRequest.encode({ text, images: [], priority, trace: none }),
+    });
+  }
+
+  async cancel(conversation: ActorId): Promise<void> {
+    await this.request(`${PREFIX}conversations/${encodeURIComponent(conversation)}/cancel`, { method: 'POST' });
+  }
+
+  turns(): Promise<client.TurnList> {
+    return this.read(`${PREFIX}turns`, client.turnList);
+  }
+
+  turnDiff(turn: number): Promise<client.TurnDiff> {
+    return this.read(`${PREFIX}turns/${turn}/diff`, client.turnDiff);
+  }
+
+  async rewind(turn: number): Promise<number> {
+    return (await this.post(`${PREFIX}turns/${turn}/rewind`, '', client.rewound)).turn;
+  }
+
+  signals(query: client.SignalQuery): Promise<client.SignalList> {
+    return this.post(`${PREFIX}signals`, client.signalQuery.encode(query), client.signalList);
+  }
+
+  signalSource(): Promise<client.SignalSource> {
+    return this.read(`${PREFIX}signals/source`, client.signalSource);
   }
 
   async follow(conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> {

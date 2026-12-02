@@ -48,7 +48,7 @@ test('A4: a follow whose log cannot be read is ended and said to be, so the page
   const fanout = new NoticeFanout();
   const { opened, close } = await openSession(fanout);
   try {
-    const healthy = new ClientService(opened.session, fanout, { followQueueLimit: 1000, sandbox: { kind: 'Own' } });
+    const healthy = new ClientService(opened.session, fanout, { followQueueLimit: 1000, sandbox: { kind: 'Own' }, signals: { kind: 'Files' } });
     assert.equal(healthy.send({ text: 'Say hello.', images: [], priority: 'Next', trace: none }).ok, true);
     const started = Date.now();
     while (opened.session.stateOf(MAIN_AGENT).phase.kind !== 'Stopped') {
@@ -68,7 +68,7 @@ test('A4: a follow whose log cannot be read is ended and said to be, so the page
     const replies: { readonly id: number; readonly reply: ClientReply }[] = [];
     const logged = memoryTelemetry(100);
     const call = serveClient(
-      new ClientService(failing, fanout, { followQueueLimit: 1000, sandbox: { kind: 'Own' } }),
+      new ClientService(failing, fanout, { followQueueLimit: 1000, sandbox: { kind: 'Own' }, signals: { kind: 'Files' } }),
       (id, answer) => replies.push({ id, reply: answer }),
       observer(logged, 'server', Date.now),
     );
@@ -103,7 +103,7 @@ test('21.4: a workspace the realm fails to read is refused as a failure of the s
     });
     const replies: { readonly id: number; readonly reply: ClientReply }[] = [];
     const call = serveClient(
-      new ClientService(failing, fanout, { followQueueLimit: 1000, sandbox: { kind: 'Own' } }),
+      new ClientService(failing, fanout, { followQueueLimit: 1000, sandbox: { kind: 'Own' }, signals: { kind: 'Files' } }),
       (id, answer) => replies.push({ id, reply: answer }),
       observer(silentTelemetry, 'server', Date.now),
     );
@@ -133,7 +133,7 @@ test('30.2, 21.4: the commands are listed and run over messages as over HTTP, an
   try {
     const replies = new Map<number, ClientReply>();
     const call = serveClient(
-      new ClientService(opened.session, fanout, { followQueueLimit: 1000, sandbox: { kind: 'Own' } }),
+      new ClientService(opened.session, fanout, { followQueueLimit: 1000, sandbox: { kind: 'Own' }, signals: { kind: 'Files' } }),
       (id, answer) => replies.set(id, answer),
       observer(silentTelemetry, 'server', Date.now),
     );
@@ -156,6 +156,43 @@ test('30.2, 21.4: the commands are listed and run over messages as over HTTP, an
     call(3, { kind: 'Command', body: '{"line":3}' });
     const malformed = await answer(3);
     assert.ok(malformed.kind === 'Refused' && malformed.error.includes('BadRequest'));
+    assert.equal(opened.session.logEnd(MAIN_AGENT), 0, 'nothing was sent');
+  } finally {
+    await close();
+  }
+});
+
+test('32.3, 21.4: any other call is asked over messages and answered as over a channel, and a follow is not asked that way', { timeout: 60_000 }, async () => {
+  const fanout = new NoticeFanout();
+  const { opened, close } = await openSession(fanout);
+  try {
+    const replies = new Map<number, ClientReply>();
+    const source: client.SignalSource = { kind: 'Memory', keep: 10, reason: 'a test keeps them in memory' };
+    const call = serveClient(
+      new ClientService(opened.session, fanout, { followQueueLimit: 1000, sandbox: { kind: 'Own' }, signals: source }),
+      (id, answer) => replies.set(id, answer),
+      observer(silentTelemetry, 'server', Date.now),
+    );
+    const answer = async (id: number): Promise<ClientReply> => {
+      const waited = Date.now();
+      for (;;) {
+        const found = replies.get(id);
+        if (found !== undefined) return found;
+        if (Date.now() - waited > 5_000) throw new Error(`call ${id} was never answered`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    call(1, { kind: 'Ask', body: client.channelCall.encode({ kind: 'SignalSource', id: 0 }) });
+    assert.deepEqual(await answer(1), { kind: 'Ok', body: client.channelAnswer.encode({ kind: 'SignalSource', source }) });
+    call(2, { kind: 'Ask', body: client.channelCall.encode({ kind: 'Agent', id: 0, conversation: 'main' }) });
+    const main = await answer(2);
+    assert.ok(main.kind === 'Ok' && main.body.includes('"kind":"Agent"') && main.body.includes('"Root"'), JSON.stringify(main));
+    call(3, { kind: 'Ask', body: client.channelCall.encode({ kind: 'Cancel', id: 0, conversation: 'main' }) });
+    const cancel = await answer(3);
+    assert.ok(cancel.kind === 'Refused' && cancel.error.includes('nothing is running'), JSON.stringify(cancel));
+    call(4, { kind: 'Ask', body: client.channelCall.encode({ kind: 'Follow', id: 0, conversation: 'main', from: 0 }) });
+    const follow = await answer(4);
+    assert.ok(follow.kind === 'Refused' && follow.error.includes('BadRequest'));
     assert.equal(opened.session.logEnd(MAIN_AGENT), 0, 'nothing was sent');
   } finally {
     await close();

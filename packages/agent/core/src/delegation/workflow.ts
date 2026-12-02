@@ -315,6 +315,54 @@ function initialNodes(workflow: Workflow): readonly NodeProgress[] {
   });
 }
 
+function setNode(state: WorkflowState, id: NodeId, change: (node: NodeProgress) => NodeProgress): readonly NodeProgress[] {
+  return state.nodes.map((node) => (node.id === id ? change(node) : node));
+}
+
+/**
+ * A workflow's state after one more of its events. It reads nothing but the
+ * state and the event, so a viewer folds a workflow's log with it (32.3).
+ */
+export function applyWorkflowEvent(state: WorkflowState, event: WorkflowEvent): WorkflowState {
+  const next: WorkflowState = { ...state, seq: seqOf(state.seq + 1) };
+  switch (event.kind) {
+    case 'workflow_started':
+      return { ...next, status: 'Running' };
+    case 'node_preparing':
+      return { ...next, nodes: setNode(state, event.node, (node) => ({ ...node, attempts: node.attempts + 1, state: { kind: 'Preparing', effect: event.effect } })) };
+    case 'node_started':
+      return { ...next, nodes: setNode(state, event.node, (node) => ({ ...node, state: { kind: 'Running', agent: event.agent, layer: event.layer } })) };
+    case 'node_succeeded': {
+      // A node becomes ready when every upstream node has succeeded.
+      const nodes = setNode(state, event.node, (node) => ({ ...node, state: { kind: 'Succeeded', output: event.output, layer: event.layer, provenance: event.provenance } })).map((node): NodeProgress => {
+        if (node.state.kind !== 'Blocked') return node;
+        const waiting = node.state.waiting.filter((id) => id !== event.node);
+        return { ...node, state: isNonEmpty(waiting) ? { kind: 'Blocked', waiting } : { kind: 'Ready' } };
+      });
+      return { ...next, nodes, tokens: state.tokens + event.tokens, spend: state.spend + event.spend };
+    }
+    case 'node_failed':
+      return {
+        ...next,
+        tokens: state.tokens + event.tokens,
+        spend: state.spend + event.spend,
+        nodes: setNode(state, event.node, (node) => ({ ...node, state: event.final ? { kind: 'Failed', reason: event.reason } : { kind: 'Ready' } })),
+      };
+    case 'node_skipped':
+      return { ...next, nodes: setNode(state, event.node, (node) => ({ ...node, state: { kind: 'Skipped' } })) };
+    case 'node_cancelled':
+      return { ...next, nodes: setNode(state, event.node, (node) => ({ ...node, state: { kind: 'Cancelled' } })) };
+    case 'workflow_finished':
+      return { ...next, status: 'Finished' };
+  }
+}
+
+
+/** A workflow's state before its first event: each node Ready, or Blocked on the nodes upstream of it. */
+export function initialWorkflowState(workflow: Workflow): WorkflowState {
+  return { seq: seqOf(0), status: 'NotStarted', nodes: initialNodes(workflow), tokens: 0, spend: 0 };
+}
+
 export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowState, WorkflowMessage, WorkflowEvent, Effect> {
   const { self, workflow } = parameters;
   const specOf = (id: NodeId): WorkflowNode => {
@@ -322,44 +370,6 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
     if (found === undefined) throw new Error(`workflow has no node "${id}"`);
     return found;
   };
-
-  function set(state: WorkflowState, id: NodeId, change: (node: NodeProgress) => NodeProgress): readonly NodeProgress[] {
-    return state.nodes.map((node) => (node.id === id ? change(node) : node));
-  }
-
-  function apply(state: WorkflowState, event: WorkflowEvent): WorkflowState {
-    const next: WorkflowState = { ...state, seq: seqOf(state.seq + 1) };
-    switch (event.kind) {
-      case 'workflow_started':
-        return { ...next, status: 'Running' };
-      case 'node_preparing':
-        return { ...next, nodes: set(state, event.node, (node) => ({ ...node, attempts: node.attempts + 1, state: { kind: 'Preparing', effect: event.effect } })) };
-      case 'node_started':
-        return { ...next, nodes: set(state, event.node, (node) => ({ ...node, state: { kind: 'Running', agent: event.agent, layer: event.layer } })) };
-      case 'node_succeeded': {
-        // A node becomes ready when every upstream node has succeeded.
-        const nodes = set(state, event.node, (node) => ({ ...node, state: { kind: 'Succeeded', output: event.output, layer: event.layer, provenance: event.provenance } })).map((node): NodeProgress => {
-          if (node.state.kind !== 'Blocked') return node;
-          const waiting = node.state.waiting.filter((id) => id !== event.node);
-          return { ...node, state: isNonEmpty(waiting) ? { kind: 'Blocked', waiting } : { kind: 'Ready' } };
-        });
-        return { ...next, nodes, tokens: state.tokens + event.tokens, spend: state.spend + event.spend };
-      }
-      case 'node_failed':
-        return {
-          ...next,
-          tokens: state.tokens + event.tokens,
-          spend: state.spend + event.spend,
-          nodes: set(state, event.node, (node) => ({ ...node, state: event.final ? { kind: 'Failed', reason: event.reason } : { kind: 'Ready' } })),
-        };
-      case 'node_skipped':
-        return { ...next, nodes: set(state, event.node, (node) => ({ ...node, state: { kind: 'Skipped' } })) };
-      case 'node_cancelled':
-        return { ...next, nodes: set(state, event.node, (node) => ({ ...node, state: { kind: 'Cancelled' } })) };
-      case 'workflow_finished':
-        return { ...next, status: 'Finished' };
-    }
-  }
 
   interface Tx {
     state: WorkflowState;
@@ -370,7 +380,7 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
 
   function emit(tx: Tx, body: WorkflowEventBody): WorkflowEvent {
     const event: WorkflowEvent = { ...body, seq: tx.state.seq, at: tx.at };
-    tx.state = apply(tx.state, event);
+    tx.state = applyWorkflowEvent(tx.state, event);
     tx.events.push(event);
     return event;
   }
@@ -585,9 +595,9 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
   }
 
   return {
-    initial: { seq: seqOf(0), status: 'NotStarted', nodes: initialNodes(workflow), tokens: 0, spend: 0 },
+    initial: initialWorkflowState(workflow),
     step,
-    apply,
+    apply: applyWorkflowEvent,
     accepts: (_state: WorkflowState, _priority: Priority) => true,
   };
 }

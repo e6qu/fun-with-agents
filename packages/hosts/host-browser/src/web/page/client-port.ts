@@ -92,6 +92,35 @@ export class PortApi implements ClientApi {
   readonly command = (line: string, priority: Priority): Promise<client.CommandSent> =>
     this.read({ kind: 'Command', body: client.commandRequest.encode({ line, priority, trace: none }) }, client.commandSent);
 
+  /** A call of the client protocol that the agent answers as a channel would, with the answer of kind `kind`. */
+  private async call<K extends client.ChannelAnswer['kind']>(call: client.ChannelCall, kind: K): Promise<Extract<client.ChannelAnswer, { readonly kind: K }>> {
+    const answer = await this.read({ kind: 'Ask', body: client.channelCall.encode(call) }, client.channelAnswer);
+    if (!isKind(answer, kind)) throw new ApiError('Protocol', `the agent answered a ${call.kind} call with ${answer.kind}`);
+    return answer;
+  }
+
+  readonly agent = async (conversation: ActorId): Promise<client.AgentInfo> => (await this.call({ kind: 'Agent', id: 0, conversation }, 'Agent')).agent;
+
+  readonly layer = async (conversation: ActorId): Promise<client.LayerDiff> => (await this.call({ kind: 'Layer', id: 0, conversation }, 'Layer')).layer;
+
+  readonly sendTo = async (conversation: ActorId, text: string, priority: Priority): Promise<void> => {
+    await this.call({ kind: 'SendTo', id: 0, conversation, request: { text, images: [], priority, trace: none } }, 'Sent');
+  };
+
+  readonly cancel = async (conversation: ActorId): Promise<void> => {
+    await this.call({ kind: 'Cancel', id: 0, conversation }, 'Cancelling');
+  };
+
+  readonly turns = async (): Promise<client.TurnList> => (await this.call({ kind: 'Turns', id: 0 }, 'Turns')).list;
+
+  readonly turnDiff = async (turn: number): Promise<client.TurnDiff> => (await this.call({ kind: 'TurnDiff', id: 0, turn }, 'TurnDiff')).diff;
+
+  readonly rewind = async (turn: number): Promise<number> => (await this.call({ kind: 'Rewind', id: 0, turn }, 'Rewound')).turn;
+
+  readonly signals = async (query: client.SignalQuery): Promise<client.SignalList> => (await this.call({ kind: 'Signals', id: 0, query }, 'Signals')).list;
+
+  readonly signalSource = async (): Promise<client.SignalSource> => (await this.call({ kind: 'SignalSource', id: 0 }, 'SignalSource')).source;
+
   readonly follow = (conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> => {
     if (signal.aborted) return Promise.resolve({ kind: 'Aborted' });
     const id = this.nextId++;
@@ -140,4 +169,8 @@ export class PortApi implements ClientApi {
       this.post(id, { kind: 'Follow', conversation, from, credit: FOLLOW_WINDOW });
     });
   };
+}
+
+function isKind<K extends client.ChannelAnswer['kind']>(answer: client.ChannelAnswer, kind: K): answer is Extract<client.ChannelAnswer, { readonly kind: K }> {
+  return answer.kind === kind;
 }

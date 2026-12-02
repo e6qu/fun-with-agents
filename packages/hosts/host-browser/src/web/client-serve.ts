@@ -5,6 +5,7 @@
 // the session has to queue too much for is ended and reattaches (A4).
 
 import { client, parseJson } from '@fwa/codec';
+import { answerCall } from '@fwa/runtime';
 import type { ClientService, Following, Observer } from '@fwa/runtime';
 import type { ClientCall, ClientReply } from '../messages/messages.ts';
 
@@ -98,6 +99,23 @@ export function serveClient(service: ClientService, post: (id: number, reply: Cl
         void service.command(request.value).then(
           (sent) => post(id, sent.ok ? { kind: 'Ok', body: client.commandSent.encode(sent.value) } : refused(sent.error)),
           (cause: unknown) => post(id, refused({ kind: 'ServerError', detail: `the prompt templates could not be read: ${cause instanceof Error ? cause.message : String(cause)}` })),
+        );
+        return;
+      }
+      case 'Ask': {
+        const request = parseJson(client.channelCall, call.body);
+        if (!request.ok) {
+          post(id, refused({ kind: 'BadRequest', detail: `the call does not parse at ${request.error.path}: expected ${request.error.expected}` }));
+          return;
+        }
+        const asked = request.value;
+        if (asked.kind === 'Hello' || asked.kind === 'Follow' || asked.kind === 'Unfollow') {
+          post(id, refused({ kind: 'BadRequest', detail: `${asked.kind} is not asked this way: the page follows with Follow, and is admitted when it opens the session` }));
+          return;
+        }
+        void answerCall(service, asked).then(
+          (answered) => post(id, answered.ok ? { kind: 'Ok', body: client.channelAnswer.encode(answered.value) } : refused(answered.error)),
+          (cause: unknown) => post(id, refused({ kind: 'ServerError', detail: `${asked.kind} failed: ${cause instanceof Error ? cause.message : String(cause)}` })),
         );
         return;
       }

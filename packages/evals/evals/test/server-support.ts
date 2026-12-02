@@ -56,7 +56,7 @@ export async function serve(
     evaluation: none,
     notify: fanout.publish,
   });
-  const service = new ClientService(opened.session, fanout, { followQueueLimit: options.followQueueLimit, sandbox: { kind: 'Own' } });
+  const service = new ClientService(opened.session, fanout, { followQueueLimit: options.followQueueLimit, sandbox: { kind: 'Own' }, signals: { kind: 'Files' } });
   const server = await startServer({
     host: '127.0.0.1',
     port: 0,

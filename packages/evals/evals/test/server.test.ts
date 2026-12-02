@@ -287,7 +287,7 @@ test('a follower too far behind is ended with a reason, and can follow again', a
     assert.deepEqual(await again.value.next(), { kind: 'Frame', frame: { kind: 'Delta', conversation: MAIN_AGENT, text: 'here' } });
     again.value.close();
     assert.deepEqual(await again.value.next(), { kind: 'Ended', error: { kind: 'None' } });
-    assert.throws(() => new ClientService(served.opened.session, served.fanout, { followQueueLimit: 0, sandbox: { kind: 'Own' } }), /followQueueLimit/);
+    assert.throws(() => new ClientService(served.opened.session, served.fanout, { followQueueLimit: 0, sandbox: { kind: 'Own' }, signals: { kind: 'Files' } }), /followQueueLimit/);
   } finally {
     await served.close();
   }

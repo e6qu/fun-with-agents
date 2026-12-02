@@ -57,6 +57,8 @@ export interface ClientServiceOptions {
   readonly followQueueLimit: number;
   /** Which sandbox the session's programs run in, as a client is told it (section 28). */
   readonly sandbox: client.SandboxPlacement;
+  /** Where the session's signals are read from (31), as a client is told it: a host that writes them to a console says so, and why. */
+  readonly signals: client.SignalSource;
 }
 
 type Queued =
@@ -294,6 +296,46 @@ export class ClientService {
 
   stop(): void {
     this.session.stop();
+  }
+
+  /** Where the signals `signals` reads are kept (31). */
+  signalSource(): client.SignalSource {
+    return this.options.signals;
+  }
+
+  /** What one agent or workflow is, and what may be asked of it now (32.3). */
+  agent(conversation: string): Result<client.AgentInfo, client.ClientError> {
+    const actor = this.known(conversation);
+    if (!actor.ok) return actor;
+    const info = this.session.agentInfo(actor.value);
+    return info.ok ? info : err({ kind: 'BadRequest', detail: info.error });
+  }
+
+  /** An agent's layer against the layer it was forked from (32.3). Read-only. */
+  async layer(conversation: string): Promise<Result<client.LayerDiff, client.ClientError>> {
+    const actor = this.known(conversation);
+    if (!actor.ok) return actor;
+    const diff = await this.session.agentLayer(actor.value);
+    return diff.ok ? diff : err({ kind: 'BadRequest', detail: diff.error });
+  }
+
+  /** A user message to the agent of `conversation` (32.3); refused, with the reason, when it would not be read. */
+  sendTo(conversation: string, request: client.SendRequest): Result<null, client.ClientError> {
+    const actor = this.known(conversation);
+    if (!actor.ok) return actor;
+    if (request.text.trim() === '') return err({ kind: 'BadRequest', detail: 'the message has no text' });
+    const trace = requestTrace(request.trace);
+    if (!trace.ok) return trace;
+    const sent = this.session.sendTo(actor.value, trace.value, request.text, request.images, request.priority);
+    return sent.ok ? sent : err({ kind: 'BadRequest', detail: sent.error });
+  }
+
+  /** Stops the agent, or cancels the workflow, of `conversation` (32.3); refused, with the reason, when nothing runs. */
+  cancel(conversation: string): Result<null, client.ClientError> {
+    const actor = this.known(conversation);
+    if (!actor.ok) return actor;
+    const cancelled = this.session.cancel(actor.value);
+    return cancelled.ok ? cancelled : err({ kind: 'BadRequest', detail: cancelled.error });
   }
 
   /** The main agent's model and those it may be switched to (9.3). */

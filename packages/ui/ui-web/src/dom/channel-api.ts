@@ -154,6 +154,28 @@ export class ChannelApi implements ClientApi {
   readonly file = async (conversation: ActorId, path: string, offset: number, length: number): Promise<client.FilePiece> =>
     (await this.ask('File', (id) => ({ kind: 'File', id, conversation, path, offset, length }))).piece;
 
+  readonly agent = async (conversation: ActorId): Promise<client.AgentInfo> => (await this.ask('Agent', (id) => ({ kind: 'Agent', id, conversation }))).agent;
+
+  readonly layer = async (conversation: ActorId): Promise<client.LayerDiff> => (await this.ask('Layer', (id) => ({ kind: 'Layer', id, conversation }))).layer;
+
+  readonly sendTo = async (conversation: ActorId, text: string, priority: Priority): Promise<void> => {
+    await this.ask('Sent', (id) => ({ kind: 'SendTo', id, conversation, request: { text, images: [], priority, trace: none } }));
+  };
+
+  readonly cancel = async (conversation: ActorId): Promise<void> => {
+    await this.ask('Cancelling', (id) => ({ kind: 'Cancel', id, conversation }));
+  };
+
+  readonly turns = async (): Promise<client.TurnList> => (await this.ask('Turns', (id) => ({ kind: 'Turns', id }))).list;
+
+  readonly turnDiff = async (turn: number): Promise<client.TurnDiff> => (await this.ask('TurnDiff', (id) => ({ kind: 'TurnDiff', id, turn }))).diff;
+
+  readonly rewind = async (turn: number): Promise<number> => (await this.ask('Rewound', (id) => ({ kind: 'Rewind', id, turn }))).turn;
+
+  readonly signals = async (query: client.SignalQuery): Promise<client.SignalList> => (await this.ask('Signals', (id) => ({ kind: 'Signals', id, query }))).list;
+
+  readonly signalSource = async (): Promise<client.SignalSource> => (await this.ask('SignalSource', (id) => ({ kind: 'SignalSource', id }))).source;
+
   readonly follow = async (conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> => {
     if (signal.aborted) return { kind: 'Aborted' };
     let connection: Connection;
