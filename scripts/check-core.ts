@@ -61,6 +61,9 @@ const BANNED_GLOBALS = new Set([
   'WebSocket',
   'localStorage',
   'Buffer',
+  // Code from text would run outside every rule above.
+  'eval',
+  'Function',
 ]);
 
 interface Finding {

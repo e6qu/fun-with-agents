@@ -208,16 +208,25 @@ function fulfilled<T>(result: PromiseSettledResult<T>): T {
 }
 
 /** A port nothing listens on now. A browser's storage belongs to an origin, so a session is opened again at the same ports. */
-function freePort(): Promise<number> {
+/** A listener on a port the system chose. It is closed by the caller once every port it needs is known. */
+function listening(): Promise<{ readonly port: number; readonly close: () => Promise<void> }> {
   return new Promise((resolve, reject) => {
     const server = createServer();
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
       const address = server.address();
       const port = typeof address === 'object' && address !== null ? address.port : 0;
-      server.close(() => resolve(port));
+      resolve({ port, close: () => new Promise((closed) => server.close(() => closed())) });
     });
   });
+}
+
+/** Two free ports, and not the same one: both are held until both are known. */
+async function freePorts(): Promise<[number, number]> {
+  const first = await listening();
+  const second = await listening();
+  await Promise.all([first.close(), second.close()]);
+  return [first.port, second.port];
 }
 
 const built = fields<{ events: number; buildMs: number }>({ events: integer, buildMs: number });
@@ -363,7 +372,7 @@ async function recoveryLines(recorded: Baseline['referenceMachine'], record: boo
   try {
     const [nodeDirectory, denoDirectory, profile] = ['node', 'deno', 'browser'].map((name) => join(scratch, name)) as [string, string, string];
     for (const directory of [nodeDirectory, denoDirectory]) mkdirSync(directory);
-    const ports: [number, number] = [await freePort(), await freePort()];
+    const ports = await freePorts();
     // Writing the sessions is not timed, so the three hosts write theirs side by side. All three are
     // waited for before a failure is reported: the scratch directory is removed below, and must not
     // be removed under a probe that is still writing to it.
@@ -463,7 +472,7 @@ async function measureBrowserHeap(): Promise<Heap> {
   for (let run = 0; run < 3; run++) {
     const profile = mkdtempSync(join(tmpdir(), 'fwa-budget-browser-heap-'));
     try {
-      runs.push(runProbe(browserHeapMeasured, browserCommand('heap', profile, [await freePort(), await freePort()], 0)));
+      runs.push(runProbe(browserHeapMeasured, browserCommand('heap', profile, await freePorts(), 0)));
     } finally {
       rmSync(profile, { recursive: true, force: true });
     }

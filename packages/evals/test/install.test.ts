@@ -8,15 +8,17 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { WorkspacePath } from '@fwa/core';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
+// The release the python package pins: a test that names another would look in the wrong cache.
+import { PYODIDE_PINS } from '../../python/src/runtime/pins.ts';
 import { log, mainState, open, readFile, settled, tempDirectory, toolResults } from './support.ts';
 import type { Opened } from './support.ts';
 
 const config = exampleConfig(DEFAULT_EXAMPLE);
-const BASE = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
+const BASE = PYODIDE_PINS.wheelBaseUrl;
 const WHEEL = 'numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl';
 /** The proxy will not work while a secret its configuration binds cannot be read. */
 const KEYS = { ANTHROPIC_API_KEY: 'sk-ant-test-0000' };
-const CACHE = process.env['FWA_PYODIDE_WHEEL_CACHE'] ?? '/opt/toolchains/pyodide-cache/v314.0.8';
+const CACHE = process.env['FWA_PYODIDE_WHEEL_CACHE'] ?? `/opt/toolchains/pyodide-cache/v${PYODIDE_PINS.version}`;
 
 function cached(name: string): Uint8Array {
   const file = join(CACHE, name);
