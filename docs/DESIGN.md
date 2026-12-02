@@ -1407,6 +1407,11 @@ If any is false, work stops and the design is revised with the owner.
     is kept where no layer shows it until one transaction puts it in the place of the
     old. A kill leaves the old mounts or the new ones, and the next open finishes
     whichever step is missing.
+  - The hash the workspace gives a file depends on how it cuts content into chunks
+    (6.2), so the record keeps the chunking and one digest of every entry on both
+    mounts as installed. An open of the same build with the same chunking lists the
+    mounts and compares that digest, and the manifest's hash, with the record: when
+    they match, no file is hashed. Otherwise every file is compared, as above.
 - **`self` tools:** `describe`, `config`, `state`, `events(query)`, `metrics`,
   `traces`. They are ordinary effects answered with data.
 - **Host differences are explicit.** A runtime fact a host cannot provide is absent

@@ -1821,7 +1821,10 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     carries `turnSnapshotAt`, the logged time of the last turn snapshot, and an older
     checkpoint is upgraded with none.
   - A `/self` build record made before this change has no chunking, and the build is
-    mounted again on the next start.
+    mounted again on the next start. A record now also keeps one digest of both
+    mounts as installed: an open of the same build compares it with a listing and
+    hashes no file, where chunks cut by content would otherwise have every source
+    file over a few kilobytes hashed again on each open.
 
 ## Not verified for observability
 

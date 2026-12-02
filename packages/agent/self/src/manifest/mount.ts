@@ -2,7 +2,7 @@
 // there (design 16, X2), and the record made each time a build's mounts are
 // installed. Pure: a host lists the workspace, writes to it and keeps the log.
 
-import { err } from '@fwa/core';
+import { err, hashText } from '@fwa/core';
 import type { Identity, Millis, Option, Sha256, WorkspacePath } from '@fwa/core';
 import { fields, integer, literal, optional, parseError, parseJson, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
@@ -55,7 +55,23 @@ export function checkMount(manifest: WorkspacePath, expected: readonly MountEntr
   }
   for (const entry of expected) if (!seen.has(entry.path)) differences.push({ kind: 'Missing', path: entry.path });
   if (differences.length === 0) return { kind: 'Intact' };
-  return { kind: 'Altered', differences: differences.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) };
+  return { kind: 'Altered', differences: differences.sort(byPath) };
+}
+
+function byPath(a: { readonly path: WorkspacePath }, b: { readonly path: WorkspacePath }): number {
+  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+}
+
+/**
+ * One hash of every entry beneath the mounts, whatever order they are listed
+ * in. Two listings have the same digest exactly when `checkMount` finds nothing
+ * between them. A record keeps the digest of what it installed, so that an open
+ * of the same build need not work out the hash of every file again (6.2).
+ */
+export function mountDigest(entries: readonly MountEntry[]): Sha256 {
+  // Each path is given with its length, so that no path can be read as the end of one entry and the start of the next.
+  const lines = [...entries].sort(byPath).map((entry) => (entry.kind === 'File' ? `F ${entry.hash} ${entry.path.length}:${entry.path}` : `D ${entry.path.length}:${entry.path}`));
+  return hashText(lines.join('\n'));
 }
 
 /** A build, as far as a record needs to name it. */
@@ -77,6 +93,12 @@ export interface BuildRef {
    * made before chunks were cut by their content.
    */
   readonly chunking: Option<{ readonly minBytes: number; readonly averageBytes: number; readonly maxBytes: number }>;
+  /**
+   * The `mountDigest` of what `/self` and `/tools` hold with this build's
+   * content cut that way. None in a record made before chunks were cut by
+   * their content.
+   */
+  readonly mounts: Option<Sha256>;
 }
 
 /** What the mounts held before a build's content was installed. */
@@ -115,6 +137,7 @@ export const selfEventCodec: Codec<SelfInstalled> = fields<SelfInstalled>({
     manifest: wire.sha256,
     stored: wire.sha256,
     chunking: optional(fields({ minBytes: integer, averageBytes: integer, maxBytes: integer })),
+    mounts: optional(wire.sha256),
   }),
   replaced: tagged<Replaced, 'kind'>('kind', {
     Nothing: {},
