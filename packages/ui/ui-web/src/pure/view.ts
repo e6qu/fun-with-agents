@@ -62,6 +62,33 @@ export interface WorkflowNodeRow {
   readonly detail: string;
 }
 
+/** One acceptance check a judge model was asked about, with what it said (32.3). */
+export interface Judgment {
+  readonly key: string;
+  readonly effect: string;
+  readonly name: string;
+  readonly criterion: string;
+  /** The judge's own words, once it answered. */
+  readonly verdict: string;
+  readonly status: ToolStatus;
+}
+
+/** A delegated child's result, as the agent that started it received it (32.3). */
+export interface Report {
+  readonly seq: number;
+  readonly child: ActorId;
+  readonly succeeded: boolean;
+  readonly text: string;
+}
+
+/** An agent's request to merge a child's layer into its own, and how it went (32.3). */
+export interface Merge {
+  readonly key: string;
+  readonly child: ActorId;
+  readonly status: ToolStatus;
+  readonly output: string;
+}
+
 export interface ConversationView {
   readonly conversation: ActorId;
   /** The sequence number of the next event this view has not seen. */
@@ -73,6 +100,15 @@ export interface ConversationView {
   readonly todo: readonly TodoItem[];
   readonly nodes: readonly WorkflowNodeRow[];
   readonly tokens: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number };
+  readonly judgments: readonly Judgment[];
+  readonly reports: readonly Report[];
+  readonly merges: readonly Merge[];
+  /** The agent's last reply: a delegated agent's result is its last reply (9.1). */
+  readonly reply: string;
+  /** How it stopped, in words; empty while it has not. */
+  readonly stopped: string;
+  /** A workflow's own events, which its graph is folded from (32.3). */
+  readonly workflow: readonly WorkflowEvent[];
 }
 
 export function emptyView(conversation: ActorId): ConversationView {
@@ -85,6 +121,12 @@ export function emptyView(conversation: ActorId): ConversationView {
     todo: [],
     nodes: [],
     tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    judgments: [],
+    reports: [],
+    merges: [],
+    reply: '',
+    stopped: '',
+    workflow: [],
   };
 }
 
@@ -125,6 +167,16 @@ export function describeInvocation(invocation: ToolInvocation): { readonly title
           return { title: `Remove ${op.path}`, detail: plain(op.recursive ? 'with everything under it' : '') };
         case 'Patch':
           return { title: `Apply a patch to ${op.files.length} file${op.files.length === 1 ? '' : 's'}`, detail: plain(op.files.flatMap(patchPaths).join('\n')) };
+        case 'Move':
+          return { title: `Move ${op.from} to ${op.to}`, detail: plain('') };
+        case 'Snapshot':
+          return { title: `Snapshot the workspace: ${op.label}`, detail: plain('') };
+        case 'Rewind':
+          return { title: 'Rewind the workspace', detail: plain(`to layer ${op.to}`) };
+        case 'DiffChild':
+          return { title: `Show what ${op.child} changed`, detail: plain('') };
+        case 'MergeChild':
+          return { title: `Merge what ${op.child} changed`, detail: plain('') };
       }
       break;
     }
@@ -261,6 +313,23 @@ interface Draft {
   activity: ConversationView['activity'];
   todo: readonly TodoItem[];
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  readonly judgments: Judgment[];
+  readonly reports: Report[];
+  readonly merges: Merge[];
+  reply: string;
+  stopped: string;
+  readonly workflow: WorkflowEvent[];
+}
+
+/** Settles the judgment or the merge that a tool call's result answers, if it is one. */
+function settleSide(draft: Draft, ref: CallRef, status: ToolStatus, output: string): void {
+  const key = callKey(ref);
+  const judged = draft.judgments.findIndex((judgment) => judgment.key === key);
+  const judgment = draft.judgments[judged];
+  if (judgment !== undefined) draft.judgments[judged] = { ...judgment, status, verdict: judgment.verdict === '' ? output : judgment.verdict };
+  const merged = draft.merges.findIndex((merge) => merge.key === key);
+  const merge = draft.merges[merged];
+  if (merge !== undefined) draft.merges[merged] = { ...merge, status, output };
 }
 
 function card(draft: Draft, seq: number, ref: CallRef, invocation: ToolInvocation, status: ToolStatus): void {
@@ -321,27 +390,44 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
         }
       }
       if (text !== '') draft.items.push({ kind: 'Assistant', seq, text });
+      const whole = event.message.parts.map((part) => (part.kind === 'Text' ? part.text : '')).join('');
+      if (whole !== '') draft.reply = whole;
       return;
     }
-    case 'judge_message':
-      notice('Info', `Judge: ${event.message.parts.map((part) => (part.kind === 'Text' ? part.text : '')).join('')}`);
+    case 'judge_message': {
+      const said = event.message.parts.map((part) => (part.kind === 'Text' ? part.text : '')).join('');
+      notice('Info', `Judge: ${said}`);
+      const at = draft.judgments.findIndex((judgment) => judgment.effect === event.effect);
+      const judgment = draft.judgments[at];
+      if (judgment !== undefined) draft.judgments[at] = { ...judgment, verdict: said };
       return;
+    }
     case 'tool_call':
       card(draft, seq, event.ref, event.invocation, 'Running');
       if (event.invocation.kind === 'Todo') draft.todo = event.invocation.items;
+      if (event.invocation.kind === 'Judge') {
+        draft.judgments.push({ key: callKey(event.ref), effect: event.effect, name: event.invocation.name, criterion: event.invocation.criterion, verdict: '', status: 'Running' });
+      }
+      if (event.invocation.kind === 'File' && event.invocation.op.kind === 'MergeChild') {
+        draft.merges.push({ key: callKey(event.ref), child: event.invocation.op.child, status: 'Running', output: '' });
+      }
       return;
     case 'tool_result':
       if (event.outcome.kind === 'Succeeded') {
         settle(draft, seq, event.ref, 'Succeeded', payloadText(event.outcome.content), event.outcome.changes.map((change) => change.path));
+        settleSide(draft, event.ref, 'Succeeded', payloadText(event.outcome.content));
       } else {
         settle(draft, seq, event.ref, 'Failed', payloadText(event.outcome.content), []);
+        settleSide(draft, event.ref, 'Failed', payloadText(event.outcome.content));
       }
       return;
     case 'tool_outcome_unknown':
       settle(draft, seq, event.ref, 'OutcomeUnknown', 'The call was interrupted; whether it took effect is not known.', []);
+      settleSide(draft, event.ref, 'OutcomeUnknown', '');
       return;
     case 'policy_denied':
       settle(draft, seq, event.ref, 'Denied', describeDenial(event.denial), []);
+      settleSide(draft, event.ref, 'Denied', describeDenial(event.denial));
       return;
     case 'egress_request': {
       const record = event.record;
@@ -373,6 +459,10 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
       return;
     case 'mail_in':
       draft.items.push({ kind: 'Link', seq, label: 'From', conversation: event.from, text: describeMail(event.body) });
+      if (event.body.kind === 'TaskResult') {
+        const outcome = event.body.result.outcome;
+        draft.reports.push({ seq, child: event.body.result.child, succeeded: outcome.kind === 'Succeeded', text: outcome.kind === 'Succeeded' ? payloadText(outcome.output) : outcome.reason });
+      }
       return;
     case 'mail_out':
       draft.items.push({ kind: 'Link', seq, label: 'To', conversation: event.to, text: describeMail(event.body) });
@@ -402,6 +492,7 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
     case 'stopped':
       draft.streaming = '';
       draft.activity = 'Stopped';
+      draft.stopped = describeStop(event.reason);
       draft.items.push({ kind: 'Stopped', seq, completed: event.reason.kind === 'Completed', text: describeStop(event.reason) });
       return;
     case 'error':
@@ -421,6 +512,7 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
 
 function applyWorkflow(draft: Draft, event: WorkflowEvent): void {
   const seq = event.seq;
+  draft.workflow.push(event);
   const row = (node: string, change: Partial<WorkflowNodeRow>): void => {
     const existing = draft.nodes.get(node) ?? { node, state: 'Preparing', agent: { kind: 'None' }, detail: '' };
     draft.nodes.set(node, { ...existing, ...change });
@@ -455,6 +547,7 @@ function applyWorkflow(draft: Draft, event: WorkflowEvent): void {
       return;
     case 'workflow_finished':
       draft.activity = 'Stopped';
+      draft.stopped = event.succeeded ? 'The workflow succeeded' : 'The workflow failed';
       draft.items.push({ kind: 'Stopped', seq, completed: event.succeeded, text: event.succeeded ? 'The workflow succeeded' : 'The workflow failed' });
       return;
   }
@@ -490,6 +583,12 @@ export function foldEvents(view: ConversationView, events: readonly client.Conve
     activity: view.activity,
     todo: view.todo,
     tokens: view.tokens,
+    judgments: [...view.judgments],
+    reports: [...view.reports],
+    merges: [...view.merges],
+    reply: view.reply,
+    stopped: view.stopped,
+    workflow: [...view.workflow],
   };
   let next = view.next;
   for (const entry of events) {
@@ -516,7 +615,48 @@ export function foldEvents(view: ConversationView, events: readonly client.Conve
     todo: draft.todo,
     nodes: [...draft.nodes.values()],
     tokens: draft.tokens,
+    judgments: draft.judgments,
+    reports: draft.reports,
+    merges: draft.merges,
+    reply: draft.reply,
+    stopped: draft.stopped,
+    workflow: draft.workflow,
   };
+}
+
+/** Where a child's work stands in the agent that started it: reported, and merged or not (32.3). */
+export type MergeState =
+  | { readonly kind: 'NotReported' }
+  | { readonly kind: 'Reported'; readonly succeeded: boolean }
+  | { readonly kind: 'Merging' }
+  | { readonly kind: 'Merged' }
+  | { readonly kind: 'MergeFailed'; readonly detail: string };
+
+export function mergeStateOf(parent: ConversationView, child: ActorId): MergeState {
+  const merges = parent.merges.filter((merge) => merge.child === child);
+  const last = merges[merges.length - 1];
+  if (last !== undefined) {
+    if (last.status === 'Succeeded') return { kind: 'Merged' };
+    if (last.status === 'Running' || last.status === 'Proposed') return { kind: 'Merging' };
+    return { kind: 'MergeFailed', detail: last.output };
+  }
+  const report = parent.reports.find((candidate) => candidate.child === child);
+  return report === undefined ? { kind: 'NotReported' } : { kind: 'Reported', succeeded: report.succeeded };
+}
+
+export function describeMergeState(state: MergeState): string {
+  switch (state.kind) {
+    case 'NotReported':
+      return 'Not reported to its parent yet';
+    case 'Reported':
+      return state.succeeded ? 'Reported to its parent; not merged' : 'Reported a failure to its parent; nothing to merge';
+    case 'Merging':
+      return 'Being merged into its parent';
+    case 'Merged':
+      return 'Merged into its parent';
+    case 'MergeFailed':
+      return `The merge into its parent failed: ${state.detail}`;
+  }
 }
 
 /** A view of a conversation read from sequence number `from` rather than from its start. */

@@ -39,9 +39,14 @@ function parentage(link: LinkEntry): { readonly parent: ActorId; readonly child:
   return undefined;
 }
 
-export function layoutGraph(state: DirectoryState): GraphLayout {
-  const entries = [...state.conversations].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
-  const known = new Set<string>(entries.map((entry) => entry.id));
+/** The conversations in the order they were made, the first made first. */
+export function conversationsInOrder(state: DirectoryState): readonly ConversationEntry[] {
+  return [...state.conversations].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+}
+
+/** Who started each conversation that was started by another: an agent's parent, a node's workflow (32.3). */
+export function parentsOf(state: DirectoryState): ReadonlyMap<string, ActorId> {
+  const known = new Set<string>(state.conversations.map((entry) => entry.id));
   const parentOf = new Map<string, ActorId>();
   for (const link of state.links) {
     const pair = parentage(link);
@@ -49,6 +54,13 @@ export function layoutGraph(state: DirectoryState): GraphLayout {
       parentOf.set(pair.child, pair.parent);
     }
   }
+  return parentOf;
+}
+
+export function layoutGraph(state: DirectoryState): GraphLayout {
+  const entries = conversationsInOrder(state);
+  const known = new Set<string>(entries.map((entry) => entry.id));
+  const parentOf = parentsOf(state);
   const children = new Map<string, ConversationEntry[]>();
   const roots: ConversationEntry[] = [];
   for (const entry of entries) {
