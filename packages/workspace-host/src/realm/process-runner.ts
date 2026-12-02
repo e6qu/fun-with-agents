@@ -6,8 +6,8 @@
 // executors (22.7, D35). WASI tools (D5) are binaries of the host, run by name
 // from the shell or as a program of their own.
 
-import { APPLICATION_JSON, Millis, WorkspacePath, describeDenial, jsonPayload, none, programMayWrite, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
-import type { EntryInfo, ExecRequest, ExecutionId, FileChange, HostCallResult, Option, Payload, ProcessEnd, ProgramAccess, Sha256, SyncFs, SyncFsResult } from '@fwa/core';
+import { APPLICATION_JSON, Millis, WorkspacePath, describeDenial, describeFsError, jsonPayload, none, programMayWrite, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
+import type { EntryInfo, ExecRequest, ExecutionId, FileChange, FsError, HostCallResult, Option, Payload, ProcessEnd, ProgramAccess, Sha256, SyncFs, SyncFsResult } from '@fwa/core';
 import { parseJson, string, list } from '@fwa/codec';
 import { encodeHostReturn } from '@fwa/codemode';
 import { testReportCodec, writeTestReport } from './test-report.ts';
@@ -336,12 +336,37 @@ function emptyTree(): SyncFs {
 /** One file as an indexer is given it: its text, and the hash of the content that text is. */
 type IndexerSource = { readonly kind: 'Source'; readonly hash: Sha256; readonly text: string } | Exclude<FileReading, { readonly kind: 'Read' | 'IndexerFailed' }>;
 
+/**
+ * A failed stat or read that is an answer for the program: the path is not
+ * there (or the program may not see it), is not a file, or the range is wrong.
+ * Anything else, such as the run's layer being gone, is the host's fault: it
+ * is thrown, and the run ends as a fault of the realm instead of telling the
+ * program the file is unreadable. Storage faults throw in the filesystem itself.
+ */
+function failOnHostFault(error: FsError): void {
+  switch (error.kind) {
+    case 'NotFound':
+    case 'NotAFile':
+    case 'NotADirectory':
+    case 'InvalidRange':
+      return;
+    default:
+      throw new Error(`the workspace could not serve a program's read: ${describeFsError(error)}`);
+  }
+}
+
 function sourceFor(fs: SyncFs, path: WorkspacePath): IndexerSource {
   const info = fs.stat(path);
-  if (!info.ok) return { kind: 'NotReadable' };
+  if (!info.ok) {
+    failOnHostFault(info.error);
+    return { kind: 'NotReadable' };
+  }
   if (info.value.content.kind !== 'FileContent') return { kind: 'NotAFile' };
   const bytes = fs.read(path, 0, info.value.size);
-  if (!bytes.ok) return { kind: 'NotReadable' };
+  if (!bytes.ok) {
+    failOnHostFault(bytes.error);
+    return { kind: 'NotReadable' };
+  }
   const decoded = utf8Decode(bytes.value);
   return decoded.kind === 'Text' ? { kind: 'Source', hash: info.value.content.hash, text: decoded.text } : { kind: 'NotText' };
 }
@@ -694,9 +719,14 @@ export class ProcessRunner {
     const whole = (path: WorkspacePath): SyncFsResult<Uint8Array> => {
       if (programSees(request.access, path) !== 'Whole') return { ok: false, error: { kind: 'NotFound', path } };
       const info = fs.stat(path);
-      if (!info.ok) return info;
+      if (!info.ok) {
+        failOnHostFault(info.error);
+        return info;
+      }
       if (info.value.kind !== 'File') return { ok: false, error: { kind: 'NotAFile', path } };
-      return fs.read(path, 0, info.value.size);
+      const data = fs.read(path, 0, info.value.size);
+      if (!data.ok) failOnHostFault(data.error);
+      return data;
     };
     const binary = whole(modulePath);
     if (!binary.ok) return failed(`the plugin module ${modulePath} could not be read: ${binary.error.kind}`);
@@ -704,14 +734,18 @@ export class ProcessRunner {
       size: (text) => {
         const path = WorkspacePath.parse(text);
         if (!path.ok) return { ok: false, error: 'BadPath' };
-        const info = programSees(request.access, path.value) === 'Whole' ? fs.stat(path.value) : undefined;
-        return info !== undefined && info.ok && info.value.kind === 'File' ? { ok: true, value: info.value.size } : { ok: false, error: 'Unreadable' };
+        if (programSees(request.access, path.value) !== 'Whole') return { ok: false, error: 'Unreadable' };
+        const info = fs.stat(path.value);
+        if (!info.ok) failOnHostFault(info.error);
+        return info.ok && info.value.kind === 'File' ? { ok: true, value: info.value.size } : { ok: false, error: 'Unreadable' };
       },
       read: (text, offset, length) => {
         const path = WorkspacePath.parse(text);
         if (!path.ok) return { ok: false, error: 'BadPath' };
-        const data = programSees(request.access, path.value) === 'Whole' ? fs.read(path.value, offset, length) : undefined;
-        return data !== undefined && data.ok ? { ok: true, value: data.value } : { ok: false, error: 'Unreadable' };
+        if (programSees(request.access, path.value) !== 'Whole') return { ok: false, error: 'Unreadable' };
+        const data = fs.read(path.value, offset, length);
+        if (!data.ok) failOnHostFault(data.error);
+        return data.ok ? { ok: true, value: data.value } : { ok: false, error: 'Unreadable' };
       },
     });
     switch (run.kind) {
