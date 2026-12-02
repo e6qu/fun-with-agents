@@ -260,6 +260,13 @@ export type EffectBody =
     }
   | { readonly kind: 'RunTool'; readonly tool: ToolName; readonly args: Payload; readonly caller: CallRef; readonly layer: LayerId }
   | { readonly kind: 'RunHook'; readonly hook: HookName; readonly event: HookEvent }
+  /**
+   * Runs a command hook (D52) in the realm, as the agent's role, in its layer,
+   * under its program limits. `request` is the run as the core sets it up; the
+   * shell puts the hook's command line, which the core does not hold (H1), in
+   * its program. Answered by `HookVerdict` with a `Ran` answer.
+   */
+  | { readonly kind: 'RunHookCommand'; readonly hook: HookName; readonly event: HookEvent; readonly request: Omit<ExecRequest, 'program'> }
   | { readonly kind: 'Egress'; readonly request: EgressRequest }
   | { readonly kind: 'WorkspaceOp'; readonly op: WorkspaceOpBody }
   | { readonly kind: 'SendMail'; readonly to: ActorId; readonly body: MailBody }
@@ -295,6 +302,7 @@ export function answersTo(kind: EffectKind): readonly MessageKind[] {
     case 'RunTool':
       return ['ToolResult', 'EffectFailed'];
     case 'RunHook':
+    case 'RunHookCommand':
       return ['HookVerdict', 'EffectFailed'];
     case 'Egress':
       return ['EgressResult', 'EffectFailed'];

@@ -34,7 +34,21 @@ export function stopKind(reason: StopReason): StopKind {
 export type GateSite =
   /** Holds the main line; `then` says what the passed gate leads to. */
   | { readonly kind: 'Hold'; readonly then: Continuation }
-  | { readonly kind: 'Slot'; readonly ref: CallRef; readonly when: 'Before' | 'After' };
+  | { readonly kind: 'Slot'; readonly ref: CallRef; readonly when: 'Before' | 'After' }
+  /**
+   * Beside the main line (26.4): the hooks of a user message, a child's end,
+   * a compaction that has happened, the session's end and a notification. They
+   * can arrive while a hold or a call's hooks are awaited, so they do not take
+   * the hold; the next model call waits for them, so what they add is in it.
+   */
+  | { readonly kind: 'Aside'; readonly then: AsideThen };
+
+/** What a passed aside leads to. */
+export type AsideThen =
+  /** The user message the hooks were told of reaches the agent. */
+  | { readonly kind: 'Deliver'; readonly text: string; readonly priority: Priority }
+  /** Nothing more: what the hooks add is in the log. */
+  | { readonly kind: 'Note' };
 
 export type Continuation =
   | { readonly kind: 'StartTurn' }
