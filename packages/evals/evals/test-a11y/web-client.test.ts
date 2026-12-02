@@ -47,6 +47,7 @@ interface InPage {
   getComputedStyle(element: InPageElement): { readonly outlineStyle: string; readonly outlineWidth: string; readonly stroke: string; readonly colorScheme: string };
   matchMedia(query: string): { readonly matches: boolean };
   readonly localStorage: { getItem(key: string): string | null };
+  readonly location: { readonly hash: string };
 }
 
 const common = {
@@ -219,7 +220,7 @@ test('32.2, UI3, A3, A12: the keyboard reaches every control of the client, show
     forward.push(now.id !== '' ? `#${now.id}` : `${now.role}:${now.key || now.text.slice(0, 30)}`);
   }
   for (const control of ['#tab-conversation', '#input', '#priority', '#stop', 'a:Skip to the main content']) assert.ok(forward.includes(control), `${control} is reached, in ${forward.join(' ')}`);
-  assert.ok(forward.some((stop) => stop.startsWith('button:main')), 'a conversation in the list is reached');
+  assert.ok(forward.some((stop) => stop.startsWith('treeitem:main')), 'an agent in the tree is reached');
   assert.ok(forward.some((stop) => /^#fwa-theme-\d+-(light|dark|system)$/.test(stop)), `the theme toggle is reached, in ${forward.join(' ')}`);
 
   // And back: Shift+Tab leaves the composer as Tab entered it.
@@ -234,17 +235,19 @@ test('32.2, UI3, A2: the tabs follow the tabs pattern, and the graph opens a con
   const { page, problems } = await clientPage('light');
   await page.focus('#tab-conversation');
   await page.keyboard.press('ArrowRight');
+  assert.equal((await focused(page)).id, 'tab-details');
+  await page.keyboard.press('ArrowRight');
   assert.equal((await focused(page)).id, 'tab-graph');
   assert.equal(await page.getAttribute('#tab-graph', 'aria-selected'), 'true');
   assert.equal(await page.isVisible('#graph'), true);
   assert.equal(await page.isHidden('#conversation'), true);
   assert.match(await page.title(), /^The session graph · fun-with-agents$/, 'the page title names the view (A15)');
   await page.keyboard.press('End');
-  assert.equal((await focused(page)).id, 'tab-terminal');
+  assert.equal((await focused(page)).id, 'tab-metrics');
   await page.keyboard.press('Home');
   assert.equal((await focused(page)).id, 'tab-conversation');
   await page.keyboard.press('ArrowLeft');
-  assert.equal((await focused(page)).id, 'tab-terminal', 'the arrows go round');
+  assert.equal((await focused(page)).id, 'tab-metrics', 'the arrows go round');
   assert.equal(await page.getAttribute('#tab-conversation', 'tabindex'), '-1', 'one tab is in the tab order');
 
   // The graph: one node in the tab order, the arrows and Home and End move between nodes, Enter opens one.
@@ -323,5 +326,211 @@ test('32.1, UI1: the theme chosen is kept, and applied before the first paint un
   assert.equal(await page.getAttribute('html', 'data-theme'), null);
   assert.equal(await page.evaluate(() => (globalThis as unknown as InPage).localStorage.getItem('fwa.theme')), null);
   assert.deepEqual(problems, [], 'the boot script ran under the policy, with no refusal');
+  await page.close();
+});
+
+/** Opens a view's tab and waits until it has drawn what it read, or why it could not. */
+async function openView(page: Page, view: string, shown: string): Promise<void> {
+  await page.click(`#tab-${view}`);
+  await page.waitForSelector(`#${view} :is(${shown}, .view-problem)`, { timeout: WAIT_MS });
+  assert.equal(await page.locator(`#${view} .view-problem`).count(), 0, `the ${view} view read what it shows: ${await page.locator(`#${view}`).textContent()}`);
+}
+
+/** The agent tree's row for a conversation. */
+function agentRow(id: string): string {
+  return `#conversations [role="treeitem"][data-key="${id}"] > .conversation`;
+}
+
+/** Waits for the page's address to name `hash`. */
+async function hashIs(page: Page, hash: string): Promise<void> {
+  await page.waitForFunction((wanted) => (globalThis as unknown as InPage).location.hash === wanted, hash, { timeout: WAIT_MS });
+}
+
+test('32.3, UI4, UI5, UI7: axe finds no WCAG 2.2 AA violation in the details, turns, logs, traces and metrics views, light, dark and narrow', async () => {
+  for (const scheme of ['light', 'dark'] as const) {
+    const { page, problems } = await clientPage(scheme);
+    const check = async (narrow: string): Promise<void> => {
+      await page.click(agentRow('main'));
+      await openView(page, 'details', '#details-layer-heading');
+      await noViolations(page, `an agent's details${narrow}`, scheme);
+      await page.click(agentRow('main.w1'));
+      await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelectorAll('#details .fwa-graph-node').length >= 2, undefined, { timeout: WAIT_MS });
+      await noViolations(page, `a workflow's details${narrow}`, scheme);
+      await page.click(agentRow('main.w1.build'));
+      await page.waitForSelector('#details-layer-heading', { timeout: WAIT_MS });
+      await noViolations(page, `a node agent's details${narrow}`, scheme);
+      await openView(page, 'turns', 'table');
+      await noViolations(page, `the turns${narrow}`, scheme);
+      await page.click('#turns [data-key^="turn-diff:"]');
+      await page.waitForSelector('#turns-diff-heading', { timeout: WAIT_MS });
+      await noViolations(page, `a turn's diff${narrow}`, scheme);
+      for (const view of ['logs', 'traces', 'metrics']) {
+        await openView(page, view, '.signals-count');
+        await noViolations(page, `the ${view}${narrow}`, scheme);
+      }
+    };
+    await check('');
+    // Narrow, as on a phone or at 400% zoom (A7).
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.click('#tab-conversation');
+    await check(', narrow');
+    assert.deepEqual(problems, [], 'the page writes no error or warning');
+    await page.close();
+  }
+});
+
+test('32.3, UI6: the agent tree follows the tree pattern, the breadcrumb leads to the root, and Back and Forward move between addresses', async () => {
+  const { page, problems } = await clientPage('light');
+  assert.equal(await page.getAttribute('#conversations [data-key="main"]', 'aria-selected'), 'true', 'the agent open is chosen in the tree');
+  await page.focus('#conversations [role="treeitem"][tabindex="0"]');
+  await page.keyboard.press('Home');
+  assert.equal((await focused(page)).key, 'main');
+  await page.keyboard.press('ArrowDown');
+  assert.equal((await focused(page)).key, 'main.w1', 'the workflow is under the agent that started it');
+  await page.keyboard.press('ArrowDown');
+  assert.equal((await focused(page)).key, 'main.w1.plan', 'and its nodes under it');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal((await focused(page)).key, 'main.w1', 'Left goes to the parent');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.getAttribute('#conversations [data-key="main.w1"]', 'aria-expanded'), 'false', 'Left on an open branch closes it');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.getAttribute('#conversations [data-key="main.w1"]', 'aria-expanded'), 'true');
+  await page.keyboard.press('End');
+  assert.equal((await focused(page)).key, await page.locator('#conversations [role="treeitem"]').last().getAttribute('data-key'), 'End goes to the last item');
+  assert.notEqual((await focused(page)).key, 'main.w1.build', "the graph's own log is last");
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  assert.equal((await focused(page)).key, 'main.w1.build');
+  await page.keyboard.press('Enter');
+  assert.equal((await focused(page)).id, 'title', 'opening an agent moves the focus to its title');
+  assert.equal(await page.textContent('#title'), 'main.w1.build');
+  await hashIs(page, '#c=main.w1.build');
+
+  // The breadcrumb: the trail from the root, the agent open marked as the page.
+  const crumbs = await page.locator('#trail nav[aria-label="Breadcrumb"] a').allTextContents();
+  assert.deepEqual(crumbs, ['main', 'main.w1', 'main.w1.build']);
+  assert.equal(await page.getAttribute('#trail a[aria-current="page"]', 'data-key'), 'crumb:main.w1.build');
+  await page.focus('#trail [data-key="crumb:main.w1"]');
+  await page.keyboard.press('Enter');
+  assert.equal((await focused(page)).id, 'title');
+  assert.equal(await page.textContent('#title'), 'main.w1');
+
+  // A tab is an address too.
+  await page.click('#tab-details');
+  await hashIs(page, '#c=main.w1&v=details');
+
+  // Back and Forward, through the History API, with the focus on the title each time.
+  await page.goBack();
+  await hashIs(page, '#c=main.w1');
+  assert.equal(await page.getAttribute('#tab-conversation', 'aria-selected'), 'true');
+  await page.goBack();
+  await page.locator('#title', { hasText: 'main.w1.build' }).waitFor({ timeout: WAIT_MS });
+  assert.equal((await focused(page)).id, 'title', 'Back moves the focus to the title of what it shows');
+  await page.goForward();
+  await page.locator('#title', { hasText: /^main\.w1$/ }).waitFor({ timeout: WAIT_MS });
+  await page.goForward();
+  await hashIs(page, '#c=main.w1&v=details');
+  assert.equal(await page.getAttribute('#tab-details', 'aria-selected'), 'true');
+
+  // An address opened afresh shows what it names.
+  await page.reload();
+  await page.waitForSelector('#app:not([hidden])', { timeout: WAIT_MS });
+  await page.locator('#title', { hasText: /^main\.w1$/ }).waitFor({ timeout: WAIT_MS });
+  assert.equal(await page.getAttribute('#tab-details', 'aria-selected'), 'true');
+  assert.deepEqual(problems, []);
+  await page.close();
+});
+
+test('32.3, UI6: the jump-to box follows the combobox pattern and opens an agent, a workflow node or a file', async () => {
+  const { page, problems } = await clientPage('light');
+  const box = '#jump [role="combobox"]';
+  await page.focus(box);
+  assert.equal(await page.getAttribute(box, 'aria-expanded'), 'false');
+  await page.keyboard.type('build');
+  assert.equal(await page.getAttribute(box, 'aria-expanded'), 'true', 'typing lists the matches');
+  assert.equal(await page.getAttribute(box, 'aria-activedescendant'), null, 'no match is chosen before the arrows choose one');
+  await page.keyboard.press('ArrowDown');
+  const chosen = await page.getAttribute(box, 'aria-activedescendant');
+  assert.ok(chosen !== null && chosen !== '');
+  assert.equal(await page.textContent(`#${chosen} .fwa-combobox-label`), 'build in main.w1');
+  assert.equal((await focused(page)).role, 'combobox', 'the focus stays in the field');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getAttribute(box, 'aria-expanded'), 'false', 'Escape closes the list');
+  assert.equal(await page.inputValue(box), 'build', 'and keeps what was typed');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.getAttribute(box, 'aria-expanded'), 'true', 'Down opens the list again on its first match');
+  await page.keyboard.press('Enter');
+  assert.equal((await focused(page)).id, 'title', 'what is opened has the focus on its title');
+  assert.equal(await page.textContent('#title'), 'main.w1.build');
+
+  // A workflow opens in its details.
+  await page.focus(box);
+  await page.keyboard.type('main.w1');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.textContent(`#${await page.getAttribute(box, 'aria-activedescendant')} .fwa-combobox-label`), 'main.w1');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.textContent('#title'), 'main.w1');
+  assert.equal(await page.getAttribute('#tab-details', 'aria-selected'), 'true');
+
+  // A file the Files view has read.
+  await page.click(agentRow('main'));
+  await openFile(page);
+  await page.focus(box);
+  await page.keyboard.type('notes');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await page.locator('#viewer-title', { hasText: '/workspace/out/notes.txt — 6 B' }).waitFor({ timeout: WAIT_MS });
+  assert.equal(await page.getAttribute('#tab-files', 'aria-selected'), 'true');
+  assert.deepEqual(problems, []);
+  await page.close();
+});
+
+test('32.3, UI5: a workflow is a graph of its nodes in layers, moved through by the keyboard, each opening its agent', async () => {
+  const { page, problems } = await clientPage('light');
+  await page.click(agentRow('main.w1'));
+  await page.click('#tab-details');
+  await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelectorAll('#details .fwa-graph-node').length >= 2, undefined, { timeout: WAIT_MS });
+  const words = await page.locator('#details section[aria-labelledby="details-nodes"] table .fwa-badge').allTextContents();
+  assert.ok(words.includes('Succeeded'), `the nodes' states are said in words: ${words.join(', ')}`);
+  assert.equal(await page.locator('#details details.edge').count(), 1, 'the edge is listed with what it carries');
+  await page.click('#details details.edge summary');
+  assert.match((await page.textContent('#details details.edge pre')) ?? '', /Write out\/a\.txt\./, 'the edge carries what plan said');
+  await page.focus('#details .fwa-graph-node[tabindex="0"]');
+  await page.keyboard.press('Home');
+  assert.equal((await focused(page)).key, 'node:plan', 'the first layer comes first');
+  await page.keyboard.press('End');
+  assert.equal((await focused(page)).key, 'node:build');
+  assert.ok(await focusShown(page));
+  await page.keyboard.press('Enter');
+  assert.equal((await focused(page)).id, 'title', "a node opens its agent, with the focus on the agent's title");
+  assert.equal(await page.textContent('#title'), 'main.w1.build');
+  assert.deepEqual(problems, []);
+  await page.close();
+});
+
+test('32.3: a rewind and a stop are asked about in a dialog that gives the focus back to the control that opened it', async () => {
+  const { page, problems } = await clientPage('light');
+  await openView(page, 'turns', 'table');
+  const rewind = page.locator('#turns [data-key^="turn-rewind:"]').first();
+  assert.equal(await rewind.count(), 1, 'a kept turn can be rewound to');
+  const key = await rewind.getAttribute('data-key');
+  await rewind.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('dialog[open]', { timeout: WAIT_MS });
+  assert.equal((await focused(page)).text, 'Keep the turns', 'the dialog opens on the choice that changes nothing');
+  await noViolations(page, 'the rewind dialog', 'light');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelectorAll('dialog[open]').length === 0, undefined, { timeout: WAIT_MS });
+  assert.equal((await focused(page)).key, key, 'Escape gives the focus back to the rewind button');
+  assert.equal(await page.locator('#turns [data-key^="turn-rewind:"]').count(), 1, 'nothing was rewound');
+
+  await page.click(agentRow('main.w1.build'));
+  await openView(page, 'details', '#details-layer-heading');
+  assert.equal(await page.getAttribute('#details-cancel', 'aria-disabled'), 'true', 'an agent that has stopped cannot be stopped');
+  assert.match((await page.textContent('#details-cancel-why')) ?? '', /^Not now: /, 'and the page says why');
+  assert.match((await page.textContent('#details')) ?? '', /Merge state/, "the agent's layer and whether its parent merged it are shown");
+  assert.deepEqual(problems, []);
   await page.close();
 });
