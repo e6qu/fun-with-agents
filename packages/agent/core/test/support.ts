@@ -162,7 +162,8 @@ export function parameters(overrides: Partial<AgentParameters> = {}): AgentParam
     workingDirectory: path('/workspace'),
     projectInstructions: [],
     memory: { kind: 'NoMemory' },
-    turnSnapshots: 'Off',
+    turnSnapshots: { kind: 'Off' },
+    retention: { keepRecent: 8, olderEveryMs: 3_600_000, maxBytes: 1_073_741_824 },
     ...overrides,
   };
 }

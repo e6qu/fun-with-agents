@@ -76,6 +76,7 @@ function fsOptions(file: string, maxFileBytes: number) {
     pageCacheBytes: 1024 * 1024,
     maxFileBytes,
     maxLayerDepth: 8,
+    chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
   };
 }
 

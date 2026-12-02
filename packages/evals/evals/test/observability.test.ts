@@ -231,7 +231,7 @@ test('an import and a rewind are spans of the session, and a refused rewind is a
   const directory = tempDirectory('signals-project');
   const source = tempDirectory('signals-project-source');
   writeFileSync(join(source, 'README.md'), 'hello\n');
-  const opened = await open(directory, exampleConfig({ ...DEFAULT_EXAMPLE, turnSnapshots: 'On' }), scripted.provider);
+  const opened = await open(directory, exampleConfig({ ...DEFAULT_EXAMPLE, turnSnapshots: { kind: 'EachTurn' } }), scripted.provider);
   try {
     const scan = scanDirectory(source, { maxFiles: 100, maxFileBytes: 1_000_000, maxTotalBytes: 1_000_000 });
     assert.ok(scan.ok);

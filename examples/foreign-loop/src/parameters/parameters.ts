@@ -87,6 +87,7 @@ export function foreignLoopParameters(layer: string): AgentParameters {
     projectInstructions: [],
     memory: { kind: 'NoMemory' },
     // This host has no rewind, so its turns are not sealed.
-    turnSnapshots: 'Off',
+    turnSnapshots: { kind: 'Off' },
+    retention: { keepRecent: 8, olderEveryMs: 3_600_000, maxBytes: 1_073_741_824 },
   };
 }

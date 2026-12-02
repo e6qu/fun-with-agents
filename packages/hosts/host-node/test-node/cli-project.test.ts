@@ -20,7 +20,7 @@ const EXAMPLE = resolve(root, 'examples/config.claude.json');
 function withTurnSnapshots(directory: string): string {
   const file = join(directory, 'config.json');
   const text = readFileSync(EXAMPLE, 'utf8');
-  const changed = text.replace('"turnSnapshots": "Off"', '"turnSnapshots": "On"');
+  const changed = text.replace(/"turnSnapshots": \{\s*"kind": "Off"\s*\}/, '"turnSnapshots": { "kind": "EachTurn" }');
   assert.notEqual(changed, text);
   writeFileSync(file, changed);
   return file;
@@ -64,7 +64,7 @@ test('PJ1, PJ6: a directory is imported, compared, exported and a turn rewound, 
   assert.equal(ran.status, 0, ran.stderr);
   const turns = fwa(['turns', ...session]);
   assert.equal(turns.status, 0, turns.stderr);
-  assert.match(turns.stdout, /^1\tkept\t\S+\tno files changed\tSay done\.\n$/);
+  assert.match(turns.stdout, /^1\tkept\t\S+\tsnapshot \d+(\.\d)? (B|KiB)\tno files changed\tSay done\.\n# 1 snapshot held, \d+(\.\d)? (B|KiB) in all\n$/);
   assert.deepEqual(fwa(['turns', '1', ...session]), { status: 0, stdout: '', stderr: '' });
 
   // Written into the directory it came from, unchanged since: nothing to write. Changed since: refused, by file.
@@ -84,6 +84,18 @@ test('PJ1, PJ6: a directory is imported, compared, exported and a turn rewound, 
   const escaped = fwa(['import', source, ...session]);
   assert.equal(escaped.status, 1);
   assert.match(escaped.stderr, /^fwa: nothing was imported: escape is a symbolic link that leads out of the directory/);
+});
+
+test('PJ6, 30.4: with turn snapshots off a turn is listed with no snapshot, and a rewind to it is refused', () => {
+  const session = ['--config', EXAMPLE, '--dir', join(tempDirectory('cli-project-off'), 'session')];
+  const ran = fwa(['run', ...session, 'Say done.']);
+  assert.equal(ran.status, 0, ran.stderr);
+  const turns = fwa(['turns', ...session]);
+  assert.equal(turns.status, 0, turns.stderr);
+  assert.match(turns.stdout, /^1\tkept\t\S+\tno snapshot\tchanges not known: no snapshot was taken as it opened .*\tSay done\.\n# 0 snapshots held, 0 B in all\n$/);
+  const refused = fwa(['rewind', '1', ...session]);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /^fwa: turn 1 cannot be gone back to: no snapshot was taken as it opened \(project\.turnSnapshots\); no turn of this session has a snapshot to go back to\n$/);
 });
 
 test('PJ1: the project commands are told what they do not take', () => {

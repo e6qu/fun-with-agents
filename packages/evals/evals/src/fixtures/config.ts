@@ -1,6 +1,8 @@
 // A complete configuration for tests and examples. Every setting is stated;
 // there are no defaults to lean on (principle 3).
 
+import type { TurnSnapshots } from '@fwa/core';
+
 export interface ExampleOptions {
   readonly provider: 'anthropic' | 'openai';
   readonly model: string;
@@ -38,8 +40,8 @@ export interface ExampleOptions {
   readonly browser: ExampleBrowser;
   /** Whether a decision model is asked anything (section 27), and then where it is and at which points. */
   readonly decisions: ExampleDecisions;
-  /** Whether the root agent seals its layer as each turn opens, so the session can be rewound to it (30.4). */
-  readonly turnSnapshots: 'On' | 'Off';
+  /** Which turns the root agent seals its layer at as they open, so the session can be rewound to them (30.4). */
+  readonly turnSnapshots: TurnSnapshots;
 }
 
 /**
@@ -270,7 +272,7 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   evaluator: { kind: 'GitHubActions' },
   browser: { kind: 'NoBrowser' },
   decisions: { kind: 'Off' },
-  turnSnapshots: 'Off',
+  turnSnapshots: { kind: 'Off' },
 };
 
 const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat', 'facts_query', 'facts_neighbours', 'facts_path', 'facts_map', 'facts_search', 'facts_vocabulary'];
@@ -586,7 +588,13 @@ export function exampleConfig(options: ExampleOptions): string {
       offloadPreviewBytes: 2_000,
       processLimits: { wallMs: 120_000, memoryBytes: 268_435_456, outputBytes: 200_000, hostCalls: 200 },
       processKillGraceMs: 2_000,
-      filesystem: { pageCacheBytes: 8_388_608, maxFileBytes: 67_108_864, maxLayerDepth: 16 },
+      // 6.2: chunks of 16 KiB to 256 KiB, cut near every 64 KiB where the content says.
+      filesystem: {
+        pageCacheBytes: 8_388_608,
+        maxFileBytes: 67_108_864,
+        maxLayerDepth: 16,
+        chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
+      },
       workingDirectory: '/workspace',
       sandboxIdleStopMs: 600_000,
       projectInstructions: options.projectInstructions,
@@ -614,7 +622,12 @@ export function exampleConfig(options: ExampleOptions): string {
       typecheck: { maxFiles: 400, maxDiagnostics: 100, wallMs: 50_000, memoryBytes: 536_870_912 },
       turnEndNotice: { kind: 'Bell' },
       // 30.1: an import of up to ten thousand files, none over 16 MiB, 256 MiB in all.
-      project: { turnSnapshots: options.turnSnapshots, import: { maxFiles: 10_000, maxFileBytes: 16_777_216, maxTotalBytes: 268_435_456 } },
+      // 6.3: the newest eight snapshots kept, older ones one an hour, all of them within 1 GiB.
+      project: {
+        turnSnapshots: options.turnSnapshots,
+        retention: { keepRecent: 8, olderEveryMs: 3_600_000, maxBytes: 1_073_741_824 },
+        import: { maxFiles: 10_000, maxFileBytes: 16_777_216, maxTotalBytes: 268_435_456 },
+      },
       instructionFiles: options.instructionFiles,
       promptTemplates: options.promptTemplates,
       // Signal files in a directory of their own beside each process's state, every kind written, logs from info up (31).

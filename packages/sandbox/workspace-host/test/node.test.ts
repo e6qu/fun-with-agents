@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
-import { Count, LayerId, Millis, textPayload, utf8Decode, WorkspacePath } from '@fwa/core';
+import { Count, hashBytes, LayerId, Millis, textPayload, utf8Decode, WorkspacePath } from '@fwa/core';
 import type { BlockStore } from '../src/index.ts';
 import { conformanceCases, WorkspaceFs } from '../src/index.ts';
 import { openNodeBlockStore } from '../src/fs/node-store.ts';
@@ -98,6 +98,7 @@ function options(store: BlockStore) {
     pageCacheBytes: 1024 * 1024,
     maxFileBytes: 64 * 1024 * 1024,
     maxLayerDepth: 8,
+    chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
   };
 }
 
@@ -141,6 +142,109 @@ test('S4: a process killed with SIGKILL loses nothing it committed', () => {
     assert.deepEqual(listed.entries.map((entry) => entry.path), ['/committed.txt', '/large.bin']);
   }
 });
+
+/** One number a query of the store answers. */
+function scalar(store: BlockStore, sql: string, params: readonly (string | number)[] = []): unknown {
+  const row = store.prepare(sql).get(params);
+  return row.kind === 'Some' ? row.value[0] : undefined;
+}
+
+/** Bytes of the chunks of `after` that `before` does not hold, cut as layout 3 cut every file: 256 KiB at a time. */
+function fixedChunkBytes(before: Uint8Array, after: Uint8Array): number {
+  const FIXED = 256 * 1024;
+  const pieces = (bytes: Uint8Array): Map<string, number> => {
+    const out = new Map<string, number>();
+    for (let start = 0; start < bytes.length; start += FIXED) {
+      const piece = bytes.subarray(start, Math.min(bytes.length, start + FIXED));
+      out.set(hashBytes(piece), piece.length);
+    }
+    return out;
+  };
+  const held = pieces(before);
+  let bytes = 0;
+  for (const [hash, length] of pieces(after)) if (!held.has(hash)) bytes += length;
+  return bytes;
+}
+
+test('6.2: a one-line edit in the middle of a file costs a snapshot a few chunks, where fixed 256 KiB chunks cost everything after the edit', (t) => {
+  for (const kib of [1024, 4096]) {
+    const store = openNodeBlockStore(freshDatabase());
+    const { fs, root } = WorkspaceFs.create(options(store));
+    let text = '';
+    for (let line = 0; text.length < kib * 1024; line++) text += `line ${line}: the quick brown fox jumps over the lazy dog ${line * 7919}\n`;
+    text = text.slice(0, kib * 1024);
+    const middle = text.indexOf('\n', text.length / 2) + 1;
+    const end = text.indexOf('\n', middle) + 1;
+    const edited = `${text.slice(0, middle)}an edited line, longer than the one it replaces\n${text.slice(end)}`;
+    const put = (layer: LayerId, content: string): void => {
+      assert.equal(fs.handle({ kind: 'Write', layer, path: path('/big.txt'), content: textPayload(content), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } }).kind, 'Written');
+    };
+    const snapshot = (layer: LayerId, key: string): { sealed: LayerId; opened: LayerId } => {
+      const reply = fs.handle({ kind: 'Snapshot', layer, label: key, key });
+      assert.equal(reply.kind, 'Snapshotted');
+      if (reply.kind !== 'Snapshotted') throw new Error('no snapshot');
+      return reply;
+    };
+    put(root, text);
+    const first = snapshot(root, 'first');
+    put(first.opened, edited);
+    const second = snapshot(first.opened, 'second');
+    const described = fs.handle({ kind: 'DescribeSnapshots', layers: [first.sealed, second.sealed] });
+    assert.equal(described.kind, 'SnapshotsDescribed');
+    if (described.kind !== 'SnapshotsDescribed') return;
+    const [whole, edit] = described.snapshots.map((snapshot) => (snapshot.state.kind === 'Held' ? snapshot.state.bytes : -1));
+    const fixed = fixedChunkBytes(new TextEncoder().encode(text), new TextEncoder().encode(edited));
+    assert.equal(whole, kib * 1024, 'the first snapshot holds the whole file');
+    assert.ok(edit !== undefined && edit > 0 && edit <= 3 * 262_144, `the edit holds at most a few chunks, held ${edit}`);
+    assert.ok(edit < fixed, `content-defined chunks (${edit}) hold less than fixed ones (${fixed})`);
+    t.diagnostic(`${kib} KiB file, one line edited in the middle: ${edit} bytes of new chunks with content-defined chunking, ${fixed} with fixed 256 KiB chunks`);
+  }
+});
+
+for (const step of ['taken', 'merging', 'recorded', 'committed'] as const) {
+  test(`6.3, S4: a compaction killed at step "${step}" is done once, whole, when the snapshot is asked for again`, () => {
+    const file = freshDatabase();
+    const child = spawnSync(process.execPath, [join(import.meta.dirname, 'killed-compaction.ts'), file, step], { encoding: 'utf8' });
+    assert.equal(child.signal, 'SIGKILL', child.stderr);
+    const [setup, answered] = child.stdout.trim().split('\n');
+    assert.ok(setup !== undefined);
+    const built: { layer: string; sealed: string[] } = JSON.parse(setup);
+    const layer = built.layer;
+    assert.ok(LayerId.is(layer));
+    // Only a compaction killed after its commit answered before it died.
+    assert.equal(answered !== undefined, step === 'committed');
+
+    const store = openNodeBlockStore(file);
+    const fs = WorkspaceFs.open({ ...options(store), maxLayerDepth: 16 });
+    const retention = { keepRecent: 1, olderEveryMs: 1_000_000_000, maxBytes: 1_000_000_000 };
+    const reply = fs.handle({ kind: 'SnapshotRetained', layer, label: 'turn 6', key: 'turn-6', retention });
+    assert.equal(reply.kind, 'Snapshotted');
+    if (reply.kind !== 'Snapshotted') return;
+    if (answered !== undefined) assert.deepEqual(JSON.parse(answered), reply, 'asked again, the same answer');
+    // Asked a third time, nothing more is merged.
+    assert.deepEqual(fs.handle({ kind: 'SnapshotRetained', layer, label: 'turn 6', key: 'turn-6', retention }), reply);
+
+    const ids = [...built.sealed, reply.sealed].filter((id): id is LayerId => LayerId.is(id));
+    const described = fs.handle({ kind: 'DescribeSnapshots', layers: ids });
+    assert.equal(described.kind, 'SnapshotsDescribed');
+    if (described.kind === 'SnapshotsDescribed') {
+      assert.deepEqual(
+        described.snapshots.map((snapshot) => snapshot.state.kind),
+        ['Held', 'Held', 'Compacted', 'Compacted', 'Compacted', 'Compacted', 'Held'],
+        'the base, the oldest older snapshot and the newest are kept',
+      );
+    }
+    assert.equal(scalar(store, 'SELECT COUNT(*) FROM compactions WHERE key = ?', ['turn-6:compact']), 1, 'one record of the compaction');
+    assert.equal(scalar(store, 'SELECT merged FROM compactions WHERE key = ?', ['turn-6:compact']), 4, 'four snapshots merged, once');
+    for (let turn = 0; turn < 7; turn++) {
+      const read = fs.handle({ kind: 'Read', layer: reply.opened, path: path(`/f${turn}`), range: { kind: 'Whole' } });
+      assert.equal(read.kind, 'ReadDone');
+      if (read.kind === 'ReadDone') assert.deepEqual(utf8Decode(read.content.bytes), { kind: 'Text', text: `v${turn}` });
+    }
+    assert.equal(scalar(store, 'SELECT COUNT(*) FROM chunks WHERE refcount <> (SELECT COUNT(*) FROM file_chunks WHERE file_chunks.hash = chunks.hash)'), 0, 'refcounts agree');
+    assert.equal(scalar(store, 'SELECT COUNT(*) FROM file_chunks WHERE hash NOT IN (SELECT hash FROM chunks)'), 0, 'no reference without a chunk');
+  });
+}
 
 test('a snapshot of a shared working tree keeps the tree under its own id, and what it sealed under a new one (section 28)', () => {
   const store = openNodeBlockStore(freshDatabase());

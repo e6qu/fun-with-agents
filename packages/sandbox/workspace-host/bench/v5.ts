@@ -62,6 +62,7 @@ function options(file: string, firstLayer: number): WorkspaceFsOptions {
     pageCacheBytes: CACHE_BYTES,
     maxFileBytes: 64 * MIB,
     maxLayerDepth: 8,
+    chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
   };
 }
 

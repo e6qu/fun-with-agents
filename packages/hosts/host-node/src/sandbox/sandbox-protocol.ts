@@ -12,8 +12,9 @@ import type { SandboxSettings } from './pure/sandbox-rules.ts';
 /**
  * The version of these frames. A sandbox process refuses a session that speaks another.
  * 2: realm requests carry the traceparent of the span they are made in (31, OB2).
+ * 3: a session's settings carry `chunking`, and the workspace takes retained snapshots and describes them (6.2, 6.3).
  */
-export const SANDBOX_PROTOCOL = 2;
+export const SANDBOX_PROTOCOL = 3;
 
 export const REALM_LINE = 'R';
 export const SANDBOX_LINE = 'S';
@@ -24,6 +25,7 @@ export const sandboxSettings: Codec<SandboxSettings> = fields<SandboxSettings>({
   maxLayerDepth: integer,
   pageCacheBytes: integer,
   processKillGraceMs: integer,
+  chunking: fields({ minBytes: integer, averageBytes: integer, maxBytes: integer }),
 });
 
 /** What a session or the command line sends the sandbox process. */

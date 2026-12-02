@@ -46,6 +46,8 @@ import type {
   ToolSource,
   ToolSourceStyle,
   ActorId,
+  Retention,
+  TurnSnapshots,
 } from '@fwa/core';
 import { queryInputCodec } from '@fwa/facts/pure';
 import type { QueryInput } from '@fwa/facts/pure';
@@ -54,7 +56,7 @@ import { identityCodec, identityProblem } from '@fwa/git';
 import type { Identity as CommitIdentity } from '@fwa/git';
 import { SELF_IMPROVEMENT_TOOL_NAMES, checkRepositoryRules, selfImprovementToolNames } from '@fwa/self';
 import type { ReviewAspect } from '@fwa/self';
-import { fields, list, nonEmptyList, oneOf, parseJson, refine, string, tagged, wire } from '@fwa/codec';
+import { fields, integer, list, nonEmptyList, oneOf, parseJson, refine, string, tagged, wire } from '@fwa/codec';
 import type { Codec, FieldCodecs, ParseError } from '@fwa/codec';
 import { checkEgressParameters, describeDenial, describeParameterProblem, parseHttpsUrl, pathAllowed, pathWithinPrefix } from '@fwa/egress';
 import { checkDecisions, decideFirstCodec, decisionsCodec, hookConfigCodec } from './decisions-config.ts';
@@ -361,7 +363,7 @@ export interface RunSettings {
 export interface RealmSettings {
   /** How long after a program's time limit the host waits before it ends the whole workspace process (S6). */
   readonly processKillGraceMs: Count;
-  readonly filesystem: { readonly pageCacheBytes: Count; readonly maxFileBytes: Count; readonly maxLayerDepth: Count };
+  readonly filesystem: FilesystemSettings;
   readonly workingDirectory: WorkspacePath;
   /**
    * How long a named sandbox's process runs with no session joined before it
@@ -369,6 +371,15 @@ export interface RealmSettings {
    * started detached, and outlives every command and session.
    */
   readonly sandboxIdleStopMs: Count;
+}
+
+/** A workspace's file system (section 6): its cache, its limits, and how it cuts content into chunks (6.2). */
+export interface FilesystemSettings {
+  readonly pageCacheBytes: Count;
+  readonly maxFileBytes: Count;
+  readonly maxLayerDepth: Count;
+  /** Content-defined chunking: no cut before `minBytes`, one near every `averageBytes` (a power of two), always one at `maxBytes`. */
+  readonly chunking: { readonly minBytes: Count; readonly averageBytes: Count; readonly maxBytes: Count };
 }
 
 /** What the agents are told besides the conversation, and who judges their work. */
@@ -428,8 +439,10 @@ export interface ProjectSettings {
 }
 
 export interface ProjectConfig {
-  /** `On`: the root agent seals its layer as each turn opens, so the user can rewind the session to that turn (30.4). */
-  readonly turnSnapshots: 'On' | 'Off';
+  /** Which turns the root agent seals its layer at as they open, so the user can rewind the session to them (30.4). */
+  readonly turnSnapshots: TurnSnapshots;
+  /** How the workspace thins and bounds the turn snapshots it keeps (6.3). */
+  readonly retention: Retention;
   /** The bounds of `fwa import` (30.1): more files, a larger file, or more bytes in all, and the import is refused. */
   readonly import: { readonly maxFiles: Count; readonly maxFileBytes: Count; readonly maxTotalBytes: Count };
 }
@@ -596,6 +609,20 @@ const httpsUrlText: Codec<HttpsUrl> = refine(
 );
 
 const recordSettings = fields<RecordSettings>({ maxAutomatic: wire.count });
+
+/** A whole number no smaller than `least`. */
+function atLeast(least: number): Codec<number> {
+  return refine(
+    integer,
+    (value) => (value >= least ? ok(value) : err({ brand: 'Integer', expected: `a whole number of at least ${least}`, found: String(value) })),
+    (value) => value,
+  );
+}
+
+const turnSnapshots: Codec<TurnSnapshots> = tagged<TurnSnapshots, 'kind'>('kind', { Off: {}, EachTurn: {}, Interval: { minIntervalMs: atLeast(0) } });
+
+/** Retention keeps at least the newest snapshot as it is: the one a turn under way rewinds to. */
+const retention: Codec<Retention> = fields<Retention>({ keepRecent: atLeast(1), olderEveryMs: atLeast(0), maxBytes: atLeast(0) });
 const reportDestination = fields<ReportDestination>({ url: httpsUrlText, role: wire.roleName });
 const retrospectiveSettings = fields<RetrospectiveSettings>({ everyTurns: wire.count });
 
@@ -700,7 +727,12 @@ const runFields: FieldCodecs<RunSettings> = {
 
 const realmFields: FieldCodecs<RealmSettings> = {
   processKillGraceMs: wire.count,
-  filesystem: fields({ pageCacheBytes: wire.count, maxFileBytes: wire.count, maxLayerDepth: wire.count }),
+  filesystem: fields<FilesystemSettings>({
+    pageCacheBytes: wire.count,
+    maxFileBytes: wire.count,
+    maxLayerDepth: wire.count,
+    chunking: fields({ minBytes: wire.count, averageBytes: wire.count, maxBytes: wire.count }),
+  }),
   workingDirectory: wire.workspacePath,
   sandboxIdleStopMs: wire.count,
 };
@@ -734,7 +766,8 @@ const projectFields: FieldCodecs<ProjectSettings> = {
   instructionFiles: tagged<InstructionFiles, 'kind'>('kind', { None: {}, WalkUp: { names: nonEmptyList(instructionFileName), root: wire.workspacePath } }),
   promptTemplates: tagged<PromptTemplates, 'kind'>('kind', { None: {}, Directory: { path: wire.workspacePath } }),
   project: fields<ProjectConfig>({
-    turnSnapshots: oneOf(['On', 'Off']),
+    turnSnapshots,
+    retention,
     import: fields({ maxFiles: wire.count, maxFileBytes: wire.count, maxTotalBytes: wire.count }),
   }),
 };
@@ -1275,5 +1308,6 @@ export function agentParameters(config: Config, manifest: readonly ToolDescripto
     projectInstructions: instructionPaths(config),
     memory: config.memory,
     turnSnapshots: config.project.turnSnapshots,
+    retention: config.project.retention,
   };
 }

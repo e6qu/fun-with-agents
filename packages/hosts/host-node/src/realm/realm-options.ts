@@ -3,12 +3,14 @@
 
 import { fields, integer, list, string, tagged } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
+import type { Chunking } from '@fwa/workspace-core';
 
 export interface RealmOptions {
   readonly database: string;
   readonly pageCacheBytes: number;
   readonly maxFileBytes: number;
   readonly maxLayerDepth: number;
+  readonly chunking: Chunking;
   readonly stackBytes: number;
   readonly quickjsWasm: string;
   readonly python: { readonly kind: 'NoPython' } | { readonly kind: 'Pyodide'; readonly wasm: string; readonly stdlib: string; readonly lock: string };
@@ -33,6 +35,7 @@ export const realmOptions: Codec<RealmOptions> = fields<RealmOptions>({
   pageCacheBytes: integer,
   maxFileBytes: integer,
   maxLayerDepth: integer,
+  chunking: fields<Chunking>({ minBytes: integer, averageBytes: integer, maxBytes: integer }),
   stackBytes: integer,
   quickjsWasm: string,
   python: tagged<RealmOptions['python'], 'kind'>('kind', { NoPython: {}, Pyodide: { wasm: string, stdlib: string, lock: string } }),

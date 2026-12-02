@@ -47,11 +47,41 @@ function describeChanges(changes: readonly FileChange[]): string {
   return `${files.length} file${files.length === 1 ? '' : 's'} changed (${count('Added')} added, ${count('Modified')} modified, ${count('Removed')} removed)`;
 }
 
+/** A size as a person reads it: bytes below a KiB, then KiB, MiB and GiB to one decimal place. */
+export function describeBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KiB', 'MiB', 'GiB'];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value.toFixed(1)} ${units[unit] ?? 'GiB'}`;
+}
+
+/** A turn's snapshot as `fwa turns` shows it (6.3, 30.4). */
+function describeSnapshot(view: TurnView): string {
+  switch (view.snapshot.kind) {
+    case 'None':
+      return 'no snapshot';
+    case 'Held':
+      return `snapshot ${describeBytes(view.snapshot.bytes)}`;
+    case 'Compacted':
+      return 'compacted';
+    case 'Merged':
+      return 'merged';
+    case 'Gone':
+      return 'gone';
+  }
+}
+
 function describeTurn(view: TurnView): string {
   const opening = view.opening.replace(/\s+/g, ' ').trim();
   const said = opening.length > 60 ? `${opening.slice(0, 59)}…` : opening;
-  const changes = view.changes.ok ? describeChanges(view.changes.value) : `changes not known: ${view.changes.error}`;
-  return `${view.turn}\t${view.state === 'Undone' ? 'undone' : 'kept'}\t${new Date(view.at).toISOString()}\t${changes}\t${said}`;
+  const through = view.through > view.turn ? ` (with turns to ${view.through})` : '';
+  const changes = view.changes.ok ? `${describeChanges(view.changes.value)}${through}` : `changes not known: ${view.changes.error}`;
+  return `${view.turn}\t${view.state === 'Undone' ? 'undone' : 'kept'}\t${new Date(view.at).toISOString()}\t${describeSnapshot(view)}\t${changes}\t${said}`;
 }
 
 /** Runs one of the commands on a session that is open and at rest. Returns the exit code. */
@@ -117,8 +147,14 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
         return 0;
       }
       const turns = await project.turns();
-      if (turns.length === 0) process.stderr.write('# no turn was recorded with a snapshot; with project.turnSnapshots "On", each turn is, and can be rewound to\n');
+      if (turns.length === 0) process.stderr.write('# no turn was recorded\n');
       for (const view of turns) process.stdout.write(`${describeTurn(view)}\n`);
+      // Each size is what a snapshot holds beyond those before it, so together they are what the snapshots hold.
+      const held = turns.flatMap((view) => (view.snapshot.kind === 'Held' ? [view.snapshot.bytes] : []));
+      if (turns.length > 0) {
+        const total = held.reduce((sum, bytes) => sum + bytes, 0);
+        process.stdout.write(`# ${held.length} snapshot${held.length === 1 ? '' : 's'} held, ${describeBytes(total)} in all\n`);
+      }
       return 0;
     }
     case 'Rewind': {

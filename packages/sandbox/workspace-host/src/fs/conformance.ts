@@ -19,8 +19,25 @@ import {
   utf8Encode,
   WorkspacePath,
 } from '@fwa/core';
-import type { EntryInfo, FileChange, FilePatch, FsError, FsReply, NonEmptyArray, PathGuard, Payload, ReadRange, Sha256, SyncFsResult, WriteGuard, WriteMode } from '@fwa/core';
-import { CHUNK_SIZE, contentHash, subtreeFs } from '@fwa/workspace-core';
+import type {
+  EntryInfo,
+  FileChange,
+  FilePatch,
+  FsError,
+  FsReply,
+  NonEmptyArray,
+  PathGuard,
+  Payload,
+  ReadRange,
+  Retention,
+  Sha256,
+  SnapshotState,
+  SyncFsResult,
+  WriteGuard,
+  WriteMode,
+} from '@fwa/core';
+import { chunkLengths, contentHash, hashContent, subtreeFs } from '@fwa/workspace-core';
+import type { Chunking } from '@fwa/workspace-core';
 
 import type { BlockStore } from './block-store.ts';
 import { WorkspaceFs } from './workspace-fs.ts';
@@ -148,23 +165,42 @@ function pattern(length: number, seed: number): Uint8Array {
   return out;
 }
 
-/** The content hash as the contract defines it, computed independently of the store. */
-function expectedHash(bytes: Uint8Array): Sha256 {
-  const hashes: Sha256[] = [];
-  for (let start = 0; start < bytes.length; start += CHUNK_SIZE) {
-    hashes.push(hashBytes(bytes.subarray(start, Math.min(bytes.length, start + CHUNK_SIZE))));
+/** Small chunks, so that files of a few dozen KiB already have many. */
+const CHUNKING: Chunking = { minBytes: 1024, averageBytes: 4096, maxBytes: 16_384 };
+/** The largest chunk. */
+const MAX_CHUNK = CHUNKING.maxBytes;
+
+/** The content hash as the contract defines it, computed from the bytes alone. */
+function expectedHash(bytes: Uint8Array, chunking: Chunking = CHUNKING): Sha256 {
+  return hashContent(chunking, bytes);
+}
+
+/** How many distinct chunks hold all of these contents, cut with `chunking`. */
+function distinctChunksWith(chunking: Chunking, contents: readonly Uint8Array[]): number {
+  const hashes = new Set<Sha256>();
+  for (const content of contents) {
+    let start = 0;
+    for (const length of chunkLengths(chunking, content)) {
+      hashes.add(hashBytes(content.subarray(start, start + length)));
+      start += length;
+    }
   }
-  return contentHash(hashes);
+  return hashes.size;
+}
+
+function distinctChunks(...contents: readonly Uint8Array[]): number {
+  return distinctChunksWith(CHUNKING, contents);
 }
 
 interface Limits {
   readonly pageCacheBytes: number;
   readonly maxFileBytes: number;
   readonly maxLayerDepth: number;
+  readonly chunking: Chunking;
 }
 
 const MIB = 1024 * 1024;
-const ROOMY: Limits = { pageCacheBytes: 8 * MIB, maxFileBytes: 64 * MIB, maxLayerDepth: 16 };
+const ROOMY: Limits = { pageCacheBytes: 8 * MIB, maxFileBytes: 64 * MIB, maxLayerDepth: 16, chunking: CHUNKING };
 
 interface Fixture {
   readonly fs: WorkspaceFs;
@@ -232,6 +268,23 @@ function snapshot(fs: WorkspaceFs, layer: LayerId, label: string): { readonly se
   return expectReply(fs.handle({ kind: 'Snapshot', layer, label, key: nextKey() }), 'Snapshotted');
 }
 
+function retained(
+  fs: WorkspaceFs,
+  layer: LayerId,
+  retention: Retention,
+  key: string = nextKey(),
+): { readonly sealed: LayerId; readonly opened: LayerId } {
+  return expectReply(fs.handle({ kind: 'SnapshotRetained', layer, label: 'turn', key, retention }), 'Snapshotted');
+}
+
+function describe(fs: WorkspaceFs, layers: readonly LayerId[]): readonly SnapshotState[] {
+  const reply = expectReply(fs.handle({ kind: 'DescribeSnapshots', layers }), 'SnapshotsDescribed');
+  equal(reply.snapshots.map((snapshot_) => snapshot_.layer), layers, 'described layers');
+  return reply.snapshots.map((snapshot_) => snapshot_.state);
+}
+
+const HELD: SnapshotState['kind'] = 'Held';
+
 function fork(fs: WorkspaceFs, base: LayerId, label: string): LayerId {
   return expectReply(fs.handle({ kind: 'Fork', base, label, key: nextKey() }), 'Forked').opened;
 }
@@ -280,17 +333,61 @@ function chunkRows(store: BlockStore): number {
 }
 
 /** Every chunk's refcount equals the number of chunk-list rows that name it, and none is unreferenced. */
+function metaNumber(store: BlockStore, key: string): number {
+  return scalar(store, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = '${key}'`);
+}
+
+/** The tables of layout 3 (design 6.1 before content-defined chunks), to build an old store by hand. */
+const VERSION_3_SCHEMA: readonly string[] = [
+  `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID`,
+  `CREATE TABLE layers (id INTEGER PRIMARY KEY, public_id TEXT NOT NULL UNIQUE, parent_id INTEGER,
+     sealed INTEGER NOT NULL CHECK (sealed IN (0, 1)), label TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+  `CREATE INDEX layers_by_parent ON layers(parent_id)`,
+  `CREATE TABLE entries (layer_id INTEGER NOT NULL, path TEXT NOT NULL, parent TEXT NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('File', 'Directory')), mode INTEGER NOT NULL, size INTEGER NOT NULL,
+     mtime INTEGER NOT NULL, deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)), hash TEXT,
+     PRIMARY KEY (layer_id, path)) WITHOUT ROWID`,
+  `CREATE INDEX entries_by_parent ON entries(parent, path, layer_id)`,
+  `CREATE TABLE entry_chunks (layer_id INTEGER NOT NULL, path TEXT NOT NULL, seq INTEGER NOT NULL,
+     hash TEXT NOT NULL, PRIMARY KEY (layer_id, path, seq)) WITHOUT ROWID`,
+  `CREATE TABLE chunks (hash TEXT PRIMARY KEY, data BLOB NOT NULL, refcount INTEGER NOT NULL)`,
+  `CREATE TABLE replies (key TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('Snapshotted', 'Rewound', 'Forked')),
+     sealed TEXT, opened TEXT NOT NULL, dropped TEXT NOT NULL) WITHOUT ROWID`,
+  `CREATE TABLE shared_rewinds (key TEXT PRIMARY KEY, total INTEGER NOT NULL) WITHOUT ROWID`,
+  `CREATE TABLE shared_rewind_paths (key TEXT NOT NULL, seq INTEGER NOT NULL, path TEXT NOT NULL,
+     PRIMARY KEY (key, seq)) WITHOUT ROWID`,
+];
+
+const VERSION_3_CHUNK = 256 * 1024;
+
+/** Writes a file into a layout-3 store as that layout kept it: fixed 256 KiB chunks by number. */
+function putVersion3File(store: BlockStore, layer: number, path: string, bytes: Uint8Array, hash: 'Known' | 'Unknown'): void {
+  const hashes: Sha256[] = [];
+  for (let seq = 0; seq * VERSION_3_CHUNK < bytes.length; seq++) {
+    const data = bytes.subarray(seq * VERSION_3_CHUNK, Math.min(bytes.length, (seq + 1) * VERSION_3_CHUNK));
+    const chunk = hashBytes(data);
+    hashes.push(chunk);
+    if (store.prepare('UPDATE chunks SET refcount = refcount + 1 WHERE hash = ?').run([chunk]) === 0) {
+      store.prepare('INSERT INTO chunks (hash, data, refcount) VALUES (?, ?, 1)').run([chunk, data]);
+    }
+    store.prepare('INSERT INTO entry_chunks (layer_id, path, seq, hash) VALUES (?, ?, ?, ?)').run([layer, path, seq, chunk]);
+  }
+  store
+    .prepare('INSERT INTO entries (layer_id, path, parent, kind, mode, size, mtime, deleted, hash) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)')
+    .run([layer, path, '/', 'File', 0o644, bytes.length, 1_700_000_000_000, hash === 'Known' ? contentHash(hashes) : null]);
+}
+
 function checkRefcounts(store: BlockStore): void {
   const wrong = scalar(
     store,
     `SELECT COUNT(*) FROM chunks
-     WHERE refcount <> (SELECT COUNT(*) FROM entry_chunks WHERE entry_chunks.hash = chunks.hash)`,
+     WHERE refcount <> (SELECT COUNT(*) FROM file_chunks WHERE file_chunks.hash = chunks.hash)`,
   );
   equal(wrong, 0, 'chunks whose refcount differs from their references');
   equal(scalar(store, 'SELECT COUNT(*) FROM chunks WHERE refcount < 1'), 0, 'unreferenced chunks');
   const dangling = scalar(
     store,
-    'SELECT COUNT(*) FROM entry_chunks WHERE hash NOT IN (SELECT hash FROM chunks)',
+    'SELECT COUNT(*) FROM file_chunks WHERE hash NOT IN (SELECT hash FROM chunks)',
   );
   equal(dangling, 0, 'chunk references without a chunk');
 }
@@ -1041,47 +1138,68 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
 
   add('identical content is stored once and released when unreferenced', () => {
     const { fs, root, store } = start(makeStore, ROOMY);
-    const body = pattern(CHUNK_SIZE + 1000, 3);
+    const body = pattern(5 * MAX_CHUNK, 3);
     const writeBinary = (path: string, bytes: Uint8Array): void => {
       expectReply(fs.handle({ kind: 'Write', layer: root, path: p(path), content: binaryPayload(bytes), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } }), 'Written');
     };
     writeBinary('/one', body);
-    equal(chunkRows(store), 2, 'chunks for one file');
+    const chunks = distinctChunks(body);
+    check(chunks > 2, `the file is cut into chunks (${chunks})`);
+    equal(chunkRows(store), chunks, 'chunks for one file');
     writeBinary('/two', body);
-    equal(chunkRows(store), 2, 'a second copy adds no chunk');
-    equal(scalar(store, 'SELECT MIN(refcount) FROM chunks'), 2, 'both chunks are referenced twice');
+    equal(chunkRows(store), chunks, 'a second copy adds no chunk');
+    equal(scalar(store, 'SELECT MIN(refcount) FROM chunks'), 2, 'every chunk is referenced twice');
     const changed = body.slice();
-    changed[CHUNK_SIZE + 5] = (changed[CHUNK_SIZE + 5] ?? 0) ^ 1;
+    changed[body.length - 5] = (changed[body.length - 5] ?? 0) ^ 1;
     writeBinary('/two', changed);
-    equal(chunkRows(store), 3, 'changing the tail adds one chunk');
-    equal(scalar(store, 'SELECT MAX(refcount) FROM chunks'), 2, 'the shared first chunk stays shared');
+    equal(chunkRows(store), distinctChunks(body, changed), 'changing the tail adds only the chunks around it');
+    check(distinctChunks(body, changed) - chunks <= 2, 'at most two new chunks');
+    equal(scalar(store, 'SELECT MAX(refcount) FROM chunks'), 2, 'the shared chunks stay shared');
     checkRefcounts(store);
     expectReply(fs.handle({ kind: 'Remove', layer: root, path: p('/one'), recursive: false }), 'Removed');
-    equal(chunkRows(store), 2, 'chunks after removing one file');
+    equal(chunkRows(store), distinctChunks(changed), 'chunks after removing one file');
     writeBinary('/two', Uint8Array.of(1, 2, 3));
     equal(chunkRows(store), 1, 'overwriting releases the old chunks');
     expectReply(fs.handle({ kind: 'Remove', layer: root, path: p('/two'), recursive: false }), 'Removed');
     equal(chunkRows(store), 0, 'no file, no chunk');
-    equal(scalar(store, 'SELECT COUNT(*) FROM entry_chunks'), 0, 'no chunk list rows either');
+    equal(scalar(store, 'SELECT COUNT(*) FROM file_chunks'), 0, 'no chunk list rows either');
   });
 
-  add('a copy-on-write change to a large file stores only the changed chunk', () => {
+  add('a copy-on-write change to a large file stores only the chunks around the change', () => {
     const { fs, root, store } = start(makeStore, ROOMY);
     const view = fs.view(root);
-    const body = pattern(4 * CHUNK_SIZE, 11);
+    const body = pattern(8 * MAX_CHUNK, 11);
     value(view.create(p('/big'), 0o644));
     value(view.write(p('/big'), 0, body));
     view.commit();
-    equal(chunkRows(store), 4, 'chunks');
+    equal(chunkRows(store), distinctChunks(body), 'chunks');
     const top = snapshot(fs, root, 's').opened;
-    value(fs.view(top).write(p('/big'), 2 * CHUNK_SIZE + 10, Uint8Array.of(9, 9, 9)));
+    const at = 4 * MAX_CHUNK + 10;
+    value(fs.view(top).write(p('/big'), at, Uint8Array.of(9, 9, 9)));
     fs.view(top).commit();
-    equal(chunkRows(store), 5, 'one more chunk for the change');
     const expected = body.slice();
-    expected.set([9, 9, 9], 2 * CHUNK_SIZE + 10);
+    expected.set([9, 9, 9], at);
+    equal(chunkRows(store), distinctChunks(body, expected), 'only the new chunks are added');
+    check(chunkRows(store) - distinctChunks(body) <= 2, 'one or two chunks for a three-byte change');
     equal(stat(fs, top, '/big').content, { kind: 'FileContent', hash: expectedHash(expected) }, 'changed hash');
     equal(stat(fs, root, '/big').content, { kind: 'FileContent', hash: expectedHash(body) }, 'snapshot hash');
-    equal(value(fs.view(root).read(p('/big'), 2 * CHUNK_SIZE + 8, 6)), body.subarray(2 * CHUNK_SIZE + 8, 2 * CHUNK_SIZE + 14), 'snapshot bytes');
+    equal(value(fs.view(root).read(p('/big'), at - 2, 6)), body.subarray(at - 2, at + 4), 'snapshot bytes');
+    checkRefcounts(store);
+  });
+
+  add('inserting a line moves the bytes after it but stores only the chunks around it', () => {
+    const { fs, root, store } = start(makeStore, ROOMY);
+    const lines: string[] = [];
+    for (let i = 0; i < 4000; i++) lines.push(`line ${i}: ${'abcdefghij'.slice(0, i % 10)} ${i * 7919}`);
+    const before = lines.join('\n');
+    put(fs, root, '/text', before);
+    const chunksBefore = chunkRows(store);
+    const top = snapshot(fs, root, 's').opened;
+    lines.splice(2000, 0, 'an inserted line');
+    const after = lines.join('\n');
+    put(fs, top, '/text', after);
+    equal(chunkRows(store), distinctChunks(utf8Encode(before), utf8Encode(after)), 'chunks of both versions');
+    check(chunkRows(store) - chunksBefore <= 3, `${chunkRows(store) - chunksBefore} new chunks for one inserted line`);
     checkRefcounts(store);
   });
 
@@ -1107,19 +1225,19 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     const info = value(view.stat(path));
     equal([info.size, info.mode], [size, 0o600], 'size and mode');
     equal(info.content, { kind: 'FileContent', hash: expectedHash(body) }, 'content hash');
-    for (const [offset, length] of [[0, 10], [CHUNK_SIZE - 3, 7], [3 * CHUNK_SIZE + 17, 2 * CHUNK_SIZE], [size - 5, 5], [size - 5, 500], [size, 10], [size + 10, 10]]) {
+    for (const [offset, length] of [[0, 10], [MAX_CHUNK - 3, 7], [3 * MAX_CHUNK + 17, 2 * MAX_CHUNK], [size - 5, 5], [size - 5, 500], [size, 10], [size + 10, 10]]) {
       const from = offset ?? 0;
       const want = body.subarray(from, Math.min(size, from + (length ?? 0)));
       equal(value(view.read(path, from, length ?? 0)), want, `read ${length} at ${offset}`);
     }
-    // Overwrite across a chunk boundary, and one whole chunk in place.
+    // Overwrite a small run, and a run as long as the largest chunk, in place.
     const patch = pattern(1000, 5);
-    value(view.write(path, 2 * CHUNK_SIZE - 400, patch));
-    body.set(patch, 2 * CHUNK_SIZE - 400);
-    const chunk = pattern(CHUNK_SIZE, 6);
-    value(view.write(path, 7 * CHUNK_SIZE, chunk));
-    body.set(chunk, 7 * CHUNK_SIZE);
-    equal(value(view.read(path, 2 * CHUNK_SIZE - 500, 1200)), body.subarray(2 * CHUNK_SIZE - 500, 2 * CHUNK_SIZE + 700), 'patched bytes');
+    value(view.write(path, 2 * MAX_CHUNK - 400, patch));
+    body.set(patch, 2 * MAX_CHUNK - 400);
+    const chunk = pattern(MAX_CHUNK, 6);
+    value(view.write(path, 7 * MAX_CHUNK, chunk));
+    body.set(chunk, 7 * MAX_CHUNK);
+    equal(value(view.read(path, 2 * MAX_CHUNK - 500, 1200)), body.subarray(2 * MAX_CHUNK - 500, 2 * MAX_CHUNK + 700), 'patched bytes');
     equal(value(view.stat(path)).content, { kind: 'FileContent', hash: expectedHash(body) }, 'hash after patches');
     // The same bytes through the typed request.
     const whole = expectReply(read(fs, root, '/big.bin'), 'ReadDone');
@@ -1134,24 +1252,25 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
   });
 
   add('SyncFs writes past the end fill with zeros and truncate resizes', () => {
-    const { fs, root, store } = start(makeStore, { ...ROOMY, pageCacheBytes: 2 * CHUNK_SIZE });
+    const { fs, root, store } = start(makeStore, { ...ROOMY, pageCacheBytes: 4 * MAX_CHUNK });
     const view = fs.view(root);
     const path = p('/sparse');
     value(view.create(path, 0o644));
     value(view.write(path, 0, Uint8Array.of(1, 2, 3)));
-    const far = 3 * CHUNK_SIZE + 100;
+    const far = 3 * MAX_CHUNK + 100;
     equal(value(view.write(path, far, Uint8Array.of(7, 8))), far + 2, 'size after a write past the end');
     const expected = new Uint8Array(far + 2);
     expected.set([1, 2, 3], 0);
     expected.set([7, 8], far);
     equal(value(view.read(path, 0, far + 2)), expected, 'gap reads as zeros');
     equal(value(view.stat(path)).content, { kind: 'FileContent', hash: expectedHash(expected) }, 'hash of the sparse file');
-    equal(chunkRows(store), 3, 'the zero chunks in the gap are one chunk');
+    equal(chunkRows(store), distinctChunks(expected), 'the chunks of the zeros in the gap are stored once');
+    check(chunkRows(store) < chunkLengths(CHUNKING, expected).length, 'zeros cut at the maximum make equal chunks');
 
-    equal(value(view.truncate(path, CHUNK_SIZE + 10)), CHUNK_SIZE + 10, 'shrunk');
-    equal(value(view.read(path, 0, far)), expected.subarray(0, CHUNK_SIZE + 10), 'content after shrinking');
-    equal(value(view.truncate(path, 2 * CHUNK_SIZE + 5)), 2 * CHUNK_SIZE + 5, 'grown');
-    const grown = new Uint8Array(2 * CHUNK_SIZE + 5);
+    equal(value(view.truncate(path, MAX_CHUNK + 10)), MAX_CHUNK + 10, 'shrunk');
+    equal(value(view.read(path, 0, far)), expected.subarray(0, MAX_CHUNK + 10), 'content after shrinking');
+    equal(value(view.truncate(path, 2 * MAX_CHUNK + 5)), 2 * MAX_CHUNK + 5, 'grown');
+    const grown = new Uint8Array(2 * MAX_CHUNK + 5);
     grown.set([1, 2, 3], 0);
     equal(value(view.read(path, 0, far)), grown, 'content after growing');
     equal(value(view.stat(path)).content, { kind: 'FileContent', hash: expectedHash(grown) }, 'hash after resizing');
@@ -1166,7 +1285,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
   });
 
   add('random SyncFs writes, truncates and snapshots agree with a model', () => {
-    const { fs, root, store } = start(makeStore, { ...ROOMY, pageCacheBytes: 3 * CHUNK_SIZE });
+    const { fs, root, store } = start(makeStore, { ...ROOMY, pageCacheBytes: 4 * MAX_CHUNK });
     let state = 20240601;
     const random = (below: number): number => {
       state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
@@ -1179,9 +1298,10 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
       value(fs.view(layer).create(p(name), 0o644));
       model.set(name, new Uint8Array(0));
     }
-    const maxSize = 5 * CHUNK_SIZE;
-    // Offsets and sizes cluster around chunk boundaries, where the mistakes would be.
-    const near = (): number => Math.max(0, random(5) * CHUNK_SIZE + random(7) - 3 + (random(3) === 0 ? random(CHUNK_SIZE) : 0));
+    const maxSize = 5 * MAX_CHUNK;
+    // Offsets and sizes cluster around multiples of the largest chunk and the minimum past them, where the mistakes would be.
+    const near = (): number =>
+      Math.max(0, random(5) * MAX_CHUNK + (random(2) === 0 ? CHUNKING.minBytes : 0) + random(7) - 3 + (random(3) === 0 ? random(MAX_CHUNK) : 0));
     for (let step = 0; step < 160; step++) {
       const name = names[random(names.length)] ?? '/r0';
       const path = p(name);
@@ -1190,7 +1310,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
       const action = random(10);
       if (action < 5) {
         const offset = Math.min(near(), maxSize - 1);
-        const length = Math.min(maxSize - offset, random(4) === 0 ? random(2 * CHUNK_SIZE) : random(5000));
+        const length = Math.min(maxSize - offset, random(4) === 0 ? random(2 * MAX_CHUNK) : random(5000));
         const data = pattern(length, step + 1);
         const expectedSize = length === 0 ? current.length : Math.max(current.length, offset + length);
         equal(value(view.write(path, offset, data)), expectedSize, `step ${step}: size after write`);
@@ -1206,7 +1326,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
         model.set(name, next);
       } else if (action < 8) {
         const offset = near();
-        const length = random(CHUNK_SIZE + 100);
+        const length = random(MAX_CHUNK + 100);
         const want = current.subarray(Math.min(offset, current.length), Math.min(current.length, offset + length));
         equal(value(view.read(path, offset, length)), want, `step ${step}: read ${length} at ${offset}`);
       } else if (action < 9) {
@@ -1225,7 +1345,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
       equal(expectReply(read(fs, layer, name), 'ReadDone').content.bytes, want, `final content of ${name}`);
       equal(stat(fs, layer, name).content, { kind: 'FileContent', hash: expectedHash(want) }, `final hash of ${name}`);
     }
-    check(fs.cacheStats().highWaterBytes <= 3 * CHUNK_SIZE, 'the cache stayed within its limit');
+    check(fs.cacheStats().highWaterBytes <= 4 * MAX_CHUNK, 'the cache stayed within its limit');
     checkRefcounts(store);
   });
 
@@ -1351,6 +1471,164 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     check(openFailed, 'open on an empty database throws');
   });
 
+  // ---- snapshots kept and merged (6.3)
+
+  add('a retained snapshot thins the older snapshots, keeps the newest, and is done once under its key', () => {
+    const { fs, root, store } = start(makeStore, ROOMY);
+    // Every snapshot is within the stretch of the one kept before it, so thinning keeps only the oldest older one.
+    const retention: Retention = { keepRecent: 2, olderEveryMs: 1_000_000_000, maxBytes: 1_000_000_000 };
+    let layer = root;
+    const sealed: LayerId[] = [];
+    const keys: string[] = [];
+    for (let turn = 0; turn < 7; turn++) {
+      put(fs, layer, `/f${turn}`, `v${turn}`);
+      keys.push(nextKey());
+      const reply = retained(fs, layer, retention, keys[turn]);
+      sealed.push(reply.sealed);
+      layer = reply.opened;
+    }
+    // The first sealed layer is the base, which is no snapshot to merge.
+    equal(
+      describe(fs, sealed).map((state) => state.kind),
+      [HELD, HELD, 'Compacted', 'Compacted', 'Compacted', HELD, HELD],
+      'the oldest older snapshot and the two newest are kept',
+    );
+    for (let turn = 0; turn < 7; turn++) equal(readText(fs, layer, `/f${turn}`), `v${turn}`, `/f${turn} at the top`);
+    const kept = sealed[1] ?? fail('no snapshot');
+    equal([exists(fs, kept, '/f1'), exists(fs, kept, '/f2')], [true, false], 'a kept snapshot shows what it held');
+    const before = fs.layers().length;
+    const again = retained(fs, sealed[6] ?? fail('no snapshot'), retention, keys[6]);
+    equal(again, { kind: 'Snapshotted', sealed: sealed[6], opened: layer }, 'asked again, the same answer');
+    equal(fs.layers().length, before, 'and nothing more is done');
+    equal(scalar(store, 'SELECT COUNT(*) FROM compactions'), 7, 'one compaction recorded for each snapshot');
+    equal(scalar(store, 'SELECT SUM(merged) FROM compactions'), 3, 'three snapshots merged in all');
+    const rewound = expectReply(fs.handle({ kind: 'Rewind', layer, to: kept, key: nextKey() }), 'Rewound');
+    equal([exists(fs, rewound.opened, '/f1'), exists(fs, rewound.opened, '/f2')], [true, false], 'a kept snapshot can be rewound to');
+    checkRefcounts(store);
+  });
+
+  add('the size bound merges the oldest snapshots and frees the chunks only they held', () => {
+    const { fs, root, store } = start(makeStore, ROOMY);
+    const size = 4 * MAX_CHUNK;
+    const retention: Retention = { keepRecent: 1, olderEveryMs: 0, maxBytes: Math.floor(2.5 * size) };
+    let layer = root;
+    const sealed: LayerId[] = [];
+    const versions: Uint8Array[] = [];
+    for (let turn = 0; turn < 7; turn++) {
+      const body = pattern(size, 100 + turn);
+      versions.push(body);
+      expectReply(fs.handle({ kind: 'Write', layer, path: p('/big'), content: binaryPayload(body), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } }), 'Written');
+      const reply = retained(fs, layer, retention);
+      sealed.push(reply.sealed);
+      layer = reply.opened;
+    }
+    const states = describe(fs, sealed);
+    equal(
+      states.map((state) => state.kind),
+      [HELD, 'Compacted', 'Compacted', 'Compacted', 'Compacted', HELD, HELD],
+      'the oldest go until what is held fits',
+    );
+    equal(states[5], { kind: 'Held', bytes: size }, 'a kept snapshot holds its own version');
+    equal(
+      chunkRows(store),
+      distinctChunksWith(CHUNKING, [versions[0] ?? fail('v0'), versions[5] ?? fail('v5'), versions[6] ?? fail('v6')]),
+      'only the chunks of the base and the kept snapshots remain',
+    );
+    equal(value(fs.view(layer).read(p('/big'), 0, size)), versions[6], 'the top shows the newest');
+    checkRefcounts(store);
+  });
+
+  add('a snapshot another layer forks from is not merged, and each snapshot says what became of it', () => {
+    const { fs, root } = start(makeStore, ROOMY);
+    const thinAll: Retention = { keepRecent: 1, olderEveryMs: 1_000_000_000, maxBytes: 1_000_000_000 };
+    let layer = root;
+    const sealed: LayerId[] = [];
+    for (let turn = 0; turn < 4; turn++) {
+      put(fs, layer, `/f${turn}`, `v${turn}`);
+      const reply = retained(fs, layer, thinAll);
+      sealed.push(reply.sealed);
+      layer = reply.opened;
+      if (turn === 2) fork(fs, reply.sealed, 'side');
+    }
+    // Without the fork, thinning would merge the third snapshot into the fourth.
+    equal(describe(fs, sealed).map((state) => state.kind), [HELD, HELD, HELD, HELD], 'the forked-from snapshot stays');
+    expectReply(fs.handle({ kind: 'Rewind', layer, to: sealed[2] ?? fail('no snapshot'), key: nextKey() }), 'Rewound');
+    equal(describe(fs, [sealed[3] ?? fail('no snapshot')]), [{ kind: 'Gone' }], 'a snapshot a rewind dropped is gone');
+    // Past the depth cap, plain snapshots are squashed: that is not retention, and says so.
+    const capped = start(makeStore, { ...ROOMY, maxLayerDepth: 3 });
+    let top = capped.root;
+    const plain: LayerId[] = [];
+    for (let turn = 0; turn < 4; turn++) {
+      put(capped.fs, top, `/g${turn}`, `w${turn}`);
+      const reply = snapshot(capped.fs, top, `plain-${turn}`);
+      plain.push(reply.sealed);
+      top = reply.opened;
+    }
+    check(describe(capped.fs, plain).some((state) => state.kind === 'Merged'), 'a layer squashed by the depth cap is merged');
+  });
+
+  add('a store chunked with other lengths is chunked again when it is opened', () => {
+    const fixture = start(makeStore, ROOMY);
+    const { fs, root } = fixture;
+    const body = pattern(6 * MAX_CHUNK + 123, 21);
+    expectReply(fs.handle({ kind: 'Write', layer: root, path: p('/big'), content: binaryPayload(body), mode: 'Create', guard: { kind: 'Unguarded' } }), 'Written');
+    put(fs, root, '/small', 'small');
+    const top = snapshot(fs, root, 's').opened;
+    const changed = body.slice();
+    changed[100] = 7;
+    expectReply(fs.handle({ kind: 'Write', layer: top, path: p('/big'), content: binaryPayload(changed), mode: 'Overwrite', guard: { kind: 'Unguarded' } }), 'Written');
+    const other: Chunking = { minBytes: 2048, averageBytes: 8192, maxBytes: 32_768 };
+    const second = fixture.reopen();
+    const reopened = WorkspaceFs.open({ ...fixture.optionsFor(second), chunking: other });
+    equal(value(reopened.view(root).read(p('/big'), 0, body.length)), body, 'the old version');
+    equal(value(reopened.view(top).read(p('/big'), 0, body.length)), changed, 'the new version');
+    equal(stat(reopened, root, '/big').content, { kind: 'FileContent', hash: expectedHash(body, other) }, 'hash under the new lengths');
+    equal(stat(reopened, top, '/big').content, { kind: 'FileContent', hash: expectedHash(changed, other) }, 'hash of the change');
+    equal(readText(reopened, top, '/small'), 'small', 'a file of one chunk');
+    equal(chunkRows(second), distinctChunksWith(other, [body, changed, utf8Encode('small')]), 'the chunks of the new lengths, shared');
+    equal([metaNumber(second, 'chunk_min_bytes'), metaNumber(second, 'chunk_average_bytes'), metaNumber(second, 'chunk_max_bytes')], [2048, 8192, 32_768], 'meta');
+    checkRefcounts(second);
+  });
+
+  add('a store of layout 3 opens: every file is chunked again and its content hash recomputed', () => {
+    const fixture = start(makeStore, ROOMY);
+    const old = makeStore();
+    const store = old.store;
+    for (const statement of VERSION_3_SCHEMA) store.exec(statement);
+    store.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', '3'), ('chunk_size', '262144')").run([]);
+    store.prepare("INSERT INTO layers (id, public_id, parent_id, sealed, label, created_at) VALUES (1, 'old-root', NULL, 1, 'root', 1)").run([]);
+    store.prepare("INSERT INTO layers (id, public_id, parent_id, sealed, label, created_at) VALUES (2, 'old-top', 1, 0, 'top', 2)").run([]);
+    store
+      .prepare("INSERT INTO entries (layer_id, path, parent, kind, mode, size, mtime, deleted, hash) VALUES (1, '/', '', 'Directory', 493, 0, 1, 0, NULL)")
+      .run([]);
+    const body = pattern(2 * VERSION_3_CHUNK + 5000, 31);
+    const changed = body.slice();
+    changed[VERSION_3_CHUNK + 10] = (changed[VERSION_3_CHUNK + 10] ?? 0) ^ 1;
+    putVersion3File(store, 1, '/data', body, 'Known');
+    putVersion3File(store, 2, '/data', changed, 'Unknown');
+    putVersion3File(store, 2, '/note', utf8Encode('a note'), 'Known');
+    store.commit();
+    const opened = WorkspaceFs.open(fixture.optionsFor(old.reopen()));
+    const oldRoot = layerId('old-root');
+    const oldTop = layerId('old-top');
+    equal(opened.layers().map((layer) => [layer.id, layer.sealed]), [[oldRoot, true], [oldTop, false]], 'layers');
+    equal(value(opened.view(oldRoot).read(p('/data'), 0, body.length)), body, 'the old version');
+    equal(value(opened.view(oldTop).read(p('/data'), 0, body.length)), changed, 'the new version');
+    equal(stat(opened, oldRoot, '/data').content, { kind: 'FileContent', hash: expectedHash(body) }, 'hash recomputed');
+    equal(stat(opened, oldTop, '/data').content, { kind: 'FileContent', hash: expectedHash(changed) }, 'hash computed');
+    equal(readText(opened, oldTop, '/note'), 'a note', 'a small file');
+    put(opened, oldTop, '/after', 'ok');
+    const next = snapshot(opened, oldTop, 'after the upgrade');
+    equal(readText(opened, next.opened, '/after'), 'ok', 'the upgraded store works');
+    // Read back through a connection of its own only once every write is done: on OPFS a second open connection
+    // can hold the file's lock, and a write through the first would then be refused as busy.
+    const reread = old.reopen();
+    equal(chunkRows(reread), distinctChunks(body, changed, utf8Encode('a note'), utf8Encode('ok')), 'the chunks of the new layout, shared');
+    equal(scalar(reread, 'SELECT COUNT(*) FROM entry_chunks'), 0, 'nothing is left in the old chunk list');
+    equal(metaNumber(reread, 'schema_version'), 4, 'the layout version is raised');
+    checkRefcounts(reread);
+  });
+
   add('options are checked when the workspace is made', () => {
     const attempt = (limits: Limits): boolean => {
       try {
@@ -1360,10 +1638,15 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
       }
       return true;
     };
-    check(!attempt({ ...ROOMY, pageCacheBytes: CHUNK_SIZE }), 'a cache smaller than two chunks is refused');
+    check(!attempt({ ...ROOMY, pageCacheBytes: 4 * MAX_CHUNK - 1 }), 'a cache smaller than four of the largest chunks is refused');
     check(!attempt({ ...ROOMY, maxLayerDepth: 1 }), 'a layer depth below 2 is refused');
     check(!attempt({ ...ROOMY, maxFileBytes: -1 }), 'a negative file limit is refused');
-    check(attempt({ pageCacheBytes: 2 * CHUNK_SIZE, maxFileBytes: 0, maxLayerDepth: 2 }), 'the smallest valid options are accepted');
+    check(!attempt({ ...ROOMY, chunking: { ...CHUNKING, averageBytes: 3000 } }), 'an average chunk that is not a power of two is refused');
+    check(!attempt({ ...ROOMY, chunking: { ...CHUNKING, minBytes: CHUNKING.maxBytes } }), 'a minimum above the average is refused');
+    check(
+      attempt({ pageCacheBytes: 4 * MAX_CHUNK, maxFileBytes: 0, maxLayerDepth: 2, chunking: CHUNKING }),
+      'the smallest valid options are accepted',
+    );
   });
 
   return cases;
