@@ -34,6 +34,7 @@ interface InPageElement {
   getAttribute(name: string): string | null;
   querySelector(selector: string): InPageElement | null;
   matches(selector: string): boolean;
+  getAnimations(): readonly { readonly playState: string }[];
 }
 
 /** The page, as the functions run in it see it. They are functions, not strings: the page's policy allows no `eval`. */
@@ -555,6 +556,8 @@ test('32.3: a rewind and a stop are asked about in a dialog that gives the focus
   await page.keyboard.press('Enter');
   await page.waitForSelector('dialog[open]', { timeout: WAIT_MS });
   assert.equal((await focused(page)).text, 'Keep the turns', 'the dialog opens on the choice that changes nothing');
+  // The dialog fades in; its colours are checked once it has.
+  await page.waitForFunction(() => (globalThis as unknown as InPage).document.body.querySelector('dialog[open]')?.getAnimations().every((animation) => animation.playState === 'finished') === true, undefined, { timeout: WAIT_MS });
   await noViolations(page, 'the rewind dialog', 'light');
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelectorAll('dialog[open]').length === 0, undefined, { timeout: WAIT_MS });
