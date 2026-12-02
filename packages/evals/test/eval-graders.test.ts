@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decideGrader, decideOutcome, decideReplay, measureRun } from '../protected/harness/index.ts';
+import { assembleJudgeRequest } from '@fwa/core';
+import type { ModelProvider } from '@fwa/runtime';
+import { decideGrader, decideOutcome, decideReplay, judgeOn, measureRun } from '../protected/harness/index.ts';
 import type { Grader, Observation } from '../protected/harness/index.ts';
-import { EVENT, agentLog, graders } from './eval-support.ts';
+import { scriptedProvider } from '../src/index.ts';
+import { EVENT, agentLog, config, graders } from './eval-support.ts';
+import { offline } from './support.ts';
 
 const usage = (input: number, output: number, cacheRead = 0, cacheWrite = 0) => ({ input, output, cacheRead, cacheWrite });
 
@@ -135,4 +139,27 @@ test('17.1: a regression case passes when the core produced exactly the expected
     assert.equal(decided.kind, 'Failed', `${produced.join(', ') || 'no event'} is not what was expected`);
   }
   assert.deepEqual(decideReplay(expect, { ok: false, error: 'the core faulted: boom' }), { kind: 'Failed', reasons: [{ kind: 'ReplayFailed', detail: 'the core faulted: boom' }] });
+});
+
+test('17.2: the judge of each run sends idempotency keys of its own, so a vendor that remembers a key never answers one run with the judgment of another', async () => {
+  const keys: string[] = [];
+  const scripted = scriptedProvider('anthropic', []).provider;
+  const recording: ModelProvider = {
+    name: 'anthropic',
+    call: (request, options) => {
+      keys.push(options.idempotencyKey);
+      return scripted.call(request, options);
+    },
+  };
+  const made = config();
+  const model = made.roles.find((role) => role.name === made.acceptanceJudge.role)?.model;
+  assert.ok(model !== undefined && model.provider === 'anthropic');
+  const request = assembleJudgeRequest({ model, objective: 'Write hello.', name: 'judged', criterion: 'It says hello.', answer: 'hello', files: [] });
+  // Two runs of the same task under the same arm, as each side of a proposal makes them: two calls each.
+  for (const run of ['write-hello-baseline-1.side-a', 'write-hello-baseline-1.side-b']) {
+    const judge = judgeOn([recording], () => offline, 60_000, run);
+    for (let call = 0; call < 2; call++) assert.ok((await judge(request)).ok);
+  }
+  assert.equal(keys.length, 4);
+  assert.equal(new Set(keys).size, 4, keys.join(', '));
 });

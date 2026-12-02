@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { usageCost } from '@fwa/core';
@@ -83,7 +83,7 @@ test('17.1, 17.2: each task is run in a fresh session the configured number of t
 
   // A fresh session per run, and the copy that was graded beside it.
   for (const label of ['write-hello-baseline-1', 'write-hello-baseline-2', 'write-wrong-baseline-1', 'write-wrong-baseline-2']) {
-    assert.ok(existsSync(join(options.workDirectory, 'sessions', label, 'session.sqlite')), `${label} has a session of its own`);
+    assert.ok(existsSync(join(options.workDirectory, 'sessions', label, 'session', 'session.sqlite')), `${label} has a session of its own`);
     assert.ok(existsSync(join(options.workDirectory, 'graded', label, 'session.sqlite')));
     // The agent's process is handed the task and never its graders.
     const request = readFileSync(join(options.workDirectory, 'requests', `${label}.request.json`), 'utf8');
@@ -103,6 +103,23 @@ test('17.1, 17.2: each task is run in a fresh session the configured number of t
   // An evaluation does not start over a directory that holds earlier sessions.
   await assert.rejects(runEvaluation({ ...again, workDirectory: options.workDirectory }), /is not empty: every evaluation starts in an empty one/);
   assert.equal(readFileSync(options.resultsFile, 'utf8'), after, 'a refused evaluation writes nothing');
+});
+
+test('X12, 17.2: once a run has ended, its request and its session are closed to the user the agent runs as, so a later run cannot read a held-out prompt from them', async () => {
+  const options = evaluation(suiteOf([hello, wrong], { 'write-hello': [helloRun], 'write-wrong': [wrongRun] }));
+  const end = await runEvaluation(options);
+  assert.deepEqual(end.records.map((record) => record.task), ['write-hello', 'write-wrong']);
+  const mode = (...path: string[]): number => statSync(join(options.workDirectory, ...path)).mode & 0o7777;
+  // A request, and a run's directory, can be entered by name and not listed; once the run has ended, only the harness can
+  // read the request or enter the directory that holds the session.
+  assert.equal(mode('requests'), 0o711);
+  assert.equal(mode('sessions'), 0o711);
+  for (const label of ['write-hello-baseline-1', 'write-wrong-baseline-1']) {
+    assert.equal(mode('requests', `${label}.request.json`), 0o600, label);
+    assert.equal(mode('sessions', label), 0o700, label);
+    assert.ok(existsSync(join(options.workDirectory, 'sessions', label, 'session', 'session.sqlite')));
+  }
+  assert.equal(mode('graded'), 0o700);
 });
 
 test('17.2: a run whose process fails is recorded as failed, and the evaluation goes on', async () => {
@@ -191,7 +208,7 @@ test('17.1: a regression case is made from a recorded session and replayed on th
 
   const real = loadSuite(repositorySuite(repository)).cases.find((kase) => kase.id === 'stopped-by-turn-bound-takes-next-message');
   assert.ok(real !== undefined, 'the suite holds the case of the fixed bug');
-  const session = join(recording.workDirectory, 'sessions', 'reads-forever-baseline-1');
+  const session = join(recording.workDirectory, 'sessions', 'reads-forever-baseline-1', 'session');
   const replayable = real.bug.reproduction.value;
   assert.ok(replayable.kind === 'CoreMessage');
   const reproducedAt = (foldThrough: number) => ({ ...real.bug, reproduction: { ...real.bug.reproduction, value: { ...replayable, foldThrough } } });

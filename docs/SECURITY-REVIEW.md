@@ -436,7 +436,7 @@ from a program. The host's own writes there (the installer, git's records,
 offloaded output) pass through neither. Test: `evals/test/site-packages.test.ts`.
 Commit `271cd32`.
 
-#### W3. A candidate can send held-out prompts back to the agent through its own metrics (medium, fixed in the main by the owner's decision)
+#### W3. A candidate can send held-out prompts back to the agent through its own metrics (medium, fixed in the main by the owner's decision; one path open)
 
 **The attack.** 17.2 hands a held-out task's prompts to the candidate's process
 and rests their secrecy on that process having no network. But the verdict comes
@@ -468,6 +468,25 @@ held-out regression is described by its metric's name with no numbers
 people. What is left: one bit per evaluation (accepted or not), the metric's name
 when one regresses, and the count of held-out runs when there are too few, which the
 harness counts and the candidate does not write.
+
+**A second path, found in the third review (2026-12-02).** The development numbers
+can carry a held-out prompt too, if a development run can read one. Both sides of a
+proposal run as the same user, the base first and its held-out runs before the
+candidate's development runs, and what the base side left was readable by that user:
+each run's request file (the prompts), its session (the prompts and the answers) and,
+on a Local machine, the result logs (why each held-out run failed). Fixed in the
+harness: once a run has ended, its request file is readable by the harness alone, its
+session is moved into a directory only the harness can enter, the request directory
+can no longer be listed, and a proposal's result logs are in a directory of the
+harness's own (`harness/run.ts`, `harness/proposal.ts`; tests:
+`evals/test/eval-runner.test.ts`, `evals/test-node/evaluator-local.test.ts`). A crash
+of the harness leaves the run it was in open. Not fixed: anything the agent's own
+code writes elsewhere, such as the user's `/tmp` or home directory, stays there
+between runs, between the two sides and, on a Local machine, between evaluations. A
+candidate's held-out run can leave a prompt there for the development runs of a later
+evaluation, and in CI a base that is not the default branch's code (the workflow takes
+any commit as `base`) can leave one for the candidate's development runs. Closing that
+needs a fresh user for each side and each evaluation; it is the owner's decision.
 
 #### W4. A proposal's candidate ran with the session's secrets in a Local evaluation (medium, fixed in part)
 
