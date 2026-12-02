@@ -590,6 +590,12 @@ export function exampleConfig(options: ExampleOptions): string {
         skills: { roots: ['/workspace/skills', '/memory/skills'] },
         plugins: { wallMs: 10_000, memoryBytes: 67_108_864, outputBytes: 200_000 },
       },
+      // Signal files in a directory of their own beside each process's state, every kind written, logs from info up (31).
+      observability: {
+        directory: 'signals',
+        levels: Object.fromEntries(['cli', 'session', 'provider', 'egress', 'relay', 'realm', 'sandbox', 'server', 'decisions', 'store', 'evals', 'host'].map((component) => [component, 'info'])),
+        signals: { logs: 'on', traces: 'on', metrics: 'on' },
+      },
     },
     null,
     2,

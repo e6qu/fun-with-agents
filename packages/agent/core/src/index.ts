@@ -31,3 +31,4 @@ export * from './agent/agent-apply.ts';
 export * from './agent/agent.ts';
 export * from './delegation/directory.ts';
 export * from './delegation/workflow.ts';
+export * from './domain/signals.ts';

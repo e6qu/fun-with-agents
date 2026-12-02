@@ -56,9 +56,12 @@ import type { Codec, FieldCodecs, ParseError } from '@fwa/codec';
 import { checkEgressParameters, describeDenial, describeParameterProblem, parseHttpsUrl, pathAllowed, pathWithinPrefix } from '@fwa/egress';
 import { checkDecisions, decideFirstCodec, decisionsCodec, hookConfigCodec } from './decisions-config.ts';
 import type { DecideFirst, DecisionsConfig, HookConfig } from './decisions-config.ts';
+import { observabilityConfig } from './observability-config.ts';
+import type { ObservabilitySettings } from './observability-config.ts';
 
 export type { DecideFirst, DecisionHookConfig, DecisionService, DecisionsConfig, HookConfig, ProgramHookConfig } from './decisions-config.ts';
 export { SYSTEM_ONE_PATH, decideFirstThresholds, decisionEndpoint } from './decisions-config.ts';
+export type { ComponentLevels, ObservabilityConfig, ObservabilitySettings, Switch } from './observability-config.ts';
 
 export interface SecretSource {
   readonly id: SecretId;
@@ -383,11 +386,14 @@ export interface ExtensionSettings {
   readonly extensions: ExtensionsConfig;
 }
 
-/** What `fwa relay` takes: the egress settings and the browser settings. */
-export interface RelaySettings extends EgressSettings, BrowserSettings {}
+/** What `fwa relay` takes: the egress settings, the browser settings, and where the relay's own signals go. */
+export interface RelaySettings extends EgressSettings, BrowserSettings, ObservabilitySettings {}
+
+/** What `fwa sandbox create` takes: the realm settings, and where the sandbox process's signals go. */
+export interface SandboxFileSettings extends RealmSettings, ObservabilitySettings {}
 
 /** The session's configuration: every section. */
-export interface Config extends PolicySettings, EgressSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings {}
+export interface Config extends PolicySettings, EgressSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings, ObservabilitySettings {}
 
 function scope<T>(item: Codec<T>): Codec<Scope<T>> {
   return tagged<Scope<T>, 'kind'>('kind', { Any: {}, Only: { values: nonEmptyList(item) } });
@@ -662,17 +668,19 @@ const improvementFields: FieldCodecs<ImprovementSettings> = { selfImprovement, e
 
 const extensionFields: FieldCodecs<ExtensionSettings> = { extensions };
 
-/** The realm settings alone: the file `fwa sandbox create` takes. */
-export const realmSettingsCodec: Codec<RealmSettings> = fields<RealmSettings>(realmFields);
+const observabilityFields: FieldCodecs<ObservabilitySettings> = { observability: observabilityConfig };
 
-/** The egress and browser settings alone: the file `fwa relay` takes. */
-export const relaySettingsCodec: Codec<RelaySettings> = fields<RelaySettings>({ ...egressFields, ...browserFields });
+/** The realm settings alone, with the observability section: the file `fwa sandbox create` takes. */
+export const realmSettingsCodec: Codec<SandboxFileSettings> = fields<SandboxFileSettings>({ ...realmFields, ...observabilityFields });
+
+/** The egress and browser settings alone, with the observability section: the file `fwa relay` takes. */
+export const relaySettingsCodec: Codec<RelaySettings> = fields<RelaySettings>({ ...egressFields, ...browserFields, ...observabilityFields });
 
 /** The keys of the realm settings: what a file for `fwa sandbox create` has, and all it may have. */
-export const REALM_SECTIONS: readonly string[] = Object.keys(realmFields);
+export const REALM_SECTIONS: readonly string[] = [...Object.keys(realmFields), ...Object.keys(observabilityFields)];
 
 /** The keys of the egress and browser settings: what a file for `fwa relay` has, and all it may have. */
-export const RELAY_SECTIONS: readonly string[] = [...Object.keys(egressFields), ...Object.keys(browserFields)];
+export const RELAY_SECTIONS: readonly string[] = [...Object.keys(egressFields), ...Object.keys(browserFields), ...Object.keys(observabilityFields)];
 
 /** The session's configuration: the sections composed, in the order a file lists them. */
 export const configCodec: Codec<Config> = fields<Config>({
@@ -684,6 +692,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   ...contextFields,
   ...improvementFields,
   ...extensionFields,
+  ...observabilityFields,
 });
 
 /**
@@ -1036,7 +1045,7 @@ function parseSections<T>(codec: Codec<T>, part: string, keys: readonly string[]
 }
 
 /** The realm settings alone, as `fwa sandbox create` is given them. */
-export function parseRealmSettings(text: string): Result<RealmSettings, ConfigError> {
+export function parseRealmSettings(text: string): Result<SandboxFileSettings, ConfigError> {
   return parseSections(realmSettingsCodec, 'realm settings', REALM_SECTIONS, () => [], text);
 }
 
@@ -1047,13 +1056,13 @@ export function parseRelaySettings(text: string): Result<RelaySettings, ConfigEr
 }
 
 /** The realm settings of a session's configuration, as the file `fwa sandbox create` takes. */
-export function realmSettingsJson(config: RealmSettings): string {
-  return realmSettingsCodec.encode({ processKillGraceMs: config.processKillGraceMs, filesystem: config.filesystem, workingDirectory: config.workingDirectory });
+export function realmSettingsJson(config: SandboxFileSettings): string {
+  return realmSettingsCodec.encode({ processKillGraceMs: config.processKillGraceMs, filesystem: config.filesystem, workingDirectory: config.workingDirectory, observability: config.observability });
 }
 
 /** The egress and browser settings of a session's configuration, as the file `fwa relay` takes. */
 export function relaySettingsJson(config: RelaySettings): string {
-  return relaySettingsCodec.encode({ egress: config.egress, secrets: config.secrets, browser: config.browser });
+  return relaySettingsCodec.encode({ egress: config.egress, secrets: config.secrets, browser: config.browser, observability: config.observability });
 }
 
 /**
