@@ -40,6 +40,7 @@ test('stored and deflated entries come out as they went in, a large one in piece
     { name: 'pkg/large.bin', content: large, method: 'Deflated', mode: 0o755 },
     { name: 'pkg/stored-large.bin', content: large, method: 'Stored' },
     { name: 'pkg/empty', content: new Uint8Array(0), method: 'Deflated', mode: 0o600 },
+    { name: 'pkg/no-bits', content: new Uint8Array(0), method: 'Stored', mode: 0 },
   ]);
   const directory = readZipDirectory(archive);
   assert.ok(directory.ok);
@@ -51,6 +52,7 @@ test('stored and deflated entries come out as they went in, a large one in piece
       ['pkg/large.bin', 'File', 'Deflated', 3_000_000, { kind: 'Recorded', mode: 0o755 }],
       ['pkg/stored-large.bin', 'File', 'Stored', 3_000_000, { kind: 'NotRecorded' }],
       ['pkg/empty', 'File', 'Deflated', 0, { kind: 'Recorded', mode: 0o600 }],
+      ['pkg/no-bits', 'File', 'Stored', 0, { kind: 'NotRecorded' }],
     ],
   );
   assert.equal(Buffer.from((await contentOf(archive, 'pkg/hello.txt')).bytes).toString(), 'hello\n');
