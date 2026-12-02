@@ -52,6 +52,11 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
     'packages/hosts/host-node/src/cli/deno-launch.ts',
     'packages/hosts/host-node/src/sandbox/sandbox-process.ts',
     'packages/hosts/host-node/src/sandbox/sandbox-launch.ts',
+    // a local checkout (30.1, 30.4, PJ1): what reads the user's directory, and what moves the agent's workspace
+    'packages/hosts/host-node/src/project/scan.ts',
+    'packages/hosts/host-node/src/project/export.ts',
+    'packages/hosts/host-node/src/cli/cli-project.ts',
+    'packages/agent/runtime/src/project/project.ts',
     'packages/agent/ports/src/realm/realm-protocol.ts',
     'packages/hosts/host-browser/src/web/realm-worker.ts',
     'packages/hosts/host-browser/src/node/dev-server.ts',

@@ -33,4 +33,6 @@ test('a hard kill of the shared realm while two sessions have programs queued en
 
 test('a sandbox process killed with SIGKILL is an error naming the command that starts it; started again, its sessions go on with their files (section 28, S4)', () => scenario('crash', ['crash']));
 
+test('PJ1, PJ6: an import into a session in a named sandbox fills the shared tree, and a rewind to a turn rewinds it for every session in it (section 28, 30.1, 30.4)', () => scenario('project', ['project']));
+
 test('a session is allocated once: one made with a sandbox of its own, or in another sandbox, or with other realm settings, is refused by name (section 28)', () => scenario('strict', ['strict', 'missing']));
