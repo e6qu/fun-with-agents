@@ -5,8 +5,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { EgressParameters, EgressRecord } from '@fwa/core';
-import { EgressDeniedError, RELAY_PATH, RELAY_PROTOCOL_VERSION, relayCall, relayEgressProxy, relayHandler } from '../src/index.ts';
-import type { EgressProxy, EgressUsageSnapshot, RelayOptions, TransportRequest } from '../src/index.ts';
+import { createEgressProxy, EgressDeniedError, RELAY_PATH, RELAY_PROTOCOL_VERSION, relayCall, relayEgressProxy, relayHandler } from '../src/index.ts';
+import type { EgressProxy, EgressUsageSnapshot, RelayOptions, Transport, TransportRequest } from '../src/index.ts';
 import { budget, caller, CODER, count, fakeTransport, MODEL_KEY, NO_USAGE, parameters, request, secrets, serialise, text } from './support.ts';
 import type { FakeTransport, Reply } from './support.ts';
 
@@ -213,6 +213,106 @@ test('E9: through the relay, a request that was sent counts against the budgets 
   assert.equal(fake.sent.length, 2, 'the third is not sent');
 });
 
+/** A client joined to a relay over a connection that `connect` may cut. */
+async function joinOver(transport: Transport, connect: (answer: Response) => Response): Promise<EgressProxy> {
+  const handler = await relayHandler({ parameters: parameters(), secrets, transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4 });
+  return relayEgressProxy({
+    relay: RELAY,
+    token: () => TOKEN,
+    fetch: async (input, init) => {
+      const call = new Request(input, init);
+      call.headers.set('origin', APP);
+      return connect(await handler(call));
+    },
+    parameters: parameters(),
+    initialUsage: NO_USAGE,
+  });
+}
+
+/** The relay's answer over a connection that fails once a frame of `kind` has come through it. */
+function cutAfter(kind: string): (answer: Response) => Response {
+  return (answer) => {
+    const reader = answer.body!.getReader();
+    const decoder = new TextDecoder();
+    let seen = '';
+    let cut = false;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (cut) {
+          // Not waited for: the relay may still be waiting for its upstream.
+          void reader.cancel().catch(() => undefined);
+          controller.error(new TypeError('network error'));
+          return;
+        }
+        const chunk = await reader.read();
+        if (chunk.done) return controller.close();
+        controller.enqueue(chunk.value);
+        seen += decoder.decode(chunk.value, { stream: true });
+        cut = seen.includes(`"kind":"${kind}"`);
+      },
+    });
+    return new Response(body, { status: answer.status, headers: answer.headers });
+  };
+}
+
+test('E8, E9: a response abandoned through the relay is recorded as sent and counted, as it is without the relay', async () => {
+  const reply = (): Reply => ({ status: 200, body: ['x'.repeat(64), 'y'.repeat(64)] });
+  const viaRelay = fakeTransport(reply);
+  const relayed = await joinOver(viaRelay.transport, (answer) => answer);
+  const direct = createEgressProxy({ parameters: parameters(), secrets, transport: fakeTransport(reply).transport, initialUsage: NO_USAGE });
+
+  const recordsOf = async (proxy: EgressProxy): Promise<EgressRecord[]> => {
+    const records: EgressRecord[] = [];
+    const response = await proxy.fetchFor(CODER, caller, (record) => records.push(record))('https://docs.example.com/a');
+    await response.body?.cancel();
+    return records;
+  };
+  const relayedRecords = await recordsOf(relayed);
+  const directRecords = await recordsOf(direct);
+
+  assert.equal(viaRelay.sent.length, 1);
+  assert.equal(relayedRecords.length, 1, serialise(relayedRecords));
+  assert.deepEqual(relayedRecords[0]?.disposition, { kind: 'Sent', status: 200 });
+  assert.ok((relayedRecords[0]?.requestBytes ?? 0) > 0);
+  assert.deepEqual(relayedRecords, directRecords);
+  assert.equal(relayed.usage().session.requests, 1);
+  assert.deepEqual(relayed.usage(), direct.usage());
+});
+
+test('E8, E9: a hop whose relay connection ends in the middle of its body is recorded as sent and failed, and counted', async () => {
+  const fake = fakeTransport(() => ({ status: 200, body: ['x'.repeat(64), 'y'.repeat(64), 'z'.repeat(64)] }));
+  const proxy = await joinOver(fake.transport, cutAfter('Chunk'));
+  const outcome = await proxy.request(request('GET', 'https://docs.example.com/a'), never);
+
+  assert.ok(outcome.kind === 'TransportFailed' && outcome.detail.includes('the connection to the relay failed'), serialise(outcome));
+  assert.equal(fake.sent.length, 1);
+  assert.equal(outcome.records.length, 1, serialise(outcome.records));
+  const record = outcome.records[0];
+  assert.equal(record.disposition.kind, 'TransportFailed');
+  assert.deepEqual(record.rule, { kind: 'Matched', id: 'docs' });
+  assert.ok(record.requestBytes > 0);
+  assert.ok(record.responseBytes >= 64, `the bytes of the chunk that came through are counted: ${record.responseBytes}`);
+  assert.deepEqual(proxy.usage().session, { requests: 1, bytes: record.requestBytes + record.responseBytes, spend: 0 });
+});
+
+test('E8, E9: a hop whose relay connection ends before the upstream answered is recorded as sent and counted', async () => {
+  const sent: TransportRequest[] = [];
+  // An upstream that never answers.
+  const silent: Transport = (sending) => {
+    sent.push(sending);
+    return new Promise(() => undefined);
+  };
+  const proxy = await joinOver(silent, cutAfter('Sending'));
+  const outcome = await proxy.request(request('POST', 'https://api.model.example/v1/messages', { body: '{}' }), never);
+
+  assert.ok(outcome.kind === 'TransportFailed', serialise(outcome));
+  assert.equal(sent.length, 1);
+  assert.equal(outcome.records.length, 1, serialise(outcome.records));
+  assert.deepEqual(outcome.records[0].secret, { kind: 'Attached', id: 'model-key' });
+  assert.ok(outcome.records[0].requestBytes > 0);
+  assert.equal(proxy.usage().session.requests, 1);
+});
+
 test('a relay that cannot be reached, or answers with something else, leaves a record and a failure', async () => {
   const unreachable = relayEgressProxy({ relay: RELAY, token: () => TOKEN, fetch: () => Promise.reject(new TypeError('Failed to fetch')), parameters: parameters(), initialUsage: NO_USAGE });
   const lost = await unreachable.request(request('GET', 'https://docs.example.com/a'), never);
@@ -243,6 +343,7 @@ test('a call whose URL is not in the normal form the rules are judged on is refu
     { path: '/repos/acme/app/./x', query: '' },
     { path: '/repos/acme/app//x', query: '' },
     { path: '/repos/acme/app/%2e%2e/%2e%2e/other', query: '' },
+    { path: '/repos/acme/app/..%3B/..%3B/other', query: '' },
     { path: '/repos/acme/app/x\\..\\..\\other', query: '' },
     { path: '/repos/acme/app/x y', query: '' },
     { path: '/repos/acme/app/x?y', query: '' },

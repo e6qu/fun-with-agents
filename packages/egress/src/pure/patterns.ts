@@ -204,19 +204,21 @@ function hexValue(code: number | undefined): number {
 
 /** Decodes every well-formed `%XX`; anything else is kept as it is. */
 export function percentDecodeBytes(data: Uint8Array): Uint8Array {
-  const out: number[] = [];
+  // Decoding never lengthens, so one buffer of the input's size holds it: a request body can be large.
+  const out = new Uint8Array(data.length);
+  let length = 0;
   for (let i = 0; i < data.length; i++) {
     const byte = data[i] ?? 0;
     const high = byte === 0x25 ? hexValue(data[i + 1]) : -1;
     const low = high < 0 ? -1 : hexValue(data[i + 2]);
     if (low < 0) {
-      out.push(byte);
+      out[length++] = byte;
       continue;
     }
-    out.push(high * 16 + low);
+    out[length++] = high * 16 + low;
     i += 2;
   }
-  return Uint8Array.from(out);
+  return out.subarray(0, length);
 }
 
 /**

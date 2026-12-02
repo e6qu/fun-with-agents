@@ -178,6 +178,30 @@ test('a denial by the egress proxy is a decision: status 403, not a transient fa
   if (!result.ok) assert.equal(result.error.kind === 'ProviderError' && result.error.status, 403);
 });
 
+test('E10: when the egress proxy cannot complete a request, the failure says why, not only that the connection failed', async () => {
+  class EgressTransportError extends Error {
+    override name = 'EgressTransportError';
+  }
+  const failing: typeof fetch = async () => {
+    throw new EgressTransportError('egress failed: the relay refused the call (401): the relay token is missing or wrong');
+  };
+  const result = await anthropicProvider().call(request, context(failing, [], []));
+  assert.deepEqual(result.ok ? result : result.error, {
+    kind: 'ProviderError',
+    status: 0,
+    detail: 'egress failed: the relay refused the call (401): the relay token is missing or wrong',
+    retried: 0,
+  });
+
+  // Any other error without a status keeps its causes' messages.
+  const unreachable: typeof fetch = async () => {
+    throw new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND') });
+  };
+  const lost = await anthropicProvider().call(request, context(unreachable, [], []));
+  assert.ok(!lost.ok && lost.error.kind === 'ProviderError' && lost.error.status === 0, JSON.stringify(lost));
+  assert.match(lost.error.detail, /fetch failed: getaddrinfo ENOTFOUND/);
+});
+
 test('F7: injected results follow the conversation, and the cache breakpoint is set before them', async () => {
   const seen: Seen[] = [];
   const injected = [{ name: 'imports', content: textPayload('{"kind":"Complete","rows":[]}') }];

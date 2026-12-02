@@ -236,7 +236,7 @@ export function describeDenial(denial: EgressDenial): string {
     case 'SecretInRequest':
       return `egress denied: the request to ${denial.host} contains the value of secret ${denial.secret}, which is not bound to that host`;
     case 'SecretUnavailable':
-      return `egress denied: secret ${denial.secret} is bound in configuration but could not be read from the secret store`;
+      return `egress denied: secret ${denial.secret} is bound in configuration but could not be read from the secret store, or its value is empty or holds a line break, a NUL or a character a header cannot carry`;
     case 'BudgetExceeded':
       return `egress denied: the ${budgetWord(denial.budget)} budget of the ${denial.scope === 'Session' ? 'session' : 'role'} is exhausted`;
     case 'TooManyRedirects':

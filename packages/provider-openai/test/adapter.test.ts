@@ -174,6 +174,64 @@ test('a response cut off at the output limit: its tool call is never run', async
   assert.deepEqual(parsed, []);
 });
 
+test('E10: when the egress proxy cannot complete a request, the failure says why, not only that the connection failed', async () => {
+  class EgressTransportError extends Error {
+    override name = 'EgressTransportError';
+  }
+  const failing: typeof fetch = async () => {
+    throw new EgressTransportError('egress failed: the relay refused the call (401): the relay token is missing or wrong');
+  };
+  const result = await openaiProvider().call(request, context(failing, [], []));
+  assert.deepEqual(result.ok ? result : result.error, {
+    kind: 'ProviderError',
+    status: 0,
+    detail: 'egress failed: the relay refused the call (401): the relay token is missing or wrong',
+    retried: 0,
+  });
+
+  // Any other error without a status keeps its causes' messages.
+  const unreachable: typeof fetch = async () => {
+    throw new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND') });
+  };
+  const lost = await openaiProvider().call(request, context(unreachable, [], []));
+  assert.ok(!lost.ok && lost.error.kind === 'ProviderError' && lost.error.status === 0, JSON.stringify(lost));
+  assert.match(lost.error.detail, /fetch failed: getaddrinfo ENOTFOUND/);
+});
+
+test('a tool call in a response that holds a refusal is never run, wherever the refusal is', async () => {
+  const refused = {
+    ...finished,
+    output: [
+      { type: 'function_call', id: 'fc_1', call_id: 'call_2', name: 'read_file', arguments: '{"path":"b.txt"}', status: 'completed' },
+      { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'refusal', refusal: 'I will not read that.' }] },
+    ],
+  };
+  const parsed: [string, string][] = [];
+  const fakeFetch: typeof fetch = async () =>
+    sse([{ type: 'response.created', sequence_number: 0, response: { ...refused, status: 'in_progress', output: [] } } as { type: string }, { type: 'response.completed', sequence_number: 1, response: refused } as { type: string }]);
+  const result = await openaiProvider().call(request, context(fakeFetch, [], parsed));
+  assert.ok(result.ok, result.ok ? '' : JSON.stringify(result.error));
+  assert.deepEqual(result.value.stop, { kind: 'Refusal', detail: 'I will not read that.' });
+  const use = result.value.parts.find((part) => part.kind === 'ToolUse');
+  assert.equal(use?.kind === 'ToolUse' && use.invocation.kind === 'Invalid' && use.invocation.problem, 'the response was a refusal, so this call was not run');
+  assert.deepEqual(parsed, [], 'its arguments are not even parsed');
+});
+
+test('a failed response is repeated only when its code says another try may succeed', async () => {
+  const statusFor = async (code: string): Promise<number | false> => {
+    const failed = { ...finished, status: 'failed', output: [], error: { code, message: 'it failed' } };
+    const fakeFetch: typeof fetch = async () =>
+      sse([{ type: 'response.created', sequence_number: 0, response: { ...failed, status: 'in_progress' } } as { type: string }, { type: 'response.failed', sequence_number: 1, response: failed } as { type: string }]);
+    const result = await openaiProvider().call(request, context(fakeFetch, [], []));
+    return !result.ok && result.error.kind === 'ProviderError' && result.error.status;
+  };
+  assert.equal(await statusFor('server_error'), 500);
+  assert.equal(await statusFor('vector_store_timeout'), 504);
+  assert.equal(await statusFor('rate_limit_exceeded'), 429);
+  assert.equal(await statusFor('invalid_prompt'), 400);
+  assert.equal(await statusFor('invalid_image'), 400);
+});
+
 test('F7: injected results are the last input, after the conversation', async () => {
   const seen: { [key: string]: unknown }[] = [];
   const fakeFetch: typeof fetch = async (input, init) => {

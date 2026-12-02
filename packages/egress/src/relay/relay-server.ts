@@ -142,22 +142,37 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
       }
 
       const encoder = new TextEncoder();
+      let controller: ReadableStreamDefaultController<Uint8Array> | undefined = undefined;
+      /** False once the answer is closed, failed or cancelled: what the proxy still reports then has nowhere to go. */
+      let live = true;
       const pending: RelayFrame[] = [];
-      const opening = proxy.open(call.value.request, request.signal, (record) => pending.push({ kind: 'Record', record }));
+      // Frames go out as they are made, not only when the agent reads: a hop that is being sent must be
+      // known to the agent before its answer arrives, in case the answer never does (E8).
+      const send = (frames: readonly RelayFrame[]): void => {
+        pending.push(...frames);
+        if (controller === undefined || !live || pending.length === 0) return;
+        controller.enqueue(encoder.encode(pending.splice(0).map((frame) => `${relayFrame.encode(frame)}\n`).join('')));
+      };
+      const opening = proxy.open(
+        call.value.request,
+        request.signal,
+        (record) => send([{ kind: 'Record', record }]),
+        (record) => send([{ kind: 'Sending', record }]),
+      );
       let stream: Awaited<typeof opening> | undefined = undefined;
       let headSent = false;
-      let ended = false;
       const body = new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          const write = (frames: readonly RelayFrame[]): void => {
-            if (frames.length > 0) controller.enqueue(encoder.encode(frames.map((frame) => `${relayFrame.encode(frame)}\n`).join('')));
-          };
+        start(started) {
+          controller = started;
+          send([]);
+        },
+        async pull(started) {
           const finish = (last: RelayFrame): void => {
             // The records come first: the last hop's is made as its body ends.
-            write([...pending.splice(0), last]);
-            ended = true;
+            send([last]);
+            live = false;
             release();
-            controller.close();
+            started.close();
           };
           try {
             stream ??= await opening;
@@ -165,13 +180,13 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
             if (stream.kind === 'TransportFailed') return finish({ kind: 'Failed', detail: stream.detail });
             if (!headSent) {
               headSent = true;
-              write([...pending.splice(0), { kind: 'Head', status: stream.status, headers: stream.headers }]);
+              send([{ kind: 'Head', status: stream.status, headers: stream.headers, received: stream.received() }]);
               return;
             }
             const event = await stream.read();
             switch (event.kind) {
               case 'Chunk':
-                write([...pending.splice(0), { kind: 'Chunk', bytes: event.bytes }]);
+                send([{ kind: 'Chunk', bytes: event.bytes, received: stream.received() }]);
                 return;
               case 'End':
                 return finish({ kind: 'End' });
@@ -181,12 +196,16 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
                 return finish({ kind: 'Failed', detail: event.detail });
             }
           } catch (cause) {
+            live = false;
             release();
-            controller.error(cause);
+            started.error(cause);
           }
         },
         async cancel() {
-          // The caller went away: the upstream is told, and the hop is recorded with what had arrived.
+          // The caller went away: the upstream is told. The hop's record cannot reach the caller now;
+          // it writes its own from the frames it was sent.
+          const ended = !live;
+          live = false;
           release();
           if (ended) return;
           const current = stream ?? (await opening.catch(() => undefined));

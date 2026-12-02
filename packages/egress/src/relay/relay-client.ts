@@ -7,10 +7,12 @@
 //
 // A call the relay never answers, or answers with something that is not its
 // protocol, has no record from the relay. One is written here, so that such a
-// request is in the log too.
+// request is in the log too. So is a hop the relay said it was sending whose
+// record never arrives, because the body was abandoned or the connection to
+// the relay ended: it was sent, and is counted as sent (E8, E9).
 
 import { parseJson } from '@fwa/codec';
-import type { EgressParameters, EgressRecord, EgressRequest, EgressUsage, RoleName } from '@fwa/core';
+import type { EgressDisposition, EgressParameters, EgressRecord, EgressRequest, EgressUsage, RoleName } from '@fwa/core';
 import { addUsage, compileSecretPatterns, matchRule, recordHop, usageOfRecord, ZERO_USAGE } from '../pure/index.ts';
 import { egressOver } from '../proxy/proxy.ts';
 import type { EgressBodyEvent, EgressProxy, EgressStream, EgressUsageSnapshot, OpenEgress } from '../proxy/proxy.ts';
@@ -86,14 +88,16 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
   };
   const usage = (): EgressUsageSnapshot => ({ session, perRole: [...perRole].map(([role, used]) => ({ role, usage: used })) });
 
-  const open: OpenEgress = async (request: EgressRequest, signal, onRecord): Promise<EgressStream> => {
+  const open: OpenEgress = async (request: EgressRequest, signal, onRecord, onSending): Promise<EgressStream> => {
     // Counted as the relay's proxy charged it, and as the session's log will count it when the session is reopened (E9).
+    let recordedAny = false;
     const note = (record: EgressRecord): void => {
+      recordedAny = true;
       charge(record.role, usageOfRecord(record));
       onRecord(record);
     };
     const unanswered = (detail: string): { readonly kind: 'TransportFailed'; readonly detail: string } => {
-      onRecord(
+      note(
         recordHop(noSecrets, {
           kind: 'NotSent',
           request,
@@ -124,23 +128,45 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
     }
 
     const frames = frameReader(response.body);
+    // The hop the relay said it was sending and has not recorded yet, and its response bytes so far.
+    let unended: EgressRecord | undefined = undefined;
+    let received = 0;
+    const recorded = (record: EgressRecord): void => {
+      unended = undefined;
+      note(record);
+    };
+    /** Records the hop in flight as it ended here, since the relay's record of it will not arrive (E8, E9). */
+    const endHere = (disposition: EgressDisposition): void => {
+      if (unended === undefined) return;
+      recorded({ ...unended, responseBytes: received, disposition });
+    };
     let finished = false;
     const broken = async (detail: string): Promise<{ readonly kind: 'TransportFailed'; readonly detail: string }> => {
       finished = true;
       await frames.cancel();
-      return unanswered(detail);
+      endHere({ kind: 'TransportFailed', detail });
+      // Every request leaves a record, even one the relay never answered.
+      return recordedAny ? { kind: 'TransportFailed', detail } : unanswered(detail);
     };
     for (;;) {
       const step = await frames.next();
       if (step.kind === 'Broken') return broken(step.detail);
       const frame = step.frame;
       if (frame.kind === 'Record') {
-        note(frame.record);
+        recorded(frame.record);
+        continue;
+      }
+      if (frame.kind === 'Sending') {
+        unended = frame.record;
+        received = frame.record.responseBytes;
+        onSending(frame.record);
         continue;
       }
       if (frame.kind === 'Refused') return { kind: 'Denied', denial: frame.denial };
       if (frame.kind === 'Failed') return { kind: 'TransportFailed', detail: frame.detail };
       if (frame.kind !== 'Head') return broken('the relay sent a response body before its status');
+      const status = frame.status;
+      received = frame.received;
       const read = async (): Promise<EgressBodyEvent> => {
         if (finished) throw new Error('egress: a response body was read after it ended');
         for (;;) {
@@ -148,9 +174,10 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
           if (next.kind === 'Broken') return { kind: 'Failed', detail: (await broken(next.detail)).detail };
           switch (next.frame.kind) {
             case 'Record':
-              note(next.frame.record);
+              recorded(next.frame.record);
               break;
             case 'Chunk':
+              received = next.frame.received;
               return { kind: 'Chunk', bytes: next.frame.bytes };
             case 'End':
               finished = true;
@@ -162,16 +189,19 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
               finished = true;
               return { kind: 'Failed', detail: next.frame.detail };
             case 'Head':
-              return { kind: 'Failed', detail: (await broken('the relay sent a second status')).detail };
+            case 'Sending':
+              return { kind: 'Failed', detail: (await broken('the relay sent a second response')).detail };
           }
         }
       };
       const cancel = async (): Promise<void> => {
         if (finished) return;
-        // The relay ends the hop and records it; that record does not reach this side any more, so one is written here.
-        await broken('the response was abandoned before it ended');
+        finished = true;
+        // As the proxy records an abandoned body: sent, with what had been received.
+        endHere({ kind: 'Sent', status });
+        await frames.cancel();
       };
-      return { kind: 'Open', status: frame.status, headers: frame.headers, read, cancel };
+      return { kind: 'Open', status, headers: frame.headers, read, cancel, received: () => received };
     }
   };
 

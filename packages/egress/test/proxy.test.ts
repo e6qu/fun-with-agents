@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { err } from '@fwa/core';
-import type { EgressOutcome, EgressParameters, EgressRecord } from '@fwa/core';
-import { createEgressProxy } from '../src/index.ts';
+import type { EgressOutcome, EgressParameters, EgressRecord, SecretBinding } from '@fwa/core';
+import { createEgressProxy, EgressDeniedError, environmentSecrets, isAttachableSecret } from '../src/index.ts';
 import type { EgressProxy, EgressUsageSnapshot, Secrets, TransportRequest } from '../src/index.ts';
 import {
   budget,
+  caller,
   CODER,
   count,
   fakeTransport,
@@ -15,6 +16,7 @@ import {
   header,
   host,
   microUsd,
+  MODEL,
   MODEL_KEY,
   NO_USAGE,
   parameters,
@@ -591,6 +593,39 @@ test('a bound secret that cannot be read stops every request before the transpor
   const second = await withEmpty.request(request('GET', 'https://docs.example.com/guide'), never);
   assert.deepEqual(second.kind === 'Denied' ? second.denial : second.kind, { kind: 'SecretUnavailable', secret: 'github-token' });
   assert.equal(fake.sent.length, 0);
+});
+
+test('E4: a secret whose value holds a line break is refused by name, never trimmed and never sent', async () => {
+  for (const value of [`${MODEL_KEY}\r`, `${MODEL_KEY}\n`, `${MODEL_KEY}\r\n`, `sk-\u0000${MODEL_KEY}`, `${MODEL_KEY} `]) {
+    const fake = fakeTransport(() => ({ status: 200 }));
+    // As a CRLF `.env` file or a file-backed secret leaves it in the environment.
+    const env = environmentSecrets([{ id: MODEL, variable: 'MODEL_KEY' }, { id: GITHUB, variable: 'GITHUB_TOKEN' }], { MODEL_KEY: value, GITHUB_TOKEN });
+    const proxy = createEgressProxy({ parameters: parameters(), secrets: env, transport: fake.transport, initialUsage: NO_USAGE });
+    const outcome = await proxy.request(request('POST', 'https://api.model.example/v1/messages', { body: '{}' }), never);
+    assert.deepEqual(outcome.kind === 'Denied' ? outcome.denial : outcome.kind, { kind: 'SecretUnavailable', secret: 'model-key' }, JSON.stringify(value));
+    assert.equal(fake.sent.length, 0);
+    assert.ok(!serialise(outcome).includes(MODEL_KEY));
+
+    // To a vendor SDK it is a denial, which is not repeated, and its message names the secret and not its value.
+    const proxied = proxy.fetchFor(CODER, caller, () => undefined);
+    const denied = await proxied('https://api.model.example/v1/messages', { method: 'POST', body: '{}' }).then(
+      () => assert.fail('the request was sent'),
+      (cause: unknown) => cause,
+    );
+    assert.ok(denied instanceof EgressDeniedError);
+    assert.match(denied.message, /secret model-key .* line break/);
+    assert.ok(!denied.message.includes(MODEL_KEY));
+  }
+});
+
+test('E5: a value a header cannot carry as it is may still be sent inside Basic, which encodes it', () => {
+  const basic: SecretBinding = { ...githubBinding, attach: { kind: 'Basic', username: 'x-access-token' } };
+  assert.equal(isAttachableSecret([basic], GITHUB, 'pässwörd-ü'), true);
+  assert.equal(isAttachableSecret([githubBinding], GITHUB, 'pässwörd-ü'), true, 'Latin-1 is a header value');
+  assert.equal(isAttachableSecret([githubBinding], GITHUB, 'key-€'), false);
+  assert.equal(isAttachableSecret([basic], GITHUB, 'key-€'), true);
+  assert.equal(isAttachableSecret([basic], GITHUB, 'password\n'), false, 'a line break is a mistake in any attachment');
+  assert.equal(isAttachableSecret([githubBinding], MODEL, 'key-€'), true, 'only the bindings of that secret count');
 });
 
 test('a header that could inject another is not sent', async () => {

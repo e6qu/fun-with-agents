@@ -18,7 +18,7 @@
 //      on whether they separate segments.
 //   5. `.` and `..` segments are resolved. A `..` that would leave the root is
 //      refused, as is an empty segment (`//`) and a dot segment carrying
-//      parameters (`..;x`), because servers disagree on those too.
+//      parameters (`..;x`, or `..%3Bx`), because servers disagree on those too.
 //   6. The query is kept verbatim. The fragment is dropped.
 //
 // Anything ambiguous is `MalformedUrl`; nothing is repaired.
@@ -107,11 +107,9 @@ export function normalisePath(path: string): Result<string, string> {
       directory = true;
       continue;
     }
-    const parameters = segment.indexOf(';');
-    if (parameters !== -1) {
-      const name = segment.slice(0, parameters);
-      if (name === '.' || name === '..') return err('the path contains a dot segment with parameters');
-    }
+    // An encoded `;` counts too: a server that decodes before it strips parameters reads `..%3B` as `..;`.
+    const name = segment.split(/;|%3B/)[0];
+    if (name !== segment && (name === '.' || name === '..')) return err('the path contains a dot segment with parameters');
     out.push(segment);
   }
   if (out.length === 0) return ok('/');

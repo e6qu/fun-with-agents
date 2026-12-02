@@ -2313,9 +2313,14 @@ its own environment. It runs no session.
   A caller that holds the token and misstates its usage is bounded by the rules, the
   per-request limits and the concurrency limit, and not by the budgets. The token
   must be kept as a credential for "these rules with these keys".
-- **Records.** The relay returns the record of every hop it decided, sent or denied,
-  ahead of the response. The agent commits each as an `egress_request` event of its
-  own log (E8). Responses are redacted by the relay before they leave it (E7).
+- **Records.** The relay returns the record of every hop it decided, sent or denied.
+  The agent commits each as an `egress_request` event of its own log (E8). Before a
+  hop goes upstream the relay says so, with the record it has if nothing more is
+  heard of it, and it reports the hop's response bytes as they arrive. When the agent
+  abandons a response, or its connection to the relay ends, before that hop's record
+  has arrived, the agent records the hop itself, as sent, with those bytes, so it is
+  in the log and counts against the budgets (E9). Responses are redacted by the
+  relay before they leave it (E7).
 - **The token in the browser.** A person gives it once, in a form or in the address
   fragment, which the page removes at once. It is kept in the app origin's private
   files and presented with every call. It opens the relay and no upstream service.

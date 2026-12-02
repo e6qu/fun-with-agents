@@ -10,6 +10,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { CallId, TokenCount, err, jsonPayload, ok, utf8Decode } from '@fwa/core';
 import type { AssistantMessage, AssistantPart, ContextItem, InjectedData, ModelFailure, ModelRequest, Payload, Result, StopCause } from '@fwa/core';
 import { toJsonSchema } from '@fwa/codec';
+import { providerFailureOf } from '@fwa/runtime';
 import type { ModelCallContext, ModelProvider } from '@fwa/runtime';
 
 /** What the SDK is told its key is. The egress proxy replaces it on the way out. */
@@ -231,25 +232,10 @@ function parseMessage(message: Anthropic.Message, context: ModelCallContext): Re
   });
 }
 
-function denialIn(cause: unknown): string | undefined {
-  let current: unknown = cause;
-  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
-    if (current.name === 'EgressDeniedError') return current.message;
-    current = current.cause;
-  }
-  return undefined;
-}
-
 function failureOf(cause: unknown): ModelFailure {
-  const denied = denialIn(cause);
-  // A denial by the egress proxy is a decision, not a transient fault: 403, never repeated.
-  if (denied !== undefined) return { kind: 'ProviderError', status: 403, detail: denied, retried: 0 };
-  if (cause instanceof Anthropic.APIConnectionError) return { kind: 'ProviderError', status: 0, detail: cause.message, retried: 0 };
-  if (cause instanceof Anthropic.APIError) {
-    return { kind: 'ProviderError', status: typeof cause.status === 'number' ? cause.status : 0, detail: cause.message, retried: 0 };
-  }
-  // The stream ended without a complete message (a dropped connection or unparseable tool input).
-  return { kind: 'ProviderError', status: 0, detail: cause instanceof Error ? cause.message : 'the request failed', retried: 0 };
+  // A connection error has no status; its cause, often the egress proxy's, says what went wrong.
+  const status = cause instanceof Anthropic.APIError && typeof cause.status === 'number' ? cause.status : undefined;
+  return providerFailureOf(cause, status);
 }
 
 export function anthropicProvider(): ModelProvider {

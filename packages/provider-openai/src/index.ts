@@ -12,6 +12,7 @@ import type { ResponseInputItem, FunctionTool, Response as ApiResponse } from 'o
 import { CallId, TokenCount, err, jsonPayload, ok, utf8Decode } from '@fwa/core';
 import type { AssistantMessage, AssistantPart, ContextItem, ModelFailure, ModelRequest, Payload, Result, StopCause } from '@fwa/core';
 import { toJsonSchema } from '@fwa/codec';
+import { providerFailureOf } from '@fwa/runtime';
 import type { ModelCallContext, ModelProvider } from '@fwa/runtime';
 
 /** What the SDK is told its key is. The egress proxy replaces it on the way out. */
@@ -106,33 +107,56 @@ function tokens(value: number): TokenCount {
 }
 
 const CUT_OFF = 'the response ended before this call was complete, so it was not run';
+const REFUSED = 'the response was a refusal, so this call was not run';
+
+/**
+ * The status a failed response stands for, so that the session repeats only
+ * what may succeed when repeated: a server error or a timeout, and a rate
+ * limit. Anything else is about the request itself, and fails the same way again.
+ */
+function failedStatus(code: string): number {
+  switch (code) {
+    case 'server_error':
+      return 500;
+    case 'vector_store_timeout':
+      return 504;
+    case 'rate_limit_exceeded':
+      return 429;
+    default:
+      return 400;
+  }
+}
 
 function parseResponse(response: ApiResponse, context: ModelCallContext): Result<AssistantMessage, ModelFailure> {
   if (response.status === 'failed') {
     const error = response.error;
-    return err({ kind: 'ProviderError', status: 500, detail: error === null ? 'the response failed' : `${error.code}: ${error.message}`, retried: 0 });
+    // A failure that does not say what it was is taken as the server's.
+    if (error === null) return err({ kind: 'ProviderError', status: 500, detail: 'the response failed', retried: 0 });
+    return err({ kind: 'ProviderError', status: failedStatus(error.code), detail: `${error.code}: ${error.message}`, retried: 0 });
   }
   if (response.status !== 'completed' && response.status !== 'incomplete') {
     return err({ kind: 'ResponseUnparseable', path: '$.status', expected: 'completed or incomplete', found: String(response.status) });
   }
-  const complete = response.status === 'completed';
-  const parts: AssistantPart[] = [];
+  // A refusal may come after a call in the output, so it is looked for first: no call of a refused response is run.
   let refusal = '';
+  for (const item of response.output) {
+    if (item.type !== 'message') continue;
+    for (const content of item.content) if (content.type === 'refusal') refusal = content.refusal;
+  }
+  const complete = response.status === 'completed' && refusal === '';
+  const parts: AssistantPart[] = [];
   let calls = 0;
   for (const item of response.output) {
     switch (item.type) {
       case 'message':
-        for (const content of item.content) {
-          if (content.type === 'output_text') parts.push({ kind: 'Text', text: content.text });
-          else refusal = content.refusal;
-        }
+        for (const content of item.content) if (content.type === 'output_text') parts.push({ kind: 'Text', text: content.text });
         break;
       case 'function_call': {
         const call = CallId.parse(item.call_id);
         if (!call.ok) return err({ kind: 'ResponseUnparseable', path: '$.output[].call_id', expected: call.error.expected, found: item.call_id });
         const args = jsonPayload(item.arguments);
-        // A call inside a response that was cut off may be incomplete. It is never run.
-        const invocation = complete ? context.parseToolCall(item.name, args) : ({ kind: 'Invalid', tool: item.name, args, problem: CUT_OFF } as const);
+        // A call inside a response that was cut off may be incomplete, and one inside a refusal was not meant. Neither is run.
+        const invocation = complete ? context.parseToolCall(item.name, args) : ({ kind: 'Invalid', tool: item.name, args, problem: refusal === '' ? CUT_OFF : REFUSED } as const);
         parts.push({ kind: 'ToolUse', call: call.value, name: item.name, args, invocation });
         calls++;
         break;
@@ -165,23 +189,10 @@ function parseResponse(response: ApiResponse, context: ModelCallContext): Result
   });
 }
 
-function denialIn(cause: unknown): string | undefined {
-  let current: unknown = cause;
-  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
-    if (current.name === 'EgressDeniedError') return current.message;
-    current = current.cause;
-  }
-  return undefined;
-}
-
 function failureOf(cause: unknown): ModelFailure {
-  const denied = denialIn(cause);
-  if (denied !== undefined) return { kind: 'ProviderError', status: 403, detail: denied, retried: 0 };
-  if (cause instanceof OpenAI.APIConnectionError) return { kind: 'ProviderError', status: 0, detail: cause.message, retried: 0 };
-  if (cause instanceof OpenAI.APIError) {
-    return { kind: 'ProviderError', status: typeof cause.status === 'number' ? cause.status : 0, detail: cause.message, retried: 0 };
-  }
-  return { kind: 'ProviderError', status: 0, detail: cause instanceof Error ? cause.message : 'the request failed', retried: 0 };
+  // A connection error has no status; its cause, often the egress proxy's, says what went wrong.
+  const status = cause instanceof OpenAI.APIError && typeof cause.status === 'number' ? cause.status : undefined;
+  return providerFailureOf(cause, status);
 }
 
 export function openaiProvider(): ModelProvider {

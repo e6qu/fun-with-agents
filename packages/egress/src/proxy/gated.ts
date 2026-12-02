@@ -54,8 +54,9 @@ export function gatedEgress(inner: Pick<EgressProxy, 'request' | 'fetchFor'>, ga
     const outcome = await inner.request(sent, signal);
     // A request the proxy refused has no `AfterEgress`, as for `web_fetch` (26.3), even when a hop of it was sent
     // before the refusal (a redirect off the rules, a body over the limit): its records say what went out.
+    // Nor has an aborted one, whose fetch rejects with the abort's reason: nobody waits for it any more.
     if (outcome.kind === 'Responded') await entry.after(outcome.response.status);
-    else if (outcome.kind === 'TransportFailed') await entry.after(0);
+    else if (outcome.kind === 'TransportFailed' && !signal.aborted) await entry.after(0);
     return outcome;
   };
 
