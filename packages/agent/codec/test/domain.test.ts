@@ -331,10 +331,76 @@ test('X16, 18.4, 30.1: what version 6 logged, a write with its read guard among 
     assert.notEqual(older, current, call.kind);
     if (call.kind === 'File' && call.op.kind === 'Write') assert.ok(older.includes('"guard":{"kind":"'), 'a version 6 write carries its read guard');
     assert.ok(!parseJson(wire.effect, older).ok, 'the version 6 text does not parse as version 7');
-    assert.deepEqual(parseJson(wire.effect, wire.upgradedEffectText(older)), { ok: true, value: request });
-    assert.equal(wire.upgradedEffectText(current), current, 'a current effect is left as it is');
+    for (const version of [wire.OLDEST_WIRE_VERSION, 6]) assert.deepEqual(parseJson(wire.effect, wire.upgradedEffectText(older, version)), { ok: true, value: request });
+    assert.equal(wire.upgradedEffectText(current, wire.OLDEST_WIRE_VERSION), current, 'a current effect is left as it is');
   }
 });
+
+/** `value` with the read guard taken off every request to write or edit: what version 4 stored. */
+function withoutGuards(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutGuards);
+  if (typeof value !== 'object' || value === null) return value;
+  const out: { [key: string]: unknown } = {};
+  for (const [key, item] of Object.entries(value)) out[key] = withoutGuards(item);
+  if ((out['kind'] === 'Write' || out['kind'] === 'Edit') && 'layer' in out) delete out['guard'];
+  return out;
+}
+
+test('X16, PJ5, 18.4: each step of the effect chain changes only what its version changed, and an effect stored at version 4 is read as version 7 writes it', () => {
+  assert.equal(wire.EFFECT_UPGRADES.length, wire.EVENT_SCHEMA_VERSION - 1, 'one step per past version, as for events');
+  const calls: readonly ToolInvocation[] = [
+    { kind: 'File', tool: tool('write_file'), op: { kind: 'Write', path: path('/workspace/new'), content: textPayload('x'), mode: 'CreateOrOverwrite' } },
+    { kind: 'File', tool: tool('edit_file'), op: { kind: 'Edit', path: path('/workspace/new'), find: 'x', replace: 'y', occurrence: 'ExactlyOne' } },
+    { kind: 'Exec', tool: tool('run_code'), program: { kind: 'JavaScript', code: '1' } },
+  ];
+  for (const call of calls) {
+    const driver = new Driver(parameters());
+    driver.user('go');
+    driver.reply([use('c1', call)]);
+    const request = driver.last('WorkspaceOp');
+    const current = wire.effect.encode(request);
+    // What each version stored: version 7 added the zones, version 5 the guards.
+    const atSix = JSON.stringify(withoutZones(JSON.parse(current)));
+    const atFour = JSON.stringify(withoutGuards(JSON.parse(atSix)));
+    const step = (from: number, text: string): string => {
+      const upgrade = wire.EFFECT_UPGRADES[from - 1];
+      assert.ok(upgrade !== undefined);
+      return upgrade(text);
+    };
+    // 1 to 4, 5 to 6: nothing an effect holds changed; the text passes as it is.
+    for (const from of [1, 2, 3, 5]) for (const text of [atFour, atSix, current]) assert.equal(step(from, text), text, `${call.kind}: step from ${from}`);
+    // 4 to 5: a write or an edit made then had no read check.
+    const atFive = step(4, atFour);
+    const guarded = call.kind === 'File';
+    if (guarded) {
+      assert.notEqual(atFour, atSix, `${call.kind}: version 4 had no guard`);
+      assert.deepEqual(JSON.parse(atFive).body.op.request.guard, { kind: 'Unguarded' });
+    }
+    assert.deepEqual(JSON.parse(atFive), JSON.parse(guarded ? JSON.stringify(withGuard(JSON.parse(atSix))) : atSix), `${call.kind}: step from 4`);
+    assert.equal(step(4, atSix), atSix, 'a guard already there is kept');
+    // 6 to 7: the zones, where missing.
+    assert.deepEqual(JSON.parse(step(6, atSix)), JSON.parse(current), `${call.kind}: step from 6`);
+    assert.equal(step(6, current), current);
+    // The whole chain, from the version stored or from none recorded.
+    const expected = guarded ? JSON.parse(JSON.stringify(withGuard(JSON.parse(current)))) : JSON.parse(current);
+    for (const version of [wire.OLDEST_WIRE_VERSION, 4]) {
+      const parsed = parseJson(wire.effect, wire.upgradedEffectText(atFour, version));
+      assert.ok(parsed.ok, `${call.kind}: the version 4 effect parses once upgraded from ${version}`);
+      assert.deepEqual(JSON.parse(wire.effect.encode(parsed.value)), expected);
+    }
+    if (guarded) assert.ok(!parseJson(wire.effect, atFour).ok, 'the version 4 text does not parse as version 7');
+  }
+});
+
+/** `value` with the guard of its one write or edit set to `Unguarded`, as the version 4 upgrade sets it. */
+function withGuard(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withGuard);
+  if (typeof value !== 'object' || value === null) return value;
+  const out: { [key: string]: unknown } = {};
+  for (const [key, item] of Object.entries(value)) out[key] = withGuard(item);
+  if ((out['kind'] === 'Write' || out['kind'] === 'Edit') && 'layer' in out) out['guard'] = { kind: 'Unguarded' };
+  return out;
+}
 
 test('X16, 30.4: a checkpoint written at event version 5 loads with no turn snapshot taken yet, so Interval snapshots its next turn', () => {
   const driver = session();

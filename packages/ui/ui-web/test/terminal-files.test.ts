@@ -18,7 +18,7 @@ function card(seq: number, status: ToolCard['status'], detail: ToolCard['detail'
 
 test('5.1: the terminal is every program run of the conversation, in order, with its output and how it ended', () => {
   const items: ChatItem[] = [
-    { kind: 'User', seq: 0, text: 'go', priority: 'Next' },
+    { kind: 'User', seq: 0, text: 'go', priority: 'Next', images: 0 },
     card(1, 'Succeeded', { kind: 'Terminal', language: 'Shell', source: 'echo hi' }, 'stdout:\nhi\n'),
     card(2, 'Succeeded', { kind: 'Plain', text: '' }, 'listed'),
     card(3, 'Failed', { kind: 'Terminal', language: 'Python', source: 'raise SystemExit(3)' }, 'exit code 3'),

@@ -15,7 +15,7 @@
 import type { ActorId, DirectoryState, LinkKind, Priority } from '@fwa/core';
 import { ActorId as ActorIdBrand, userLine } from '@fwa/core';
 import { client } from '@fwa/codec';
-import { Announcer, GraphView, Tabs, TerminalSurface, TreeView, button, codeBlock, diffBlock, el, focusedWithin, keepFocus, scrollable, statusBadge, tag, themeToggle, visuallyHidden, wireSkipLink, dataTable } from '@fwa/design';
+import { Announcer, GraphView, Tabs, TerminalSurface, TreeView, button, codeBlock, diffBlock, el, focusedWithin, iconButton, keepFocus, scrollable, statusBadge, tag, themeToggle, visuallyHidden, wireSkipLink, dataTable } from '@fwa/design';
 import type { GraphEdge as DrawnEdge, GraphNode as DrawnNode, TerminalRun as DrawnRun, Tone, TreeNode } from '@fwa/design';
 import { emptyView, foldFrames } from '../pure/view.ts';
 import type { ChatItem, ConversationView, ToolCard, ToolStatus } from '../pure/view.ts';
@@ -23,6 +23,8 @@ import { EMPTY_GRAPH, foldGraph, layoutGraph } from '../pure/graph.ts';
 import { describeRunEnd, terminalRuns } from '../pure/terminal.ts';
 import type { RunEnd } from '../pure/terminal.ts';
 import { describeSize, entryName, nextPiece, showFile, workspaceOf } from '../pure/files.ts';
+import { acceptedTypes, attachment, describeAttachment, describeImageLimits, refusedBeforeReading } from '../pure/attachments.ts';
+import type { Attachment } from '../pure/attachments.ts';
 import { ApiError } from './api.ts';
 import type { ClientApi } from './api.ts';
 
@@ -203,7 +205,7 @@ function renderTodo(items: readonly { readonly text: string; readonly status: st
 function renderItem(item: ChatItem, open: (conversation: ActorId) => void): HTMLElement {
   switch (item.kind) {
     case 'User':
-      return el('article', { class: 'item user' }, el('h3', {}, 'You'), prose(item.text));
+      return el('article', { class: 'item user' }, el('h3', {}, 'You'), prose(item.text), item.images === 0 ? '' : el('p', { class: 'item-images' }, item.images === 1 ? 'With 1 image.' : `With ${item.images} images.`));
     case 'Assistant':
       return el('article', { class: 'item assistant' }, el('h3', {}, 'Agent'), prose(item.text));
     case 'Tool':
@@ -269,6 +271,9 @@ export class Page {
   /** Whether the open conversation has caught up once, after which what it adds is read out. */
   private live = false;
   private sending = false;
+  /** The images waiting to go with the next message, in the order attached, each with the address of its thumbnail. */
+  private attached: { readonly image: Attachment; readonly thumbnail: string }[] = [];
+  private nextAttachment = 1;
   /** The paths of the directories in the tree as last drawn, so that choosing one opens it. */
   private directories = new Set<string>();
   /** The conversation whose event made each line of the graph, by the line's id. */
@@ -286,6 +291,10 @@ export class Page {
   private readonly priority = need('#priority', HTMLSelectElement);
   private readonly stopButton = need('#stop', HTMLButtonElement);
   private readonly sendButton = need('#composer button[type="submit"]', HTMLButtonElement);
+  private readonly attachButton = need('#attach', HTMLButtonElement);
+  private readonly attachInput = need('#attach-input', HTMLInputElement);
+  private readonly attachProblem = need('#attach-problem', HTMLElement);
+  private readonly attachList = need('#attachments', HTMLElement);
   private readonly graphPane = need('#graph', HTMLElement);
   private readonly conversationPane = need('#conversation', HTMLElement);
   private readonly filesPane = need('#files', HTMLElement);
@@ -354,6 +363,21 @@ export class Page {
         void this.send();
       }
     });
+    // PJ3: images go with a message, from the file picker or pasted into the message.
+    this.attachInput.accept = acceptedTypes(info.images);
+    need('#attach-help', HTMLElement).textContent = describeImageLimits(info.images);
+    this.attachButton.addEventListener('click', () => this.attachInput.click());
+    this.attachInput.addEventListener('change', () => {
+      const files = [...(this.attachInput.files ?? [])];
+      // Emptied, so that choosing the same file again is a change.
+      this.attachInput.value = '';
+      void this.attach(files);
+    });
+    this.input.addEventListener('paste', (event) => {
+      const files = [...(event.clipboardData?.files ?? [])];
+      // Pasted text goes into the message as usual; pasted files are attached.
+      if (files.length > 0) void this.attach(files);
+    });
     this.stopButton.addEventListener('click', () => {
       this.api.stop().then(
         () => this.announcer.say('Stop requested.', 'polite'),
@@ -408,25 +432,110 @@ export class Page {
     this.renderMeta();
   }
 
+  /** Says why something the user gave the composer was refused, beside it; an empty text clears it. */
+  private attachSays(text: string): void {
+    this.attachProblem.textContent = text;
+  }
+
+  /**
+   * Attaches the images among `files` that the session's limits and the
+   * connection allow, in order, and says why each other one was refused.
+   */
+  private async attach(files: readonly File[]): Promise<void> {
+    const limits = this.info.images;
+    const refusals: string[] = [];
+    const added: string[] = [];
+    for (const file of files) {
+      const early = refusedBeforeReading(file.name, file.size, limits, this.attached.length);
+      if (!early.ok) {
+        refusals.push(early.error);
+        continue;
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const taken = attachment(this.nextAttachment, file.name, bytes, limits);
+      if (!taken.ok) {
+        refusals.push(taken.error);
+        continue;
+      }
+      const fits = this.api.fits(this.input.value, [...this.attached.map((entry) => entry.image.bytes), taken.value.bytes]);
+      if (!fits.ok) {
+        refusals.push(`${file.name} was not attached: ${fits.error}.`);
+        continue;
+      }
+      this.nextAttachment += 1;
+      this.attached.push({ image: taken.value, thumbnail: URL.createObjectURL(new Blob([bytes], { type: taken.value.mediaType })) });
+      added.push(file.name);
+    }
+    this.renderAttachments();
+    this.attachSays(refusals.join(' '));
+    if (added.length > 0) this.announcer.say(`${added.join(', ')} attached.`, 'polite');
+  }
+
+  private renderAttachments(): void {
+    this.attachList.hidden = this.attached.length === 0;
+    this.attachList.replaceChildren(
+      ...this.attached.map(({ image, thumbnail }) =>
+        el(
+          'li',
+          { class: 'attachment' },
+          // The name beside it says what it is: the thumbnail adds nothing a screen reader needs.
+          el('img', { src: thumbnail, alt: '' }),
+          el('span', { class: 'attachment-name' }, describeAttachment(image)),
+          iconButton('×', `Remove ${image.name}`, { attributes: { 'data-attachment': String(image.id) }, onClick: () => this.detach(image.id) }),
+        ),
+      ),
+    );
+  }
+
+  /** Removes one attached image. The focus goes to the next one's remove button, or the one before, or the attach button. */
+  private detach(id: number): void {
+    const at = this.attached.findIndex((entry) => entry.image.id === id);
+    const removed = this.attached[at];
+    if (removed === undefined) return;
+    URL.revokeObjectURL(removed.thumbnail);
+    this.attached.splice(at, 1);
+    this.renderAttachments();
+    this.attachSays('');
+    const next = this.attached[at] ?? this.attached[at - 1];
+    const target = next === undefined ? this.attachButton : this.attachList.querySelector(`[data-attachment="${next.image.id}"]`);
+    if (target instanceof HTMLElement) target.focus();
+    this.announcer.say(`${removed.image.name} removed.`, 'polite');
+  }
+
+  private clearAttachments(): void {
+    for (const entry of this.attached) URL.revokeObjectURL(entry.thumbnail);
+    this.attached = [];
+    this.renderAttachments();
+  }
+
   private async send(): Promise<void> {
     if (this.sending) return;
     const text = this.input.value;
-    if (text.trim() === '') return;
+    if (text.trim() === '') {
+      if (this.attached.length > 0) this.attachSays('Write a message to go with the images: a message needs text.');
+      return;
+    }
     const priority: Priority = this.priority.value === 'Interrupt' ? 'Interrupt' : this.priority.value === 'Later' ? 'Later' : 'Next';
+    // 30.2: a line "/name args" runs the prompt template of that name; the session expands it and sends it.
+    // A line starting `//` is text with one `/` removed.
+    const line = userLine(text);
+    if (line.kind === 'Command' && this.attached.length > 0) {
+      this.attachSays('A command cannot carry images: remove them, or send them with a message that is not a command.');
+      return;
+    }
     // One message at a time: a second press while the first is on its way does nothing (A11).
     this.sending = true;
     this.sendButton.setAttribute('aria-disabled', 'true');
     try {
-      // 30.2: a line "/name args" runs the prompt template of that name; the session expands it and sends it.
-      // A line starting `//` is text with one `/` removed.
-      const line = userLine(text);
       if (line.kind === 'Command') {
         const sent = await this.api.command(text, priority);
         this.say(`/${sent.name} was sent as its template.`, false);
       } else {
-        await this.api.send(line.text, priority);
+        await this.api.send(line.text, this.attached.map((entry) => entry.image.bytes), priority);
       }
       this.input.value = '';
+      this.clearAttachments();
+      this.attachSays('');
       this.announcer.say('Message sent.', 'polite');
       if (this.view.conversation !== this.info.main) this.open(this.info.main);
     } catch (cause) {

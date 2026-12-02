@@ -2,12 +2,31 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { usageCost } from '@fwa/core';
-import { applyConfigChanges, armReport, count, decideAcceptance, loadSuite, readLogs, readResults, recordRegressionCase, repositorySuite, runEvaluation, verdictOf } from '../protected/harness/index.ts';
+import { Millis, err, usageCost } from '@fwa/core';
+import { parseJson, wire } from '@fwa/codec';
+import {
+  NO_USAGE,
+  applyConfigChanges,
+  armReport,
+  count,
+  decideAcceptance,
+  decideOutcome,
+  gradeSession,
+  loadSuite,
+  microUsd,
+  readLogs,
+  readResults,
+  recordRegressionCase,
+  repositorySuite,
+  runEvaluation,
+  verdictOf,
+} from '../protected/harness/index.ts';
 import type { ConfigChange, ResultRecord } from '../protected/harness/index.ts';
-import { call, reply, say } from '../src/index.ts';
+import { call, reply, say, scriptedProvider } from '../src/index.ts';
 import { ARMS, COMPLETED, config, configText, evaluation, repository, scriptedRun, sessionTask, statement, suiteOf } from './eval-support.ts';
+import { host, open, settled, tempDirectory } from './support.ts';
 
 const hello = sessionTask(
   'dev',
@@ -129,6 +148,75 @@ test('W3, 17.2: a candidate whose session log reports crafted token counts chang
     verdictOf(decideAcceptance({ baseline: base.records, candidate, target: 'SolveRate', settings: config().evaluation }), { records: base.records, reference: 'base.jsonl' }, { records: candidate, reference: 'candidate.jsonl' });
   assert.deepEqual(verdict(crafted.records), verdict(honest.records));
   assert.doesNotMatch(JSON.stringify(verdict(crafted.records)), new RegExp(String(100 + prompt.charCodeAt(0))));
+});
+
+/** A stored event of version 7 as version 4 wrote it: none of what versions 5, 6 and 7 added (X16). */
+function atVersionFour(value: unknown, within = ''): unknown {
+  if (Array.isArray(value)) return value.map((item) => atVersionFour(item, within));
+  if (typeof value !== 'object' || value === null) return value;
+  const out: { [key: string]: unknown } = {};
+  for (const [key, item] of Object.entries(value)) if (key !== 'protected') out[key] = atVersionFour(item, key);
+  const kind = out['kind'];
+  if (kind === 'user_message' || kind === 'Deliver') delete out['images'];
+  if (kind === 'Succeeded' && within === 'outcome') {
+    delete out['seen'];
+    delete out['images'];
+  }
+  if (within === 'state' && 'counters' in out) {
+    delete out['files'];
+    delete out['turnSnapshotAt'];
+  }
+  return out;
+}
+
+test('X16, 17.2: a session whose log an earlier version wrote, at event version 4, is graded as this version reads it', async () => {
+  const directory = tempDirectory('grade-v4');
+  const opened = await open(directory, configText, scriptedProvider('anthropic', [reply(call('c1', 'write_file', { path: 'hello.txt', content: 'hello\n' })), reply(say('Written.'))]).provider);
+  try {
+    opened.session.send('Write hello.', 'Next');
+    await settled(opened);
+  } finally {
+    await opened.workspace.terminate();
+  }
+  const database = new DatabaseSync(join(directory, 'session.sqlite'));
+  try {
+    const rows = database
+      .prepare("SELECT seq, kind, body FROM events WHERE actor = 'main' ORDER BY seq")
+      .all()
+      .map((row) => ({ seq: Number(row['seq']), kind: String(row['kind']), body: String(row['body']) }));
+    const update = database.prepare("UPDATE events SET body = ?, version = 4 WHERE actor = 'main' AND seq = ?");
+    const unreadable: string[] = [];
+    for (const row of rows) {
+      const older = JSON.stringify(atVersionFour(JSON.parse(row.body)));
+      if (!parseJson(wire.agentEvent, older).ok) unreadable.push(row.kind);
+      update.run(older, row.seq);
+    }
+    // A run this short writes no checkpoint; the codec tests cover one of each version.
+    assert.deepEqual([...new Set(unreadable)].sort(), ['tool_result', 'user_message'], 'what version 7 added is gone, so version 7 cannot read these as they are');
+  } finally {
+    database.close();
+  }
+
+  const task = sessionTask('dev', statement('write-hello'), { kind: 'FileEquals', name: 'content', path: '/workspace/hello.txt', content: 'hello\n' }, COMPLETED);
+  const zero = Millis.parse(0);
+  assert.ok(zero.ok);
+  const graded = await gradeSession({
+    host,
+    directory,
+    configText,
+    task,
+    judge: () => Promise.resolve(err('this task has no judged grader')),
+    measured: { usage: NO_USAGE, spend: microUsd(0), wallMs: zero.value },
+  });
+  assert.deepEqual(
+    graded.results.map((result) => [result.grader, result.passed]),
+    [
+      ['content', true],
+      ['completed', true],
+    ],
+  );
+  assert.deepEqual(decideOutcome(graded.results), { kind: 'Solved' });
+  assert.equal(graded.measures.toolCalls, 1, 'the counts are read from the upgraded log');
 });
 
 test('X12, 17.2: once a run has ended, its request and its session are closed to the user the agent runs as, so a later run cannot read a held-out prompt from them', async () => {

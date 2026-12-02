@@ -66,7 +66,7 @@ const signalDirectories = scratch('signals');
 let signalCase = 0;
 run(
   'signalFiles',
-  telemetryConformanceCases(() => ({ telemetry: signalFiles({ directory: join(signalDirectories, String(signalCase++)), role: 'test', startedMs: 1, version: 'test' }), keeps: true })),
+  telemetryConformanceCases(() => ({ telemetry: signalFiles({ directory: join(signalDirectories, String(signalCase++)), role: 'test', startedMs: 1, version: 'test', maxFileBytes: 16_777_216, maxFiles: 8 }), keeps: true })),
 );
 
 const stores = scratch('stores');

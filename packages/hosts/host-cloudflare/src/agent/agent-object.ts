@@ -19,6 +19,7 @@ import { relayEgressProxy } from '@fwa/egress';
 import { selfBundle } from '@fwa/host-browser/messages';
 import { QUICKJS_STACK_BYTES, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import type { HostProfile } from '@fwa/host-node/assemble';
+import { CLOUDFLARE_NO_TYPECHECK } from './no-typecheck.ts';
 import { ClientService, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore, tokenDigest, tokenMatches } from '@fwa/runtime';
 import type { Observer, OpenedRealm, Session } from '@fwa/runtime';
 import type { ModelProvider } from '@fwa/ports';
@@ -50,8 +51,15 @@ export interface AgentEnv {
   readonly CLIENT_TOKEN: string;
 }
 
-/** What this host runs of the build (P7): no WASI tools (7.1), and the compiled Python packages it was deployed with (7.2). */
-export const CLOUDFLARE_PROFILE: HostProfile = { wasiTools: 'NotOnThisHost', compiledPython: { kind: 'Bundled', wheels: deployment.pythonPackages } };
+/**
+ * What this host runs of the build (P7): no WASI tools (7.1), the compiled
+ * Python packages it was deployed with (7.2), and no type check (30.3).
+ */
+export const CLOUDFLARE_PROFILE: HostProfile = {
+  wasiTools: 'NotOnThisHost',
+  compiledPython: { kind: 'Bundled', wheels: deployment.pythonPackages },
+  typecheck: { kind: 'NotOnThisHost', reason: CLOUDFLARE_NO_TYPECHECK },
+};
 
 /**
  * How many signals an instance keeps in memory, for `self_traces` and

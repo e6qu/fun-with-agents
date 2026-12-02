@@ -16,6 +16,7 @@ import type {
   DirectoryState,
   EventSeq,
   Identity,
+  ImageLimits,
   ModelRef,
   Option,
   Priority,
@@ -24,6 +25,7 @@ import type {
   WorkflowEvent,
   WorkspacePath,
 } from '@fwa/core';
+import { IMAGE_MEDIA_TYPES } from '@fwa/core';
 import { boolean, bytes, fields, integer, list, oneOf, optional, string, tagged } from '../combinators/codec.ts';
 import type { Codec } from '../combinators/codec.ts';
 import { signal, signalQuery } from '../otlp/otlp.ts';
@@ -55,12 +57,20 @@ import {
  *      command (`CommandRequest.trace`); the channel's turns and rewind
  *      (`Turns`, `TurnDiff`, `Rewind`), added within 2 and merged here, are part of it;
  *      later, without a new version, the main agent's model (`Models`,
- *      `ChangeModel`), which only the stdio transports and the channel ask for
+ *      `ChangeModel`), which only the stdio transports and the channel ask for;
+ *      and the session's image limits in `SessionInfo`, which a client's page
+ *      reads from the server that sent it, as the sandbox within 2
  */
 export const CLIENT_PROTOCOL_VERSION = 3;
 
 /** The most events one page holds. A client asks for no more. */
 export const MAX_PAGE_EVENTS = 500;
+
+/** The largest request body a server reads over HTTP. */
+export const MAX_HTTP_BODY_BYTES = 1024 * 1024;
+
+/** The largest message a client may send on a channel, as the largest body over HTTP. */
+export const MAX_CHANNEL_MESSAGE_BYTES = MAX_HTTP_BODY_BYTES;
 
 /** One event of one conversation, of the kind its conversation is. */
 export type ConversationEvent =
@@ -93,6 +103,8 @@ export interface SessionInfo {
   /** The conversation whose events are the graph's changes. */
   readonly directory: ActorId;
   readonly sandbox: SandboxPlacement;
+  /** What images a message may carry (PJ3), from the configuration: a client refuses others before sending. */
+  readonly images: ImageLimits;
 }
 
 const identity: Codec<Identity> = fields<Identity>({ name: string, version: string, commit: string, host: string });
@@ -105,6 +117,7 @@ export const sessionInfo: Codec<SessionInfo> = fields<SessionInfo>({
   main: actorId,
   directory: actorId,
   sandbox: sandboxPlacement,
+  images: fields<ImageLimits>({ mediaTypes: list(oneOf(IMAGE_MEDIA_TYPES)), maxBytes: integer, maxPerMessage: integer }),
 });
 
 export interface ConversationList {

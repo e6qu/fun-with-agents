@@ -842,7 +842,8 @@ The Cloudflare profile, as built (in local workerd only; nothing is deployed):
   checked against its pin by the build, since the Worker has no bytes to hash.
   WASI tools and the TypeScript indexer are not in this host's manifest: `run_command`
   is not one of its tools, and the compiler's source would not fit in the workspace's
-  budget beside the interpreter.
+  budget beside the interpreter. `typecheck` is one of its tools, and says so in its
+  description and in the answer to every call (30.3).
 - **The egress Worker** is the relay's code served to one caller, the agent object, by
   service binding. It holds the secrets as its bindings; the agent's Worker has none.
 - **Clients** speak the protocol of 21.4 over WebSockets the agent object accepts for
@@ -1066,6 +1067,14 @@ before continuing. Code-mode runs recover by
 replay (section 10). A snapshot, rewind or fork is asked again under its original
 key, and the workspace answers as it did the first time (6.2). A log that cannot be
 folded is a fatal error for that session.
+
+An effect left waiting in the outbox is read through its own chain of upgrades, one
+step per wire version, as an event is (X16). The outbox records no version, so every
+step runs; each adds only what is missing. Version 5 gave a write or an edit its read
+guard, and one stored before then is read as `Unguarded`, which is what it was made
+under. Version 7 added the read-only zones, and one stored before then has none. A
+judge's request has carried its objective since version 1 without a new version, so
+a judge left waiting by a build older than that does not parse.
 
 When an awaited effect's deadline passes, or its agent stops, the imperative shell
 abandons the work behind it: an open model request is aborted and is not retried. An
@@ -1542,7 +1551,8 @@ How this is built:
   and the harness counts the reply's tokens as it gives it. A run's wall time is the
   harness's clock from starting the agent's process to its end. Model turns, tool
   calls, the bounds reached and how the run stopped are still read from the log, for
-  people and the graders.
+  people and the graders. The harness reads the log through the same upgrades as the
+  session (X16), so a log an earlier version wrote is graded as this version reads it.
 - **In CI**, one job runs the whole suite with scripted reference runs on every push.
   Live evaluation is a separate workflow started by hand. It takes the harness, the
   graders, the held-out tasks and the configuration from the default branch and only
@@ -3705,7 +3715,7 @@ signals.
 
 - **Images** (PJ3). A user message can carry images: `--image <file>` on `run` and
   `chat` (once per image; `chat` sends them with its first message), the `images` of
-  a client `send`, and the web UI later. `read_file` of an image file shows the image
+  a client `send`, and the web client's composer. `read_file` of an image file shows the image
   to the model with the result. An image is known by its first bytes (PNG, JPEG, GIF
   or WebP), not by its name. The configuration's `images` section names the media
   types taken, the largest image in bytes and the most images in one message. A
@@ -3713,7 +3723,10 @@ signals.
   refusal names the image and the reason.
   - The log records an image as a reference: media type, SHA-256 and size. The bytes
     are stored once, in the store's blob table keyed by the hash, and noted against
-    the actor that used them.
+    the actor that used them. No host moves them elsewhere: on Cloudflare the table
+    is in the agent object's SQLite, with the log, and an image is one value there.
+    A Cloudflare test sends a 3 MB image over the object's socket and checks that
+    the scripted model reads back the bytes the log names.
   - For each request the provider adapter asks the session for the bytes
     (`ModelCallContext.image`) and sends them as the SDK's own content: an `image`
     block with a base64 source for Anthropic, an `input_image` data URL for OpenAI.
@@ -3721,6 +3734,15 @@ signals.
     showed them. They leave through the egress proxy with the rest of the request.
   - Wire version 5 adds the image references to user messages and to successful
     tool results. A log or message at an earlier version is upgraded when it is read.
+  - The web client's composer has an "Attach images" button, which opens a file
+    picker, and takes images pasted into the message. `SessionInfo` tells a client
+    the configured `images` limits. The composer takes only those types, sizes and
+    counts, known by the bytes as the session knows them, and only what keeps the
+    message within what its connection carries (1 MiB for the server's channel).
+    A file it refuses is named, with the reason, in an alert beside the button.
+    Images waiting to be sent are listed with a thumbnail, their name, type and
+    size, and a remove button each. A message with images needs text, and a command
+    carries none. The conversation says how many images a user message carried.
 - **`apply_patch`** (PJ4). A unified diff of one or more files, as `diff -u` or
   `git diff` writes it: modify, create (`--- /dev/null`), delete (`+++ /dev/null`) and
   rename (`rename from` and `rename to`). The diff is parsed at the tool's boundary
@@ -3734,7 +3756,10 @@ signals.
   program and returns its diagnostics. It reads workspace files through synchronous
   host calls, with the caller's own path rules. It reads the compiler's library files
   (`lib.es2023.d.ts` and the rest) from the host: the Node and Deno hosts grant each
-  file by name.
+  file by name. The browser host serves them all as one file beside the compiler.
+  The agent's Worker fetches it at start with the compiler and hands its bytes to
+  the realm's Worker unread, so the agent's heap does not grow; the realm decodes
+  it at the first check (3.8).
   - The model gives either `files` or `project`. `files` checks the named files and
     what they import, with fixed settings: strict, ES2022, bundler module resolution
     with `.ts` imports allowed, and no ambient types. `project` names a tsconfig and
@@ -3749,8 +3774,12 @@ signals.
     A check over a limit fails and names the setting.
   - The realm passes the guest's answer through, and the tool parses it with a codec,
     as it does any other output of the sandbox (19.2).
-  - The browser, Cloudflare and Wasmtime realms have no library files yet, so they
-    have no type checker.
+  - It runs on the Node, Deno and browser hosts. On Cloudflare the compiler and its
+    library files would not fit in the workspace Worker beside the interpreter, and
+    the Wasmtime sandbox runs no JavaScript engine. There `typecheck` stays one of
+    the tools, with the same name and input (P7). Its description begins with why it
+    does not run on that host, and every call fails with that reason. The host's
+    profile (`HostProfile.typecheck`) gives the reason.
 - **Read before write** (PJ5). An edit, write or patch of an existing file is refused
   when the agent has not read it in its layer, or the file changed since that read.
   The refusal says which. When the agent's own record shows the cause, the refusal
@@ -3971,9 +4000,19 @@ Decisions taken when it was built (2026-12-02):
   is under the directory of what writes: the session's, the named sandbox's, the
   relay configuration's, or the `--dir` of `fwa egress serve`. A reader skips a last line not yet ended and fails on any
   other line that does not parse, naming the file and line.
+- **Rotation.** When an append takes a file past `observability.maxFileBytes`, the
+  file is renamed to the next numbered file of its kind
+  (`<role>-<pid>-<started ms>.logs.1.jsonl`, then `.2`) and the next signal begins a
+  new one. A rotated file holds whole lines, so it may pass the limit by the line that
+  took it past. Past `observability.maxFiles` numbered files of a kind, the process
+  deletes its oldest. Rotated names still end in `.jsonl`. A reader, and so `fwa
+  logs`, `traces` and `metrics`, reads each process's numbered files in number order
+  and then the one being written. A numbered file that appears while it reads means a
+  rotation moved lines under it: it reads again, and fails after eight tries in a row.
 - **The configuration.** `observability` is required: the directory, the least log
-  level of each of the twelve components, and `on` or `off` for logs, traces and
-  metrics. A level applies to logs only. A directory may not hold a comma, since
+  level of each of the twelve components, `on` or `off` for logs, traces and
+  metrics, and the rotation's `maxFileBytes` and `maxFiles`, each at least 1. A level
+  applies to logs only. A directory may not hold a comma, since
   Deno's permission lists are separated by commas.
 - **Traces.** A trace is one turn of one agent: an `invoke_agent` span from its first
   effect to its stop, with a `chat <model>` span per model call, an `execute_tool

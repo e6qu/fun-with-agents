@@ -1744,7 +1744,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   `any`).
 - **Cloudflare: no TypeScript indexer.** The compiler's source would not fit in the
   10 MB of workspace code beside the interpreter; `facts_index` for TypeScript fails
-  there by name. The Python indexer runs.
+  there by name. The Python indexer runs. For the same reason `typecheck` does not
+  run there; its description and every call say so.
 - **Cloudflare: the type remover is amaro's WebAssembly, taken out of its source by
   the build** and made a module of the Worker; two lines of its source are changed
   in the bundle, and any other difference stops the build.
@@ -1932,6 +1933,45 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     mounts as installed: an open of the same build compares it with a listing and
     hashes no file, where chunks cut by content would otherwise have every source
     file over a few kilobytes hashed again on each open.
+- **Leftovers closed on 2026-12-02:**
+  - An effect waiting in the outbox goes through a chain of upgrades of its own, one
+    step per wire version, as events and messages do (8.5, X16). The outbox records
+    no version, so every step runs. A write or edit stored before version 5 is read
+    as `Unguarded`; before, it did not parse and the session could not open. A test
+    stores a program and a write as version 4 stored them and opens the session.
+  - A judge's request gained its objective at version 1 with no new version. A judge
+    left waiting by a build older than that cannot be upgraded and does not parse.
+  - The evaluation harness reads a session's log through the upgrades (17.2), where
+    it parsed each event as the current version. A test grades a version 4 log.
+  - Signal files are rotated (31). `observability.maxFileBytes` and
+    `observability.maxFiles` are new required settings; the examples rotate past
+    16 MiB and keep eight numbered files of each kind. A file is rotated after the
+    append that takes it past the limit, so a rotated file may pass it by one line.
+    A named sandbox made before this has no rotation settings and is refused by name,
+    to be made again.
+  - `typecheck` runs on the browser host (30.3). The compiler's library files are
+    served as one file, fetched at start beside the compiler, handed to the realm's
+    Worker unread, and decoded at the first check. A browser test checks a file with
+    an error and one without. On Cloudflare and Wasmtime the tool stays, and its
+    description and every call give the reason it does not run there; the M5 test on
+    Cloudflare and the P5 test on Wasmtime check the answer.
+  - The web client attaches images (PJ3, 21.4): an "Attach images" button opens a
+    file picker, and images pasted into the message are attached too. `SessionInfo`
+    now carries the session's `images` limits, within version 3 of the client
+    protocol. A file of another type, too large, past the count, or that would take
+    the message past the 1 MiB a connection carries is refused by name with the
+    reason, in an alert. Images waiting are listed with a thumbnail and a remove
+    button; removing one moves the focus to the next. A browser test attaches a PNG
+    by the picker and a JPEG by paste, is refused a text file, sends, and finds both
+    in the log and the model's request; an a11y test checks the composer with images
+    and a refusal under axe in both themes, and by keyboard. The pages' CSP allows
+    `blob:` images for the thumbnails.
+  - A Cloudflare test sends a message with a 3 MB image over the agent object's
+    socket (PJ3). The host keeps images in the object's SQLite and moves none
+    elsewhere. The test checks the log's reference against the image's own hash and
+    size, and the scripted model of the tests reads the bytes of every image a
+    request names, as an adapter does, and fails the call when they are not the
+    ones the log names.
 
 - **The interfaces of 29.5 and chat parity (30.6), decided here or left out:**
   - `rpc`, `acp` and `sessions` run on Node only (see "What runs today" for why). The
@@ -1993,8 +2033,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   rules and a test checks the fields a Collector reads, but no Collector was run.
 - The console lines on the platforms: Workers Logs and `wrangler tail` were not
   used, and a browser's console was read only through the test harness.
-- Volume: nothing rotates or removes signal files, and a long session's files were
-  not measured. A debug level writes a line for every step.
+- Volume: a long session's files were not measured. A debug level writes a line for
+  every step. Files are rotated and the oldest deleted (`maxFileBytes`, `maxFiles`),
+  but a Collector following a file across its rename was not run.
 - The cost of a synchronous append per signal on a slow disk.
 
 ## Not verified for `fwa mcp serve` and `fwa egress serve`
@@ -2014,15 +2055,20 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
       upgraded when read, through one chain of steps in `codec/src/wire/domain.ts`;
       the step to 5 is in `codec/src/wire/upgrades.ts`. A user message held for its
       hooks in a checkpoint is upgraded to one with no images.
-    - Outbox effects stored before the upgrade are not upgraded, and do not parse.
-    - `grade-session.ts`, a protected file, reads logs without the upgrade.
+    - Outbox effects stored before an upgrade are upgraded through a chain of their
+      own, and `grade-session.ts` reads logs through the upgrades (see the
+      leftovers closed on 2026-12-02).
     - The store's layout version was not raised: the two blob tables are made with
       `IF NOT EXISTS` when a store opens.
     - A client's request body and a channel message are limited to 1 MiB, so an
       image sent through the client protocol is limited below `images.maxBytes`.
+      The web client measures the message as it will be sent and refuses an image
+      that would take it past that, with the reason; the browser host's page, which
+      reaches the agent by messages, has only the configured limits.
     - `live.ts`, a protected file of the evaluation harness, has an `image` that throws.
-    - The web client sends no images yet (`images: []`). In the client protocol's
-      version 3, `images` is a field of a send beside `trace`.
+    - The web client attaches images (see the leftovers closed on 2026-12-02). In
+      the client protocol's version 3, `images` is a field of a send beside `trace`,
+      and the session's image limits are part of `SessionInfo`.
     - Each image kept is counted in the metrics `fwa.images.kept` and
       `fwa.images.bytes`. An image a request names whose bytes the store lacks is
       logged as an error before the effect fails.
@@ -2030,7 +2076,13 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
       `--image` with `--goal`, since a goal carries no images.
     - The Deno launcher grants read access to each `--image` file, as it does to
       `run`'s goal and schema files.
-    - The Cloudflare host's blob storage is not covered by a test.
+    - On Cloudflare an image is one value in the agent object's SQLite. The
+      platform documents 2 MB as the most a string, BLOB or row there may hold, and
+      the object's socket sets no limit of its own below `images.maxBytes`, so on a
+      deployment an image past 2 MB that the platform's socket lets through is
+      expected to fail when it is stored, with the platform's error. Local workerd
+      does not enforce that limit: the test of a 3 MB image passes there. Splitting
+      a blob over rows was not done.
   - Read before write:
     - A partial read counts as a read, and so does a read the system made for the
       agent.
@@ -2042,8 +2094,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
       since.
   - `apply_patch` makes the directories a new file needs.
   - `typecheck`:
-    - It runs on the Node and Deno hosts only. The browser, Cloudflare and Wasmtime
-      realms are given no library files, so the check fails there.
+    - It runs on the Node, Deno and browser hosts. On Cloudflare and Wasmtime the
+      tool's description and every call say why it does not run there.
     - The compiler reads its library files under a name that is no workspace path,
       `/__fwa_typescript_lib__`.
     - With `files`, the compiler options are fixed (strict, ES2022, bundler

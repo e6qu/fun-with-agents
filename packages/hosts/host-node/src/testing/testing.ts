@@ -27,6 +27,8 @@ export const TEST_OBSERVABILITY: ObservabilityConfig = {
   directory: 'signals',
   levels: { cli: 'debug', session: 'debug', provider: 'debug', egress: 'debug', relay: 'debug', realm: 'debug', sandbox: 'debug', server: 'debug', decisions: 'debug', store: 'debug', evals: 'debug', host: 'debug' },
   signals: { logs: 'on', traces: 'on', metrics: 'on' },
+  maxFileBytes: 16_777_216,
+  maxFiles: 8,
 };
 
 export function hostUnderTest(): RuntimeHost {

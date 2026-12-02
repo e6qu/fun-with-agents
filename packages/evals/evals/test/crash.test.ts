@@ -79,6 +79,82 @@ test('M2 and T6: a code-mode run resumes after a kill by replay, without repeati
   }
 });
 
+/** The effects `main` left waiting in the outbox, each made what version 4 stored by `older`. Returns their kinds. */
+function storeAsVersionFour(directory: string, older: (value: unknown) => unknown): string[] {
+  const database = new DatabaseSync(join(directory, 'session.sqlite'));
+  try {
+    const waiting = database
+      .prepare("SELECT ord, body FROM outbox WHERE actor = 'main' AND settled = 0 ORDER BY ord")
+      .all()
+      .map((row) => ({ ord: Number(row['ord']), body: String(row['body']) }));
+    const update = database.prepare('UPDATE outbox SET body = ? WHERE ord = ?');
+    return waiting.map((row) => {
+      const stored = JSON.stringify(older(JSON.parse(row.body)));
+      update.run(stored, row.ord);
+      return `${JSON.parse(stored).body.kind}${stored === row.body ? '' : ' (changed)'}`;
+    });
+  } finally {
+    database.close();
+  }
+}
+
+/** `value` without what versions 5 and 7 added to an effect: a write's or an edit's read guard, and every read-only zone. */
+function atVersionFour(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(atVersionFour);
+  if (typeof value !== 'object' || value === null) return value;
+  const out: { [key: string]: unknown } = {};
+  for (const [key, item] of Object.entries(value)) if (key !== 'protected') out[key] = atVersionFour(item);
+  if ((out['kind'] === 'Write' || out['kind'] === 'Edit') && 'layer' in out) delete out['guard'];
+  return out;
+}
+
+test('X16, M2: a program an earlier version left waiting in the outbox, stored as version 4 stored it, runs once when version 7 opens the session', async () => {
+  const program = ['await tools.write_file({ path: "ran.txt", content: "once" });', 'return "finished";'].join('\n');
+  const script = [reply(call('c1', 'run_code', { code: program })), reply(say('All done.'))];
+  const directory = tempDirectory('outbox-v4-code');
+  // Killed the instant the call is committed: the program waits in the outbox and has not started.
+  const before = await runUntilKilled(directory, script, 'tool_call');
+  assert.deepEqual(before.slice(-1), ['tool_call']);
+  assert.deepEqual(storeAsVersionFour(directory, atVersionFour), ['WorkspaceOp (changed)'], 'the program waits, with no read-only zones on its access');
+
+  const scripted = scriptedProvider('anthropic', script);
+  const opened = await open(directory, config, scripted.provider);
+  try {
+    assert.deepEqual((await settled(opened)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const events = log(opened);
+    assert.equal(events.filter((event) => event.kind === 'process_killed').length, 1, 'the lost run is on record once');
+    const writes = events.filter((event) => event.kind === 'tool_call' && event.ref.kind === 'Code');
+    assert.equal(writes.length, 1, 'the program ran once: its one write was made once');
+    const results = events.filter((event) => event.kind === 'tool_result' && event.ref.kind === 'Model');
+    assert.equal(results.length, 1);
+    const [result] = results;
+    assert.ok(result?.kind === 'tool_result' && result.outcome.kind === 'Succeeded');
+    assert.equal(new TextDecoder().decode(result.outcome.content.bytes), 'returned: "finished"');
+    assert.equal(await readFile(opened, '/workspace/ran.txt'), 'once');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('X16, M1, PJ5: a write version 4 left waiting, with no read guard and no zones, is read when version 7 opens the session and reported once as outcome unknown', async () => {
+  const script = [reply(call('c1', 'write_file', { path: 'a.txt', content: 'one' })), reply(say('Checked; done.'))];
+  const directory = tempDirectory('outbox-v4-write');
+  const before = await runUntilKilled(directory, script, 'tool_call');
+  assert.deepEqual(before.slice(-1), ['tool_call']);
+  assert.deepEqual(storeAsVersionFour(directory, atVersionFour), ['WorkspaceOp (changed)'], 'the write waits, with no guard and no zones');
+
+  const scripted = scriptedProvider('anthropic', script);
+  const opened = await open(directory, config, scripted.provider);
+  try {
+    assert.deepEqual((await settled(opened)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const kinds = log(opened).map((event) => event.kind);
+    assert.equal(kinds.filter((kind) => kind === 'tool_outcome_unknown').length, 1);
+    assert.deepEqual(kinds.slice(0, 5), ['user_message', 'model_call', 'assistant_message', 'tool_call', 'tool_outcome_unknown']);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
 test('K7: recovery that keeps failing at one event halts the agent once, after the last event, and it stays halted', async () => {
   const directory = tempDirectory('crash-loop');
   const first = await open(directory, config, scriptedProvider('anthropic', [reply(say('Done.'))]).provider);

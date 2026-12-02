@@ -16,7 +16,7 @@
 // Nothing here uses a browser type, so the server that builds the pages can
 // read the same definitions.
 
-import { fields, integer, list, string, tagged } from '@fwa/codec';
+import { deferred, fields, integer, list, string, tagged } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { Identity } from '@fwa/core';
 import type { SourceFile } from '@fwa/self';
@@ -33,12 +33,22 @@ export const PATHS = {
   pyodideStdlib: '/host/python_stdlib.zip',
   pyodideLock: '/host/pyodide-lock.json',
   typescript: '/host/typescript.js',
+  typescriptLibrary: '/host/typescript-lib.json',
   agentWorker: '/agent.js',
   page: '/page.js',
   frame: '/frame.html',
   frameScript: '/frame.js',
   realmWorker: '/realm.js',
 } as const;
+
+/** One of the compiler's library files (`lib.es2023.d.ts` and the rest), which the type checker reads (30.3). */
+export interface TypescriptLibraryFile {
+  readonly name: string;
+  readonly text: string;
+}
+
+/** What `PATHS.typescriptLibrary` serves: every library file, in one. Built when the realm first checks types (3.8). */
+export const typescriptLibrary: Codec<readonly TypescriptLibraryFile[]> = deferred(() => list(fields<TypescriptLibraryFile>({ name: string, text: string })));
 
 /** The directory of the app origin's private files that holds the secrets (24.4). The agent keeps them there; the page can forget them. */
 export const SECRETS_DIRECTORY = 'fwa-secrets';
@@ -212,6 +222,8 @@ export interface RealmInit {
   readonly pyodideLock: ArrayBuffer;
   /** The TypeScript compiler's source, for the TypeScript indexer (22.7). */
   readonly typescript: ArrayBuffer;
+  /** The compiler's library files, for `typecheck` (30.3), as `typescriptLibrary` encodes them. Decoded at the first check. */
+  readonly typescriptLibrary: ArrayBuffer;
   /** The WASI tools, by command name. The realm checks each against its pin and does not start with one that differs (S8). */
   readonly wasiTools: readonly RealmInitTool[];
 }
@@ -238,7 +250,7 @@ export function readRealmInitTools(value: unknown): readonly RealmInitTool[] | u
 /** The number fields of `RealmInit`, and its text and binary fields, for the realm's own check of what it was given. */
 export const REALM_INIT_NUMBERS = ['pageCacheBytes', 'maxFileBytes', 'maxLayerDepth', 'chunkMinBytes', 'chunkAverageBytes', 'chunkMaxBytes', 'stackBytes'] as const;
 export const REALM_INIT_TEXTS = ['sitePackages', 'workspaceMount'] as const;
-export const REALM_INIT_BINARIES = ['sqliteWasm', 'quickjsWasm', 'pyodideWasm', 'pyodideStdlib', 'pyodideLock', 'typescript'] as const;
+export const REALM_INIT_BINARIES = ['sqliteWasm', 'quickjsWasm', 'pyodideWasm', 'pyodideStdlib', 'pyodideLock', 'typescript', 'typescriptLibrary'] as const;
 
 /** Reads a posted value as a `RealmInit`, or says what is wrong with it. */
 export function readRealmInit(value: unknown): RealmInit | string {
