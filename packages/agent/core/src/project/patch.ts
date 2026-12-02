@@ -1,8 +1,10 @@
 // Unified diffs and patches that `git apply` accepts (30.1): what `fwa diff`
-// shows and `fwa export --patch` writes. Pure: what needs a host (SHA-1 of a
-// git blob, zlib's deflate) is computed by the caller and passed in.
+// shows, `fwa export --patch` writes and the `diff` tool gives the agent. Pure:
+// what needs a host (SHA-1 of a git blob, zlib's deflate) is computed by the
+// caller and passed in.
 
 import { utf8Decode, utf8Encode } from '../base/bytes.ts';
+import type { Option } from '../base/result.ts';
 
 /** Lines of context around each change, as `git diff` gives. */
 export const CONTEXT_LINES = 3;
@@ -224,4 +226,55 @@ export function filePatch(file: PatchFile): string {
 /** A patch of many files, in the order given. */
 export function formatPatch(files: readonly PatchFile[]): string {
   return files.map(filePatch).join('');
+}
+
+// --- what changed between two layers, as `fwa diff`, the turn diffs and the `diff` tool show it ---
+
+/** One changed file, by its path under the working directory, with both sides' content. */
+export interface FilePair {
+  readonly path: string;
+  readonly change: 'Added' | 'Modified' | 'Removed';
+  readonly before: Option<Uint8Array>;
+  readonly after: Option<Uint8Array>;
+}
+
+/** Lines added and removed in one file, as `git diff --stat` counts them; `Binary` for a file that is not text. */
+export type LineCounts = { readonly kind: 'Text'; readonly added: number; readonly removed: number } | { readonly kind: 'Binary' };
+
+/** One file's part of a unified diff, and the lines it adds and removes, from one comparison of the two sides. */
+export function fileDiff(pair: FilePair): { readonly text: string; readonly counts: LineCounts } {
+  const before = pair.before.kind === 'Some' ? textOf(pair.before.value) : '';
+  const after = pair.after.kind === 'Some' ? textOf(pair.after.value) : '';
+  const a = pair.before.kind === 'Some' ? `a/${pair.path}` : '/dev/null';
+  const b = pair.after.kind === 'Some' ? `b/${pair.path}` : '/dev/null';
+  // A binary file is named, as `git diff` names one without `--binary`.
+  if (before === undefined || after === undefined) return { text: `diff --git a/${pair.path} b/${pair.path}\nBinary files ${a} and ${b} differ\n`, counts: { kind: 'Binary' } };
+  const hunks = unifiedHunks(before, after);
+  let added = 0;
+  let removed = 0;
+  for (const line of hunks.split('\n')) {
+    if (line.startsWith('+')) added++;
+    else if (line.startsWith('-')) removed++;
+  }
+  return { text: `diff --git a/${pair.path} b/${pair.path}\n--- ${a}\n+++ ${b}\n${hunks}`, counts: { kind: 'Text', added, removed } };
+}
+
+/** One file's part of a unified diff; a binary file is named, not shown. */
+export function unifiedFile(pair: FilePair): string {
+  return fileDiff(pair).text;
+}
+
+export function lineCounts(pair: FilePair): LineCounts {
+  return fileDiff(pair).counts;
+}
+
+/** One file's line of `git diff --stat`. */
+export function statLine(path: string, counts: LineCounts): string {
+  if (counts.kind === 'Binary') return ` ${path} | Bin\n`;
+  return ` ${path} | ${counts.added + counts.removed} ${'+'.repeat(Math.min(counts.added, 40))}${'-'.repeat(Math.min(counts.removed, 40))}\n`;
+}
+
+/** The last line of `git diff --stat`. */
+export function statSummary(files: number, added: number, removed: number): string {
+  return ` ${files} file${files === 1 ? '' : 's'} changed, ${added} insertion${added === 1 ? '' : 's'}(+), ${removed} deletion${removed === 1 ? '' : 's'}(-)\n`;
 }

@@ -28,6 +28,11 @@ export interface ProjectProtectedPath {
   readonly roles: ProtectedRoles;
 }
 
+/** The patterns of the Hidden entries of `project.protectedPaths` (30.1): what an import leaves out, an export never touches and `diff` never shows. */
+export function hiddenPatterns(paths: readonly ProjectProtectedPath[]): readonly string[] {
+  return paths.filter((entry) => entry.effect === 'Hidden').map((entry) => entry.pattern);
+}
+
 /** The proposal checkout in `propose` mode: beneath `root`, one directory per proposal, each a checkout of the agent's repository. */
 export interface SelfCheckoutProtection {
   readonly root: WorkspacePath;

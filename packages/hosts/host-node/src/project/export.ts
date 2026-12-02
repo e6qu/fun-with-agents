@@ -8,8 +8,8 @@ import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, rename
 import { basename, dirname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { MISSING_BLOB, err, filePatch, hashBytes, isNonEmpty, manifestChanges, matchesPattern, ok, textOf } from '@fwa/core';
-import type { LayerId, ProjectProtectedPath, Result, Sha256 } from '@fwa/core';
-import type { FilePair, Project } from '@fwa/runtime';
+import type { FilePair, LayerId, ProjectProtectedPath, Result, Sha256 } from '@fwa/core';
+import type { Project } from '@fwa/runtime';
 import { hiddenPatterns, readListed, scanDirectory } from './scan.ts';
 import type { ImportLimits } from './scan.ts';
 

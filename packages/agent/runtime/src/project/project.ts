@@ -6,13 +6,14 @@
 // layer operations are idempotent under their keys (O4), and the message that
 // tells the agent is committed in the same transaction that closes the record.
 
-import { OCTET_STREAM, WorkspacePath, describeFsError, err, hashBytes, isNonEmpty, latestImport, listTurns, nearestRewindable, none, ok, some, textOf, unifiedHunks } from '@fwa/core';
+import { OCTET_STREAM, WorkspacePath, describeFsError, err, hashBytes, isNonEmpty, latestImport, listTurns, nearestRewindable, none, ok, some, unifiedFile } from '@fwa/core';
 import type {
   AgentEvent,
   AgentMessage,
   AgentState,
   EventSeq,
   FileChange,
+  FilePair,
   FsReply,
   FsRequest,
   LayerId,
@@ -89,14 +90,6 @@ export interface ImportSource {
   readonly bytes: number;
   /** The file's bytes, read again now; the import checks them against the hash the scan found. */
   readonly read: (path: string) => Promise<Uint8Array>;
-}
-
-/** One changed file, by its path under the working directory, with both sides' content. */
-export interface FilePair {
-  readonly path: string;
-  readonly change: 'Added' | 'Modified' | 'Removed';
-  readonly before: Option<Uint8Array>;
-  readonly after: Option<Uint8Array>;
 }
 
 /** A turn's snapshot: none taken as it opened, or what became of the one that was (6.3). */
@@ -194,25 +187,17 @@ export class Project {
   }
 
   private async rewinding(turn: number): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Rewound' }>, ProjectError>> {
-    const records = this.turnRecords();
-    const target = records.find((record) => record.turn === turn);
-    if (target === undefined) return err(`there is no turn ${turn}; \`fwa turns\` lists them`);
-    if (target.state === 'Undone') return err(`turn ${turn} was undone by an earlier rewind`);
     // Asked before anything moves: only a snapshot the workspace still holds can be gone back to (6.3).
-    const snapshots = await this.snapshots(records);
-    const held = (record: TurnRecord): boolean => snapshotOf(snapshots, record).kind === 'Held';
-    if (target.start.kind === 'None' || !held(target)) {
-      const why = unheld(snapshotOf(snapshots, target));
-      return err(`turn ${turn} cannot be gone back to: ${why}; ${nearest(nearestRewindable(records, turn, held))}`);
-    }
+    const found = await this.heldTurn(turn, 'gone back to', '`fwa turns` lists them');
+    if (!found.ok) return found;
     const started = this.begin();
     if (!started.ok) return started;
     const intent: Extract<MoveIntent, { readonly kind: 'Rewind' }> = {
       kind: 'Rewind',
       id: `rewind-${this.nextSeq()}`,
       turn,
-      fromSeq: target.fromSeq,
-      to: target.start.value,
+      fromSeq: found.value.record.fromSeq,
+      to: found.value.start,
       layer: this.host.state().layer,
     };
     this.record(intent);
@@ -304,6 +289,27 @@ export class Project {
           // Git keeps no directories, so neither does a patch.
           continue;
       }
+      count++;
+    }
+    return ok(count);
+  }
+
+  /**
+   * Each file under the working directory of `layer`, as added: the layer
+   * against the empty workspace, which no layer holds to compare against.
+   */
+  async eachFile(layer: LayerId, visit: (pair: FilePair) => Promise<void> | void): Promise<Result<number, ProjectError>> {
+    const listed = await this.host.workspace.fs({ kind: 'Glob', layer, base: this.host.workingDirectory, pattern: '**' });
+    if (listed.kind === 'FsFailed') return err(this.layerProblem(describeFsError(listed.error)));
+    if (listed.kind !== 'Globbed') throw new Error(`the workspace answered a glob with ${listed.kind}`);
+    let count = 0;
+    for (const path of listed.paths) {
+      const relative = this.relative(path);
+      if (relative === undefined) continue;
+      const info = await this.ask({ kind: 'Stat', layer, path }, `reading ${path}`);
+      if (info.kind !== 'Statted') throw new Error(`the workspace answered a stat with ${info.kind}`);
+      if (info.info.kind !== 'File') continue;
+      await visit({ path: relative, change: 'Added', before: none, after: some(await this.readAll(layer, path)) });
       count++;
     }
     return ok(count);
@@ -476,6 +482,31 @@ export class Project {
     return listTurns(this.host.events());
   }
 
+  /**
+   * A turn that is kept and whose snapshot the workspace still holds, with that
+   * snapshot; or why it has none, naming the nearest turns that have one (30.4).
+   * `use` says what the snapshot is wanted for, `listed` where the turns are listed.
+   */
+  private async heldTurn(turn: number, use: string, listed: string): Promise<Result<{ readonly record: TurnRecord; readonly start: LayerId }, ProjectError>> {
+    const records = this.turnRecords();
+    const target = records.find((record) => record.turn === turn);
+    if (target === undefined) return err(`there is no turn ${turn}; ${listed}`);
+    if (target.state === 'Undone') return err(`turn ${turn} was undone by an earlier rewind`);
+    const snapshots = await this.snapshots(records);
+    const held = (record: TurnRecord): boolean => snapshotOf(snapshots, record).kind === 'Held';
+    if (target.start.kind === 'None' || !held(target)) {
+      const why = unheld(snapshotOf(snapshots, target));
+      return err(`turn ${turn} cannot be ${use}: ${why}; ${nearest(nearestRewindable(records, turn, held))}`);
+    }
+    return ok({ record: target, start: target.start.value });
+  }
+
+  /** The main agent's workspace as turn `turn` opened: the snapshot the `diff` tool compares against, refused as a rewind to it would be. */
+  async turnStart(turn: number): Promise<Result<LayerId, ProjectError>> {
+    const found = await this.heldTurn(turn, 'compared against', 'turns are counted from 1, one for each message that started your work');
+    return found.ok ? ok(found.value.start) : found;
+  }
+
   /** What became of each turn's snapshot, asked of the workspace in one request. */
   private async snapshots(records: readonly TurnRecord[]): Promise<ReadonlyMap<LayerId, SnapshotState>> {
     const layers = records.flatMap((record) => (record.start.kind === 'Some' ? [record.start.value] : []));
@@ -565,15 +596,4 @@ function nearest(found: { readonly before: Option<number>; readonly after: Optio
   const named = [...(found.before.kind === 'Some' ? [found.before.value] : []), ...(found.after.kind === 'Some' ? [found.after.value] : [])];
   if (named.length === 0) return 'no turn of this session has a snapshot to go back to';
   return named.length === 1 ? `the nearest turn with a snapshot is ${named.join('')}` : `the nearest turns with a snapshot are ${named.join(' and ')}`;
-}
-
-/** One file's part of a unified diff; a binary file is named, as `git diff` names one without `--binary`. */
-export function unifiedFile(pair: FilePair): string {
-  const before = pair.before.kind === 'Some' ? textOf(pair.before.value) : '';
-  const after = pair.after.kind === 'Some' ? textOf(pair.after.value) : '';
-  const a = pair.before.kind === 'Some' ? `a/${pair.path}` : '/dev/null';
-  const b = pair.after.kind === 'Some' ? `b/${pair.path}` : '/dev/null';
-  if (before === undefined || after === undefined) return `diff --git a/${pair.path} b/${pair.path}\nBinary files ${a} and ${b} differ\n`;
-  const hunks = unifiedHunks(before, after);
-  return `diff --git a/${pair.path} b/${pair.path}\n--- ${a}\n+++ ${b}\n${hunks}`;
 }
