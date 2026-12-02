@@ -1532,14 +1532,16 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     equal(stat(opened, oldRoot, '/data').content, { kind: 'FileContent', hash: expectedHash(body) }, 'hash recomputed');
     equal(stat(opened, oldTop, '/data').content, { kind: 'FileContent', hash: expectedHash(changed) }, 'hash computed');
     equal(readText(opened, oldTop, '/note'), 'a note', 'a small file');
-    const reread = old.reopen();
-    equal(chunkRows(reread), distinctChunks(body, changed, utf8Encode('a note')), 'the chunks of the new layout, shared');
-    equal(scalar(reread, 'SELECT COUNT(*) FROM entry_chunks'), 0, 'nothing is left in the old chunk list');
-    equal(metaNumber(reread, 'schema_version'), 4, 'the layout version is raised');
-    checkRefcounts(reread);
     put(opened, oldTop, '/after', 'ok');
     const next = snapshot(opened, oldTop, 'after the upgrade');
     equal(readText(opened, next.opened, '/after'), 'ok', 'the upgraded store works');
+    // Read back through a connection of its own only once every write is done: on OPFS a second open connection
+    // can hold the file's lock, and a write through the first would then be refused as busy.
+    const reread = old.reopen();
+    equal(chunkRows(reread), distinctChunks(body, changed, utf8Encode('a note'), utf8Encode('ok')), 'the chunks of the new layout, shared');
+    equal(scalar(reread, 'SELECT COUNT(*) FROM entry_chunks'), 0, 'nothing is left in the old chunk list');
+    equal(metaNumber(reread, 'schema_version'), 4, 'the layout version is raised');
+    checkRefcounts(reread);
   });
 
   add('options are checked when the workspace is made', () => {
