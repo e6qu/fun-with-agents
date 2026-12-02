@@ -55,7 +55,8 @@ export function readLogs(directory: string, config: Config): readonly AgentLog[]
     if (role === undefined) throw new Error(`actor "${record.id}" has role "${roleName}", which the configuration does not define`);
     const events: AgentEvent[] = [];
     for (const stored of store.readEvents(record.id, 0, Number.MAX_SAFE_INTEGER)) {
-      const event = parseJson(wire.agentEvent, stored.body);
+      // X16: a log an earlier version wrote is graded as this version reads it.
+      const event = parseJson(wire.agentEvent, wire.upgradedEventText(stored.body, stored.version));
       if (!event.ok) throw new Error(`log of ${record.id}: event ${stored.seq} does not parse at ${event.error.path}`);
       events.push(event.value);
     }

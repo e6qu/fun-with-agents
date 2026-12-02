@@ -1841,6 +1841,16 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     mounts as installed: an open of the same build compares it with a listing and
     hashes no file, where chunks cut by content would otherwise have every source
     file over a few kilobytes hashed again on each open.
+- **Leftovers closed on 2026-12-02:**
+  - An effect waiting in the outbox goes through a chain of upgrades of its own, one
+    step per wire version, as events and messages do (8.5, X16). The outbox records
+    no version, so every step runs. A write or edit stored before version 5 is read
+    as `Unguarded`; before, it did not parse and the session could not open. A test
+    stores a program and a write as version 4 stored them and opens the session.
+  - A judge's request gained its objective at version 1 with no new version. A judge
+    left waiting by a build older than that cannot be upgraded and does not parse.
+  - The evaluation harness reads a session's log through the upgrades (17.2), where
+    it parsed each event as the current version. A test grades a version 4 log.
 
 ## Not verified for observability
 

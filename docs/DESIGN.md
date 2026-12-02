@@ -1067,6 +1067,14 @@ replay (section 10). A snapshot, rewind or fork is asked again under its origina
 key, and the workspace answers as it did the first time (6.2). A log that cannot be
 folded is a fatal error for that session.
 
+An effect left waiting in the outbox is read through its own chain of upgrades, one
+step per wire version, as an event is (X16). The outbox records no version, so every
+step runs; each adds only what is missing. Version 5 gave a write or an edit its read
+guard, and one stored before then is read as `Unguarded`, which is what it was made
+under. Version 7 added the read-only zones, and one stored before then has none. A
+judge's request has carried its objective since version 1 without a new version, so
+a judge left waiting by a build older than that does not parse.
+
 When an awaited effect's deadline passes, or its agent stops, the imperative shell
 abandons the work behind it: an open model request is aborted and is not retried. An
 answer that still arrives is recorded as late, and if it is a completed model answer
@@ -1542,7 +1550,8 @@ How this is built:
   and the harness counts the reply's tokens as it gives it. A run's wall time is the
   harness's clock from starting the agent's process to its end. Model turns, tool
   calls, the bounds reached and how the run stopped are still read from the log, for
-  people and the graders.
+  people and the graders. The harness reads the log through the same upgrades as the
+  session (X16), so a log an earlier version wrote is graded as this version reads it.
 - **In CI**, one job runs the whole suite with scripted reference runs on every push.
   Live evaluation is a separate workflow started by hand. It takes the harness, the
   graders, the held-out tasks and the configuration from the default branch and only

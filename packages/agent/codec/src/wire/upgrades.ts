@@ -61,3 +61,19 @@ export function addMessageImages(text: string): string {
   if (message['kind'] !== 'UserMessage') return text;
   return JSON.stringify(withEmpty(message, ['images']));
 }
+
+/**
+ * Version 4 to 5 of an effect waiting in an outbox (PJ5): a request to write
+ * or edit a file carries the read check it is made under. One stored before
+ * then was made with none, which is what `Unguarded` says.
+ */
+export function addWriteGuards(text: string): string {
+  const effect = bag(JSON.parse(text), 'effect');
+  const body = bag(effect['body'], 'effect body');
+  if (body['kind'] !== 'WorkspaceOp') return text;
+  const op = bag(body['op'], 'workspace operation');
+  if (op['kind'] !== 'Fs') return text;
+  const request = bag(op['request'], 'file request');
+  if ((request['kind'] !== 'Write' && request['kind'] !== 'Edit') || 'guard' in request) return text;
+  return JSON.stringify({ ...effect, body: { ...body, op: { ...op, request: { ...request, guard: { kind: 'Unguarded' } } } } });
+}
