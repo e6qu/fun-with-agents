@@ -180,7 +180,10 @@ function messagesOf(response: EgressResponse): Result<readonly unknown[], McpFau
   const messages: unknown[] = [];
   const events = eventStreamData(decoded.text);
   for (let i = 0; i < events.length; i++) {
-    const parsed = parseText(events[i] ?? '', `$.event[${i}]`);
+    const data = events[i] ?? '';
+    // An event with empty data carries no message: servers send one first so that a client can resume after its id.
+    if (data === '') continue;
+    const parsed = parseText(data, `$.event[${i}]`);
     if (!parsed.ok) return parsed;
     messages.push(parsed.value);
   }

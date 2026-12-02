@@ -75,6 +75,11 @@ test('an event stream is read as its data lines: comments, other fields and line
   assert.deepEqual(eventStreamData(''), []);
 });
 
+test('A5: an event with empty data before the answer, as a server sends to let a client resume, is skipped', () => {
+  const body = `id: prime-1\ndata:\n\nid: prime-2\ndata: \n\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: 3, result: { tools: [] } })}\n\n`;
+  assert.deepEqual(must(readToolsPage(answer(body, 200, 'text/event-stream'), 3)), { tools: [], next: none });
+});
+
 test('A5: the handshake, the tool list and a call are read from one JSON message and from an event stream alike', async () => {
   for (const stream of [false, true]) {
     const server = tracker({ stream });
