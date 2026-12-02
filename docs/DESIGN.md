@@ -3117,9 +3117,63 @@ A part that cannot yet be used alone is marked so in STATUS, with the reason.
 | `fwa run --events jsonl` | One JSON line per event | A run's events for scripts | The session's own |
 | `fwa acp` | ACP v1 over stdio | The agent in an ACP editor | Never sends a permission request (D50); never uses the editor's file or terminal methods |
 | pi's RPC dialect | pi's JSON lines commands | The agent behind pi's front ends | Commands with no counterpart fail with a reason |
-| `fwa mcp serve` | MCP over stdio | The sandbox's tools to another agent | Each call is checked against one declared role's policy and recorded |
-| `fwa egress serve` | HTTP reverse proxy | Keys, rules, scanning, redaction and budgets for another agent's model calls | Protects keys and budgets only: the other agent's own tools are not contained |
+| `fwa mcp serve` | MCP over stdio, revision 2026-07-28 and the `initialize` handshake of 2025-11-25, 2025-06-18 and 2025-03-26 | The sandbox's tools to another agent | Each call is checked against one declared role's policy, hooks and bounds, and recorded |
+| `fwa egress serve` | HTTP reverse proxy for `POST /anthropic/v1/messages` and `/openai/v1/responses`, streamed or not | Keys, rules, hooks, scanning, redaction and budgets for another agent's model calls | Protects keys and budgets only: the other agent's own tools are not contained |
 | `fwa export --pi` | pi's session JSONL | A session read by pi | One way |
+
+**`fwa mcp serve --config <file> --role <role> --dir <dir>`**, optionally with
+`--sandbox <name> --sandboxes <dir>`. It opens one session in `<dir>` whose root agent
+has the declared role, and lists that agent's tools as its own model would see them.
+Each `tools/call` becomes one turn of that agent. A stand-in for the model, inside the
+process, answers the turn with exactly the call the client asked for and then ends it
+with the result, so the call takes the agent's own path: the role's policy, the
+`BeforeToolCall` and `AfterToolCall` hooks, the bounds, the realm's containment, and the
+session log, which shows the call as a user message, a model call, the tool call and
+its result. The two answers of the stand-in count as two model turns against the
+role's bounds; they spend no tokens. Calls run one at a time in the order they come;
+`notifications/cancelled` drops a waiting call or stops the running one. A role that
+may spawn agents is refused, because a spawned agent would need a real model. The
+role a directory is first served with is kept in `<dir>/mcp-serve-role`, and another
+role is refused there. With `--sandbox`, the realm is a named sandbox (section 28), so
+several clients, or a client and a session of this harness, share one working tree.
+It needs no key: it never calls a model.
+
+**`fwa egress serve --config <file> --role <role> --dir <dir> --listen <host:port>
+--token-env <variable> --max-request-bytes <n> --max-concurrent <n>`.** A reverse
+proxy for another agent's model calls, built on the same egress proxy as a session
+(section 11), as the declared role:
+
+- It listens on a loopback address only and refuses a request with an `Origin` header,
+  so a web page cannot use it. The other agent gives the token (at least 32
+  characters, read from the named variable) where its API key would go, in
+  `x-api-key` or `Authorization: Bearer`; it is compared by digest in constant time and
+  never forwarded. Only a fixed list of the client's headers is forwarded.
+- Each call goes to `https://api.anthropic.com/v1/messages` or
+  `https://api.openai.com/v1/responses` through the role's egress rules, the secret
+  scan, the `BeforeEgress` and `AfterEgress` hooks (the agent they see is `edge`) and
+  the role's budgets. The key is attached by the role's binding, and the answer is
+  redacted of every secret as it streams back. Errors come back in the vendor's own
+  shape, so the other agent's SDK reports them.
+- A call must name a model the configuration prices and must set `max_tokens` or
+  `max_output_tokens`. Usage is read from the answer as it passes, from the streamed
+  events (Anthropic `message_start` and `message_delta`; OpenAI `response.completed`,
+  `response.incomplete` and `response.failed`) or the JSON body, and priced as the
+  provider adapters price it. When it cannot be read (a stream cut short, a body that
+  does not parse), the call is charged its upper bound: the request's bytes at the
+  dearest input price plus the output limit at the output price. A refused call or a
+  non-2xx answer is not charged. Only tokens are counted: a vendor-side tool billed per
+  use is not.
+- Each call, what was sent, each hook's verdict and what was spent go to
+  `<dir>/egress-ledger.jsonl`, one line at a time, each synced to disk before the next
+  step. A restart reads it back and continues the budgets from it; a call that was sent
+  and has no recorded end is charged its upper bound. A failing `AfterEgress` hook stops
+  the proxy, and the ledger records it, so it does not start again on that ledger.
+
+It protects the keys and the budgets, and nothing else. The other agent's own tools
+run with that agent's permissions on the host: they can reach the network and read
+any file the agent can, including the keys if they are in that agent's environment.
+To contain the other agent, give it only the tools of `fwa mcp serve` and keep the
+keys out of its environment.
 
 ### 29.4 Mixing with pi
 
@@ -3128,11 +3182,21 @@ SDK, JSONL session trees and extension events. The useful combinations:
 
 - **pi's front ends on this agent.** pi's RPC dialect is served over our core, so pi's
   TUI and integrations talk to an agent that runs in our sandbox.
-- **pi's loop with our sandbox.** pi is an MCP client; `fwa mcp serve` gives it our
-  file, shell, Python and git tools, contained in the realm.
+- **pi's loop with our sandbox.** pi is an MCP client; `fwa mcp serve` gives it one
+  role's tools (files, shell, JavaScript and Python), contained in the realm. With
+  `"exposure": "direct"` in pi's `mcp.json` the tools are declared to the model like
+  pi's own; with pi's `--no-builtin-tools` they are the only ones.
 - **pi's loop with our egress proxy.** pi's `models.json` `baseUrl` points at `fwa
-  egress serve`, which holds the keys and enforces budgets. pi's own tools still run
-  on the host.
+  egress serve` (`http://127.0.0.1:<port>/anthropic` for `anthropic-messages`,
+  `.../openai/v1` for `openai-responses`) and its `apiKey` is the token. The proxy
+  holds the keys and enforces budgets. pi's own tools still run on the host.
+- **Claude Code** combines the same way: `ANTHROPIC_BASE_URL` points at the proxy,
+  `ANTHROPIC_API_KEY` is the token, and `.mcp.json` starts `fwa mcp serve`.
+
+`examples/interop/` has both, and a script that runs them against scripted vendors.
+It was run with pi 1.7.0 and Claude Code 2.1.334 (2026-12-02): each called the model
+through the proxy and wrote a file through `fwa mcp serve`. Neither was run against a
+real vendor; the README there lists what else was not verified.
 - **Sessions.** A session exported to pi's format opens in pi for reading.
 
 pi as a model provider is not built: models come only from the Claude and OpenAI SDKs

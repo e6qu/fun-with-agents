@@ -149,6 +149,22 @@ Open `http://127.0.0.1:8080/` and give the page the token, or open
 behind something that terminates TLS before listening anywhere but the loopback
 interface.
 
+Another agent with a loop of its own, such as pi or Claude Code, can use two parts of
+this one (section 29 of the design). `mcp serve` gives it one role's tools over MCP on
+stdio, in this harness's sandbox, each call checked against that role's policy, hooks
+and bounds and recorded in the session in `--dir`. `egress serve` is a local proxy in
+front of the Anthropic and OpenAI APIs that holds the keys and applies the role's
+egress rules, hooks and budgets; the other agent gets a token in place of a key:
+
+```bash
+node packages/hosts/host-node/src/cli/cli.ts mcp serve --config examples/config.claude.json --role implementer --dir ./served
+FWA_EDGE_TOKEN=$(openssl rand -hex 24) ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts egress serve --config examples/config.claude.json --role implementer --dir ./edge --listen 127.0.0.1:8411 --token-env FWA_EDGE_TOKEN --max-request-bytes 4000000 --max-concurrent 4
+```
+
+The proxy protects the keys and the budgets only: the other agent's own tools still run
+on the host with its permissions. `examples/interop/` configures pi and Claude Code for
+both, and says what was verified.
+
 ## Licence
 
 MIT, copyright Adrian Mârza. See [LICENSE](LICENSE).
