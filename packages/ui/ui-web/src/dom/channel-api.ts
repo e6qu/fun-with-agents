@@ -136,7 +136,7 @@ export class ChannelApi implements ClientApi {
     (await this.ask('Page', (id) => ({ kind: 'Page', id, conversation, from, limit }))).page;
 
   readonly send = async (text: string, priority: Priority): Promise<void> => {
-    await this.ask('Sent', (id) => ({ kind: 'Send', id, request: { text, priority, trace: none } }));
+    await this.ask('Sent', (id) => ({ kind: 'Send', id, request: { text, images: [], priority, trace: none } }));
   };
 
   readonly stop = async (): Promise<void> => {

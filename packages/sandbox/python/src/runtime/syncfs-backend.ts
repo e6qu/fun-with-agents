@@ -198,6 +198,9 @@ export function errnoOf(error: FsError): number {
     case 'EditAmbiguous':
     case 'InvalidPattern':
     case 'MergeConflict':
+    case 'NotReadBeforeWrite':
+    case 'ChangedSinceRead':
+    case 'PatchFailed':
       return ERRNO.EIO;
     default:
       return absurd(error);

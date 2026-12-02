@@ -59,6 +59,8 @@ test('24.1 and K1: the agent is killed after the remote accepted its push; recov
   const config = gitConfig();
   const script = [
     reply(call('c1', 'git_fetch', { remote: REMOTE, ref: { kind: 'Branch', name: 'main' }, directory: 'project' })),
+    // A fetched file is one the agent has not read, and it must read a file before it replaces it (PJ5).
+    reply(call('c2r', 'read_file', { path: 'project/README.md' })),
     reply(call('c2', 'write_file', { path: 'project/README.md', content: '# Project, changed\n' })),
     reply(call('c3', 'git_push', { directory: 'project', branch: 'agent/change', message: 'Change the README' })),
     // What a model does when told the outcome of its push is unknown: it pushes again.

@@ -178,6 +178,12 @@ test('18.4: the code that builds the proxy, hands it the environment and the tra
   for (const path of egress) assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes('egress'), path);
 });
 
+test('30.3: the code that starts the configured turn-end command on the host needs the owner, as containment', () => {
+  const path = 'packages/hosts/host-node/src/cli/turn-end.ts';
+  assert.equal(agentOf(path), 'NeedsOwner');
+  assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes('containment'));
+});
+
 test('18.4, 29.4: the two servers another agent reaches this one through need the owner: mcp serve as policy enforcement, egress serve as egress', () => {
   const served = [
     ['packages/hosts/host-node/src/cli/cli-mcp.ts', 'policy enforcement'],

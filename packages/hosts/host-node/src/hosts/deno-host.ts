@@ -129,7 +129,7 @@ export function denoHost(): RuntimeHost {
         ...realm.wasiTools.map((tool) => tool.wasm),
         ...(realm.python.kind === 'Pyodide' ? [realm.python.wasm, realm.python.stdlib, realm.python.lock] : []),
         // The TypeScript indexer's compiler is read as text and run inside QuickJS (22.7).
-        ...(realm.typescript.kind === 'Compiler' ? [realm.typescript.source] : []),
+        ...(realm.typescript.kind === 'Compiler' ? [realm.typescript.source, ...realm.typescript.libraries] : []),
       ];
       return [
         'run',
@@ -178,7 +178,7 @@ export interface DenoAgentAccess {
   /** The repository: the agent reads its own source, its documents and the executors' binaries from it. */
   readonly repository: string;
   readonly configFile: string;
-  /** The files the command line names for the process to read besides the configuration: \`run\`'s goal and schema (30.4, 30.5). */
+  /** The files the command line names for the process to read besides the configuration: \`run\`'s goal and schema (30.4, 30.5), and the images to send (PJ3). */
   readonly inputFiles: readonly string[];
   /** The session directory: the event store, the project memory and the workspace database. */
   readonly sessionDirectory: string;
@@ -192,6 +192,8 @@ export interface DenoAgentAccess {
   readonly serving: Option<Serving>;
   /** For a session in a named sandbox (section 28): the sandbox's directory, and its socket, the one thing in it the agent connects to. */
   readonly sandbox: Option<SandboxAccess>;
+  /** The program the configuration's turn-end notice runs, if it runs one (30.3). */
+  readonly turnEndCommand: Option<string>;
 }
 
 export interface SandboxAccess {
@@ -230,6 +232,7 @@ export function denoAgentAccess(
   return {
     serving,
     sandbox,
+    turnEndCommand: config.turnEndNotice.kind === 'Command' ? some(config.turnEndNotice.argv[0]) : none,
     repository: resolve(here, '../../../../..'),
     configFile: resolve(configFile),
     inputFiles: inputFiles.map((file) => resolve(file)),
@@ -261,7 +264,8 @@ export function denoAgentPermissions(access: DenoAgentAccess): readonly string[]
     `--allow-read=${listed([access.repository, access.configFile, ...access.inputFiles, access.sessionDirectory, access.signalDirectory, ...sandbox.map((place) => place.directory)])}`,
     `--allow-write=${listed([access.sessionDirectory, access.signalDirectory, ...sandbox.map((place) => place.socket)])}`,
     // The realm is this same binary; `git` gives the commit in the agent's identity (section 16).
-    `--allow-run=${listed([deno().execPath(), 'git'])}`,
+    // And the user's own turn-end notifier, when the configuration names one.
+    `--allow-run=${listed([deno().execPath(), 'git', ...(access.turnEndCommand.kind === 'Some' ? [access.turnEndCommand.value] : [])])}`,
     // `NODE_V8_COVERAGE` is read by Deno's own code each time a child process is started.
     `--allow-env=${listed([...access.secretVariables, ...(access.serving.kind === 'Some' ? [access.serving.value.tokenVariable] : []), 'NODE_V8_COVERAGE'])}`,
     // Deno's network permission covers both connecting and listening: the egress hosts are connected to, the one address of `serve` is listened on.

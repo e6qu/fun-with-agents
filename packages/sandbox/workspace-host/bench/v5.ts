@@ -217,7 +217,7 @@ function search(file: string, rootText: string): void {
       path: name,
       find: ';\n',
       replace: '; // edited\n',
-      occurrence: 'All',
+      occurrence: 'All', guard: { kind: 'Unguarded' },
     });
     if (reply.kind !== 'Edited') throw new Error(`edit failed: ${JSON.stringify(reply)}`);
   }

@@ -21,6 +21,7 @@ import type { NonEmptyArray } from '../base/result.ts';
 import type { AgentState, ChildRecord, Counters, Fingerprint, LoopState, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
 import type { FileChange } from '../domain/workspace.ts';
+import { recordFiles } from '../control/read-before-write.ts';
 import { UNSCOPED, narrowScope } from '../domain/project.ts';
 import type { Sha256 } from '../base/brand.ts';
 
@@ -69,6 +70,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     lastReply: '',
     instructions: 'NotLoaded',
     unseen: { kind: 'None' },
+    files: [],
     snapshotTurn: 0,
     skills: UNSCOPED,
   };
@@ -435,6 +437,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
           ? { kind: 'Succeeded', content: event.outcome.content }
           : { kind: 'Failed', content: event.outcome.content };
       const changes = event.outcome.kind === 'Succeeded' ? event.outcome.changes : [];
+      const seen = event.outcome.kind === 'Succeeded' ? event.outcome.seen : [];
       // An offloaded result is compared by the hash of all of it, not of the preview the model was shown.
       const shown =
         event.outcome.kind === 'Succeeded' && event.outcome.offload.kind === 'Offloaded' ? event.outcome.offload.hash : payloadHash(event.outcome.content);
@@ -446,6 +449,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       return {
         ...next,
         loop,
+        files: recordFiles(state.files, seen, changes, slot.invocation.tool, event.seq),
         counters: { ...next.counters, filesChangedThisUserTurn: next.counters.filesChangedThisUserTurn + changes.length },
         phase: recordReturn(setStage(state.phase, event.ref, { kind: 'Done', outcome }), event.ref),
       };
@@ -509,14 +513,17 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       };
 
     case 'layer_changed':
-      return { ...next, layer: event.layer, lastSealed: event.sealed };
+      // A rewind opens a layer whose files the agent has not read (PJ5); a snapshot keeps them as they were.
+      return { ...next, layer: event.layer, lastSealed: event.sealed, files: event.cause === 'Rewind' ? [] : state.files };
 
     case 'workspace_moved':
       if (event.move.kind === 'Rewound') {
         // The plan and the edit history were of the turns undone: the files they describe are gone.
-        return { ...next, layer: event.move.layer, lastSealed: event.move.sealed, todo: [], loop: emptyLoopState };
+        // PJ5: what the agent read was in the layer left behind; it has read nothing in this one.
+        return { ...next, layer: event.move.layer, lastSealed: event.move.sealed, todo: [], loop: emptyLoopState, files: [] };
       }
-      return { ...next, layer: event.move.layer, lastSealed: event.move.sealed };
+      // An import put files the agent has not read where it may have read others (PJ5).
+      return { ...next, layer: event.move.layer, lastSealed: event.move.sealed, files: [] };
 
     case 'stopped': {
       // MA3: the agent takes its running children with it, unless it is a root that completed and awaits them.

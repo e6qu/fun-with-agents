@@ -3381,12 +3381,73 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
 
 ### 30.3 Tools
 
-- **Images** in user messages and from `read_file`, for both providers, through the
-  egress proxy.
-- **`apply_patch`**: a multi-file unified diff, applied atomically in one layer.
-- **`typecheck`**: the TypeScript compiler run in the realm.
-- **Read before write.** An edit or write to an existing file is refused when the agent
-  has not read it in its layer, or it changed since; the refusal says which.
+- **Images** (PJ3). A user message can carry images: `--image <file>` on `run` and
+  `chat` (once per image; `chat` sends them with its first message), the `images` of
+  a client `send`, and the web UI later. `read_file` of an image file shows the image
+  to the model with the result. An image is known by its first bytes (PNG, JPEG, GIF
+  or WebP), not by its name. The configuration's `images` section names the media
+  types taken, the largest image in bytes and the most images in one message. A
+  message with an image outside them is refused before it is delivered, and the
+  refusal names the image and the reason.
+  - The log records an image as a reference: media type, SHA-256 and size. The bytes
+    are stored once, in the store's blob table keyed by the hash, and noted against
+    the actor that used them.
+  - For each request the provider adapter asks the session for the bytes
+    (`ModelCallContext.image`) and sends them as the SDK's own content: an `image`
+    block with a base64 source for Anthropic, an `input_image` data URL for OpenAI.
+    Images go before the text of a user message and inside the tool result that
+    showed them. They leave through the egress proxy with the rest of the request.
+  - Wire version 5 adds the image references to user messages and to successful
+    tool results. A log or message at an earlier version is upgraded when it is read.
+- **`apply_patch`** (PJ4). A unified diff of one or more files, as `diff -u` or
+  `git diff` writes it: modify, create (`--- /dev/null`), delete (`+++ /dev/null`) and
+  rename (`rename from` and `rename to`). The diff is parsed at the tool's boundary
+  into a typed patch, and the workspace applies it to one layer in one transaction.
+  The parser and the hunk applier are pure, in core. A hunk may sit a few lines from
+  where its header says; one that does not apply fails the whole patch, and the
+  error names the file and the hunk. Directories a new file needs are made. Every
+  file it changes or deletes is under read before write.
+- **`typecheck`**. The TypeScript compiler, the one the facts indexer loads (22.7), runs
+  in the realm's JavaScript engine. A fixed guest program builds the compiler's
+  program and returns its diagnostics. It reads workspace files through synchronous
+  host calls, with the caller's own path rules. It reads the compiler's library files
+  (`lib.es2023.d.ts` and the rest) from the host: the Node and Deno hosts grant each
+  file by name.
+  - The model gives either `files` or `project`. `files` checks the named files and
+    what they import, with fixed settings: strict, ES2022, bundler module resolution
+    with `.ts` imports allowed, and no ambient types. `project` names a tsconfig and
+    checks what it includes, with its own options.
+  - The check never emits, whatever the options say. It is a `ReadOnly` tool.
+  - The answer is data: for each diagnostic the file, line and column (1-based), the
+    code, the category and the message, with the counts of files, errors and
+    diagnostics, and whether the check passed.
+  - The configuration's `typecheck` section bounds the source files one check may
+    load, the diagnostics returned (all are counted), and the check's time and
+    memory. The time must fit inside `deadlines.runTool` and `deadlines.workspaceOp`.
+    A check over a limit fails and names the setting.
+  - The realm passes the guest's answer through, and the tool parses it with a codec,
+    as it does any other output of the sandbox (19.2).
+  - The browser, Cloudflare and Wasmtime realms have no library files yet, so they
+    have no type checker.
+- **Read before write** (PJ5). An edit, write or patch of an existing file is refused
+  when the agent has not read it in its layer, or the file changed since that read.
+  The refusal says which. When the agent's own record shows the cause, the refusal
+  names the agent's own call and its event; otherwise it says another agent, a merge
+  or a hook changed the file.
+  - The decision is pure, in core, from the log. A successful call records the
+    content it showed the agent (`seen`). The agent's state keeps the hash of each
+    file it knows, and the call that last changed one behind its back. A write
+    carries a guard with that hash, and the workspace compares it with the file in
+    the same transaction as the write.
+  - A file the agent wrote itself counts as read. A partial read counts as a read.
+    A file a command made is unread until it is read. A rewind clears the records.
+  - Removing and moving a file are not guarded.
+- **The notice at the end of a turn.** The configuration's `turnEndNotice` is `None`,
+  `Bell` (one BEL character to the terminal) or `Command` with an argv. A command is
+  started with a one-line summary of the turn as its last argument, and is not waited
+  for. If it cannot be started, `chat` says so. Only `chat` gives the notice. The
+  command is the user's, from their configuration; the model has no part in it. The
+  code that starts it is a protected path, as containment.
 
 ### 30.4 Rewind and goals
 

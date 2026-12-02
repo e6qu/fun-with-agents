@@ -158,6 +158,9 @@ test('PJ1: `diff` shows the changes since the import; the patch, binary files in
   repository(source);
   const scripted = scriptedProvider('anthropic', [
     reply(
+      // PJ5: an imported file is read before it is changed.
+      call('r1', 'read_file', { path: 'README.md' }),
+      call('r4', 'read_file', { path: 'image.bin' }),
       call('w1', 'write_file', { path: 'README.md', content: 'hello\nworld\n' }),
       call('w0', 'make_dir', { path: 'docs' }),
       call('w2', 'write_file', { path: 'docs/new.txt', content: 'new\n' }),
@@ -243,7 +246,8 @@ test('PJ6: each turn is listed with what it changed; a rewind, asked as a client
   const scripted = scriptedProvider('anthropic', [
     reply(call('a1', 'write_file', { path: 'a.txt', content: 'one\n' })),
     reply(say('One.')),
-    reply(call('b1', 'write_file', { path: 'a.txt', content: 'two\n' }), call('b2', 'write_file', { path: 'b.txt', content: 'bee\n' })),
+    // PJ5: a file is read before it is changed, in each layer: after the rewind this reply comes again, and reads it again.
+    reply(call('b0', 'read_file', { path: 'a.txt' }), call('b1', 'write_file', { path: 'a.txt', content: 'two\n' }), call('b2', 'write_file', { path: 'b.txt', content: 'bee\n' })),
     reply(say('Two.')),
     reply(call('c1', 'remove', { path: 'a.txt' })),
     reply(say('Three.')),
@@ -254,6 +258,7 @@ test('PJ6: each turn is listed with what it changed; a rewind, asked as a client
       opened.session.send(prompt, 'Next');
       await stops(opened, index + 1);
     }
+    assert.ok(mainState(opened).files.some((file) => file.path === '/workspace/b.txt'), 'the agent knows the file it wrote');
     const clients = service(opened);
     const listed = await clients.turns();
     assert.deepEqual(
@@ -288,6 +293,8 @@ test('PJ6: each turn is listed with what it changed; a rewind, asked as a client
     const moved = log(opened).filter((event) => event.kind === 'workspace_moved');
     assert.equal(moved.length, 1);
     assert.ok(moved[0]!.kind === 'workspace_moved' && moved[0]!.move.kind === 'Rewound' && moved[0]!.move.turn === 2);
+    // PJ5: what the agent read was in the layer it left; in this one it has read nothing.
+    assert.deepEqual(mainState(opened).files, []);
     const after = await clients.turns();
     assert.deepEqual(after.turns.map((turn) => [turn.turn, turn.state, turn.rewindable]), [[1, 'Kept', true], [2, 'Undone', false], [3, 'Undone', false]]);
     assert.deepEqual(await clients.rewind(3), { ok: false, error: { kind: 'BadRequest', detail: 'turn 3 was undone by an earlier rewind' } });

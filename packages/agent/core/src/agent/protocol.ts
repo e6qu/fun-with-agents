@@ -14,6 +14,7 @@ import type { ToolInvocation } from '../domain/tools.ts';
 import type { SkillTools } from '../domain/project.ts';
 import type { Workflow, WorkflowResult } from '../delegation/workflow.ts';
 import type { ExecRequest, FileChange, FsReply, FsRequest, ProcessEnd, WorkspaceMove } from '../domain/workspace.ts';
+import type { ImageRef } from '../domain/images.ts';
 
 /** Mailbox priority (8.3): interrupt, next, later. */
 export type Priority = 'Interrupt' | 'Next' | 'Later';
@@ -126,7 +127,13 @@ export type EffectFailure =
 
 export type WorkspaceResultBody =
   /** The reply to a file operation, with its rendering for whoever asked. */
-  | { readonly kind: 'Fs'; readonly reply: FsReply; readonly content: Payload }
+  | {
+      readonly kind: 'Fs';
+      readonly reply: FsReply;
+      readonly content: Payload;
+      /** An image `read_file` read, stored by the shell beside the log (PJ3). */
+      readonly images: readonly ImageRef[];
+    }
   /** A running program asks for a tool call (section 10, dispatch). Not a final answer. */
   | { readonly kind: 'HostCall'; readonly index: number; readonly invocation: ToolInvocation; readonly argHash: Sha256 }
   | {
@@ -137,7 +144,8 @@ export type WorkspaceResultBody =
     };
 
 export type AgentMessage =
-  | { readonly kind: 'UserMessage'; readonly at: Millis; readonly text: string; readonly priority: Priority }
+  /** `images` were checked against the configured limits and stored by the shell before the message was sent (PJ3). */
+  | { readonly kind: 'UserMessage'; readonly at: Millis; readonly text: string; readonly images: readonly ImageRef[]; readonly priority: Priority }
   /** A user message that is a goal for a root session (30.4): its turn ends when the goal's checks pass, or at a bound. */
   | { readonly kind: 'UserGoal'; readonly at: Millis; readonly goal: Goal; readonly priority: Priority }
   | { readonly kind: 'StopRequested'; readonly at: Millis }

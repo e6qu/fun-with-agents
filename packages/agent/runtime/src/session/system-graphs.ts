@@ -368,7 +368,7 @@ function workflowRecords(sources: SystemGraphSources): readonly WorkflowRecord[]
     const states: WorkflowState[] = [];
     let state = machine.initial;
     for (const stored of store.readEvents(actor.id, 0, WHOLE_LOG)) {
-      const parsed = parseJson(wire.workflowEvent, stored.body);
+      const parsed = parseJson(wire.workflowEvent, wire.upgradedEventText(stored.body, stored.version));
       if (!parsed.ok) throw new Error(`log of ${actor.id}: event ${stored.seq} does not parse at ${parsed.error.path}`);
       state = machine.apply(state, parsed.value);
       events.push(parsed.value);
@@ -404,7 +404,7 @@ export function systemGraphs(sources: SystemGraphSources): readonly SystemGraph[
           linkFacts(
             directory,
             store.readEvents(directory, 0, WHOLE_LOG).map((stored) => {
-              const parsed = parseJson(wire.directoryEvent, stored.body);
+              const parsed = parseJson(wire.directoryEvent, wire.upgradedEventText(stored.body, stored.version));
               if (!parsed.ok) throw new Error(`log of ${directory}: event ${stored.seq} does not parse at ${parsed.error.path}`);
               return parsed.value;
             }),

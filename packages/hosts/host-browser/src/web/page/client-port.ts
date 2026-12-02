@@ -80,7 +80,7 @@ export class PortApi implements ClientApi {
     this.read({ kind: 'File', conversation, path, offset, length }, client.filePiece);
 
   readonly send = async (text: string, priority: Priority): Promise<void> => {
-    await this.ask({ kind: 'Send', body: client.sendRequest.encode({ text, priority, trace: none }) });
+    await this.ask({ kind: 'Send', body: client.sendRequest.encode({ text, images: [], priority, trace: none }) });
   };
 
   readonly stop = async (): Promise<void> => {

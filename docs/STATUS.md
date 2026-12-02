@@ -340,6 +340,24 @@ On Node 26, from source:
   asked or served (C1 of the security review;
   `host-node/test-node/sandbox-socket.test.ts`).
 
+- The model-facing tools of 30.3, on Node and Deno, with the scripted model
+  (`packages/evals/evals/test/project-tools.test.ts`,
+  `packages/hosts/host-node/test-node/cli-images.test.ts`):
+  - Images (PJ3) with a user message (`run` and `chat --image`, a client `send`) and
+    from `read_file` of an image file. They are logged by hash, their bytes stored
+    once, and sent as each SDK's own content blocks through the egress proxy; the
+    adapter tests check both vendors' request bodies. Type, size and count are
+    limited by the configuration's `images` section.
+  - `apply_patch` (PJ4): a multi-file unified diff applied in one transaction, or not
+    at all, with the file and hunk that failed named.
+  - `typecheck`: the TypeScript compiler run in the realm over named files or a
+    tsconfig, with structured diagnostics. A check of one small file took about 4
+    seconds and 56 MB here, most of it loading the compiler.
+  - Read before write (PJ5), decided in core from the log, for `write_file`,
+    `edit_file` and `apply_patch`.
+  - The notice at the end of a `chat` turn: none, the bell, or a command of the
+    user's.
+
 In a browser (Chromium), served from Node:
 
 - The same agent in a Worker on the app origin, with the workspace realm in a Worker
@@ -1724,6 +1742,59 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 - The proxy under load, or with many clients at once beyond `--max-concurrent`.
 - The two servers have had no security pass of their own.
 
+- **The tools of 30.3: decisions the design left open, and limits.**
+  - Images:
+    - The event wire version is now 5; versions 2, 3 and 4 added skill scopes, asides
+      and the last sealed turn. Logs and agent messages at an earlier version are
+      upgraded when read, through one chain of steps in `codec/src/wire/domain.ts`;
+      the step to 5 is in `codec/src/wire/upgrades.ts`. A user message held for its
+      hooks in a checkpoint is upgraded to one with no images.
+    - Outbox effects stored before the upgrade are not upgraded, and do not parse.
+    - `grade-session.ts`, a protected file, reads logs without the upgrade.
+    - The store's layout version was not raised: the two blob tables are made with
+      `IF NOT EXISTS` when a store opens.
+    - A client's request body and a channel message are limited to 1 MiB, so an
+      image sent through the client protocol is limited below `images.maxBytes`.
+    - `live.ts`, a protected file of the evaluation harness, has an `image` that throws.
+    - The web client sends no images yet (`images: []`). In the client protocol's
+      version 3, `images` is a field of a send beside `trace`.
+    - Each image kept is counted in the metrics `fwa.images.kept` and
+      `fwa.images.bytes`. An image a request names whose bytes the store lacks is
+      logged as an error before the effect fails.
+    - `chat` sends `--image` files with its first message only. `run` refuses
+      `--image` with `--goal`, since a goal carries no images.
+    - The Deno launcher grants read access to each `--image` file, as it does to
+      `run`'s goal and schema files.
+    - The Cloudflare host's blob storage is not covered by a test.
+  - Read before write:
+    - A partial read counts as a read, and so does a read the system made for the
+      agent.
+    - A file a command made is unread.
+    - A rewind clears the agent's records, whether the agent's own `rewind` or the
+      user's (`fwa rewind`), and so does an import.
+    - Removing and moving a file are not guarded.
+    - A write guarded by what the agent read goes through if the file was deleted
+      since.
+  - `apply_patch` makes the directories a new file needs.
+  - `typecheck`:
+    - It runs on the Node and Deno hosts only. The browser, Cloudflare and Wasmtime
+      realms are given no library files, so the check fails there.
+    - The compiler reads its library files under a name that is no workspace path,
+      `/__fwa_typescript_lib__`.
+    - With `files`, the compiler options are fixed (strict, ES2022, bundler
+      resolution, no ambient types). Only `project` takes options from the workspace.
+    - It is marked `ReadOnly`.
+    - It runs in its tool call's span. A checker that ends without its answer is
+      also logged there as a warning, for an operator.
+    - Its time must fit under `deadlines.runTool`. The examples give it 50 seconds and
+      512 MiB.
+  - The notice at the end of a turn:
+    - Only `chat` gives it.
+    - The Deno launcher grants running the command's program.
+    - A command that cannot start, or ends with an error, is a warning in the `cli`
+      component's log, which standard error shows. Its exit is not waited for.
+    - `host-node/src/cli/turn-end.ts`, which starts the command, is a new protected
+      path (containment).
 - **A local checkout and rewind (30.1, 30.4) decided these:**
   - A rewind or an import is refused while the root agent is in a turn, waits on a
     hook, or has subagents or workflows running or being cancelled, which it names.
@@ -1846,7 +1917,6 @@ programs on the wasmtime host; an evaluation run on a real model at the configur
 count (one spot check was made once per task).
 
 Designed on 2026-12-02 and not built yet: the entry points of section 29 (`fwa rpc`,
-`run --events jsonl`, `fwa acp`, pi's RPC dialect, export to pi); section 30 (images,
-`apply_patch`, `typecheck`, read before write, chat parity, notifications); the
-agents, workflows and navigation views (32.3); and the Pages site (32.4), which is
-to publish the Storybook build.
+`run --events jsonl`, `fwa acp`, pi's RPC dialect, export to pi); section 30 (chat
+parity); the agents, workflows and navigation views (32.3); and the Pages site
+(32.4), which is to publish the Storybook build.

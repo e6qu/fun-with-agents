@@ -17,6 +17,7 @@ import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { MAIN_AGENT, expandUserCommand } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
+import { noticeTurnEnd } from './turn-end.ts';
 import { INTERRUPTED, NONCONFORMING_ANSWER, POLICY_USAGE, SANDBOX_USAGE, USAGE, parsedArguments } from './usage.ts';
 import { answerProblem, exitCodeOf, promptWithSchema, readAnswerSchema, readGoal } from './run-outcome.ts';
 import type { AnswerSchema } from './run-outcome.ts';
@@ -180,6 +181,8 @@ interface LineBase {
   /** The named sandbox the session is in, or none for a sandbox of its own (section 28). */
   readonly sandbox: Option<NamedSandbox>;
   readonly trace: boolean;
+  /** Image files given with `run`'s prompt or `chat`'s first message (PJ3), as named. */
+  readonly images: readonly string[];
 }
 
 /** What `serve` is told on top of what every command is told, checked. */
@@ -214,7 +217,7 @@ export type CommandLine = ServeLine | ProjectLine | (LineBase & { readonly comma
 export function inputFilesOf(line: CommandLine): readonly string[] {
   // A project command's host paths are granted by the launcher from what it was asked (30.1).
   if (line.command === 'serve' || 'project' in line) return [];
-  return [line.files.goal, line.files.jsonSchema].flatMap((file) => (file.kind === 'Some' ? [file.value] : []));
+  return [...[line.files.goal, line.files.jsonSchema].flatMap((file) => (file.kind === 'Some' ? [file.value] : [])), ...line.images];
 }
 
 /** What this process's command line asks for: one of the commands, the usage, or nothing it takes, and why. */
@@ -293,6 +296,7 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
         sandbox: { type: 'string' },
         sandboxes: { type: 'string' },
         trace: { type: 'boolean' },
+        image: { type: 'string', multiple: true },
         listen: { type: 'string' },
         'token-env': { type: 'string' },
         'follow-queue': { type: 'string' },
@@ -328,7 +332,10 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
     directory: values.dir,
     sandbox: values.sandbox !== undefined && values.sandboxes !== undefined ? some({ name: values.sandbox, sandboxes: values.sandboxes }) : none,
     trace: values.trace === true,
+    images: values.image ?? [],
   };
+  if (base.images.length > 0 && command !== 'run' && command !== 'chat') return wrong('--image is an option of `run` and `chat` only');
+  if (base.images.length > 0 && values.goal !== undefined) return wrong('--image cannot go with --goal: a goal carries no images');
 
   if (command === 'serve') {
     if (rest.length > 0) return wrong(`\`serve\` takes no arguments; it was given "${rest.join(' ')}"`);
@@ -379,6 +386,8 @@ type TurnEnd =
   | 'Stopped'
   /** The session has ended, cannot be resumed, and refused the message. */
   | 'Refused'
+  /** The message was not sent: an image it carried was refused, and the reason has been said. */
+  | 'NotSent'
   /** The session refused the goal, and said why (30.4): no turn started. */
   | 'GoalRefused';
 
@@ -514,12 +523,18 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     }
   };
   process.on('SIGINT', interrupt);
-  const waitForTurn = async (send: () => void): Promise<TurnEnd> => {
+  const waitForTurn = async (send: () => Result<null, string>): Promise<TurnEnd> => {
     const ended = new Promise<TurnEnd>((resolve) => {
       turnEnded = resolve;
     });
     turn = 'Running';
-    send();
+    const sent = send();
+    if (!sent.ok) {
+      turnEnded = () => undefined;
+      turn = 'None';
+      process.stderr.write(`! not sent: ${sent.error}\n`);
+      return 'NotSent';
+    }
     const how = await ended;
     // 26.4: the hooks told that the turn has ended run after it. They answer under their deadlines, and the process
     // waits for them, so that their verdicts are in the log before it ends or takes the next line.
@@ -540,7 +555,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
   const phase = opened.session.stateOf(MAIN_AGENT).phase;
   if (phase.kind !== 'Idle' && phase.kind !== 'Stopped') {
     process.stderr.write('# resuming the turn that was running when this session was last open\n');
-    await waitForTurn(() => undefined);
+    await waitForTurn(() => ok(null));
   }
 
   if ('project' in line) {
@@ -548,11 +563,36 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     return finish(await projectCommand(opened, line.project));
   }
   const { command, rest } = line;
+  // The images go with the first message sent, and only with it (PJ3). A file that cannot be read stops here, before anything is sent.
+  let images: readonly Uint8Array[] = [];
+  try {
+    images = line.images.map((file) => readFileSync(file));
+  } catch (cause) {
+    process.stderr.write(`! --image: ${cause instanceof Error ? cause.message : String(cause)}\n`);
+    return finish(2);
+  }
+  const deliver = (text: string): Result<null, string> => {
+    if (images.length === 0) {
+      opened.session.send(text, 'Next');
+      return ok(null);
+    }
+    const sent = opened.session.sendWithImages(none, text, images, 'Next');
+    images = [];
+    return sent;
+  };
+
   if (command === 'run') {
     const asked = answerSchema.kind === 'Some' ? promptWithSchema(request, answerSchema.value) : request;
-    const send = goal?.ok === true ? () => opened.session.sendGoal({ ...goal.value, objective: asked }, 'Next') : () => opened.session.send(asked, 'Next');
+    const send =
+      goal?.ok === true
+        ? (): Result<null, string> => {
+            opened.session.sendGoal({ ...goal.value, objective: asked }, 'Next');
+            return ok(null);
+          }
+        : () => deliver(asked);
     const how = await waitForTurn(send);
     if (how === 'Refused') return finish(refused());
+    if (how === 'NotSent') return finish(2);
     // Why is on standard error already: the error the session answered with names the check and the grant.
     if (how === 'GoalRefused') return finish(1);
     const ended = opened.session.stateOf(MAIN_AGENT).phase;
@@ -600,9 +640,15 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
       continue;
     }
     const text = expanded !== undefined && expanded.ok ? expanded.value.text : line.kind === 'Text' ? line.text : said;
-    if ((await waitForTurn(() => opened.session.send(text, 'Next'))) === 'Refused') {
+    const how = await waitForTurn(() => deliver(text));
+    if (how === 'Refused') {
       lines.close();
       return finish(refused());
+    }
+    if (how === 'Stopped') {
+      const stopped = opened.session.stateOf(MAIN_AGENT).phase;
+      const summary = stopped.kind === 'Stopped' ? `fwa: the turn ended: ${describeStop(stopped.reason)}` : 'fwa: the turn ended';
+      noticeTurnEnd(opened.config.turnEndNotice, summary, (text) => process.stderr.write(text), opened.signals.observer('cli'));
     }
     prompt();
   }

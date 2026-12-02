@@ -32,9 +32,9 @@ for (const made of ['/workspace', '/workspace/plugins', '/workspace/plugins/word
   assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(made) })).kind, 'DirectoryMade');
 }
 const binary = readFileSync(join(repoRoot, 'packages/sandbox/wasm-tools/test/fixtures/plugin.wasm'));
-assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: MODULE, content: octetPayload(binary), mode: 'Create' })).kind, 'Written');
-assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/data/a.txt'), content: textPayload('abc'), mode: 'Create' })).kind, 'Written');
-assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/memory/secret.txt'), content: textPayload('abc'), mode: 'Create' })).kind, 'Written');
+assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: MODULE, content: octetPayload(binary), mode: 'Create', guard: { kind: 'Unguarded' } })).kind, 'Written');
+assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/data/a.txt'), content: textPayload('abc'), mode: 'Create', guard: { kind: 'Unguarded' } })).kind, 'Written');
+assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/memory/secret.txt'), content: textPayload('abc'), mode: 'Create', guard: { kind: 'Unguarded' } })).kind, 'Written');
 
 let counter = 0;
 const DECLARED: ExecRequest['access'] = { readable: [MODULE, path('/workspace/data')], writable: [] };

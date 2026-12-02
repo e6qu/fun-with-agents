@@ -33,7 +33,7 @@ test('A2, A4: over a WebSocket a client follows from a sequence number, sees Cau
     channel.send({ kind: 'Follow', id: 1, conversation: MAIN_AGENT, from: 0 });
     assert.deepEqual(await answerTo(channel, 1), { kind: 'Answer', id: 1, answer: { kind: 'Following' } });
     assert.deepEqual(await channel.take((r) => r.kind === 'Frame'), { kind: 'Frame', id: 1, frame: { kind: 'CaughtUp', conversation: MAIN_AGENT, next: 0 } });
-    channel.send({ kind: 'Send', id: 2, request: { text: 'Write the note.', priority: 'Next', trace: none } });
+    channel.send({ kind: 'Send', id: 2, request: { text: 'Write the note.', images: [], priority: 'Next', trace: none } });
     assert.deepEqual(await answerTo(channel, 2), { kind: 'Answer', id: 2, answer: { kind: 'Sent' } });
     const first: client.ChannelReply[] = [];
     for (;;) {
@@ -65,7 +65,7 @@ test('A2, A4: over a WebSocket a client follows from a sequence number, sees Cau
     assert.deepEqual(encoded([...held, ...after]), encoded(stored));
 
     // A second turn on the same follow: the streamed text arrives before the message that holds it.
-    channel.send({ kind: 'Send', id: 4, request: { text: 'And again.', priority: 'Next', trace: none } });
+    channel.send({ kind: 'Send', id: 4, request: { text: 'And again.', images: [], priority: 'Next', trace: none } });
     const second: client.ChannelReply[] = [];
     for (;;) {
       const frame = await channel.take((r) => r.kind === 'Frame' && r.id === 3);
@@ -97,7 +97,7 @@ test('A2, A4: over a WebSocket a client follows from a sequence number, sees Cau
     assert.deepEqual(await answerTo(channel, 9), { kind: 'Refused', id: 9, error: { kind: 'NotFound', detail: 'this session has no conversation "nobody"' } });
     channel.send({ kind: 'Follow', id: 3, conversation: DIRECTORY, from: 0 });
     assert.deepEqual(await answerTo(channel, 3), { kind: 'Refused', id: 3, error: { kind: 'BadRequest', detail: 'a follow with id 3 is already open on this channel' } });
-    channel.send({ kind: 'Send', id: 10, request: { text: '   ', priority: 'Next', trace: none } });
+    channel.send({ kind: 'Send', id: 10, request: { text: '   ', images: [], priority: 'Next', trace: none } });
     assert.equal((await answerTo(channel, 10)).kind, 'Refused');
     channel.send({ kind: 'Session', id: 0 });
     assert.deepEqual(await answerTo(channel, 0), { kind: 'Refused', id: 0, error: { kind: 'BadRequest', detail: 'a call needs an id of 1 or more' } });
@@ -153,12 +153,12 @@ test('21.4: the WebSocket reads nothing before the token, which is the first mes
     assert.ok(plain.response.includes(`Sec-WebSocket-Accept: ${acceptFor(plain.key)}`));
     assert.doesNotMatch(plain.response, /Sec-WebSocket-(Protocol|Extensions)/i);
     // A call before Hello is refused as unauthorized, and the channel is closed.
-    plain.text(client.channelCall.encode({ kind: 'Send', id: 1, request: { text: 'hi', priority: 'Next', trace: none } }));
+    plain.text(client.channelCall.encode({ kind: 'Send', id: 1, request: { text: 'hi', images: [], priority: 'Next', trace: none } }));
     assert.deepEqual(await expectClosed(plain, 1008), [{ kind: 'Refused', id: 0, error: { kind: 'Unauthorized', detail: 'the first message must be {"kind":"Hello","token":"<token>"} with the token the server was started with' } }]);
 
     const wrong = await rawWebSocket(served.channel);
     wrong.text(client.channelCall.encode({ kind: 'Hello', token: 'not-the-token-not-the-token-not-the-token' }));
-    wrong.text(client.channelCall.encode({ kind: 'Send', id: 1, request: { text: 'hi', priority: 'Next', trace: none } }));
+    wrong.text(client.channelCall.encode({ kind: 'Send', id: 1, request: { text: 'hi', images: [], priority: 'Next', trace: none } }));
     assert.deepEqual(await expectClosed(wrong, 1008), [{ kind: 'Refused', id: 0, error: { kind: 'Unauthorized', detail: 'the server refused that token' } }]);
 
     // Silence is not waited on for ever.

@@ -162,6 +162,8 @@ async function main(init: RealmInit, appOrigin: string, send: (id: number, body:
     sitePackages: sitePackages.value,
     workspaceMount: workspaceMount.value,
     typescriptCompiler: some(typescriptCompiler),
+    // The compiler's library files are not shipped to the page: no type checks here.
+    typescriptLibrary: none,
     // The same type remover, at the same version, that Node has built in.
     stripTypes: programStripper((source) => transformSync(source, { mode: 'strip-only' }).code),
     stackBytes: init.stackBytes,

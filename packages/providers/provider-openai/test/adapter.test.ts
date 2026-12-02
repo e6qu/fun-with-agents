@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CallId, Count, EffectId, MicroUsd, ModelName, TokenCount, ToolName, textPayload, utf8Decode } from '@fwa/core';
-import type { ModelRequest, Payload, ToolInvocation } from '@fwa/core';
+import { CallId, Count, EffectId, MicroUsd, ModelName, TokenCount, ToolName, hashBytes, textPayload, toBase64, utf8Decode } from '@fwa/core';
+import type { ImageRef, ModelRequest, Payload, ToolInvocation } from '@fwa/core';
 import { fields, string } from '@fwa/codec';
 import { PLACEHOLDER_KEY, openaiProvider } from '../src/index.ts';
 
@@ -28,7 +28,7 @@ const request: ModelRequest = {
   system: 'You are a test.',
   injected: [],
   items: [
-    { kind: 'User', text: 'read a.txt' },
+    { kind: 'User', text: 'read a.txt', images: [] },
     {
       kind: 'Assistant',
       message: {
@@ -41,7 +41,7 @@ const request: ModelRequest = {
         usage: { input: count(1), output: count(1), cacheRead: count(0), cacheWrite: count(0) },
       },
     },
-    { kind: 'ToolResults', results: [{ call, status: 'Ok', content: textPayload('hello') }] },
+    { kind: 'ToolResults', results: [{ call, status: 'Ok', content: textPayload('hello'), images: [] }] },
     { kind: 'Note', text: 'be brief' },
   ],
 };
@@ -94,6 +94,9 @@ function context(fetchFn: typeof fetch, deltas: string[], parsed: [string, strin
       return { kind: 'Opaque', tool, args };
     },
     onDelta: (text: string) => deltas.push(text),
+    image: (image: ImageRef): Uint8Array => {
+      throw new Error(`this test sends no image, and was asked for ${image.hash}`);
+    },
   };
 }
 
@@ -245,4 +248,49 @@ test('F7: injected results are the last input, after the conversation', async ()
   const without = seen[1]!['input'] as unknown[];
   assert.deepEqual(withResults.slice(0, -1), without, 'the prefix is the conversation, unchanged');
   assert.deepEqual(withResults.at(-1), { role: 'user', content: '<data label="Facts: imports">\n{"kind":"Complete","rows":[]}\n</data>' });
+});
+
+/** Two images the log names by hash; the context hands the adapter their bytes (PJ3). */
+const pngBytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3);
+const jpegBytes = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0, 4, 5);
+const png: ImageRef = { mediaType: 'image/png', hash: hashBytes(pngBytes), size: pngBytes.length };
+const jpeg: ImageRef = { mediaType: 'image/jpeg', hash: hashBytes(jpegBytes), size: jpegBytes.length };
+const withImages: ModelRequest = {
+  ...request,
+  items: request.items.map((item) =>
+    item.kind === 'User' ? { ...item, images: [png] } : item.kind === 'ToolResults' ? { ...item, results: [{ ...item.results[0], images: [jpeg] }] } : item,
+  ),
+};
+const bytesOf = (image: ImageRef): Uint8Array => {
+  if (image.hash === png.hash) return pngBytes;
+  if (image.hash === jpeg.hash) return jpegBytes;
+  throw new Error(`no image ${image.hash}`);
+};
+
+test('PJ3: images go as input_image data URLs, in the user message and in the output of the call that showed them', async () => {
+  const seen: Seen[] = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const req = new Request(input, init);
+    seen.push({ url: req.url, headers: req.headers, body: JSON.parse(await req.text()) as { [key: string]: unknown } });
+    return replyWith(finished);
+  };
+  const result = await openaiProvider().call(withImages, { ...context(fakeFetch, [], []), image: bytesOf });
+  assert.ok(result.ok);
+  const input = seen[0]!.body['input'] as { readonly type?: string }[];
+  assert.deepEqual(input[0], {
+    role: 'user',
+    content: [
+      { type: 'input_image', detail: 'auto', image_url: `data:image/png;base64,${toBase64(pngBytes)}` },
+      { type: 'input_text', text: 'read a.txt' },
+    ],
+  });
+  const output = input.find((item) => item.type === 'function_call_output');
+  assert.deepEqual(output, {
+    type: 'function_call_output',
+    call_id: 'call_1',
+    output: [
+      { type: 'input_text', text: 'hello' },
+      { type: 'input_image', detail: 'auto', image_url: `data:image/jpeg;base64,${toBase64(jpegBytes)}` },
+    ],
+  });
 });

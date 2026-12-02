@@ -9,6 +9,7 @@ import { observer } from '@fwa/runtime';
 import type { NodeWorkspaceOptions } from '../src/index.ts';
 import { stderrTelemetry } from '../src/observability/process-signals.ts';
 import { hostUnderTest } from '../src/testing/testing.ts';
+import { typescriptCompiler } from '../src/realm/typescript-files.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const repoRoot = resolve(here, '../../../..');
@@ -33,7 +34,7 @@ export function workspaceOptions(directory: string, prelude: string, overrides: 
       stackBytes: 256 * 1024,
       quickjsWasm: join(repoRoot, 'packages/sandbox/wasm-tools/dist/quickjs.wasm'),
       python: { kind: 'Pyodide', wasm: join(pyodide, 'pyodide.asm.wasm'), stdlib: join(pyodide, 'python_stdlib.zip'), lock: join(pyodide, 'pyodide-lock.json') },
-      typescript: { kind: 'Compiler', source: createRequire(join(repoRoot, 'package.json')).resolve('typescript/lib/typescript.js') },
+      typescript: typescriptCompiler(repoRoot),
       wasiTools: wasiToolPins.map((tool) => ({ name: tool.name, wasm: join(repoRoot, `packages/sandbox/wasm-tools/dist/${tool.name}.wasm`), sha256: tool.sha256 })),
       sitePackages: '/.agent/site-packages',
       workspaceMount: '/workspace',
