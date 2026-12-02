@@ -100,7 +100,6 @@ export async function clientChannelHandler(service: ClientService, token: string
       counted = false;
     };
     let state: 'Waiting' | 'Checking' | 'Open' | 'Gone' = 'Waiting';
-    const follows = new Map<number, Following>();
     // A client may send calls right behind its Hello; they wait while the token is checked.
     const early: string[] = [];
     let earlyUnits = 0;
@@ -115,105 +114,20 @@ export async function clientChannelHandler(service: ClientService, token: string
       state = 'Gone';
       admitted();
       clearTimeout(deadline);
-      for (const following of follows.values()) following.close();
+      calls.closeAll();
     };
     const deadline = setTimeout(() => {
       if (state === 'Waiting' || state === 'Checking') end({ kind: 'PolicyViolation', reason: `no Hello with the token within ${options.helloDeadlineMs} ms` });
     }, options.helloDeadlineMs);
 
     const send = (reply: client.ChannelReply): Promise<void> => (state === 'Gone' ? Promise.resolve() : carrier.send(client.channelReply.encode(reply)));
-    const answer = (id: number, value: client.ChannelAnswer): Promise<void> => send({ kind: 'Answer', id, answer: value });
     const refuse = (id: number, error: client.ClientError): Promise<void> => send({ kind: 'Refused', id, error });
     const failed = (cause: unknown): void => {
       options.log.error(`a client channel failed: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}`);
       end({ kind: 'ServerError', reason: 'the server failed while answering; see its logs' });
     };
 
-    const pump = async (id: number, following: Following): Promise<void> => {
-      for (;;) {
-        const step = await following.next();
-        if (step.kind === 'Ended') {
-          follows.delete(id);
-          await send({ kind: 'Ended', id, error: step.error.kind === 'Some' ? some(step.error.value) : none });
-          return;
-        }
-        await send({ kind: 'Frame', id, frame: step.frame });
-      }
-    };
-
-    const call = async (request: Exclude<client.ChannelCall, { readonly kind: 'Hello' }>): Promise<void> => {
-      const id = request.id;
-      if (id < 1) {
-        await refuse(0, { kind: 'BadRequest', detail: 'a call needs an id of 1 or more' });
-        return;
-      }
-      switch (request.kind) {
-        case 'Session':
-          return answer(id, { kind: 'Session', info: service.info() });
-        case 'Conversations':
-          return answer(id, { kind: 'Conversations', list: service.conversations() });
-        case 'Graph':
-          return answer(id, { kind: 'Graph', graph: service.graph() });
-        case 'Page': {
-          const page = service.page(request.conversation, request.from, request.limit);
-          return page.ok ? answer(id, { kind: 'Page', page: page.value }) : refuse(id, page.error);
-        }
-        case 'Follow': {
-          if (follows.has(id)) return refuse(id, { kind: 'BadRequest', detail: `a follow with id ${id} is already open on this channel` });
-          const following = service.follow(request.conversation, request.from);
-          if (!following.ok) return refuse(id, following.error);
-          follows.set(id, following.value);
-          await answer(id, { kind: 'Following' });
-          void pump(id, following.value).catch(failed);
-          return;
-        }
-        case 'Unfollow':
-          // Its `Ended` is sent by the follow's own pump. A follow that has already ended is not an error.
-          follows.get(id)?.close();
-          return;
-        case 'Send': {
-          const sent = service.send(request.request);
-          return sent.ok ? answer(id, { kind: 'Sent' }) : refuse(id, sent.error);
-        }
-        case 'Stop':
-          service.stop();
-          return answer(id, { kind: 'Stopping' });
-        case 'Records':
-          return answer(id, { kind: 'Records', list: service.records() });
-        case 'Record': {
-          const kept = service.record(request.request);
-          return kept.ok ? answer(id, { kind: 'Recorded', receipt: kept.value }) : refuse(id, kept.error);
-        }
-        case 'Files': {
-          const listing = await service.files(request.conversation, request.path);
-          return listing.ok ? answer(id, { kind: 'Files', listing: listing.value }) : refuse(id, listing.error);
-        }
-        case 'File': {
-          const piece = await service.file(request.conversation, request.path, request.offset, request.length);
-          return piece.ok ? answer(id, { kind: 'File', piece: piece.value }) : refuse(id, piece.error);
-        }
-        case 'Signals': {
-          const read = await service.signals(request.query);
-          return read.ok ? answer(id, { kind: 'Signals', list: read.value }) : refuse(id, read.error);
-        }
-        case 'Turns':
-          return answer(id, { kind: 'Turns', list: await service.turns() });
-        case 'TurnDiff': {
-          const diff = await service.turnDiff(request.turn);
-          return diff.ok ? answer(id, { kind: 'TurnDiff', diff: diff.value }) : refuse(id, diff.error);
-        }
-        case 'Rewind': {
-          const rewound = await service.rewind(request.turn);
-          return rewound.ok ? answer(id, { kind: 'Rewound', turn: rewound.value }) : refuse(id, rewound.error);
-        }
-        case 'Commands':
-          return answer(id, { kind: 'Commands', list: await service.commands() });
-        case 'Command': {
-          const sent = await service.command(request.request);
-          return sent.ok ? answer(id, { kind: 'CommandSent', sent: sent.value }) : refuse(id, sent.error);
-        }
-      }
-    };
+    const calls = channelCalls(service, send, failed);
 
     const handle = (text: string): void => {
       const parsed = parseJson(client.channelCall, text);
@@ -225,7 +139,7 @@ export async function clientChannelHandler(service: ClientService, token: string
         void refuse(0, { kind: 'BadRequest', detail: 'Hello is the first message only' });
         return;
       }
-      call(parsed.value).catch(failed);
+      calls.call(parsed.value);
     };
 
     return {
@@ -266,5 +180,127 @@ export async function clientChannelHandler(service: ClientService, token: string
       },
       closed: gone,
     };
+  };
+}
+
+/** A call on a channel whose client is admitted: anything but `Hello`. */
+export type AdmittedCall = Exclude<client.ChannelCall, { readonly kind: 'Hello' }>;
+
+/** The calls of one admitted channel, and its follows. */
+export interface ChannelCalls {
+  /** Answers one call. A failure while answering goes to `failed`. */
+  readonly call: (request: AdmittedCall) => void;
+  /** Ends every follow the channel has open. */
+  readonly closeAll: () => void;
+}
+
+/**
+ * What each call of an admitted channel does: the same for a WebSocket whose
+ * client presented the token and for standard input and output, whose client
+ * started this process (`fwa rpc`, and the dialects built on it).
+ */
+export function channelCalls(service: ClientService, send: (reply: client.ChannelReply) => Promise<void>, failed: (cause: unknown) => void): ChannelCalls {
+  const follows = new Map<number, Following>();
+  const answer = (id: number, value: client.ChannelAnswer): Promise<void> => send({ kind: 'Answer', id, answer: value });
+  const refuse = (id: number, error: client.ClientError): Promise<void> => send({ kind: 'Refused', id, error });
+  const pump = async (id: number, following: Following): Promise<void> => {
+    for (;;) {
+      const step = await following.next();
+      if (step.kind === 'Ended') {
+        follows.delete(id);
+        await send({ kind: 'Ended', id, error: step.error.kind === 'Some' ? some(step.error.value) : none });
+        return;
+      }
+      await send({ kind: 'Frame', id, frame: step.frame });
+    }
+  };
+
+  const call = async (request: AdmittedCall): Promise<void> => {
+    const id = request.id;
+    if (id < 1) {
+      await refuse(0, { kind: 'BadRequest', detail: 'a call needs an id of 1 or more' });
+      return;
+    }
+    switch (request.kind) {
+      case 'Session':
+        return answer(id, { kind: 'Session', info: service.info() });
+      case 'Conversations':
+        return answer(id, { kind: 'Conversations', list: service.conversations() });
+      case 'Graph':
+        return answer(id, { kind: 'Graph', graph: service.graph() });
+      case 'Page': {
+        const page = service.page(request.conversation, request.from, request.limit);
+        return page.ok ? answer(id, { kind: 'Page', page: page.value }) : refuse(id, page.error);
+      }
+      case 'Follow': {
+        if (follows.has(id)) return refuse(id, { kind: 'BadRequest', detail: `a follow with id ${id} is already open on this channel` });
+        const following = service.follow(request.conversation, request.from);
+        if (!following.ok) return refuse(id, following.error);
+        follows.set(id, following.value);
+        await answer(id, { kind: 'Following' });
+        void pump(id, following.value).catch(failed);
+        return;
+      }
+      case 'Unfollow':
+        // Its `Ended` is sent by the follow's own pump. A follow that has already ended is not an error.
+        follows.get(id)?.close();
+        return;
+      case 'Send': {
+        const sent = service.send(request.request);
+        return sent.ok ? answer(id, { kind: 'Sent' }) : refuse(id, sent.error);
+      }
+      case 'Stop':
+        service.stop();
+        return answer(id, { kind: 'Stopping' });
+      case 'Records':
+        return answer(id, { kind: 'Records', list: service.records() });
+      case 'Record': {
+        const kept = service.record(request.request);
+        return kept.ok ? answer(id, { kind: 'Recorded', receipt: kept.value }) : refuse(id, kept.error);
+      }
+      case 'Files': {
+        const listing = await service.files(request.conversation, request.path);
+        return listing.ok ? answer(id, { kind: 'Files', listing: listing.value }) : refuse(id, listing.error);
+      }
+      case 'File': {
+        const piece = await service.file(request.conversation, request.path, request.offset, request.length);
+        return piece.ok ? answer(id, { kind: 'File', piece: piece.value }) : refuse(id, piece.error);
+      }
+      case 'Signals': {
+        const read = await service.signals(request.query);
+        return read.ok ? answer(id, { kind: 'Signals', list: read.value }) : refuse(id, read.error);
+      }
+      case 'Turns':
+        return answer(id, { kind: 'Turns', list: await service.turns() });
+      case 'TurnDiff': {
+        const diff = await service.turnDiff(request.turn);
+        return diff.ok ? answer(id, { kind: 'TurnDiff', diff: diff.value }) : refuse(id, diff.error);
+      }
+      case 'Rewind': {
+        const rewound = await service.rewind(request.turn);
+        return rewound.ok ? answer(id, { kind: 'Rewound', turn: rewound.value }) : refuse(id, rewound.error);
+      }
+      case 'Commands':
+        return answer(id, { kind: 'Commands', list: await service.commands() });
+      case 'Command': {
+        const sent = await service.command(request.request);
+        return sent.ok ? answer(id, { kind: 'CommandSent', sent: sent.value }) : refuse(id, sent.error);
+      }
+      case 'Models':
+        return answer(id, { kind: 'Models', models: service.models() });
+      case 'ChangeModel': {
+        const changed = service.changeModel(request.model);
+        return changed.ok ? answer(id, { kind: 'ModelChanging', model: changed.value }) : refuse(id, changed.error);
+      }
+    }
+  };
+
+  return {
+    call: (request) => {
+      call(request).catch(failed);
+    },
+    closeAll: () => {
+      for (const following of follows.values()) following.close();
+    },
   };
 }

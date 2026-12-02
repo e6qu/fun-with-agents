@@ -3339,7 +3339,7 @@ flowchart LR
   end
   egress[Egress proxy: rules, secrets, scanning, budgets]
   providers[Claude and OpenAI SDKs]
-  clients -- client protocol v2 --> shell
+  clients -- client protocol v3 --> shell
   shell -- workspace channel --> realm
   shell -- every request --> egress
   egress --> providers
@@ -3364,7 +3364,7 @@ and gives them to the runtime. Section 7.3 lists what differs per host.
 | Decision models | `agent/core`, `agent/runtime` | One HTTPS request (27.2) | Any service speaking that request |
 | Hooks | `agent/core`, `agent/ext` | `Hooks` port; hooks file | Declarations only |
 | Hosts | `hosts/*` | Configuration and the CLI | Each is one assembly |
-| UI | `ui/*` | Client protocol v2 | Against any server speaking it |
+| UI | `ui/*` | Client protocol v3 | Against any server speaking it |
 
 A part that cannot yet be used alone is marked so in STATUS, with the reason.
 
@@ -3372,13 +3372,13 @@ A part that cannot yet be used alone is marked so in STATUS, with the reason.
 
 | Entry point | Protocol | What it gives | Boundary kept |
 |---|---|---|---|
-| `fwa rpc` | Client protocol v2 as JSON lines over stdio | Everything the web UI can do | The session's own |
+| `fwa rpc` | Client protocol v3 as JSON lines over stdio | Everything the web UI can do | The session's own |
 | `fwa run --events jsonl` | One JSON line per event | A run's events for scripts | The session's own |
 | `fwa acp` | ACP v1 over stdio | The agent in an ACP editor | Never sends a permission request (D50); never uses the editor's file or terminal methods |
-| pi's RPC dialect | pi's JSON lines commands | The agent behind pi's front ends | Commands with no counterpart fail with a reason |
+| pi's RPC dialect (`fwa rpc --dialect pi`) | pi's JSON lines commands | The agent behind pi's front ends | Commands with no counterpart fail with a reason |
 | `fwa mcp serve` | MCP over stdio, revision 2026-07-28 and the `initialize` handshake of 2025-11-25, 2025-06-18 and 2025-03-26 | The sandbox's tools to another agent | Each call is checked against one declared role's policy, hooks and bounds, and recorded |
 | `fwa egress serve` | HTTP reverse proxy for `POST /anthropic/v1/messages` and `/openai/v1/responses`, streamed or not | Keys, rules, hooks, scanning, redaction and budgets for another agent's model calls | Protects keys and budgets only: the other agent's own tools are not contained |
-| `fwa export --pi` | pi's session JSONL | A session read by pi | One way |
+| `fwa export --pi-session <file>` | pi's session JSONL, version 3 | A session read by pi | One way |
 
 **`fwa mcp serve --config <file> --role <role> --dir <dir>`**, optionally with
 `--sandbox <name> --sandboxes <dir>`. It opens one session in `<dir>` whose root agent
@@ -3456,10 +3456,125 @@ SDK, JSONL session trees and extension events. The useful combinations:
 It was run with pi 1.7.0 and Claude Code 2.1.334 (2026-12-02): each called the model
 through the proxy and wrote a file through `fwa mcp serve`. Neither was run against a
 real vendor; the README there lists what else was not verified.
-- **Sessions.** A session exported to pi's format opens in pi for reading.
+- **Sessions.** A session exported to pi's format opens in pi for reading (29.5).
 
 pi as a model provider is not built: models come only from the Claude and OpenAI SDKs
 (D13).
+
+### 29.5 The interfaces for other programs, as built (F3)
+
+Each of these drives the same session as `chat` and `serve`, through the client
+protocol's service (`ClientService`): a local channel (`LocalChannel`) makes the calls
+a WebSocket client makes and reads the same frames. There is no second loop and no
+second way into the session, so each goes through the session's policy, sandbox,
+egress proxy, hooks and bounds, and none of them adds a grant. They run on the Node
+host only (STATUS says why). Standard output carries the protocol alone; what the
+session would print, and the process's own errors, go to standard error.
+
+**`fwa rpc --dialect fwa`** is the client protocol, version 3, one JSON value per
+line: each line in is a channel call (`client.channelCall`), each line out a channel
+reply (`client.channelReply`), written by the same codecs as the WebSocket channel
+(21.4). The first line out is `Welcome`. There is no `Hello`, because whoever started
+the process has the session's directory already; one is refused. A line that does
+not parse is refused with id 0 and the reason, and the next line is read: unlike a
+WebSocket, standard input is not closed for it. The end of standard input ends the
+process once the turn under way has stopped. `Models` lists the main agent's model and
+the ones it can be switched to (the models the configuration's roles name for the
+same provider), and `ChangeModel` switches it between turns (30.6). Both were added
+within version 3, as `Turns` was. An exchange, with the session's start-up events
+left out (`>` is a line in, `<` a line out):
+
+```
+> {"kind":"Follow","id":1,"conversation":"main","from":0}
+> {"kind":"Send","id":2,"request":{"text":"Say hello.","images":[],"priority":"Next"}}
+< {"kind":"Welcome","info":{"protocol":3,"identity":{...},"main":"main","directory":"directory","sandbox":{"kind":"Own"}}}
+< {"kind":"Answer","id":1,"answer":{"kind":"Following"}}
+< {"kind":"Answer","id":2,"answer":{"kind":"Sent"}}
+< {"kind":"Frame","id":1,"frame":{"kind":"CaughtUp","conversation":"main","next":0}}
+< {"kind":"Frame","id":1,"frame":{"kind":"Event","conversation":"main","event":{"kind":"Agent","event":{"kind":"user_message","seq":0,...,"text":"Say hello."}}}}
+< ...
+< {"kind":"Frame","id":1,"frame":{"kind":"Event","conversation":"main","event":{"kind":"Agent","event":{"kind":"model_call","seq":9,...}}}}
+< {"kind":"Frame","id":1,"frame":{"kind":"Delta","conversation":"main","text":"Done."}}
+< {"kind":"Frame","id":1,"frame":{"kind":"Event","conversation":"main","event":{"kind":"Agent","event":{"kind":"assistant_message","seq":11,...}}}}
+< {"kind":"Frame","id":1,"frame":{"kind":"Event","conversation":"main","event":{"kind":"Agent","event":{"kind":"stopped","seq":12,...,"reason":{"kind":"Completed"}}}}}
+> {"kind":"Models","id":3}
+< {"kind":"Answer","id":3,"answer":{"kind":"Models","models":{"current":{...},"choices":[...]}}}
+```
+
+**`fwa run --events jsonl`** writes each frame the session's notices make, as a client
+following the main conversation receives it (`client.frame`): `Event`, `Delta` and
+`Fault`, one a line, in the order they happen. What `run` prints otherwise goes to
+standard error, and the exit codes are `run`'s (30.5). It does not go with
+`--json-schema`, which wants standard output for the answer alone.
+
+**`fwa acp --config <file> --dir <directory of sessions> --follow-queue <frames>`** is
+an agent of the Agent Client Protocol, version 1, over standard input and output. The
+JSON-RPC 2.0 framing is written here (`interop/acp/json-rpc.ts`), not taken from a
+library. Each ACP session is an fwa session: the directory `acp-<uuid>` in the
+directory of sessions, so `--session acp-<uuid>`, `fwa sessions` and every other
+command work on it. Several can be open in one process; each stays open until the
+process ends.
+
+| ACP | What this agent does |
+|---|---|
+| `initialize` | Answers protocol version 1, `loadSession: true`, prompt capabilities image and embedded context (not audio), no MCP transports, no `authMethods`, and `agentInfo`. Any other request before it is refused (-32600). The client's capabilities are read and not used. |
+| `session/new` | Makes a session. `cwd` must be absolute and is not used: the agent works in its own workspace. `mcpServers`, `additionalDirectories` and a `systemPrompt` other than null are refused (-32602): the tools and instructions are the configuration's. |
+| `session/load` | Opens the session of that id, sends its main conversation as updates (`user_message_chunk`, `agent_message_chunk`, `tool_call`, `tool_call_update`), then answers. An unknown id is -32002. |
+| `session/prompt` | Text, `resource_link` (as a Markdown link), embedded text resources (as `Contents of <uri>:` and the text) and images become one user message. Audio and blob resources are refused (-32602). Updates stream while the turn runs: `agent_message_chunk` from the model's streamed text; `tool_call`, pending, with a `kind`, a title of the tool's name and its path, URL or pattern, and `rawInput`; `tool_call_update`, in progress when the call starts and completed or failed with the result's text. The answer is the stop reason: `end_turn`; `max_tokens` for the model's output limit or the session's token bound; `max_turn_requests` for another bound; `refusal`; `cancelled`. A loop, a failed hook, a failed model call, a core fault or a failed recovery is a JSON-RPC error with the reason. One prompt at a time per session: a second while one runs is -32600. |
+| `session/cancel` | Stops the running turn; the prompt is answered `cancelled`. |
+| `authenticate`, `logout` | Refused (-32601): the editor started the process, and the keys are the egress proxy's. |
+| `session/set_mode`, `session/set_config_option` | Refused: what the agent may do is its configured grants, which a client does not change. |
+| `session/set_model` | Refused: the user switches the model with `chat` or `fwa rpc`. |
+| `session/list`, `session/fork`, `session/delete`, `session/resume`, `session/close` | Refused, each with the command that does it (`fwa sessions list`, `fwa sessions fork`, removing the directory, `session/load`), or because a session has no close. |
+| `session/request_permission`, `fs/*`, `terminal/*` | Never sent. The agent does not ask (D50), and it works in its sandbox, not in the editor's files or terminals; `fwa import` and `fwa export` move files (30.1). |
+
+What the editor is shown comes from following the conversation, as every client's
+does. Live, the user's own prompt is not echoed back; on `session/load` it is. The
+tool calls the agent makes for itself at the start of a turn (reading its instruction
+files) are not shown. Tool calls carry no `locations`: the paths are the workspace's,
+not the editor's. Prompt templates are not offered as ACP commands.
+
+**`fwa rpc --dialect pi`** speaks pi's RPC mode (pi's `docs/rpc.md`): commands as JSON
+lines, each answered with `{"type":"response","command":...,"success":...}`, and pi's
+events as the session runs.
+
+| pi | What this dialect does |
+|---|---|
+| `prompt` | Sends a user message (a `/name` line is a prompt template). While a turn runs it needs `streamingBehavior` `"steer"` or `"followUp"`, as in pi. |
+| `steer`, `follow_up` | `Next` and `Later` priority (8.3, A2): a steering message goes to the running turn at its next step; a follow-up starts a turn of its own when the running one stops. `queue_update` reports both. |
+| `abort` | Stops the turn, and is answered once the agent has settled. |
+| `get_state`, `get_messages`, `get_last_assistant_text`, `get_session_stats`, `get_commands` | Read from the conversation as followed. `sessionId` and `sessionName` are the session's directory name. `sessionFile` and `contextUsage` are left out: there is no pi session file, and the context's size is the model's to report. |
+| `get_available_models`, `set_model`, `cycle_model` | The models the configuration's roles name for the provider. A switch after a turn is answered once the conversation has been summarized for the new model; that summary is not shown as a run. |
+| `get_available_thinking_levels` | The configured effort of the current model, as pi's level (`max` is said `xhigh`, pi's highest). |
+| Events | `agent_start`, `turn_start` and `turn_end` around each model step, `message_start`, `message_update` (each streamed piece of text), `message_end`, `tool_execution_start` and `tool_execution_end`, `queue_update`, `agent_end` and `agent_settled`. |
+| Refused, each with why | `set_thinking_level` and `cycle_thinking_level` (effort is part of the configured model), `set_steering_mode` and `set_follow_up_mode` (one behaviour each, reported by `get_state`), `clear_queue` (a message is in the log once sent), `compact`, `set_auto_compaction`, `set_auto_retry` and `abort_retry` (configured), `bash` and `abort_bash` (the user runs no shell in the session), `new_session`, `switch_session`, `fork`, `clone`, `get_fork_messages`, `get_tree` and `get_entries` (one session per process, with no branches inside it), `export_html` and `set_session_name`. |
+
+pi's `Model` object is given what the configuration says: the id, the provider, the
+API (`anthropic-messages` or `openai-responses`), the output limit and the prices in
+dollars per million tokens. The endpoint, the context window and whether the model
+reasons are left out rather than guessed.
+
+**`fwa export --pi-session <file>`** writes the main agent's conversation as a pi
+session file, version 3: the header (`type: "session"`, a UUID made from the session's
+directory, the time of the first event, and the directory the command runs in as
+`cwd`), then one entry per line, each the child of the one before. A user message is
+a `user` message; an assistant message an `assistant` message with `text` and
+`toolCall` blocks, its usage and cost and pi's stop reason; a tool result a
+`toolResult`; and a switch of model a `model_change`. Images, reasoning blocks, the
+tool calls the agent makes for itself, and the summaries made for compaction or a
+switch are left out. Entry ids are the log's sequence numbers in hex, so the same
+session exports to the same file. It is one way: nothing reads a pi session into an
+fwa session.
+
+**Observability.** Each interface writes the signals of the `server` component (31),
+with `fwa.server.protocol` set to `rpc`, `pi` or `acp`: a `Server` span per request
+(`rpc <call>`, `pi <command>`, `acp <method>`, with `rpc.method` and the request's
+id), the `fwa.server.requests` counter, a warning for each line refused, and an error
+for anything that fails while answering. A message sent without a trace continues the
+request's span, so its turn is inside it. `fwa rpc` writes into its session's signal
+files; `fwa acp` writes its own under the directory of sessions, and each session it
+opens writes its own as any session does. `run --events jsonl` is `run`, with `run`'s
+signals.
 
 ## 30. Working on a project (PJ1 to PJ9, D56)
 
@@ -3773,6 +3888,50 @@ line per turn, named sessions (`--session`, `sessions list`, `fork`), piped stan
 input for `run`, and a configured notification (terminal bell or desktop
 notification) when a turn ends.
 
+As built:
+
+- **Steering and follow-ups.** At a terminal, a line typed while a turn runs is sent
+  with `Next` priority and goes into that turn at its next step (8.3). `/interrupt
+  <text>` sends it with `Interrupt`, so the tool calls the turn has not run yet are not
+  run; `/later <text>` sends it with `Later`, so it waits for the turn to end and
+  starts the next one; `/stop` stops the turn, as Ctrl-C does. Input that is not a
+  terminal is a script: each line waits for the turn before it, as if typed after it.
+  These names, with `/model` and `/usage`, are the command line's own: a prompt
+  template with one of them is not reachable from `chat`.
+- **`/model`.** `/model` names the main agent's model and those it can be switched to:
+  the models the configuration's roles name for the same provider, so a switch never
+  reaches a model the configuration does not have. A change of provider, which 9.3
+  allows, is not built. `/model <name>` calls `Session.changeModel`, which only the
+  user reaches: no tool does (A8). It is refused while
+  a turn runs. Before the first turn it is an `epoch_start` at once; after one, the
+  core summarizes the conversation for the new model (the `ModelChanged` epoch of
+  9.3), and the next line waits for that. Either way the switch is in the log and
+  replays when the session is opened again. It changes the model and nothing else: the
+  role, its tools, its instructions, its grants and its sandbox stay. It changes no
+  event's shape: `epoch_start` with reason `ModelChanged` was in the log already.
+- **The cost line.** After each turn, `chat` writes to standard error the tokens the
+  turn's model calls used (in, out, and cache when there is any) and their cost, then
+  the same for the session, from the usage the log records, priced at the model each
+  call went to: `# turn: 20 in, 4 out tokens, $0.0002; session: 40 in, 8 out tokens,
+  $0.0003`. Every agent of the session counts, children included. `/usage` writes it
+  at any time.
+- **Named sessions.** `--session <name>` makes `--dir` a directory of sessions and
+  works on the directory of that name in it, made when it is not there. A name is 1 to
+  64 letters, digits, `-` and `_`, so it cannot name a directory outside. `fwa sessions
+  list --dir <dir>` lists each session with whether a process has it open, whether its
+  log ends mid-turn, and its last event. `fwa sessions fork <name> <new> --dir <dir>`
+  copies a session that is not open and not mid-turn: its log, its workspace with
+  every layer and turn snapshot, and its facts, each database copied whole by SQLite
+  (`VACUUM INTO`). So the fork is at the latest turn, and its `turns` and `rewind`
+  (30.4) work on its own copy. A session in a named sandbox is refused: its workspace
+  is the sandbox's, shared and not in its directory.
+- **`run`'s prompt from standard input.** Given no prompt, `run` reads all of standard
+  input as the prompt. Given a prompt and standard input with something on it as well
+  (a pipe from a shell, or a file), it refuses with exit 2: which one was meant would
+  be a guess. A terminal, `/dev/null` and the socket a parent process leaves open are
+  not read when a prompt is given, so a program that starts `run` without closing its
+  standard input is not held up.
+
 ### 30.7 What replaces approval, made visible (Y2)
 
 - `fwa policy --config <file>` prints, for each role: tools, path rules, what a spawned
@@ -3871,6 +4030,8 @@ Decisions taken when it was built (2026-12-02):
   `traceparent` header, which the relay allows across origins (relay protocol 3), and
   the relay's own spans continue it. A prompt template command (`POST /v3/commands`,
   the channel's `Command`) carries `trace` as a message does, and its turn continues it.
+- **The interfaces of 29.5.** `fwa rpc`, its pi dialect and `fwa acp` write the
+  `server` component's spans, counter, warnings and errors, as 29.5 says.
 - **The entry points of section 29.** `fwa mcp serve` writes each MCP request as a
   `Server` span of the `server` component, named and attributed as the OpenTelemetry
   conventions for MCP name it (`tools/call <tool>`, `mcp.method.name`,

@@ -7,8 +7,9 @@
 // - `say`: "Done.", and the turn ends;
 // - `hang`: not at all, until the request is ended (as stopping a turn ends it);
 // - `script`: the replies in the JSON file `FWA_FAKE_SCRIPT` names, one per request
-//   in order, each `{"text": "..."}` or `{"tool": "<name>", "input": {...}}`; a
-//   request past the last is answered "Done.".
+//   in order, each `{"text": "..."}` or `{"tool": "<name>", "input": {...}}`, with
+//   `"waitMs"` to answer only after that long (a turn a test types into while it
+//   runs); a request past the last is answered "Done.".
 // Each request is announced on standard error, so a test knows a turn is under way,
 // with the number of images it carries.
 
@@ -20,7 +21,7 @@ const ASKED = '# fake model: asked';
 const mode = process.env['FWA_FAKE_MODEL'];
 if (mode !== 'say' && mode !== 'hang' && mode !== 'script') throw new Error('FWA_FAKE_MODEL must be "say", "hang" or "script"');
 
-type Scripted = { readonly text: string } | { readonly tool: string; readonly input: unknown };
+type Scripted = ({ readonly text: string } | { readonly tool: string; readonly input: unknown }) & { readonly waitMs?: number };
 
 const script: readonly Scripted[] = mode === 'script' ? JSON.parse(readFileSync(process.env['FWA_FAKE_SCRIPT'] ?? '', 'utf8')) : [];
 let asked = 0;
@@ -42,9 +43,7 @@ function blocks(reply: Scripted): readonly Readonly<Record<string, unknown> & { 
   ];
 }
 
-function events(model: string): string {
-  const reply: Scripted = script[asked] ?? { text: 'Done.' };
-  asked += 1;
+function events(model: string, reply: Scripted): string {
   const sent = [
     { type: 'message_start', message: { id: 'msg_fake', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } },
     ...blocks(reply),
@@ -70,5 +69,8 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit): Pr
   // The answer names the model the request asked for, as the vendor's does.
   const request: unknown = body === '' ? undefined : JSON.parse(body);
   const model = typeof request === 'object' && request !== null && 'model' in request && typeof request.model === 'string' ? request.model : 'unknown';
-  return new Response(events(model), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  const reply: Scripted = script[asked] ?? { text: 'Done.' };
+  asked += 1;
+  if (reply.waitMs !== undefined) await new Promise((done) => setTimeout(done, reply.waitMs));
+  return new Response(events(model, reply), { status: 200, headers: { 'content-type': 'text/event-stream' } });
 };

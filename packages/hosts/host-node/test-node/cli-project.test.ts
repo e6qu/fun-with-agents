@@ -110,8 +110,8 @@ test('PJ1: the project commands are told what they do not take', () => {
   const cases: readonly (readonly [readonly string[], RegExp])[] = [
     [['import', ...session], /`import` takes one argument, the directory to import/],
     [['diff', '--patch', 'x', ...session], /--patch is not an option of `diff`/],
-    [['export', ...session], /`export` takes one of --patch <file> and --to <directory>/],
-    [['export', '--patch', 'x', '--to', 'y', ...session], /`export` takes one of --patch <file> and --to <directory>/],
+    [['export', ...session], /`export` takes one of --patch <file>, --to <directory> and --pi-session <file>/],
+    [['export', '--patch', 'x', '--to', 'y', ...session], /`export` takes one of --patch <file>, --to <directory> and --pi-session <file>/],
     [['rewind', ...session], /`rewind` takes one argument, the turn to go back to/],
     [['rewind', '0', ...session], /`rewind` takes a turn's number/],
     [['turns', 'x', ...session], /`turns` takes a turn's number/],

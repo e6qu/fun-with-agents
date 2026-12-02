@@ -10,7 +10,7 @@ import type { Identity, LayerId, Option } from '@fwa/core';
 import { generatePrelude, generateStubs } from '@fwa/codemode';
 import type { EgressProxy, EgressUsageSnapshot } from '@fwa/egress';
 import { admitTools, createHookRunner, describeCatalogueError, loadCatalogue, mcpTools, pluginTools, skillTools, storedRecords, withCatalogueUsage } from '@fwa/ext';
-import type { McpToolEntry } from '@fwa/ext';
+import type { HookSource, McpToolEntry } from '@fwa/ext';
 import { PositiveInt, ProjectMemory } from '@fwa/facts';
 import type { SqlStore } from '@fwa/facts';
 import { PYODIDE_PINS, parsePyodideLock } from '@fwa/python/install';
@@ -19,12 +19,13 @@ import { DIRECTORY, Session, TraceBook, configCodec, correlation, observer, crea
 import type { CompiledPackages, Config, EvaluationPort, Observer, OpenedRealm, RealmClient, SessionNotice, SessionToolHost } from '@fwa/runtime';
 import type { Hooks, ModelProvider, Store, Telemetry, Timers } from '@fwa/ports';
 import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
-import type { DocumentFile, SourceFile } from '@fwa/self';
+import type { DocumentFile, SelfManifest, SourceFile } from '@fwa/self';
 import { agentTools, createRegistry, delegationTools, execTools, factsIndexTool, factsTools, fileTools, gitTools, installTools, memoryTools, toolSearch, typecheckRefused, typecheckTool } from '@fwa/tools';
 import type { BuiltinTool, ToolRegistry } from '@fwa/tools';
 import { quickJsVersion, quickJsWasmSha256, wasiToolPins } from '@fwa/wasm-tools';
 import type { WasmModule } from '@fwa/wasm-tools';
-import { settleBuildMounts } from './self-mount.ts';
+import { expectedMounts, settleBuildMounts } from './self-mount.ts';
+import type { ExpectedMounts } from './self-mount.ts';
 
 /** This build's own tools, apart from the search over the whole manifest. */
 function ownTools(): readonly BuiltinTool<SessionToolHost>[] {
@@ -241,20 +242,20 @@ async function remoteTools(config: Config, store: Store, egress: EgressProxy, id
   return entries;
 }
 
-export async function assembleSession(options: AssembleOptions): Promise<AssembledSession> {
-  const { config, store, timers } = options;
-  const session = SessionId.parse(options.session);
-  if (!session.ok) throw new Error(`session name: expected ${session.error.expected}`);
-  // A decision hook has no program: the session asks the decision service for it (27.4).
-  const programHooks = config.hooks.flatMap((hook) => (hook.kind === 'Program' ? [{ name: hook.name, source: hook.source }] : []));
-  if (options.quickjs.kind === 'None' && programHooks.length > 0) {
-    throw new Error(`this host cannot run program hooks (it has no QuickJS beside the agent), and the configuration has ${programHooks.map((hook) => hook.name).join(', ')}`);
-  }
-  const identity = options.self.identity;
-  // What an operator should see and no agent does, such as a session's mounts changing builds.
-  const log = observer(options.telemetry, 'session', timers.now).with(correlation({ session: session.value }));
-  const traces = new TraceBook();
+interface AgentSide {
+  readonly egress: EgressProxy;
+  readonly tools: ToolRegistry<SessionToolHost>;
+  readonly callable: ToolRegistry<SessionToolHost>['descriptors'];
+  readonly manifest: SelfManifest;
+  readonly mounts: ExpectedMounts;
+  readonly hooks: Hooks;
+  readonly facts: ProjectMemory;
+  readonly readLock: () => Promise<PyodideLock>;
+}
 
+/** What of a session needs no realm, made while the realm starts. */
+async function agentSide(options: AssembleOptions, identity: Identity, programHooks: readonly HookSource[], traces: TraceBook): Promise<AgentSide> {
+  const { config, store, timers } = options;
   // The requests that fetched the MCP tool lists were made before any agent existed, so they are
   // in no agent's log: they are stored with the lists and counted here (E9).
   const listed = config.extensions.mcp.servers.map((server) => {
@@ -283,31 +284,14 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
     documents,
     sources: [...options.self.sources],
   });
-  const manifestJson = selfManifestCodec.encode(manifest);
-
   const callable = tools.descriptors.filter((descriptor) => !EXEC_TOOLS.includes(descriptor.name));
-  // Made for the first program, not when the session opens (3.8): tens of kilobytes a session that runs no program never needs.
-  let prelude: Option<string> = none;
-  const preludeText = (): string => {
-    if (prelude.kind === 'Some') return prelude.value;
-    const text = generatePrelude(callable);
-    prelude = some(text);
-    return text;
-  };
-
-  const opened = await options.openWorkspace(preludeText, log.as('realm'));
-  try {
-    // Before any agent runs, on every host: `/self` is the running build's, or the session is not opened (X2).
-    await settleBuildMounts(
-      { workspace: opened.workspace, root: opened.root, store, now: timers.now, chunking: config.filesystem.chunking, log },
-      { manifest, manifestJson, documents, sources: options.self.sources, stubs: generateStubs(callable) },
-      () => makeDirectories(opened.workspace, opened.root, config),
-    );
-  } catch (cause) {
-    // Nothing else holds the realm yet, and a caller that is refused a session has nothing to close.
-    await opened.workspace.terminate();
-    throw cause;
-  }
+  const mounts = expectedMounts(store, config.filesystem.chunking, {
+    manifest,
+    manifestJson: selfManifestCodec.encode(manifest),
+    documents,
+    sources: options.self.sources,
+    stubs: generateStubs(callable),
+  });
 
   const hooks: Hooks =
     options.quickjs.kind === 'Some'
@@ -319,7 +303,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
           stackBytes: QUICKJS_STACK_BYTES,
           now: () => Date.now(),
         })
-      : // There are no program hooks (checked above), so nothing names one; this answers as the runner does for an unknown name.
+      : // There are no program hooks (the caller checked), so nothing names one; this answers as the runner does for an unknown name.
         { run: async (hook) => ({ kind: 'Threw', message: `there is no hook named "${hook}"` }) };
 
   // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
@@ -355,6 +339,63 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
   };
   // Read now so that a lock file that does not parse stops the open; what it lists is read again when it is needed.
   await readLock();
+  return { egress, tools, callable, manifest, mounts, hooks, facts: facts.value, readLock };
+}
+
+export async function assembleSession(options: AssembleOptions): Promise<AssembledSession> {
+  const { config, store, timers } = options;
+  const session = SessionId.parse(options.session);
+  if (!session.ok) throw new Error(`session name: expected ${session.error.expected}`);
+  // A decision hook has no program: the session asks the decision service for it (27.4).
+  const programHooks = config.hooks.flatMap((hook) => (hook.kind === 'Program' ? [{ name: hook.name, source: hook.source }] : []));
+  if (options.quickjs.kind === 'None' && programHooks.length > 0) {
+    throw new Error(`this host cannot run program hooks (it has no QuickJS beside the agent), and the configuration has ${programHooks.map((hook) => hook.name).join(', ')}`);
+  }
+  const identity = options.self.identity;
+  // What an operator should see and no agent does, such as a session's mounts changing builds.
+  const log = observer(options.telemetry, 'session', timers.now).with(correlation({ session: session.value }));
+  const traces = new TraceBook();
+
+  // Started first, to load its interpreters while this side is made (3.8). Only a program asks for the prelude,
+  // so `preludeText` is defined before it is called. A failure to start is reported where the realm is awaited.
+  const realm = options.openWorkspace(() => preludeText(), log.as('realm'));
+  void realm.catch(() => undefined);
+  let side: AgentSide;
+  try {
+    side = await agentSide(options, identity, programHooks, traces);
+  } catch (cause) {
+    // Nothing else will hold the realm.
+    void realm.then(
+      (started) => started.workspace.terminate(),
+      () => undefined,
+    );
+    throw cause;
+  }
+  const { egress, tools, callable, manifest, mounts, hooks, facts, readLock } = side;
+
+  // Made for the first program, not when the session opens (3.8): tens of kilobytes a session that runs no program never needs.
+  let prelude: Option<string> = none;
+  const preludeText = (): string => {
+    if (prelude.kind === 'Some') return prelude.value;
+    const text = generatePrelude(callable);
+    prelude = some(text);
+    return text;
+  };
+
+  const opened = await realm;
+  try {
+    // Before any agent runs, on every host: `/self` is the running build's, or the session is not opened (X2).
+    await settleBuildMounts(
+      { workspace: opened.workspace, root: opened.root, store, now: timers.now, log },
+      mounts,
+      () => makeDirectories(opened.workspace, opened.root, config),
+    );
+  } catch (cause) {
+    // Nothing else holds the realm yet, and a caller that is refused a session has nothing to close.
+    await opened.workspace.terminate();
+    throw cause;
+  }
+
   const sitePackages = WorkspacePath.parse(SITE_PACKAGES);
   if (!sitePackages.ok) throw new Error('the site-packages directory is not a workspace path');
   const packagesPort = createWheelInstaller({ lock: readLock, compiled: options.profile.compiledPython, baseUrl: config.pythonWheels.baseUrl, workspace: opened.workspace, sitePackages: sitePackages.value });
@@ -376,7 +417,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
     tools,
     callableFromCode: callable.map((descriptor) => descriptor.name),
     packages: packagesPort,
-    facts: facts.value,
+    facts,
     manifest: summariseManifest(manifest),
     sources: manifest.source.files,
     evaluation: options.evaluation,

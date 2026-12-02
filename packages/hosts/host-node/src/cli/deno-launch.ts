@@ -94,6 +94,7 @@ function sessionPermissions(): readonly string[] {
     case 'Import':
       return withHostPaths(permissions, [resolve(asked.from)], []);
     case 'ExportPatch':
+    case 'ExportPiSession':
       return withHostPaths(permissions, [], [dirname(resolve(asked.file))]);
     case 'ExportTo':
       return withHostPaths(permissions, [resolve(asked.directory)], [resolve(asked.directory)]);

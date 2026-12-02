@@ -190,6 +190,33 @@ On Node 26, from source:
   against the fake vendors on 2026-12-02 (pi 1.7.0, Claude Code 2.1.334): each called
   the model through the proxy and wrote a file through `fwa mcp serve`. No real vendor
   and no real MCP server other than those two clients was involved.
+- The interfaces for other programs (29.5) work on Node, with the scripted model. Each
+  drives the session through the client protocol's service, as `serve` does.
+  `fwa rpc --dialect fwa` is the client protocol on standard input and output;
+  `fwa rpc --dialect pi` is pi's RPC mode (prompt, steer, follow-up, abort, the state
+  and message queries, model changes, and pi's events); `fwa acp` is an Agent Client
+  Protocol agent with several sessions, loading and cancelling; `run --events jsonl`
+  writes the turn's frames; `fwa export --pi-session` writes a pi session file.
+  `Models` and `ChangeModel` were added to the client protocol within version 3.
+  Tested by driving each as a child process (`test-node/cli-rpc.test.ts`,
+  `cli-acp.test.ts`, `cli-interop.test.ts`). The pi export and the pi dialect's
+  records are checked against the shapes in pi's documentation, written down in
+  `test-node/fixtures/pi-session-format.json` and `pi-rpc-exchange.json`; no pi read
+  them.
+- `chat` has parity with the coding agents' prompts (30.6): a line typed during a turn
+  steers it, `/interrupt`, `/later` and `/stop` act on the turn, `/model` switches the
+  main agent's model to another the configuration names (`Session.changeModel`; after
+  the first turn the conversation is summarized for the new model), and a cost line
+  follows each turn, with `/usage` for one at any time. `--session <name>` names a
+  session in a directory of sessions; `fwa sessions list` and `fwa sessions fork` list
+  and copy them. `run` reads its prompt from standard input when given none. Tested
+  in `test-node/cli-interop.test.ts` (steering at a terminal through `script`) and
+  `packages/evals/evals/test/model-change.test.ts` (on Node and Deno). `rpc`, `acp`
+  and `sessions` run on Node only: like `mcp serve`, the interfaces for other programs
+  start from the Node entry point and the Deno launcher works out no permissions for
+  them, and `acp` and `sessions` would need a whole directory of sessions granted,
+  where the launcher grants one session's. On Deno each says so and exits 2. The rest,
+  `--session` included, works through the launcher.
 - Parts that work without the rest (section 29, I1, I6):
   - The port interfaces and the workspace channel's protocol are in `@fwa/ports`
     (`packages/agent/ports`), and the pure git code they need is in `@fwa/git`
@@ -1358,6 +1385,69 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   bytecode (0.25 MiB), baseline code and V8's maps. The check now gives the browser
   3.72 MiB (94%), Node 19.40 MiB (89%) and Deno 13.04 MiB (86%). The baselines were
   not recorded again.
+- **Where the recovery time went, and what was changed (2026-12-02).** At b78b11f
+  a run of the check on a quiet machine gave recovery at 95% of its limit on Node
+  and 99% in the browser. Reopens of the 10,000-event session were timed and
+  profiled at 526536e and at b78b11f. The two spend their time the same way; run
+  in turn on the same machine, no difference between them stood out from the
+  machine's load. The time went to:
+  - Node loading the agent's source, about a third of the whole.
+  - The agent's side of the session (the tools, the self-manifest built and
+    encoded, the hashing for the `/self` and `/tools` check, the hook runner,
+    the project memory, the lock file), made before the realm was started.
+  - The realm's start: its process loading about 130 modules (2.6 MB of
+    TypeScript, most of it spent stripping types), compiling QuickJS, and
+    checking and compiling the Python interpreter. The check hashed 12 MB with
+    the core's own SHA-256, about 0.1 s.
+  - The check of the mounts and the session's start, which folds the log.
+
+  Three changes, none to what is measured:
+  - `assembleSession` starts the realm first and makes the agent's side while
+    the realm starts. The hashing for the mounts moved out of the check
+    (`expectedMounts` in `self-mount.ts`), since it needs no workspace. Since
+    the merge of chunks cut by content, a record of the same build with the
+    digest of its mounts spares that hashing; the files are then hashed only
+    when the listing does not match the digest. A failure on the agent's side
+    ends the realm once it has started (test `open-failure.test.ts`).
+  - The realm hashes the Python assets with the platform's Web Crypto. Node,
+    Deno and a browser Worker on a secure origin all have it. The Cloudflare
+    path, which is synchronous, keeps the core's hash.
+  - In the browser, the overlap alone did little. The agent's side holds the
+    Worker's one thread for a few hundred milliseconds. The realm's files,
+    fetched when the realm was asked for, were taken in only after that, so the
+    realm started late. Timed from the Worker's start on this machine, the realm
+    was started at 0.66 to 0.76 s and the session was ready at 1.15 to 1.19 s.
+    The first realm's files are now fetched when the agent starts. The realm is
+    then started at 0.43 to 0.52 s, and the session is ready at 0.86 to 1.09 s
+    (seven of eight reopens; the eighth is below).
+
+  On Node, seven reopens of each alternated on this machine at a load of about 3,
+  from the start of the process to ready, unscaled: b78b11f best 1.22 s and
+  median 1.49 s, after best 1.03 s and median 1.33 s. The check, on a machine
+  whose load rose from under 3 to 5 or 7 during each run:
+
+  | Recovery | b78b11f | After | After, merged with a59bd2a |
+  |---|---|---|---|
+  | Node | 816 ms (82%) | 761 ms (76%) | 728 ms (73%) |
+  | Deno | 470 ms (47%) | 383 ms (38%) | 368 ms (37%) |
+  | Browser | 799 ms (80%) | 758 ms (76%) | 752 ms (75%) |
+
+  Before the merge the startup heaps were unchanged: Node 19.42 and 19.43 MiB,
+  Deno 13.06 and 13.07 MiB, the browser 3.72 and 3.73 MiB (95% of its limit).
+  In runs of the Node probe on one tree, the heap with a session open differs by
+  about 3 KiB, the size of the added source. Merged with a59bd2a (protection,
+  snapshots and chunks cut by content) they are Node 19.63 MiB (90%), Deno
+  13.26 MiB (88%) and the browser 3.79 MiB (96%). a59bd2a by itself gives the
+  same: the browser's Worker 3.79 MiB in each of three runs, within 2 KiB of the
+  merge, and Node's heap grows by the same amount from loaded to ready on both.
+  The browser's heap is above 95% of its limit because of what a59bd2a adds;
+  bringing it back under was not part of this work. Not verified:
+  - The check on a quiet machine. Even at b78b11f this machine gave 80 to 82%
+    where the earlier run gave 95 and 99%, so the scaled figures vary as much as
+    the margin won.
+  - One of eight timed browser reopens took 3.2 s, 2.2 s of it in the check of
+    the mounts, after the realm was ready. It did not recur, and why it
+    happened was not found.
 - **How the budget check reads 3.8 where 3.8 does not say.**
   - Sizes that travel are decimal (150 KB is 150,000 bytes) and compressed means
     gzip at its highest level. Memory is binary (8 MB is 8 MiB), as V5 measured it.
@@ -1386,7 +1476,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     files) with the shipped configuration, two run bounds lifted, and the shipped
     checkpoint interval. About a third of the measured time is Node loading the
     agent's source, which is not bundled; the call that opens the session takes about
-    0.5 s, most of it waiting for the realm process to start.
+    0.5 s, most of it the realm process starting while the agent's side of the
+    session is made.
   - Startup heap is the heap in use in the agent's Node process with a new session
     open and nothing asked of it, after a forced collection, the median of three
     processes. The realm is another process and is not counted. On Deno it is the
@@ -1882,6 +1973,60 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     request names, as an adapter does, and fails the call when they are not the
     ones the log names.
 
+- **The interfaces of 29.5 and chat parity (30.6), decided here or left out:**
+  - `rpc`, `acp` and `sessions` run on Node only (see "What runs today" for why). The
+    design's table did not say which hosts; `mcp serve` and `egress serve` set the
+    precedent.
+  - `/model` and the protocol's `ChangeModel` are refused while a turn runs:
+    `Session.changeModel` checks, because the core would answer a `ModelChanged`
+    delivered mid-turn with an error event. A switch after the first turn makes a
+    summary call with its own `stopped`, so it costs one model call and shows in the
+    cost line as a turn of its own. No event or schema version changed:
+    `epoch_start` with reason `ModelChanged` existed.
+  - `Session.changeModel` offers only models the configuration's roles name, for the
+    provider of the main agent's model, and a model a role names with two different
+    settings is refused as unclear. 9.3 lets the user change the provider as well;
+    that is not built, and a model of the other provider is not offered.
+  - In pi's dialect, pi's `Model` is given no `baseUrl`, `contextWindow` or
+    `reasoning`, since the configuration does not hold them. `get_state` reports
+    `autoCompactionEnabled: true` (the session compacts by its configured bounds) and
+    leaves out `sessionFile`; `get_session_stats` leaves out `contextUsage`. The
+    effort `max` is reported as pi's `xhigh`.
+  - The pi export leaves out images, reasoning blocks, the tool calls the agent makes
+    for itself, and the summaries of compaction and of a model switch. Its `cwd` is
+    the directory the command runs in: a session's working directory is inside its
+    sandbox, and means nothing to pi.
+  - The ACP agent never sends `session/request_permission`, `fs/*` or `terminal/*`,
+    takes no MCP servers or extra directories from the editor, gives tool calls no
+    `locations`, and offers no prompt templates as commands. `session/set_model` is
+    refused; the model is switched from `chat` or `fwa rpc`.
+  - The `sessions` commands write no signals, as `log` and `policy` write none: they
+    open no session.
+  - `run` with a prompt reads standard input only when it is a pipe from a shell or a
+    file, to refuse the two together. A parent that leaves a socket open as standard
+    input (Node's `spawn` with `'pipe'` does) is not read, so `run` with a prompt is
+    not held up waiting for it to close.
+  - The new files (`host-node/src/interop/**`, `cli-rpc.ts`, `cli-acp.ts`,
+    `cli-sessions.ts`, `cli-stdio.ts`, `cost-line.ts`) are on neither the
+    protected-path list nor the agent-writable list, so they are protected until the
+    owner classifies them. None applies policy, containment or egress, and each
+    reaches the session through the client protocol's service only, so they could be
+    agent-writable; `cli-sessions.ts` copies session directories whole and is the one
+    to look at first.
+
+## Not verified for the interfaces of 29.5
+
+- No real pi and no real ACP client (Zed or another editor) was run against them. The
+  pi shapes come from pi's documentation (`docs/rpc.md`, `docs/session.md`), and the
+  ACP messages from the protocol's schema; both were written into the tests by hand.
+- No live model: every turn in their tests is scripted, so the switch summary's text,
+  real token counts and prices were not seen.
+- Steering at a terminal is tested through `script` with a scripted model whose
+  replies wait, not with a person typing; Ctrl-C during a turn is not in a test.
+- Many ACP sessions in one process, and long sessions over `fwa rpc`, were not
+  measured for memory.
+- These interfaces have had no security pass of their own.
+
 ## Not verified for observability
 
 - An OpenTelemetry Collector reading the files. The encoding follows the OTLP JSON
@@ -2088,7 +2233,5 @@ A deployment of the Cloudflare host to an account (out of this pull request's sc
 programs on the wasmtime host; an evaluation run on a real model at the configured run
 count (one spot check was made once per task).
 
-Designed on 2026-12-02 and not built yet: the entry points of section 29 (`fwa rpc`,
-`run --events jsonl`, `fwa acp`, pi's RPC dialect, export to pi); section 30 (chat
-parity); the agents, workflows and navigation views (32.3); and the Pages site
-(32.4), which is to publish the Storybook build.
+Designed on 2026-12-02 and not built yet: the agents, workflows and navigation views
+(32.3); and the Pages site (32.4), which is to publish the Storybook build.

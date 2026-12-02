@@ -122,3 +122,17 @@ test('the launcher works out the permissions from the configuration and starts t
   assert.match(help.stdout, /^usage:/);
   for (const part of ['fwa serve', 'named sandboxes']) assert.ok(help.stdout.includes(part), part);
 });
+
+test('30.6, F2, F3: the commands that are Node only say so on Deno, and --session works through the launcher', () => {
+  const sessions = tempDirectory('deno-named');
+  const own = ['run', '--no-prompt', `--allow-read=${configFile}`, `--allow-run=${host.binary}`, launcher];
+  for (const command of [['rpc', '--dialect', 'fwa'], ['acp'], ['sessions', 'list']]) {
+    const refused = spawnSync(host.binary, [...own, ...command, '--config', configFile, '--dir', sessions], { env: environment, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(refused.status, 2, refused.stderr);
+    assert.match(refused.stderr, new RegExp(`^fwa: \`${command[0] ?? ''}\` runs on the Node host only: `));
+  }
+  const record = JSON.stringify({ kind: 'Improvement', summary: 's', rationale: 'r', component: 'cli', evidence: '' });
+  const recorded = spawnSync(host.binary, [...own, 'record', '--config', configFile, '--dir', sessions, '--session', 'named', record], { env: environment, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(recorded.status, 0, recorded.stderr);
+  assert.ok(existsSync(join(sessions, 'named', 'session.sqlite')), 'the session is the directory of its name');
+});

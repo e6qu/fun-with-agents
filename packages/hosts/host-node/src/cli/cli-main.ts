@@ -6,13 +6,14 @@
 // Both runtimes share this module. It is started through `cli.ts` on Node and
 // `cli-deno.ts` on Deno, and the entry point passes in the runtime it is.
 
-import { readFileSync } from 'node:fs';
+import { fstatSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { client, parseJson } from '@fwa/codec';
 import { decisionsReport, describeDecisionFailure, describeDenial, err, none, ok, renderDecisionsReport, some, userLine, utf8Decode } from '@fwa/core';
-import type { AgentEvent, DecisionRecord, Option, Result, StopReason, WorkspaceMove } from '@fwa/core';
+import type { AgentEvent, DecisionRecord, Option, Priority, Result, StopReason, WorkspaceMove } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { MAIN_AGENT, expandUserCommand } from '@fwa/runtime';
@@ -33,6 +34,8 @@ import type { NamedSandbox } from '../sandbox/sandbox-client.ts';
 import { stderrTelemetry } from '../observability/process-signals.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import type { ProjectCommand } from './cli-project.ts';
+import { costLine, sessionSpend } from './cost-line.ts';
+import { noticeFrame } from '../interop/notice-frame.ts';
 
 /**
  * Whether this entry point can serve the session over HTTP (21.4). The entry
@@ -177,6 +180,7 @@ type SessionCommand = 'run' | 'chat' | 'log' | 'record' | 'records' | 'decisions
 
 interface LineBase {
   readonly config: string;
+  /** The session's directory: `--dir`, or with `--session <name>`, the directory of that name in it. */
   readonly directory: string;
   /** The named sandbox the session is in, or none for a sandbox of its own (section 28). */
   readonly sandbox: Option<NamedSandbox>;
@@ -210,8 +214,25 @@ export interface RunFiles {
   readonly jsonSchema: Option<string>;
 }
 
-/** A command line in one of the forms of the usage text. `rest` is what follows the options: `run`'s prompt, `record`'s record. */
-export type CommandLine = ServeLine | ProjectLine | (LineBase & { readonly command: SessionCommand; readonly rest: readonly string[]; readonly files: RunFiles });
+/** What `run` writes to standard output while it runs: the agent's text, or with `--events jsonl` every event as a frame of the client protocol. */
+export type RunOutput = 'Prose' | 'JsonLines';
+
+/**
+ * A command line in one of the forms of the usage text. `rest` is what follows the options: `run`'s prompt, `record`'s
+ * record. `run` given no prompt reads it from standard input.
+ */
+export type CommandLine =
+  | ServeLine
+  | ProjectLine
+  | (LineBase & { readonly command: SessionCommand; readonly rest: readonly string[]; readonly files: RunFiles; readonly output: RunOutput });
+
+/** A session's name under `--session`: one path segment, so that it names a directory inside `--dir` and nothing outside it. */
+const SESSION_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** Why `name` cannot name a session, or none when it can. */
+export function sessionNameProblem(name: string): Option<string> {
+  return SESSION_NAME.test(name) ? none : some(`"${name}" is not a session name: it is 1 to 64 letters, digits, "-" and "_", and starts with a letter or digit`);
+}
 
 /** The files a command line names for the session process to read, besides the configuration: the Deno launcher grants these. */
 export function inputFilesOf(line: CommandLine): readonly string[] {
@@ -243,10 +264,11 @@ function projectWord(word: string): Option<ProjectWord> {
 function projectCommandOf(
   word: ProjectWord,
   rest: readonly string[],
-  options: { readonly stat: boolean; readonly patch: string | undefined; readonly to: string | undefined },
+  options: { readonly stat: boolean; readonly patch: string | undefined; readonly to: string | undefined; readonly 'pi-session': string | undefined },
+  directory: string,
 ): Result<ProjectCommand, string> {
-  const given = (['stat', 'patch', 'to'] as const).filter((option) => (option === 'stat' ? options.stat : options[option] !== undefined));
-  const allowed = word === 'diff' ? ['stat'] : word === 'export' ? ['patch', 'to'] : [];
+  const given = (['stat', 'patch', 'to', 'pi-session'] as const).filter((option) => (option === 'stat' ? options.stat : options[option] !== undefined));
+  const allowed = word === 'diff' ? ['stat'] : word === 'export' ? ['patch', 'to', 'pi-session'] : [];
   const stray = given.filter((option) => !allowed.includes(option));
   if (stray.length > 0) return err(`--${stray.join(', --')} ${stray.length === 1 ? 'is not an option' : 'are not options'} of \`${word}\``);
   const turn = (value: string | undefined): Result<number, string> =>
@@ -262,9 +284,11 @@ function projectCommandOf(
       return ok({ kind: 'Diff', stat: options.stat });
     case 'export':
       if (rest.length > 0) return err(`\`export\` takes no arguments; it was given "${rest.join(' ')}"`);
-      if (options.patch !== undefined && options.to === undefined) return ok({ kind: 'ExportPatch', file: options.patch });
-      if (options.to !== undefined && options.patch === undefined) return ok({ kind: 'ExportTo', directory: options.to });
-      return err('`export` takes one of --patch <file> and --to <directory>');
+      if (given.length !== 1) return err('`export` takes one of --patch <file>, --to <directory> and --pi-session <file>');
+      if (options.patch !== undefined) return ok({ kind: 'ExportPatch', file: options.patch });
+      if (options.to !== undefined) return ok({ kind: 'ExportTo', directory: options.to });
+      if (options['pi-session'] !== undefined) return ok({ kind: 'ExportPiSession', file: options['pi-session'], session: directory });
+      return err('`export` takes one of --patch <file>, --to <directory> and --pi-session <file>');
     case 'turns': {
       if (rest.length > 1) return err(`\`turns\` takes at most one argument, a turn's number; it was given "${rest.join(' ')}"`);
       if (rest[0] === undefined) return ok({ kind: 'Turns', turn: none });
@@ -293,9 +317,12 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
         help: { type: 'boolean', short: 'h' },
         config: { type: 'string' },
         dir: { type: 'string' },
+        session: { type: 'string' },
         sandbox: { type: 'string' },
         sandboxes: { type: 'string' },
         trace: { type: 'boolean' },
+        events: { type: 'string' },
+        'pi-session': { type: 'string' },
         image: { type: 'string', multiple: true },
         listen: { type: 'string' },
         'token-env': { type: 'string' },
@@ -319,6 +346,11 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
   const command = known.value;
   if (values.config === undefined) return wrong(`\`${command}\` needs --config <file>`);
   if (values.dir === undefined) return wrong(`\`${command}\` needs --dir <session directory>`);
+  // Checked before it is joined to the directory: a name such as `../x` would name a session outside it.
+  if (values.session !== undefined) {
+    const problem = sessionNameProblem(values.session);
+    if (problem.kind === 'Some') return wrong(`--session: ${problem.value}`);
+  }
   // A sandbox is named by both or by neither: one without the other is a mistake, not a default.
   if ((values.sandbox === undefined) !== (values.sandboxes === undefined)) return wrong('--sandbox <name> and --sandboxes <directory> go together: give both, or neither');
   // Checked here, before anything is worked out from it: the Deno launcher grants the sandbox's directory, and
@@ -329,7 +361,7 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
   }
   const base: LineBase = {
     config: values.config,
-    directory: values.dir,
+    directory: values.session === undefined ? values.dir : join(values.dir, values.session),
     sandbox: values.sandbox !== undefined && values.sandboxes !== undefined ? some({ name: values.sandbox, sandboxes: values.sandboxes }) : none,
     trace: values.trace === true,
     images: values.image ?? [],
@@ -355,16 +387,22 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
   if (serving.length > 0) return wrong(`--${serving.join(', --')} ${serving.length === 1 ? 'is an option' : 'are options'} of \`serve\` only`);
   const running = (['goal', 'json-schema'] as const).filter((option) => values[option] !== undefined);
   if (command !== 'run' && running.length > 0) return wrong(`--${running.join(', --')} ${running.length === 1 ? 'is an option' : 'are options'} of \`run\` only`);
+  if (values.events !== undefined) {
+    if (command !== 'run') return wrong('--events is an option of `run` only');
+    if (values.events !== 'jsonl') return wrong(`--events takes "jsonl"; it was given "${values.events}"`);
+    // The answer alone on standard output, and every event on it, cannot both be.
+    if (values['json-schema'] !== undefined) return wrong('--events cannot go with --json-schema: each wants standard output for itself');
+  }
   if (command === 'import' || command === 'diff' || command === 'export' || command === 'turns' || command === 'rewind') {
-    const asked = projectCommandOf(command, rest, { stat: values.stat === true, patch: values.patch, to: values.to });
+    const asked = projectCommandOf(command, rest, { stat: values.stat === true, patch: values.patch, to: values.to, 'pi-session': values['pi-session'] }, base.directory);
     return asked.ok ? { kind: 'Line', line: { ...base, command, project: asked.value } } : wrong(asked.error);
   }
-  const exporting = (['stat', 'patch', 'to'] as const).filter((option) => values[option] !== undefined);
+  const exporting = (['stat', 'patch', 'to', 'pi-session'] as const).filter((option) => values[option] !== undefined);
   if (exporting.length > 0) return wrong(`--${exporting.join(', --')} ${exporting.length === 1 ? 'is an option' : 'are options'} of \`diff\` and \`export\` only`);
   const files: RunFiles = { goal: values.goal === undefined ? none : some(values.goal), jsonSchema: values['json-schema'] === undefined ? none : some(values['json-schema']) };
   switch (command) {
     case 'run':
-      if (rest.join(' ').trim() === '') return wrong('`run` needs the prompt, after the options');
+      // With no prompt after the options, `run` reads it from standard input (`runPrompt`).
       break;
     case 'record':
       // One argument, the record. Anything else is a quoting mistake, and guessing at it would keep the wrong record.
@@ -377,7 +415,33 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
       if (rest.length > 0) return wrong(`\`${command}\` takes no arguments; it was given "${rest.join(' ')}"`);
       break;
   }
-  return { kind: 'Line', line: { ...base, command, rest, files } };
+  return { kind: 'Line', line: { ...base, command, rest, files, output: values.events === undefined ? 'Prose' : 'JsonLines' } };
+}
+
+/** All of standard input, as text. */
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * `run`'s prompt: what follows the options, or else all of standard input, which is not a terminal. Given both, it is
+ * refused: which one was meant would be a guess. With a prompt, standard input is given when a shell gave it: a file
+ * that is not empty, or a pipe that sends something before it ends (`… | fwa run`). A pipe is read to its end to know,
+ * so one whose writer stays open is closed with `< /dev/null`. A terminal, `/dev/null` or the socket a program that
+ * starts this one leaves open is not read.
+ */
+async function runPrompt(rest: readonly string[]): Promise<Result<string, string>> {
+  const given = rest.join(' ');
+  if (given.trim() !== '') {
+    const stdin = fstatSync(0);
+    const both = (stdin.isFile() && stdin.size > 0) || (stdin.isFIFO() && (await readStdin()) !== '');
+    return both ? err('`run` was given a prompt and standard input as well; give one of them') : ok(given);
+  }
+  if (process.stdin.isTTY === true) return err('`run` needs the prompt, after the options or on standard input');
+  const read = await readStdin();
+  return read.trim() === '' ? err('`run` needs the prompt, after the options or on standard input; standard input had none') : ok(read);
 }
 
 /** How a turn this command line waits for ended. */
@@ -413,11 +477,53 @@ function printStored(command: 'log' | 'records' | 'decisions', directory: string
   return 0;
 }
 
+/** The commands that run on the Node host only, and why (30.6). */
+const NODE_ONLY: Readonly<Record<string, string>> = {
+  rpc: 'like `mcp serve`, the interfaces for other programs start from the Node entry point, and the Deno launcher works out no permissions for them',
+  acp: 'like `mcp serve`, the interfaces for other programs start from the Node entry point, and the Deno launcher works out no permissions for them; ACP sessions are made by name in a directory of sessions, which the launcher would have to grant whole',
+  sessions: 'it reads and copies several session directories, and the Deno launcher grants one',
+};
+
+/**
+ * A line `chat` reads that is the command line's own, not a message (30.6): it is looked for before a prompt template,
+ * so a template cannot have one of these names.
+ */
+type ChatCommand =
+  | { readonly kind: 'Models' }
+  | { readonly kind: 'ChangeModel'; readonly name: string }
+  | { readonly kind: 'Usage' }
+  | { readonly kind: 'Stop' }
+  | { readonly kind: 'Send'; readonly text: string; readonly priority: 'Interrupt' | 'Later' };
+
+function chatCommand(said: string): Option<ChatCommand> {
+  const match = /^\/(model|usage|stop|interrupt|later)(?:\s+(.*))?$/s.exec(said.trim());
+  if (match === null) return none;
+  const argument = (match[2] ?? '').trim();
+  switch (match[1]) {
+    case 'model':
+      return some(argument === '' ? { kind: 'Models' } : { kind: 'ChangeModel', name: argument });
+    case 'usage':
+      return some({ kind: 'Usage' });
+    case 'stop':
+      return some({ kind: 'Stop' });
+    case 'interrupt':
+      return some({ kind: 'Send', text: argument, priority: 'Interrupt' });
+    default:
+      return some({ kind: 'Send', text: argument, priority: 'Later' });
+  }
+}
+
 async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher): Promise<number> {
   const args = process.argv.slice(2);
   if (args[0] === 'sandbox') return (await import('./cli-sandbox.ts')).sandboxCommand(host, args.slice(1));
   if (args[0] === 'logs' || args[0] === 'traces' || args[0] === 'metrics') return (await import('./cli-signals.ts')).signalsCommand(args[0], args.slice(1));
   if (args[0] === 'policy') return (await import('./cli-policy.ts')).policyCommand(args.slice(1));
+  // On Node, `cli.ts` takes these before this function is reached; any other entry point does not have them.
+  const nodeOnly = args[0] === undefined ? undefined : NODE_ONLY[args[0]];
+  if (nodeOnly !== undefined) {
+    process.stderr.write(`fwa: \`${args[0] ?? ''}\` runs on the Node host only: ${nodeOnly}\n`);
+    return 2;
+  }
   const usage = `${server.kind === 'Serves' ? `${USAGE}\n\n${server.usage}` : USAGE}\n\n${POLICY_USAGE}\n\n${SANDBOX_USAGE}`;
   const parsed = parseCommandLine(args);
   if (parsed.kind === 'Help') {
@@ -437,10 +543,15 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
   }
   if (line.command === 'log' || line.command === 'records' || line.command === 'decisions') return printStored(line.command, line.directory);
 
-  // `run`'s files are read before anything is opened: a goal or a schema that does not parse is a usage error.
-  // A project command (30.1, 30.4) takes neither.
+  // `run`'s prompt and files are read before anything is opened: a goal or a schema that does not parse is a usage
+  // error, and so is a prompt given twice. A project command (30.1, 30.4) takes none of them.
   const runFiles: RunFiles = 'project' in line ? { goal: none, jsonSchema: none } : line.files;
-  const request = 'project' in line ? '' : line.rest.join(' ');
+  const given = 'project' in line || line.command !== 'run' ? ok('') : await runPrompt(line.rest);
+  if (!given.ok) {
+    process.stderr.write(`fwa: ${given.error}\n`);
+    return 2;
+  }
+  const request = given.value;
   const goal = runFiles.goal.kind === 'Some' ? readGoal(runFiles.goal.value, request) : undefined;
   const schema = runFiles.jsonSchema.kind === 'Some' ? readAnswerSchema(runFiles.jsonSchema.value) : undefined;
   for (const read of [goal, schema]) {
@@ -450,17 +561,24 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     }
   }
   const answerSchema: Option<AnswerSchema> = schema?.ok === true ? some(schema.value) : none;
+  const output: RunOutput = 'project' in line ? 'Prose' : line.output;
   // With a schema, standard output carries the answer alone: what the agent says on the way goes to standard error.
   const talk = answerSchema.kind === 'Some' ? process.stderr : process.stdout;
 
   let turnEnded: (how: TurnEnd) => void = () => undefined;
+  /** Messages `chat` queued for after the running turn (`/later`): each starts a turn of its own when that one stops. */
+  let queuedTurns = 0;
+  let afterQueuedTurn: () => void = () => undefined;
   let midLine = false;
   const endLine = (): void => {
     if (midLine) talk.write('\n');
     midLine = false;
   };
   const notify = (notice: SessionNotice): void => {
+    // With `--events jsonl`, standard output is the frames, each as a client following the conversation receives it (21.4).
+    if (output === 'JsonLines') process.stdout.write(`${client.frame.encode(noticeFrame(notice))}\n`);
     if (notice.kind === 'Delta') {
+      if (output === 'JsonLines') return;
       talk.write(notice.text);
       midLine = !notice.text.endsWith('\n');
       return;
@@ -475,12 +593,18 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     }
     if (notice.event.kind === 'stopped') {
       endLine();
-      turnEnded('Stopped');
+      if (queuedTurns > 0) {
+        // The turn a queued message starts is under way: the one waited for has not ended yet.
+        queuedTurns -= 1;
+        afterQueuedTurn();
+      } else {
+        turnEnded('Stopped');
+      }
     }
     // An agent that has stopped and cannot be resumed answers a message with this error alone: no turn starts,
     // so no stop follows, and waiting for one would be waiting for ever.
-    // A goal it does not take is refused the same way.
-    if (notice.event.kind === 'error' && notice.event.error.kind === 'UnexpectedMessage' && (notice.event.error.message === 'UserMessage' || notice.event.error.message === 'UserGoal')) {
+    // A goal it does not take is refused the same way, and so is a switch of model (`/model`).
+    if (notice.event.kind === 'error' && notice.event.error.kind === 'UnexpectedMessage' && (notice.event.error.message === 'UserMessage' || notice.event.error.message === 'UserGoal' || notice.event.error.message === 'ModelChanged')) {
       turnEnded(notice.event.error.message === 'UserGoal' ? 'GoalRefused' : 'Refused');
     }
   };
@@ -562,7 +686,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     const { projectCommand } = await import('./cli-project.ts');
     return finish(await projectCommand(opened, line.project));
   }
-  const { command, rest } = line;
+  const { command } = line;
   // The images go with the first message sent, and only with it (PJ3). A file that cannot be read stops here, before anything is sent.
   let images: readonly Uint8Array[] = [];
   try {
@@ -571,12 +695,12 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     process.stderr.write(`! --image: ${cause instanceof Error ? cause.message : String(cause)}\n`);
     return finish(2);
   }
-  const deliver = (text: string): Result<null, string> => {
+  const deliver = (text: string, priority: Priority): Result<null, string> => {
     if (images.length === 0) {
-      opened.session.send(text, 'Next');
+      opened.session.send(text, priority);
       return ok(null);
     }
-    const sent = opened.session.sendWithImages(none, text, images, 'Next');
+    const sent = opened.session.sendWithImages(none, text, images, priority);
     images = [];
     return sent;
   };
@@ -589,7 +713,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
             opened.session.sendGoal({ ...goal.value, objective: asked }, 'Next');
             return ok(null);
           }
-        : () => deliver(asked);
+        : () => deliver(asked, 'Next');
     const how = await waitForTurn(send);
     if (how === 'Refused') return finish(refused());
     if (how === 'NotSent') return finish(2);
@@ -611,6 +735,9 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
 
   // Y2: whoever chats sees first what the agent may do without asking.
   process.stderr.write(policyHeader(line.config));
+  // At a terminal a line typed while a turn runs goes into it at once (steering). Input that is not a terminal is a
+  // script: each line waits for the turn before it to end, as if typed after it.
+  const live = process.stdin.isTTY === true;
   const lines = createInterface({ input: process.stdin, output: process.stderr, prompt: '> ' });
   // On a terminal, readline reads Ctrl-C as a key and says so here; the process gets no signal.
   lines.on('SIGINT', interrupt);
@@ -624,35 +751,118 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
   const prompt = (): void => {
     if (!inputEnded) lines.prompt();
   };
+  // The cost line after each turn says what that turn used: the session's total when it started is kept here.
+  let spentBefore = sessionSpend(opened.session);
+  const sayCost = (): void => {
+    const now = sessionSpend(opened.session);
+    process.stderr.write(`${costLine(spentBefore, now)}\n`);
+    spentBefore = now;
+  };
+  afterQueuedTurn = sayCost;
+  /** The turn running, when one is; a session that has ended sets `exitCode`. */
+  let running: Promise<void> | undefined;
+  let exitCode = 0;
+  const afterTurn = (how: TurnEnd): void => {
+    running = undefined;
+    if (how === 'Refused') {
+      exitCode = refused();
+      lines.close();
+      return;
+    }
+    if (how === 'Stopped') {
+      sayCost();
+      const stopped = opened.session.stateOf(MAIN_AGENT).phase;
+      const summary = stopped.kind === 'Stopped' ? `fwa: the turn ended: ${describeStop(stopped.reason)}` : 'fwa: the turn ended';
+      noticeTurnEnd(opened.config.turnEndNotice, summary, (text) => process.stderr.write(text), opened.signals.observer('cli'));
+    }
+    prompt();
+  };
+  const send = async (text: string, priority: Priority): Promise<void> => {
+    if (running !== undefined) {
+      // Steering (9.2): the message goes to the running turn, which takes it at its next step; `Interrupt` also stops
+      // the tool calls it has not run yet, and `Later` waits for the turn to end and starts one of its own.
+      const sent = deliver(text, priority);
+      if (!sent.ok) process.stderr.write(`! not sent: ${sent.error}\n`);
+      else if (priority === 'Later') {
+        queuedTurns += 1;
+        process.stderr.write('# queued: it starts a turn when this one ends\n');
+      } else process.stderr.write(`# sent into the running turn${priority === 'Interrupt' ? ', interrupting the tool calls it has not run' : ''}\n`);
+      prompt();
+      return;
+    }
+    const turnOver = waitForTurn(() => deliver(text, priority)).then(afterTurn);
+    running = turnOver;
+    if (!live) await turnOver;
+  };
   prompt();
   for await (const said of lines) {
     if (said.trim() === '') {
       prompt();
       continue;
     }
+    const own = chatCommand(said);
+    if (own.kind === 'Some') {
+      const asked = own.value;
+      switch (asked.kind) {
+        case 'Models': {
+          const { current, choices } = opened.session.modelChoices();
+          const others = choices.filter((choice) => choice.model !== current.model).map((choice) => choice.model);
+          process.stderr.write(`# model: ${current.model} (${current.provider}); it can be switched to: ${others.join(', ') || 'no other, as the configuration names no other'}\n`);
+          break;
+        }
+        case 'ChangeModel': {
+          const known = opened.session.modelChoices().choices.some((choice) => choice.model === asked.name);
+          if (running !== undefined || !known || opened.session.stateOf(MAIN_AGENT).phase.kind !== 'Stopped') {
+            // Refused (the session says why), or before the first turn, when there is nothing to summarize and the switch is at once.
+            const changed = opened.session.changeModel(asked.name);
+            process.stderr.write(changed.ok ? `# the main agent is on ${changed.value.model}\n` : `! ${changed.error}\n`);
+            break;
+          }
+          // After a turn the conversation is summarized for the new model first: the next line waits for that to end.
+          process.stderr.write(`# the main agent switches to ${asked.name}: the conversation is summarized for it\n`);
+          const how = await waitForTurn(() => {
+            const changed = opened.session.changeModel(asked.name);
+            return changed.ok ? ok(null) : err(changed.error);
+          });
+          if (how === 'Refused') {
+            lines.close();
+            return finish(refused());
+          }
+          if (how === 'Stopped') sayCost();
+          break;
+        }
+        case 'Usage':
+          process.stderr.write(`${costLine(spentBefore, sessionSpend(opened.session)).replace(/^# turn:/, '# this turn so far:')}\n`);
+          break;
+        case 'Stop':
+          if (running === undefined) process.stderr.write('# no turn is running\n');
+          else interrupt();
+          break;
+        case 'Send':
+          if (asked.text !== '') {
+            await send(asked.text, asked.priority);
+            continue;
+          }
+          process.stderr.write(`! /${asked.priority === 'Later' ? 'later' : 'interrupt'} takes the message to send\n`);
+          break;
+      }
+      prompt();
+      continue;
+    }
     // A line `/name args` is a prompt template (30.2): what it expands to is sent. An unknown one is refused with the list.
     // A line starting `//` is text with one `/` removed.
-    const line = userLine(said);
-    const expanded = line.kind === 'Command' ? await expandUserCommand(opened.session, said) : undefined;
+    const parsedLine = userLine(said);
+    const expanded = parsedLine.kind === 'Command' ? await expandUserCommand(opened.session, said) : undefined;
     if (expanded !== undefined && !expanded.ok && expanded.error.kind === 'Refused') {
       process.stderr.write(`! ${expanded.error.detail}\n`);
       prompt();
       continue;
     }
-    const text = expanded !== undefined && expanded.ok ? expanded.value.text : line.kind === 'Text' ? line.text : said;
-    const how = await waitForTurn(() => deliver(text));
-    if (how === 'Refused') {
-      lines.close();
-      return finish(refused());
-    }
-    if (how === 'Stopped') {
-      const stopped = opened.session.stateOf(MAIN_AGENT).phase;
-      const summary = stopped.kind === 'Stopped' ? `fwa: the turn ended: ${describeStop(stopped.reason)}` : 'fwa: the turn ended';
-      noticeTurnEnd(opened.config.turnEndNotice, summary, (text) => process.stderr.write(text), opened.signals.observer('cli'));
-    }
-    prompt();
+    await send(expanded !== undefined && expanded.ok ? expanded.value.text : parsedLine.kind === 'Text' ? parsedLine.text : said, 'Next');
   }
-  return finish(0);
+  // The end of input at a terminal (Ctrl-D) while a turn runs: it ends first.
+  while (running !== undefined) await running;
+  return finish(exitCode);
 }
 
 /** Runs the command line on the given runtime and ends the process with its exit code. */

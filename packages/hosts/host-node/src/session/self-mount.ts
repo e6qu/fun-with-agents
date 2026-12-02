@@ -155,8 +155,6 @@ export interface SelfMountDeps {
   readonly root: LayerId;
   readonly store: Store;
   readonly now: () => Millis;
-  /** How the workspace cuts content into chunks (6.2): the hash it gives a file depends on it. */
-  readonly chunking: Chunking;
   /** Told when another build's mounts are replaced: an operator should see that a session changed builds. */
   readonly log: Observer;
 }
@@ -246,20 +244,31 @@ export type MountsSettled =
   | { readonly kind: 'Intact' }
   | { readonly kind: 'Installed'; readonly replaced: Replaced };
 
-/**
- * Makes the workspace's read-only mounts the running build's, or throws when
- * `/self` claims to be the running build's and is not (X2). `whenNew` makes
- * what a new workspace needs beside its mounts; it runs when nothing was
- * installed yet, which is also how a creation that was killed is finished.
- */
-export async function settleBuildMounts(deps: SelfMountDeps, content: BuildContent, whenNew: () => Promise<void>): Promise<MountsSettled> {
+interface MountFiles {
+  readonly files: readonly MountFile[];
+  readonly stubs: readonly MountFile[];
+  readonly expected: readonly MountEntry[];
+}
+
+/** What the mounts are checked against. It needs no workspace, so it is hashed while the realm starts (3.8). */
+export interface ExpectedMounts {
+  /** How the workspace cuts content into chunks (6.2): the hash it gives a file depends on it. */
+  readonly chunking: Chunking;
+  readonly last: Option<SelfInstalled>;
+  readonly recorded: boolean;
+  readonly build: Omit<BuildRef, 'chunking' | 'mounts'>;
+  readonly manifestText: () => string;
+  readonly mountFiles: () => MountFiles;
+}
+
+export function expectedMounts(store: Store, chunking: Chunking, content: BuildContent): ExpectedMounts {
   const key = hashBytes(new TextEncoder().encode(content.manifestJson));
-  const last = lastInstalled(deps.store);
+  const last = lastInstalled(store);
   // The hash on record is of the file as the workspace cut it then. A record made before chunks were cut by
   // their content, or under other chunking, is not taken at its word: the workspace now gives the same bytes
   // another hash (6.2).
   const recorded =
-    last.kind === 'Some' && last.value.build.manifest === key && last.value.build.chunking.kind === 'Some' && sameChunking(last.value.build.chunking.value, deps.chunking);
+    last.kind === 'Some' && last.value.build.manifest === key && last.value.build.chunking.kind === 'Some' && sameChunking(last.value.build.chunking.value, chunking);
 
   // The manifest as `/self/manifest.json` holds it: indented, so it can be read a part at a time. Indented it is
   // several megabytes, and making and hashing that is most of what an open would spend here. So when the last
@@ -271,8 +280,36 @@ export async function settleBuildMounts(deps: SelfMountDeps, content: BuildConte
     indented = some(text);
     return text;
   };
-  const stored = recorded ? last.value.build.stored : hashContent(deps.chunking, new TextEncoder().encode(manifestText()));
-  const running = describeBuild(content.manifest.identity, content.manifest.source.hash);
+  const stored = recorded ? last.value.build.stored : hashContent(chunking, new TextEncoder().encode(manifestText()));
+  const build = { identity: content.manifest.identity, source: content.manifest.source.hash, manifest: key, stored };
+  let made: Option<MountFiles> = none;
+  const mountFiles = (): MountFiles => {
+    if (made.kind === 'Some') return made.value;
+    const files = describedFiles(content);
+    // The stubs are made from what the manifest says of the tools, so the same manifest means the same stubs.
+    const stubs = content.stubs.map((stub): MountFile => ({ path: workspacePath(stub.path), text: stub.text, sha256: hashText(stub.text) }));
+    const hashed = (entry: MountFile): ExpectedFile => ({ path: entry.path, hash: workspaceHash(chunking, entry) });
+    const expected = [...expectedEntries(SELF, [RUNTIME], [{ path: MANIFEST, hash: stored }, ...files.map(hashed)]), ...expectedEntries(TOOLS, [], stubs.map(hashed))];
+    const value = { files, stubs, expected };
+    made = some(value);
+    return value;
+  };
+  // A record of this build that holds the digest of its mounts may spare the hashing of each file (below); without
+  // one, each file is hashed now.
+  if (!(recorded && last.value.build.mounts.kind === 'Some')) mountFiles();
+  return { chunking, last, recorded, build, manifestText, mountFiles };
+}
+
+/**
+ * Makes the workspace's read-only mounts the running build's, or throws when
+ * `/self` claims to be the running build's and is not (X2). `whenNew` makes
+ * what a new workspace needs beside its mounts; it runs when nothing was
+ * installed yet, which is also how a creation that was killed is finished.
+ */
+export async function settleBuildMounts(deps: SelfMountDeps, mounts: ExpectedMounts, whenNew: () => Promise<void>): Promise<MountsSettled> {
+  const { chunking, last, recorded, manifestText } = mounts;
+  const stored = mounts.build.stored;
+  const running = describeBuild(mounts.build.identity, mounts.build.source);
 
   // The mounts are read through the base layer, so first: no other layer may hold anything there.
   const overlaid = await deps.workspace.mountOverlays([SELF, TOOLS], SHOWN + 1);
@@ -287,24 +324,13 @@ export async function settleBuildMounts(deps: SelfMountDeps, content: BuildConte
   // hashes every other file, so the same manifest and chunking give the same mounts: when the listing has that
   // digest, and the manifest the hash on record, the mounts are what was installed and checked then, and no
   // file's hash is worked out again. Anything else is checked file by file below.
-  if (recorded && last.value.build.mounts.kind === 'Some') {
+  if (recorded && last.kind === 'Some' && last.value.build.mounts.kind === 'Some') {
     const listedManifest = found.find((entry) => entry.path === MANIFEST);
     if (listedManifest?.kind === 'File' && listedManifest.hash === stored && mountDigest(found) === last.value.build.mounts.value) return { kind: 'Intact' };
   }
-  const files = describedFiles(content);
-  // The stubs are made from what the manifest says of the tools, so the same manifest means the same stubs.
-  const stubs = content.stubs.map((stub): MountFile => ({ path: workspacePath(stub.path), text: stub.text, sha256: hashText(stub.text) }));
-  const hashed = (entry: MountFile): ExpectedFile => ({ path: entry.path, hash: workspaceHash(deps.chunking, entry) });
-  const expected = [...expectedEntries(SELF, [RUNTIME], [{ path: MANIFEST, hash: stored }, ...files.map(hashed)]), ...expectedEntries(TOOLS, [], stubs.map(hashed))];
+  const { files, stubs, expected } = mounts.mountFiles();
   const check = checkMount(MANIFEST, expected, found);
-  const build: BuildRef = {
-    identity: content.manifest.identity,
-    source: content.manifest.source.hash,
-    manifest: key,
-    stored,
-    chunking: some(deps.chunking),
-    mounts: some(mountDigest(expected)),
-  };
+  const build: BuildRef = { ...mounts.build, chunking: some(chunking), mounts: some(mountDigest(expected)) };
 
   if (check.kind === 'Altered') {
     throw new Error(
@@ -323,7 +349,7 @@ export async function settleBuildMounts(deps: SelfMountDeps, content: BuildConte
 
   // A record's word was taken for the hash and the file does not have it. If the record is wrong, installing
   // would not help: the next open would find the same difference and install again, every time.
-  if (recorded && hashContent(deps.chunking, new TextEncoder().encode(manifestText())) !== stored) {
+  if (recorded && hashContent(chunking, new TextEncoder().encode(manifestText())) !== stored) {
     throw new Error(`log of ${SELF_LOG}: the last event gives ${stored} as the hash of ${MANIFEST} for the running build (${running}), which is not the hash of that build's manifest`);
   }
   const replaced: Replaced = check.kind === 'NoManifest' ? { kind: 'Nothing' } : await storedManifest(deps);
