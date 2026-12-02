@@ -77,7 +77,7 @@ export const number: Codec<number> = {
 };
 
 export const integer: Codec<number> = {
-  shape: { kind: 'Number' },
+  shape: { kind: 'Integer' },
   read: (input, path) =>
     typeof input === 'number' && Number.isSafeInteger(input) ? ok(input) : err(parseError(path, 'an integer', input)),
   encode: (value) => {

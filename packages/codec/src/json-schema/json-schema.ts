@@ -21,6 +21,8 @@ function schemaOf(shape: TypeShape): Schema {
       return { type: 'string' };
     case 'Number':
       return { type: 'number' };
+    case 'Integer':
+      return { type: 'integer' };
     case 'Boolean':
       return { type: 'boolean' };
     case 'Literal':
@@ -107,8 +109,9 @@ function readSchema(input: unknown, path: string, depth: number): Result<TypeSha
     case 'string':
       return ok({ kind: 'String' });
     case 'number':
-    case 'integer':
       return ok({ kind: 'Number' });
+    case 'integer':
+      return ok({ kind: 'Integer' });
     case 'boolean':
       return ok({ kind: 'Boolean' });
     case 'array': {
@@ -167,6 +170,8 @@ function conforms(shape: TypeShape, value: unknown, path: string): Result<true, 
       return typeof value === 'string' ? ok(true) : err(parseError(path, 'text', value));
     case 'Number':
       return typeof value === 'number' ? ok(true) : err(parseError(path, 'a number', value));
+    case 'Integer':
+      return typeof value === 'number' && Number.isInteger(value) ? ok(true) : err(parseError(path, 'an integer', value));
     case 'Boolean':
       return typeof value === 'boolean' ? ok(true) : err(parseError(path, 'true or false', value));
     case 'Literal':
@@ -181,6 +186,8 @@ function conforms(shape: TypeShape, value: unknown, path: string): Result<true, 
     }
     case 'Fields': {
       if (!isRecord(value)) return err(parseError(path, 'a structure', value));
+      // Fields not named are let through: a third-party schema read into this shape may be open, and the
+      // shape does not record whether it was (a server's result may carry more than its schema lists).
       for (const field of shape.fields) {
         const present = value[field.name];
         if (present === undefined || present === null) {

@@ -29,6 +29,7 @@ export function typeOf(shape: TypeShape, indent: string): string {
     case 'String':
       return 'string';
     case 'Number':
+    case 'Integer':
       return 'number';
     case 'Boolean':
       return 'boolean';
