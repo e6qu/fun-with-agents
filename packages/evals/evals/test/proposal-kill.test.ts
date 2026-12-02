@@ -58,6 +58,8 @@ function wholeFlow(record: string, ran: number): { readonly [agent: string]: Scr
       ...twice('b', 'proposal_begin', { record }),
       ...twice('c', 'write_file', { path: `${root}/packages/agent/tools/test/regressions/${record}.test.ts`, content: REGRESSION }),
       ...twice('d', 'proposal_regression', { proposal, package: 'tools' }),
+      // The checked-out file is one the agent has not read, and it must read a file before it replaces it (PJ5).
+      reply(call('er', 'read_file', { path: `${root}/${SOURCE}` })),
       ...twice('e', 'write_file', { path: `${root}/${SOURCE}`, content: changed }),
       ...twice('f', 'proposal_change', { proposal }),
       ...twice('g', 'proposal_tests', { proposal, results: [{ agent: 'main', seq: ran }] }),
