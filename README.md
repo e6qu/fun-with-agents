@@ -91,6 +91,35 @@ same command line with them:
 deno run --no-prompt --allow-read=examples/config.claude.json --allow-run="$(command -v deno)" packages/hosts/host-node/src/cli/deno-launch.ts run --config examples/config.claude.json --dir ./session "Add a test for parseDate"
 ```
 
+To work on a project on disk, import it into a session, let the agent work, then look
+at its changes and take them back out (section 30 of the design). The import leaves
+out what `.gitignore` files name and refuses a symbolic link that leads out of the
+directory; only these commands touch the directory, the agent never does. `export
+--to` writes nothing if the directory changed since the import, and lists what did:
+
+```bash
+node packages/hosts/host-node/src/cli/cli.ts import ~/code/app --config examples/config.claude.json --dir ./session
+ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts chat --config examples/config.claude.json --dir ./session
+node packages/hosts/host-node/src/cli/cli.ts diff --stat --config examples/config.claude.json --dir ./session
+node packages/hosts/host-node/src/cli/cli.ts export --patch changes.patch --config examples/config.claude.json --dir ./session
+node packages/hosts/host-node/src/cli/cli.ts export --to ~/code/app --config examples/config.claude.json --dir ./session
+```
+
+With `"turnSnapshots": "On"` in the configuration's `project` section (the examples
+have it off), each turn of the session starts with a snapshot of its files. `turns`
+lists the turns with what each changed, `turns <n>` shows that turn's diff, and
+`rewind <n>` puts the files and the conversation back to the start of turn `n`. A
+rewind is refused while a turn, a subagent or a workflow of the session is running:
+
+```bash
+node packages/hosts/host-node/src/cli/cli.ts turns --config examples/config.claude.json --dir ./session
+node packages/hosts/host-node/src/cli/cli.ts turns 3 --config examples/config.claude.json --dir ./session
+node packages/hosts/host-node/src/cli/cli.ts rewind 3 --config examples/config.claude.json --dir ./session
+```
+
+Through the Deno launcher, the same commands are given access to the directory or
+file they name, and nothing else of the host.
+
 Each session has a sandbox of its own unless it is put in a named one, which several
 sessions can share like terminals on one machine: one realm, one database and one
 working tree, so a file one session writes is there for the others at once, and a

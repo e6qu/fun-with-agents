@@ -85,7 +85,7 @@ On Node 26, from source:
   every epoch, with tools to keep notes in it; compaction to a summary with the
   latest rounds kept and the history searchable, or a handoff to a plan file.
 - The session directory: every conversation and the links between them.
-- A command line: `node packages/hosts/host-node/src/cli/cli.ts run|chat|log|record|records|decisions|serve|relay|sandbox`.
+- A command line: `node packages/hosts/host-node/src/cli/cli.ts run|chat|log|record|records|decisions|serve|relay|sandbox|import|diff|export|turns|rewind`.
 - The budgets of design 3.8 as a check: `pnpm run budgets` measures what can be
   measured today, fails when one is over its limit, and names the rest as not
   measured with the reason. CI runs it on every push.
@@ -119,6 +119,24 @@ On Node 26, from source:
   command line is tested on Node (`test-node/cli-sandbox.test.ts`) and through the
   Deno launcher (`test-deno/sandbox-cli.test.ts`), and the socket refusing another
   user, as root, on Node (`test-node/sandbox-socket.test.ts`).
+- A local checkout and rewind (30.1, 30.4, PJ1, PJ6), on Node and on Deno: `fwa import
+  <dir>` copies a host directory into a new layer (nested `.gitignore` files honoured,
+  regular files only, a symbolic link out of the tree refused, `project.import` limits),
+  recorded as a `workspace_moved` event with its source and the sha256 of its list of
+  files; `fwa diff` and `diff --stat` against the import; `fwa export --patch <file>`
+  (`git apply` takes it, binary files as git's binary patch) and `export --to <dir>`,
+  refused when that directory changed since the import, by file. With
+  `project.turnSnapshots`, each root turn opens with a snapshot: `fwa turns` lists the
+  turns with what each changed, `fwa turns <n>` shows its diff, and `fwa rewind <n>`
+  puts the files and the conversation back to the start of turn `n`. A session in a
+  named sandbox imports into and rewinds the shared tree. The client protocol has
+  `Turns`, `TurnDiff` and `Rewind` channel calls. Tested with real components and the
+  scripted model (`packages/evals/evals/test/project.test.ts`): an import compared
+  with `git ls-files`, real `git apply` of an exported patch with a binary file, the
+  refusals, a rewind refused under a running turn and a running subagent, and kills
+  with SIGKILL at each step of a rewind and of an import, finished or dropped on the
+  next start; the command line end to end (`test-node/cli-project.test.ts`), and a
+  named sandbox (`sandbox-shared.test.ts`, scenario `project`).
 - Parts that work without the rest (section 29, I1, I6):
   - The port interfaces and the workspace channel's protocol are in `@fwa/ports`
     (`packages/agent/ports`), and the pure git code they need is in `@fwa/git`
@@ -1419,6 +1437,34 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     (`host-node/src/realm`, `host-node/src/hosts`, `deno-launch.ts`, the Cloudflare
     facet realm and the wasmtime agent, for `leave`).
 
+- **A local checkout and rewind (30.1, 30.4) decided these:**
+  - A rewind or an import is refused while the root agent is in a turn, waits on a
+    hook, or has subagents or workflows running or being cancelled, which it names.
+    Nothing is cancelled for it.
+  - A rewind goes back as far as the workspace keeps layers: a turn whose snapshot
+    was merged past `filesystem.maxLayerDepth` is listed with its changes not known,
+    and refused.
+  - Executable bits are not carried by an import, and a patch gives every file mode
+    100644.
+  - An import into a named sandbox's shared tree tells only the importing session;
+    a rewind tells every session in it, as a sandbox rewind did before.
+  - New required settings: `project.turnSnapshots` and `project.import.maxFiles`,
+    `maxFileBytes` and `maxTotalBytes`. Turn snapshots are off in the shipped examples
+    and the test fixtures, so a rewind needs them turned on. The reason: the
+    protected regression case `stopped-by-turn-bound-takes-next-message` replays a
+    recorded log under the configuration being evaluated and expects a message that
+    opens a turn to be followed by a model call; with snapshots on, a snapshot comes
+    first, and the scripted evaluation on `examples/config.claude.json` fails that
+    case. Whether the case should allow the snapshot is a question for the owner.
+  - The client protocol gained `Turns`, `TurnDiff` and `Rewind` on the channel within
+    version 2, and no HTTP routes. The version should be raised when this is merged
+    with the other changes to the protocol, once, since `/v2` is written into many
+    tests.
+  - `packages/hosts/host-node/src/project/**`, `host-node/src/cli/cli-project.ts` and
+    `packages/agent/runtime/src/project/**` are added to the protected paths
+    (containment). The change also edits protected files: `deno-launch.ts` and
+    `hosts/deno-host.ts`, which grant a project command the host paths it names.
+
 ## Not verified for named sandboxes
 
 - macOS and Windows. The socket path limit is Linux's (107 bytes); macOS allows 103,
@@ -1508,7 +1554,7 @@ Designed on 2026-12-02 and not built yet: running without asking stated as a rul
 matchers, argument rewriting, command hooks in the realm, the hooks file); packages in
 component directories (D53); the entry points of section 29 (`fwa rpc`, `run --events
 jsonl`, `fwa acp`, pi's RPC dialect, `fwa mcp serve`, `fwa egress serve`, export to pi);
-section 30 (import, diff and export, instructions, skills and templates, images,
-`apply_patch`, `typecheck`, read before write, rewind, goals, structured output and exit
+section 30 (instructions, skills and templates, images,
+`apply_patch`, `typecheck`, read before write, goals, structured output and exit
 codes, chat parity, notifications); observability (31); the design system, themes,
 accessibility and agents UI (32); and the Pages site.
