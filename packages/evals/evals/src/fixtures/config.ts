@@ -405,6 +405,21 @@ function evaluatorSettings(evaluator: ExampleEvaluator): object {
   };
 }
 
+/**
+ * Some sections of the example, as the file a part used alone takes (29.2):
+ * `fwa sandbox create` the realm settings, `fwa relay` the egress and browser
+ * settings. The values are the session's, so the part and the session agree.
+ */
+export function exampleSections(options: ExampleOptions, sections: readonly string[]): string {
+  return sectionsOf(exampleConfig(options), sections);
+}
+
+/** The named sections of a session's configuration text, and nothing else. */
+export function sectionsOf(configText: string, sections: readonly string[]): string {
+  const whole: { readonly [key: string]: unknown } = JSON.parse(configText);
+  return JSON.stringify(Object.fromEntries(sections.map((key) => [key, whole[key]])), null, 2);
+}
+
 export function exampleConfig(options: ExampleOptions): string {
   const host = options.provider === 'anthropic' ? 'api.anthropic.com' : 'api.openai.com';
   const path = options.provider === 'anthropic' ? '/v1/messages' : '/v1/responses';

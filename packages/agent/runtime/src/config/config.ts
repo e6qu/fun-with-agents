@@ -52,7 +52,7 @@ import type { Identity as CommitIdentity } from '@fwa/git';
 import { SELF_IMPROVEMENT_TOOL_NAMES, checkRepositoryRules, selfImprovementToolNames } from '@fwa/self';
 import type { ReviewAspect } from '@fwa/self';
 import { fields, list, nonEmptyList, oneOf, parseJson, refine, string, tagged, wire } from '@fwa/codec';
-import type { Codec, ParseError } from '@fwa/codec';
+import type { Codec, FieldCodecs, ParseError } from '@fwa/codec';
 import { checkEgressParameters, describeDenial, describeParameterProblem, parseHttpsUrl, pathAllowed, pathWithinPrefix } from '@fwa/egress';
 import { checkDecisions, decideFirstCodec, decisionsCodec, hookConfigCodec } from './decisions-config.ts';
 import type { DecideFirst, DecisionsConfig, HookConfig } from './decisions-config.ts';
@@ -289,7 +289,13 @@ export interface GitConfig {
   readonly identity: CommitIdentity;
 }
 
-export interface Config {
+// The configuration is made of sections (29.2), each the settings of one part.
+// A part that is used alone is given a file with only its own sections and
+// refuses any other: `fwa sandbox create` the realm settings, `fwa relay` the
+// egress and browser settings. The session's file has every section.
+
+/** Roles and policy: the role catalogue, the tools' calling styles and limits, the hooks and the decision service. */
+export interface PolicySettings {
   /** The role catalogue, with tiers (20.2, 20.7). */
   readonly roles: NonEmptyArray<RoleDefinition>;
   /** The role of the session's main agent. */
@@ -310,9 +316,21 @@ export interface Config {
   readonly hooks: readonly HookConfig[];
   /** Whether there is a decision service, and where (section 27). */
   readonly decisions: DecisionsConfig;
+}
+
+/** The egress settings with their secret bindings (section 24): the proxy's rules, bindings and budgets, and where the secrets are read from. */
+export interface EgressSettings {
   readonly egress: EgressParameters;
   readonly secrets: { readonly store: SecretStoreKind; readonly names: readonly SecretSource[] };
+}
+
+/** Whether the agent runs in a browser, on which origins, and how it reaches its models (11, 24.4). */
+export interface BrowserSettings {
   readonly browser: BrowserSetting;
+}
+
+/** The run's bounds, loop checks and deadlines, and the limits of one program. */
+export interface RunSettings {
   readonly bounds: RunBounds;
   readonly loops: LoopChecks;
   readonly deadlines: EffectDeadlines;
@@ -325,10 +343,18 @@ export interface Config {
   readonly offloadBytes: Count;
   readonly offloadPreviewBytes: Count;
   readonly processLimits: ProcessLimits;
+}
+
+/** The realm settings: what a workspace realm, a named sandbox's included (section 28), is made with. */
+export interface RealmSettings {
   /** How long after a program's time limit the host waits before it ends the whole workspace process (S6). */
   readonly processKillGraceMs: Count;
   readonly filesystem: { readonly pageCacheBytes: Count; readonly maxFileBytes: Count; readonly maxLayerDepth: Count };
   readonly workingDirectory: WorkspacePath;
+}
+
+/** What the agents are told besides the conversation, and who judges their work. */
+export interface ContextSettings {
   readonly projectInstructions: readonly WorkspacePath[];
   /** The memory directory (C6): made when the workspace is, its index read at the start of every epoch. */
   readonly memory: MemorySetting;
@@ -344,10 +370,24 @@ export interface Config {
    * a check is put to the decision model first (27.5).
    */
   readonly acceptanceJudge: { readonly role: RoleName; readonly evidenceBytes: Count; readonly decideFirst: DecideFirst };
+}
+
+/** Self-improvement (section 18) and how a change is evaluated (17.3). */
+export interface ImprovementSettings {
   readonly selfImprovement: SelfImprovement;
   readonly evaluation: EvaluationSettings;
+}
+
+/** MCP servers and plugins (section 25). */
+export interface ExtensionSettings {
   readonly extensions: ExtensionsConfig;
 }
+
+/** What `fwa relay` takes: the egress settings and the browser settings. */
+export interface RelaySettings extends EgressSettings, BrowserSettings {}
+
+/** The session's configuration: every section. */
+export interface Config extends PolicySettings, EgressSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings {}
 
 function scope<T>(item: Codec<T>): Codec<Scope<T>> {
   return tagged<Scope<T>, 'kind'>('kind', { Any: {}, Only: { values: nonEmptyList(item) } });
@@ -567,7 +607,7 @@ export const evaluationSettings: Codec<EvaluationSettings> = fields<EvaluationSe
   acceptance: fields({ minImprovement: metricThresholds, maxRegression: metricThresholds }),
 });
 
-export const configCodec: Codec<Config> = fields<Config>({
+const policyFields: FieldCodecs<PolicySettings> = {
   roles: nonEmptyList(roleDefinition),
   rootRole: wire.roleName,
   sources: list(fields<ToolSourceStyle>({ source: wire.toolSource, style: oneOf(['Direct', 'CodeMode']) })),
@@ -576,12 +616,21 @@ export const configCodec: Codec<Config> = fields<Config>({
   git: fields<GitConfig>({ maxPackBytes: wire.count, fetchDepth: wire.count, maxDeltaDepth: wire.count, maxUnpackedBytes: wire.count, identity: identityCodec }),
   hooks: list(hookConfig),
   decisions: decisionsCodec(httpsUrlText),
+};
+
+const egressFields: FieldCodecs<EgressSettings> = {
   egress: egressParameters,
   secrets: fields({ store: oneOf(['Environment', 'AppOriginStorage']), names: list(fields<SecretSource>({ id: wire.secretId, variable: string })) }),
+};
+
+const browserFields: FieldCodecs<BrowserSettings> = {
   browser: tagged<BrowserSetting, 'kind'>('kind', {
     NoBrowser: {},
     Browser: { appOrigin: string, sandboxOrigin: string, modelAccess: tagged<ModelAccess, 'kind'>('kind', { relay: { origin: string }, 'local-key': {} }) },
   }),
+};
+
+const runFields: FieldCodecs<RunSettings> = {
   bounds: runBounds,
   loops: loopChecks,
   deadlines,
@@ -592,18 +641,49 @@ export const configCodec: Codec<Config> = fields<Config>({
   offloadBytes: wire.count,
   offloadPreviewBytes: wire.count,
   processLimits: wire.processLimits,
+};
+
+const realmFields: FieldCodecs<RealmSettings> = {
   processKillGraceMs: wire.count,
   filesystem: fields({ pageCacheBytes: wire.count, maxFileBytes: wire.count, maxLayerDepth: wire.count }),
   workingDirectory: wire.workspacePath,
+};
+
+const contextFields: FieldCodecs<ContextSettings> = {
   projectInstructions: list(wire.workspacePath),
   memory,
   injectedFacts: list(fields<InjectedQuery>({ name: string, query: queryInputCodec })),
   facts: fields({ maxPatterns: wire.count, maxDepth: wire.count, maxResults: wire.count }),
   reviewer: wire.modelRef,
   acceptanceJudge: fields({ role: wire.roleName, evidenceBytes: wire.count, decideFirst: decideFirstCodec }),
-  selfImprovement,
-  evaluation: evaluationSettings,
-  extensions,
+};
+
+const improvementFields: FieldCodecs<ImprovementSettings> = { selfImprovement, evaluation: evaluationSettings };
+
+const extensionFields: FieldCodecs<ExtensionSettings> = { extensions };
+
+/** The realm settings alone: the file `fwa sandbox create` takes. */
+export const realmSettingsCodec: Codec<RealmSettings> = fields<RealmSettings>(realmFields);
+
+/** The egress and browser settings alone: the file `fwa relay` takes. */
+export const relaySettingsCodec: Codec<RelaySettings> = fields<RelaySettings>({ ...egressFields, ...browserFields });
+
+/** The keys of the realm settings: what a file for `fwa sandbox create` has, and all it may have. */
+export const REALM_SECTIONS: readonly string[] = Object.keys(realmFields);
+
+/** The keys of the egress and browser settings: what a file for `fwa relay` has, and all it may have. */
+export const RELAY_SECTIONS: readonly string[] = [...Object.keys(egressFields), ...Object.keys(browserFields)];
+
+/** The session's configuration: the sections composed, in the order a file lists them. */
+export const configCodec: Codec<Config> = fields<Config>({
+  ...policyFields,
+  ...egressFields,
+  ...browserFields,
+  ...runFields,
+  ...realmFields,
+  ...contextFields,
+  ...improvementFields,
+  ...extensionFields,
 });
 
 /**
@@ -615,7 +695,8 @@ export function isWebOrigin(text: string): boolean {
   return /^https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[1-9][0-9]{0,4})?$/.test(text) || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:[1-9][0-9]{0,4})?$/.test(text);
 }
 
-function checkBrowser(config: Config): readonly string[] {
+/** The browser settings agree with themselves and with where the secrets are kept. */
+function checkBrowserSettings(config: BrowserSettings & EgressSettings): readonly string[] {
   const problems: string[] = [];
   const browser = config.browser;
   if (browser.kind === 'NoBrowser') {
@@ -649,6 +730,18 @@ export function describeConfigError(error: ConfigError): string {
     return `configuration: ${error.error.path}: expected ${error.error.expected}, found ${error.error.found}`;
   }
   return `configuration is not valid:\n${error.problems.map((problem) => `  - ${problem}`).join('\n')}`;
+}
+
+/** The egress parameters agree with themselves, and every secret a binding names is in the store's list. */
+function checkEgressSettings(settings: EgressSettings): readonly string[] {
+  const problems: string[] = [];
+  for (const problem of checkEgressParameters(settings.egress)) problems.push(`egress: ${describeParameterProblem(problem)}`);
+  for (const binding of settings.egress.bindings) {
+    if (!settings.secrets.names.some((entry) => entry.id === binding.secret)) {
+      problems.push(`egress binding names secret "${binding.secret}", which the secret store does not list`);
+    }
+  }
+  return problems;
 }
 
 /** What the extensions section must agree with: the role catalogue, the host's own tools and the deadlines. */
@@ -772,13 +865,8 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   const identity = identityProblem(limits.identity);
   if (identity.kind === 'Some') problems.push(`git.identity: ${identity.value}`);
   problems.push(...checkExtensions(config, manifest));
-  problems.push(...checkBrowser(config));
-  for (const problem of checkEgressParameters(config.egress)) problems.push(`egress: ${describeParameterProblem(problem)}`);
-  for (const binding of config.egress.bindings) {
-    if (!config.secrets.names.some((entry) => entry.id === binding.secret)) {
-      problems.push(`egress binding names secret "${binding.secret}", which the secret store does not list`);
-    }
-  }
+  problems.push(...checkBrowserSettings(config));
+  problems.push(...checkEgressSettings(config));
   problems.push(...checkDelegatedEgress(config));
   problems.push(...checkSelfImprovement(config));
   problems.push(...checkDecisions(config));
@@ -926,6 +1014,46 @@ export function parseConfig(text: string, manifest: readonly ToolDescriptor[]): 
   const [first, ...rest] = crossCheck(parsed.value, manifest);
   if (first !== undefined) return err({ kind: 'Invalid', problems: [first, ...rest] });
   return ok(parsed.value);
+}
+
+/**
+ * Parses a file that holds only some sections. A key of another section is
+ * refused and named, not ignored: a part given settings it does not use would
+ * otherwise look configured by them (29.2).
+ */
+function parseSections<T>(codec: Codec<T>, part: string, keys: readonly string[], check: (value: T) => readonly string[], text: string): Result<T, ConfigError> {
+  const parsed = parseJson(codec, text);
+  if (!parsed.ok) {
+    const foreign = /^\$\.([^.[]+)$/.exec(parsed.error.path);
+    if (parsed.error.expected === 'no such field' && foreign !== null) {
+      return err({ kind: 'Invalid', problems: [`"${foreign[1] ?? ''}" is not one of the ${part}, and this file takes only those: ${keys.join(', ')}`] });
+    }
+    return err({ kind: 'Parse', error: parsed.error });
+  }
+  const [first, ...rest] = check(parsed.value);
+  if (first !== undefined) return err({ kind: 'Invalid', problems: [first, ...rest] });
+  return ok(parsed.value);
+}
+
+/** The realm settings alone, as `fwa sandbox create` is given them. */
+export function parseRealmSettings(text: string): Result<RealmSettings, ConfigError> {
+  return parseSections(realmSettingsCodec, 'realm settings', REALM_SECTIONS, () => [], text);
+}
+
+/** The egress and browser settings alone, as `fwa relay` is given them, checked as the session's parser checks them. */
+export function parseRelaySettings(text: string): Result<RelaySettings, ConfigError> {
+  const check = (settings: RelaySettings): readonly string[] => [...checkBrowserSettings(settings), ...checkEgressSettings(settings)];
+  return parseSections(relaySettingsCodec, 'egress and browser settings', RELAY_SECTIONS, check, text);
+}
+
+/** The realm settings of a session's configuration, as the file `fwa sandbox create` takes. */
+export function realmSettingsJson(config: RealmSettings): string {
+  return realmSettingsCodec.encode({ processKillGraceMs: config.processKillGraceMs, filesystem: config.filesystem, workingDirectory: config.workingDirectory });
+}
+
+/** The egress and browser settings of a session's configuration, as the file `fwa relay` takes. */
+export function relaySettingsJson(config: RelaySettings): string {
+  return relaySettingsCodec.encode({ egress: config.egress, secrets: config.secrets, browser: config.browser });
 }
 
 /**

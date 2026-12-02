@@ -7,7 +7,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
-import { parseSessionConfig } from '../session/assemble-session.ts';
+import { describeConfigError, parseRealmSettings } from '@fwa/runtime';
 import { askSandbox, createAdvice, sandboxSettingsOf } from '../sandbox/sandbox-client.ts';
 import { makeSandbox, namedSandboxPaths, sandboxStatus, startSandbox } from '../sandbox/sandbox-launch.ts';
 import { processLockHeld } from '../sandbox/process-lock.ts';
@@ -86,8 +86,11 @@ export async function sandboxCommand(host: RuntimeHost, args: readonly string[])
   };
   switch (command) {
     case 'create': {
-      if (values.config === undefined) return refuse('`create` needs --config <file>, whose realm settings the sandbox is made with');
-      const settings = sandboxSettingsOf(parseSessionConfig(readFileSync(values.config, 'utf8')));
+      if (values.config === undefined) return refuse('`create` needs --config <file>, the realm settings the sandbox is made with');
+      // The file has the realm settings and nothing else: a session's whole configuration is refused, not read in part (29.2).
+      const realm = parseRealmSettings(readFileSync(values.config, 'utf8'));
+      if (!realm.ok) throw new Error(describeConfigError(realm.error));
+      const settings = sandboxSettingsOf(realm.value);
       makeSandbox(sandbox, settings);
       await startSandbox(host, sandbox, 'Detached');
       print(`sandbox "${name}" is made and running in ${paths.directory}`);

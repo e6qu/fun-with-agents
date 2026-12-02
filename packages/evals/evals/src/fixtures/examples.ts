@@ -3,7 +3,8 @@
 // that the files are what this makes, so that they cannot drift from what is
 // tested.
 
-import { DEFAULT_EXAMPLE, EXTENSION_TOOLS, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisionHooks } from './config.ts';
+import { REALM_SECTIONS, RELAY_SECTIONS } from '@fwa/runtime';
+import { DEFAULT_EXAMPLE, EXTENSION_TOOLS, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisionHooks, exampleSections } from './config.ts';
 import type { ExampleDecisionMode } from './config.ts';
 
 export interface ExampleFile {
@@ -22,6 +23,7 @@ export function exampleFiles(): readonly ExampleFile[] {
   // The browser host (7.3): the same agent on the development server's two origins, with the two ways
   // it can reach the network (24.4). A deployment states its own origins.
   const origins = { appOrigin: 'http://127.0.0.1:8787', sandboxOrigin: 'http://127.0.0.1:8788' };
+  const browserRelay = { ...shipped, browser: { kind: 'Browser', ...origins, modelAccess: { kind: 'relay', origin: 'http://127.0.0.1:8789' } } } as const;
   const files: readonly (readonly [string, string])[] = [
     ['config.claude.json', exampleConfig(shipped)],
     // The same with Claude Haiku 5.5, for cheap live runs.
@@ -36,8 +38,12 @@ export function exampleFiles(): readonly ExampleFile[] {
         decisions: { kind: 'On', ...HOSTED_DECISION_SERVICE, hooks: exampleDecisionHooks(shadow, ['web_fetch', 'git_fetch']), decideFirst: { kind: 'On', passAtLeast: 0.9, failAtMost: 0.1, mode: shadow } },
       }),
     ],
-    ['config.browser-relay.json', exampleConfig({ ...shipped, browser: { kind: 'Browser', ...origins, modelAccess: { kind: 'relay', origin: 'http://127.0.0.1:8789' } } })],
+    ['config.browser-relay.json', exampleConfig(browserRelay)],
     ['config.browser-local-key.json', exampleConfig({ ...shipped, browser: { kind: 'Browser', ...origins, modelAccess: { kind: 'local-key' } } })],
+    // The parts used alone (29.2), each with its own sections only: what `fwa sandbox create` makes a named sandbox with,
+    // and what `fwa relay` beside config.browser-relay.json is started with.
+    ['sandbox.json', exampleSections(shipped, REALM_SECTIONS)],
+    ['relay.json', exampleSections(browserRelay, RELAY_SECTIONS)],
   ];
   return files.map(([name, text]) => ({ name, text: `${text}\n` }));
 }

@@ -92,11 +92,12 @@ Each session has a sandbox of its own unless it is put in a named one, which sev
 sessions can share like terminals on one machine: one realm, one database and one
 working tree, so a file one session writes is there for the others at once, and a
 rewind by one changes the tree for all and is announced to the rest (section 28 of the
-design). A named sandbox is a long-lived process with its own socket, made from the
-realm settings of a configuration; the sessions in it must use the same settings:
+design). A named sandbox is a long-lived process with its own socket, made from a
+file of realm settings alone (`examples/sandbox.json` holds those of
+`examples/config.claude.json`); the sessions in it must use the same settings:
 
 ```bash
-node packages/hosts/host-node/src/cli/cli.ts sandbox create web --sandboxes ~/.fwa-sandboxes --config examples/config.claude.json
+node packages/hosts/host-node/src/cli/cli.ts sandbox create web --sandboxes ~/.fwa-sandboxes --config examples/sandbox.json
 ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts chat --config examples/config.claude.json --dir ./frontend --sandbox web --sandboxes ~/.fwa-sandboxes
 ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts chat --config examples/config.claude.json --dir ./backend --sandbox web --sandboxes ~/.fwa-sandboxes
 node packages/hosts/host-node/src/cli/cli.ts sandbox status web --sandboxes ~/.fwa-sandboxes

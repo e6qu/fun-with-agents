@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -16,6 +16,8 @@ import { tempDirectory } from '../test/support.ts';
 const root = resolve(import.meta.dirname, '../../../..');
 const CLI = resolve(root, 'packages/hosts/host-node/src/cli/cli.ts');
 const CONFIG = resolve(root, 'examples/config.claude.json');
+// What `sandbox create` takes: the realm settings of that configuration and nothing else (29.2).
+const REALM = resolve(root, 'examples/sandbox.json');
 // Made up. The command line needs the variable the configuration names to exist; nothing here calls a model.
 const KEY = 'sk-ant-test-0000';
 // Keeping a record opens the session, and so joins its sandbox; `log` then reads what the session's log holds.
@@ -30,12 +32,12 @@ test('a named sandbox is made, listed, stopped and started from the command line
   const sandboxes = join(tempDirectory('cli-sandbox'), 'sandboxes');
   const where = ['--sandboxes', sandboxes];
   const session = ['--config', CONFIG, '--dir', join(tempDirectory('cli-sandbox-session'), 'session'), '--sandbox', 'cli', ...where];
-  const made = fwa(['sandbox', 'create', 'cli', ...where, '--config', CONFIG]);
+  const made = fwa(['sandbox', 'create', 'cli', ...where, '--config', REALM]);
   assert.equal(made.status, 0, made.stderr);
   try {
     assert.match(made.stdout, /sandbox "cli" is made and running/);
-    assert.equal(fwa(['sandbox', 'create', 'cli', ...where, '--config', CONFIG]).status, 1, 'a sandbox is made once');
-    assert.match(fwa(['sandbox', 'create', '../out', ...where, '--config', CONFIG]).stderr, /is not a sandbox name/);
+    assert.equal(fwa(['sandbox', 'create', 'cli', ...where, '--config', REALM]).status, 1, 'a sandbox is made once');
+    assert.match(fwa(['sandbox', 'create', '../out', ...where, '--config', REALM]).stderr, /is not a sandbox name/);
 
     // A session opened in it: its log says it joined; the sandbox then knows it, though it has gone again.
     const joined = fwa(['record', ...session, RECORD]);
@@ -98,4 +100,24 @@ test('section 28: `sandbox list` passes over what in the directory is not a sand
   const outside = fwa(['log', '--config', CONFIG, '--dir', join(tempDirectory('cli-sandbox-outside'), 'session'), '--sandbox', '../x', '--sandboxes', sandboxes]);
   assert.equal(outside.status, 2, outside.stderr);
   assert.match(outside.stderr, /A sandbox's name is 1 to 64 letters/);
+});
+
+test("29.2: `sandbox create` takes a file of the realm settings alone: a session's whole configuration, or one setting missing, is refused and nothing is made", () => {
+  const directory = tempDirectory('cli-sandbox-sections');
+  const where = ['--sandboxes', join(directory, 'sandboxes')];
+  const whole = fwa(['sandbox', 'create', 'whole', ...where, '--config', CONFIG]);
+  assert.equal(whole.status, 1);
+  assert.match(whole.stderr, /"roles" is not one of the realm settings, and this file takes only those: processKillGraceMs, filesystem, workingDirectory/);
+  const realm = JSON.parse(readFileSync(REALM, 'utf8')) as { [key: string]: { [key: string]: unknown } };
+  for (const [section, key] of [['processKillGraceMs', ''], ['filesystem', ''], ['workingDirectory', ''], ['filesystem', 'pageCacheBytes'], ['filesystem', 'maxLayerDepth']] as const) {
+    const missing = structuredClone(realm);
+    if (key === '') delete missing[section];
+    else delete missing[section]?.[key];
+    const file = join(directory, `missing-${section}-${key}.json`);
+    writeFileSync(file, JSON.stringify(missing));
+    const refused = fwa(['sandbox', 'create', 'missing', ...where, '--config', file]);
+    assert.equal(refused.status, 1, `${section}.${key}`);
+    assert.match(refused.stderr, new RegExp(`configuration: \\$\\.${section}${key === '' ? '' : `\\.${key}`}: expected a value, found nothing`), `${section}.${key}`);
+  }
+  assert.match(fwa(['sandbox', 'list', ...where]).stdout, /^no sandboxes: /, 'nothing was made');
 });

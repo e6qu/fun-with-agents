@@ -205,7 +205,7 @@ node packages/hosts/host-browser/src/node/cli.ts serve --config examples/config.
 ```
 
 ```bash
-RELAY_TOKEN=... ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts relay --config examples/config.browser-relay.json --listen 127.0.0.1:8789 --token-env RELAY_TOKEN --max-request-bytes 4000000 --max-concurrent 8
+RELAY_TOKEN=... ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts relay --config examples/relay.json --listen 127.0.0.1:8789 --token-env RELAY_TOKEN --max-request-bytes 4000000 --max-concurrent 8
 ```
 
 The page at `http://127.0.0.1:8787/` asks for the relay's token once. The `browser`

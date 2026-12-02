@@ -1,0 +1,132 @@
+{
+  "egress": {
+    "rules": [
+      {
+        "id": "model",
+        "roles": [
+          "lead",
+          "implementer",
+          "reviewer",
+          "reader",
+          "searcher",
+          "test-runner"
+        ],
+        "host": "api.anthropic.com",
+        "methods": [
+          "POST"
+        ],
+        "pathPrefix": "/v1/messages"
+      },
+      {
+        "id": "python-wheels",
+        "roles": [
+          "lead",
+          "implementer"
+        ],
+        "host": "cdn.jsdelivr.net",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/pyodide/v314.0.8/full/"
+      }
+    ],
+    "bindings": [
+      {
+        "secret": "model-key",
+        "hosts": [
+          "api.anthropic.com"
+        ],
+        "attach": {
+          "kind": "Header",
+          "header": "authorization",
+          "prefix": "Bearer "
+        },
+        "roles": [
+          "lead",
+          "implementer",
+          "reviewer",
+          "reader",
+          "searcher",
+          "test-runner"
+        ]
+      }
+    ],
+    "budgets": {
+      "perSession": {
+        "requests": 2000,
+        "bytes": 500000000,
+        "spend": 50000000
+      },
+      "perRole": [
+        {
+          "role": "lead",
+          "budget": {
+            "requests": 2000,
+            "bytes": 500000000,
+            "spend": 50000000
+          }
+        },
+        {
+          "role": "implementer",
+          "budget": {
+            "requests": 2000,
+            "bytes": 500000000,
+            "spend": 50000000
+          }
+        },
+        {
+          "role": "reviewer",
+          "budget": {
+            "requests": 2000,
+            "bytes": 500000000,
+            "spend": 50000000
+          }
+        },
+        {
+          "role": "reader",
+          "budget": {
+            "requests": 2000,
+            "bytes": 500000000,
+            "spend": 50000000
+          }
+        },
+        {
+          "role": "searcher",
+          "budget": {
+            "requests": 2000,
+            "bytes": 500000000,
+            "spend": 50000000
+          }
+        },
+        {
+          "role": "test-runner",
+          "budget": {
+            "requests": 2000,
+            "bytes": 500000000,
+            "spend": 50000000
+          }
+        }
+      ]
+    },
+    "maxRedirects": 3,
+    "maxResponseBytes": 32000000
+  },
+  "secrets": {
+    "store": "Environment",
+    "names": [
+      {
+        "id": "model-key",
+        "variable": "ANTHROPIC_API_KEY"
+      }
+    ]
+  },
+  "browser": {
+    "kind": "Browser",
+    "appOrigin": "http://127.0.0.1:8787",
+    "sandboxOrigin": "http://127.0.0.1:8788",
+    "modelAccess": {
+      "kind": "relay",
+      "origin": "http://127.0.0.1:8789"
+    }
+  }
+}
