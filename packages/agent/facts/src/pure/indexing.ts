@@ -10,7 +10,7 @@
 
 import { absurd, err, ok, Sha256, WorkspacePath } from '@fwa/core';
 import type { FsError, IndexedLanguage, NonEmptyArray, Result } from '@fwa/core';
-import { brandedText, fields, integer, list, nonEmptyList, oneOf, string, tagged, wire } from '@fwa/codec';
+import { brandedText, deferred, fields, integer, list, nonEmptyList, oneOf, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { ConceptLabel, IndexerName, IndexerVersion, PredicateName, SymbolName } from './brands.ts';
 import { factErrorCodec } from './codecs.ts';
@@ -118,25 +118,32 @@ export type IndexerOutput =
 
 const symbolNameCodec = brandedText(SymbolName);
 
-const importTargetCodec: Codec<ImportTarget> = tagged<ImportTarget, 'kind'>('kind', {
-  Relative: { path: string },
-  Module: { name: string },
-});
+// Built at the first indexing run, not when the session opens (3.8).
+const importTargetCodec: Codec<ImportTarget> = deferred(() =>
+  tagged<ImportTarget, 'kind'>('kind', {
+    Relative: { path: string },
+    Module: { name: string },
+  }),
+);
 
-const indexerItemCodec: Codec<IndexerItem> = tagged<IndexerItem, 'kind'>('kind', {
-  Defines: { symbol: symbolNameCodec },
-  Member: { symbol: symbolNameCodec, of: symbolNameCodec },
-  Imports: { target: importTargetCodec },
-  Calls: { from: symbolNameCodec, to: symbolNameCodec },
-  References: { from: symbolNameCodec, to: symbolNameCodec },
-  Uses: { from: symbolNameCodec, target: importTargetCodec },
-});
+const indexerItemCodec: Codec<IndexerItem> = deferred(() =>
+  tagged<IndexerItem, 'kind'>('kind', {
+    Defines: { symbol: symbolNameCodec },
+    Member: { symbol: symbolNameCodec, of: symbolNameCodec },
+    Imports: { target: importTargetCodec },
+    Calls: { from: symbolNameCodec, to: symbolNameCodec },
+    References: { from: symbolNameCodec, to: symbolNameCodec },
+    Uses: { from: symbolNameCodec, target: importTargetCodec },
+  }),
+);
 
-export const indexerOutputCodec: Codec<IndexerOutput> = tagged<IndexerOutput, 'kind'>('kind', {
-  Parsed: { items: list(indexerItemCodec) },
-  Unparsable: { detail: string },
-  Failed: { detail: string },
-});
+export const indexerOutputCodec: Codec<IndexerOutput> = deferred(() =>
+  tagged<IndexerOutput, 'kind'>('kind', {
+    Parsed: { items: list(indexerItemCodec) },
+    Unparsable: { detail: string },
+    Failed: { detail: string },
+  }),
+);
 
 // --- what the realm reports for one run ------------------------------------------------
 
@@ -165,21 +172,24 @@ export interface IndexReport {
 const sha256Codec = brandedText(Sha256);
 const workspacePathCodec = brandedText(WorkspacePath);
 
-export const indexReportCodec: Codec<IndexReport> = fields<IndexReport>({
-  version: string,
-  files: list(
-    fields<FileReport>({
-      path: workspacePathCodec,
-      reading: tagged<FileReading, 'kind'>('kind', {
-        Read: { hash: sha256Codec, output: string },
-        NotReadable: {},
-        NotAFile: {},
-        NotText: {},
-        IndexerFailed: { detail: string },
+// Built at the first indexing run (3.8).
+export const indexReportCodec: Codec<IndexReport> = deferred(() =>
+  fields<IndexReport>({
+    version: string,
+    files: list(
+      fields<FileReport>({
+        path: workspacePathCodec,
+        reading: tagged<FileReading, 'kind'>('kind', {
+          Read: { hash: sha256Codec, output: string },
+          NotReadable: {},
+          NotAFile: {},
+          NotText: {},
+          IndexerFailed: { detail: string },
+        }),
       }),
-    }),
-  ),
-});
+    ),
+  }),
+);
 
 // --- from an indexer's words to facts ----------------------------------------------------
 
@@ -389,30 +399,37 @@ export const indexInputCodec: Codec<IndexInput> = fields<IndexInput>(
   },
 );
 
-const fileFailureCodec: Codec<FileFailure> = tagged<FileFailure, 'kind'>('kind', {
-  NotReadable: {},
-  NotAFile: {},
-  NotText: {},
-  NotForIndexer: { extensions: nonEmptyList(string) },
-  SyntaxError: { detail: string },
-  IndexerFailed: { detail: string },
-  MalformedOutput: { detail: string },
-});
+// What a run gives back is built at the first one (3.8).
+const fileFailureCodec: Codec<FileFailure> = deferred(() =>
+  tagged<FileFailure, 'kind'>('kind', {
+    NotReadable: {},
+    NotAFile: {},
+    NotText: {},
+    NotForIndexer: { extensions: nonEmptyList(string) },
+    SyntaxError: { detail: string },
+    IndexerFailed: { detail: string },
+    MalformedOutput: { detail: string },
+  }),
+);
 
-export const indexOutputCodec: Codec<IndexOutput> = fields<IndexOutput>({
-  indexer: brandedText(IndexerName),
-  version: brandedText(IndexerVersion),
-  indexed: integer,
-  unchanged: integer,
-  factsAdded: integer,
-  failures: list(fields<FailedFile>({ path: workspacePathCodec, failure: fileFailureCodec })),
-});
+export const indexOutputCodec: Codec<IndexOutput> = deferred(() =>
+  fields<IndexOutput>({
+    indexer: brandedText(IndexerName),
+    version: brandedText(IndexerVersion),
+    indexed: integer,
+    unchanged: integer,
+    factsAdded: integer,
+    failures: list(fields<FailedFile>({ path: workspacePathCodec, failure: fileFailureCodec })),
+  }),
+);
 
-export const indexErrorCodec: Codec<IndexError> = tagged<IndexError, 'kind'>('kind', {
-  WorkspaceFailed: { error: wire.fsError },
-  LimitExceeded: { limit: oneOf(['Time', 'Memory', 'Output', 'HostCalls']) },
-  IndexerStopped: { detail: string },
-  MalformedReport: { detail: string },
-  VersionMismatch: { expected: brandedText(IndexerVersion), found: string },
-  FactsRefused: { path: workspacePathCodec, error: factErrorCodec },
-});
+export const indexErrorCodec: Codec<IndexError> = deferred(() =>
+  tagged<IndexError, 'kind'>('kind', {
+    WorkspaceFailed: { error: wire.fsError },
+    LimitExceeded: { limit: oneOf(['Time', 'Memory', 'Output', 'HostCalls']) },
+    IndexerStopped: { detail: string },
+    MalformedReport: { detail: string },
+    VersionMismatch: { expected: brandedText(IndexerVersion), found: string },
+    FactsRefused: { path: workspacePathCodec, error: factErrorCodec },
+  }),
+);

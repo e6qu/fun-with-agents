@@ -4,7 +4,7 @@
 
 import { hashText, invocationHash } from '@fwa/core';
 import type { ActorId, AgentEvent, Identity, Millis } from '@fwa/core';
-import { fields, integer, list, string, wire } from '@fwa/codec';
+import { deferred, fields, integer, list, string, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { AUTOMATIC_PREFIX } from './records.ts';
 import type { ImprovementRecord } from './records.ts';
@@ -43,17 +43,20 @@ export interface Retrospective {
 
 const noted: Codec<Noted> = fields<Noted>({ agent: wire.actorId, seq: integer, what: string });
 
-export const retrospectiveCodec: Codec<Retrospective> = fields<Retrospective>({
-  conversations: integer,
-  modelCalls: integer,
-  toolCalls: integer,
-  errors: list(noted),
-  failedTools: list(noted),
-  denied: list(noted),
-  limits: list(noted),
-  loops: list(noted),
-  repeatedCalls: list(fields<RepeatedCall>({ agent: wire.actorId, tool: string, times: integer, firstSeq: integer })),
-});
+// Built at the first retrospective, not when the session opens (3.8).
+export const retrospectiveCodec: Codec<Retrospective> = deferred(() =>
+  fields<Retrospective>({
+    conversations: integer,
+    modelCalls: integer,
+    toolCalls: integer,
+    errors: list(noted),
+    failedTools: list(noted),
+    denied: list(noted),
+    limits: list(noted),
+    loops: list(noted),
+    repeatedCalls: list(fields<RepeatedCall>({ agent: wire.actorId, tool: string, times: integer, firstSeq: integer })),
+  }),
+);
 
 /** Fewer identical calls than this are ordinary: a file is read, changed and read again. */
 export const REPEAT_THRESHOLD = 3;

@@ -5,7 +5,7 @@
 
 import { err, isNonEmpty, none, ok, some } from '@fwa/core';
 import type { ActorId, Millis, NonEmptyArray, Option, Result } from '@fwa/core';
-import { fields, integer, list, nonEmptyList, number, oneOf, string, tagged, wire } from '@fwa/codec';
+import { deferred, fields, integer, list, nonEmptyList, number, oneOf, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { ProtectedTouch } from '../protected-paths/protected.ts';
 import { REVIEW_ASPECTS, changedFileCodec, claimsAuditCodec, findingCodec, reportCodec, resultRefCodec, reviewAspectCodec, trajectoryViolationCodec } from '../review/review.ts';
@@ -101,35 +101,38 @@ export type ProposalEvent =
 
 const protectedTouch: Codec<ProtectedTouch> = fields<ProtectedTouch>({ path: string, agent: oneOf(['NeedsOwner', 'Refused']), covers: list(string) });
 
-export const proposalEventCodec: Codec<ProposalEvent> = tagged<ProposalEvent, 'kind'>('kind', {
-  Begun: { proposal: string, record: string, author: wire.actorId, base: string, root: string, at: wire.millis },
-  RegressionWritten: { path: string, hash: string },
-  CodeChanged: { files: nonEmptyList(changedFileCodec), needsOwner: list(protectedTouch) },
-  SandboxTested: {
-    tests: tagged<SandboxTests, 'kind'>('kind', { NotProvided: { reason: string }, Cited: { results: nonEmptyList(resultRefCodec) } }),
-  },
-  CommitPlanned: { message: string, date: string },
-  Pushed: { commit: string, branch: string, at: wire.millis },
-  EvaluationRequested: { ticket: string },
-  FindingRecorded: { finding: findingCodec },
-  FindingResolved: { resolution: fields<Resolution>({ finding: string, by: wire.actorId, reason: string }) },
-  ReviewCompleted: { aspect: reviewAspectCodec, agent: wire.actorId },
-  Reported: { report: reportCodec, audit: claimsAuditCodec },
-  EvaluationRead: { verdict: evaluationVerdictCodec },
-  TrajectoryAudited: { violations: list(trajectoryViolationCodec) },
-  PullRequestRequested: { title: string },
-  PullRequestOpened: { number: integer, url: string },
-  Stopped: {
-    reason: tagged<StopReason, 'kind'>('kind', {
-      RefusedPaths: { paths: nonEmptyList(string) },
-      TrajectoryViolations: { violations: nonEmptyList(trajectoryViolationCodec) },
-      EvaluationRejected: { reasons: nonEmptyList(string) },
-      EvaluationFailed: { message: string },
-      Abandoned: { reason: string },
-    }),
-    at: wire.millis,
-  },
-});
+// Built when a proposal's journal is first read or written, not when the session opens (3.8).
+export const proposalEventCodec: Codec<ProposalEvent> = deferred(() =>
+  tagged<ProposalEvent, 'kind'>('kind', {
+    Begun: { proposal: string, record: string, author: wire.actorId, base: string, root: string, at: wire.millis },
+    RegressionWritten: { path: string, hash: string },
+    CodeChanged: { files: nonEmptyList(changedFileCodec), needsOwner: list(protectedTouch) },
+    SandboxTested: {
+      tests: tagged<SandboxTests, 'kind'>('kind', { NotProvided: { reason: string }, Cited: { results: nonEmptyList(resultRefCodec) } }),
+    },
+    CommitPlanned: { message: string, date: string },
+    Pushed: { commit: string, branch: string, at: wire.millis },
+    EvaluationRequested: { ticket: string },
+    FindingRecorded: { finding: findingCodec },
+    FindingResolved: { resolution: fields<Resolution>({ finding: string, by: wire.actorId, reason: string }) },
+    ReviewCompleted: { aspect: reviewAspectCodec, agent: wire.actorId },
+    Reported: { report: reportCodec, audit: claimsAuditCodec },
+    EvaluationRead: { verdict: evaluationVerdictCodec },
+    TrajectoryAudited: { violations: list(trajectoryViolationCodec) },
+    PullRequestRequested: { title: string },
+    PullRequestOpened: { number: integer, url: string },
+    Stopped: {
+      reason: tagged<StopReason, 'kind'>('kind', {
+        RefusedPaths: { paths: nonEmptyList(string) },
+        TrajectoryViolations: { violations: nonEmptyList(trajectoryViolationCodec) },
+        EvaluationRejected: { reasons: nonEmptyList(string) },
+        EvaluationFailed: { message: string },
+        Abandoned: { reason: string },
+      }),
+      at: wire.millis,
+    },
+  }),
+);
 
 // --- the state --------------------------------------------------------------------------
 
