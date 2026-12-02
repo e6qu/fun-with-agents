@@ -80,6 +80,18 @@ const withoutPyodide: Plugin = {
   },
 };
 
+/**
+ * A component has none of Node's modules, and with Pyodide's loader replaced
+ * nothing it bundles has a reason to name one: a module that does is an error
+ * of the build, not an import left for the engine to fail on.
+ */
+const noNode: Plugin = {
+  name: 'fwa-no-node',
+  setup(build) {
+    build.onResolve({ filter: /^node:/ }, (args) => ({ errors: [{ text: `${args.importer} imports ${args.path}, which a component does not have` }] }));
+  },
+};
+
 async function bundle(entry: string): Promise<Uint8Array> {
   const result = await esbuild.build({
     entryPoints: [entry],
@@ -91,10 +103,9 @@ async function bundle(entry: string): Promise<Uint8Array> {
     target: 'es2023',
     logLevel: 'silent',
     legalComments: 'none',
-    plugins: [withoutPyodide],
-    // The world's imports are resolved by ComponentizeJS, to the component's imports. Pyodide's loader names
-    // Node's modules in branches it takes only on Node; they stay as written and are never reached here.
-    external: ['fwa:host/*', 'node:*'],
+    plugins: [withoutPyodide, noNode],
+    // The world's imports are resolved by ComponentizeJS, to the component's imports.
+    external: ['fwa:host/*'],
   });
   const file = result.outputFiles[0];
   if (file === undefined || result.outputFiles.length !== 1) throw new Error(`building ${entry} did not give one file`);
