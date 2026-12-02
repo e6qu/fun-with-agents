@@ -133,7 +133,7 @@ test('18.4: in a proposal checkout, whose source is read-only, the agent\'s test
     ]);
     const [ran, scratch, refused] = told(opened).slice(-3);
     assert.match(ran ?? '', /ok 18\.4: the agent may write a path the writable list covers and no denied pattern does/);
-    assert.match(ran ?? '', /6 passed, 0 failed, 0 skipped, in 1 file/);
+    assert.match(ran ?? '', /8 passed, 0 failed, 0 skipped, in 1 file/);
     assert.match(scratch ?? '', /status 0\n\d+\n/);
     assert.ok((refused ?? '').includes('status 1'), refused);
     assert.ok((refused ?? '').includes(`fwa: refused: ${root}/packages/agent/core/src/exports.txt is protected: no entry of the agent-writable list covers it`), refused);
