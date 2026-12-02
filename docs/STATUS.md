@@ -1325,6 +1325,61 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   bytecode (0.25 MiB), baseline code and V8's maps. The check now gives the browser
   3.72 MiB (94%), Node 19.40 MiB (89%) and Deno 13.04 MiB (86%). The baselines were
   not recorded again.
+- **Where the recovery time went, and what was changed (2026-12-02).** At b78b11f
+  a run of the check on a quiet machine gave recovery at 95% of its limit on Node
+  and 99% in the browser. Reopens of the 10,000-event session were timed and
+  profiled at 526536e and at b78b11f. The two spend their time the same way; run
+  in turn on the same machine, no difference between them stood out from the
+  machine's load. The time went to:
+  - Node loading the agent's source, about a third of the whole.
+  - The agent's side of the session (the tools, the self-manifest built and
+    encoded, the hashing for the `/self` and `/tools` check, the hook runner,
+    the project memory, the lock file), made before the realm was started.
+  - The realm's start: its process loading about 130 modules (2.6 MB of
+    TypeScript, most of it spent stripping types), compiling QuickJS, and
+    checking and compiling the Python interpreter. The check hashed 12 MB with
+    the core's own SHA-256, about 0.1 s.
+  - The check of the mounts and the session's start, which folds the log.
+
+  Three changes, none to what is measured:
+  - `assembleSession` starts the realm first and makes the agent's side while
+    the realm starts. The hashing for the mounts moved out of the check
+    (`expectedMounts` in `self-mount.ts`), since it needs no workspace. A failure
+    on the agent's side ends the realm once it has started (test
+    `open-failure.test.ts`).
+  - The realm hashes the Python assets with the platform's Web Crypto. Node,
+    Deno and a browser Worker on a secure origin all have it. The Cloudflare
+    path, which is synchronous, keeps the core's hash.
+  - In the browser, the overlap alone did little. The agent's side holds the
+    Worker's one thread for a few hundred milliseconds. The realm's files,
+    fetched when the realm was asked for, were taken in only after that, so the
+    realm started late. Timed from the Worker's start on this machine, the realm
+    was started at 0.66 to 0.76 s and the session was ready at 1.15 to 1.19 s.
+    The first realm's files are now fetched when the agent starts. The realm is
+    then started at 0.43 to 0.52 s, and the session is ready at 0.86 to 1.09 s
+    (seven of eight reopens; the eighth is below).
+
+  On Node, seven reopens of each alternated on this machine at a load of about 3,
+  from the start of the process to ready, unscaled: b78b11f best 1.22 s and
+  median 1.49 s, after best 1.03 s and median 1.33 s. The check, on a machine
+  whose load rose from under 3 to 5 or 7 during each run:
+
+  | Recovery | b78b11f | After |
+  |---|---|---|
+  | Node | 816 ms (82%) | 761 ms (76%) |
+  | Deno | 470 ms (47%) | 383 ms (38%) |
+  | Browser | 799 ms (80%) | 758 ms (76%) |
+
+  The startup heaps are unchanged: Node 19.42 and 19.43 MiB, Deno 13.06 and
+  13.07 MiB, the browser 3.72 and 3.73 MiB (95% of its limit). In runs of the
+  Node probe alternated on one tree, the heap with a session open differs by
+  about 3 KiB, the size of the added source. Not verified:
+  - The check on a quiet machine. Even at b78b11f this machine gave 80 to 82%
+    where the earlier run gave 95 and 99%, so the scaled figures vary as much as
+    the margin won.
+  - One of eight timed browser reopens took 3.2 s, 2.2 s of it in the check of
+    the mounts, after the realm was ready. It did not recur, and why it
+    happened was not found.
 - **How the budget check reads 3.8 where 3.8 does not say.**
   - Sizes that travel are decimal (150 KB is 150,000 bytes) and compressed means
     gzip at its highest level. Memory is binary (8 MB is 8 MiB), as V5 measured it.
@@ -1353,7 +1408,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     files) with the shipped configuration, two run bounds lifted, and the shipped
     checkpoint interval. About a third of the measured time is Node loading the
     agent's source, which is not bundled; the call that opens the session takes about
-    0.5 s, most of it waiting for the realm process to start.
+    0.5 s, most of it the realm process starting while the agent's side of the
+    session is made.
   - Startup heap is the heap in use in the agent's Node process with a new session
     open and nothing asked of it, after a forced collection, the median of three
     processes. The realm is another process and is not counted. On Deno it is the
