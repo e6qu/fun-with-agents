@@ -1399,16 +1399,22 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   median 1.49 s, after best 1.03 s and median 1.33 s. The check, on a machine
   whose load rose from under 3 to 5 or 7 during each run:
 
-  | Recovery | b78b11f | After |
-  |---|---|---|
-  | Node | 816 ms (82%) | 761 ms (76%) |
-  | Deno | 470 ms (47%) | 383 ms (38%) |
-  | Browser | 799 ms (80%) | 758 ms (76%) |
+  | Recovery | b78b11f | After | After, merged with a59bd2a |
+  |---|---|---|---|
+  | Node | 816 ms (82%) | 761 ms (76%) | 728 ms (73%) |
+  | Deno | 470 ms (47%) | 383 ms (38%) | 368 ms (37%) |
+  | Browser | 799 ms (80%) | 758 ms (76%) | 752 ms (75%) |
 
-  The startup heaps are unchanged: Node 19.42 and 19.43 MiB, Deno 13.06 and
-  13.07 MiB, the browser 3.72 and 3.73 MiB (95% of its limit). In runs of the
-  Node probe alternated on one tree, the heap with a session open differs by
-  about 3 KiB, the size of the added source. Not verified:
+  Before the merge the startup heaps were unchanged: Node 19.42 and 19.43 MiB,
+  Deno 13.06 and 13.07 MiB, the browser 3.72 and 3.73 MiB (95% of its limit).
+  In runs of the Node probe on one tree, the heap with a session open differs by
+  about 3 KiB, the size of the added source. Merged with a59bd2a (protection,
+  snapshots and chunks cut by content) they are Node 19.63 MiB (90%), Deno
+  13.26 MiB (88%) and the browser 3.79 MiB (96%). a59bd2a by itself gives the
+  same: the browser's Worker 3.79 MiB in each of three runs, within 2 KiB of the
+  merge, and Node's heap grows by the same amount from loaded to ready on both.
+  The browser's heap is above 95% of its limit because of what a59bd2a adds;
+  bringing it back under was not part of this work. Not verified:
   - The check on a quiet machine. Even at b78b11f this machine gave 80 to 82%
     where the earlier run gave 95 and 99%, so the scaled figures vary as much as
     the margin won.
