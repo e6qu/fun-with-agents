@@ -1,2 +1,4 @@
 packages:
   - "packages/*/*"
+  # Examples that are packages of their own (examples/foreign-loop): built against the workspace as an outside user would install it.
+  - "examples/*"
