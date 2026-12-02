@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -299,9 +299,10 @@ test('29.3, section 28: a served role can work in a named sandbox, whose working
   const directory = tempDirectory('mcp-serve-named');
   const configFile = config(directory);
   const where = ['--sandbox', 'shared', '--sandboxes', join(directory, 'sandboxes')];
-  const made = spawnSync(process.execPath, [CLI, 'sandbox', 'create', 'shared', '--sandboxes', join(directory, 'sandboxes'), '--config', REALM], { cwd: root, env: ENV, encoding: 'utf8', timeout: 120_000 });
-  assert.equal(made.status, 0, made.stderr);
   try {
+    // Made inside the try: a create that fails or times out after starting the process still has it stopped below.
+    const made = spawnSync(process.execPath, [CLI, 'sandbox', 'create', 'shared', '--sandboxes', join(directory, 'sandboxes'), '--config', REALM], { cwd: root, env: ENV, encoding: 'utf8', timeout: 120_000 });
+    assert.equal(made.status, 0, made.stderr);
     const writer = serve(configFile, join(directory, 'writer'), 'implementer', where);
     assert.deepEqual(said(await writer.ask('tools/call', call('write_file', { path: 'shared.txt', content: 'left for the reader' }))), { text: 'added /workspace/shared.txt', isError: false });
     assert.equal((await writer.close()).code, 0);
@@ -310,6 +311,8 @@ test('29.3, section 28: a served role can work in a named sandbox, whose working
     assert.equal((await reader.close()).code, 0);
   } finally {
     spawnSync(process.execPath, [CLI, 'sandbox', 'stop', 'shared', '--sandboxes', join(directory, 'sandboxes')], { cwd: root, env: ENV, encoding: 'utf8', timeout: 120_000 });
+    // Whether or not the stop reached it: a sandbox's process whose records are gone ends within five seconds.
+    rmSync(join(directory, 'sandboxes'), { recursive: true, force: true });
   }
 });
 

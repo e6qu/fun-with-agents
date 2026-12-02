@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parseJson } from '@fwa/codec';
-import { agentProcess } from '@fwa/host-node/testing';
+import { agentProcessReaching } from '@fwa/host-node/testing';
 import { EXIT, SCRIPTED_NOTE, appendResult, failureSummary, main, readResults } from '../protected/harness/index.ts';
 import type { CommandHost } from '../protected/harness/index.ts';
 import { record, repository, runsOf } from './eval-support.ts';
@@ -16,7 +16,7 @@ function commands(environment: CommandHost['environment'] = {}): { readonly comm
   let clock = 5_000;
   const command: CommandHost = {
     host,
-    launch: agentProcess,
+    launch: agentProcessReaching,
     repository,
     revision: (checkout) => (checkout === repository ? 'revision-of-this-checkout' : `revision-of:${checkout}`),
     environment,

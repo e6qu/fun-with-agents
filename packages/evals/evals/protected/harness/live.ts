@@ -4,17 +4,25 @@
 // the loopback interface, and leave through this revision's own egress proxy,
 // which checks them against the evaluation's rules, attaches the key and
 // redacts it from what comes back. The key is never sent to the agent's process.
+//
+// The relay is also where a live run's tokens and money are counted (W3): it
+// reads the vendor's usage from each answer as it passes, as `fwa egress serve`
+// does, and the agent's process cannot change what it counts. A model call it
+// cannot count is not made.
 
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { EffectId, err, ok } from '@fwa/core';
-import { EgressDeniedError, ZERO_USAGE, attachedHeaderNames, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
-import type { EgressProxy } from '@fwa/egress';
+import { EffectId, TokenCount, err, ok } from '@fwa/core';
+import type { ModelPricing, ModelUsage } from '@fwa/core';
+import { EDGE_ROUTES, EgressDeniedError, UsageMeter, ZERO_USAGE, attachedHeaderNames, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
+import type { EdgeProvider, EdgeTokens, EgressProxy } from '@fwa/egress';
 import type { Config } from '@fwa/runtime';
 import type { ModelProvider } from '@fwa/ports';
 import { RELAY_METHOD, RELAY_TARGET, RELAY_TOKEN } from '../../src/drivers/driver-request.ts';
 import type { Judge } from './grade-session.ts';
+import { priceOf, tally } from './measured.ts';
+import type { Measured } from './measured.ts';
 
 /** What a live run reaches the vendors with. Held by the harness alone. */
 export interface LiveAccess {
@@ -50,7 +58,66 @@ export interface Relay {
   readonly token: string;
   /** How many requests the relay was asked to make, counted here and not by the agent. */
   readonly requests: () => number;
+  /** What the model calls it relayed used. Final once `close` has resolved: a call still open then is settled first. */
+  readonly measured: () => Measured;
   readonly close: () => Promise<void>;
+}
+
+function tokenCount(value: number): TokenCount {
+  const parsed = TokenCount.parse(value);
+  if (!parsed.ok) throw new Error(`not a token count: ${value}`);
+  return parsed.value;
+}
+
+function usageOf(tokens: EdgeTokens): ModelUsage {
+  return { input: tokenCount(tokens.input), output: tokenCount(tokens.output), cacheRead: tokenCount(tokens.cacheRead), cacheWrite: tokenCount(tokens.cacheWrite) };
+}
+
+/** How a relayed request is counted. */
+type Metering =
+  /** Not a model call: it is relayed, if the rules allow it, and counts nothing. */
+  | { readonly kind: 'NotAModelCall' }
+  | { readonly kind: 'Refused'; readonly reason: string }
+  /**
+   * A model call. `bound` is what it is counted as when the answer does not say
+   * what it used: every byte of the request as an input token, and the
+   * request's own output limit, as `fwa egress serve` counts it.
+   */
+  | { readonly kind: 'Metered'; readonly provider: EdgeProvider; readonly pricing: ModelPricing; readonly bound: ModelUsage };
+
+/** The vendor's endpoints whose answers the relay can read the usage of: the routes of `fwa egress serve` (29.4). */
+const MODEL_ENDPOINTS = Object.values(EDGE_ROUTES).map((route) => ({ ...route, url: new URL(route.upstream) }));
+
+function meteringOf(config: Config, target: string, body: Uint8Array): Metering {
+  let url: URL;
+  try {
+    url = new URL(target);
+  } catch {
+    return { kind: 'Refused', reason: `${target} is not an address` };
+  }
+  const endpoint = MODEL_ENDPOINTS.find((candidate) => candidate.url.origin === url.origin && candidate.url.pathname === url.pathname);
+  if (endpoint === undefined) {
+    // Any other path on a vendor's host could be a model call the relay cannot count, so none is made.
+    if (MODEL_ENDPOINTS.some((candidate) => candidate.url.host === url.host)) {
+      return { kind: 'Refused', reason: `the evaluation relay passes to ${url.host} only the model calls it can count: ${MODEL_ENDPOINTS.map((candidate) => candidate.upstream).join(' and ')}` };
+    }
+    return { kind: 'NotAModelCall' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
+  } catch {
+    return { kind: 'Refused', reason: 'a model call\'s body is not JSON in UTF-8' };
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { kind: 'Refused', reason: 'a model call\'s body is not a JSON object' };
+  const fields = parsed as { readonly [key: string]: unknown };
+  const model = fields['model'];
+  const limit = fields[endpoint.outputLimit];
+  if (typeof model !== 'string' || model === '') return { kind: 'Refused', reason: 'a model call must name its model' };
+  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1) return { kind: 'Refused', reason: `a model call must say "${endpoint.outputLimit}": without it what it may cost has no bound` };
+  const pricing = priceOf(config, endpoint.provider, model);
+  if (pricing.kind === 'None') return { kind: 'Refused', reason: `the evaluation's configuration names no ${endpoint.provider} model "${model}", so what a call to it costs is not known` };
+  return { kind: 'Metered', provider: endpoint.provider, pricing: pricing.value, bound: usageOf({ input: body.length, output: limit, cacheRead: 0, cacheWrite: 0 }) };
 }
 
 /** Headers that describe one connection and must not be copied to the next. */
@@ -72,6 +139,9 @@ export async function startRelay(config: Config, access: LiveAccess): Promise<Re
   const proxy = proxyFor(config, access);
   const token = randomUUID();
   let requests = 0;
+  const used = tally();
+  // Every request being handled, so that closing waits until each has been counted.
+  const handling = new Set<Promise<void>>();
   // A request still being made when its run ends, or when the agent's process stops waiting for it, is ended: it may be paid for.
   const inFlight = new Set<AbortController>();
   // The headers the bindings attach secrets in: whatever the agent's process put there is dropped.
@@ -101,30 +171,61 @@ export async function startRelay(config: Config, access: LiveAccess): Promise<Re
     }
     const sent = await body(incoming);
     const method = header(RELAY_METHOD);
+    const metering = meteringOf(config, header(RELAY_TARGET), sent);
+    if (metering.kind === 'Refused') {
+      outgoing.writeHead(403).end(metering.reason);
+      return;
+    }
+    // Counts a model call once it has ended: what its answer said it used, or its bound.
+    const settle = (said: ModelUsage | 'Unknown' | 'NotBilled'): void => {
+      if (metering.kind !== 'Metered' || said === 'NotBilled') return;
+      used.add(said === 'Unknown' ? metering.bound : said, metering.pricing);
+    };
     const relayed = proxy.fetchFor(config.rootRole, { kind: 'Model', effect: call }, () => undefined);
     let response: Response;
     try {
       response = await relayed(header(RELAY_TARGET), { method, headers, ...(method === 'GET' || method === 'HEAD' ? {} : { body: sent }), redirect: 'manual', signal: ended.signal });
     } catch (cause) {
+      // Refused before it left, it cost nothing; failed after, the vendor may have billed it.
+      settle(cause instanceof EgressDeniedError ? 'NotBilled' : 'Unknown');
       // A refusal is an answer, and the agent's process sees it as one.
       outgoing.writeHead(cause instanceof EgressDeniedError ? 403 : 502).end(cause instanceof Error ? cause.message : 'the request failed');
       return;
     }
+    // A vendor bills only what it answered with success; an answer it did not bill says nothing that is counted.
+    const billed = response.status >= 200 && response.status < 300;
+    const meter = metering.kind === 'Metered' && billed ? new UsageMeter(metering.provider, (response.headers.get('content-type') ?? '').toLowerCase().startsWith('text/event-stream')) : undefined;
     const answered: [string, string][] = [];
     response.headers.forEach((value, name) => {
       if (!HOP_HEADERS.includes(name)) answered.push([name, value]);
     });
     outgoing.writeHead(response.status, answered);
-    if (response.body !== null) for await (const chunk of response.body) outgoing.write(chunk);
+    try {
+      if (response.body !== null) {
+        for await (const chunk of response.body) {
+          meter?.push(chunk);
+          outgoing.write(chunk);
+        }
+      }
+    } catch (cause) {
+      // Cut part way: what was used is not known.
+      settle(billed ? 'Unknown' : 'NotBilled');
+      throw cause;
+    }
     outgoing.end();
+    if (meter === undefined) return settle('NotBilled');
+    const tokens = meter.end();
+    settle(tokens.kind === 'Some' ? usageOf(tokens.value) : 'Unknown');
   };
 
   const server = createServer((incoming, outgoing) => {
-    handle(incoming, outgoing).catch((cause: unknown) => {
+    const handled = handle(incoming, outgoing).catch((cause: unknown) => {
       // Once the answer has begun, text added to it would read as the vendor's: the connection is cut instead.
       if (outgoing.headersSent) outgoing.destroy();
       else outgoing.writeHead(502).end(cause instanceof Error ? cause.message : 'the relay failed');
     });
+    handling.add(handled);
+    void handled.finally(() => handling.delete(handled));
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -137,12 +238,16 @@ export async function startRelay(config: Config, access: LiveAccess): Promise<Re
     url: `http://127.0.0.1:${address.port}/`,
     token,
     requests: () => requests,
-    close: () =>
-      new Promise<void>((resolve) => {
+    measured: used.read,
+    close: async () => {
+      await new Promise<void>((resolve) => {
         for (const request of inFlight) request.abort(new Error('the run has ended'));
         server.closeAllConnections();
         server.close(() => resolve());
-      }),
+      });
+      // A call ended just now is counted before the run's measurements are read.
+      await Promise.all(handling);
+    },
   };
 }
 

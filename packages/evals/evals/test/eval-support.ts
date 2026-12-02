@@ -9,7 +9,7 @@ import type { AgentEvent } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { nodeToolRegistry } from '@fwa/host-node';
-import { agentProcess } from '@fwa/host-node/testing';
+import { agentProcessReaching } from '@fwa/host-node/testing';
 import { parseConfig } from '@fwa/runtime';
 import type { Config } from '@fwa/runtime';
 import { armSet, count, grader, resultRecord, taskStatement } from '../protected/harness/index.ts';
@@ -80,7 +80,7 @@ export function evaluation(suite: Suite, changes: Partial<EvaluationOptions> = {
   let clock = 1_000;
   return {
     host,
-    launch: agentProcess,
+    launch: agentProcessReaching,
     driverEnvironment: { kind: 'Inherit' },
     agentUser: { kind: 'SameUser' },
     driverModule: join(repository, 'packages/evals/evals/src/drivers/eval-driver.ts'),

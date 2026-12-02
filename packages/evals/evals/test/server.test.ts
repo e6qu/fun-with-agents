@@ -193,6 +193,10 @@ test('the server refuses what it should, and serves the web client without a tok
     assert.doesNotMatch(policy, /unsafe/);
     assert.match(html, /<script type="importmap">\{"imports":\{"@fwa\/core":"\/ui\/core\/index\.ts","@fwa\/codec":"\/ui\/codec\/index\.ts","@fwa\/design":"\/ui\/design\/index\.ts"\}\}<\/script>/);
     assert.ok(!html.includes(TOKEN));
+    // Built once: building them takes about 50 ms, and building them for each import blocked the event loop that also runs the server for
+    // seconds on a loaded machine. Past the server's keep-alive timeout, its idle timer then closed the connection the next fetch had
+    // already written its request to, and the fetch failed with ECONNRESET.
+    const known = webClientAssets();
     for (const path of ['/ui/app/dom/main.ts', '/ui/app/pure/view.ts', '/ui/core/index.ts', '/ui/codec/client/client.ts', '/ui/design/index.ts', '/ui/design/components/tree.ts']) {
       const script = await fetch(`${served.base}${path}`);
       assert.equal(script.status, 200, path);
@@ -202,7 +206,7 @@ test('the server refuses what it should, and serves the web client without a tok
       // Every module the page asks for by path is one the server has.
       for (const match of code.matchAll(/from '(\.[^']+)'/g)) {
         const target = new URL(match[1] ?? '', `${served.base}${path}`).pathname;
-        assert.ok(webClientAssets().has(target), `${path} imports ${target}`);
+        assert.ok(known.has(target), `${path} imports ${target}`);
       }
     }
     for (const path of ['/ui/style.css', '/ui/design/tokens.css', '/ui/design/components.css']) assert.equal((await fetch(`${served.base}${path}`)).headers.get('content-type'), 'text/css; charset=utf-8', path);

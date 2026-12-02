@@ -519,6 +519,36 @@ Decided by the owner, or still open (details and what each would take are in the
   no number measured on a held-out task, only whether a held-out metric regressed and
   which. People read the numbers in the result logs.
 
+Hardening, 2026-12-02:
+
+- W3 is fixed in full. The verdict gives each held-out metric as within threshold or
+  regressed, and no number (17.3). Tokens and money are counted by the harness: at
+  the live relay, from the vendor's answers, and in a scripted run by the harness,
+  which now plays the script and no longer hands it to the candidate. Wall time is
+  the harness's clock (17.2). A candidate that writes crafted counts in its own log
+  gets the same records and verdict as an honest one; a test shows it. Verdicts
+  written before this change do not parse: they lack `heldOut`.
+- On Cloudflare the agent's Worker created a Durable Object for any
+  `/sessions/<name>/connect` before any token was checked. It now names an object
+  only for a request that carries the session's ticket, an HMAC of its name keyed
+  with the client token (21.4); without one it answers 401, 426 or 403 and the
+  namespace is not touched. A workerd test counts what the Worker asks of the
+  namespace. A client of a deployed host must now make the ticket; no client in the
+  repository connects to Cloudflare yet.
+- A named sandbox stops itself once no session has been joined for
+  `sandboxIdleStopMs`, a new required realm setting (28.4). Before, a sandbox nobody
+  used ran until stopped: a test run that was killed left one running for hours. The
+  tests that make a sandbox from the command line now make it inside their `try`, and
+  their `finally` removes the directory as well as stopping it. `scripts/with-temp.ts`
+  runs the command in a process group of its own and kills what is left of the group
+  when it ends.
+- The server test that failed now and then with ECONNRESET rebuilt the web client's
+  files for every import it checked, which held the event loop it shares with the
+  server for seconds on a loaded machine. Past the server's keep-alive timeout, the
+  server's idle timer closed the connection the next fetch had already sent on. It
+  builds them once now. The race itself belongs to HTTP keep-alive; it needs a client
+  and a server in one blocked process to show.
+
 ## Assumptions (design section 15)
 
 | # | Status | Evidence |

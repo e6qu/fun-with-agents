@@ -39,6 +39,8 @@ export interface SandboxRecords {
   readonly id: string;
   readonly name: string;
   readonly settings: SandboxSettings;
+  /** How long the process runs with no session joined before it stops itself. */
+  readonly idleStopMs: number;
   /** Where and what the sandbox's process writes of its signals (31), from the file it was made with. */
   readonly observability: ObservabilityConfig;
   /** The layer of the working tree, once the realm has made it. */
@@ -73,7 +75,10 @@ function whole(value: unknown, what: string): number {
 }
 
 /** Writes the records of a new sandbox. The file must not exist yet. */
-export function createSandboxRecords(file: string, made: { readonly id: string; readonly name: string; readonly settings: SandboxSettings; readonly observability: ObservabilityConfig }): void {
+export function createSandboxRecords(
+  file: string,
+  made: { readonly id: string; readonly name: string; readonly settings: SandboxSettings; readonly idleStopMs: number; readonly observability: ObservabilityConfig },
+): void {
   if (existsSync(file)) throw new Error(`${file} already exists`);
   const db = open(file);
   try {
@@ -82,6 +87,7 @@ export function createSandboxRecords(file: string, made: { readonly id: string; 
     insert.run('id', made.id);
     insert.run('name', made.name);
     insert.run('settings', sandboxSettings.encode(made.settings));
+    insert.run('idleStopMs', String(made.idleStopMs));
     insert.run('observability', observabilityConfig.encode(made.observability));
     db.exec('COMMIT');
   } finally {
@@ -104,6 +110,11 @@ export function openSandboxRecords(file: string): SandboxRecords {
   };
   const settings = parseJson(sandboxSettings, required('settings'));
   if (!settings.ok) throw new Error(`the sandbox's records are corrupt: its settings do not parse at ${settings.error.path}`);
+  // Records made before the idle stop have none. Such a sandbox is made again, not given an idle stop nobody chose.
+  const idle = meta('idleStopMs');
+  if (idle.kind === 'None') throw new Error(`the sandbox's records have no idle stop: it was made by an earlier version of fwa. Make it again with \`fwa sandbox create\``);
+  const idleStopMs = Number(idle.value);
+  if (!Number.isSafeInteger(idleStopMs) || idleStopMs < 1) throw new Error(`the sandbox's records are corrupt: its idle stop "${idle.value}" is not a positive whole number of milliseconds`);
   const observability = meta('observability');
   // A sandbox made before its process wrote signals has no such settings, and none is assumed for it (principle 3).
   if (observability.kind === 'None') throw new Error('this sandbox was made before sandboxes wrote signals and has no observability settings: make it again with `fwa sandbox create`');
@@ -115,6 +126,7 @@ export function openSandboxRecords(file: string): SandboxRecords {
     id: required('id'),
     name: required('name'),
     settings: settings.value,
+    idleStopMs,
     observability: observed.value,
     tree: () => {
       const value = meta('tree');

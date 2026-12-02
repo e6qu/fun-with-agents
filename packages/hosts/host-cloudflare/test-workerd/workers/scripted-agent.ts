@@ -10,6 +10,8 @@ import type { ScriptedReply } from '@fwa/evals';
 import type { ModelRequest } from '@fwa/core';
 import type { ModelProvider } from '@fwa/ports';
 import { agentObject, routeToSession } from '../../src/agent/agent-object.ts';
+import type { AgentEnv } from '../../src/agent/agent-object.ts';
+import type { ObjectNamespace } from '../../src/platform/platform.ts';
 
 /** The request as the script sees it: from the last user message that is a script onwards. */
 function sinceScript(request: ModelRequest): { readonly script: readonly ScriptedReply[]; readonly request: ModelRequest } {
@@ -31,4 +33,32 @@ const provider: ModelProvider = {
 
 export const Agent = agentObject(() => [provider]);
 
-export default { fetch: routeToSession };
+// What the router has asked of the namespace, counted for the test that a request without a ticket creates no
+// object: a name made into an id, and a request sent to an object, which is what creates it on the platform.
+const named = new Set<string>();
+let reached = 0;
+
+function counted(namespace: ObjectNamespace): ObjectNamespace {
+  return {
+    idFromName: (name) => {
+      named.add(name);
+      return namespace.idFromName(name);
+    },
+    get: (id) => {
+      const stub = namespace.get(id);
+      return {
+        fetch: (request) => {
+          reached += 1;
+          return stub.fetch(request);
+        },
+      };
+    },
+  };
+}
+
+export default {
+  fetch: (request: Request, env: AgentEnv): Promise<Response> => {
+    if (new URL(request.url).pathname === '/test/objects') return Promise.resolve(Response.json({ named: [...named].sort(), reached }));
+    return routeToSession(request, { ...env, AGENT: counted(env.AGENT) });
+  },
+};

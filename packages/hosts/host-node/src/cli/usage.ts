@@ -194,8 +194,9 @@ export const SANDBOX_USAGE = `named sandboxes (sessions allocated to one share i
   fwa sandbox help
 
 \`create\` makes the sandbox with the realm settings in the file (processKillGraceMs,
-filesystem, workingDirectory, and no other section) and starts its process; \`start\` starts the process of one whose process has gone;
-\`stop\` kills its realm and ends its process. Give \`run\`, \`chat\`, \`serve\`
+filesystem, workingDirectory, sandboxIdleStopMs, and no other section) and starts its process; \`start\` starts the process of one whose process has gone;
+\`stop\` kills its realm and ends its process. The process also ends by itself
+once no session has been joined to the sandbox for sandboxIdleStopMs. Give \`run\`, \`chat\`, \`serve\`
 and \`record\` --sandbox <name> --sandboxes <directory> to put a session in it;
 without them a session has a sandbox of its own.
 \`verify\` starts a realm on this host exactly as a session opened with the

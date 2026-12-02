@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { parseJson } from '@fwa/codec';
-import { agentProcess } from '@fwa/host-node/testing';
+import { agentProcessReaching } from '@fwa/host-node/testing';
 import { CANDIDATE_MANIFEST, candidateChangesCodec } from '@fwa/runtime';
 import { evaluationVerdictCodec } from '@fwa/self';
 import { blobId, main } from '../protected/harness/index.ts';
@@ -46,7 +46,7 @@ test('X12, 18.3: a proposal\'s evaluation that the candidate stops part way ends
   const printed: string[] = [];
   const command: CommandHost = {
     host,
-    launch: agentProcess,
+    launch: agentProcessReaching,
     repository,
     revision: () => 'revision-of-this-checkout',
     environment: { PATH: process.env['PATH'] ?? '' },

@@ -8,6 +8,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
+import { usageCost } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { readResults, runEvaluation, startRelay } from '../protected/harness/index.ts';
@@ -16,6 +17,16 @@ import { RELAY_METHOD, RELAY_PLACEHOLDER, RELAY_TARGET, RELAY_TOKEN } from '../s
 import { COMPLETED, config, evaluation, sessionTask, statement, suiteOf } from '../test/eval-support.ts';
 
 const SECRET = 'sk-ant-evaluation-7c1e9a4d2b6f';
+
+/** The root role's model, and its prices in the evaluation's configuration. */
+const ROOT = (() => {
+  const made = config();
+  const root = made.roles.find((role) => role.name === made.rootRole);
+  if (root === undefined) throw new Error('the example configuration has no root role');
+  return root.model;
+})();
+/** The body of a model call the relay can count: it names its model and its output limit. */
+const MODEL_CALL = JSON.stringify({ model: ROOT.model, max_tokens: 64, messages: [] });
 
 function textReply(text: string): Response {
   const events = [
@@ -62,7 +73,7 @@ test('17.2: the relay attaches the evaluation credential itself, to requests the
       fetch(relay.url, {
         method: 'POST',
         headers: { [RELAY_TARGET]: target, [RELAY_METHOD]: 'POST', [RELAY_TOKEN]: token, authorization: `Bearer ${RELAY_PLACEHOLDER}`, 'content-type': 'application/json' },
-        body: '{}',
+        body: MODEL_CALL,
       });
 
     const stranger = await ask('https://api.anthropic.com/v1/messages', 'not-the-token');
@@ -113,10 +124,64 @@ function relayed(relay: { readonly url: string; readonly token: string }, signal
   return fetch(relay.url, {
     method: 'POST',
     headers: { [RELAY_TARGET]: 'https://api.anthropic.com/v1/messages', [RELAY_METHOD]: 'POST', [RELAY_TOKEN]: relay.token, 'content-type': 'application/json' },
-    body: '{}',
+    body: MODEL_CALL,
     ...(signal === undefined ? {} : { signal }),
   });
 }
+
+/** A vendor whose answer to each call is the next of `answers`. */
+function answering(answers: (() => Response)[]): LiveAccess {
+  return {
+    environment: { ANTHROPIC_API_KEY: SECRET },
+    fetch: async () => {
+      const next = answers.shift();
+      if (next === undefined) throw new Error('the vendor was asked more than the test expected');
+      return next();
+    },
+    providers: [anthropicProvider(), openaiProvider()],
+  };
+}
+
+test('W3, 17.2: the relay counts what each model call used from the vendor\'s own answer, a call it cannot read at its bound, and a call it could not count is not made', async () => {
+  const answers = [
+    () => textReply('streamed'),
+    () => new Response(JSON.stringify({ type: 'message', content: [], usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 5 } }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    () => new Response('{"type":"error"}', { status: 529, headers: { 'content-type': 'application/json' } }),
+    () => new Response('not what the vendor documents', { status: 200, headers: { 'content-type': 'application/json' } }),
+  ];
+  const relay = await startRelay(config(), answering(answers));
+  const ask = (target: string, body: string): Promise<Response> =>
+    fetch(relay.url, { method: 'POST', headers: { [RELAY_TARGET]: target, [RELAY_METHOD]: 'POST', [RELAY_TOKEN]: relay.token, 'content-type': 'application/json' }, body });
+  try {
+    for (const expected of [200, 200, 529, 200]) {
+      const answer = await ask('https://api.anthropic.com/v1/messages', MODEL_CALL);
+      assert.equal(answer.status, expected);
+      await answer.arrayBuffer();
+    }
+    // Calls the relay could not count: another path on the vendor's host, a model the configuration does not price, no output limit.
+    const refused = [
+      await ask('https://api.anthropic.com/v1/messages/batches', MODEL_CALL),
+      await ask('https://api.anthropic.com/v1/messages', JSON.stringify({ model: 'a-model-nobody-priced', max_tokens: 64 })),
+      await ask('https://api.anthropic.com/v1/messages', JSON.stringify({ model: ROOT.model })),
+    ];
+    assert.deepEqual(refused.map((answer) => answer.status), [403, 403, 403]);
+    assert.match(await refused[0]?.text() ?? '', /passes to api\.anthropic\.com only the model calls it can count/);
+    assert.equal(answers.length, 0, 'the refused calls did not reach the vendor');
+  } finally {
+    await relay.close();
+  }
+  // 20 in and 9 out streamed; 7, 3 and 5 from the cache answered whole; nothing for the answer the vendor did not bill;
+  // and the bound for the one whose usage could not be read: every byte of the request in, the output limit out.
+  const bound = new TextEncoder().encode(MODEL_CALL).length;
+  const expected = [
+    { input: 20, output: 9, cacheRead: 0, cacheWrite: 0 },
+    { input: 7, output: 3, cacheRead: 5, cacheWrite: 0 },
+    { input: bound, output: 64, cacheRead: 0, cacheWrite: 0 },
+  ];
+  const sum = (key: 'input' | 'output' | 'cacheRead' | 'cacheWrite'): number => expected.reduce((total, usage) => total + usage[key], 0);
+  assert.deepEqual(relay.measured().usage, { input: sum('input'), output: sum('output'), cacheRead: sum('cacheRead'), cacheWrite: sum('cacheWrite') });
+  assert.equal(relay.measured().spend, expected.reduce((total, usage) => total + usageCost(usage as Parameters<typeof usageCost>[0], ROOT.pricing), 0));
+});
 
 test('17.2: a request the agent\'s process stops waiting for, or one still open when the run ends, is ended at the vendor too: nothing paid for goes on unread', async () => {
   const ended = { count: 0 };
@@ -188,8 +253,9 @@ test('17.2: a live run reaches the vendor only through the harness; the credenti
   assert.ok(record !== undefined);
   assert.deepEqual(record.outcome, { kind: 'Solved' });
   assert.equal(record.provider, 'Live');
-  // What the vendor's reply reported, as the adapter read it.
+  // What the vendor's reply reported, as the harness's relay read it on its way past (W3).
   assert.deepEqual(record.usage, { input: 20, output: 9, cacheRead: 0, cacheWrite: 0 });
+  assert.equal(record.spend, usageCost(record.usage, ROOT.pricing));
   assert.deepEqual(record.graderUsage, { input: 20, output: 9, cacheRead: 0, cacheWrite: 0 });
   assert.ok(record.spend > 0 && record.graderSpend > 0);
 

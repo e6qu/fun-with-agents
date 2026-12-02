@@ -19,7 +19,8 @@ export interface ScriptedEvaluation {
 const TICKET = /^eval-([0-9a-f]+)-on-([0-9a-f]+)$/;
 
 // The shape of the harness's verdict (`packages/evals/evals/protected/pure/verdict.ts`): metrics measured on the
-// development tasks, by name and value, and a regressed held-out metric named without its numbers (W3).
+// development tasks, by name and value, and each held-out metric as within its threshold or regressed, with no
+// number (W3).
 
 /** Evidence that passes the acceptance rule: the target, higher after than before. */
 export function acceptedEvidence(base: string, commit: string): EvaluationOutcome {
@@ -27,6 +28,12 @@ export function acceptedEvidence(base: string, commit: string): EvaluationOutcom
     kind: 'Accepted',
     before: { commit: base, runs: 5, metrics: [{ name: 'SolveRate on dev tasks', value: 0.8 }], reference: `eval-results/${base}.json` },
     after: { commit, runs: 5, metrics: [{ name: 'SolveRate on dev tasks', value: 0.9 }], reference: `eval-results/${commit}.json` },
+    heldOut: [
+      { metric: 'SolveRate', status: 'WithinThreshold' },
+      { metric: 'CostPerSolved', status: 'WithinThreshold' },
+      { metric: 'TokensPerSolved', status: 'WithinThreshold' },
+      { metric: 'WallMsPerSolved', status: 'WithinThreshold' },
+    ],
   };
 }
 
@@ -36,6 +43,12 @@ export function rejectedEvidence(base: string, commit: string): EvaluationOutcom
     kind: 'Rejected',
     before: { commit: base, runs: 5, metrics: [{ name: 'SolveRate on dev tasks', value: 0.8 }], reference: `eval-results/${base}.json` },
     after: { commit, runs: 5, metrics: [{ name: 'SolveRate on dev tasks', value: 0.9 }], reference: `eval-results/${commit}.json` },
+    heldOut: [
+      { metric: 'SolveRate', status: 'Regressed' },
+      { metric: 'CostPerSolved', status: 'WithinThreshold' },
+      { metric: 'TokensPerSolved', status: 'WithinThreshold' },
+      { metric: 'WallMsPerSolved', status: 'WithinThreshold' },
+    ],
     reasons: ['a held-out metric regressed beyond its threshold: SolveRate'],
   };
 }

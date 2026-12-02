@@ -588,6 +588,7 @@ export function exampleConfig(options: ExampleOptions): string {
       processKillGraceMs: 2_000,
       filesystem: { pageCacheBytes: 8_388_608, maxFileBytes: 67_108_864, maxLayerDepth: 16 },
       workingDirectory: '/workspace',
+      sandboxIdleStopMs: 600_000,
       projectInstructions: options.projectInstructions,
       memory: options.memory === 'Directory' ? { kind: 'Directory', path: '/memory' } : { kind: 'NoMemory' },
       injectedFacts: options.injectedFacts,

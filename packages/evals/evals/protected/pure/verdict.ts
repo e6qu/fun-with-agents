@@ -5,11 +5,14 @@
 // Neither names a held-out task, and neither gives a number measured on one
 // (W3 of docs/SECURITY-REVIEW.md, owner's decision of 2026-12-01): those numbers
 // come from the session log the candidate's own code wrote, so a candidate could
-// encode a held-out prompt in them. The agent learns whether a held-out metric
-// regressed and which one; people read the numbers in the result logs.
+// encode a held-out prompt in them. For each held-out metric the agent learns
+// only whether it stayed within its threshold or regressed; people read the
+// numbers in the result logs. The harness now measures tokens, money and time
+// itself (17.2), but a candidate still chooses what its runs send, and so
+// still steers those numbers: they stay out of the verdict.
 
 import type { NonEmptyArray } from '@fwa/core';
-import type { EvaluationSummary, EvaluationVerdict, Metric as SummaryMetric } from '@fwa/self';
+import type { EvaluationSummary, EvaluationVerdict, HeldOutStatus, Metric as SummaryMetric } from '@fwa/self';
 import { describeRejection, metricValue } from './acceptance.ts';
 import type { AcceptanceDecision, RejectionReason } from './acceptance.ts';
 import { METRICS } from './types.ts';
@@ -71,13 +74,19 @@ export function describeForAgent(reason: RejectionReason): string {
   }
 }
 
+/** Each metric on the held-out tasks, as within its threshold or regressed beyond it, and nothing more (W3). */
+export function heldOutStatuses(decision: AcceptanceDecision): readonly HeldOutStatus[] {
+  const regressed = decision.kind === 'Rejected' ? decision.reasons.flatMap((reason) => (reason.kind === 'HeldOutRegressed' ? [reason.change.metric] : [])) : [];
+  return METRICS.map((metric) => ({ metric, status: regressed.includes(metric) ? 'Regressed' : 'WithinThreshold' }));
+}
+
 /** The verdict for `candidate` against the unchanged agent `baseline`, under the acceptance rule's decision. */
 export function verdictOf(decision: AcceptanceDecision, baseline: VerdictSide, candidate: VerdictSide): EvaluationVerdict {
   const before = commitOf(baseline.records);
   const after = commitOf(candidate.records);
   if (!before.ok) return { kind: 'Failed', message: `the unchanged agent's results: ${before.error}` };
   if (!after.ok) return { kind: 'Failed', message: `the candidate's results: ${after.error}` };
-  const summaries = { before: summariseSide(before.value, baseline), after: summariseSide(after.value, candidate) };
+  const summaries = { before: summariseSide(before.value, baseline), after: summariseSide(after.value, candidate), heldOut: heldOutStatuses(decision) };
   if (decision.kind === 'Accepted') return { kind: 'Accepted', ...summaries };
   const reasons: NonEmptyArray<string> = [describeForAgent(decision.reasons[0]), ...decision.reasons.slice(1).map(describeForAgent)];
   return { kind: 'Rejected', ...summaries, reasons };
