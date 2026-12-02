@@ -4,10 +4,15 @@
 // reads or writes the user's directory, on the user's command; the agent
 // never does.
 
+import { createHash } from 'node:crypto';
+import { renameSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import process from 'node:process';
 import { textOf, unifiedHunks } from '@fwa/core';
 import type { FileChange, Option } from '@fwa/core';
+import { MAIN_AGENT } from '@fwa/runtime';
 import type { FilePair, TurnView } from '@fwa/runtime';
+import { piSessionText } from '../interop/pi/pi-session.ts';
 import { exportGuard, exportPatch, exportTo } from '../project/export.ts';
 import { hiddenPatterns, readListed, scanDirectory } from '../project/scan.ts';
 import type { NodeSession } from '../session/open-session.ts';
@@ -18,6 +23,8 @@ export type ProjectCommand =
   | { readonly kind: 'Diff'; readonly stat: boolean }
   | { readonly kind: 'ExportPatch'; readonly file: string }
   | { readonly kind: 'ExportTo'; readonly directory: string }
+  /** The main agent's conversation as a pi session file (29.5): `session` is the session's directory, which names it. */
+  | { readonly kind: 'ExportPiSession'; readonly file: string; readonly session: string }
   | { readonly kind: 'Turns'; readonly turn: Option<number> }
   | { readonly kind: 'Rewind'; readonly turn: number };
 
@@ -140,6 +147,19 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
       if (!written.ok) return failed(written.error);
       for (const left of written.value.hidden) process.stderr.write(`# left out, hidden by project.protectedPaths: ${left}\n`);
       process.stdout.write(`wrote the changes to ${written.value.files} files into ${command.directory}\n`);
+      return 0;
+    }
+    case 'ExportPiSession': {
+      // pi names a session by a UUID: this one is made from the session's directory, so that exporting the same
+      // session again names it the same, and pi takes the second file for the same session.
+      const hash = createHash('sha256').update(resolve(command.session)).digest('hex');
+      const id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-${((Number.parseInt(hash.slice(16, 17), 16) & 3) | 8).toString(16)}${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+      // pi works in the directory it is started in: the user's project, which this process runs in, and not the sandbox's.
+      const text = piSessionText(id, process.cwd(), opened.session.read(MAIN_AGENT, 0, Number.MAX_SAFE_INTEGER));
+      // Written whole or not at all, like a patch.
+      writeFileSync(`${command.file}.tmp`, text);
+      renameSync(`${command.file}.tmp`, command.file);
+      process.stdout.write(`wrote the conversation as a pi session to ${command.file}\n`);
       return 0;
     }
     case 'Turns': {

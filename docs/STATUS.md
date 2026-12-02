@@ -190,6 +190,33 @@ On Node 26, from source:
   against the fake vendors on 2026-12-02 (pi 1.7.0, Claude Code 2.1.334): each called
   the model through the proxy and wrote a file through `fwa mcp serve`. No real vendor
   and no real MCP server other than those two clients was involved.
+- The interfaces for other programs (29.5) work on Node, with the scripted model. Each
+  drives the session through the client protocol's service, as `serve` does.
+  `fwa rpc --dialect fwa` is the client protocol on standard input and output;
+  `fwa rpc --dialect pi` is pi's RPC mode (prompt, steer, follow-up, abort, the state
+  and message queries, model changes, and pi's events); `fwa acp` is an Agent Client
+  Protocol agent with several sessions, loading and cancelling; `run --events jsonl`
+  writes the turn's frames; `fwa export --pi-session` writes a pi session file.
+  `Models` and `ChangeModel` were added to the client protocol within version 3.
+  Tested by driving each as a child process (`test-node/cli-rpc.test.ts`,
+  `cli-acp.test.ts`, `cli-interop.test.ts`). The pi export and the pi dialect's
+  records are checked against the shapes in pi's documentation, written down in
+  `test-node/fixtures/pi-session-format.json` and `pi-rpc-exchange.json`; no pi read
+  them.
+- `chat` has parity with the coding agents' prompts (30.6): a line typed during a turn
+  steers it, `/interrupt`, `/later` and `/stop` act on the turn, `/model` switches the
+  main agent's model to another the configuration names (`Session.changeModel`; after
+  the first turn the conversation is summarized for the new model), and a cost line
+  follows each turn, with `/usage` for one at any time. `--session <name>` names a
+  session in a directory of sessions; `fwa sessions list` and `fwa sessions fork` list
+  and copy them. `run` reads its prompt from standard input when given none. Tested
+  in `test-node/cli-interop.test.ts` (steering at a terminal through `script`) and
+  `packages/evals/evals/test/model-change.test.ts` (on Node and Deno). `rpc`, `acp`
+  and `sessions` run on Node only: like `mcp serve`, the interfaces for other programs
+  start from the Node entry point and the Deno launcher works out no permissions for
+  them, and `acp` and `sessions` would need a whole directory of sessions granted,
+  where the launcher grants one session's. On Deno each says so and exits 2. The rest,
+  `--session` included, works through the launcher.
 - Parts that work without the rest (section 29, I1, I6):
   - The port interfaces and the workspace channel's protocol are in `@fwa/ports`
     (`packages/agent/ports`), and the pure git code they need is in `@fwa/git`
@@ -1906,6 +1933,60 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     hashes no file, where chunks cut by content would otherwise have every source
     file over a few kilobytes hashed again on each open.
 
+- **The interfaces of 29.5 and chat parity (30.6), decided here or left out:**
+  - `rpc`, `acp` and `sessions` run on Node only (see "What runs today" for why). The
+    design's table did not say which hosts; `mcp serve` and `egress serve` set the
+    precedent.
+  - `/model` and the protocol's `ChangeModel` are refused while a turn runs:
+    `Session.changeModel` checks, because the core would answer a `ModelChanged`
+    delivered mid-turn with an error event. A switch after the first turn makes a
+    summary call with its own `stopped`, so it costs one model call and shows in the
+    cost line as a turn of its own. No event or schema version changed:
+    `epoch_start` with reason `ModelChanged` existed.
+  - `Session.changeModel` offers only models the configuration's roles name, for the
+    provider of the main agent's model, and a model a role names with two different
+    settings is refused as unclear. 9.3 lets the user change the provider as well;
+    that is not built, and a model of the other provider is not offered.
+  - In pi's dialect, pi's `Model` is given no `baseUrl`, `contextWindow` or
+    `reasoning`, since the configuration does not hold them. `get_state` reports
+    `autoCompactionEnabled: true` (the session compacts by its configured bounds) and
+    leaves out `sessionFile`; `get_session_stats` leaves out `contextUsage`. The
+    effort `max` is reported as pi's `xhigh`.
+  - The pi export leaves out images, reasoning blocks, the tool calls the agent makes
+    for itself, and the summaries of compaction and of a model switch. Its `cwd` is
+    the directory the command runs in: a session's working directory is inside its
+    sandbox, and means nothing to pi.
+  - The ACP agent never sends `session/request_permission`, `fs/*` or `terminal/*`,
+    takes no MCP servers or extra directories from the editor, gives tool calls no
+    `locations`, and offers no prompt templates as commands. `session/set_model` is
+    refused; the model is switched from `chat` or `fwa rpc`.
+  - The `sessions` commands write no signals, as `log` and `policy` write none: they
+    open no session.
+  - `run` with a prompt reads standard input only when it is a pipe from a shell or a
+    file, to refuse the two together. A parent that leaves a socket open as standard
+    input (Node's `spawn` with `'pipe'` does) is not read, so `run` with a prompt is
+    not held up waiting for it to close.
+  - The new files (`host-node/src/interop/**`, `cli-rpc.ts`, `cli-acp.ts`,
+    `cli-sessions.ts`, `cli-stdio.ts`, `cost-line.ts`) are on neither the
+    protected-path list nor the agent-writable list, so they are protected until the
+    owner classifies them. None applies policy, containment or egress, and each
+    reaches the session through the client protocol's service only, so they could be
+    agent-writable; `cli-sessions.ts` copies session directories whole and is the one
+    to look at first.
+
+## Not verified for the interfaces of 29.5
+
+- No real pi and no real ACP client (Zed or another editor) was run against them. The
+  pi shapes come from pi's documentation (`docs/rpc.md`, `docs/session.md`), and the
+  ACP messages from the protocol's schema; both were written into the tests by hand.
+- No live model: every turn in their tests is scripted, so the switch summary's text,
+  real token counts and prices were not seen.
+- Steering at a terminal is tested through `script` with a scripted model whose
+  replies wait, not with a person typing; Ctrl-C during a turn is not in a test.
+- Many ACP sessions in one process, and long sessions over `fwa rpc`, were not
+  measured for memory.
+- These interfaces have had no security pass of their own.
+
 ## Not verified for observability
 
 - An OpenTelemetry Collector reading the files. The encoding follows the OTLP JSON
@@ -2100,7 +2181,5 @@ A deployment of the Cloudflare host to an account (out of this pull request's sc
 programs on the wasmtime host; an evaluation run on a real model at the configured run
 count (one spot check was made once per task).
 
-Designed on 2026-12-02 and not built yet: the entry points of section 29 (`fwa rpc`,
-`run --events jsonl`, `fwa acp`, pi's RPC dialect, export to pi); section 30 (chat
-parity); the agents, workflows and navigation views (32.3); and the Pages site
-(32.4), which is to publish the Storybook build.
+Designed on 2026-12-02 and not built yet: the agents, workflows and navigation views
+(32.3); and the Pages site (32.4), which is to publish the Storybook build.

@@ -5,7 +5,7 @@
 // proxy charged, a model's answer at the price of the model that was called.
 
 import { usageCost } from '@fwa/core';
-import type { EgressUsage, ModelRef, RoleDefinition, RoleName } from '@fwa/core';
+import type { AgentEvent, EgressUsage, ModelRef, ModelUsage, RoleDefinition, RoleName } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import { addUsage, usageOfRecord, ZERO_USAGE } from '@fwa/egress';
 import { actorSpec } from './actor-spec.ts';
@@ -85,4 +85,42 @@ export function recordedUsage(store: Store, config: Config): RecordedUsage {
     }
   }
   return { session: total, perRole: [...perRole.entries()].map(([role, usage]) => ({ role, usage })) };
+}
+
+/** The tokens an agent's model calls used and what they cost, as its log records them. */
+export interface ModelSpend {
+  readonly input: number;
+  readonly output: number;
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+  /** Millionths of a dollar, at the price of the model each call was sent to. */
+  readonly cost: number;
+}
+
+export const NO_MODEL_SPEND: ModelSpend = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+
+export function addSpend(a: ModelSpend, b: ModelSpend): ModelSpend {
+  return { input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite, cost: a.cost + b.cost };
+}
+
+/**
+ * What the model calls in `events`, one agent's log in order, used: each
+ * answer at the price of the model its call was sent to, as `recordedUsage`
+ * counts it, and an answer that came too late as well, since it was paid for
+ * (R1). A judge's answers are the judge role's, and are not here.
+ */
+export function modelSpend(events: readonly AgentEvent[]): ModelSpend {
+  const called = new Map<string, ModelRef>();
+  let spend = NO_MODEL_SPEND;
+  const add = (usage: ModelUsage, effect: string, seq: number): void => {
+    const model = called.get(effect);
+    if (model === undefined) throw new Error(`event ${seq} answers model call ${effect}, which is not in the log`);
+    spend = addSpend(spend, { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, cost: usageCost(usage, model.pricing) });
+  };
+  for (const event of events) {
+    if (event.kind === 'model_call') called.set(event.effect, event.model);
+    else if (event.kind === 'assistant_message') add(event.message.usage, event.effect, event.seq);
+    else if (event.kind === 'error' && event.error.kind === 'LateModelAnswer') add(event.error.usage, event.error.effect, event.seq);
+  }
+  return spend;
 }

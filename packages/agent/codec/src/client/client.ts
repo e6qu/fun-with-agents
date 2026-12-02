@@ -16,6 +16,7 @@ import type {
   DirectoryState,
   EventSeq,
   Identity,
+  ModelRef,
   Option,
   Priority,
   Signal,
@@ -33,6 +34,7 @@ import {
   directoryEvent,
   directoryState,
   eventSeq,
+  modelRef,
   priority,
   workflowEvent,
   workspacePath,
@@ -51,7 +53,9 @@ import {
  *   3  adds the session's signals (`Signals`), and a message may carry the
  *      W3C traceparent of the request that sent it (`SendRequest.trace`), as may a
  *      command (`CommandRequest.trace`); the channel's turns and rewind
- *      (`Turns`, `TurnDiff`, `Rewind`), added within 2 and merged here, are part of it
+ *      (`Turns`, `TurnDiff`, `Rewind`), added within 2 and merged here, are part of it;
+ *      later, without a new version, the main agent's model (`Models`,
+ *      `ChangeModel`), which only the stdio transports and the channel ask for
  */
 export const CLIENT_PROTOCOL_VERSION = 3;
 
@@ -406,6 +410,20 @@ export interface CommandSent {
 
 export const commandSent: Codec<CommandSent> = fields<CommandSent>({ name: string, text: string });
 
+// --- the main agent's model (9.3) ----------------------------------------------------------------
+
+/**
+ * The model the main agent works with, and the models it may be switched to:
+ * those the configuration's roles name, for the same provider. A switch
+ * changes the model and nothing else: not the role, its grants or its sandbox.
+ */
+export interface ModelChoices {
+  readonly current: ModelRef;
+  readonly choices: readonly ModelRef[];
+}
+
+export const modelChoices: Codec<ModelChoices> = fields<ModelChoices>({ current: modelRef, choices: list(modelRef) });
+
 // --- a message channel (version 2) -----------------------------------------------------------------
 
 /**
@@ -435,7 +453,13 @@ export type ChannelCall =
   | { readonly kind: 'Rewind'; readonly id: number; readonly turn: number }
   | { readonly kind: 'Commands'; readonly id: number }
   | { readonly kind: 'Command'; readonly id: number; readonly request: CommandRequest }
-  | { readonly kind: 'Signals'; readonly id: number; readonly query: SignalQuery };
+  | { readonly kind: 'Signals'; readonly id: number; readonly query: SignalQuery }
+  | { readonly kind: 'Models'; readonly id: number }
+  /**
+   * Switches the main agent to `model`, one of the `Models` choices, by name.
+   * The switch waits for the running turn to end, and is an event in the log.
+   */
+  | { readonly kind: 'ChangeModel'; readonly id: number; readonly model: string };
 
 export const channelCall: Codec<ChannelCall> = tagged<ChannelCall, 'kind'>('kind', {
   Hello: { token: string },
@@ -457,6 +481,8 @@ export const channelCall: Codec<ChannelCall> = tagged<ChannelCall, 'kind'>('kind
   Rewind: { id: integer, turn: integer },
   Commands: { id: integer },
   Command: { id: integer, request: commandRequest },
+  Models: { id: integer },
+  ChangeModel: { id: integer, model: string },
 });
 
 /** The answer to one call, of the kind the call asked for. */
@@ -479,7 +505,10 @@ export type ChannelAnswer =
   | { readonly kind: 'Rewound'; readonly turn: number }
   | { readonly kind: 'Commands'; readonly list: CommandList }
   | { readonly kind: 'CommandSent'; readonly sent: CommandSent }
-  | { readonly kind: 'Signals'; readonly list: SignalList };
+  | { readonly kind: 'Signals'; readonly list: SignalList }
+  | { readonly kind: 'Models'; readonly models: ModelChoices }
+  /** The switch was sent: the agent takes it once no turn is running. */
+  | { readonly kind: 'ModelChanging'; readonly model: ModelRef };
 
 const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>('kind', {
   Session: { info: sessionInfo },
@@ -499,6 +528,8 @@ const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>('kind'
   Rewound: { turn: integer },
   Commands: { list: commandList },
   CommandSent: { sent: commandSent },
+  Models: { models: modelChoices },
+  ModelChanging: { model: modelRef },
 });
 
 /**

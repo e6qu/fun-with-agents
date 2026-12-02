@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The command line's entry on Node: `node packages/hosts/host-node/src/cli/cli.ts run|chat|log|serve|record|records|decisions|sandbox|relay|mcp|egress ...`.
+// The command line's entry on Node: `node packages/hosts/host-node/src/cli/cli.ts run|chat|log|serve|record|records|decisions|sandbox|relay|mcp|egress|rpc|acp|sessions ...`.
 
 import process from 'node:process';
 import { runCli } from './cli-main.ts';
@@ -23,6 +23,18 @@ function exitWith(running: Promise<number>): void {
 if (process.argv[2] === 'mcp') {
   // Serves another agent over standard input and output (29.3): nothing but the protocol is written to standard output.
   exitWith(mcpCommand(nodeHost(), { kind: 'Node', binary: process.execPath }, process.argv.slice(3)));
+} else if (process.argv[2] === 'rpc' || process.argv[2] === 'acp') {
+  // A session for another program over standard input and output (29.5): as for mcp, standard output is the protocol's.
+  const command = process.argv[2];
+  const harness = { kind: 'Node', binary: process.execPath } as const;
+  exitWith(
+    command === 'rpc'
+      ? import('./cli-rpc.ts').then(({ rpcCommand }) => rpcCommand(nodeHost(), harness, process.argv.slice(3)))
+      : import('./cli-acp.ts').then(({ acpCommand }) => acpCommand(nodeHost(), harness, process.argv.slice(3))),
+  );
+} else if (process.argv[2] === 'sessions') {
+  // Lists and forks the sessions of a directory of sessions (30.6); it opens none of them.
+  exitWith(import('./cli-sessions.ts').then(({ sessionsCommand }) => sessionsCommand(process.argv.slice(3))));
 } else if (process.argv[2] === 'egress') {
   // The egress proxy alone, for another agent's model calls (29.4): it runs no session.
   exitWith(egressCommand(process.argv.slice(3)));

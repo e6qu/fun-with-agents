@@ -40,7 +40,8 @@ nothing. \`logs\` and \`traces\` print the last <count> picked, oldest first;
 
 export const USAGE = `usage:
   fwa run  --config <file> --dir <session directory> [--goal <file>]
-           [--json-schema <file>] [--image <file>]... "<prompt>"
+           [--json-schema <file>] [--image <file>]... [--events jsonl]
+           ["<prompt>"]
   fwa chat --config <file> --dir <session directory> [--image <file>]...
   fwa log  --config <file> --dir <session directory>
   fwa record  --config <file> --dir <session directory> '<record as JSON>'
@@ -50,10 +51,14 @@ export const USAGE = `usage:
   fwa diff   [--stat] --config <file> --dir <session directory>
   fwa export --patch <file> --config <file> --dir <session directory>
   fwa export --to <directory> --config <file> --dir <session directory>
+  fwa export --pi-session <file> --config <file> --dir <session directory>
   fwa turns  [<turn>] --config <file> --dir <session directory>
   fwa rewind <turn> --config <file> --dir <session directory>
   fwa help (or --help, -h)
 
+Each takes --session <name>, which makes --dir a directory of sessions and
+works on the one of that name in it (\`fwa sessions\` lists and forks them); a
+name is 1 to 64 letters, digits, "-" and "_", starting with a letter or digit.
 Each takes --sandbox <name> --sandboxes <directory> (both, or neither) for a
 session whose programs run in a named sandbox, shared with the other sessions
 allocated to it; without them a session has a sandbox of its own. A session
@@ -67,6 +72,23 @@ A session is open in one process at a time: \`run\`, \`chat\`, \`record\` and
 turn that is running; a second one ends the process (the session resumes where
 it was when it is opened again). In \`chat\`, Ctrl-C at the prompt ends the chat,
 and a line \`/name args\` sends the prompt template \`name\` (promptTemplates); \`//\` at the start sends one \`/\` as text.
+At a terminal, a line typed while a turn runs goes into that turn (steering);
+\`/interrupt <text>\` does too, and the tool calls the turn has not run yet are
+not run; \`/later <text>\` waits for the turn to end and starts the next one;
+\`/stop\` stops the turn. Input that is not a terminal is a script: each line
+waits for the turn before it. \`/model\` names the model and the ones the
+configuration's roles name for the same provider, and \`/model <name>\`
+switches the main agent to one of them once no turn is running. After each
+turn a line says the tokens it used and what they cost, and the session's
+totals; \`/usage\` says the same at any time. These names are the command
+line's own: a prompt template with one of them is not reachable from \`chat\`.
+
+\`run\` given no prompt reads it from standard input; given a prompt and
+standard input with something on it as well (\`... | fwa run "..."\`), it refuses.
+\`run --events jsonl\` writes every event of the session to standard output as
+it happens, each a line of JSON as a client following the conversation
+receives it (Event, Delta, Fault), and what it would print to standard error;
+the exit codes are the same. It does not go with --json-schema.
 
 \`run --goal <file>\` makes the prompt a goal (section 30.4 of the design): when
 the agent finishes, the acceptance checks in the file run against the
@@ -124,7 +146,10 @@ then what the snapshots hold in all; \`turns <turn>\` shows one turn's diff.
 \`rewind <turn>\` puts the files back as they were when that turn started and
 cuts the conversation there. It is refused for a turn with no snapshot,
 naming the nearest turns that have one, for a compacted turn, and while a
-turn, a subagent or a workflow of the session is running.
+turn, a subagent or a workflow of the session is running. \`export
+--pi-session\` writes the main agent's conversation as a pi session file
+(version 3), which pi can open; it is one way, and what pi has no place for
+is left out (section 29.5).
 
 Every option is required, apart from those in brackets and --trace. Secrets are read from the environment variables the
 configuration names, by the egress proxy alone.
@@ -162,8 +187,14 @@ egress proxy attaches to which host (by id), and the bounds. The agent never
 asks before it acts, so these grants are the whole of what it may do outside
 its sandbox. It reads the file and nothing else.`;
 
-// The usage of `fwa mcp serve` and `fwa egress serve` (29.3).
+// The usage of `fwa mcp serve` and `fwa egress serve` (29.3), and of the stdio interfaces and sessions (29.5, 30.6).
 export const INTEROP_USAGE = `for another agent (section 29 of the design):
+  fwa rpc --dialect fwa|pi --config <file> --dir <session directory>
+          --follow-queue <frames> [--session <name>]
+          [--sandbox <name> --sandboxes <directory>]
+  fwa acp --config <file> --dir <directory of sessions> --follow-queue <frames>
+  fwa sessions list --dir <directory of sessions>
+  fwa sessions fork <name> <new name> --dir <directory of sessions>
   fwa mcp serve --config <file> --dir <session directory> --role <role>
                 [--sandbox <name> --sandboxes <directory>]
   fwa egress serve --config <file> --role <role> --dir <usage directory>
@@ -183,7 +214,25 @@ rules, hooks and budgets of one role, attaches that role's key, and records
 what each call cost. It listens on a loopback address only, and every call
 must present the token read from the environment variable named. It protects
 the keys and the budgets, not the other agent's own tools: those run with
-whatever access that agent has.`;
+whatever access that agent has.
+
+\`rpc\` serves one session over standard input and output, one JSON message per
+line. With --dialect fwa it speaks the client protocol (version 3) as the
+WebSocket channel does, without its token: whoever started the process has
+the session's directory already. With --dialect pi it speaks pi's RPC mode:
+prompt, steer, follow_up, abort, the state and message queries and model
+changes; a command it does not take is answered with success false and why.
+\`acp\` is an agent for an editor over the Agent Client Protocol: each ACP
+session is a session of that name in the directory of sessions. It never asks
+the editor for permission, files or a terminal: the agent works in its own
+sandbox under the configuration's grants. These three run on Node only.
+--follow-queue is how many frames may wait for a slow reader, as for \`serve\`.
+
+\`sessions list\` lists the sessions in a directory of sessions: each name,
+whether it is open in a process, and its last event. \`sessions fork\` copies a
+session that is not running a turn into a new one, the conversation and the
+workspace with its turn snapshots, so that each goes on apart. Neither runs on
+Deno.`;
 
 // The usage of `fwa sandbox` (section 28).
 export const SANDBOX_USAGE = `named sandboxes (sessions allocated to one share its working tree):
