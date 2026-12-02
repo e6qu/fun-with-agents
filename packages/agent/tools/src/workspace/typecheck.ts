@@ -6,7 +6,7 @@
 
 import { WorkspacePath, err, jsonPayload, ok } from '@fwa/core';
 import type { NonEmptyArray, Option, Result, ToolRunOutcome, TypecheckTarget } from '@fwa/core';
-import { boolean, fields, integer, list, nonEmptyList, oneOf, optional, parseJson, string, tagged } from '@fwa/codec';
+import { boolean, deferred, fields, integer, list, nonEmptyList, oneOf, optional, parseJson, string, tagged } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { agentTool, describe, describeProblem } from '../registry/definition.ts';
 import type { AgentTool, CallContext } from '../registry/definition.ts';
@@ -46,11 +46,14 @@ const diagnosticCodec: Codec<TypecheckDiagnostic> = fields<TypecheckDiagnostic>(
   message: string,
 });
 
-export const typecheckAnswerCodec: Codec<TypecheckAnswer> = tagged<TypecheckAnswer, 'kind'>('kind', {
-  Checked: { files: integer, total: integer, errors: integer, diagnostics: list(diagnosticCodec) },
-  TooManyFiles: { limit: integer },
-  ProjectUnreadable: { detail: string },
-});
+// What the checker answers and what the model is given are built at the first check (3.8).
+export const typecheckAnswerCodec: Codec<TypecheckAnswer> = deferred(() =>
+  tagged<TypecheckAnswer, 'kind'>('kind', {
+    Checked: { files: integer, total: integer, errors: integer, diagnostics: list(diagnosticCodec) },
+    TooManyFiles: { limit: integer },
+    ProjectUnreadable: { detail: string },
+  }),
+);
 
 /** What the model is given for a check that ran. */
 export interface TypecheckOutput {
@@ -64,13 +67,15 @@ export interface TypecheckOutput {
   readonly diagnostics: readonly TypecheckDiagnostic[];
 }
 
-export const typecheckOutputCodec: Codec<TypecheckOutput> = fields<TypecheckOutput>({
-  passed: boolean,
-  files: integer,
-  errors: integer,
-  total: integer,
-  diagnostics: list(diagnosticCodec),
-});
+export const typecheckOutputCodec: Codec<TypecheckOutput> = deferred(() =>
+  fields<TypecheckOutput>({
+    passed: boolean,
+    files: integer,
+    errors: integer,
+    total: integer,
+    diagnostics: list(diagnosticCodec),
+  }),
+);
 
 interface TypecheckInput {
   readonly files: Option<NonEmptyArray<string>>;

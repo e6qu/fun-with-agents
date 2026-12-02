@@ -9,6 +9,7 @@ import {
   boolean,
   brandedInt,
   brandedText,
+  deferred,
   fields,
   integer,
   lazy,
@@ -335,7 +336,8 @@ export const assertOutcomeCodec: Codec<AssertOutcome> = tagged<AssertOutcome, 'k
   AlreadyKnown: { fact: factCodec },
 });
 
-export const assertOutputCodec: Codec<AssertOutput> = fields<AssertOutput>({ results: list(assertOutcomeCodec) });
+// What a tool gives back (the `...OutputCodec`s) is built at its first call, not when the session opens (3.8).
+export const assertOutputCodec: Codec<AssertOutput> = deferred(() => fields<AssertOutput>({ results: list(assertOutcomeCodec) }));
 
 // --- indexer output (22.7) -----------------------------------------------------------
 
@@ -429,10 +431,12 @@ export const bindingCodec: Codec<Binding> = fields<Binding>({
 
 export const rowCodec: Codec<Row> = fields<Row>({ bindings: list(bindingCodec), facts: list(factCodec) });
 
-export const queryOutputCodec: Codec<QueryOutput> = tagged<QueryOutput, 'kind'>('kind', {
-  Complete: { rows: list(rowCodec) },
-  Truncated: { rows: list(rowCodec), cursor: queryCursorCodec },
-});
+export const queryOutputCodec: Codec<QueryOutput> = deferred(() =>
+  tagged<QueryOutput, 'kind'>('kind', {
+    Complete: { rows: list(rowCodec) },
+    Truncated: { rows: list(rowCodec), cursor: queryCursorCodec },
+  }),
+);
 
 // --- facts.neighbours -------------------------------------------------------------------
 
@@ -441,10 +445,12 @@ export const neighboursInputCodec: Codec<NeighboursInput> = fields<NeighboursInp
   { node: 'The node to look around.', depth: 'How many steps away to look.', include: includeDoc, cursor: cursorDoc },
 );
 
-export const neighboursOutputCodec: Codec<NeighboursOutput> = tagged<NeighboursOutput, 'kind'>('kind', {
-  Complete: { facts: list(factCodec) },
-  Truncated: { facts: list(factCodec), cursor: queryCursorCodec },
-});
+export const neighboursOutputCodec: Codec<NeighboursOutput> = deferred(() =>
+  tagged<NeighboursOutput, 'kind'>('kind', {
+    Complete: { facts: list(factCodec) },
+    Truncated: { facts: list(factCodec), cursor: queryCursorCodec },
+  }),
+);
 
 // --- facts.path -------------------------------------------------------------------------
 
@@ -458,11 +464,13 @@ export const directionCodec: Codec<Direction> = oneOf(directions);
 
 export const pathStepCodec: Codec<PathStep> = fields<PathStep>({ fact: factCodec, direction: directionCodec });
 
-export const pathOutputCodec: Codec<PathOutput> = tagged<PathOutput, 'kind'>('kind', {
-  Found: { steps: list(pathStepCodec) },
-  NoConnection: {},
-  NotWithinDepth: { depth: positiveIntCodec },
-});
+export const pathOutputCodec: Codec<PathOutput> = deferred(() =>
+  tagged<PathOutput, 'kind'>('kind', {
+    Found: { steps: list(pathStepCodec) },
+    NoConnection: {},
+    NotWithinDepth: { depth: positiveIntCodec },
+  }),
+);
 
 // --- facts.map --------------------------------------------------------------------------
 
@@ -484,18 +492,22 @@ export const mapViaCodec: Codec<MapVia> = tagged<MapVia, 'kind'>('kind', {
 const flags: NonEmptyArray<UntrustedFlag> = ['FromUntrustedContent', 'NotFlagged'];
 export const untrustedFlagCodec: Codec<UntrustedFlag> = oneOf(flags);
 
-export const mapNodeCodec: Codec<MapNode> = fields<MapNode>({
-  node: nodeCodec,
-  label: string,
-  via: mapViaCodec,
-  flag: untrustedFlagCodec,
-  children: list(lazy((): Codec<MapNode> => mapNodeCodec, { kind: 'Unknown' })),
-});
+export const mapNodeCodec: Codec<MapNode> = deferred(() =>
+  fields<MapNode>({
+    node: nodeCodec,
+    label: string,
+    via: mapViaCodec,
+    flag: untrustedFlagCodec,
+    children: list(lazy((): Codec<MapNode> => mapNodeCodec, { kind: 'Unknown' })),
+  }),
+);
 
-export const mapOutputCodec: Codec<MapOutput> = tagged<MapOutput, 'kind'>('kind', {
-  Complete: { root: mapNodeCodec },
-  Truncated: { root: mapNodeCodec },
-});
+export const mapOutputCodec: Codec<MapOutput> = deferred(() =>
+  tagged<MapOutput, 'kind'>('kind', {
+    Complete: { root: mapNodeCodec },
+    Truncated: { root: mapNodeCodec },
+  }),
+);
 
 // --- facts.search -----------------------------------------------------------------------
 
@@ -508,10 +520,12 @@ const matches: NonEmptyArray<Matched> = ['Subject', 'Object', 'Both'];
 
 export const searchHitCodec: Codec<SearchHit> = fields<SearchHit>({ fact: factCodec, matched: oneOf(matches) });
 
-export const searchOutputCodec: Codec<SearchOutput> = tagged<SearchOutput, 'kind'>('kind', {
-  Complete: { hits: list(searchHitCodec) },
-  Truncated: { hits: list(searchHitCodec), cursor: queryCursorCodec },
-});
+export const searchOutputCodec: Codec<SearchOutput> = deferred(() =>
+  tagged<SearchOutput, 'kind'>('kind', {
+    Complete: { hits: list(searchHitCodec) },
+    Truncated: { hits: list(searchHitCodec), cursor: queryCursorCodec },
+  }),
+);
 
 // --- facts.vocabulary and facts.register ---------------------------------------------------
 
@@ -524,7 +538,7 @@ export const vocabularyEntryCodec: Codec<VocabularyEntry> = fields<VocabularyEnt
   access: oneOf(accesses),
 });
 
-export const vocabularyOutputCodec: Codec<VocabularyOutput> = fields<VocabularyOutput>({ predicates: list(vocabularyEntryCodec) });
+export const vocabularyOutputCodec: Codec<VocabularyOutput> = deferred(() => fields<VocabularyOutput>({ predicates: list(vocabularyEntryCodec) }));
 
 export const registerInputCodec: Codec<RegisterInput> = fields<RegisterInput>(
   { predicate: predicateCodec },
