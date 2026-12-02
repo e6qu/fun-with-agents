@@ -1916,7 +1916,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     fixtures have them off. The protected regression case
     `stopped-by-turn-bound-takes-next-message` replays a recorded log and expects a
     message that opens a turn to be followed by a model call, so the case now sets
-    `project.turnSnapshots` to `Off` itself (owner's decision of 2026-12-02); without
+    `project.turnSnapshots` to `Off` itself (decided 2026-12-02, under the owner's go-ahead); without
     that setting it fails under the examples.
   - The client protocol gained `Turns`, `TurnDiff` and `Rewind` on the channel within
     version 2, and no HTTP routes. The version should be raised when this is merged
