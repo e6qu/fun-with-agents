@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { ActorId, directoryActor } from '@fwa/core';
 import type { DirectoryEvent, DirectoryState } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
-import { EMPTY_GRAPH, applyDelta, emptyView, foldEvents, foldGraph, layoutGraph, lineDiff, sseFeed, viewFrom } from '../src/pure/index.ts';
+import { EMPTY_GRAPH, applyDelta, emptyView, foldEvents, foldFrames, foldGraph, layoutGraph, lineDiff, sseFeed, viewFrom, workspaceOf } from '../src/pure/index.ts';
 
 function actor(text: string): ActorId {
   if (!ActorId.is(text)) throw new Error(`not an actor id: ${text}`);
@@ -143,4 +143,46 @@ test('the graph folds by the directory actor\'s rule and is laid out as a tree o
     'main.c1 mail main *',
   ]);
   assert.deepEqual(layoutGraph(EMPTY_GRAPH), { nodes: [], edges: [], columns: 0, rows: 0 });
+});
+
+test('21.4, A4: the frames of a follow fold in order; a catch-up clears the status, a fault says it, and an event out of sequence refuses them all (third review, B6)', () => {
+  const main = actor('main');
+  const other = actor('main.c1');
+  const events = agentEvents(['"kind":"user_message","text":"One.","priority":"Next"', '"kind":"user_message","text":"Two.","priority":"Next"', '"kind":"stopped","reason":{"kind":"UserStopped"}']);
+  const event = (index: number): client.Frame => ({ kind: 'Event', conversation: main, event: events[index]! });
+  const folded = foldFrames(emptyView(main), [
+    event(0),
+    { kind: 'Delta', conversation: main, text: 'Thinking' },
+    { kind: 'CaughtUp', conversation: main, next: 1 },
+    // A frame of another conversation is not this view's, whatever it holds.
+    { kind: 'Event', conversation: other, event: events[2]! },
+    event(1),
+  ]);
+  assert.ok(folded.ok);
+  assert.deepEqual(folded.value.status, { kind: 'Clear' });
+  assert.equal(folded.value.view.next, 2);
+  assert.deepEqual(folded.value.view, foldEvents(applyDelta(foldEvents(emptyView(main), events.slice(0, 1)), 'Thinking'), events.slice(1, 2)));
+
+  const fault = foldFrames(folded.value.view, [{ kind: 'Fault', conversation: main, detail: 'the core failed' }]);
+  assert.ok(fault.ok);
+  assert.deepEqual(fault.value.status, { kind: 'Fault', detail: 'the core failed' });
+  assert.deepEqual(foldFrames(folded.value.view, []), { ok: true, value: { view: folded.value.view, status: { kind: 'Unchanged' } } });
+
+  // An event given twice is a fault: nothing of the frames is folded, so the view stays right up to where it was.
+  assert.deepEqual(foldFrames(emptyView(main), [event(0), event(0), event(1)]), { ok: false, error: 'conversation main: expected event 1, was given event 0' });
+  assert.deepEqual(foldFrames(folded.value.view, [event(0)]), { ok: false, error: 'conversation main: expected event 2, was given event 0' });
+});
+
+test('5.1, 21.4: the Files tab reads a workspace for every conversation but the session directory and a workflow, one the page\'s graph does not hold yet included (third review, B4)', () => {
+  const directory = actor('directory');
+  const entry = (id: string, kind: string): string => `"kind":"conversation_recorded","entry":{"id":"${id}","conversation":"${kind}","role":"r","state":"Started","createdAt":1,"updatedAt":1}`;
+  let graph = EMPTY_GRAPH;
+  for (const body of [entry('main', 'Agent'), entry('main.w1', 'Workflow'), entry('main.w1.a', 'Agent')]) graph = record(graph, body).state;
+  assert.equal(workspaceOf(graph, directory, directory), 'Directory');
+  assert.equal(workspaceOf(graph, directory, actor('main.w1')), 'Workflow');
+  assert.equal(workspaceOf(graph, directory, actor('main')), 'Read');
+  assert.equal(workspaceOf(graph, directory, actor('main.w1.a')), 'Read');
+  // A child spawned a moment ago, before the graph's event for it reached the page: the server is asked.
+  assert.equal(workspaceOf(graph, directory, actor('main.c9')), 'Read');
+  assert.equal(workspaceOf(EMPTY_GRAPH, directory, actor('main')), 'Read');
 });

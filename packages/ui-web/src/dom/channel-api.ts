@@ -24,13 +24,24 @@ type Answer<K extends client.ChannelAnswer['kind']> = Extract<client.ChannelAnsw
 
 export class ChannelApi implements ClientApi {
   private readonly url: string;
-  private readonly token: string;
+  private token: string;
+  private readonly refused: (detail: string) => void;
   private connection: Promise<Connection> | undefined;
   private nextId = 1;
 
-  /** `url` is the server's WebSocket address, `ws:` or `wss:`. */
-  constructor(url: string, token: string) {
+  /**
+   * `url` is the server's WebSocket address, `ws:` or `wss:`. `refused` is
+   * told each time the server refuses the token, at the first call or later,
+   * for example after it was started again with another token.
+   */
+  constructor(url: string, token: string, refused: (detail: string) => void) {
     this.url = url;
+    this.token = token;
+    this.refused = refused;
+  }
+
+  /** The token the next connection presents. A connection that is open keeps the one it presented. */
+  useToken(token: string): void {
     this.token = token;
   }
 
@@ -80,6 +91,7 @@ export class ChannelApi implements ClientApi {
             welcomed = { socket, info: reply.info, handlers };
             resolve(welcomed);
           } else if (reply.kind === 'Refused') {
+            if (reply.error.kind === 'Unauthorized') this.refused(reply.error.detail);
             reject(new ApiError(reply.error.kind, reply.error.detail));
           }
           return;
@@ -142,9 +154,12 @@ export class ChannelApi implements ClientApi {
     try {
       connection = await this.connected();
     } catch (cause) {
+      if (signal.aborted) return { kind: 'Aborted' };
       if (cause instanceof ApiError) throw cause;
       return { kind: 'Lost', detail: cause instanceof Error ? cause.message : String(cause) };
     }
+    // Aborted while the connection opened: an abort listener added now would never be called, so nothing is followed.
+    if (signal.aborted) return { kind: 'Aborted' };
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const unfollow = (): void => {

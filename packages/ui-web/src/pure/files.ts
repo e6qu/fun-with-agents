@@ -4,6 +4,19 @@
 // the client does.
 
 import { utf8Decode } from '@fwa/core';
+import type { ActorId, DirectoryState } from '@fwa/core';
+
+/**
+ * Whether the Files tab reads a workspace for `conversation`: the session
+ * directory and a workflow have none of their own. A conversation the page's
+ * graph does not hold yet, such as a child spawned a moment ago, is read: the
+ * server knows it, and says so if it has no workspace.
+ */
+export function workspaceOf(graph: DirectoryState, directory: ActorId, conversation: ActorId): 'Read' | 'Directory' | 'Workflow' {
+  if (conversation === directory) return 'Directory';
+  const entry = graph.conversations.find((candidate) => candidate.id === conversation);
+  return entry !== undefined && entry.conversation === 'Workflow' ? 'Workflow' : 'Read';
+}
 
 /** The most bytes of one file a client reads to show it. A larger file is shown in part, and says so. */
 export const SHOWN_FILE_BYTES = 1024 * 1024;
