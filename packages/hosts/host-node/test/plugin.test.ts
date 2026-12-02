@@ -32,12 +32,12 @@ for (const made of ['/workspace', '/workspace/plugins', '/workspace/plugins/word
   assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(made) })).kind, 'DirectoryMade');
 }
 const binary = readFileSync(join(repoRoot, 'packages/sandbox/wasm-tools/test/fixtures/plugin.wasm'));
-assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: MODULE, content: octetPayload(binary), mode: 'Create', guard: { kind: 'Unguarded' } })).kind, 'Written');
-assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/data/a.txt'), content: textPayload('abc'), mode: 'Create', guard: { kind: 'Unguarded' } })).kind, 'Written');
-assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/memory/secret.txt'), content: textPayload('abc'), mode: 'Create', guard: { kind: 'Unguarded' } })).kind, 'Written');
+assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: MODULE, content: octetPayload(binary), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
+assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/data/a.txt'), content: textPayload('abc'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
+assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/memory/secret.txt'), content: textPayload('abc'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
 
 let counter = 0;
-const DECLARED: ExecRequest['access'] = { readable: [MODULE, path('/workspace/data')], writable: [] };
+const DECLARED: ExecRequest['access'] = { readable: [MODULE, path('/workspace/data')], writable: [], protected: [] };
 function call(tool: string, input: string, limits: Partial<ExecRequest['limits']> = {}, access: ExecRequest['access'] = DECLARED): ExecRequest {
   return {
     execution: must(EffectId.parse(`main#${++counter}:tool`)),
@@ -65,7 +65,7 @@ test('a plugin reads the paths passed as readable and no others', async () => {
   const outside = await run(call('file_sum', '{"path":"/memory/secret.txt"}'));
   assert.deepEqual(outside.value, { kind: 'Some', value: '{"size":-1,"sum":0}' });
   // The module itself is under the same rule: an agent cannot run a plugin from a path it could not read.
-  const hidden = await run(call('count_words', '{"text":"a"}', {}, { readable: [path('/workspace/data')], writable: [] }));
+  const hidden = await run(call('count_words', '{"text":"a"}', {}, { readable: [path('/workspace/data')], writable: [], protected: [] }));
   assert.deepEqual(hidden.end, { kind: 'Exited', code: 1 });
   assert.match(text(hidden.stderr), /the plugin module \/workspace\/plugins\/words\/plugin\.wasm could not be read: NotFound/);
 });

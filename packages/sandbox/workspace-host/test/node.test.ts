@@ -177,7 +177,7 @@ test('6.2: a one-line edit in the middle of a file costs a snapshot a few chunks
     const end = text.indexOf('\n', middle) + 1;
     const edited = `${text.slice(0, middle)}an edited line, longer than the one it replaces\n${text.slice(end)}`;
     const put = (layer: LayerId, content: string): void => {
-      assert.equal(fs.handle({ kind: 'Write', layer, path: path('/big.txt'), content: textPayload(content), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } }).kind, 'Written');
+      assert.equal(fs.handle({ kind: 'Write', layer, path: path('/big.txt'), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } }).kind, 'Written');
     };
     const snapshot = (layer: LayerId, key: string): { sealed: LayerId; opened: LayerId } => {
       const reply = fs.handle({ kind: 'Snapshot', layer, label: key, key });
@@ -250,7 +250,7 @@ test('a snapshot of a shared working tree keeps the tree under its own id, and w
   const store = openNodeBlockStore(freshDatabase());
   const { fs, root: tree } = WorkspaceFs.create(options(store));
   const write = (content: string): void => {
-    const reply = fs.handle({ kind: 'Write', layer: tree, path: path('/a.txt'), content: textPayload(content), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } });
+    const reply = fs.handle({ kind: 'Write', layer: tree, path: path('/a.txt'), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
     assert.equal(reply.kind, 'Written');
   };
   const read = (layer: LayerId): string => {
@@ -280,7 +280,7 @@ test('a rewind of a shared working tree restores it under its own id although an
   const store = openNodeBlockStore(freshDatabase());
   const { fs, root: tree } = WorkspaceFs.create(options(store));
   const write = (layer: LayerId, file: string, content: string): void => {
-    const reply = fs.handle({ kind: 'Write', layer, path: path(file), content: textPayload(content), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } });
+    const reply = fs.handle({ kind: 'Write', layer, path: path(file), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
     assert.equal(reply.kind, 'Written');
   };
   const exists = (layer: LayerId, file: string): boolean => fs.handle({ kind: 'Stat', layer, path: path(file) }).kind === 'Statted';

@@ -53,6 +53,11 @@ test('Y2, 30.7: `fwa policy` prints every role, every egress rule and every secr
   // What a child is given is its role narrowed to its parent's: the reviewer starts with read-only tools.
   assert.match(ran.stdout, /^ {4}"reviewer": tools read_file, list_dir, glob, grep, stat, /m);
   assert.match(ran.stdout, /^ {2}starts no other agent: it holds neither spawn nor spawn_workflow$/m);
+  // 30.1: the project's protected paths, each with what it means; nothing else is protected.
+  assert.match(ran.stdout, /^ {2}protected paths of the project \(project\.protectedPaths, relative to \/workspace; nothing else is protected\):$/m);
+  assert.match(ran.stdout, /^ {4}"CODEOWNERS": read-only for every role: no tool or program they run may write, rename, remove or chmod it$/m);
+  assert.match(ran.stdout, /^ {4}"\*\*\/\.env": hidden: `fwa import` leaves it out and `fwa export` never touches it$/m);
+  assert.doesNotMatch(ran.stdout, /workflows/, 'pipelines are not protected unless the project lists them');
 });
 
 test('Y2: the report is a function of the configuration alone, for every example, and names every role a rule or a secret is for', () => {
@@ -72,6 +77,11 @@ test('Y2: the report is a function of the configuration alone, for every example
   // The repository's role carries the repository's credential; the report says where that credential goes.
   const report = policyReport(improving.value).join('\n');
   const repository = improving.value.selfImprovement.repository;
+  assert.ok(report.includes(`its own repository, checked out under ${repository.checkout} (18.4): it may change only what the agent-writable list covers`), 'the propose mode rule is shown');
+  const unlisted = parsed(join(root, 'examples/config.claude.json'));
+  assert.ok(unlisted.ok);
+  const none = policyReport({ ...unlisted.value, project: { ...unlisted.value.project, protectedPaths: [] } }).join('\n');
+  assert.ok(none.includes('  protected paths of the project: none; nothing under /workspace is protected but what project.protectedPaths lists'), none);
   assert.match(report, new RegExp(`^(Role|Egress identity) "${repository.role}"`, 'm'));
   for (const binding of improving.value.egress.bindings.filter((entry) => entry.roles.includes(repository.role))) assert.ok(report.includes(`secret "${binding.secret}" is attached by the egress proxy to requests to ${repository.host}`), binding.secret);
 });

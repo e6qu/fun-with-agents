@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { WorkspacePath, none, some, utf8Decode } from '@fwa/core';
 import type { AgentEvent, ModelRequest, Signal, SignalQuery } from '@fwa/core';
-import { openNodeSession, openNodeSessionInSandbox, readListed as readListedFile, readSignalDirectory, scanDirectory, silentTelemetry } from '@fwa/host-node';
+import { hiddenPatterns, openNodeSession, openNodeSessionInSandbox, readListed as readListedFile, readSignalDirectory, scanDirectory, silentTelemetry } from '@fwa/host-node';
 import type { NodeSession } from '@fwa/host-node';
 import { makeSandbox, sandboxPaths, sandboxSettingsOf, sandboxStatus, startSandbox } from '@fwa/host-node/sandbox';
 import type { NamedSandbox } from '@fwa/host-node/sandbox';
@@ -357,7 +357,7 @@ const scenarios: { readonly [name: string]: () => Promise<void> } = {
     const a = await openIn(shared.sandbox, join(place('project-a'), 'session'), scriptedProvider('anthropic', [reply(call('a0', 'read_file', { path: 'notes.txt' }), call('a1', 'write_file', { path: 'notes.txt', content: 'changed\n' })), reply(say('Changed.'))]).provider, turns);
     const b = await openIn(shared.sandbox, join(place('project-b'), 'session'), scriptedProvider('anthropic', []).provider, turns);
     try {
-      const scan = scanDirectory(source, a.config.project.import);
+      const scan = scanDirectory(source, a.config.project.import, hiddenPatterns(a.config.project.protectedPaths));
       if (!scan.ok) throw new Error(scan.error);
       const root = scan.value.root;
       const imported = await a.session.project.importFiles({ ...scan.value, source: root, read: async (path) => readListedFile(root, path) });

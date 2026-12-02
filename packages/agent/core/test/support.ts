@@ -164,6 +164,7 @@ export function parameters(overrides: Partial<AgentParameters> = {}): AgentParam
     memory: { kind: 'NoMemory' },
     turnSnapshots: { kind: 'Off' },
     retention: { keepRecent: 8, olderEveryMs: 3_600_000, maxBytes: 1_073_741_824 },
+    protection: { projectRoot: path('/workspace'), projectPaths: [], lineage: [role.name], selfCheckout: { kind: 'None' } },
     ...overrides,
   };
 }

@@ -233,7 +233,7 @@ test('an import and a rewind are spans of the session, and a refused rewind is a
   writeFileSync(join(source, 'README.md'), 'hello\n');
   const opened = await open(directory, exampleConfig({ ...DEFAULT_EXAMPLE, turnSnapshots: { kind: 'EachTurn' } }), scripted.provider);
   try {
-    const scan = scanDirectory(source, { maxFiles: 100, maxFileBytes: 1_000_000, maxTotalBytes: 1_000_000 });
+    const scan = scanDirectory(source, { maxFiles: 100, maxFileBytes: 1_000_000, maxTotalBytes: 1_000_000 }, []);
     assert.ok(scan.ok);
     const { root, entries, digest, bytes } = scan.value;
     assert.ok((await opened.session.project.importFiles({ source: root, entries, digest, bytes, read: async (path) => readListed(root, path) })).ok);

@@ -87,12 +87,12 @@ function snapshotted(reply: FsReply): { readonly sealed: LayerId; readonly opene
 let layer = root;
 const sealed: LayerId[] = [];
 for (let turn = 0; turn < 6; turn++) {
-  fs.handle({ kind: 'Write', layer, path: path(`/f${turn}`), content: textPayload(`v${turn}`), mode: 'Create', guard: { kind: 'Unguarded' } });
+  fs.handle({ kind: 'Write', layer, path: path(`/f${turn}`), content: textPayload(`v${turn}`), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
   const reply = snapshotted(fs.handle({ kind: 'Snapshot', layer, label: `turn ${turn}`, key: `turn-${turn}` }));
   sealed.push(reply.sealed);
   layer = reply.opened;
 }
-fs.handle({ kind: 'Write', layer, path: path('/f6'), content: textPayload('v6'), mode: 'Create', guard: { kind: 'Unguarded' } });
+fs.handle({ kind: 'Write', layer, path: path('/f6'), content: textPayload('v6'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
 writeSync(1, `${JSON.stringify({ layer, sealed })}\n`);
 
 armed = true;

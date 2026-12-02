@@ -38,7 +38,7 @@ const lookup: ToolDescriptor = {
 const prelude = generatePrelude([lookup]);
 
 let execCounter = 0;
-const EVERYTHING: ExecRequest['access'] = { readable: [path('/')], writable: [path('/workspace'), path('/.agent')] };
+const EVERYTHING: ExecRequest['access'] = { readable: [path('/')], writable: [path('/workspace'), path('/.agent')], protected: [] };
 function exec(layer: LayerId, program: ExecRequest['program'], limits: Partial<ExecRequest['limits']> = {}, access: ExecRequest['access'] = EVERYTHING): ExecRequest {
   return {
     execution: must(EffectId.parse(`main#${++execCounter}:exec`)),
@@ -65,7 +65,7 @@ test('the realm starts contained, creates its database and serves file operation
   assert.equal((await fs({ kind: 'MakeDirectory', layer: root, path: path('/workspace') })).kind, 'DirectoryMade');
   assert.equal((await fs({ kind: 'MakeDirectory', layer: root, path: path('/.agent') })).kind, 'DirectoryMade');
   assert.equal((await fs({ kind: 'MakeDirectory', layer: root, path: path('/.agent/site-packages') })).kind, 'DirectoryMade');
-  const written = await fs({ kind: 'Write', layer: root, path: path('/workspace/hello.txt'), content: textPayload('hello realm'), mode: 'Create', guard: { kind: 'Unguarded' } });
+  const written = await fs({ kind: 'Write', layer: root, path: path('/workspace/hello.txt'), content: textPayload('hello realm'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
   assert.equal(written.kind, 'Written');
   const read = await fs({ kind: 'Read', layer: root, path: path('/workspace/hello.txt'), range: { kind: 'Whole' } });
   assert.ok(read.kind === 'ReadDone');
@@ -185,8 +185,8 @@ test('L1: a Python program sees and writes only the paths its agent may', async 
   for (const directory of ['/workspace/pub', '/workspace/pub/out', '/workspace/private']) {
     assert.equal((await fs({ kind: 'MakeDirectory', layer: root, path: path(directory) })).kind, 'DirectoryMade');
   }
-  assert.equal((await fs({ kind: 'Write', layer: root, path: path('/workspace/pub/readme'), content: textPayload('public'), mode: 'Create', guard: { kind: 'Unguarded' } })).kind, 'Written');
-  assert.equal((await fs({ kind: 'Write', layer: root, path: path('/workspace/private/key'), content: textPayload('secret'), mode: 'Create', guard: { kind: 'Unguarded' } })).kind, 'Written');
+  assert.equal((await fs({ kind: 'Write', layer: root, path: path('/workspace/pub/readme'), content: textPayload('public'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
+  assert.equal((await fs({ kind: 'Write', layer: root, path: path('/workspace/private/key'), content: textPayload('secret'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
   const code = [
     'import os',
     'def attempt(run):',
@@ -203,7 +203,7 @@ test('L1: a Python program sees and writes only the paths its agent may', async 
     'print(attempt(lambda: os.remove("/workspace/pub/readme")))',
     'print(open("/workspace/pub/out/result", "w").write("made"))',
   ].join('\n');
-  const access = { readable: [path('/workspace/pub')], writable: [path('/workspace/pub/out')] };
+  const access = { readable: [path('/workspace/pub')], writable: [path('/workspace/pub/out')], protected: [] };
   const result = await workspace.exec(exec(root, { kind: 'Python', code }, {}, access), () => undefined);
   assert.deepEqual(result.end, { kind: 'Exited', code: 0 }, text(result.stderr));
   const lines = text(result.stdout).trim().split('\n');
@@ -290,7 +290,7 @@ test('the realm opens a workspace database larger than one read can hold, withou
   const first = await NodeWorkspace.open(workspaceOptions(other, prelude));
   try {
     assert.equal((await first.workspace.fs({ kind: 'MakeDirectory', layer: first.root, path: path('/workspace') })).kind, 'DirectoryMade');
-    const written = await first.workspace.fs({ kind: 'Write', layer: first.root, path: path('/workspace/kept.txt'), content: textPayload('kept'), mode: 'Create', guard: { kind: 'Unguarded' } });
+    const written = await first.workspace.fs({ kind: 'Write', layer: first.root, path: path('/workspace/kept.txt'), content: textPayload('kept'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
     assert.equal(written.kind, 'Written');
   } finally {
     await first.workspace.terminate();

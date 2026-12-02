@@ -33,7 +33,7 @@ const { fs, root } = WorkspaceFs.create({
   chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
 });
 
-fs.handle({ kind: 'Write', layer: root, path: path('/committed.txt'), content: textPayload('kept'), mode: 'Create', guard: { kind: 'Unguarded' } });
+fs.handle({ kind: 'Write', layer: root, path: path('/committed.txt'), content: textPayload('kept'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
 
 const view = fs.view(root);
 const large = new Uint8Array(3 * 1024 * 1024);

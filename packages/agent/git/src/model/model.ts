@@ -2,7 +2,7 @@
 // directory's record holds, and the decision a push rests on.
 
 import { describeFsError, err, none, ok, some } from '@fwa/core';
-import type { FsError, LayerId, Millis, Option, Result, Sha256, WorkspacePath } from '@fwa/core';
+import type { FsError, LayerId, Millis, Option, ProtectedZone, Result, Sha256, WorkspacePath } from '@fwa/core';
 import type { Identity, ObjectId, ObjectType, TreeError } from '../objects/objects.ts';
 import type { PackFailure, PackLimits } from '../pack/pack.ts';
 
@@ -100,7 +100,9 @@ export type GitRequest =
   | { readonly kind: 'Origin'; readonly layer: LayerId; readonly directory: WorkspacePath }
   /**
    * Make the commit to push, or find that there is none to make. `remoteBranch`
-   * is where the remote says the branch is now.
+   * is where the remote says the branch is now. A commit that would change a
+   * file in one of the `protected` zones is not made (18.4, 30.1): the
+   * filesystem refuses such a change, and this is the backstop.
    */
   | {
       readonly kind: 'Prepare';
@@ -112,6 +114,7 @@ export type GitRequest =
       readonly author: Identity;
       readonly at: Millis;
       readonly maxPackBytes: number;
+      readonly protected: readonly ProtectedZone[];
     }
   /** The remote took `commit`: it is what the directory is based on from now on. */
   | { readonly kind: 'Settle'; readonly layer: LayerId; readonly directory: WorkspacePath; readonly commit: ObjectId };

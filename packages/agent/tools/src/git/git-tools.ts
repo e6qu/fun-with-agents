@@ -12,7 +12,7 @@
 // every ref update goes in one request, so a rule cannot tell creating
 // `agent/x` from moving `main`.
 
-import { WorkspacePath, err, mayWrite, ok, programAccess, programSees, textPayload } from '@fwa/core';
+import { WorkspacePath, describeDenial, err, mayReplaceTree, mayWrite, ok, programAccess, programSees, textPayload } from '@fwa/core';
 import type { Result, ToolRunOutcome } from '@fwa/core';
 import { fields, string } from '@fwa/codec';
 import { agentTool, describe } from '../registry/definition.ts';
@@ -134,6 +134,9 @@ const gitFetch = agentTool<FetchInput, GitHost>(
     const directory = directoryOf(input.directory, call);
     if (!directory.ok) return failure(directory.error);
     if (!mayWrite(call.parameters, directory.value).ok) return failure({ kind: 'PathDenied', detail: `this role may not write ${directory.value}` });
+    // The commit's files are written sight unseen: none of them may land in a read-only zone (18.4, 30.1).
+    const tree = mayReplaceTree(call.parameters, directory.value);
+    if (!tree.ok) return failure({ kind: 'PathDenied', detail: `a file of the commit could land in a read-only zone beneath ${directory.value}: ${describeDenial(tree.error).replace(/^denied: /, '')}` });
     const settings = host.git.settings;
     const fetched = await fetchCommit(remoteContext(host, call), remote.value, input.ref, settings.fetchDepth);
     if (!fetched.ok) return failure(fetched.error);
@@ -216,6 +219,7 @@ const gitPush = agentTool<PushInput, GitHost>(
       author: settings.identity,
       at: call.at,
       maxPackBytes: settings.maxPackBytes,
+      protected: programAccess(call.parameters).protected,
     });
     if (prepared.kind === 'GitFailed') return failure(prepared.failure);
     const where = `branch ${input.branch} of ${formatRemote(remote.value)}`;

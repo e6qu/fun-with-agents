@@ -21,6 +21,7 @@ import {
   OCTET_STREAM,
   ok,
   LayerId,
+  protectedChange,
   some,
   TEXT_PLAIN,
   WorkspacePath,
@@ -40,6 +41,7 @@ import type {
   WriteGuard,
   Millis,
   Option,
+  ProtectedZone,
   ReadRange,
   Result,
   Sha256,
@@ -746,6 +748,9 @@ export class WorkspaceFs {
         const guarded = this.guarded(chain.value, path, request.guard);
         if (!guarded.ok) return guarded;
         const found = this.find(chain.value, path);
+        // 18.4, 30.1: where a zone lets the agent only add files, one that is there is not written.
+        const zoned = protectedChange(request.protected, path, found.kind === 'Present' ? 'File' : 'NewFile');
+        if (zoned.kind === 'Some') return err({ kind: 'ProtectedPath', ...zoned.value });
         let previous: Option<PreviousFile> = none;
         if (found.kind === 'Present') {
           if (found.node.kind === 'Directory') return err({ kind: 'NotAFile', path });
@@ -834,12 +839,16 @@ export class WorkspaceFs {
       case 'Remove': {
         const chain = this.writableChain(request.layer);
         if (!chain.ok) return chain;
+        const guarded = this.outsideZones(chain.value, request.protected, request.path, request.path);
+        if (!guarded.ok) return guarded;
         const changes = this.remove(chain.value, request.path, request.recursive);
         return changes.ok ? ok({ kind: 'Removed', changes: changes.value }) : changes;
       }
       case 'Move': {
         const chain = this.writableChain(request.layer);
         if (!chain.ok) return chain;
+        const guarded = this.outsideZones(chain.value, request.protected, request.from, request.to);
+        if (!guarded.ok) return guarded;
         const changes = this.move(chain.value, request.from, request.to, 'Refuse');
         return changes.ok ? ok({ kind: 'Moved', changes: changes.value }) : changes;
       }
@@ -1632,6 +1641,30 @@ export class WorkspaceFs {
   }
 
   /** Everything beneath a directory, each directory before its contents. */
+  /**
+   * Whether removing or moving `from` (to `to`; the same path for a removal)
+   * leaves every read-only zone alone (18.4, 30.1): no file there, or beneath it
+   * when it is a directory, is in a zone, where it is or where it would go.
+   */
+  private outsideZones(chain: Chain, zones: readonly ProtectedZone[], from: WorkspacePath, to: WorkspacePath): FsResult<true> {
+    if (zones.length === 0) return ok(true);
+    const found = this.find(chain, from);
+    const files: WorkspacePath[] = [];
+    if (found.kind === 'Absent' || found.node.kind === 'File') files.push(from);
+    else for (const entry of this.walk(chain, from)) if (entry.node.kind === 'File') files.push(entry.path);
+    for (const file of files) {
+      const left = protectedChange(zones, file, 'File');
+      if (left.kind === 'Some') return err({ kind: 'ProtectedPath', ...left.value });
+      // A move never replaces a file (it is refused when one is at `to`), so where a file goes no file is.
+      const moved = rebasePath(file, from, to);
+      if (moved.kind === 'Some' && moved.value !== file) {
+        const arrived = protectedChange(zones, moved.value, this.find(chain, moved.value).kind === 'Present' ? 'File' : 'NewFile');
+        if (arrived.kind === 'Some') return err({ kind: 'ProtectedPath', ...arrived.value });
+      }
+    }
+    return ok(true);
+  }
+
   private *walk(chain: Chain, directory: WorkspacePath): Generator<VisibleEntry<StoredHash>> {
     for (const child of this.children(chain, directory)) {
       yield child;

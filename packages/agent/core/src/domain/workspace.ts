@@ -5,6 +5,7 @@
 import type { Count, EventSeq, ExecutionId, LayerId, Millis, Sha256, WorkspacePath } from '../base/brand.ts';
 import type { Payload } from '../base/payload.ts';
 import type { NonEmptyArray, Option } from '../base/result.ts';
+import type { ProtectedChange, ProtectedZone } from '../control/protected-zones.ts';
 import type { FilePatch } from './patch.ts';
 
 export type EntryKind = 'File' | 'Directory';
@@ -86,12 +87,18 @@ export type SnapshotState =
  */
 export type FsRequest =
   | { readonly kind: 'Read'; readonly layer: LayerId; readonly path: WorkspacePath; readonly range: ReadRange }
+  /**
+   * `protected`: the read-only zones of the agent that asks (18.4, 30.1). A
+   * file where a zone lets the agent only add files is written only when none
+   * is there; policy cannot see whether one is, the workspace can.
+   */
   | {
       readonly kind: 'Write';
       readonly layer: LayerId;
       readonly path: WorkspacePath;
       readonly content: Payload;
       readonly mode: WriteMode;
+      readonly protected: readonly ProtectedZone[];
       readonly guard: WriteGuard;
     }
   | {
@@ -118,8 +125,14 @@ export type FsRequest =
     }
   | { readonly kind: 'Stat'; readonly layer: LayerId; readonly path: WorkspacePath }
   | { readonly kind: 'MakeDirectory'; readonly layer: LayerId; readonly path: WorkspacePath }
-  | { readonly kind: 'Remove'; readonly layer: LayerId; readonly path: WorkspacePath; readonly recursive: boolean }
-  | { readonly kind: 'Move'; readonly layer: LayerId; readonly from: WorkspacePath; readonly to: WorkspacePath }
+  /**
+   * `protected`: the read-only zones of the agent that asks (18.4, 30.1). A
+   * directory removed or moved whole is refused when any file it holds, where
+   * it is or where it would go, is in one. Policy cannot see what a directory
+   * holds; the workspace can.
+   */
+  | { readonly kind: 'Remove'; readonly layer: LayerId; readonly path: WorkspacePath; readonly recursive: boolean; readonly protected: readonly ProtectedZone[] }
+  | { readonly kind: 'Move'; readonly layer: LayerId; readonly from: WorkspacePath; readonly to: WorkspacePath; readonly protected: readonly ProtectedZone[] }
   /** Seals `layer` and opens a new writable layer on top of it. */
   | { readonly kind: 'Snapshot'; readonly layer: LayerId; readonly label: string; readonly key: string }
   /**
@@ -178,6 +191,8 @@ export type FsError =
   | { readonly kind: 'InvalidRange'; readonly detail: string }
   | { readonly kind: 'MergeConflict'; readonly paths: NonEmptyArray<WorkspacePath> }
   | { readonly kind: 'ReadOnlyMount'; readonly path: WorkspacePath }
+  /** A file in a read-only zone (18.4, 30.1) would be removed or moved. */
+  | ({ readonly kind: 'ProtectedPath' } & ProtectedChange)
   /** PJ5: the file exists and the agent has not read it in its layer. */
   | { readonly kind: 'NotReadBeforeWrite'; readonly path: WorkspacePath }
   /** PJ5: the file is no longer what the agent read, or last wrote. */
@@ -297,10 +312,15 @@ export interface ExecRequest {
   readonly access: ProgramAccess;
 }
 
-/** Path prefixes a program may read and may write. A path under no prefix does not exist for it, or cannot be changed. */
+/**
+ * Path prefixes a program may read and may write. A path under no prefix does
+ * not exist for it, or cannot be changed. Inside `protected`, nothing can be
+ * changed either, whatever `writable` says (18.4, 30.1).
+ */
 export interface ProgramAccess {
   readonly readable: readonly WorkspacePath[];
   readonly writable: readonly WorkspacePath[];
+  readonly protected: readonly ProtectedZone[];
 }
 
 /**

@@ -4,7 +4,7 @@
 // part of it and are out of the agent's reach: nothing in the core's closed
 // sets of messages, effects or tools carries a change to them (L3).
 
-import { IMAGE_MEDIA_TYPES, WorkspacePath, err, instructionFilePaths, isInstructionFileName, ok } from '@fwa/core';
+import { IMAGE_MEDIA_TYPES, WorkspacePath, err, instructionFilePaths, isInstructionFileName, none, ok, patternProblem, some } from '@fwa/core';
 import type {
   InstructionFiles,
   PromptTemplates,
@@ -46,6 +46,9 @@ import type {
   ToolSource,
   ToolSourceStyle,
   ActorId,
+  ProjectProtectedPath,
+  ProtectedRoles,
+  ProtectionParameters,
   Retention,
   TurnSnapshots,
 } from '@fwa/core';
@@ -54,7 +57,7 @@ import type { QueryInput } from '@fwa/facts/pure';
 import { MEMORY_TOOL_NAMES } from '@fwa/tools';
 import { identityCodec, identityProblem } from '@fwa/git';
 import type { Identity as CommitIdentity } from '@fwa/git';
-import { SELF_IMPROVEMENT_TOOL_NAMES, checkRepositoryRules, selfImprovementToolNames } from '@fwa/self';
+import { AGENT_WRITABLE, PROTECTED_PATHS, SELF_IMPROVEMENT_TOOL_NAMES, checkRepositoryRules, checkoutLists, selfImprovementToolNames } from '@fwa/self';
 import type { ReviewAspect } from '@fwa/self';
 import { fields, integer, list, nonEmptyList, oneOf, parseJson, refine, string, tagged, wire } from '@fwa/codec';
 import type { Codec, FieldCodecs, ParseError } from '@fwa/codec';
@@ -445,6 +448,14 @@ export interface ProjectConfig {
   readonly retention: Retention;
   /** The bounds of `fwa import` (30.1): more files, a larger file, or more bytes in all, and the import is refused. */
   readonly import: { readonly maxFiles: Count; readonly maxFileBytes: Count; readonly maxTotalBytes: Count };
+  /**
+   * The project's protected paths (30.1), relative to the working directory:
+   * the user's choice, per project. Nothing is protected unless listed here.
+   * `ReadOnly`: no tool or program of an agent the entry's roles name may
+   * change the file. `Hidden`: `fwa import` leaves the file out and `fwa export`
+   * never touches it; it is for every role.
+   */
+  readonly protectedPaths: readonly ProjectProtectedPath[];
 }
 
 /** What `fwa relay` takes: the egress settings, the browser settings, and where the relay's own signals go. */
@@ -769,6 +780,13 @@ const projectFields: FieldCodecs<ProjectSettings> = {
     turnSnapshots,
     retention,
     import: fields({ maxFiles: wire.count, maxFileBytes: wire.count, maxTotalBytes: wire.count }),
+    protectedPaths: list(
+      fields<ProjectProtectedPath>({
+        pattern: string,
+        effect: oneOf(['ReadOnly', 'Hidden']),
+        roles: tagged<ProtectedRoles, 'kind'>('kind', { All: {}, Only: { names: nonEmptyList(wire.roleName) } }),
+      }),
+    ),
   }),
 };
 
@@ -941,11 +959,33 @@ function checkDelegatedEgress(config: Config): readonly string[] {
  * Checks that cannot be expressed by the shape alone. `manifest` is the host's
  * own tool list (P7); the tools of MCP servers are named by the configuration itself.
  */
-/** The instruction files are found by rules that give each file once (30.2). */
-function checkProject(config: Config): readonly string[] {
-  const files = config.instructionFiles;
-  if (files.kind === 'None') return [];
+/** The project's protected paths (30.1): usable patterns, roles that exist, and a hidden file hidden from every role. */
+function checkProtectedPaths(config: Config): readonly string[] {
   const problems: string[] = [];
+  const roles = config.roles.map((role) => role.name);
+  const seen = new Set<string>();
+  for (const entry of config.project.protectedPaths) {
+    const at = `project.protectedPaths "${entry.pattern}"`;
+    const problem = patternProblem(entry.pattern);
+    if (problem !== undefined) problems.push(`${at}: ${problem}`);
+    if (seen.has(entry.pattern)) problems.push(`${at} is listed twice`);
+    seen.add(entry.pattern);
+    if (entry.roles.kind === 'All') continue;
+    // A hidden file is never in the workspace at all, so it cannot be there for some roles and not for others.
+    if (entry.effect === 'Hidden') problems.push(`${at} is Hidden for some roles only: a Hidden file is left out of the workspace for every agent, so its roles must be { "kind": "All" }`);
+    for (const name of entry.roles.names) {
+      if (!roles.includes(name)) problems.push(`${at} names role "${name}", which is not in the role catalogue`);
+    }
+  }
+  return problems;
+}
+
+/** The project's protected paths are usable, and the instruction files are found by rules that give each file once (30.1, 30.2). */
+function checkProject(config: Config): readonly string[] {
+  const protectedPaths = checkProtectedPaths(config);
+  const files = config.instructionFiles;
+  if (files.kind === 'None') return protectedPaths;
+  const problems: string[] = [...protectedPaths];
   const names = new Set<string>();
   for (const name of files.names) {
     if (names.has(name)) problems.push(`instructionFiles names "${name}" twice`);
@@ -1309,5 +1349,20 @@ export function agentParameters(config: Config, manifest: readonly ToolDescripto
     memory: config.memory,
     turnSnapshots: config.project.turnSnapshots,
     retention: config.project.retention,
+    protection: protectionParameters(config, placement.role.name),
+  };
+}
+
+/**
+ * What a root agent may not change (18.4, 30.1): the project's protected paths,
+ * and in `propose` mode every path of a proposal checkout that is not on the
+ * agent-writable list. A child adds its own role to `lineage` (L4).
+ */
+export function protectionParameters(config: Config, role: RoleName): ProtectionParameters {
+  return {
+    projectRoot: config.workingDirectory,
+    projectPaths: config.project.protectedPaths,
+    lineage: [role],
+    selfCheckout: config.selfImprovement.mode === 'propose' ? some({ root: config.selfImprovement.repository.checkout, ...checkoutLists(AGENT_WRITABLE, PROTECTED_PATHS) }) : none,
   };
 }

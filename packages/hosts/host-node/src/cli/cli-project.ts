@@ -8,8 +8,8 @@ import process from 'node:process';
 import { textOf, unifiedHunks } from '@fwa/core';
 import type { FileChange, Option } from '@fwa/core';
 import type { FilePair, TurnView } from '@fwa/runtime';
-import { exportPatch, exportTo } from '../project/export.ts';
-import { readListed, scanDirectory } from '../project/scan.ts';
+import { exportGuard, exportPatch, exportTo } from '../project/export.ts';
+import { hiddenPatterns, readListed, scanDirectory } from '../project/scan.ts';
 import type { NodeSession } from '../session/open-session.ts';
 
 /** What one of these commands was asked to do, its arguments checked. */
@@ -91,10 +91,11 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
   await opened.session.settled();
   switch (command.kind) {
     case 'Import': {
-      const scanned = scanDirectory(command.from, opened.config.project.import);
+      const scanned = scanDirectory(command.from, opened.config.project.import, hiddenPatterns(opened.config.project.protectedPaths));
       if (!scanned.ok) return failed(`nothing was imported: ${scanned.error}`);
-      const { root, entries, digest, bytes, skipped } = scanned.value;
+      const { root, entries, digest, bytes, skipped, hidden } = scanned.value;
       for (const left of skipped) process.stderr.write(`# left out: ${left}\n`);
+      for (const left of hidden) process.stderr.write(`# left out, hidden by project.protectedPaths: ${left}\n`);
       const imported = await project.importFiles({ source: root, entries, digest, bytes, read: async (path) => readListed(root, path) });
       if (!imported.ok) return failed(imported.error);
       process.stdout.write(`imported ${imported.value.files} files (${imported.value.bytes} bytes) from ${root} into ${opened.config.workingDirectory}; sha256 of the list of files ${digest}\n`);
@@ -128,15 +129,17 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
       return 0;
     }
     case 'ExportPatch': {
-      const written = await exportPatch(project, command.file);
+      const written = await exportPatch(project, command.file, exportGuard(opened.config.project.protectedPaths));
       if (!written.ok) return failed(written.error);
-      process.stdout.write(`wrote the changes to ${written.value} files to ${command.file}\n`);
+      for (const left of written.value.hidden) process.stderr.write(`# left out, hidden by project.protectedPaths: ${left}\n`);
+      process.stdout.write(`wrote the changes to ${written.value.files} files to ${command.file}\n`);
       return 0;
     }
     case 'ExportTo': {
-      const written = await exportTo(project, command.directory, opened.config.project.import);
+      const written = await exportTo(project, command.directory, opened.config.project.import, exportGuard(opened.config.project.protectedPaths));
       if (!written.ok) return failed(written.error);
-      process.stdout.write(`wrote the changes to ${written.value} files into ${command.directory}\n`);
+      for (const left of written.value.hidden) process.stderr.write(`# left out, hidden by project.protectedPaths: ${left}\n`);
+      process.stdout.write(`wrote the changes to ${written.value.files} files into ${command.directory}\n`);
       return 0;
     }
     case 'Turns': {

@@ -9,6 +9,7 @@ import type { ModelRef } from '../agent/model.ts';
 import type { TaskInput } from '../agent/protocol.ts';
 import type { ToolDescriptor, ToolSourceStyle } from './tools.ts';
 import type { ProcessLimits, Retention } from './workspace.ts';
+import type { ProtectionParameters } from '../control/protected-zones.ts';
 import { WorkspacePath as WorkspacePathBrand } from '../base/brand.ts';
 import { err, none, ok, some } from '../base/result.ts';
 import type { Option, Result } from '../base/result.ts';
@@ -200,6 +201,8 @@ export interface AgentParameters {
   readonly turnSnapshots: TurnSnapshots;
   /** How the workspace thins and bounds the turn snapshots it keeps (6.3). */
   readonly retention: Retention;
+  /** What no tool and no program of this agent may change, whatever its role's paths allow (18.4, 30.1). */
+  readonly protection: ProtectionParameters;
 }
 
 /**
@@ -277,5 +280,7 @@ export function childParameters(
     // MA16: which model serves a role is configuration alone.
     model: role.value.model,
   };
-  return ok({ ...parent, self: child, task: { kind: 'Delegated', parent: reportTo, brief, depth, inputs }, role: narrowed, layer });
+  // An entry for any role above the child still binds it: a child never writes what an ancestor could not.
+  const protection = { ...parent.protection, lineage: [...parent.protection.lineage, narrowed.name] };
+  return ok({ ...parent, self: child, task: { kind: 'Delegated', parent: reportTo, brief, depth, inputs }, role: narrowed, layer, protection });
 }

@@ -46,7 +46,7 @@ async function write(layer: LayerId, file: string, text: string): Promise<void> 
     const made = await workspace.fs({ kind: 'MakeDirectory', layer, path: ancestor });
     assert.ok(made.kind === 'DirectoryMade' || (made.kind === 'FsFailed' && made.error.kind === 'AlreadyExists'), JSON.stringify(made));
   }
-  const written = await workspace.fs({ kind: 'Write', layer, path: path(file), content: textPayload(text), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } });
+  const written = await workspace.fs({ kind: 'Write', layer, path: path(file), content: textPayload(text), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
   assert.equal(written.kind, 'Written');
 }
 
@@ -58,7 +58,7 @@ function request(language: IndexedLanguage, files: readonly string[], limits: Pr
     layer: root,
     cwd: path('/workspace'),
     program: { kind: 'Index', language, files: files.map(path), within: none },
-    access: { readable: readable.map(path), writable: [] },
+    access: { readable: readable.map(path), writable: [], protected: [] },
     limits,
     seed: { time: must(Millis.parse(1_700_000_000_000)), random: 1 },
   };
@@ -351,7 +351,7 @@ test('a program that asks for an index gets it while it waits; one that did not 
         layer: root,
         cwd: path('/workspace'),
         program: { kind: 'JavaScript', code: 'return await tools.lookup({ q: "x" });' },
-        access: { readable: [path('/')], writable: [] },
+        access: { readable: [path('/')], writable: [], protected: [] },
         limits: ROOMY,
         seed: { time: must(Millis.parse(1_700_000_000_000)), random: 1 },
       },

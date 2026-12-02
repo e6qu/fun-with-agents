@@ -1326,7 +1326,79 @@
       "maxFiles": 10000,
       "maxFileBytes": 16777216,
       "maxTotalBytes": 268435456
-    }
+    },
+    "protectedPaths": [
+      {
+        "pattern": "CODEOWNERS",
+        "effect": "ReadOnly",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": ".github/CODEOWNERS",
+        "effect": "ReadOnly",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "docs/CODEOWNERS",
+        "effect": "ReadOnly",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/.env",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/.env.*",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/*.pem",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/*.key",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/id_rsa*",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/.npmrc",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/.pypirc",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      }
+    ]
   },
   "instructionFiles": {
     "kind": "WalkUp",

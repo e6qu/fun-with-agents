@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { HostName, hashText, textPayload } from '@fwa/core';
-import type { AgentEvent, AgentMessage, Denial, FsReply, HookAnswer, HookDefinition, Program } from '@fwa/core';
+import type { AgentEvent, AgentMessage, Denial, FsReply, HookAnswer, HookDefinition, Program, ToolInvocation } from '@fwa/core';
 import type { Codec } from '../src/index.ts';
 import { parseJson, wire } from '../src/index.ts';
 import { Driver, count, effect, hookAt, lookup, must, parameters, path, read, roleName, statted, text, tool, use, write } from '../../core/test/support.ts';
@@ -274,7 +274,6 @@ test('X16, 26.4: a checkpoint written at event version 2 loads with no hooks bes
   const { asides: _asides, ...olderState } = current.state;
   const older = JSON.stringify({ ...current, state: olderState });
   assert.ok(!parseJson(wire.agentEvent, older).ok, 'the version 2 text does not parse as version 3');
-  assert.equal(wire.EVENT_SCHEMA_VERSION, 6);
   const upgrade = (text: string): string => wire.upgradedEventText(text, 2);
   const upgraded = parseJson(wire.agentEvent, upgrade(older));
   assert.ok(upgraded.ok);
@@ -297,6 +296,44 @@ test('X16, 30.4: a checkpoint written at event version 3 loads with its own turn
   assert.deepEqual(upgraded.value, { ...checkpoint, state: { ...checkpoint.state, snapshotTurn: checkpoint.state.counters.userTurns } });
   const other = wire.agentEvent.encode(driver.log[0]!);
   assert.equal(upgrade(other), other);
+});
+
+/** `value` with every `protected` field taken out: what version 6 logged. */
+function withoutZones(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutZones);
+  if (typeof value !== 'object' || value === null) return value;
+  const out: { [key: string]: unknown } = {};
+  for (const [key, item] of Object.entries(value)) if (key !== 'protected') out[key] = withoutZones(item);
+  return out;
+}
+
+test('X16, 18.4, 30.1: what version 6 logged, a write with its read guard among it, loads at version 7 with no read-only zones on a program\'s access, a write or a removal, and a waiting request is upgraded however old', () => {
+  assert.equal(wire.EVENT_SCHEMA_VERSION, 7);
+  const calls: readonly ToolInvocation[] = [
+    { kind: 'Exec', tool: tool('run_code'), program: { kind: 'JavaScript', code: '1' } },
+    { kind: 'File', tool: tool('write_file'), op: { kind: 'Remove', path: path('/workspace/old'), recursive: true } },
+    { kind: 'File', tool: tool('write_file'), op: { kind: 'Write', path: path('/workspace/new'), content: textPayload('x'), mode: 'CreateOrOverwrite' } },
+  ];
+  for (const call of calls) {
+    const driver = new Driver(parameters());
+    driver.user('go');
+    driver.reply([use('c1', call)]);
+    // The log holds the call as the model made it; the zones are on the request the agent makes of it.
+    assert.ok(driver.log.some((event) => event.kind === 'tool_call' && event.invocation.kind === call.kind), `${call.kind}: the log holds the call`);
+    for (const event of driver.log) {
+      const current = wire.agentEvent.encode(event);
+      assert.equal(wire.upgradedEventText(JSON.stringify(withoutZones(JSON.parse(current))), 6), current, event.kind);
+    }
+    // The request itself waits in the outbox, which has no version.
+    const request = driver.last('WorkspaceOp');
+    const current = wire.effect.encode(request);
+    const older = JSON.stringify(withoutZones(JSON.parse(current)));
+    assert.notEqual(older, current, call.kind);
+    if (call.kind === 'File' && call.op.kind === 'Write') assert.ok(older.includes('"guard":{"kind":"'), 'a version 6 write carries its read guard');
+    assert.ok(!parseJson(wire.effect, older).ok, 'the version 6 text does not parse as version 7');
+    assert.deepEqual(parseJson(wire.effect, wire.upgradedEffectText(older)), { ok: true, value: request });
+    assert.equal(wire.upgradedEffectText(current), current, 'a current effect is left as it is');
+  }
 });
 
 test('X16, 30.4: a checkpoint written at event version 5 loads with no turn snapshot taken yet, so Interval snapshots its next turn', () => {
