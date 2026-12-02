@@ -1470,3 +1470,13 @@ platform's limits, the upload size below) is later work.
 A deployment of the Cloudflare host to an account (out of this pull request's scope);
 programs on the wasmtime host; an evaluation run on a real model at the configured run
 count (one spot check was made once per task).
+
+Designed on 2026-12-02 and not built yet: running without asking stated as a rule
+(3.17, D50) with `fwa policy` and `fwa sandbox verify`; the hooks of 26.4 (more points,
+matchers, argument rewriting, command hooks in the realm, the hooks file); packages in
+component directories (D53); the entry points of section 29 (`fwa rpc`, `run --events
+jsonl`, `fwa acp`, pi's RPC dialect, `fwa mcp serve`, `fwa egress serve`, export to pi);
+section 30 (import, diff and export, instructions, skills and templates, images,
+`apply_patch`, `typecheck`, read before write, rewind, goals, structured output and exit
+codes, chat parity, notifications); observability (31); the design system, themes,
+accessibility and agents UI (32); and the Pages site.

@@ -283,10 +283,10 @@ from the milestone that delivers the component it measures.
 | R5 | A detected loop is handled in two declared stages: at the first threshold the agent is told which pattern was found; at the second it stops with `Stopped(LoopDetected)` naming the pattern. Both are events. |
 | R6 | Loop checks cover: identical calls with identical results, repeating cycles of calls, turns with no progress, the same failure repeated, edits that revert to earlier content, and repeated identical spawns. |
 | H1 | Hooks are declared in the sandbox parameters by the deployer. The agent cannot add, change, disable or see the source of a hook. |
-| H2 | A hook is a pure function from a typed hook event to a verdict: `Allow`, `Deny` with a reason, or `AddContext` with text. It cannot change arguments or results. |
-| H3 | Hooks run in QuickJS on the agent side with no capabilities and a deadline. |
+| H2 | A hook is a pure function from a typed hook event to a verdict: `Allow`, `Deny` with a reason, or `AddContext` with text. It cannot change results. Only a program hook before a tool call may change its arguments (D51, 26.4). |
+| H3 | Program hooks run in QuickJS on the agent side with no capabilities and a deadline. Command hooks run in the sandbox's realm under the role's policy and limits, never on the host (D52). |
 | H4 | A hook that fails, times out or returns something that does not parse is reported. At a point before an action it counts as `Deny`. At a point after an action, where nothing remains to deny, it stops the agent with `Stopped(HookFailed)`. |
-| H5 | Hook points: session start, before and after a model call, before and after a tool call, before and after an egress request, before a spawn, before compaction, on loop detection, and before stopping. |
+| H5 | Hook points: session start, before and after a model call, before and after a tool call, before and after an egress request, before a spawn, before and after compaction, on loop detection, before stopping, when a user message is submitted, when a subagent stops, when the session ends, and on a notification (26.4). |
 | H6 | A hook at the stopping point may deny completion, which returns its reason to the agent. The number of such denials is bounded like any other turn (R1). |
 | H7 | Every hook verdict is an event naming the hook, the point and the verdict. |
 
@@ -307,6 +307,62 @@ the agent uses one. These requirements were added at the owner's request.
 | DM7 | A model-judged acceptance check may be put to the decision model first. A decided answer settles the check and the judge model is not asked; otherwise the judge model decides as without a decision model. The result says which decided. MA13 is unchanged. |
 | DM8 | Every decision point has a mode. `Shadow`: the question is asked and recorded, and the agent does exactly what it would have done without it. `Act`: the answer is followed. |
 | DM9 | Every decision is an event holding the point, the probabilities, the outcome, the mode, the tokens, the cost and the time, enough to fit thresholds again from the log. Its tokens and cost count against the bounds of the agent it was asked for, and are also reported apart. |
+
+### 3.17 Running without asking
+
+| ID | Requirement |
+|---|---|
+| Y1 | The agent always runs without asking a person (owner, 2026-12-02: "yolo" mode). There are no permission prompts, no approval mode, no "auto" mode and no setting that adds one, on any host or entry point (D50). |
+| Y2 | What replaces approval is stated where the user can read it: `fwa policy` prints the effective grants of every role from the configuration, and every denial names the rule or the missing grant that caused it. |
+| Y3 | Every entry point (CLI, server, MCP server, ACP, RPC, the egress proxy on its own) keeps the containment boundary of section 11 and has a containment test. |
+
+### 3.18 Modularity and interoperability
+
+| ID | Requirement |
+|---|---|
+| I1 | The parts are separable: the pure core, the sandbox, the egress proxy, each provider, each host, the decision service client, hooks, tools and the UI each have a documented seam (a port or a protocol) and can be used without the rest (section 29). |
+| I2 | Packages are grouped in directories by component; package names do not change (D53). |
+| I3 | The sandbox and its tools can be served to another agent as an MCP server over stdio, at the latest MCP revision; the MCP client speaks the same revision. |
+| I4 | The agent can be driven by other programs: the client protocol over stdio (`fwa rpc`), a JSON lines event stream from `run`, an ACP agent (`fwa acp`), and pi's RPC dialect. A session can be exported to pi's session format. |
+| I5 | The egress proxy can run on its own as a reverse proxy for another agent (pi, Claude Code), with its rules, secrets, scanning, redaction and budgets. Its documentation says plainly that it does not contain the other agent's own tools. |
+| I6 | Another loop can drive the core: a tested example uses `makeAgent` from a loop that is not ours. |
+
+### 3.19 Observability
+
+| ID | Requirement |
+|---|---|
+| OB1 | Every component writes a structured log (JSON lines): time, level, component, message, and correlation ids (session, actor, turn, tool call, egress request, realm run). The browser and Cloudflare hosts use their consoles with the same fields. |
+| OB2 | Traces and metrics follow the OpenTelemetry data model. W3C trace context crosses every boundary: session to model call to egress request; tool call to realm run to sandbox process; server request to session; workflow to its node agents. |
+| OB3 | Metrics cover tokens, cost, latency, tool calls by outcome, realm runs, egress requests and denials, budget use, queue depth and memory. |
+| OB4 | Signals are written locally as OTLP JSON lines files. Telemetry makes no network requests; a collector may ship the files on. |
+| OB5 | The observability settings are required, like every setting. No secret appears in any signal; egress redaction applies to all of them. |
+| OB6 | The pure core does not log: it emits events, and the shell turns them into signals. `fwa logs`, `fwa traces` and `fwa metrics` read and filter them, and the web UI shows them. |
+
+### 3.20 The web UI
+
+| ID | Requirement |
+|---|---|
+| UI1 | The UI is built on a design system of tokens and components, shown in Storybook. |
+| UI2 | It conforms to WCAG 2.2 level AA and uses WAI-ARIA 1.2 patterns. Tests run axe-core and keyboard and focus checks in a real browser. |
+| UI3 | It has a light and a dark theme, both meeting AA contrast. The default follows the system setting, live; a toggle chooses light, dark or system and is remembered per browser; the page works when storage is unavailable; no theme flashes on load. |
+| UI4 | Every agent of a session (the main agent, subagents, workflow nodes, judges) is visible as a tree with live status, brief, result, conversation, tool calls, cost and budget use, and its workspace layer. A person can send a message and cancel; nothing in the UI widens sandbox parameters. |
+| UI5 | A workflow is shown as its graph, with node states, edges and their payloads, and a way into each node's agent. |
+| UI6 | A person can move between the conversation graph, workflow graphs, agents and conversations: links both ways, a path back to the root, a URL per agent and conversation with working back and forward, keyboard navigation of trees and graphs, and jump-to search. |
+| UI7 | The UI shows logs, traces and metrics (OB6). |
+
+### 3.21 Working on a project
+
+| ID | Requirement |
+|---|---|
+| PJ1 | A local directory enters a session's workspace and leaves it only by the CLI, on the user's command: `fwa import`, `fwa diff`, `fwa export`. The agent never reads or writes the host's files. |
+| PJ2 | Project instructions (AGENTS.md, CLAUDE.md), Agent Skills (SKILL.md) and prompt templates are named in configuration. Nothing is discovered unless configuration says where to look. A skill's `allowed-tools` can only narrow a role's policy. |
+| PJ3 | The agent reads images given by the user or read from the workspace, with both providers. |
+| PJ4 | `apply_patch` applies a multi-file unified diff atomically in one layer. A `typecheck` tool runs the TypeScript compiler in the realm. |
+| PJ5 | An edit or write to an existing file is refused when the agent has not read it in its layer, or the file changed since it was read. |
+| PJ6 | The user can rewind a session to any earlier turn, seeing the diff of each turn, built on workspace layers. |
+| PJ7 | A root session can be given a goal: it keeps working until the brief's acceptance checks and judge pass, within its bounds. |
+| PJ8 | For unattended runs, `run` can be asked for output that conforms to a JSON Schema, and it exits with a distinct code for each reason a run stops. |
+| PJ9 | The CLI has chat parity with other coding agents: steer while a turn runs, stop, follow-up, switch model, a cost line per turn, named sessions, fork, and piped input. It can notify the user when a turn ends. |
 
 ## 4. Decisions
 
@@ -358,9 +414,17 @@ the agent uses one. These requirements were added at the owner's request.
 | D44 | Sandbox parameters are fixed at start and unreachable by the agent. | An unattended agent that could loosen its own limits would have no limits. |
 | D45 | Loop detection is a pure function over the event log, in the core. | Deterministic, testable without a host, and replayable from a bug record. |
 | D46 | Warn once, then stop. No third stage, and no automatic change of model or strategy. | A declared response instead of an improvised one; a loop the agent cannot leave after being told is not going to resolve itself. |
-| D47 | Hooks are pure functions run in QuickJS with no capabilities, and a failing hook denies. | A hook that could perform effects would be a second, unlogged agent; a hook that failed open would be no protection. |
+| D47 | Hooks are pure functions run in QuickJS with no capabilities, and a failing hook denies. | A hook that could perform effects would be a second, unlogged agent; a hook that failed open would be no protection. Command hooks (D52) are effects in the realm, not program hooks, and are recorded like any program run. |
 | D48 | A decision model is not a model provider, and is reached with one plain HTTPS request through the egress proxy, with no vendor library (section 27). | It writes no text and chooses no model, so the rule that only Claude and OpenAI provide models through their official SDKs is not touched. Its format is one request that open servers also speak, and a library would open its own connection where the proxy must be the only way out. |
 | D49 | On Node and Deno a session can be allocated to a named sandbox: a long-lived process that owns one realm and one database, reached over a Unix-domain socket in a directory only its user can enter. The sessions in it share one working tree, like terminals on one machine. Without one, a session has a sandbox of its own, made and ended with it. | The owner's decision (2026-12-01): by default a session uses its own sandbox, and the user can allocate sessions to sandboxes as they wish. A coding environment must be usable: several sessions working on one project need to see each other's files at once. |
+| D50 | No permission, approval or "auto" mode, in any host or entry point. The agent always runs without asking (Y1). | The owner's decision (2026-12-02): the agent runs in the sandbox, so containment, the egress proxy, sandbox parameters it cannot change, policy, budgets and hooks replace approval (D40, 25.1). An ACP client is never sent a permission request. |
+| D51 | A program hook before a tool call may rewrite the call's arguments. The rewrite is checked again against the tool's schema, the policy and the hooks after it, and both versions are recorded. Decision hooks still cannot change arguments (DM4). | The owner's decision (2026-12-02), for parity with other harnesses, which let a hook normalise or narrow a call. The hook stays a pure function the deployer wrote and the agent cannot see, so the call is as reproducible as before. This replaces the last sentence of H2 for program hooks. |
+| D52 | A command hook runs a command in the sandbox's realm, never on the host, under the role's policy and the realm's limits, and is recorded like any program run. Program hooks keep no capabilities. | The owner's decision (2026-12-02): a formatter after an edit or the tests before stopping are the common uses of hooks elsewhere. Their side effects stay in a workspace layer, which is already contained, recorded and reversible. This narrows D47 to program hooks. Hooks on the host were refused, because they would run outside containment. |
+| D53 | Packages are grouped by component under `packages/`: `agent`, `sandbox`, `egress`, `providers`, `hosts`, `ui`, `evals`. Package names do not change. | The owner's request (2026-12-02): one flat directory gave no idea which component a package belongs to. |
+| D54 | Interoperability is through standard protocols at the edges (MCP, ACP, pi's RPC, HTTP reverse proxy, the client protocol over stdio) and the core's own API, never by giving up a boundary. | Modularity is a headline aim (owner, 2026-12-02). Each entry point is a seam another harness can use, and each keeps the containment boundary (Y3). |
+| D55 | One observability design for logs, metrics and traces in the OpenTelemetry data model, written locally as OTLP JSON lines by a small encoder of our own. Telemetry sends nothing over the network. | A signal sent over the network would be a second way out next to the egress proxy (D42). The OpenTelemetry SDK is large and opens its own connections; files can be shipped on by a collector. |
+| D56 | A project on the user's machine reaches the sandbox only by copying, on the user's command, and changes come back as a patch or are applied by the CLI. | The agent never touches the host (D2, section 11). The copy and the patch are where the user decides what goes in and what comes out. |
+| D57 | The web UI has its own small design system: tokens and components in plain TypeScript and DOM, no UI framework, shown in Storybook's HTML renderer. | A UI framework is a non-goal (section 1); tokens give both themes and contrast from one place, and Storybook documents the components without becoming a dependency of the UI. |
 
 ## 5. Architecture
 
@@ -404,12 +468,24 @@ the agent uses one. These requirements were added at the owner's request.
 | `host-browser` | Sandbox-origin frame and Worker, SQLite on OPFS, message transport |
 | `host-node` | Node and Deno: confined child process, built-in SQLite, CLI, HTTP/WebSocket server, the relay for browser deployments, the process of a named sandbox (section 28) |
 | `host-cloudflare` | Agent Durable Object, workspace facet, egress Worker, the relay for browser deployments, hibernating WebSockets, alarms |
-| `host-wasi` | Stretch: component build with a WIT-imported workspace |
+| `host-wasmtime` | Stretch: the agent and its realm as a component under wasmtime, with a Python host for SQLite |
 | `runtime` | Imperative shell shared by every host: the ports, the actor runner (durable mailbox, transactional outbox, deadlines, recovery), the session that performs effects, the configuration parser, and the protocol of the workspace channel |
 | `tools` | Built-in tools: file ops, shell, `run_code`, todo, memory, `recall`, `self`, `facts`, `install`, git over HTTPS, web fetch, and the agent tools `spawn`, `spawn_workflow`, `send`, `wait`, `cancel`, `list` |
 | `ext` | MCP client, skills loader, hook runner, wasm tool plugins |
 | `ui-web` | Chat, tool cards, diff view, file tree, terminal, agent tree |
 | `evals` | Scripted-model fixtures, task suite, resumption, containment and budget tests |
+
+The packages are grouped by component (D53):
+
+| Directory | Packages |
+|---|---|
+| `packages/agent/` | `core`, `codec`, `codemode`, `runtime`, `tools`, `ext`, `self`, `facts` |
+| `packages/sandbox/` | `workspace-core`, `workspace-host`, `python`, `wasm-tools` |
+| `packages/egress/` | `egress` |
+| `packages/providers/` | `provider-anthropic`, `provider-openai` |
+| `packages/hosts/` | `host-node`, `host-browser`, `host-cloudflare`, `host-wasmtime` |
+| `packages/ui/` | `ui-web` and the design system |
+| `packages/evals/` | `evals` |
 
 The `host-*`, `provider-*`, `runtime`, `python` and `workspace-host` packages are the
 imperative shell. The core packages import nothing but each other; CI rejects any other import,
@@ -430,7 +506,7 @@ never calls a port.
 | `Egress` | The egress proxy: the only outbound network path (section 24) |
 | `Secrets` | Read access to secret values, available to the egress proxy alone |
 | `Hooks` | Runs a hook function in a capability-free QuickJS instance |
-| `Telemetry` | Spans, token and cost counters |
+| `Telemetry` | Logs, spans and metrics in the OpenTelemetry data model (section 31) |
 
 ## 6. Filesystem
 
@@ -1144,6 +1220,13 @@ and out of the agent's reach.
   role and allowed tools; the largest tool description accepted from a server and
   the most pages a tool list may have; the roots skills are found under; the time,
   memory and output limits of a plugin call.
+- **Hooks file*:** the path of a hooks file in Claude Code's form, or that there is
+  none (26.4).
+- **Project:** the instruction files and the rule for walking parents, or none; skill
+  roots; prompt template directory; import size limits; the notification on turn end
+  (30).
+- **Observability:** the signal directory, the log level per component, and which
+  signals are written (31).
 - **Self-improvement:** mode; bug-report destination; evaluation run count,
   acceptance thresholds and spending budget; retrospective cadence. The three
   evaluation settings are the `evaluation` key: `runs`, `spendBudget` in
@@ -2372,6 +2455,10 @@ should be written narrowly.
 The user can send messages at any time, and the agent can ask a question
 in its reply. It never needs an answer in order to be allowed to act.
 
+There is no permission mode, approval mode or "auto" mode, and none will be added
+(Y1, D50): the agent always runs without asking. The grants above are what the user
+controls, and `fwa policy` prints them (30.7).
+
 ### 25.2 Sandbox parameters (L1 to L6)
 
 - Parsed once at start into an immutable `SandboxParameters` value held by the
@@ -2449,14 +2536,16 @@ result hash) and tests:
   arguments; for an egress request, the method, host and path; for stopping, the
   reason, a summary of changes and the outcomes of the task's acceptance checks.
 - **Output.** `Allow`, `Deny` with a reason, or `AddContext` with text placed in the
-  agent's next turn. Hooks at "after" points can only `Allow` or `AddContext`.
+  agent's next turn; before a tool call, a program hook may also return `Rewrite`
+  (26.4). Hooks at "after" points can only `Allow` or `AddContext`.
 - **Order.** Hooks at a point run in declared order. The first `Deny` wins and the
   rest do not run.
 - **Execution.** `RunHook` is an effect. The imperative shell runs the function in a
   fresh QuickJS instance with no host functions, under a deadline, and returns the
   verdict as a message. The same event and hook always give the same verdict.
 - **Relation to policy.** Policy says what is permitted at all. Hooks add
-  deployment-specific rules on top, and can only restrict.
+  deployment-specific rules on top, and can only restrict: a rewritten call (26.4)
+  is checked against the policy again.
 - **Typical uses.** Refusing commands that match a pattern; refusing to let the agent
   stop while its acceptance checks are failing; adding a reminder after a denied call.
 
@@ -2516,6 +2605,46 @@ the core would ask for.
   can only deny before a request and add context after it, as everywhere.
 - **Cost.** A hook runs once per request it matches. A tool that makes many requests
   runs it that many times, within the tool's own deadline.
+
+### 26.4 Hooks as other harnesses have them (D51, D52)
+
+The owner asked (2026-12-02) for hooks like those of the major harnesses. Claude
+Code's hooks and pi's extension events were compared with the points above. What was
+missing is added here; restrict-only hooks are unchanged.
+
+- **More points.** `UserPromptSubmit` (before a user message reaches the agent; it can
+  deny the message or add context), `SubagentStop` (when a child ends, in its parent),
+  `SessionEnd`, `AfterCompaction` and `Notification` (when the session would notify
+  the user, 30.6). The points that cannot deny (`SessionEnd`, `AfterCompaction`,
+  `Notification`, and `SubagentStop`, whose child has already ended) can only add
+  context.
+- **Matchers.** A hook's filter may name tools by exact name or glob, roles, and hosts,
+  as Claude Code's matchers do. The filter is part of the hook's declaration and is
+  checked by the core before the hook is run.
+- **Rewriting arguments (D51).** At `BeforeToolCall` a program hook may return
+  `Rewrite` with new arguments and a reason. The core checks them against the tool's
+  input schema and the policy, then runs the remaining hooks at that point on the
+  rewritten call. A rewrite that does not parse or is not allowed counts as `Deny`
+  (H4). The `hook_verdict` event holds the original and the rewritten arguments, and
+  the model is told that its call was rewritten and why. Decision hooks cannot return
+  `Rewrite` (DM4), and no hook can change a result.
+- **Command hooks (D52).** A hook may be a command: a shell command line run in the
+  realm, as the role the hook is attached for, in the agent's layer, under the
+  program limits of that role. It is a `RunHookCommand` effect, recorded like a
+  program run, and its exit status is the verdict: 0 is `Allow`; 2 is `Deny` with its
+  standard error as the reason (as Claude Code does); any other status is a failed
+  hook (H4). Its standard output, when not empty, is `AddContext`. At after-points a
+  command hook can only add context. Its changes to files are the agent's changes in
+  that layer: they appear in the turn's diff and can be rewound. Command hooks are
+  allowed at the tool-call, compaction and stop points, not at egress points, whose
+  requests are already in flight.
+- **The hooks file.** Hooks may be given in the form Claude Code uses (event, then
+  matcher, then hooks), in a file named by the configuration. It is read once at
+  start into the same declarations, is a sandbox parameter like every hook (H1), and
+  is outside every workspace layer. Fields with no counterpart here (`type: "http"`,
+  hooks run on the host) are refused with a reason, never ignored.
+- **Not built.** Hooks that run on the host (they would run outside containment), and
+  HTTP hooks (a request that bypasses the egress proxy).
 
 ## 27. Decision models (DM1 to DM9)
 
@@ -2925,3 +3054,213 @@ and nothing is built for them:
 - **Cloudflare.** A named sandbox would be a Durable Object of its own holding the
   workspace facet, which each session's agent object reaches over RPC with the same
   frames; the account's bindings take the socket's place as the boundary.
+
+## 29. Modularity and interoperability (I1 to I6, D53, D54)
+
+The harness is a set of parts joined at ports (5.2) and protocols. Any part can be
+replaced, used alone, or combined with another harness's parts.
+
+### 29.1 How the harness is assembled
+
+```mermaid
+flowchart LR
+  subgraph clients[Clients]
+    cli[CLI] --- web[Web UI] --- rpc[RPC, ACP, pi RPC]
+  end
+  subgraph agent[Agent: brain]
+    core[Pure core: step, apply, policy, bounds, loops, workflows]
+    shell[Runtime: actor runner, session, ports]
+    hooks[Hooks and decision models]
+    core --- shell --- hooks
+  end
+  subgraph sandbox[Sandbox: hands]
+    realm[Workspace realm: QuickJS, Pyodide, WASI, shell]
+    db[(SQLite workspace layers)]
+    realm --- db
+  end
+  egress[Egress proxy: rules, secrets, scanning, budgets]
+  providers[Claude and OpenAI SDKs]
+  clients -- client protocol v2 --> shell
+  shell -- workspace channel --> realm
+  shell -- every request --> egress
+  egress --> providers
+  egress --> net[(Allowed hosts)]
+```
+
+A host package (`hosts/*`) does the assembly: it reads the configuration, makes the
+store, the workspace channel, the egress proxy and the providers for its platform,
+and gives them to the runtime. Section 7.3 lists what differs per host.
+
+### 29.2 The parts and their seams
+
+| Part | Package directory | Seam | Can be used alone |
+|---|---|---|---|
+| Pure core | `agent/core`, `agent/codec` | `step`/`apply`, `makeAgent` | Yes: another loop can drive it (I6) |
+| Runtime | `agent/runtime` | The ports of 5.2 | With any implementation of the ports |
+| Tools | `agent/tools`, `agent/ext` | Tool definitions; MCP | As an MCP server (I3) |
+| Sandbox | `sandbox/*` | The workspace channel; MCP | As an MCP server, or a named sandbox (28) |
+| Egress proxy | `egress/egress` | HTTP | As a reverse proxy (I5) |
+| Providers | `providers/*` | `ModelProvider` | Behind the egress proxy |
+| Decision models | `agent/core`, `agent/runtime` | One HTTPS request (27.2) | Any service speaking that request |
+| Hooks | `agent/ext` | `Hooks` port; hooks file | Declarations only |
+| Hosts | `hosts/*` | Configuration and the CLI | Each is one assembly |
+| UI | `ui/*` | Client protocol v2 | Against any server speaking it |
+
+A part that cannot yet be used alone is marked so in STATUS, with the reason.
+
+### 29.3 Entry points for other programs
+
+| Entry point | Protocol | What it gives | Boundary kept |
+|---|---|---|---|
+| `fwa rpc` | Client protocol v2 as JSON lines over stdio | Everything the web UI can do | The session's own |
+| `fwa run --events jsonl` | One JSON line per event | A run's events for scripts | The session's own |
+| `fwa acp` | ACP v1 over stdio | The agent in an ACP editor | Never sends a permission request (D50); never uses the editor's file or terminal methods |
+| pi's RPC dialect | pi's JSON lines commands | The agent behind pi's front ends | Commands with no counterpart fail with a reason |
+| `fwa mcp serve` | MCP over stdio | The sandbox's tools to another agent | Each call is checked against one declared role's policy and recorded |
+| `fwa egress serve` | HTTP reverse proxy | Keys, rules, scanning, redaction and budgets for another agent's model calls | Protects keys and budgets only: the other agent's own tools are not contained |
+| `fwa export --pi` | pi's session JSONL | A session read by pi | One way |
+
+### 29.4 Mixing with pi
+
+pi (github.com/earendil-works/pi) is a small coding-agent harness with an RPC mode, an
+SDK, JSONL session trees and extension events. The useful combinations:
+
+- **pi's front ends on this agent.** pi's RPC dialect is served over our core, so pi's
+  TUI and integrations talk to an agent that runs in our sandbox.
+- **pi's loop with our sandbox.** pi is an MCP client; `fwa mcp serve` gives it our
+  file, shell, Python and git tools, contained in the realm.
+- **pi's loop with our egress proxy.** pi's `models.json` `baseUrl` points at `fwa
+  egress serve`, which holds the keys and enforces budgets. pi's own tools still run
+  on the host.
+- **Sessions.** A session exported to pi's format opens in pi for reading.
+
+pi as a model provider is not built: models come only from the Claude and OpenAI SDKs
+(D13).
+
+## 30. Working on a project (PJ1 to PJ9, D56)
+
+### 30.1 A local checkout
+
+- `fwa import <dir> --dir <session>` copies a host directory into a new layer of the
+  session's workspace: files under `.gitignore` are left out, a symbolic link that
+  leaves the tree is refused, and sizes are bounded by configuration.
+- `fwa diff` shows the session's changes against what was imported.
+- `fwa export` writes the changes as a patch that `git apply` accepts, or applies them
+  to a directory the user names.
+- Only the CLI touches the host, on the user's command; the agent never does.
+
+### 30.2 Instructions, skills and templates
+
+- **Instructions.** AGENTS.md and CLAUDE.md files are named in configuration, with the
+  rule for walking up from the working directory. Their text goes into the system
+  context as untrusted project text.
+- **Skills.** A `SKILL.md` (Agent Skills) is loaded beside `skill.json`. One that
+  declares no needs is instructions only. `allowed-tools` narrows the role's policy
+  for the skill; it never widens it.
+- **Templates.** Prompt templates are user commands (`/name args`) in chat, the web UI
+  and RPC.
+
+### 30.3 Tools
+
+- **Images** in user messages and from `read_file`, for both providers, through the
+  egress proxy.
+- **`apply_patch`**: a multi-file unified diff, applied atomically in one layer.
+- **`typecheck`**: the TypeScript compiler run in the realm.
+- **Read before write.** An edit or write to an existing file is refused when the agent
+  has not read it in its layer, or it changed since; the refusal says which.
+
+### 30.4 Rewind and goals
+
+- **Rewind.** The user can rewind a session to any earlier turn. Each turn's changes
+  are a diff between layers, shown before rewinding; the rewind is an event, so it is
+  recorded and recoverable like everything else.
+- **Goals.** A root session can be given a goal with acceptance checks. When a turn
+  ends with checks failing, the session starts another turn with the failures, within
+  its bounds; it stops when the checks and the judge pass or a bound is reached.
+
+### 30.5 Unattended runs
+
+- `run --json-schema <file>` asks for a final answer that conforms to the schema; an
+  answer that does not is a failed run.
+- Each stop reason has its own exit code, documented in the usage.
+
+### 30.6 Chat
+
+Steer while a turn runs, stop with Ctrl-C, follow-up, `/model` (a new
+`Session.changeModel`, recorded as an event, within the role's allowed models), a cost
+line per turn, named sessions (`--session`, `sessions list`, `fork`), piped standard
+input for `run`, and a configured notification (terminal bell or desktop
+notification) when a turn ends.
+
+### 30.7 What replaces approval, made visible (Y2)
+
+- `fwa policy --config <file>` prints, for each role: tools, path rules, what a spawned
+  child gets, egress destinations, which secret goes where (by id), and bounds. It is
+  a pure function of the configuration, and its summary heads `chat` and `serve`.
+- Every denial names the rule or the missing grant (`describeDenial`).
+- `fwa sandbox verify` runs the containment checks against the deployed configuration.
+
+## 31. Observability (OB1 to OB6, D55)
+
+- **Signals.** Logs, traces and metrics in the OpenTelemetry data model, written as
+  OTLP JSON lines files, one set per process, in a directory the configuration names.
+  An OpenTelemetry Collector's `otlpjsonfile` receiver can ship them on.
+- **Where they come from.** The core emits events; the runtime and the hosts turn
+  events and their own work into signals. Components: CLI, session runtime and actor
+  runner, providers, egress proxy and relay, realm and sandbox process, named
+  sandboxes, server and WebSocket, decision service client, store, evaluation harness.
+- **Correlation.** Every signal carries the session, actor, turn, tool call, egress
+  request and realm run it belongs to. W3C trace context is carried across the
+  workspace channel, the sandbox socket, the relay and the client protocol, and from
+  a workflow to its node agents.
+- **Attributes.** Spans keep the OpenTelemetry GenAI names (O5). Metrics: tokens,
+  cost, latency, tool calls by outcome, realm runs, egress requests and denials,
+  budget use, mailbox depth, memory.
+- **Secrets.** Every signal passes the egress redaction before it is written. A test
+  per component checks that a bound secret never appears.
+- **Reading.** `fwa logs`, `fwa traces` and `fwa metrics` filter by session, agent,
+  component, level and time; the web UI has the same views.
+- **The agent's view.** `self_metrics` and `self_traces` read the same data.
+
+## 32. The web UI (UI1 to UI7, D57)
+
+### 32.1 Design system
+
+- **Tokens** for colour, type, space, radius and motion, in a light and a dark theme.
+  Every text pair meets 4.5:1, large text and UI parts 3:1, and focus indicators are
+  always visible.
+- **Theme.** The default follows `prefers-color-scheme` and changes live. A toggle
+  chooses light, dark or system; the choice is kept in `localStorage` when it is
+  available. A script in the head sets the theme before first paint, and
+  `color-scheme` is set so native controls follow. Graphs, diffs, code and the
+  terminal use the tokens.
+- **Components** in plain TypeScript and DOM, each with a Storybook story in both
+  themes.
+
+### 32.2 Accessibility
+
+WCAG 2.2 AA and WAI-ARIA 1.2: landmarks, headings, labels, live regions for streamed
+output, the tree pattern for file and agent trees, the grid or tree pattern for
+graphs, visible focus, no keyboard traps, targets of at least 24 by 24 pixels, and
+reduced motion honoured. Tests run axe-core on every view in both themes and
+keyboard paths through each pattern, in Chromium.
+
+### 32.3 Agents, workflows and navigation
+
+- **Agents.** A tree of every agent in the session, with live status, brief, result,
+  conversation, tool calls, cost and budget use, and its layer (diff against its
+  parent, merge state). Actions: send a message, cancel.
+- **Workflows.** The graph of each workflow (20) with node states (Blocked, Ready,
+  Preparing, Running, Succeeded, Failed, Skipped, Cancelled), edges and their
+  payloads, and each node's agent one step away.
+- **Navigation.** From the conversation graph, a workflow graph, the agent tree or a
+  conversation to any other and back: links between parent and child and along
+  workflow edges, a path to the root, a URL per agent and conversation, back and
+  forward, keyboard movement through trees and graphs, and jump-to search.
+- **Observability views** for logs, traces and metrics (31).
+
+### 32.4 The site
+
+The project's site on GitHub Pages holds a presentation page, the documentation at
+`/docs` and Storybook at `/storybook`. It is built and deployed on every push to
+`main`, with actions pinned by commit.
