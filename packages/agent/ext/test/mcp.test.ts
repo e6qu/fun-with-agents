@@ -16,6 +16,10 @@ import {
   loadCatalogue,
   mcpTools,
   readCallResult,
+  headerSafe,
+  paramHeaderValues,
+  paramHeaders,
+  readDiscovery,
   readHandshake,
   readToolsPage,
   resultText,
@@ -24,7 +28,7 @@ import {
   withCatalogueUsage,
 } from '../src/index.ts';
 import type { CatalogueDeps, McpToolEntry, McpVia, RemoteTool, StoredCatalogue } from '../src/index.ts';
-import { DEFAULT_MCP, ISSUE_TOOLS, fakeMcp } from './fake-mcp.ts';
+import { DEFAULT_MCP, ISSUE_TOOLS, LEGACY_MCP, MODERN_VERSION, fakeMcp } from './fake-mcp.ts';
 import type { FakeMcp, FakeTool } from './fake-mcp.ts';
 import { CODER, LEAD, MCP_URL, NO_USAGE, TRACKER_SERVER, TRACKER_TOKEN, callAs, callThrough, egressParameters, memoryValues, must, proxyOver, text, tool, url } from './support.ts';
 
@@ -57,7 +61,7 @@ async function entries(server: FakeMcp): Promise<readonly McpToolEntry[]> {
 test('the stored tool list survives encoding and parsing unchanged, and a malformed one is refused with its path', async () => {
   const server = tracker();
   const catalogue = must(await loadCatalogue(TRACKER_SERVER, deps(server)));
-  assert.equal(catalogue.records.length, 3, 'initialize, the notification and one page');
+  assert.equal(catalogue.records.length, 2, 'the discovery and one page');
   assert.deepEqual(must(parseJson(storedCatalogueCodec, storedCatalogueCodec.encode(catalogue))), catalogue);
 
   const raw = JSON.parse(storedCatalogueCodec.encode(catalogue));
@@ -80,27 +84,99 @@ test('A5: an event with empty data before the answer, as a server sends to let a
   assert.deepEqual(must(readToolsPage(answer(body, 200, 'text/event-stream'), 3)), { tools: [], next: none });
 });
 
-test('A5: the handshake, the tool list and a call are read from one JSON message and from an event stream alike', async () => {
+test('A5: against a 2026-07-28 server the client sends no handshake: every request names its revision in _meta and in the headers', async () => {
   for (const stream of [false, true]) {
     const server = tracker({ stream });
     const route = via(server);
     const connection = must(await connect(TRACKER_SERVER, route, CLIENT));
-    assert.deepEqual(connection.handshake, { protocolVersion: '2025-06-18', session: some('session-1') });
+    assert.deepEqual(connection.era, { kind: 'Modern', version: MODERN_VERSION });
     const tools = must(await listTools(TRACKER_SERVER, route, connection, 4));
     assert.deepEqual(tools.map((listed) => listed.name), ['issues.get', 'issues.count']);
     assert.deepEqual(tools[0]?.outputSchema, none);
     assert.equal(tools[1]?.outputSchema.kind, 'Some');
 
     const sessions = new McpSessions(CLIENT);
-    const result = must(await sessions.call(TRACKER_SERVER, route, 'issues.count', '{"label":"bug"}'));
+    const result = must(await sessions.call(TRACKER_SERVER, route, 'issues.count', '{"label":"bug"}', []));
     assert.deepEqual(result, { content: [{ kind: 'Text', text: '{"label":"bug","open":3}' }], structured: some('{"label":"bug","open":3}'), isError: false });
 
-    // What the client said: the protocol's headers, the agreed version and the session on every later request.
-    assert.deepEqual(server.seen.map((request) => request.rpc), ['initialize', 'notifications/initialized', 'tools/list', 'initialize', 'notifications/initialized', 'tools/call']);
+    // The probe, the list; then a new connection's probe and the call. No initialize, no session.
+    assert.deepEqual(server.seen.map((request) => request.rpc), ['server/discover', 'tools/list', 'server/discover', 'tools/call']);
     assert.ok(server.seen.every((request) => request.accept === 'application/json, text/event-stream'));
-    assert.deepEqual(server.seen.map((request) => request.protocolVersion), [null, '2025-06-18', '2025-06-18', null, '2025-06-18', '2025-06-18']);
-    assert.deepEqual(server.seen.map((request) => request.session), [null, 'session-1', 'session-1', null, 'session-2', 'session-2']);
+    assert.ok(server.seen.every((request) => request.protocolVersion === MODERN_VERSION && request.session === null));
+    assert.deepEqual(server.seen.map((request) => request.mcp), [
+      { 'mcp-method': 'server/discover' },
+      { 'mcp-method': 'tools/list' },
+      { 'mcp-method': 'server/discover' },
+      { 'mcp-method': 'tools/call', 'mcp-name': 'issues.count' },
+    ]);
+    for (const request of server.seen) {
+      assert.deepEqual(JSON.parse(request.body).params._meta, {
+        'io.modelcontextprotocol/protocolVersion': MODERN_VERSION,
+        'io.modelcontextprotocol/clientCapabilities': {},
+        'io.modelcontextprotocol/clientInfo': CLIENT,
+      });
+    }
   }
+});
+
+test('A5: a server of an older revision is found by the probe and set up with initialize; its session is carried on every later request', async () => {
+  for (const sessions of [true, false]) {
+    for (const stream of [false, true]) {
+      const server = tracker({ ...LEGACY_MCP, stream, sessions });
+      const route = via(server);
+      const connection = must(await connect(TRACKER_SERVER, route, CLIENT));
+      assert.deepEqual(connection.era, { kind: 'Legacy', version: '2025-06-18', session: sessions ? some('session-1') : none });
+      assert.equal(must(await listTools(TRACKER_SERVER, route, connection, 4)).length, 2);
+      const result = must(await new McpSessions(CLIENT).call(TRACKER_SERVER, route, 'issues.count', '{"label":"bug"}', []));
+      assert.equal(result.isError, false);
+      assert.deepEqual(server.seen.map((request) => request.rpc), ['server/discover', 'initialize', 'notifications/initialized', 'tools/list', 'server/discover', 'initialize', 'notifications/initialized', 'tools/call']);
+      assert.deepEqual(server.seen.map((request) => request.protocolVersion), [MODERN_VERSION, null, '2025-06-18', '2025-06-18', MODERN_VERSION, null, '2025-06-18', '2025-06-18']);
+      const session = (id: string): string | null => (sessions ? id : null);
+      assert.deepEqual(server.seen.map((request) => request.session), [null, null, session('session-1'), session('session-1'), null, null, session('session-2'), session('session-2')]);
+      // A legacy request carries no modern metadata, in its body or its headers.
+      assert.ok(server.seen.filter((request) => request.rpc !== 'server/discover').every((request) => !request.body.includes('_meta') && Object.keys(request.mcp).length === 0));
+      assert.match(server.seen[1]?.body ?? '', /"protocolVersion":"2025-11-25"/, 'the newest older revision is asked for');
+    }
+  }
+});
+
+test('A5: a server of both eras is served in the newest; one that names only an older revision in its refusal is set up with initialize', async () => {
+  const both = tracker({ era: 'Both' });
+  assert.deepEqual(must(await connect(TRACKER_SERVER, via(both), CLIENT)).era, { kind: 'Modern', version: MODERN_VERSION });
+  assert.equal(both.count('initialize'), 0);
+
+  const older = tracker({ era: 'Both', supportedVersions: ['2025-11-25'], protocolVersion: '2025-11-25' });
+  assert.deepEqual(must(await connect(TRACKER_SERVER, via(older), CLIENT)).era, { kind: 'Legacy', version: '2025-11-25', session: some('session-1') });
+  assert.deepEqual(older.seen.map((request) => request.rpc), ['server/discover', 'initialize', 'notifications/initialized']);
+});
+
+test('A5: a modern server that speaks no revision this client speaks is refused, without falling back to initialize', async () => {
+  const future = tracker({ supportedVersions: ['2027-03-01'] });
+  const refused = await connect(TRACKER_SERVER, via(future), CLIENT);
+  assert.deepEqual(refused, { ok: false, error: { kind: 'UnsupportedVersion', offered: ['2027-03-01'] } });
+  assert.equal(describeMcpFault({ kind: 'UnsupportedVersion', offered: ['2027-03-01'] }), 'the server speaks protocol revision "2027-03-01"; this client speaks 2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26');
+  assert.deepEqual(future.seen.map((request) => request.rpc), ['server/discover']);
+});
+
+test('A5: what the probe reads: a modern answer or modern error stays modern, anything else from a 4xx or another error falls back, a server failure is a fault', () => {
+  const rpc = (message: object, status = 200): EgressResponse => answer(JSON.stringify({ jsonrpc: '2.0', id: 1, ...message }), status);
+  const cases: [string, EgressResponse, unknown][] = [
+    ['a discovery result', rpc({ result: { resultType: 'complete', supportedVersions: ['2026-07-28', '2025-11-25'] } }), { ok: true, value: { kind: 'Modern' } }],
+    ['a discovery result naming only older revisions', rpc({ result: { supportedVersions: ['2025-06-18'] } }), { ok: true, value: { kind: 'Legacy' } }],
+    ['an unsupported-version error naming a revision both speak', rpc({ error: { code: -32022, message: 'no', data: { supported: ['2025-11-25'], requested: '2026-07-28' } } }, 400), { ok: true, value: { kind: 'Legacy' } }],
+    ['an unsupported-version error naming none', rpc({ error: { code: -32022, message: 'no', data: { supported: ['2024-11-05'] } } }, 400), { ok: false, error: { kind: 'UnsupportedVersion', offered: ['2024-11-05'] } }],
+    ['a header mismatch', rpc({ error: { code: -32020, message: 'Mcp-Method does not match' } }, 400), { ok: false, error: { kind: 'RpcError', code: -32020, message: 'Mcp-Method does not match' } }],
+    ['a missing capability', rpc({ error: { code: -32021, message: 'needs sampling', data: { requiredCapabilities: { sampling: {} } } } }, 400), { ok: false, error: { kind: 'RpcError', code: -32021, message: 'needs sampling' } }],
+    ['method not found in a 200', rpc({ error: { code: -32601, message: 'Method not found' } }), { ok: true, value: { kind: 'Legacy' } }],
+    ['method not found in a 404', rpc({ error: { code: -32601, message: 'Method not found' } }, 404), { ok: true, value: { kind: 'Legacy' } }],
+    ['an invalid-params error', rpc({ error: { code: -32602, message: 'missing session' } }, 400), { ok: true, value: { kind: 'Legacy' } }],
+    ['a 400 with text', answer('Bad Request: no session', 400, 'text/plain'), { ok: true, value: { kind: 'Legacy' } }],
+    ['a 405 with nothing', answer('', 405), { ok: true, value: { kind: 'Legacy' } }],
+    ['a server failure', answer('', 503), { ok: false, error: { kind: 'HttpStatus', status: 503 } }],
+    ['a redirect', answer('', 302), { ok: false, error: { kind: 'HttpStatus', status: 302 } }],
+    ['a discovery result without versions', rpc({ result: { resultType: 'complete' } }), { ok: false, error: { kind: 'Malformed', path: '$.result.supportedVersions', expected: 'a list of text', found: 'nothing' } }],
+  ];
+  for (const [name, response, expected] of cases) assert.deepEqual(readDiscovery(response, 1), expected, name);
 });
 
 test('19.2: every answer that is not what the protocol says is a typed fault naming where', () => {
@@ -126,8 +202,12 @@ test('19.2: every answer that is not what the protocol says is a typed fault nam
     ['a text block without text', () => readCallResult(answer(rpc({ content: [{ type: 'text' }] })), 3), { kind: 'Malformed', path: '$.result.content[0].text', expected: 'text', found: 'nothing' }],
     ['a structured result that is not a structure', () => readCallResult(answer(rpc({ content: [], structuredContent: 'x' })), 3), { kind: 'Malformed', path: '$.result.structuredContent', expected: 'a structure', found: 'text "x"' }],
     ['an error flag that is not a flag', () => readCallResult(answer(rpc({ content: [], isError: 'no' })), 3), { kind: 'Malformed', path: '$.result.isError', expected: 'true or false', found: 'text "no"' }],
+    ['a modern error in a 400', () => readToolsPage(answer(JSON.stringify({ jsonrpc: '2.0', id: 3, error: { code: -32020, message: 'Mcp-Method does not match' } }), 400), 3), { kind: 'RpcError', code: -32020, message: 'Mcp-Method does not match' }],
+    ['a 404 with no answer in its body', () => readToolsPage(answer('gone', 404, 'text/plain'), 3), { kind: 'HttpStatus', status: 404 }],
+    ['a result that asks for input', () => readCallResult(answer(rpc({ resultType: 'input_required', inputRequests: {} })), 3), { kind: 'InputRequired' }],
+    ['a result of a kind the protocol does not name', () => readToolsPage(answer(rpc({ resultType: 'partial', tools: [] })), 3), { kind: 'Malformed', path: '$.result.resultType', expected: '"complete" or "input_required"', found: 'text "partial"' }],
     ['a handshake without a version', () => readHandshake(answer(rpc({ capabilities: {} })), 3), { kind: 'Malformed', path: '$.result.protocolVersion', expected: 'text', found: 'nothing' }],
-    ['a protocol revision the client does not speak', () => readHandshake(answer(rpc({ protocolVersion: '2024-11-05' })), 3), { kind: 'UnsupportedVersion', offered: '2024-11-05' }],
+    ['a protocol revision the client does not speak', () => readHandshake(answer(rpc({ protocolVersion: '2024-11-05' })), 3), { kind: 'UnsupportedVersion', offered: ['2024-11-05'] }],
     [
       'a session id that cannot go in a header',
       () => readHandshake({ status: 200, headers: [{ name: 'content-type', value: 'application/json' }, { name: 'Mcp-Session-Id', value: 'two words' }], body: textPayload(rpc({ protocolVersion: '2025-06-18' })) }, 3),
@@ -204,10 +284,9 @@ test('C5, K2: the tool list is fetched once and stored; a reopened session reads
   const server = tracker();
   const first = deps(server);
   const fetched = must(await loadCatalogue(TRACKER_SERVER, first));
-  assert.equal(server.seen.length, 3);
+  assert.equal(server.seen.length, 2);
   assert.deepEqual(fetched.records.map((record) => [record.caller, record.role, record.disposition, record.secret]), [
     [{ kind: 'Tool', effect: 'mcp-catalogue:tracker' }, 'lead', { kind: 'Sent', status: 200 }, { kind: 'Attached', id: 'tracker-token' }],
-    [{ kind: 'Tool', effect: 'mcp-catalogue:tracker' }, 'lead', { kind: 'Sent', status: 202 }, { kind: 'Attached', id: 'tracker-token' }],
     [{ kind: 'Tool', effect: 'mcp-catalogue:tracker' }, 'lead', { kind: 'Sent', status: 200 }, { kind: 'Attached', id: 'tracker-token' }],
   ]);
 
@@ -215,7 +294,7 @@ test('C5, K2: the tool list is fetched once and stored; a reopened session reads
   server.down = true;
   const again = must(await loadCatalogue(TRACKER_SERVER, deps(server, first.store)));
   assert.deepEqual(again, fetched);
-  assert.equal(server.seen.length, 3, 'nothing was sent');
+  assert.equal(server.seen.length, 2, 'nothing was sent');
 });
 
 test('a reopened session fetches again only when the configuration names a tool the stored list lacks or moves the server', async () => {
@@ -256,10 +335,10 @@ test('a server that is unreachable, misbehaves or is not allowed when the list i
   const misbehaving = await loadCatalogue(TRACKER_SERVER, deps(odd));
   assert.deepEqual(misbehaving, { ok: false, error: { kind: 'ServerFailed', server: 'tracker', fault: { kind: 'Malformed', path: '$.result.tools', expected: 'a list', found: 'text "none"' } } });
 
-  const old = tracker({ protocolVersion: '2024-11-05' });
+  const old = tracker({ ...LEGACY_MCP, protocolVersion: '2024-11-05' });
   const unsupported = await loadCatalogue(TRACKER_SERVER, deps(old));
   assert.ok(!unsupported.ok && unsupported.error.kind === 'ServerFailed');
-  assert.equal(describeMcpFault(unsupported.error.fault), 'the server speaks protocol revision "2024-11-05"; this client speaks 2025-06-18, 2025-03-26');
+  assert.equal(describeMcpFault(unsupported.error.fault), 'the server speaks protocol revision "2024-11-05"; this client speaks 2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26');
 
   // No egress rule for the role that lists: the proxy refuses, and that is the failure (E2).
   const server = tracker();
@@ -275,27 +354,27 @@ test('a server that is unreachable, misbehaves or is not allowed when the list i
 });
 
 test('E9: the requests of a fetch that failed part way are stored, and a reopened session counts them and fetches again', async () => {
-  // The server answers the handshake and then fails the list, on every open.
+  // The server answers the probe and then fails the list, on every open.
   const failing = tracker();
   failing.override((rpc) => (rpc === 'tools/list' ? new Response('no', { status: 500 }) : undefined));
   const store = memoryValues();
   const first = await loadCatalogue(TRACKER_SERVER, deps(failing, store));
   assert.ok(!first.ok && first.error.kind === 'ServerFailed');
   const afterFirst = must(storedRecords(TRACKER_SERVER, store));
-  assert.equal(afterFirst.length, 3, 'initialize, the notification and the failed page were sent');
+  assert.equal(afterFirst.length, 2, 'the probe and the failed page were sent');
   const second = await loadCatalogue(TRACKER_SERVER, deps(failing, store));
   assert.ok(!second.ok);
   assert.equal(failing.count('tools/list'), 2, 'the stored list is incomplete, so the next open fetched again');
   const afterSecond = must(storedRecords(TRACKER_SERVER, store));
-  assert.equal(afterSecond.length, 6, 'both attempts are counted against the budgets');
-  assert.equal(withCatalogueUsage(NO_USAGE, [{ role: LEAD, records: afterSecond }]).session.requests, 6);
+  assert.equal(afterSecond.length, 4, 'both attempts are counted against the budgets');
+  assert.equal(withCatalogueUsage(NO_USAGE, [{ role: LEAD, records: afterSecond }]).session.requests, 4);
 
   // Once the server answers, the list is stored and the failed attempts' requests stay with it.
   failing.override(undefined);
   const fetched = must(await loadCatalogue(TRACKER_SERVER, deps(failing, store)));
   assert.equal(fetched.tools.length > 0, true);
-  assert.equal(fetched.records.length, 9);
-  assert.deepEqual(fetched.records.slice(0, 6), afterSecond);
+  assert.equal(fetched.records.length, 6);
+  assert.deepEqual(fetched.records.slice(0, 4), afterSecond);
 });
 
 test('E9: the requests that fetched a tool list are added to the usage a reopened session continues from', async () => {
@@ -312,10 +391,10 @@ test('E9: the requests that fetched a tool list are added to the usage a reopene
     [{ role: LEAD, records: [...catalogue.records, failed, refused] }],
   );
   assert.deepEqual(usage, {
-    session: { requests: 9, bytes: 100 + bytes + failedBytes, spend: 7 },
+    session: { requests: 8, bytes: 100 + bytes + failedBytes, spend: 7 },
     perRole: [
       { role: CODER, usage: { requests: 5, bytes: 100, spend: 7 } },
-      { role: LEAD, usage: { requests: 4, bytes: bytes + failedBytes, spend: 0 } },
+      { role: LEAD, usage: { requests: 3, bytes: bytes + failedBytes, spend: 0 } },
     ],
   });
   assert.deepEqual(withCatalogueUsage(NO_USAGE, []), NO_USAGE);
@@ -324,7 +403,7 @@ test('E9: the requests that fetched a tool list are added to the usage a reopene
   const fresh = deps(tracker());
   assert.deepEqual(must(storedRecords(TRACKER_SERVER, fresh.store)), []);
   const fetched = must(await loadCatalogue(TRACKER_SERVER, fresh));
-  assert.equal(fetched.records.length, 3);
+  assert.equal(fetched.records.length, 2);
   assert.deepEqual(must(storedRecords(TRACKER_SERVER, fresh.store)), fetched.records);
   const unreadable = memoryValues();
   unreadable.setValue('mcp-catalogue:tracker', '{"url":4}');
@@ -348,12 +427,12 @@ test('E1, E4, E8: a call leaves through the proxy as the calling role and effect
 
   const calls = server.seen.filter((request) => request.rpc === 'tools/call');
   assert.equal(calls.length, 1);
-  assert.deepEqual(JSON.parse(calls[0]?.body ?? '').params, { name: 'issues.get', arguments: { number: 12 } });
+  const params = JSON.parse(calls[0]?.body ?? '').params;
+  assert.deepEqual({ name: params.name, arguments: params.arguments }, { name: 'issues.get', arguments: { number: 12 } });
   assert.ok(server.seen.every((request) => request.authorization === `Bearer ${TRACKER_TOKEN}`), 'the proxy attached the token to every request');
 
-  // The call's own requests are recorded for it: the session set-up and the call.
+  // The call's own requests are recorded for it: the probe and the call.
   assert.deepEqual(made.records.map((record) => [record.caller, record.role, record.rule, record.secret]), [
-    [{ kind: 'Tool', effect: 'main#9' }, 'coder', { kind: 'Matched', id: 'tracker' }, { kind: 'Attached', id: 'tracker-token' }],
     [{ kind: 'Tool', effect: 'main#9' }, 'coder', { kind: 'Matched', id: 'tracker' }, { kind: 'Attached', id: 'tracker-token' }],
     [{ kind: 'Tool', effect: 'main#9' }, 'coder', { kind: 'Matched', id: 'tracker' }, { kind: 'Attached', id: 'tracker-token' }],
   ]);
@@ -428,8 +507,8 @@ test('a server that is unreachable or answers with an error at call time fails t
   assert.match(failed.message, /^MCP server "tracker": the server could not be reached: /);
 });
 
-test('a server that has forgotten the session is set up again once and the call repeated; each role has its own session', async () => {
-  const server = tracker();
+test('a legacy server that has forgotten the session is set up again once and the call repeated; each role has its own session', async () => {
+  const server = tracker(LEGACY_MCP);
   const [get] = mcpTools(await entries(server), CLIENT);
   assert.ok(get !== undefined);
   const egress = proxyOver(server.fetch);
@@ -447,8 +526,9 @@ test('a server that has forgotten the session is set up again once and the call 
   server.restart();
   assert.equal(await run(LEAD, 'main#4'), 'Succeeded');
   assert.equal(server.count('initialize'), 4);
-  assert.deepEqual(server.seen.slice(-4).map((request) => [request.rpc, request.session]), [
+  assert.deepEqual(server.seen.slice(-5).map((request) => [request.rpc, request.session]), [
     ['tools/call', 'session-2'],
+    ['server/discover', null],
     ['initialize', null],
     ['notifications/initialized', 'session-4'],
     ['tools/call', 'session-4'],
@@ -461,4 +541,129 @@ test('a server that has forgotten the session is set up again once and the call 
   assert.deepEqual(failed, { kind: 'Failed', message: 'MCP server "tracker": the server answered with HTTP status 404' });
   assert.equal(server.count('tools/call'), calls + 2, 'sent, and sent once more after the new session');
   assert.equal(server.count('initialize'), 5);
+});
+
+test('A5: against a modern server each role has its own connection, and an error answered with a status other than 200 is the server\'s error, not a retry', async () => {
+  const server = tracker();
+  const [get] = mcpTools(await entries(server), CLIENT);
+  assert.ok(get !== undefined);
+  const egress = proxyOver(server.fetch);
+  const args = jsonPayload('{"number":1}');
+  const run = async (roleName: typeof LEAD, effect: string) => get.run(args, {}, callThrough(roleName, effect, parameters(), egress).call);
+  assert.equal((await run(LEAD, 'main#1')).kind, 'Succeeded');
+  assert.equal((await run(LEAD, 'main#2')).kind, 'Succeeded');
+  assert.equal((await run(CODER, 'main#3')).kind, 'Succeeded');
+  assert.equal(server.count('server/discover'), 3, 'one for the list, one for each role');
+
+  server.override((rpc) => (rpc === 'tools/call' ? new Response('{"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"Method not found"}}', { status: 404, headers: { 'content-type': 'application/json' } }) : undefined));
+  const calls = server.count('tools/call');
+  assert.deepEqual(await run(LEAD, 'main#4'), { kind: 'Failed', message: 'MCP server "tracker": the server reported error -32601: Method not found' });
+  assert.equal(server.count('tools/call'), calls + 1, 'a modern server has no session to forget: the call is not repeated');
+});
+
+// --- arguments as headers -----------------------------------------------------------------
+
+const REGION_TOOL: FakeTool = {
+  name: 'sql.run',
+  description: 'Runs a query in a region.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      region: { type: 'string', 'x-mcp-header': 'Region' },
+      dry: { type: 'boolean', 'x-mcp-header': 'Dry-Run' },
+      limit: { type: 'integer', 'x-mcp-header': 'Limit' },
+      query: { type: 'string' },
+    },
+    required: ['region', 'query'],
+  },
+  call: (args) => ({ content: [{ type: 'text', text: `ran in ${String(args['region'])}` }] }),
+};
+
+const SQL_SERVER: typeof TRACKER_SERVER = { ...TRACKER_SERVER, tools: [{ name: tool('sql_run'), remote: 'sql.run', access: 'Mutating' }] };
+
+test('A5: arguments a tool marks with x-mcp-header are mirrored into Mcp-Param headers, encoded when they are not plain ASCII; an absent one is left out', async () => {
+  const server = tracker({}, [REGION_TOOL]);
+  const catalogue = must(await loadCatalogue(SQL_SERVER, deps(server)));
+  const [entry] = must(admitTools(SQL_SERVER, catalogue.tools, 4_000));
+  assert.ok(entry !== undefined);
+  assert.deepEqual(entry.params.map((param) => [param.path, param.header, param.type]), [[['region'], 'Region', 'string'], [['dry'], 'Dry-Run', 'boolean'], [['limit'], 'Limit', 'integer']]);
+  const [run] = mcpTools([entry], CLIENT);
+  assert.ok(run !== undefined);
+  const egress = proxyOver(server.fetch);
+  const outcome = await run.run(jsonPayload('{"region":"us-west1","dry":false,"limit":7,"query":"SELECT 1"}'), {}, callThrough(LEAD, 'main#1', parameters(), egress).call);
+  assert.equal(outcome.kind, 'Succeeded', 'the server checked every header against the body');
+  const accented = await run.run(jsonPayload('{"region":"Zürich ","query":"SELECT 1"}'), {}, callThrough(LEAD, 'main#2', parameters(), egress).call);
+  assert.equal(accented.kind, 'Succeeded');
+  const sent = server.seen.filter((request) => request.rpc === 'tools/call').map((request) => request.mcp);
+  assert.deepEqual(sent, [
+    { 'mcp-method': 'tools/call', 'mcp-name': 'sql.run', 'mcp-param-region': 'us-west1', 'mcp-param-dry-run': 'false', 'mcp-param-limit': '7' },
+    { 'mcp-method': 'tools/call', 'mcp-name': 'sql.run', 'mcp-param-region': `=?base64?${Buffer.from('Zürich ', 'utf8').toString('base64')}?=` },
+  ]);
+});
+
+test('A5: a legacy server is not sent Mcp-Param headers', async () => {
+  const server = tracker(LEGACY_MCP, [REGION_TOOL]);
+  const [entry] = must(admitTools(SQL_SERVER, must(await loadCatalogue(SQL_SERVER, deps(server))).tools, 4_000));
+  assert.ok(entry !== undefined);
+  const [run] = mcpTools([entry], CLIENT);
+  assert.ok(run !== undefined);
+  assert.equal((await run.run(jsonPayload('{"region":"eu","query":"x"}'), {}, callThrough(LEAD, 'main#1', parameters(), proxyOver(server.fetch)).call)).kind, 'Succeeded');
+  assert.deepEqual(server.seen.filter((request) => request.rpc === 'tools/call').map((request) => request.mcp), [{}]);
+});
+
+test('A5: a header value is plain only when it is visible ASCII without outer spaces and does not look encoded', () => {
+  assert.equal(headerSafe('us-west1'), 'us-west1');
+  assert.equal(headerSafe('two words'), 'two words');
+  assert.equal(headerSafe(' padded'), '=?base64?IHBhZGRlZA==?=');
+  assert.equal(headerSafe('line\r\nInjected: yes'), `=?base64?${Buffer.from('line\r\nInjected: yes').toString('base64')}?=`);
+  assert.equal(headerSafe('日本'), '=?base64?5pel5pys?=');
+  assert.equal(headerSafe('=?base64?abc?='), `=?base64?${Buffer.from('=?base64?abc?=').toString('base64')}?=`);
+  assert.equal(headerSafe(''), '');
+});
+
+test('A5: an x-mcp-header the protocol does not allow makes the tool unusable, with the reason; nested properties reached through properties alone are allowed', () => {
+  const schema = (properties: object, extra: object = {}): string => JSON.stringify({ type: 'object', properties, ...extra });
+  const refused: [string, string, RegExp][] = [
+    ['on a number', schema({ ratio: { type: 'number', 'x-mcp-header': 'Ratio' } }), /not a string, integer or boolean/],
+    ['on an object', schema({ inner: { type: 'object', 'x-mcp-header': 'Inner' } }), /not a string, integer or boolean/],
+    ['not a token', schema({ a: { type: 'string', 'x-mcp-header': 'Two Words' } }), /not an HTTP header name token/],
+    ['empty', schema({ a: { type: 'string', 'x-mcp-header': '' } }), /not an HTTP header name token/],
+    ['twice, in different case', schema({ a: { type: 'string', 'x-mcp-header': 'Region' }, b: { type: 'string', 'x-mcp-header': 'region' } }), /declared twice/],
+    ['under items', schema({ list: { type: 'array', items: { type: 'string', 'x-mcp-header': 'Item' } } }), /reached through "properties" alone/],
+    ['under anyOf', schema({ a: { anyOf: [{ type: 'string', 'x-mcp-header': 'A' }] } }), /reached through "properties" alone/],
+    ['in $defs', schema({}, { $defs: { a: { type: 'string', 'x-mcp-header': 'A' } } }), /reached through "properties" alone/],
+    ['on the root', JSON.stringify({ type: 'object', 'x-mcp-header': 'Root', properties: {} }), /the schema root/],
+  ];
+  for (const [name, text, reason] of refused) {
+    const result = paramHeaders(text);
+    assert.ok(!result.ok, name);
+    assert.match(result.error, reason, name);
+  }
+  const nested = must(paramHeaders(schema({ target: { type: 'object', properties: { zone: { type: 'string', 'x-mcp-header': 'Zone' } } } }, { examples: [{ 'x-mcp-header': 'data, not a declaration' }] })));
+  assert.deepEqual(nested, [{ path: ['target', 'zone'], header: 'Zone', type: 'string' }]);
+  assert.deepEqual(must(paramHeaderValues(nested, '{"target":{"zone":"b"}}')), [{ name: 'mcp-param-zone', value: 'b' }]);
+  assert.deepEqual(must(paramHeaderValues(nested, '{"target":null}')), []);
+  assert.deepEqual(must(paramHeaderValues(nested, '{"target":{"zone":null}}')), []);
+  const integer = must(paramHeaders(schema({ n: { type: 'integer', 'x-mcp-header': 'N' } })));
+  assert.deepEqual(must(paramHeaderValues(integer, '{"n":-7}')), [{ name: 'mcp-param-n', value: '-7' }]);
+  assert.ok(!paramHeaderValues(integer, '{"n":9007199254740993}').ok, 'outside the safe range');
+
+  const listed: RemoteTool[] = [
+    { name: 'issues.get', description: '', inputSchema: schema({ n: { type: 'number', 'x-mcp-header': 'N' } }), outputSchema: none },
+    { name: 'issues.count', description: '', inputSchema: schema({}), outputSchema: none },
+  ];
+  const rejected = admitTools(TRACKER_SERVER, listed, 100);
+  assert.ok(!rejected.ok && rejected.error.kind === 'ToolRejected');
+  assert.match(
+    describeCatalogueError(rejected.error),
+    /^MCP server "tracker": tool "issue_get" \(the server's "issues\.get"\) cannot be offered: its input schema cannot be used over HTTP: x-mcp-header at "n" is on a property that is not a string, integer or boolean$/,
+  );
+});
+
+test('A5: a tool name that is not plain ASCII goes in Mcp-Name encoded, and the server reads it back', async () => {
+  const odd: FakeTool = { name: 'issues.größe', inputSchema: { type: 'object', properties: {} }, call: () => ({ content: [{ type: 'text', text: 'big' }] }) };
+  const server = tracker({}, [odd]);
+  const result = must(await new McpSessions(CLIENT).call(TRACKER_SERVER, via(server), 'issues.größe', '{}', []));
+  assert.equal(resultText(result), 'big');
+  assert.equal(server.seen.at(-1)?.mcp['mcp-name'], `=?base64?${Buffer.from('issues.größe').toString('base64')}?=`);
 });
