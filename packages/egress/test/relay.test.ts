@@ -343,6 +343,7 @@ test('a call whose URL is not in the normal form the rules are judged on is refu
     { path: '/repos/acme/app/./x', query: '' },
     { path: '/repos/acme/app//x', query: '' },
     { path: '/repos/acme/app/%2e%2e/%2e%2e/other', query: '' },
+    { path: '/repos/acme/app/..%3B/..%3B/other', query: '' },
     { path: '/repos/acme/app/x\\..\\..\\other', query: '' },
     { path: '/repos/acme/app/x y', query: '' },
     { path: '/repos/acme/app/x?y', query: '' },

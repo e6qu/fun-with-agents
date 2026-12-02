@@ -132,6 +132,8 @@ test('what servers read differently is refused', () => {
     'https://example.com/public/..;/admin',
     'https://example.com/public/.;x=1/admin',
     'https://example.com/public/%2e%2e;/admin',
+    'https://api.github.com/repos/acme/app/..%3B/..%3b/other',
+    'https://example.com/public/.%3Bx/admin',
     'https://example.com/..',
     'https://example.com/a/../../b',
     'https://example.com/%2e%2e/b',
@@ -144,6 +146,8 @@ test('what servers read differently is refused', () => {
     'https://example.com/a<b>',
   ];
   for (const text of urls) assert.equal(denied(text), 'MalformedUrl', text);
+  // Parameters, encoded or not, on a segment that is not a dot segment are kept as they are.
+  assert.equal(parsed('https://example.com/a;v=1/b%3bc/..x;y').path, '/a;v=1/b%3Bc/..x;y');
 });
 
 test('the query is kept verbatim', () => {
