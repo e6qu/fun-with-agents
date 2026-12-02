@@ -27,11 +27,11 @@ test('30.3: a patch from diff names binary, hidden and unreadable files only in 
   assert.equal(
     patch,
     [
-      '# Changes in your layer since the import: 3 files, 1 line added, 2 removed.',
-      '# 1 binary file, named and not shown:',
+      '# Changed since the import: 3 file(s), +1 -2 lines.',
+      '# Binary, not shown:',
       '#   img.png (added)',
-      '# 1 changed file is hidden by project.protectedPaths and not shown.',
-      '# 1 changed file is outside the paths your role may read and not shown.',
+      '# 1 hidden by project.protectedPaths, not shown.',
+      '# 1 your role may not read, not shown.',
       'diff --git a/a.txt b/a.txt',
       '--- a/a.txt',
       '+++ b/a.txt',
@@ -67,8 +67,8 @@ test('30.3: past diff.maxFiles or diff.maxBytes a file is listed with its counts
   assert.equal(
     answer.render('turn 2 opened'),
     [
-      '# Changes in your layer since turn 2 opened: 5 files, 3 lines added, 2 removed.',
-      "# 4 of them left out, past this tool's bounds (diff.maxFiles 1, diff.maxBytes 10000); narrow with paths, or ask for Stat:",
+      '# Changed since turn 2 opened: 5 file(s), +3 -2 lines.',
+      '# Left out, past diff.maxFiles 1 or diff.maxBytes 10000 (narrow with paths, or use Stat):',
       '#   img.png (added, binary)',
       '#   .env (added, +1 -0)',
       '#   private/notes.txt (added, +1 -0)',
@@ -80,12 +80,12 @@ test('30.3: past diff.maxFiles or diff.maxBytes a file is listed with its counts
   );
   const bytes = diffAnswer('Patch', { maxFiles: 10, maxBytes: 1 }, () => 'Shown');
   bytes.visit(pairs()[0]!);
-  assert.equal(bytes.render('Base'), "# Changes in your layer since Base: 1 file, 1 line added, 1 removed.\n# 1 of them left out, past this tool's bounds (diff.maxFiles 10, diff.maxBytes 1); narrow with paths, or ask for Stat:\n#   a.txt (modified, +1 -1)\n");
-  assert.equal(diffAnswer('Stat', { maxFiles: 1, maxBytes: 1 }, () => 'Shown').render('Base'), '# No changes to show in your layer since Base.\n');
+  assert.equal(bytes.render('Base'), '# Changed since Base: 1 file(s), +1 -1 lines.\n# Left out, past diff.maxFiles 10 or diff.maxBytes 1 (narrow with paths, or use Stat):\n#   a.txt (modified, +1 -1)\n');
+  assert.equal(diffAnswer('Stat', { maxFiles: 1, maxBytes: 1 }, () => 'Shown').render('Base'), '# No changes since Base.\n');
 });
 
 test('30.3: diff reads only, and its description says when to call it and what each `against` means', () => {
   assert.equal(diffTool.descriptor.access, 'ReadOnly');
   const description = diffTool.descriptor.description;
-  for (const part of ['before you say a task is done', 'merge', 'Base is where your layer started', 'Turn n', 'Snapshot is a snapshot you took']) assert.ok(description.includes(part), part);
+  for (const part of ['before you say a task is done', 'merge', 'Base: where your layer started', 'Turn n:', 'Snapshot: one you took']) assert.ok(description.includes(part), part);
 });

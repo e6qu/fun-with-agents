@@ -3,7 +3,7 @@
 // and the turn diffs use. Nothing here writes.
 
 import { agentSnapshots, err, latestImport, ok } from '@fwa/core';
-import type { ActorId, AgentEvent, FilePair, LayerId, Result } from '@fwa/core';
+import type { ActorId, AgentEvent, AgentSnapshot, FilePair, LayerId, Result } from '@fwa/core';
 import type { CallContext, DiffAgainst } from '@fwa/tools';
 import type { Project } from './project.ts';
 
@@ -23,7 +23,7 @@ export async function ownChanges(host: OwnDiffHost, call: CallContext, against: 
   const found = await comparedWith(host, call, against);
   if (!found.ok) return found;
   const walked = await found.value.walk(call.layer, visit);
-  return walked.ok ? ok(found.value.since) : err(`your layer cannot be compared with ${found.value.since}: ${walked.error}`);
+  return walked.ok ? ok(found.value.since) : err(`cannot compare with ${found.value.since}: ${walked.error}`);
 }
 
 async function comparedWith(host: OwnDiffHost, call: CallContext, against: DiffAgainst): Promise<Result<{ readonly since: string; readonly walk: Walk }, string>> {
@@ -35,28 +35,26 @@ async function comparedWith(host: OwnDiffHost, call: CallContext, against: DiffA
     case 'Base': {
       if (!root) {
         const base = host.forkBase(call.agent);
-        return base.ok ? ok({ since: 'you were started from the layer of the agent that started you', walk: between(base.value) }) : err(`your layer has no base to compare with: ${base.error}`);
+        return base.ok ? ok({ since: 'your parent\'s layer when you started', walk: between(base.value) }) : err(`no base to compare with: ${base.error}`);
       }
       const imported = latestImport(host.events(call.agent));
       if (imported.kind === 'Some' && imported.value.move.kind === 'Imported') return ok({ since: `the import of ${imported.value.move.source}`, walk: between(imported.value.move.sealed) });
-      return ok({ since: 'the empty workspace (nothing was imported into this session)', walk: (layer, visit) => project.eachFile(layer, visit) });
+      return ok({ since: 'the empty workspace (nothing was imported)', walk: (layer, visit) => project.eachFile(layer, visit) });
     }
     case 'Turn': {
-      if (!root) return err('only the main agent has turns; compare with Base, or with a snapshot you took');
+      if (!root) return err('only the main agent has turns; use Base or Snapshot');
       const start = await project.turnStart(against.turn);
       return start.ok ? ok({ since: `turn ${against.turn} opened`, walk: between(start.value) }) : start;
     }
     case 'Snapshot': {
-      const taken = agentSnapshots(host.events(call.agent));
       // An id names one snapshot; a label may have been given to several.
-      const byId = taken.find((snapshot) => snapshot.layer === against.name);
-      if (byId !== undefined) return ok({ since: `snapshot ${byId.layer} ("${byId.label}")`, walk: between(byId.layer) });
-      const labelled = taken.filter((snapshot) => snapshot.label === against.name);
-      const [only, ...others] = labelled;
-      if (only !== undefined && others.length === 0) return ok({ since: `snapshot ${only.layer} ("${only.label}")`, walk: between(only.layer) });
-      if (only !== undefined) return err(`${labelled.length} of your snapshots are labelled "${against.name}": name one by its id (${labelled.map((snapshot) => snapshot.layer).join(', ')})`);
-      if (taken.length === 0) return err(`you have taken no snapshot named "${against.name}", nor any other; take one with \`snapshot\``);
-      return err(`you have taken no snapshot named "${against.name}"; yours are ${taken.map((snapshot) => `${snapshot.layer} ("${snapshot.label}")`).join(', ')}`);
+      const taken = agentSnapshots(host.events(call.agent));
+      const named = (snapshot: AgentSnapshot): string => `snapshot ${snapshot.layer} ("${snapshot.label}")`;
+      const byId = taken.filter((snapshot) => snapshot.layer === against.name);
+      const found = byId.length > 0 ? byId : taken.filter((snapshot) => snapshot.label === against.name);
+      const [only] = found;
+      if (only !== undefined && found.length === 1) return ok({ since: named(only), walk: between(only.layer) });
+      return err(only !== undefined ? `"${against.name}" labels ${found.length} of your snapshots; name one by its id: ${found.map(named).join(', ')}` : `you took no snapshot "${against.name}"; yours: ${taken.map(named).join(', ') || 'none'}`);
     }
   }
 }

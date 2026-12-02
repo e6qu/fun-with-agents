@@ -181,8 +181,6 @@ export function nearestRewindable(turns: readonly TurnRecord[], turn: number, us
 export interface AgentSnapshot {
   readonly label: string;
   readonly layer: LayerId;
-  /** The event that recorded it. */
-  readonly seq: EventSeq;
 }
 
 function sameRef(a: CallRef, b: CallRef): boolean {
@@ -205,7 +203,7 @@ function sameRef(a: CallRef, b: CallRef): boolean {
 export function agentSnapshots(events: readonly AgentEvent[]): readonly AgentSnapshot[] {
   const asked: { readonly ref: CallRef; readonly label: string }[] = [];
   const found: AgentSnapshot[] = [];
-  let sealed: { readonly layer: LayerId; readonly seq: EventSeq } | undefined;
+  let sealed: LayerId | undefined;
   for (const event of events) {
     const justSealed = sealed;
     sealed = undefined;
@@ -214,14 +212,14 @@ export function agentSnapshots(events: readonly AgentEvent[]): readonly AgentSna
         if (event.ref.kind !== 'System' && event.invocation.kind === 'File' && event.invocation.op.kind === 'Snapshot') asked.push({ ref: event.ref, label: event.invocation.op.label });
         break;
       case 'layer_changed':
-        if (event.cause === 'Snapshot') sealed = { layer: event.sealed, seq: event.seq };
+        if (event.cause === 'Snapshot') sealed = event.sealed;
         break;
       case 'tool_result': {
         const index = asked.findIndex((entry) => sameRef(entry.ref, event.ref));
         if (index < 0) break;
         const entry = asked[index];
         asked.splice(index, 1);
-        if (entry !== undefined && justSealed !== undefined && event.outcome.kind === 'Succeeded') found.push({ label: entry.label, layer: justSealed.layer, seq: justSealed.seq });
+        if (entry !== undefined && justSealed !== undefined && event.outcome.kind === 'Succeeded') found.push({ label: entry.label, layer: justSealed });
         break;
       }
       default:

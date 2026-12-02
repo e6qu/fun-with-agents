@@ -3,10 +3,11 @@
 // the turn diffs and the client's layer diff do (`fileDiff`, through the host's
 // walk of two layers); this module only chooses the files and bounds the output.
 // It reads, and writes nothing: a large answer is offloaded by the core, as any
-// tool's is.
+// tool's is. Its texts are kept short: the browser host's startup heap holds
+// every one of them (3.8).
 
-import { WorkspacePath, err, fileDiff, matchesPattern, mayRead, ok, patternProblem, statLine, statSummary, textPayload, utf8Encode } from '@fwa/core';
-import type { FilePair, LineCounts, NonEmptyArray, Option, Result, ToolRunOutcome } from '@fwa/core';
+import { WorkspacePath, err, fileDiff, matchesPattern, mayRead, none, ok, patternProblem, some, statLine, statSummary, textPayload, utf8Encode } from '@fwa/core';
+import type { FilePair, NonEmptyArray, Option, Result, ToolRunOutcome } from '@fwa/core';
 import { fields, integer, nonEmptyList, oneOf, optional, string, tagged } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { agentTool, describe } from '../registry/definition.ts';
@@ -50,96 +51,59 @@ const inputCodec: Codec<DiffInput> = fields<DiffInput>(
     paths: optional(nonEmptyList(string)),
     format: oneOf(['Stat', 'Patch']),
   },
-  {
-    against:
-      '{"kind": "Base"}: where your layer started. {"kind": "Turn", "turn": n}: the workspace as turn n opened (main agent only). {"kind": "Snapshot", "name": s}: a snapshot you took, by the id `snapshot` returned or the label you gave it.',
-    paths: 'Only files matching one of these patterns, relative to the working directory: `*` matches within one name, `**` any number of directories. All changed files when omitted.',
-    format: 'Stat: one line per file with the lines added and removed. Patch: a unified diff.',
-  },
+  { against: 'Base, Turn with `turn`, or Snapshot with `name` (an id or a label).', paths: 'Globs relative to the working directory; every changed file when omitted.', format: 'Stat or Patch.' },
 );
 
 /** How one changed file is treated. */
 export type DiffChoice = 'Shown' | 'NotAsked' | 'Hidden' | 'Unreadable';
-
-/** What one answer holds so far: the files shown within the bounds, and what was left out. */
-interface Gathered {
-  shown: string[];
-  bytes: number;
-  leftOut: string[];
-  /** Binary files in a patch: named in the notes, so that the patch stays one `apply_patch` takes. */
-  binary: string[];
-  hidden: number;
-  unreadable: number;
-  files: number;
-  added: number;
-  removed: number;
-}
-
-function describeCounts(counts: LineCounts): string {
-  return counts.kind === 'Binary' ? 'binary' : `+${counts.added} -${counts.removed}`;
-}
 
 /**
  * Builds one answer of `diff` from the changed files visited in order: each
  * file the choice shows is added whole while the bounds allow, and named with
  * its counts once they do not. Notes come first, as lines starting with "#", so
  * that a patch stays one `apply_patch` takes; for the same reason a binary
- * file of a patch is named there, never shown.
+ * file of a patch is named there, never shown. Hidden and unreadable files are
+ * only counted.
  */
 export function diffAnswer(format: DiffFormat, bounds: DiffBounds, choose: (path: string) => DiffChoice): { readonly visit: (pair: FilePair) => void; readonly render: (since: string) => string } {
-  const gathered: Gathered = { shown: [], bytes: 0, leftOut: [], binary: [], hidden: 0, unreadable: 0, files: 0, added: 0, removed: 0 };
+  const shown: string[] = [];
+  const leftOut: string[] = [];
+  const binary: string[] = [];
+  let bytes = 0;
+  let hidden = 0;
+  let unreadable = 0;
+  let files = 0;
+  let added = 0;
+  let removed = 0;
   const visit = (pair: FilePair): void => {
-    switch (choose(pair.path)) {
-      case 'NotAsked':
-        return;
-      case 'Hidden':
-        gathered.hidden++;
-        return;
-      case 'Unreadable':
-        gathered.unreadable++;
-        return;
-      case 'Shown':
-        break;
-    }
-    const diff = fileDiff(pair);
-    gathered.files++;
-    if (diff.counts.kind === 'Text') {
-      gathered.added += diff.counts.added;
-      gathered.removed += diff.counts.removed;
-    }
-    if (format === 'Patch' && diff.counts.kind === 'Binary') {
-      gathered.binary.push(`#   ${pair.path} (${pair.change.toLowerCase()})`);
+    const choice = choose(pair.path);
+    if (choice === 'Hidden') hidden++;
+    if (choice === 'Unreadable') unreadable++;
+    if (choice !== 'Shown') return;
+    const { text, counts } = fileDiff(pair);
+    files++;
+    const change = pair.change.toLowerCase();
+    if (counts.kind === 'Text') {
+      added += counts.added;
+      removed += counts.removed;
+    } else if (format === 'Patch') {
+      binary.push(`#   ${pair.path} (${change})`);
       return;
     }
-    const text = format === 'Patch' ? diff.text : statLine(pair.path, diff.counts);
-    const size = utf8Encode(text).length;
-    if (gathered.shown.length < bounds.maxFiles && gathered.bytes + size <= bounds.maxBytes) {
-      gathered.shown.push(text);
-      gathered.bytes += size;
-    } else {
-      gathered.leftOut.push(`#   ${pair.path} (${pair.change.toLowerCase()}, ${describeCounts(diff.counts)})`);
-    }
+    const part = format === 'Patch' ? text : statLine(pair.path, counts);
+    const size = utf8Encode(part).length;
+    if (shown.length < bounds.maxFiles && bytes + size <= bounds.maxBytes) {
+      shown.push(part);
+      bytes += size;
+    } else leftOut.push(`#   ${pair.path} (${change}, ${counts.kind === 'Text' ? `+${counts.added} -${counts.removed}` : 'binary'})`);
   };
   const render = (since: string): string => {
-    const notes: string[] = [];
-    const { files, added, removed } = gathered;
-    notes.push(
-      files === 0
-        ? `# No changes to show in your layer since ${since}.`
-        : `# Changes in your layer since ${since}: ${files} file${files === 1 ? '' : 's'}, ${added} line${added === 1 ? '' : 's'} added, ${removed} removed.`,
-    );
-    if (gathered.leftOut.length > 0) {
-      notes.push(
-        `# ${gathered.leftOut.length} of them left out, past this tool's bounds (diff.maxFiles ${bounds.maxFiles}, diff.maxBytes ${bounds.maxBytes}); narrow with paths, or ask for Stat:`,
-        ...gathered.leftOut,
-      );
-    }
-    if (gathered.binary.length > 0) notes.push(`# ${gathered.binary.length} binary file${gathered.binary.length === 1 ? '' : 's'}, named and not shown:`, ...gathered.binary);
-    if (gathered.hidden > 0) notes.push(`# ${gathered.hidden} changed file${gathered.hidden === 1 ? ' is' : 's are'} hidden by project.protectedPaths and not shown.`);
-    if (gathered.unreadable > 0) notes.push(`# ${gathered.unreadable} changed file${gathered.unreadable === 1 ? ' is' : 's are'} outside the paths your role may read and not shown.`);
-    const body = gathered.shown.join('');
-    const tail = format === 'Stat' && files > 0 ? statSummary(files, added, removed) : '';
-    return `${notes.join('\n')}\n${body}${tail}`;
+    const notes = [files === 0 ? `# No changes since ${since}.` : `# Changed since ${since}: ${files} file(s), +${added} -${removed} lines.`];
+    if (leftOut.length > 0) notes.push(`# Left out, past diff.maxFiles ${bounds.maxFiles} or diff.maxBytes ${bounds.maxBytes} (narrow with paths, or use Stat):`, ...leftOut);
+    if (binary.length > 0) notes.push('# Binary, not shown:', ...binary);
+    if (hidden > 0) notes.push(`# ${hidden} hidden by project.protectedPaths, not shown.`);
+    if (unreadable > 0) notes.push(`# ${unreadable} your role may not read, not shown.`);
+    return `${notes.join('\n')}\n${shown.join('')}${format === 'Stat' && files > 0 ? statSummary(files, added, removed) : ''}`;
   };
   return { visit, render };
 }
@@ -149,10 +113,9 @@ function patternsOf(input: NonEmptyArray<string>, workingDirectory: WorkspacePat
   const prefix = workingDirectory === '/' ? '/' : `${workingDirectory}/`;
   const out: string[] = [];
   for (const given of input) {
-    const pattern = given.startsWith('/') ? (given.startsWith(prefix) ? given.slice(prefix.length) : undefined) : given;
-    if (pattern === undefined) return err(`paths: "${given}" is not under the working directory ${workingDirectory}`);
-    const problem = patternProblem(pattern);
-    if (problem !== undefined) return err(`paths: "${given}" cannot be used: ${problem}`);
+    const pattern = !given.startsWith('/') ? given : given.startsWith(prefix) ? given.slice(prefix.length) : undefined;
+    const problem = pattern === undefined ? `not under ${workingDirectory}` : patternProblem(pattern);
+    if (pattern === undefined || problem !== undefined) return err(`paths: "${given}": ${problem}`);
     out.push(pattern);
   }
   return ok(out);
@@ -168,26 +131,14 @@ function chooser(call: CallContext, patterns: Option<readonly string[]>, hidden:
   };
 }
 
-const DIFF_DESCRIPTION = [
-  'Show what you changed in your own workspace: the files your layer changed since `against`, as a unified diff (format Patch) or one line per file with the lines added and removed (format Stat).',
-  'Call it before you say a task is done, and before you hand back or merge work, to review every change you made and catch edits you did not mean; Stat first when you expect many files.',
-  '`against`: Base is where your layer started: for the main agent, the files imported into the session (or the empty workspace when nothing was imported); for an agent that was spawned, its parent\'s files when it was started.',
-  'Turn n is the workspace as turn n opened, for the main agent only, and only for a turn that has a snapshot (project.turnSnapshots); otherwise it is refused and the nearest turns that have one are named.',
-  'Snapshot is a snapshot you took with `snapshot`, by the id it returned or the label you gave it.',
-  'Each file of a patch is one apply_patch takes: reversed, it undoes your change. Binary files are named, not shown. Files hidden by project.protectedPaths are never shown.',
-  'An answer holds at most the configured number of files and bytes; past that, files are listed by name with their counts, at the top. Reads only; changes nothing.',
-].join(' ');
+const DIFF_DESCRIPTION =
+  "Show what you changed in your own workspace since `against`: a unified diff (Patch) or one line per file (Stat). Call it before you say a task is done and before work is merged, to review every change. Base: where your layer started (for the main agent the import, or the empty workspace if nothing was imported; for a spawned agent its parent's files when it started). Turn n: the workspace as turn n opened (main agent only; refused if that turn has no snapshot). Snapshot: one you took with `snapshot`, by id or label. A patch reversed is one apply_patch takes. Binary files are named; hidden files never shown; past the configured bounds files are only listed.";
 
 export const diffTool: AgentTool<DiffHost> = agentTool<DiffInput, DiffHost>(describe('diff', 'ReadOnly', DIFF_DESCRIPTION), inputCodec, async (input, host, call): Promise<ToolRunOutcome> => {
-  if (input.against.kind === 'Turn' && (!Number.isSafeInteger(input.against.turn) || input.against.turn < 1)) return { kind: 'Failed', message: 'against.turn: expected a turn number, counted from 1' };
-  let patterns: Option<readonly string[]> = { kind: 'None' };
-  if (input.paths.kind === 'Some') {
-    const parsed = patternsOf(input.paths.value, call.parameters.workingDirectory);
-    if (!parsed.ok) return { kind: 'Failed', message: parsed.error };
-    patterns = { kind: 'Some', value: parsed.value };
-  }
-  const answer = diffAnswer(input.format, host.diffSettings.bounds, chooser(call, patterns, host.diffSettings.hidden));
+  if (input.against.kind === 'Turn' && !(Number.isSafeInteger(input.against.turn) && input.against.turn >= 1)) return { kind: 'Failed', message: 'against.turn: turns are counted from 1' };
+  const parsed = input.paths.kind === 'Some' ? patternsOf(input.paths.value, call.parameters.workingDirectory) : undefined;
+  if (parsed !== undefined && !parsed.ok) return { kind: 'Failed', message: parsed.error };
+  const answer = diffAnswer(input.format, host.diffSettings.bounds, chooser(call, parsed === undefined ? none : some(parsed.value), host.diffSettings.hidden));
   const since = await host.ownChanges(call, input.against, answer.visit);
-  if (!since.ok) return { kind: 'Failed', message: since.error };
-  return { kind: 'Succeeded', content: textPayload(answer.render(since.value)) };
+  return since.ok ? { kind: 'Succeeded', content: textPayload(answer.render(since.value)) } : { kind: 'Failed', message: since.error };
 });

@@ -89,20 +89,20 @@ test('30.3: diff against Base after an import is a patch of the agent\'s changes
     await settled(opened);
     const results = toolResults(scripted.requests[5]!.items);
     const patch = body(results[6]);
-    assert.match(patch, /^# Changes in your layer since the import of .*: 3 files, 3 lines added, 2 removed\.\n/);
+    assert.match(patch, /^# Changed since the import of .*: 3 file\(s\), \+3 -2 lines\.\n/);
     for (const part of ['--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n 1\n-2\n+two\n 3\n', '--- /dev/null\n+++ b/src/new.txt\n@@ -0,0 +1,2 @@\n+alpha\n+beta\n', '--- a/gone.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n']) {
       assert.ok(patch.includes(part), `${JSON.stringify(part)} in ${patch}`);
     }
     assert.ok(!patch.includes('kept.txt'), 'a file not changed is not shown');
     assert.equal(
       body(results[7]),
-      '# Changes in your layer since the import of ' + /the import of (.*): 3 files/.exec(patch)![1] + ': 3 files, 3 lines added, 2 removed.\n a.txt | 2 +-\n gone.txt | 1 -\n src/new.txt | 2 ++\n 3 files changed, 3 insertions(+), 2 deletions(-)\n',
+      '# Changed since the import of ' + /the import of (.*): 3 file/.exec(patch)![1] + ': 3 file(s), +3 -2 lines.\n a.txt | 2 +-\n gone.txt | 1 -\n src/new.txt | 2 ++\n 3 files changed, 3 insertions(+), 2 deletions(-)\n',
     );
     assert.match(toolResults(scripted.requests[4]!.items)[8]!, /^Ok: patch applied:/);
     assert.equal(await readFile(opened, '/workspace/a.txt'), '1\n2\n3\n');
     assert.equal(await readFile(opened, '/workspace/gone.txt'), 'bye\n');
     await assert.rejects(readFile(opened, '/workspace/src/new.txt'), /NotFound/);
-    assert.match(toolResults(scripted.requests[5]!.items)[9]!, /^Ok: # No changes to show in your layer since the import of /);
+    assert.match(toolResults(scripted.requests[5]!.items)[9]!, /^Ok: # No changes since the import of /);
     // It wrote nothing: no layer was sealed or opened for it.
     assert.ok(!log(opened).some((event) => event.kind === 'layer_changed'));
   } finally {
@@ -135,18 +135,18 @@ test('30.3: with nothing imported, Base is the empty workspace; paths narrow the
     await settled(opened);
     const results = toolResults(scripted.requests[3]!.items).slice(2);
     const patch = body(results[4]);
-    assert.match(patch, /^# Changes in your layer since the empty workspace \(nothing was imported into this session\): 3 files, 2 lines added, 0 removed\.\n/);
-    assert.ok(patch.includes('# 1 binary file, named and not shown:\n#   blob.bin (added)\n'), patch);
-    assert.ok(patch.includes('# 1 changed file is hidden by project.protectedPaths and not shown.\n'), patch);
+    assert.match(patch, /^# Changed since the empty workspace \(nothing was imported\): 3 file\(s\), \+2 -0 lines\.\n/);
+    assert.ok(patch.includes('# Binary, not shown:\n#   blob.bin (added)\n'), patch);
+    assert.ok(patch.includes('# 1 hidden by project.protectedPaths, not shown.\n'), patch);
     assert.ok(patch.includes('+++ b/src/one.txt') && patch.includes('+++ b/docs/two.md'), patch);
     assert.ok(!patch.includes('.env') && !patch.includes('not-a-real-one'), 'a hidden file is never named or shown');
     const stat = body(results[5]);
     assert.ok(stat.endsWith(' blob.bin | Bin\n docs/two.md | 1 +\n src/one.txt | 1 +\n 3 files changed, 2 insertions(+), 0 deletions(-)\n'), stat);
     assert.ok(!stat.includes('.env'));
-    assert.match(body(results[6]), /: 1 file, 1 line added, 0 removed\.\n src\/one\.txt \| 1 \+\n 1 file changed/);
-    assert.match(body(results[7]), /: 1 file, 1 line added, 0 removed\.\n docs\/two\.md \| 1 \+\n 1 file changed/);
-    assert.equal(results[8], 'Error: paths: "/etc/*" is not under the working directory /workspace');
-    assert.equal(body(results[9]), '# No changes to show in your layer since the empty workspace (nothing was imported into this session).\n# 1 changed file is hidden by project.protectedPaths and not shown.\n');
+    assert.match(body(results[6]), /: 1 file\(s\), \+1 -0 lines\.\n src\/one\.txt \| 1 \+\n 1 file changed/);
+    assert.match(body(results[7]), /: 1 file\(s\), \+1 -0 lines\.\n docs\/two\.md \| 1 \+\n 1 file changed/);
+    assert.equal(results[8], 'Error: paths: "/etc/*": not under /workspace');
+    assert.equal(body(results[9]), '# No changes since the empty workspace (nothing was imported).\n# 1 hidden by project.protectedPaths, not shown.\n');
   } finally {
     await opened.workspace.terminate();
   }
@@ -174,13 +174,13 @@ test('30.3: an answer holds at most diff.maxFiles files and diff.maxBytes bytes;
     const patch = body(results[4]);
     assert.ok(
       patch.startsWith(
-        "# Changes in your layer since the empty workspace (nothing was imported into this session): 4 files, 23 lines added, 0 removed.\n# 2 of them left out, past this tool's bounds (diff.maxFiles 2, diff.maxBytes 400); narrow with paths, or ask for Stat:\n#   b.txt (added, +20 -0)\n#   d.txt (added, +1 -0)\n",
+        '# Changed since the empty workspace (nothing was imported): 4 file(s), +23 -0 lines.\n# Left out, past diff.maxFiles 2 or diff.maxBytes 400 (narrow with paths, or use Stat):\n#   b.txt (added, +20 -0)\n#   d.txt (added, +1 -0)\n',
       ),
       patch,
     );
     assert.ok(patch.includes('+++ b/a.txt') && patch.includes('+++ b/c.txt') && !patch.includes('+++ b/b.txt') && !patch.includes('+++ b/d.txt'), patch);
     // The two files a Stat answer has room for are shown; the totals still count all four.
-    assert.match(body(results[5]), /^# Changes .*: 4 files, 23 lines added, 0 removed\.\n# 2 of them left out.*\n#   c\.txt \(added, \+1 -0\)\n#   d\.txt \(added, \+1 -0\)\n a\.txt \| 1 \+\n b\.txt \| 20 \+{20}\n 4 files changed, 23 insertions\(\+\), 0 deletions\(-\)\n$/);
+    assert.match(body(results[5]), /^# Changed .*: 4 file\(s\), \+23 -0 lines\.\n# Left out.*\n#   c\.txt \(added, \+1 -0\)\n#   d\.txt \(added, \+1 -0\)\n a\.txt \| 1 \+\n b\.txt \| 20 \+{20}\n 4 files changed, 23 insertions\(\+\), 0 deletions\(-\)\n$/);
   } finally {
     await opened.workspace.terminate();
   }
@@ -223,10 +223,10 @@ test('30.3, PJ6: diff against a turn shows what changed since that turn opened; 
     opened.session.send('Second.', 'Next');
     await settled(opened);
     const results = toolResults(scripted.requests[4]!.items).slice(1);
-    assert.match(body(results[1]), /^# Changes in your layer since turn 2 opened: 1 file, 1 line added, 0 removed\.\n b\.txt \| 1 \+\n/);
-    assert.match(body(results[2]), /^# Changes in your layer since turn 1 opened: 2 files, 2 lines added, 0 removed\.\n a\.txt \| 1 \+\n b\.txt \| 1 \+\n/);
+    assert.match(body(results[1]), /^# Changed since turn 2 opened: 1 file\(s\), \+1 -0 lines\.\n b\.txt \| 1 \+\n/);
+    assert.match(body(results[2]), /^# Changed since turn 1 opened: 2 file\(s\), \+2 -0 lines\.\n a\.txt \| 1 \+\n b\.txt \| 1 \+\n/);
     assert.equal(results[3], 'Error: there is no turn 7; turns are counted from 1, one for each message that started your work');
-    assert.equal(results[4], 'Error: against.turn: expected a turn number, counted from 1');
+    assert.equal(results[4], 'Error: against.turn: turns are counted from 1');
   } finally {
     await opened.workspace.terminate();
   }
@@ -265,10 +265,10 @@ test('30.3: diff against a snapshot the agent took, by its label or its id; one 
     await settled(opened);
     const results = toolResults(scripted.requests[3]!.items);
     const id = /^Ok: snapshot (\S+) taken$/.exec(results[1]!)![1]!;
-    const expected = `# Changes in your layer since snapshot ${id} ("before-b"): 1 file, 1 line added, 0 removed.\n b.txt | 1 +\n 1 file changed, 1 insertion(+), 0 deletions(-)\n`;
+    const expected = `# Changed since snapshot ${id} ("before-b"): 1 file(s), +1 -0 lines.\n b.txt | 1 +\n 1 file changed, 1 insertion(+), 0 deletions(-)\n`;
     assert.equal(body(results[3]), expected);
     assert.equal(body(results[4]), expected);
-    assert.equal(results[5], `Error: you have taken no snapshot named "nope"; yours are ${id} ("before-b")`);
+    assert.equal(results[5], `Error: you took no snapshot "nope"; yours: snapshot ${id} ("before-b")`);
   } finally {
     await opened.workspace.terminate();
   }
@@ -305,9 +305,9 @@ test('30.3, 32.3: a subagent\'s Base is its parent\'s layer when it was started;
     const results = toolResults(byAgent.requestsOf('main.1')[2]!.items);
     assert.equal(
       body(results[1]),
-      '# Changes in your layer since you were started from the layer of the agent that started you: 1 file, 1 line added, 0 removed.\n lib/x.txt | 1 +\n 1 file changed, 1 insertion(+), 0 deletions(-)\n',
+      "# Changed since your parent's layer when you started: 1 file(s), +1 -0 lines.\n lib/x.txt | 1 +\n 1 file changed, 1 insertion(+), 0 deletions(-)\n",
     );
-    assert.equal(results[2], 'Error: only the main agent has turns; compare with Base, or with a snapshot you took');
+    assert.equal(results[2], 'Error: only the main agent has turns; use Base or Snapshot');
   } finally {
     await opened.workspace.terminate();
   }
