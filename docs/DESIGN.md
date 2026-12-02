@@ -755,7 +755,10 @@ The Cloudflare profile, as built (in local workerd only; nothing is deployed):
   assembled by the same function. Its own SQLite holds the event log and, under a
   prefix, the project memory's tables (see STATUS for the departure from 22.8).
   Timers are kept in memory and the object's alarm is set to the earliest, so an
-  object that was evicted is started again, and starting is recovery.
+  object that was evicted is started again, and starting is recovery. A session's
+  object is named by the session's name, and naming it is what creates it; the
+  agent's Worker names one only for a request that carries the session's ticket
+  (21.4), so a caller without the client token creates no object.
 - **The workspace realm is a facet of the agent object.** The agent's Worker carries
   the workspace Worker as modules and hands them to the Worker loader with
   `globalOutbound: null` and no bindings; its `Workspace` class runs as a facet with
@@ -2135,7 +2138,19 @@ conversations they cite.
   subprotocol agreed, text messages only, and messages of at most 1 MiB, in at
   most 64 frames. A ping is not answered while more than 64 KiB waits to be
   sent to that client.
-- **On Cloudflare** the agent object's WebSocket carries the browser host's
+- **On Cloudflare** a session's socket is opened at
+  `/sessions/<name>/connect?ticket=<ticket>`. The ticket is the HMAC-SHA256 of the
+  session's name (after a fixed context string) keyed with the client token, in
+  base64url. The agent's Worker checks it, with the platform's HMAC verification,
+  before it names the session's Durable Object; it refuses a request without a
+  valid ticket with 401, one that is not an upgrade with 426, and one from another
+  origin with 403, and creates no object for any of them. This is the simpler of
+  the two sound designs: a registry of sessions would need a store the Worker reads
+  on every connect and a way to add to it, while the ticket needs nothing but the
+  token, which every client holds already. A session is still made by naming it,
+  now only by a holder of the token. The ticket admits nothing by itself: it is
+  bound to one name, the token cannot be had from it, and the socket still presents
+  the token. The agent object's WebSocket carries the browser host's
   encodings, and the same rules hold: the first message is `Hello` with the
   token, a binding of the agent's Worker (`CLIENT_TOKEN`) compared by digest;
   a socket that sends anything else first is closed with 1008; the session is

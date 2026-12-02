@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { none } from '@fwa/core';
 import { DEFAULT_EXAMPLE, exampleConfig } from '@fwa/evals';
 import type { ClientCall, ClientReply } from '@fwa/host-browser/messages';
+import { sessionTicket } from '../../src/agent/session-ticket.ts';
 import { buildHost } from '../../src/bundle/build.ts';
 import type { BuiltHost } from '../../src/bundle/build.ts';
 import { scratchDirectory, serve } from '../../src/bundle/workerd.ts';
@@ -176,9 +177,14 @@ async function startOn(scratch: { readonly path: string; readonly remove: () => 
 /** One event of the main conversation, as the protocol's wire encoding has it. */
 export type LoggedEvent = { readonly kind: string; readonly seq: number } & { readonly [field: string]: unknown };
 
+/** The path of a session's socket, with its ticket made with the client token: what the Worker routes to the session's object. */
+export async function connectPath(session: string): Promise<string> {
+  return `/sessions/${session}/connect?ticket=${await sessionTicket(CLIENT_TOKEN, session)}`;
+}
+
 /** A WebSocket to a session, open and with nothing sent on it. */
 export async function openSocket(origin: string, session: string): Promise<WebSocket> {
-  const socket = new WebSocket(`${origin.replace(/^http/, 'ws')}/sessions/${session}/connect`);
+  const socket = new WebSocket(`${origin.replace(/^http/, 'ws')}${await connectPath(session)}`);
   await new Promise<void>((resolve, reject) => {
     socket.addEventListener('open', () => resolve());
     socket.addEventListener('error', () => reject(new Error(`could not connect to the session ${session}`)));

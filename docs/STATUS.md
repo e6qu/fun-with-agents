@@ -470,6 +470,13 @@ Decided by the owner, or still open (details and what each would take are in the
 
 Hardening, 2026-12-02:
 
+- On Cloudflare the agent's Worker created a Durable Object for any
+  `/sessions/<name>/connect` before any token was checked. It now names an object
+  only for a request that carries the session's ticket, an HMAC of its name keyed
+  with the client token (21.4); without one it answers 401, 426 or 403 and the
+  namespace is not touched. A workerd test counts what the Worker asks of the
+  namespace. A client of a deployed host must now make the ticket; no client in the
+  repository connects to Cloudflare yet.
 - A named sandbox stops itself once no session has been joined for
   `sandboxIdleStopMs`, a new required realm setting (28.4). Before, a sandbox nobody
   used ran until stopped: a test run that was killed left one running for hours. The
