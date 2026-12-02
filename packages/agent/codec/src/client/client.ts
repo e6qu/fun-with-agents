@@ -134,10 +134,12 @@ export const frame: Codec<Frame> = tagged<Frame, 'kind'>('kind', {
 /** A user message for the session's main conversation. */
 export interface SendRequest {
   readonly text: string;
+  /** Image files given with the message (PJ3), as their bytes; the session checks each against its limits. */
+  readonly images: readonly Uint8Array[];
   readonly priority: Priority;
 }
 
-export const sendRequest: Codec<SendRequest> = fields<SendRequest>({ text: string, priority });
+export const sendRequest: Codec<SendRequest> = fields<SendRequest>({ text: string, images: list(bytes), priority });
 
 /**
  * A record a user asks the session to keep about the agent itself (18.1): a

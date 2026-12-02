@@ -11,12 +11,13 @@ import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { client, parseJson } from '@fwa/codec';
-import { decisionsReport, describeDecisionFailure, none, renderDecisionsReport, some, utf8Decode } from '@fwa/core';
-import type { AgentEvent, DecisionRecord, Option, StopReason } from '@fwa/core';
+import { decisionsReport, describeDecisionFailure, none, ok, renderDecisionsReport, some, utf8Decode } from '@fwa/core';
+import type { AgentEvent, DecisionRecord, Option, Result, StopReason } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
+import { noticeTurnEnd } from './turn-end.ts';
 import { SANDBOX_USAGE, USAGE, parsedArguments } from './usage.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 import { configuredEvaluation } from '../evaluation/evaluators.ts';
@@ -155,6 +156,8 @@ interface LineBase {
   /** The named sandbox the session is in, or none for a sandbox of its own (section 28). */
   readonly sandbox: Option<NamedSandbox>;
   readonly trace: boolean;
+  /** Image files given with `run`'s prompt or `chat`'s first message (PJ3), as named. */
+  readonly images: readonly string[];
 }
 
 /** What `serve` is told on top of what every command is told, checked. */
@@ -203,6 +206,7 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
         sandbox: { type: 'string' },
         sandboxes: { type: 'string' },
         trace: { type: 'boolean' },
+        image: { type: 'string', multiple: true },
         listen: { type: 'string' },
         'token-env': { type: 'string' },
         'follow-queue': { type: 'string' },
@@ -232,7 +236,9 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
     directory: values.dir,
     sandbox: values.sandbox !== undefined && values.sandboxes !== undefined ? some({ name: values.sandbox, sandboxes: values.sandboxes }) : none,
     trace: values.trace === true,
+    images: values.image ?? [],
   };
+  if (base.images.length > 0 && command !== 'run' && command !== 'chat') return wrong('--image is an option of `run` and `chat` only');
 
   if (command === 'serve') {
     if (rest.length > 0) return wrong(`\`serve\` takes no arguments; it was given "${rest.join(' ')}"`);
@@ -273,7 +279,9 @@ type TurnEnd =
   /** The main agent stopped: the turn is over, for whatever reason its stop says. */
   | 'Stopped'
   /** The session has ended, cannot be resumed, and refused the message. */
-  | 'Refused';
+  | 'Refused'
+  /** The message was not sent: an image it carried was refused, and the reason has been said. */
+  | 'NotSent';
 
 /**
  * Two interrupts this close together are one press of Ctrl-C. Under the Deno
@@ -392,12 +400,18 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     }
   };
   process.on('SIGINT', interrupt);
-  const waitForTurn = async (send: () => void): Promise<TurnEnd> => {
+  const waitForTurn = async (send: () => Result<null, string>): Promise<TurnEnd> => {
     const ended = new Promise<TurnEnd>((resolve) => {
       turnEnded = resolve;
     });
     turn = 'Running';
-    send();
+    const sent = send();
+    if (!sent.ok) {
+      turnEnded = () => undefined;
+      turn = 'None';
+      process.stderr.write(`! not sent: ${sent.error}\n`);
+      return 'NotSent';
+    }
     const how = await ended;
     turnEnded = () => undefined;
     turn = 'None';
@@ -415,11 +429,31 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
   const phase = opened.session.stateOf(MAIN_AGENT).phase;
   if (phase.kind !== 'Idle' && phase.kind !== 'Stopped') {
     process.stderr.write('# resuming the turn that was running when this session was last open\n');
-    await waitForTurn(() => undefined);
+    await waitForTurn(() => ok(null));
   }
 
+  // The images go with the first message sent, and only with it (PJ3). A file that cannot be read stops here, before anything is sent.
+  let images: readonly Uint8Array[] = [];
+  try {
+    images = line.images.map((file) => readFileSync(file));
+  } catch (cause) {
+    process.stderr.write(`! --image: ${cause instanceof Error ? cause.message : String(cause)}\n`);
+    return finish(2);
+  }
+  const deliver = (text: string): Result<null, string> => {
+    if (images.length === 0) {
+      opened.session.send(text, 'Next');
+      return ok(null);
+    }
+    const sent = opened.session.sendWithImages(text, images, 'Next');
+    images = [];
+    return sent;
+  };
+
   if (command === 'run') {
-    if ((await waitForTurn(() => opened.session.send(rest.join(' '), 'Next'))) === 'Refused') return finish(refused());
+    const how = await waitForTurn(() => deliver(rest.join(' ')));
+    if (how === 'Refused') return finish(refused());
+    if (how === 'NotSent') return finish(2);
     const ended = opened.session.stateOf(MAIN_AGENT).phase;
     return finish(ended.kind === 'Stopped' && ended.reason.kind === 'Completed' ? 0 : 1);
   }
@@ -443,9 +477,15 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
       prompt();
       continue;
     }
-    if ((await waitForTurn(() => opened.session.send(said, 'Next'))) === 'Refused') {
+    const how = await waitForTurn(() => deliver(said));
+    if (how === 'Refused') {
       lines.close();
       return finish(refused());
+    }
+    if (how === 'Stopped') {
+      const stopped = opened.session.stateOf(MAIN_AGENT).phase;
+      const summary = stopped.kind === 'Stopped' ? `fwa: the turn ended: ${describeStop(stopped.reason)}` : 'fwa: the turn ended';
+      noticeTurnEnd(opened.config.turnEndNotice, summary, (text) => process.stderr.write(text), (text) => process.stderr.write(text));
     }
     prompt();
   }

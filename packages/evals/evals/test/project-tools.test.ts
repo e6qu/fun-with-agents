@@ -1,10 +1,14 @@
 // Project tools on a real session with a scripted model: read before write
-// (PJ5) and apply_patch (PJ4), as the model sees them in tool results.
+// (PJ5), apply_patch (PJ4) and images (PJ3), as the model sees them in its
+// requests.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { OCTET_STREAM, WorkspacePath, hashBytes, utf8Encode } from '@fwa/core';
+import type { ImageRef } from '@fwa/core';
+import type { ModelProvider } from '@fwa/ports';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
-import { open, readFile, settled, tempDirectory, toolResults } from './support.ts';
+import { log, mainState, open, readFile, settled, tempDirectory, toolResults } from './support.ts';
 
 const config = exampleConfig(DEFAULT_EXAMPLE);
 
@@ -76,6 +80,56 @@ test('PJ4: apply_patch changes several files at once, and a hunk that does not a
     assert.match(results[3]!, /^Error: the patch was not applied, no file was changed: hunk 1 of \/workspace\/c\.txt does not apply/);
     assert.equal(await readFile(opened, '/workspace/a.txt'), '1\ntwo\n3\n', 'the hunk that applied to a.txt was not kept');
     assert.match(results[4]!, /^Error: invalid tool call "apply_patch": patch: the patch names no file/);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+// Only the signatures matter: an image is known by its first bytes (`sniffImage`).
+const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3);
+const JPEG = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0, 4, 5, 6);
+
+test('PJ3: images sent with a message and read with read_file are logged by hash, kept once, and handed to the provider with each request', async () => {
+  const scripted = scriptedProvider('anthropic', [reply(call('c1', 'read_file', { path: 'pic.png' })), reply(say('A picture.'))]);
+  // The adapter's part of the work: it asks the session for the bytes of each image a request names.
+  const fetched: Uint8Array[] = [];
+  const provider: ModelProvider = {
+    name: scripted.provider.name,
+    call: (request, context) => {
+      for (const item of request.items) {
+        const images: readonly ImageRef[] = item.kind === 'User' ? item.images : item.kind === 'ToolResults' ? item.results.flatMap((result) => result.images) : [];
+        for (const image of images) fetched.push(context.image(image));
+      }
+      return scripted.provider.call(request, context);
+    },
+  };
+  const opened = await open(tempDirectory('images'), config, provider);
+  try {
+    const path = WorkspacePath.parse('/workspace/pic.png');
+    assert.ok(path.ok);
+    const written = await opened.workspace.fs({ kind: 'Write', layer: mainState(opened).layer, path: path.value, content: { mediaType: OCTET_STREAM, bytes: PNG }, mode: 'Create', guard: { kind: 'Unguarded' } });
+    assert.equal(written.kind, 'Written');
+
+    const tooMany = opened.session.sendWithImages('Nine.', Array.from({ length: 9 }, () => JPEG), 'Next');
+    assert.deepEqual(tooMany, { ok: false, error: 'a message may carry at most 8 images; this one has 9' });
+    const notImage = opened.session.sendWithImages('Text.', [JPEG, utf8Encode('hello')], 'Next');
+    assert.deepEqual(notImage, { ok: false, error: 'image 2: not a PNG, JPEG, GIF or WebP image' });
+    assert.equal(log(opened).length, 0, 'a refused message is not delivered');
+
+    assert.deepEqual(opened.session.sendWithImages('What is this?', [JPEG], 'Next'), { ok: true, value: null });
+    await settled(opened);
+    const jpeg: ImageRef = { mediaType: 'image/jpeg', hash: hashBytes(JPEG), size: JPEG.length };
+    const png: ImageRef = { mediaType: 'image/png', hash: hashBytes(PNG), size: PNG.length };
+    const user = log(opened).find((event) => event.kind === 'user_message');
+    assert.deepEqual(user?.kind === 'user_message' ? user.images : undefined, [jpeg], 'the log holds the reference, not the bytes');
+
+    const second = scripted.requests[1]!.items;
+    assert.deepEqual(second[0], { kind: 'User', text: 'What is this?', images: [jpeg] });
+    assert.deepEqual(toolResults(second), [`Ok: /workspace/pic.png: a image/png image of ${PNG.length} bytes, shown to you with this result.`]);
+    const shown = second.flatMap((item) => (item.kind === 'ToolResults' ? item.results.flatMap((result) => result.images) : []));
+    assert.deepEqual(shown, [png]);
+    // Request one names the user's image; request two names it again and the one read_file showed.
+    assert.deepEqual(fetched, [JPEG, JPEG, PNG]);
   } finally {
     await opened.workspace.terminate();
   }

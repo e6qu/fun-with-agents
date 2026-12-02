@@ -190,7 +190,7 @@ async function bareSocket(session: string, messages: readonly string[]): Promise
 
 test('21.4 on Cloudflare: a client must present the token first; without it, or from another origin, nothing is read and nothing is opened (second review, W8)', { timeout: 180_000 }, async () => {
   const before = (await client.log()).length;
-  const send = JSON.stringify({ id: 1, call: { kind: 'Send', body: JSON.stringify({ text: 'from nobody', priority: 'Next' }) } });
+  const send = JSON.stringify({ id: 1, call: { kind: 'Send', body: JSON.stringify({ text: 'from nobody', images: [], priority: 'Next' }) } });
   const session = JSON.stringify({ id: 2, call: { kind: 'Session' } });
   // No Hello: the call is not answered and the socket is closed as a policy violation.
   assert.deepEqual(await bareSocket('m5', [send, session]), { closed: 1008, received: [] });

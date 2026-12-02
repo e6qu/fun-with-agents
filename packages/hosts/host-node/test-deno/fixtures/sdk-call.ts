@@ -42,5 +42,8 @@ const result = await anthropicProvider().call(request, {
     throw new Error('no tool was offered');
   },
   onDelta: () => undefined,
+  image: (): Uint8Array => {
+    throw new Error('no image was sent');
+  },
 });
 console.log(result.ok ? `answered: ${JSON.stringify(result.value.parts)}` : `failed: ${JSON.stringify(result.error)}`);

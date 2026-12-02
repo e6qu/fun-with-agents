@@ -6,7 +6,8 @@
 // `FWA_FAKE_MODEL` says how the model answers every request:
 // - `say`: "Done.", and the turn ends;
 // - `hang`: not at all, until the request is ended (as stopping a turn ends it).
-// Each request is announced on standard error, so a test knows a turn is under way.
+// Each request is announced on standard error, so a test knows a turn is under way,
+// with the number of images it carries.
 
 import process from 'node:process';
 
@@ -30,7 +31,10 @@ function events(model: string): string {
 globalThis.fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.host !== 'api.anthropic.com' || url.pathname !== '/v1/messages') throw new Error(`the fake network has nothing at ${url.href}`);
-  process.stderr.write(`${ASKED}\n`);
+  // The egress proxy hands the body on as bytes.
+  const body = typeof init?.body === 'string' ? init.body : init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : '';
+  const images = body.split('"type":"image"').length - 1;
+  process.stderr.write(`${ASKED}\n# fake model: ${images} images\n`);
   if (mode === 'hang') {
     const signal = init?.signal;
     return new Promise((_resolve, reject) => {
@@ -39,7 +43,7 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit): Pr
     });
   }
   // The answer names the model the request asked for, as the vendor's does.
-  const asked: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+  const asked: unknown = body === '' ? undefined : JSON.parse(body);
   const model = typeof asked === 'object' && asked !== null && 'model' in asked && typeof asked.model === 'string' ? asked.model : 'unknown';
   return new Response(events(model), { status: 200, headers: { 'content-type': 'text/event-stream' } });
 };

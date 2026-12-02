@@ -4,7 +4,7 @@
 // database through `open`; `reopen` is a second connection to the same
 // database, as a restarted process would open it.
 
-import { ActorId } from '@fwa/core';
+import { ActorId, Sha256 } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import type { Store, StoredEffect, StoredEvent } from '@fwa/ports';
 import { branded, caseList, check, equal, fail, throws } from './expect.ts';
@@ -235,6 +235,21 @@ export function storeConformanceCases(open: () => StoreUnderTest): readonly Conf
     equal(store.search('findme', 10, MAIN).map((hit) => hit.actor), ['main'], 'the other actor keeps its history');
     equal(seqs(store.readEvents(MAIN, 0, 10)), [0], 'the other actor keeps its log');
     check(store.peek(MAIN, true).kind === 'Some' && store.pendingEffects(MAIN).length === 1 && store.getActor(MAIN).kind === 'Some', 'and the rest');
+  });
+
+  add('Store: blobs are kept once by hash, read back exactly, and go with the last actor that named them (PJ3)', () => {
+    const { store, reopen } = open();
+    const bytes = Uint8Array.from({ length: 70_000 }, (_, index) => (index * 31) % 256);
+    const hash = branded(Sha256.parse, 'ab'.repeat(32));
+    equal(store.getBlob(hash), { kind: 'None' }, 'nothing before it is kept');
+    store.putBlob(MAIN, hash, bytes);
+    store.putBlob(OTHER, hash, bytes);
+    store.putBlob(MAIN, hash, bytes);
+    equal(some(reopen().getBlob(hash), 'the blob'), bytes, 'the bytes, for a second connection');
+    store.deleteActor(OTHER);
+    check(store.getBlob(hash).kind === 'Some', 'kept while another actor names it');
+    store.deleteActor(MAIN);
+    equal(store.getBlob(hash), { kind: 'None' }, 'gone with the last');
   });
 
   add('Store: large bodies and many events round-trip exactly', () => {

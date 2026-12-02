@@ -6,6 +6,7 @@
 import { upgradeEventFrom1, upgradeMessageFrom1 } from './upgrades.ts';
 import {
   ActorId,
+  IMAGE_MEDIA_TYPES,
   NodeId,
   describeWorkflowError,
   parseWorkflow,
@@ -271,7 +272,7 @@ export const fileChange: Codec<FileChange> = tagged<FileChange, 'kind'>('kind', 
 const fileSeen: Codec<FileSeen> = fields<FileSeen>({ path: workspacePath, hash: sha256 });
 
 export const imageRef: Codec<ImageRef> = fields<ImageRef>({
-  mediaType: oneOf(['image/png', 'image/jpeg', 'image/gif', 'image/webp']),
+  mediaType: oneOf(IMAGE_MEDIA_TYPES),
   hash: sha256,
   size: integer,
 });

@@ -66,6 +66,8 @@ CREATE TABLE IF NOT EXISTS outbox(
   deadline_at INTEGER NOT NULL, settled INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE(actor, id));
 CREATE TABLE IF NOT EXISTS actors(id TEXT PRIMARY KEY, kind TEXT NOT NULL, spec TEXT NOT NULL, created_at INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS blobs(hash TEXT PRIMARY KEY, bytes BLOB NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS blob_uses(actor TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(actor, hash)) WITHOUT ROWID;
 CREATE VIRTUAL TABLE IF NOT EXISTS history USING fts5(body, actor UNINDEXED, seq UNINDEXED, kind UNINDEXED);
 `;
 
@@ -94,6 +96,14 @@ function int(row: Row, column: string): number {
   if (typeof value === 'number') return value;
   if (typeof value === 'bigint') return Number(value);
   throw new Error(`column ${column} is not an integer`);
+}
+
+/** Bytes as the host's SQLite gives them back: a typed array, or an ArrayBuffer where a Durable Object's does. */
+function bytesOf(row: Row, column: string): Uint8Array {
+  const value = row[column];
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  throw new Error(`column ${column} is not bytes`);
 }
 
 function actorOf(value: string): ActorId {
@@ -225,6 +235,17 @@ export function sqlStore(db: SqlConnection, name: string): Store {
       db.run('INSERT INTO kv(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]);
     },
 
+    putBlob: (actor, hash, bytes) =>
+      transaction(() => {
+        db.run('INSERT INTO blobs(hash, bytes) VALUES (?, ?) ON CONFLICT(hash) DO NOTHING', [hash, bytes]);
+        db.run('INSERT INTO blob_uses(actor, hash) VALUES (?, ?) ON CONFLICT(actor, hash) DO NOTHING', [actor, hash]);
+      }),
+
+    getBlob: (hash) => {
+      const row = first('SELECT bytes FROM blobs WHERE hash = ?', [hash]);
+      return row === undefined ? none : some(bytesOf(row, 'bytes'));
+    },
+
     search: (query, limit, actor) => {
       // Each word is quoted, so the text is matched as words and never parsed as query syntax.
       const words = query.split(/\s+/).filter((word) => word !== '');
@@ -241,6 +262,9 @@ export function sqlStore(db: SqlConnection, name: string): Store {
         db.run('DELETE FROM mailbox WHERE actor = ?', [id]);
         db.run('DELETE FROM outbox WHERE actor = ?', [id]);
         db.run('DELETE FROM actors WHERE id = ?', [id]);
+        // An image another actor also showed its model stays for that actor.
+        db.run('DELETE FROM blob_uses WHERE actor = ?', [id]);
+        db.run('DELETE FROM blobs WHERE hash NOT IN (SELECT hash FROM blob_uses)', []);
       }),
   };
 }

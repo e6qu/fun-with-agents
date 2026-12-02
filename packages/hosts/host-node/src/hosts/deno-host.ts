@@ -169,6 +169,10 @@ export interface DenoAgentAccess {
   readonly serving: Option<Serving>;
   /** For a session in a named sandbox (section 28): the sandbox's directory, and its socket, the one thing in it the agent connects to. */
   readonly sandbox: Option<SandboxAccess>;
+  /** The image files the command line names (PJ3): read once, to send with a message. */
+  readonly imageFiles: readonly string[];
+  /** The program the configuration's turn-end notice runs, if it runs one (30.3). */
+  readonly turnEndCommand: Option<string>;
 }
 
 export interface SandboxAccess {
@@ -186,10 +190,19 @@ export interface Serving {
  * refuse cannot leave the process either: the hosts in the rules are the only
  * ones the runtime will connect to.
  */
-export function denoAgentAccess(config: Config, configFile: string, sessionDirectory: string, serving: Option<Serving>, sandbox: Option<SandboxAccess>): DenoAgentAccess {
+export function denoAgentAccess(
+  config: Config,
+  configFile: string,
+  sessionDirectory: string,
+  serving: Option<Serving>,
+  sandbox: Option<SandboxAccess>,
+  imageFiles: readonly string[],
+): DenoAgentAccess {
   return {
     serving,
     sandbox,
+    imageFiles: imageFiles.map((file) => resolve(file)),
+    turnEndCommand: config.turnEndNotice.kind === 'Command' ? some(config.turnEndNotice.argv[0]) : none,
     repository: resolve(here, '../../../../..'),
     configFile: resolve(configFile),
     sessionDirectory: resolve(sessionDirectory),
@@ -216,10 +229,11 @@ export function denoAgentPermissions(access: DenoAgentAccess): readonly string[]
   return [
     '--no-prompt',
     ...NO_REMOTE_CODE,
-    `--allow-read=${listed([access.repository, access.configFile, access.sessionDirectory, ...sandbox.map((place) => place.directory)])}`,
+    `--allow-read=${listed([access.repository, access.configFile, access.sessionDirectory, ...sandbox.map((place) => place.directory), ...access.imageFiles])}`,
     `--allow-write=${listed([access.sessionDirectory, ...sandbox.map((place) => place.socket)])}`,
     // The realm is this same binary; `git` gives the commit in the agent's identity (section 16).
-    `--allow-run=${listed([deno().execPath(), 'git'])}`,
+    // And the user's own turn-end notifier, when the configuration names one.
+    `--allow-run=${listed([deno().execPath(), 'git', ...(access.turnEndCommand.kind === 'Some' ? [access.turnEndCommand.value] : [])])}`,
     // `NODE_V8_COVERAGE` is read by Deno's own code each time a child process is started.
     `--allow-env=${listed([...access.secretVariables, ...(access.serving.kind === 'Some' ? [access.serving.value.tokenVariable] : []), 'NODE_V8_COVERAGE'])}`,
     // Deno's network permission covers both connecting and listening: the egress hosts are connected to, the one address of `serve` is listened on.

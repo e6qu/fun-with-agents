@@ -7,8 +7,8 @@
 // real key is attached by the proxy, by destination, and is never here.
 
 import Anthropic from '@anthropic-ai/sdk';
-import { CallId, TokenCount, err, jsonPayload, ok, utf8Decode } from '@fwa/core';
-import type { AssistantMessage, AssistantPart, ContextItem, InjectedData, ModelFailure, ModelRequest, Payload, Result, StopCause } from '@fwa/core';
+import { CallId, TokenCount, err, jsonPayload, ok, toBase64, utf8Decode } from '@fwa/core';
+import type { AssistantMessage, AssistantPart, ContextItem, ImageRef, InjectedData, ModelFailure, ModelRequest, Payload, Result, StopCause } from '@fwa/core';
 import { toJsonSchema } from '@fwa/codec';
 import { providerFailureOf } from '@fwa/core';
 import type { ModelCallContext, ModelProvider } from '@fwa/ports';
@@ -105,12 +105,18 @@ function withInjected(messages: Anthropic.MessageParam[], injected: readonly Inj
   ];
 }
 
-function messagesOf(items: readonly ContextItem[]): Anthropic.MessageParam[] {
+/** An image the log names by hash, as the Messages API takes it: its bytes inline (PJ3). */
+function imageBlocks(images: readonly ImageRef[], bytesOf: (image: ImageRef) => Uint8Array): Anthropic.ImageBlockParam[] {
+  return images.map((image) => ({ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: toBase64(bytesOf(image)) } }));
+}
+
+function messagesOf(items: readonly ContextItem[], bytesOf: (image: ImageRef) => Uint8Array): Anthropic.MessageParam[] {
   const messages: Anthropic.MessageParam[] = [];
   for (const item of items) {
     switch (item.kind) {
       case 'User':
-        messages.push({ role: 'user', content: [{ type: 'text', text: item.text }] });
+        // Images before the text that asks about them, as the API's guide advises.
+        messages.push({ role: 'user', content: [...imageBlocks(item.images, bytesOf), { type: 'text', text: item.text }] });
         break;
       case 'Note':
         messages.push({ role: 'user', content: [{ type: 'text', text: `<system-note>\n${item.text}\n</system-note>` }] });
@@ -134,7 +140,8 @@ function messagesOf(items: readonly ContextItem[]): Anthropic.MessageParam[] {
             (result): Anthropic.ToolResultBlockParam => ({
               type: 'tool_result',
               tool_use_id: result.call,
-              content: textOf(result.content),
+              // A result that showed an image (a `read_file` of one) carries it in the result itself.
+              content: result.images.length === 0 ? textOf(result.content) : [{ type: 'text', text: textOf(result.content) }, ...imageBlocks(result.images, bytesOf)],
               is_error: result.status === 'Error',
             }),
           ),
@@ -264,7 +271,7 @@ export function anthropicProvider(): ModelProvider {
             tools,
             thinking: { type: 'adaptive' },
             output_config: { effort: request.model.effort },
-            messages: withInjected(messagesOf(request.items), request.injected),
+            messages: withInjected(messagesOf(request.items, context.image), request.injected),
           },
           // The effect's id travels as the idempotency key, so a call re-issued after a
           // crash carries the same one (8.5). The SDK does not send it by itself.

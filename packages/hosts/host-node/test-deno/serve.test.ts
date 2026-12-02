@@ -25,7 +25,7 @@ test('serve on Deno is granted the one address it listens on and its token\'s va
   const directory = join(tempDirectory('serve-flags'), 'session');
   const config = parseConfig(readFileSync(configFile, 'utf8'), nodeToolRegistry().descriptors);
   assert.ok(config.ok);
-  const serving = denoAgentAccess(config.value, configFile, directory, some({ listen: '127.0.0.1:8787', tokenVariable: 'FWA_TOKEN' }), none);
+  const serving = denoAgentAccess(config.value, configFile, directory, some({ listen: '127.0.0.1:8787', tokenVariable: 'FWA_TOKEN' }), none, []);
   assert.deepEqual(denoAgentPermissions(serving), [
     '--no-prompt',
     '--no-remote',
@@ -38,7 +38,7 @@ test('serve on Deno is granted the one address it listens on and its token\'s va
     '--allow-net=api.anthropic.com:443,cdn.jsdelivr.net:443,127.0.0.1:8787',
   ]);
   // Without `serve`, nothing is listened on.
-  assert.ok(!denoAgentPermissions(denoAgentAccess(config.value, configFile, directory, none, none)).some((flag) => flag.includes('127.0.0.1')));
+  assert.ok(!denoAgentPermissions(denoAgentAccess(config.value, configFile, directory, none, none, [])).some((flag) => flag.includes('127.0.0.1')));
 });
 
 test('21.4: the launcher starts serve on Deno, which answers the client protocol over HTTP and the WebSocket and stops on SIGTERM', async () => {

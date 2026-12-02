@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CallId, Count, EffectId, MicroUsd, ModelName, TokenCount, ToolName, textPayload, utf8Decode } from '@fwa/core';
-import type { ModelRequest, Payload, ToolInvocation } from '@fwa/core';
+import { CallId, Count, EffectId, MicroUsd, ModelName, TokenCount, ToolName, hashBytes, textPayload, toBase64, utf8Decode } from '@fwa/core';
+import type { ImageRef, ModelRequest, Payload, ToolInvocation } from '@fwa/core';
 import { fields, string } from '@fwa/codec';
 import { PLACEHOLDER_KEY, anthropicProvider } from '../src/index.ts';
 
@@ -98,6 +98,9 @@ function context(fetchFn: typeof fetch, deltas: string[], parsed: [string, strin
       return { kind: 'Opaque', tool, args };
     },
     onDelta: (text: string) => deltas.push(text),
+    image: (image: ImageRef): Uint8Array => {
+      throw new Error(`this test sends no image, and was asked for ${image.hash}`);
+    },
   };
 }
 
@@ -219,4 +222,46 @@ test('F7: injected results follow the conversation, and the cache breakpoint is 
   const plain: Seen[] = [];
   await anthropicProvider().call(request, context(fakeFetch(() => sse(reply), plain), [], []));
   assert.deepEqual(plain[0]!.body['cache_control'], { type: 'ephemeral' });
+});
+
+/** Two images the log names by hash; the context hands the adapter their bytes (PJ3). */
+const pngBytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3);
+const jpegBytes = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0, 4, 5);
+const png: ImageRef = { mediaType: 'image/png', hash: hashBytes(pngBytes), size: pngBytes.length };
+const jpeg: ImageRef = { mediaType: 'image/jpeg', hash: hashBytes(jpegBytes), size: jpegBytes.length };
+const withImages: ModelRequest = {
+  ...request,
+  items: request.items.map((item) =>
+    item.kind === 'User' ? { ...item, images: [png] } : item.kind === 'ToolResults' ? { ...item, results: [{ ...item.results[0], images: [jpeg] }] } : item,
+  ),
+};
+const bytesOf = (image: ImageRef): Uint8Array => {
+  if (image.hash === png.hash) return pngBytes;
+  if (image.hash === jpeg.hash) return jpegBytes;
+  throw new Error(`no image ${image.hash}`);
+};
+
+test('PJ3: images go as base64 image blocks, before the user\'s text and inside the tool result that showed them', async () => {
+  const seen: Seen[] = [];
+  const result = await anthropicProvider().call(withImages, { ...context(fakeFetch(() => sse(reply), seen), [], []), image: bytesOf });
+  assert.ok(result.ok);
+  const messages = seen[0]!.body['messages'] as unknown[];
+  assert.deepEqual(messages[0], {
+    role: 'user',
+    content: [
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: toBase64(pngBytes) } },
+      { type: 'text', text: 'read a.txt' },
+    ],
+  });
+  assert.deepEqual(messages[2], {
+    role: 'user',
+    content: [
+      {
+        type: 'tool_result',
+        tool_use_id: 'toolu_1',
+        content: [{ type: 'text', text: 'hello' }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: toBase64(jpegBytes) } }],
+        is_error: false,
+      },
+    ],
+  });
 });

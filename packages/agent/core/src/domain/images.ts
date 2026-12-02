@@ -5,12 +5,12 @@
 
 import type { Sha256 } from '../base/brand.ts';
 import { err, none, ok, some } from '../base/result.ts';
-import type { Option, Result } from '../base/result.ts';
+import type { NonEmptyArray, Option, Result } from '../base/result.ts';
 
 /** The image types both providers take. */
 export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
 
-export const IMAGE_MEDIA_TYPES: readonly ImageMediaType[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+export const IMAGE_MEDIA_TYPES: NonEmptyArray<ImageMediaType> = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 
 /** An image as the log holds it: what it is and which bytes, never the bytes. */
 export interface ImageRef {

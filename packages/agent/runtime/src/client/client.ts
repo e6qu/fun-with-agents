@@ -266,8 +266,12 @@ export class ClientService {
 
   send(request: client.SendRequest): Result<null, client.ClientError> {
     if (request.text.trim() === '') return err({ kind: 'BadRequest', detail: 'the message has no text' });
-    this.session.send(request.text, request.priority);
-    return ok(null);
+    if (request.images.length === 0) {
+      this.session.send(request.text, request.priority);
+      return ok(null);
+    }
+    const sent = this.session.sendWithImages(request.text, request.images, request.priority);
+    return sent.ok ? sent : err({ kind: 'BadRequest', detail: sent.error });
   }
 
   stop(): void {

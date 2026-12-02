@@ -101,7 +101,7 @@ test('A2, A4: a client follows a conversation live, detaches, and reattaches wit
       return isAgentEvent(frame, 'tool_call');
     });
     await caughtUpSeen;
-    assert.equal(await post(served, '/v2/messages', client.sendRequest.encode({ text: 'Write the note.', priority: 'Next' })), 204);
+    assert.equal(await post(served, '/v2/messages', client.sendRequest.encode({ text: 'Write the note.', images: [], priority: 'Next' })), 204);
     const before = await first;
     const caughtUp = before.findIndex((frame) => frame.kind === 'CaughtUp');
     assert.notEqual(caughtUp, -1);
@@ -133,7 +133,7 @@ test('A2, A4: a client follows a conversation live, detaches, and reattaches wit
 
     // A second turn, followed live: streamed text arrives before the message that holds it, and is not stored.
     const live = follow(served, MAIN_AGENT, stored.length, (frame, frames) => isAgentEvent(frame, 'stopped') && frames.some((earlier) => earlier.kind === 'CaughtUp'));
-    assert.equal(await post(served, '/v2/messages', client.sendRequest.encode({ text: 'And again.', priority: 'Next' })), 204);
+    assert.equal(await post(served, '/v2/messages', client.sendRequest.encode({ text: 'And again.', images: [], priority: 'Next' })), 204);
     const second = await live;
     const delta = second.findIndex((frame) => frame.kind === 'Delta' && frame.text === 'Again.');
     const messageAt = second.findIndex((frame) => isAgentEvent(frame, 'assistant_message'));
@@ -160,7 +160,7 @@ test('the server refuses what it should, and serves the web client without a tok
     assert.equal((await refusal(served, '/v2/session', { headers: { authorization: 'Bearer not-the-token-not-the-token-not-the-token' } })).error.kind, 'Unauthorized');
     assert.equal((await refusal(served, '/v2/session', { headers: { authorization: `Basic ${TOKEN}` } })).status, 401);
     // Without the token a request changes nothing.
-    assert.equal((await refusal(served, '/v2/messages', { method: 'POST', body: client.sendRequest.encode({ text: 'hi', priority: 'Next' }) })).status, 401);
+    assert.equal((await refusal(served, '/v2/messages', { method: 'POST', body: client.sendRequest.encode({ text: 'hi', images: [], priority: 'Next' }) })).status, 401);
     assert.equal(served.opened.session.logEnd(MAIN_AGENT), 0);
 
     const withAuth = (path: string, init: RequestInit = {}) => refusal(served, path, { ...init, headers: auth });
@@ -175,7 +175,12 @@ test('the server refuses what it should, and serves the web client without a tok
     assert.equal((await withAuth('/v2/session', { method: 'POST' })).status, 404);
     assert.equal((await withAuth('/v2/messages', { method: 'POST', body: '{"text":"hi"}' })).status, 400);
     assert.equal((await withAuth('/v2/messages', { method: 'POST', body: 'not json' })).status, 400);
-    assert.equal((await withAuth('/v2/messages', { method: 'POST', body: client.sendRequest.encode({ text: '  ', priority: 'Next' }) })).error.kind, 'BadRequest');
+    assert.equal((await withAuth('/v2/messages', { method: 'POST', body: client.sendRequest.encode({ text: '  ', images: [], priority: 'Next' }) })).error.kind, 'BadRequest');
+    // PJ3: a message's images are checked against the configured limits before it is delivered.
+    assert.deepEqual(await withAuth('/v2/messages', { method: 'POST', body: client.sendRequest.encode({ text: 'Look.', images: [Uint8Array.of(1, 2, 3)], priority: 'Next' }) }), {
+      status: 400,
+      error: { kind: 'BadRequest', detail: 'image 1: not a PNG, JPEG, GIF or WebP image' },
+    });
     assert.equal(served.opened.session.logEnd(MAIN_AGENT), 0);
 
     const page = await fetch(`${served.base}/`);
@@ -311,7 +316,7 @@ test('M5: after a workflow run every conversation and every link is viewable, an
   });
   const served = await serve('server-graph', scripted.provider);
   try {
-    assert.equal(await post(served, '/v2/messages', client.sendRequest.encode({ text: 'Run the build as a workflow.', priority: 'Next' })), 204);
+    assert.equal(await post(served, '/v2/messages', client.sendRequest.encode({ text: 'Run the build as a workflow.', images: [], priority: 'Next' })), 204);
     assert.deepEqual((await settled(served.opened, 120_000)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
 
     // The graph a client reads is the directory's state.

@@ -4,7 +4,7 @@
 // part of it and are out of the agent's reach: nothing in the core's closed
 // sets of messages, effects or tools carries a change to them (L3).
 
-import { WorkspacePath, err, ok } from '@fwa/core';
+import { IMAGE_MEDIA_TYPES, WorkspacePath, err, ok } from '@fwa/core';
 import type {
   AgentParameters,
   CompactionSettings,
@@ -18,6 +18,7 @@ import type {
   HostName,
   HttpsUrl,
   Identity,
+  ImageMediaType,
   LayerId,
   LoopChecks,
   LoopThreshold,
@@ -383,11 +384,27 @@ export interface ExtensionSettings {
   readonly extensions: ExtensionsConfig;
 }
 
+/** How `chat` tells the user a turn has ended (30.3): not at all, with the terminal's bell, or by running a command of the host's. */
+export type TurnEndNotice = { readonly kind: 'None' } | { readonly kind: 'Bell' } | { readonly kind: 'Command'; readonly argv: NonEmptyArray<string> };
+
+/** The model-facing tools of 30.3: images, the type checker, and the notice at the end of a turn. */
+export interface ToolSettings {
+  /**
+   * Images in user messages and from `read_file` (PJ3). A type left out is
+   * refused in a message and read as a binary file; the size bounds what is
+   * stored and sent.
+   */
+  readonly images: { readonly mediaTypes: NonEmptyArray<ImageMediaType>; readonly maxBytes: Count; readonly maxPerMessage: Count };
+  /** `typecheck`: how many files one check may load, how many diagnostics it returns, and the program's limits. */
+  readonly typecheck: { readonly maxFiles: Count; readonly maxDiagnostics: Count; readonly wallMs: Count; readonly memoryBytes: Count };
+  readonly turnEndNotice: TurnEndNotice;
+}
+
 /** What `fwa relay` takes: the egress settings and the browser settings. */
 export interface RelaySettings extends EgressSettings, BrowserSettings {}
 
 /** The session's configuration: every section. */
-export interface Config extends PolicySettings, EgressSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings {}
+export interface Config extends PolicySettings, EgressSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings, ToolSettings {}
 
 function scope<T>(item: Codec<T>): Codec<Scope<T>> {
   return tagged<Scope<T>, 'kind'>('kind', { Any: {}, Only: { values: nonEmptyList(item) } });
@@ -662,6 +679,12 @@ const improvementFields: FieldCodecs<ImprovementSettings> = { selfImprovement, e
 
 const extensionFields: FieldCodecs<ExtensionSettings> = { extensions };
 
+const toolFields: FieldCodecs<ToolSettings> = {
+  images: fields({ mediaTypes: nonEmptyList(oneOf(IMAGE_MEDIA_TYPES)), maxBytes: wire.count, maxPerMessage: wire.count }),
+  typecheck: fields({ maxFiles: wire.count, maxDiagnostics: wire.count, wallMs: wire.count, memoryBytes: wire.count }),
+  turnEndNotice: tagged<TurnEndNotice, 'kind'>('kind', { None: {}, Bell: {}, Command: { argv: nonEmptyList(string) } }),
+};
+
 /** The realm settings alone: the file `fwa sandbox create` takes. */
 export const realmSettingsCodec: Codec<RealmSettings> = fields<RealmSettings>(realmFields);
 
@@ -684,6 +707,7 @@ export const configCodec: Codec<Config> = fields<Config>({
   ...contextFields,
   ...improvementFields,
   ...extensionFields,
+  ...toolFields,
 });
 
 /**

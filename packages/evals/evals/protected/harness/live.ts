@@ -168,6 +168,9 @@ export function judgeOn(providers: readonly ModelProvider[], fetchFor: (call: Ef
         throw new Error('a judge is given no tools');
       },
       onDelta: () => undefined,
+      image: () => {
+        throw new Error('a judge is shown no images');
+      },
     });
     if (!answer.ok) return err(`${answer.error.kind}${'detail' in answer.error ? `: ${answer.error.detail}` : ''}`);
     return ok({ text: answer.value.parts.flatMap((part) => (part.kind === 'Text' ? [part.text] : [])).join('\n'), usage: answer.value.usage });

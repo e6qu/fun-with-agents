@@ -699,5 +699,24 @@
       "memoryBytes": 67108864,
       "outputBytes": 200000
     }
+  },
+  "images": {
+    "mediaTypes": [
+      "image/png",
+      "image/jpeg",
+      "image/gif",
+      "image/webp"
+    ],
+    "maxBytes": 5000000,
+    "maxPerMessage": 8
+  },
+  "typecheck": {
+    "maxFiles": 400,
+    "maxDiagnostics": 100,
+    "wallMs": 120000,
+    "memoryBytes": 1073741824
+  },
+  "turnEndNotice": {
+    "kind": "Bell"
   }
 }

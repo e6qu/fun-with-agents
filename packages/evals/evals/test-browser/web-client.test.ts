@@ -55,7 +55,7 @@ test('5.1, 21.4: the web client shows the terminal and the file tree over the We
     const sent = await fetch(`${served.base}/v2/messages`, {
       method: 'POST',
       headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
-      body: client.sendRequest.encode({ text: 'Make the files.', priority: 'Next' }),
+      body: client.sendRequest.encode({ text: 'Make the files.', images: [], priority: 'Next' }),
     });
     assert.equal(sent.status, 204);
     await settled(served.opened);
@@ -231,7 +231,7 @@ test('21.4, A4: the web client says what failed and recovers: an unreachable ser
     const sent = await fetch(`${served.base}/v2/messages`, {
       method: 'POST',
       headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
-      body: client.sendRequest.encode({ text: 'Make a file.', priority: 'Next' }),
+      body: client.sendRequest.encode({ text: 'Make a file.', images: [], priority: 'Next' }),
     });
     assert.equal(sent.status, 204);
     await settled(served.opened);

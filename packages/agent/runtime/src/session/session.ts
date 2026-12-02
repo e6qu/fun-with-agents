@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, checkImage, describeImageRefusal, err, hashBytes, ok, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   InjectedData,
   MailBody,
@@ -26,6 +26,10 @@ import type {
   EgressOutcome,
   EgressRecord,
   FsReply,
+  FsRequest,
+  ImageMediaType,
+  ImageRef,
+  Payload,
   HookEvent,
   HookSubject,
   Identity,
@@ -593,6 +597,51 @@ export class Session {
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'UserMessage', at: this.deps.timers.now(), text, images: [], priority });
   }
 
+  /**
+   * A user message with images (PJ3). Each is checked by its bytes against the
+   * configured limits, and nothing is sent when one fails; the error says
+   * which and why. The log records each by hash; the bytes are kept once.
+   */
+  sendWithImages(text: string, images: readonly Uint8Array[], priority: Priority): Result<null, string> {
+    const limits = this.deps.config.images;
+    if (images.length > limits.maxPerMessage) return err(`a message may carry at most ${limits.maxPerMessage} images; this one has ${images.length}`);
+    const accepted: { readonly mediaType: ImageMediaType; readonly bytes: Uint8Array }[] = [];
+    for (const [index, bytes] of images.entries()) {
+      const checked = checkImage(bytes, limits);
+      if (!checked.ok) return err(`image ${index + 1}: ${describeImageRefusal(checked.error)}`);
+      accepted.push({ mediaType: checked.value, bytes });
+    }
+    const refs = accepted.map((image) => this.keepImage(MAIN_AGENT, image.mediaType, image.bytes));
+    this.agent(MAIN_AGENT).runner.deliver({ kind: 'UserMessage', at: this.deps.timers.now(), text, images: refs, priority });
+    return ok(null);
+  }
+
+  private keepImage(actor: ActorId, mediaType: ImageMediaType, bytes: Uint8Array): ImageRef {
+    const hash = hashBytes(bytes);
+    this.deps.store.putBlob(actor, hash, bytes);
+    return { mediaType, hash, size: bytes.length };
+  }
+
+  /** The bytes of an image a request names. They were kept when it was first shown, so a missing one is a broken store. */
+  private imageBytes(image: ImageRef): Uint8Array {
+    const kept = this.deps.store.getBlob(image.hash);
+    if (kept.kind === 'None') throw new Error(`the store has no bytes for the image ${image.hash} that a request names`);
+    return kept.value;
+  }
+
+  /**
+   * `read_file` of a whole image file shows the model the image (PJ3): its
+   * bytes are kept like a user's, and the text result says what was shown. An
+   * image the limits refuse is read as any other binary file.
+   */
+  private shownImage(actor: ActorId, request: FsRequest, reply: FsReply): Option<{ readonly content: Payload; readonly image: ImageRef }> {
+    if (request.kind !== 'Read' || request.range.kind !== 'Whole' || reply.kind !== 'ReadDone') return none;
+    const checked = checkImage(reply.content.bytes, this.deps.config.images);
+    if (!checked.ok) return none;
+    const image = this.keepImage(actor, checked.value, reply.content.bytes);
+    return some({ content: textPayload(`${request.path}: a ${checked.value} image of ${image.size} bytes, shown to you with this result.`), image });
+  }
+
   stop(): void {
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'StopRequested', at: this.deps.timers.now() });
   }
@@ -842,8 +891,10 @@ export class Session {
               if (reply.kind === 'FsFailed') throw new Error(`workspace write failed: ${reply.error.kind}`);
               return;
             }
-            const content = op.render === 'ForCode' ? renderFsReplyForCode(reply) : renderFsReplyForModel(reply);
-            runner.answer(effect.id, { kind: 'WorkspaceResult', at: timers.now(), effect: effect.id, body: { kind: 'Fs', reply, content, images: [] } }, true);
+            const shown = op.render === 'ForModel' ? this.shownImage(actor, op.request, reply) : none;
+            const content = shown.kind === 'Some' ? shown.value.content : op.render === 'ForCode' ? renderFsReplyForCode(reply) : renderFsReplyForModel(reply);
+            const images = shown.kind === 'Some' ? [shown.value.image] : [];
+            runner.answer(effect.id, { kind: 'WorkspaceResult', at: timers.now(), effect: effect.id, body: { kind: 'Fs', reply, content, images } }, true);
             return;
           }
           case 'Exec': {
@@ -1100,6 +1151,7 @@ export class Session {
           fetch: proxied,
           parseToolCall: (name, args) => tools.parse(name, args, parseContext),
           onDelta,
+          image: (image) => this.imageBytes(image),
         });
         const attributes: (readonly [string, TelemetryValue])[] = [
           ['gen_ai.operation.name', 'chat'],

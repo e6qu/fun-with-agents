@@ -6,8 +6,8 @@ import { err, ok } from '@fwa/core';
 import type { Result } from '@fwa/core';
 
 export const USAGE = `usage:
-  fwa run  --config <file> --dir <session directory> "<prompt>"
-  fwa chat --config <file> --dir <session directory>
+  fwa run  --config <file> --dir <session directory> [--image <file>]... "<prompt>"
+  fwa chat --config <file> --dir <session directory> [--image <file>]...
   fwa log  --config <file> --dir <session directory>
   fwa record  --config <file> --dir <session directory> '<record as JSON>'
   fwa records --config <file> --dir <session directory>
@@ -25,6 +25,14 @@ A session is open in one process at a time: \`run\`, \`chat\`, \`record\` and
 \`serve\` refuse a session directory another process has open. Ctrl-C stops the
 turn that is running; a second one ends the process (the session resumes where
 it was when it is opened again). In \`chat\`, Ctrl-C at the prompt ends the chat.
+
+--image gives an image file (PNG, JPEG, GIF or WebP) with \`run\`'s prompt or
+\`chat\`'s first message; give it once for each image. The configuration's
+"images" section says which types and sizes are taken, and how many may go
+with one message; a message with an image it refuses is not sent. In \`chat\`,
+the end of each turn is announced as its "turnEndNotice" says: not at all, with
+the terminal's bell, or by running its command with a summary as the last
+argument.
 
 \`log\`, \`records\` and \`decisions\` only read the session's store: they start
 nothing, resume nothing, join no sandbox, and can be run while another process

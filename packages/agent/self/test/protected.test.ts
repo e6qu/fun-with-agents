@@ -163,3 +163,9 @@ test('18.4: the code that builds the proxy, hands it the environment and the tra
   for (const path of egress) assert.equal(agentOf(path), 'NeedsOwner', path);
   for (const path of egress) assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes('egress'), path);
 });
+
+test('30.3: the code that starts the configured turn-end command on the host needs the owner, as containment', () => {
+  const path = 'packages/hosts/host-node/src/cli/turn-end.ts';
+  assert.equal(agentOf(path), 'NeedsOwner');
+  assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes('containment'));
+});

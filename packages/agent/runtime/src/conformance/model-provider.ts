@@ -157,6 +157,7 @@ function replaying(answer: () => Response): { readonly context: ModelCallContext
       return { kind: 'Opaque', tool: branded(ToolName.parse, name), args };
     },
     onDelta: (delta) => deltas.push(delta),
+    image: () => fail('the conformance requests name no image'),
   };
   return { context, sent, deltas, parsed };
 }

@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { none } from '@fwa/core';
@@ -27,7 +28,7 @@ const environment = { ANTHROPIC_API_KEY: 'sk-test-not-a-key', NO_COLOR: '1' };
 function access(sessionDirectory: string): ReturnType<typeof denoAgentAccess> {
   const config = parseConfig(readFileSync(configFile, 'utf8'), nodeToolRegistry().descriptors);
   assert.ok(config.ok);
-  return denoAgentAccess(config.value, configFile, sessionDirectory, none, none);
+  return denoAgentAccess(config.value, configFile, sessionDirectory, none, none, []);
 }
 
 /** Starts the command line as the launcher does, but with no host to connect to. */
@@ -49,6 +50,13 @@ test('the agent on Deno is given only its files, its secrets\' variables, its eg
     '--allow-env=ANTHROPIC_API_KEY,NODE_V8_COVERAGE',
     '--allow-net=api.anthropic.com:443,cdn.jsdelivr.net:443',
   ]);
+  // The images a command line names are read; a configured turn-end notifier is started (PJ3, 30.3).
+  const config = parseConfig(readFileSync(configFile, 'utf8'), nodeToolRegistry().descriptors);
+  assert.ok(config.ok);
+  const notifying = { ...config.value, turnEndNotice: { kind: 'Command' as const, argv: ['notify-send', '--app-name=fwa'] as const } };
+  const flags = denoAgentPermissions(denoAgentAccess(notifying, configFile, directory, none, none, ['shot.png']));
+  assert.ok(flags.includes(`--allow-read=${repoRoot},${configFile},${directory},${join(process.cwd(), 'shot.png')}`), flags.join(' '));
+  assert.ok(flags.includes(`--allow-run=${host.binary},git,notify-send`), flags.join(' '));
 });
 
 test('run, chat and log work on Deno with the agent\'s permissions, and a host that was not granted cannot be reached', () => {
