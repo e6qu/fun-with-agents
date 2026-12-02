@@ -27,6 +27,7 @@
     "@fwa/codemode": "workspace:*"
   },
   "devDependencies": {
+    "@fwa/design": "workspace:*",
     "playwright": "1.63.0"
   }
 }

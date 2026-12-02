@@ -29,6 +29,7 @@ const PURE_DIRECTORIES = [
   'packages/hosts/host-node/src/websocket/pure',
   'packages/hosts/host-node/src/sandbox/pure',
   'packages/ui/ui-web/src/pure',
+  'packages/ui/design/src/pure',
   'packages/evals/evals/protected/pure',
 ];
 
