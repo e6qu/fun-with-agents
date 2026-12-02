@@ -127,6 +127,25 @@ test('MA12, MA13: a lead-tier task whose judged check passes is verified; the ju
   assert.deepEqual(fold(actor.apply, actor.initial, events), driver.state, 'the fold of the log is the state');
 });
 
+test('R1, K4: a judge answer that arrives after its check was given up on is an error, and is still paid for at the judge’s rates', () => {
+  const driver = start(brief());
+  driver.reply([text('Summary written.')]);
+  const asked = driver.last('Judge');
+  // The check passed its deadline unanswered: it has not passed, and the task ends.
+  const given = driver.send({ kind: 'EffectFailed', at: driver.at(), effect: asked.id, failure: { kind: 'DeadlineExceeded' } });
+  assert.ok(given.events.some((e) => e.kind === 'stopped'));
+  const before = driver.state.counters;
+  const late = driver.judge('VERDICT: PASS\nToo late to count.', 400);
+  assert.deepEqual(late.events.map((e) => (e.kind === 'error' ? e.error.kind : e.kind)), ['judge_message', 'LateAnswer']);
+  assert.deepEqual(late.effects, [], 'nothing follows from it: the check stays failed');
+  const usage = { input: tokens(400), output: tokens(10), cacheRead: tokens(0), cacheWrite: tokens(0) };
+  assert.equal(driver.state.counters.tokens, before.tokens + 410);
+  assert.equal(driver.state.counters.spend, before.spend + usageCost(usage, judgeModel.pricing));
+
+  const actor = makeAgent(driver.params, millis(0));
+  assert.deepEqual(fold(actor.apply, actor.initial, driver.log), driver.state, 'a reopened agent counts it too');
+});
+
 test('MA12: a failed verdict, a reply that is no verdict, and a judge that cannot be asked each fail the task', () => {
   const failed = start(brief());
   failed.reply([text('Done.')]);

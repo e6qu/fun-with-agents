@@ -1505,6 +1505,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       fail(tx, { kind: 'EffectFailed', effect: message.effect, failure: message.failure });
       return;
     }
+    // R1: a judge that answered too late was still paid for. Its reply is recorded, and so counted at the judge's rates,
+    // the way an answer in time is; it is not in the agent's conversation, and nothing follows from it.
+    if (message.kind === 'JudgeResult' && message.result.kind === 'Completed') emit(tx, { kind: 'judge_message', effect: message.effect, message: message.result.message });
     // K4: an answer to something no longer awaited is an error event, never a silent success.
     fail(tx, { kind: 'LateAnswer', effect: message.effect, message: message.kind });
   }
