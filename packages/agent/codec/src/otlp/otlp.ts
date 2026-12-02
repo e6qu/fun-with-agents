@@ -14,7 +14,7 @@
 
 import { CORRELATION, LOG_LEVELS, SIGNAL_COMPONENTS, SpanId, TraceId, err, ok } from '@fwa/core';
 import type { BrandError, LogLevel, NonEmptyArray, MetricPoint, MetricTotal, Option, Result, Signal, SignalAttribute, SignalComponent, SignalKind, SignalQuery, SignalValue, SpanKind, SpanStatus, TraceContext } from '@fwa/core';
-import { boolean, fields, integer, list, nonEmptyList, number, oneOf, optional, parseError, parseJson, refine, string, tagged } from '../combinators/codec.ts';
+import { boolean, deferred, fields, integer, list, nonEmptyList, number, oneOf, optional, parseError, parseJson, refine, string, tagged } from '../combinators/codec.ts';
 import type { Codec, ParseError } from '../combinators/codec.ts';
 
 function isRecord(input: unknown): input is { readonly [key: string]: unknown } {
@@ -115,18 +115,21 @@ const component: Codec<SignalComponent> = refine(
   (value) => `fwa.${value}`,
 );
 
+// The export requests, and the larger codecs only they use, are built for the first line written (3.8): a host that
+// writes no signal file, such as the browser's, never builds them.
+
 interface Scope {
   readonly name: SignalComponent;
   readonly version: string;
 }
 
-const scope: Codec<Scope> = fields<Scope>({ name: component, version: string });
+const scope: Codec<Scope> = deferred(() => fields<Scope>({ name: component, version: string }));
 
 interface Resource {
   readonly attributes: readonly SignalAttribute[];
 }
 
-const resource: Codec<Resource> = fields<Resource>({ attributes });
+const resource: Codec<Resource> = deferred(() => fields<Resource>({ attributes }));
 
 // --- logs ---------------------------------------------------------------------------------------
 
@@ -144,17 +147,19 @@ interface LogRecord {
   readonly flags: number;
 }
 
-const logRecord: Codec<LogRecord> = fields<LogRecord>({
-  timeUnixNano: nanos,
-  observedTimeUnixNano: nanos,
-  severityNumber: integer,
-  severityText: string,
-  body: anyValue,
-  attributes,
-  traceId: optional(traceId),
-  spanId: optional(spanId),
-  flags: integer,
-});
+const logRecord: Codec<LogRecord> = deferred(() =>
+  fields<LogRecord>({
+    timeUnixNano: nanos,
+    observedTimeUnixNano: nanos,
+    severityNumber: integer,
+    severityText: string,
+    body: anyValue,
+    attributes,
+    traceId: optional(traceId),
+    spanId: optional(spanId),
+    flags: integer,
+  }),
+);
 
 interface ScopeLogs {
   readonly scope: Scope;
@@ -170,9 +175,11 @@ interface LogsRequest {
   readonly resourceLogs: readonly ResourceLogs[];
 }
 
-const logsRequest: Codec<LogsRequest> = fields<LogsRequest>({
-  resourceLogs: list(fields<ResourceLogs>({ resource, scopeLogs: list(fields<ScopeLogs>({ scope, logRecords: list(logRecord) })) })),
-});
+const logsRequest: Codec<LogsRequest> = deferred(() =>
+  fields<LogsRequest>({
+    resourceLogs: list(fields<ResourceLogs>({ resource, scopeLogs: list(fields<ScopeLogs>({ scope, logRecords: list(logRecord) })) })),
+  }),
+);
 
 // --- traces -------------------------------------------------------------------------------------
 
@@ -197,18 +204,20 @@ interface OtlpSpan {
   readonly status: Status;
 }
 
-const otlpSpan: Codec<OtlpSpan> = fields<OtlpSpan>({
-  traceId,
-  spanId,
-  parentSpanId: optional(spanId),
-  flags: integer,
-  name: string,
-  kind: integer,
-  startTimeUnixNano: nanos,
-  endTimeUnixNano: nanos,
-  attributes,
-  status: fields<Status>({ code: integer, message: string }),
-});
+const otlpSpan: Codec<OtlpSpan> = deferred(() =>
+  fields<OtlpSpan>({
+    traceId,
+    spanId,
+    parentSpanId: optional(spanId),
+    flags: integer,
+    name: string,
+    kind: integer,
+    startTimeUnixNano: nanos,
+    endTimeUnixNano: nanos,
+    attributes,
+    status: fields<Status>({ code: integer, message: string }),
+  }),
+);
 
 interface ScopeSpans {
   readonly scope: Scope;
@@ -224,9 +233,11 @@ interface TracesRequest {
   readonly resourceSpans: readonly ResourceSpans[];
 }
 
-const tracesRequest: Codec<TracesRequest> = fields<TracesRequest>({
-  resourceSpans: list(fields<ResourceSpans>({ resource, scopeSpans: list(fields<ScopeSpans>({ scope, spans: list(otlpSpan) })) })),
-});
+const tracesRequest: Codec<TracesRequest> = deferred(() =>
+  fields<TracesRequest>({
+    resourceSpans: list(fields<ResourceSpans>({ resource, scopeSpans: list(fields<ScopeSpans>({ scope, spans: list(otlpSpan) })) })),
+  }),
+);
 
 // --- metrics ------------------------------------------------------------------------------------
 
@@ -272,17 +283,19 @@ interface HistogramPoint {
   readonly max: number;
 }
 
-const histogramPoint: Codec<HistogramPoint> = fields<HistogramPoint>({
-  attributes,
-  startTimeUnixNano: nanos,
-  timeUnixNano: nanos,
-  count: int64,
-  sum: number,
-  bucketCounts: list(int64),
-  explicitBounds: list(number),
-  min: number,
-  max: number,
-});
+const histogramPoint: Codec<HistogramPoint> = deferred(() =>
+  fields<HistogramPoint>({
+    attributes,
+    startTimeUnixNano: nanos,
+    timeUnixNano: nanos,
+    count: int64,
+    sum: number,
+    bucketCounts: list(int64),
+    explicitBounds: list(number),
+    min: number,
+    max: number,
+  }),
+);
 
 type MetricData =
   | { readonly kind: 'gauge'; readonly dataPoints: readonly NumberPoint[] }
@@ -296,13 +309,15 @@ interface OtlpMetric {
   readonly data: MetricData;
 }
 
-const gaugeData = fields<{ readonly dataPoints: readonly NumberPoint[] }>({ dataPoints: list(numberPoint) });
-const sumData = fields<{ readonly dataPoints: readonly NumberPoint[]; readonly aggregationTemporality: number; readonly isMonotonic: boolean }>({
-  dataPoints: list(numberPoint),
-  aggregationTemporality: integer,
-  isMonotonic: boolean,
-});
-const histogramData = fields<{ readonly dataPoints: readonly HistogramPoint[]; readonly aggregationTemporality: number }>({ dataPoints: list(histogramPoint), aggregationTemporality: integer });
+const gaugeData = deferred(() => fields<{ readonly dataPoints: readonly NumberPoint[] }>({ dataPoints: list(numberPoint) }));
+const sumData = deferred(() =>
+  fields<{ readonly dataPoints: readonly NumberPoint[]; readonly aggregationTemporality: number; readonly isMonotonic: boolean }>({
+    dataPoints: list(numberPoint),
+    aggregationTemporality: integer,
+    isMonotonic: boolean,
+  }),
+);
+const histogramData = deferred(() => fields<{ readonly dataPoints: readonly HistogramPoint[]; readonly aggregationTemporality: number }>({ dataPoints: list(histogramPoint), aggregationTemporality: integer }));
 const metricHead = fields<Omit<OtlpMetric, 'data'>>({ name: string, description: string, unit: string });
 
 /** A Metric: name, description and unit, and its data under the key of its kind. */
@@ -355,9 +370,11 @@ interface MetricsRequest {
   readonly resourceMetrics: readonly ResourceMetrics[];
 }
 
-const metricsRequest: Codec<MetricsRequest> = fields<MetricsRequest>({
-  resourceMetrics: list(fields<ResourceMetrics>({ resource, scopeMetrics: list(fields<ScopeMetrics>({ scope, metrics: list(otlpMetric) })) })),
-});
+const metricsRequest: Codec<MetricsRequest> = deferred(() =>
+  fields<MetricsRequest>({
+    resourceMetrics: list(fields<ResourceMetrics>({ resource, scopeMetrics: list(fields<ScopeMetrics>({ scope, metrics: list(otlpMetric) })) })),
+  }),
+);
 
 // --- between signals and export requests ---------------------------------------------------------
 

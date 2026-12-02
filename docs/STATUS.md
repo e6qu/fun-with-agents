@@ -1313,6 +1313,34 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   (what needs it reads `/self/manifest.json`), and the check gives Node 19.04 MiB (88%)
   and Deno 12.64 MiB (84%); the browser host's Worker did not keep it and is
   unchanged at 3.85 MiB (98%). The baselines were not recorded again.
+- **What the browser Worker's startup heap held, and what was dropped (2026-12-02).**
+  With observability merged the agent's Worker was at 4.04 MiB (102% of its limit),
+  and the tools of 30.3 added about 0.06 MiB more. A heap snapshot of the Worker
+  (taken over the DevTools protocol, dominator tree computed from it) showed what a
+  session just opened kept without needing it:
+  - the parsed Pyodide lock file, 128 KiB, kept by the package installer
+  - the facts of the `self` graph, 100 KiB, built when the session opened
+  - the code-mode prelude, 66 KiB of text
+  - the session's assembly options, which held the build's sources, kept by a closure
+  - codecs built when the bundle loads, for steps that come later
+
+  The 'self' graph's facts are now built at its first query, and the prelude for the
+  first program. The lock file is parsed when the session opens, so one that does not
+  parse still stops the open, then read again for each installation. A new codec
+  combinator, `deferred`, builds a codec and its shape at first use. It is used for:
+  - the typecheck tool's answer and output
+  - the OTLP export requests, which the browser never writes
+  - a proposal's journal events
+  - a fact indexing run
+  - the facts tools' outputs
+  - the retrospective
+  - the code host's requests and answers
+
+  Each such codec costs 320 bytes until it is used. What is left is mostly the
+  codecs a session uses at open (0.46 MiB in module scope), the bundle's top-level
+  bytecode (0.25 MiB), baseline code and V8's maps. The check now gives the browser
+  3.72 MiB (94%), Node 19.40 MiB (89%) and Deno 13.04 MiB (86%). The baselines were
+  not recorded again.
 - **How the budget check reads 3.8 where 3.8 does not say.**
   - Sizes that travel are decimal (150 KB is 150,000 bytes) and compressed means
     gzip at its highest level. Memory is binary (8 MB is 8 MiB), as V5 measured it.
@@ -1767,6 +1795,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     the budget check fails. implement-design alone measured 3.85 MiB there, so about
     0.2 MiB of the Worker's heap is this branch's: the signal code, the OTLP codec and
     the larger client protocol. The baselines were not recorded again.
+  - The browser's Worker now passes, at 3.72 MiB (94%), with what a just-opened
+    session does not need loaded on first use; see "What the browser Worker's
+    startup heap held".
 
 ## Not verified for observability
 

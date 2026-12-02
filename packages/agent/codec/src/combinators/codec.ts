@@ -5,7 +5,7 @@
 // JSON stays at the edge (principle 7): a codec reads `unknown` and writes JSON
 // text. No JSON-shaped type is exported or exists.
 
-import { err, fromBase64, isNonEmpty, MediaType, ok, toBase64, utf8Decode, utf8Encode } from '@fwa/core';
+import { err, fromBase64, isNonEmpty, MediaType, none, ok, some, toBase64, utf8Decode, utf8Encode } from '@fwa/core';
 import type { BrandError, FieldShape, NonEmptyArray, Option, Payload, Result, TypeShape } from '@fwa/core';
 
 export interface ParseError {
@@ -340,6 +340,29 @@ export function lazy<T>(make: () => Codec<T>, shape: TypeShape): Codec<T> {
     return codec;
   };
   return { shape, read: (input, path) => get().read(input, path), encode: (value) => get().encode(value) };
+}
+
+/**
+ * Built at its first use, its shape included, rather than when its module
+ * loads: for a codec a just-opened session does not need (3.8). One that
+ * cannot be built throws there, as it would have at load. Kept small, since a
+ * session holds one for each such codec until it is used.
+ */
+export function deferred<T>(make: () => Codec<T>): Codec<T> {
+  let made: Option<Codec<T>> = none;
+  const get = (): Codec<T> => {
+    if (made.kind === 'Some') return made.value;
+    const codec = make();
+    made = some(codec);
+    return codec;
+  };
+  return {
+    get shape(): TypeShape {
+      return get().shape;
+    },
+    read: (input, path) => get().read(input, path),
+    encode: (value) => get().encode(value),
+  };
 }
 
 /** Raw bytes, as base64 on the wire. */

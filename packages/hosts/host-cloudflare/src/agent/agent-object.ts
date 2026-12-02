@@ -159,7 +159,6 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
       if (config.browser.kind !== 'NoBrowser') throw new Error('this configuration is for the browser host (browser.kind is "Browser"); on Cloudflare it must be "NoBrowser"');
       const self = parseJson(selfBundle, deployment.self);
       if (!self.ok) throw new Error(`what the build is made of does not parse at ${self.error.path}`);
-      const lock = new TextDecoder('utf-8', { fatal: true }).decode(bytes(deployment.pyodideLock, 'the lock file'));
       const telemetry = observed(consoleTelemetry(console, SIGNALS_KEPT), config.observability, NO_SECRETS_HERE);
       const log = observer(telemetry, 'host', Date.now).with([['fwa.session', name]]);
       // The event log first: its layout check counts the database's tables, and the project memory adds its own.
@@ -211,7 +210,7 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
           }),
         profile: CLOUDFLARE_PROFILE,
         quickjs: some(wasmModuleFrom(deployment.quickjs)),
-        pyodideLock: lock,
+        pyodideLock: async () => new TextDecoder('utf-8', { fatal: true }).decode(bytes(deployment.pyodideLock, 'the lock file')),
         openWorkspace: (prelude, realmLog): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog }),
         timers,
         providers: providers(),

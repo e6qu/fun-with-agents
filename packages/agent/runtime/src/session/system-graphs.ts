@@ -390,7 +390,6 @@ export function systemGraphs(sources: SystemGraphSources): readonly SystemGraph[
     const last = store.lastSeq(actor);
     return last.kind === 'Some' ? String(last.value) : 'empty';
   };
-  const manifest = arrayFactIndex(manifestFacts(sources.manifest, sources.openedAt));
   const bugText = (): string => {
     const stored = store.getValue('bugs');
     return stored.kind === 'Some' ? stored.value : '';
@@ -428,7 +427,12 @@ export function systemGraphs(sources: SystemGraphSources): readonly SystemGraph[
     {
       name: graphName('self'),
       predicates: [BUILD_COMMIT, BUILD_HOST, HAS_PACKAGE, HAS_EXECUTOR, HAS_TOOL, HAS_PYTHON_PACKAGE, HAS_DOCUMENT, HAS_SOURCE],
-      index: manifest,
+      // Built at the first query of this graph, not when the session opens: most sessions never ask (3.8).
+      // The manifest does not change while the session is open, so the version never does.
+      index: computedIndex(
+        () => 'the running build',
+        () => manifestFacts(sources.manifest, sources.openedAt),
+      ),
     },
     {
       name: graphName('bugs'),

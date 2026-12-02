@@ -266,7 +266,6 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
 
   const self_ = await ownJson(PATHS.self, selfBundle);
   const quickjsWasm = new Uint8Array(await ownBytes(PATHS.quickjsWasm));
-  const pyodideLock = await (await own(PATHS.pyodideLock)).text();
 
   post({ kind: 'OpenSandbox', origin: browser.sandboxOrigin });
   const control = await inbox.next((message, ports) => {
@@ -289,7 +288,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     egress,
     profile: RUN_TIME_PROFILE,
     quickjs: some(await compileQuickJs(quickjsWasm)),
-    pyodideLock,
+    pyodideLock: async () => (await own(PATHS.pyodideLock)).text(),
     openWorkspace: (prelude, realmLog): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog }),
     timers: browserTimers,
     providers: options.providers,
