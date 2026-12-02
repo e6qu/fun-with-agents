@@ -1966,7 +1966,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     in the log and the model's request; an a11y test checks the composer with images
     and a refusal under axe in both themes, and by keyboard. The pages' CSP allows
     `blob:` images for the thumbnails.
-  - A Cloudflare test sends a message with a 3 MB image over the agent object's
+  - A Cloudflare test sends a message with an image of the largest size the host takes over the agent object's
     socket (PJ3). The host keeps images in the object's SQLite and moves none
     elsewhere. The test checks the log's reference against the image's own hash and
     size, and the scripted model of the tests reads the bytes of every image a
@@ -2076,13 +2076,14 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
       `--image` with `--goal`, since a goal carries no images.
     - The Deno launcher grants read access to each `--image` file, as it does to
       `run`'s goal and schema files.
-    - On Cloudflare an image is one value in the agent object's SQLite. The
-      platform documents 2 MB as the most a string, BLOB or row there may hold, and
-      the object's socket sets no limit of its own below `images.maxBytes`, so on a
-      deployment an image past 2 MB that the platform's socket lets through is
-      expected to fail when it is stored, with the platform's error. Local workerd
-      does not enforce that limit: the test of a 3 MB image passes there. Splitting
-      a blob over rows was not done.
+    - On Cloudflare an image is kept whole as one row of the agent object's
+      SQLite, and the platform documents 2 MB as the most a string, BLOB or row
+      there may hold. The host therefore refuses, when the session opens, an
+      `images.maxBytes` above 1,998,976 bytes (2,000,000, less room for the row's
+      key), naming the limit (`stored-values.ts`). The Cloudflare test sends an
+      image of exactly that size. Local workerd does not enforce the platform's
+      limit, so that the refusal's number matches a deployment is unverified.
+      Splitting a blob over rows was not done.
   - Read before write:
     - A partial read counts as a read, and so does a read the system made for the
       agent.

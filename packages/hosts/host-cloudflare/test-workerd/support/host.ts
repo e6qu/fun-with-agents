@@ -18,6 +18,7 @@ import type { BuiltHost } from '../../src/bundle/build.ts';
 import { scratchDirectory, serve } from '../../src/bundle/workerd.ts';
 import type { Running } from '../../src/bundle/workerd.ts';
 import { workerdConfig } from '../../src/bundle/workerd-config.ts';
+import { CLOUDFLARE_MAX_IMAGE_BYTES } from '../../src/agent/stored-values.ts';
 
 export const WHEEL_BASE = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
 export const NUMPY_WHEEL = 'numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl';
@@ -30,9 +31,15 @@ export function cachedWheel(name: string): Uint8Array {
   return readFileSync(file);
 }
 
-/** The example configuration with the tools this host has: every tool but `run_command` (7.1). */
+/**
+ * The example configuration with the tools this host has, every tool but
+ * `run_command` (7.1), and the largest image limit its storage takes (PJ3).
+ */
 export function cloudflareConfig(): string {
-  return exampleConfig({ ...DEFAULT_EXAMPLE, tools: DEFAULT_EXAMPLE.tools.filter((tool) => tool !== 'run_command') });
+  const text = exampleConfig({ ...DEFAULT_EXAMPLE, tools: DEFAULT_EXAMPLE.tools.filter((tool) => tool !== 'run_command') });
+  const config = JSON.parse(text) as { images: { maxBytes: number } };
+  config.images.maxBytes = CLOUDFLARE_MAX_IMAGE_BYTES;
+  return JSON.stringify(config, null, 2);
 }
 
 const EGRESS_TOKEN = 'a-token-for-the-egress-worker-of-these-tests-only';

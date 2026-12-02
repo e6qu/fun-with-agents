@@ -21,6 +21,7 @@ import { CLIENT_TOKEN, NUMPY_WHEEL, SLOW_URL, SessionClient, WHEEL_BASE, connect
 import type { Host, LoggedEvent } from './support/host.ts';
 import { sessionTicket } from '../src/agent/session-ticket.ts';
 import { CLOUDFLARE_NO_TYPECHECK } from '../src/agent/no-typecheck.ts';
+import { CLOUDFLARE_MAX_IMAGE_BYTES } from '../src/agent/stored-values.ts';
 
 let host: Host;
 let client: SessionClient;
@@ -111,8 +112,10 @@ function largeImage(size: number): Uint8Array {
   return image;
 }
 
-test('PJ3 on Cloudflare: a message with a large image is kept in the object\'s SQLite and reaches the model\'s request intact', { timeout: 180_000 }, async () => {
-  const image = largeImage(3_000_000);
+test('PJ3 on Cloudflare: a message with an image as large as the host takes is kept in the object\'s SQLite and reaches the model\'s request intact', { timeout: 180_000 }, async () => {
+  // The signature's 8 bytes and the rest: exactly the largest image the configuration allows.
+  const image = largeImage(CLOUDFLARE_MAX_IMAGE_BYTES - 8);
+  assert.equal(image.length, CLOUDFLARE_MAX_IMAGE_BYTES);
   const text = JSON.stringify([reply(say('Seen.'))]);
   await client.sendWithImages(text, [image]);
   const log = await settledAfter(text, 120_000);

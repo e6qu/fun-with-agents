@@ -31,6 +31,7 @@ import { alarmTimers } from './alarm-timers.ts';
 import { CLOSE_POLICY_VIOLATION, admit, attach, attachmentOf, closeSocket, serveSocket, socketHello } from './client-socket.ts';
 import { facetRealm } from './facet-realm.ts';
 import { ticketMatches } from './session-ticket.ts';
+import { imageLimitProblem } from './stored-values.ts';
 import { EGRESS_CALLER_ORIGIN, EGRESS_ORIGIN } from '../egress/egress-names.ts';
 import { deployment } from './fwa-deployment.js';
 
@@ -165,7 +166,9 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
       const env = this.env;
       const config = parseSessionConfig(env.CONFIG, CLOUDFLARE_PROFILE);
       if (config.browser.kind !== 'NoBrowser') throw new Error('this configuration is for the browser host (browser.kind is "Browser"); on Cloudflare it must be "NoBrowser"');
-      const self = parseJson(selfBundle, deployment.self);
+      const imageProblem = imageLimitProblem(config.images.maxBytes);
+      if (imageProblem !== undefined) throw new Error(imageProblem);
+      const self =parseJson(selfBundle, deployment.self);
       if (!self.ok) throw new Error(`what the build is made of does not parse at ${self.error.path}`);
       const telemetry = observed(consoleTelemetry(console, SIGNALS_KEPT), config.observability, NO_SECRETS_HERE);
       const log = observer(telemetry, 'host', Date.now).with([['fwa.session', name]]);
