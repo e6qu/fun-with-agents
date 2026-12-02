@@ -8,6 +8,6 @@
     "lib": ["es2023", "dom", "dom.iterable"],
     "types": ["node"]
   },
-  "include": ["packages/ui/design/test-a11y/**/*.ts"],
+  "include": ["packages/ui/design/test-a11y/**/*.ts", "packages/ui/site/test-a11y/**/*.ts"],
   "exclude": []
 }

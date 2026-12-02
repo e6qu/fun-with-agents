@@ -1,0 +1,11 @@
+{
+  // The site's script runs in the page, so it is checked with the DOM's types;
+  // the root configuration checks the build, which runs on Node.
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "types": []
+  },
+  "include": ["src/web/**/*.ts"],
+  "exclude": []
+}

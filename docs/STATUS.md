@@ -4,7 +4,7 @@
 how much of it exists, what was measured, and what is still open. It is updated with
 the code.
 
-## What runs today
+## What runs
 
 On Node 26, from source:
 
@@ -92,14 +92,27 @@ On Node 26, from source:
   every epoch, with tools to keep notes in it; compaction to a summary with the
   latest rounds kept and the history searchable, or a handoff to a plan file.
 - The session directory: every conversation and the links between them.
-- A command line: `node packages/hosts/host-node/src/cli/cli.ts run|chat|log|record|records|decisions|serve|relay|sandbox|import|diff|export|turns|rewind`.
+- A command line, `node packages/hosts/host-node/src/cli/cli.ts` (`fwa help` lists
+  every command): `run`, `chat`, `log`, `record`, `records`, `decisions`, `serve`,
+  `relay`, `sandbox`, `import`, `diff`, `export`, `turns`, `rewind`, `policy`,
+  `logs`, `traces`, `metrics`, `sessions`, `rpc`, `acp`, `mcp serve` and
+  `egress serve`.
 - The budgets of design 3.8 as a check: `pnpm run budgets` measures what can be
-  measured today, fails when one is over its limit, and names the rest as not
-  measured with the reason. CI runs it on every push.
+  measured, fails when one is over its limit, and names the rest as not measured
+  with the reason. CI runs it on every push.
+- The project's site (32.4): `pnpm run storybook:build` and then
+  `pnpm run site:build` write `build/site`, with the presentation page, every
+  document of `packages/ui/site/src/pure/documents.ts` rendered with its diagrams,
+  and Storybook, all with relative links and nothing fetched from elsewhere.
+  `packages/ui/site/test/site.test.ts` checks every page's links and anchors, and
+  every relative link in the repository's Markdown; `test-a11y/site.test.ts` runs axe
+  on the pages in both themes at two widths and crosses them with the keyboard. The
+  CI `a11y` job builds the site; `pages.yml` builds it from `main` and deploys it to
+  GitHub Pages.
 - Server mode and the web client, on Node and on Deno: `serve` runs a session behind
-  the client protocol (21.4, version 2) over HTTP, with followed conversations as
+  the client protocol (21.4, version 3) over HTTP, with followed conversations as
   server-sent events and a bearer token on every request, and over a WebSocket at
-  `/v2/channel`, with the token as the first message (at most sixteen channels may
+  `/v3/channel`, with the token as the first message (at most sixteen channels may
   wait for theirs at once; one more is closed with 1013). The page it serves uses the
   WebSocket and shows the conversation list as a tree, the graph with its links, and
   any conversation live: messages, streamed text, tool cards with edits as diffs and
@@ -119,8 +132,8 @@ On Node 26, from source:
   it in the `a11y` job. No screen reader was used: what is checked is what axe and
   the keyboard tests check.
 - Named sandboxes (section 28, D49), on Node and on Deno: `fwa sandbox create`,
-  `start`, `stop`, `status` and `list`, and `--sandbox <name> --sandboxes <directory>`
-  on `run`, `chat`, `serve` and the commands that read a session. A sandbox is a
+  `start`, `stop`, `status`, `list` and `verify`, and `--sandbox <name> --sandboxes
+  <directory>` on every command that opens a session. A sandbox is a
   long-lived process that owns one confined realm and one database, reached over a
   Unix-domain socket in a directory only its user can enter; the sessions allocated
   to it share one working tree, so what one writes the others read at once. A
@@ -128,7 +141,7 @@ On Node 26, from source:
   is never refused for a fork another session made, and is announced to the other
   sessions in their logs, with who did it and what changed. Programs of several
   sessions are given the realm in turn. Without `--sandbox` a session has a sandbox
-  of its own, as before. Tested on both runtimes with the scripted model, each
+  of its own. Tested on both runtimes with the scripted model, each
   scenario in a process of its own (`packages/evals/evals/test/sandbox-shared.test.ts`):
   two sessions sharing the tree, opened at the same moment; a rewind announced; a
   hard kill while two sessions' programs are queued; the sandbox's process killed
@@ -220,7 +233,7 @@ On Node 26, from source:
 - Parts that work without the rest (section 29, I1, I6):
   - The port interfaces and the workspace channel's protocol are in `@fwa/ports`
     (`packages/agent/ports`), and the pure git code they need is in `@fwa/git`
-    (`packages/agent/git`). The two providers and `workspace-host` no longer depend on
+    (`packages/agent/git`). The two providers and `workspace-host` do not depend on
     `@fwa/runtime`; the providers need `core`, `codec` and `ports` only.
     `packages/evals/evals/test/parts-alone.test.ts` follows each part's declared
     dependencies and reads its sources, and fails if a provider or `workspace-host`
@@ -271,9 +284,9 @@ On Node 26, from source:
   run there: see the departures. `pnpm run test:wasmtime`, in its own CI job.
 - Records about the agent itself (18.1): bugs and improvement candidates, each field
   with its origin, stored in the session. The agent makes them with tools, a user
-  with `POST /v2/records` or `cli.ts record`, and the session makes them from
+  with `POST /v3/records` or `fwa record`, and the session makes them from
   `error` and `process_killed` events and from evaluation failures handed to it.
-  `GET /v2/records` and `cli.ts records` list them.
+  `GET /v3/records` and `fwa records` list them.
 - Self-improvement modes (18.2): `off`, `report` and `propose` as one setting. In
   `report` a record is filed to the configured destination through the egress proxy,
   redacted. `examples/config.self-improvement.json` is the `propose` example.
@@ -481,11 +494,11 @@ on commit 7ccfcb6. The key was organization-scoped, so the model key's binding s
 - **Comparisons, one task each, one run each** (so they show the mechanism works, and
   measure nothing): with facts 1,240 micro-dollars and 98,855 tokens against 2,216 and
   49,715 without; single agent 3,407, delegated 3,945, workflow 4,045.
-- **What the first attempts found.** The first live call failed before it was sent:
-  the JSON Schema writer produced invalid JSON for a described field of unknown shape
-  (`plugin_call`'s input), and the scripted model never reads tool schemas. Fixed in
-  377bbf7 with two regression tests. The second attempt reached the API and was refused
-  for the missing workspace header, which led to `HeaderAndFixed` (7ccfcb6).
+- **Faults it found, both fixed:** the JSON Schema writer produced invalid JSON for a
+  described field of unknown shape (`plugin_call`'s input), which the scripted model
+  never shows because it does not read tool schemas (377bbf7, two regression tests);
+  and an organization-scoped key needs the workspace header (`HeaderAndFixed`,
+  7ccfcb6).
 - **The key was in none of the 385 files the run left**, the session logs included.
 - Not verified by this run: OpenAI; any model but Claude Haiku 5.5; more than one run
   per task, so no rate; the self-improvement flow against a live model; the browser,
@@ -493,38 +506,34 @@ on commit 7ccfcb6. The key was organization-scoped, so the model key's binding s
 
 ## Review
 
-An independent review of the core and the runtime reported fifteen faults. Each is
-fixed and has a regression test (`packages/agent/core/test/turns.test.ts`,
-`packages/hosts/host-node/test/runner.test.ts`, and additions to the realm, workspace and
-session tests):
+An independent review of the core and the runtime reported fifteen faults; each has a
+regression test (`packages/agent/core/test/turns.test.ts`,
+`packages/hosts/host-node/test/runner.test.ts`, and the realm, workspace and session
+tests). What each test holds:
 
-1. A stopped agent was restarted by its children's reports.
-2. Budget given to children was not counted against the parent, and was lost when
-   the parent stopped first.
-3. Input that arrived during the last model call of a turn was never shown to the
-   model.
-4. A session stopped by a loop check could not be continued.
-5. Acceptance checks and Python programs were not held to the agent's tool and path
-   rules.
-6. Two requests arriving after the workspace realm ended could start two realms.
-7. A program that waited behind another lost that time from its limit, and an effect
-   deadline could pass without the program being killed.
-8. An answer to a snapshot, rewind or fork lost in a crash left the layer changed
-   and the agent not knowing.
-9. After a failed commit the runner's state in memory was ahead of its log.
-10. A replayed program could be given results in a different order from its first
-    run.
-11. Mail could be delivered twice after a crash, and delivered effects came back in
-    key order, not the order they were committed.
-12. A tool call could start while a hook held the turn, and the after-egress hook ran
-    after the after-tool hook.
-13. Loop checks compared the offload note, not the result, and counted all polling
-    tools together.
-14. Output past the cap was not reported when the program ended normally.
-15. A model answer that arrived after its call was given up on was not counted, and
-    the abandoned request was left running.
+1. A stopped agent stays stopped when its children report.
+2. Budget given to children counts against the parent, and is kept when the parent
+   stops first.
+3. Input that arrives during the last model call of a turn reaches the model.
+4. A session stopped by a loop check can be continued.
+5. Acceptance checks and Python programs are held to the agent's tool and path rules.
+6. Two requests after the workspace realm ended start one realm.
+7. A program that waits behind another keeps its whole limit, and a passed effect
+   deadline kills the program.
+8. An answer to a snapshot, rewind or fork lost in a crash is recovered.
+9. A failed commit leaves the runner's state in memory at its log.
+10. A replayed program gets its results in the order of its first run.
+11. Mail is delivered once after a crash, and delivered effects come back in commit
+    order.
+12. No tool call starts while a hook holds the turn, and the after-egress hook runs
+    before the after-tool hook.
+13. Loop checks compare the result, not the offload note, and count each polling
+    tool on its own.
+14. Output past the cap is reported when the program ends normally.
+15. A model answer that arrives after its call was given up on is counted, and the
+    abandoned request is cancelled.
 
-Known limits left in place:
+Known limits:
 
 - The deadline for running a program counts from when it is asked for, not from when
   it starts. A program queued behind long ones can be given up on by its deadline; it
@@ -535,69 +544,58 @@ Known limits left in place:
 The security review (M7) is in `docs/SECURITY-REVIEW.md`. Fixed, each with a
 regression test that failed before the fix:
 
-- A Python program that left Pyodide could call, on the realm's channel, tools its
-  `tools` object does not offer (`git_fetch` went out with its credential). The
-  session now refuses a call from code for any tool the prelude does not list.
-- The Node realm could read the whole repository, the evaluation's graders and
-  held-out tasks and `.git` included. It now reads its own packages, the installed
-  modules, its binaries and its database directory.
-- A relay call's URL, given as parts, could carry dot segments past a path rule with
-  the secret attached. The proxy now refuses a URL that is not in normal form.
-- The repository's credential and the decision service's key could be bound a
-  second time to another host. Configuration now refuses that.
-- A spawned role sent requests under its own catalogue role's egress rules and
-  secrets, not narrowed to its parent's. Configuration now refuses a role that a
-  spawning role can start with tools and that may send what the spawner may not.
+- A call from code for a tool the prelude does not list is refused, so a Python
+  program that leaves Pyodide cannot call, on the realm's channel, a tool its `tools`
+  object does not offer (such as `git_fetch` with its credential).
+- The Node realm reads its own packages, the installed modules, its binaries and its
+  database directory, not the whole repository (graders, held-out tasks and `.git`).
+- The proxy refuses a relay call's URL that is not in normal form, so dot segments
+  cannot carry a request past a path rule with the secret attached.
+- Configuration refuses binding the repository's credential or the decision service's
+  key a second time to another host.
+- Configuration refuses a role that a spawning role can start with tools and that may
+  send what the spawner may not, so a spawned role's egress rules and secrets are
+  never wider than its parent's.
 
-Decided by the owner, or still open (details and what each would take are in the review):
+Decided by the owner (details in the review):
 
-- H1 is closed in part and the rest is accepted: the Node realm now allows no code
+- H1 is closed in part and the rest accepted: the Node realm allows no code
   generation from text, so a program cannot leave code behind; values a Python program
-  writes onto the realm's shared objects can still persist. The owner decided that
-  agents sharing a sandbox share one trust domain, tool grants included (D15).
-- M6 is fixed by the owner's decision (2026-12-01): the code that applies the policy
-  to every call is now protected as "policy enforcement" (the agent loop, the core's
-  control code, the tool registry, extension and MCP admission, the session, the realm
-  client and the relay). A proposal touching any of it is labelled and needs the
-  owner. This widens the list; nothing was removed from it.
-- M7 is fixed: the egress hooks now judge every request an agent's work sends
-  (git, `install`, MCP tools, model calls and the judge's calls, as well as
-  `web_fetch`), each verdict is in the log before the request goes on, and a model
-  call asked again after a kill takes the recorded verdict (26.3). The requests the
-  session makes as its own roles are exempt; see the departures.
-- W3 is fixed in the main by the owner's decision: the verdict the agent reads gives
-  no number measured on a held-out task, only whether a held-out metric regressed and
-  which. People read the numbers in the result logs.
+  writes onto the realm's shared objects can still persist. Agents sharing a sandbox
+  share one trust domain, tool grants included (D15).
+- M6 (2026-12-01): the code that applies the policy to every call is protected as
+  "policy enforcement" (the agent loop, the core's control code, the tool registry,
+  extension and MCP admission, the session, the realm client and the relay). A
+  proposal touching any of it is labelled and needs the owner.
+- M7: the egress hooks judge every request an agent's work sends (git, `install`, MCP
+  tools, model calls and the judge's calls, as well as `web_fetch`), each verdict is in
+  the log before the request goes on, and a model call asked again after a kill takes
+  the recorded verdict (26.3). The requests the session makes as its own roles are
+  exempt; see the departures.
+- W3: the verdict gives each held-out metric as within threshold or regressed, and no
+  number (17.3); people read the numbers in the result logs. Tokens and money are
+  counted by the harness: at the live relay from the vendor's answers, and in a
+  scripted run by the harness, which plays the script itself. Wall time is the
+  harness's clock (17.2). A candidate that writes crafted counts in its own log gets
+  the same records and verdict as an honest one; a test shows it. Verdicts without
+  `heldOut` do not parse.
 
-Hardening, 2026-12-02:
+Other hardening:
 
-- W3 is fixed in full. The verdict gives each held-out metric as within threshold or
-  regressed, and no number (17.3). Tokens and money are counted by the harness: at
-  the live relay, from the vendor's answers, and in a scripted run by the harness,
-  which now plays the script and no longer hands it to the candidate. Wall time is
-  the harness's clock (17.2). A candidate that writes crafted counts in its own log
-  gets the same records and verdict as an honest one; a test shows it. Verdicts
-  written before this change do not parse: they lack `heldOut`.
-- On Cloudflare the agent's Worker created a Durable Object for any
-  `/sessions/<name>/connect` before any token was checked. It now names an object
-  only for a request that carries the session's ticket, an HMAC of its name keyed
-  with the client token (21.4); without one it answers 401, 426 or 403 and the
-  namespace is not touched. A workerd test counts what the Worker asks of the
-  namespace. A client of a deployed host must now make the ticket; no client in the
-  repository connects to Cloudflare yet.
+- On Cloudflare the agent's Worker names a Durable Object only for a request that
+  carries the session's ticket, an HMAC of its name keyed with the client token
+  (21.4); without one it answers 401, 426 or 403 and the namespace is not touched. A
+  workerd test counts what the Worker asks of the namespace. A client of a deployed
+  host must make the ticket; no client in the repository connects to Cloudflare yet.
 - A named sandbox stops itself once no session has been joined for
-  `sandboxIdleStopMs`, a new required realm setting (28.4). Before, a sandbox nobody
-  used ran until stopped: a test run that was killed left one running for hours. The
-  tests that make a sandbox from the command line now make it inside their `try`, and
-  their `finally` removes the directory as well as stopping it. `scripts/with-temp.ts`
-  runs the command in a process group of its own and kills what is left of the group
-  when it ends.
-- The server test that failed now and then with ECONNRESET rebuilt the web client's
-  files for every import it checked, which held the event loop it shares with the
-  server for seconds on a loaded machine. Past the server's keep-alive timeout, the
-  server's idle timer closed the connection the next fetch had already sent on. It
-  builds them once now. The race itself belongs to HTTP keep-alive; it needs a client
-  and a server in one blocked process to show.
+  `sandboxIdleStopMs`, a required realm setting (28.4). The tests that make a sandbox
+  from the command line make it inside their `try`, and their `finally` stops it and
+  removes the directory. `scripts/with-temp.ts` runs the command in a process group of
+  its own and kills what is left of the group when it ends.
+- The server tests build the web client's files once. Rebuilding them per import held
+  the event loop shared with the server long enough on a loaded machine for the
+  server's keep-alive timer to close a connection a fetch had already sent on
+  (ECONNRESET). That race belongs to HTTP keep-alive and is not tested on its own.
 
 ## Assumptions (design section 15)
 
@@ -605,7 +603,7 @@ Hardening, 2026-12-02:
 |---|---|---|
 | V1 | Decided, built and tested in local workerd | Durable Object SQLite is synchronous and runs the filesystem unchanged. It has no commit, and the owner decided (2026-12-01) that S4 holds as written: the store on it keeps a journal and a restart undoes what was not committed (DESIGN 6.2). The workspace conformance suite passes on that store inside Durable Objects; an object aborted at each of 40 steps of a program keeps exactly its last commit; the same kills on a store without the journal keep uncommitted writes, so the kills reach them; and the runtime killed under four running programs at three moments leaves each at some commit (`packages/hosts/host-cloudflare/test-workerd/journal.test.ts`). Replication, latency and size limits cannot be seen locally. |
 | V2 | Size measured; CPU and memory not | QuickJS programs run in the workspace facet of the built host, through the realm's process runner, with files on the facet's SQLite. Size: within the 10 MB of workspace code with the interpreter and numpy (see the budget table). Local workerd enforces no CPU, memory or size limit, so the platform's accounting is not tested; that waits for a deployment to an account the owner provides. In local workerd the facet runs on its agent object's thread (see the departures). |
-| V3 | Confirmed on Chromium only | SQLite 3.54 on OPFS (the pool-of-access-handles VFS) runs in a Worker inside a frame on a second origin, with no cross-origin isolation and no SharedArrayBuffer, and its data persists across page loads. With the sandbox origin's content security policy, `fetch` and WebSocket from the Worker are blocked, so the SQLite binary is fetched by the app and passed in. The browser host now runs whole sessions this way, on both origins (`pnpm run test:browser`: in CI on Chrome Headless Shell 153, the one the pinned Playwright runs, and on this machine on 158). Three things were learned. The pool deletes its own files when opening them fails, unless told to keep them, and opening fails whenever another Worker still holds them: the host tells it to keep them. A Worker that was terminated, or a page that was reloaded, lets go of the files a moment later, so the next open is tried again for a bounded time. And one tab holds a session at a time. The first open of a session took 10 to 12 s on this machine, most of it loading Pyodide; recovery after a reload took about 1.5 s. Firefox and Safari are not installed here and are untested. `packages/hosts/host-browser/spike/v3-opfs.ts`. |
+| V3 | Confirmed on Chromium only | SQLite 3.54 on OPFS (the pool-of-access-handles VFS) runs in a Worker inside a frame on a second origin, with no cross-origin isolation and no SharedArrayBuffer, and its data persists across page loads. With the sandbox origin's content security policy, `fetch` and WebSocket from the Worker are blocked, so the SQLite binary is fetched by the app and passed in. The browser host runs whole sessions this way, on both origins (`pnpm run test:browser`: in CI on Chrome Headless Shell 153, the one the pinned Playwright runs, and on this machine on 158). Three things were learned. The pool deletes its own files when opening them fails, unless told to keep them, and opening fails whenever another Worker still holds them: the host tells it to keep them. A Worker that was terminated, or a page that was reloaded, lets go of the files a moment later, so the next open is tried again for a bounded time. And one tab holds a session at a time. The first open of a session took 10 to 12 s on this machine, most of it loading Pyodide; recovery after a reload took about 1.5 s. Firefox and Safari are not installed here and are untested. `packages/hosts/host-browser/spike/v3-opfs.ts`. |
 | V4 | Confirmed | Deno 2.9.6's built-in SQLite passes the same 42 workspace tests as Node's. They run in the `deno` CI job. |
 | V5 | Confirmed on Node | 10,000 files, 50 MiB: grep over everything in about 0.4 s cold, page cache at its 8 MiB limit. Process RSS on Node is not bounded by the cache budget (SQLite and V8 allocate per read); to be re-checked on Cloudflare. `packages/sandbox/workspace-host/bench/v5.ts`. |
 | V6 | Size confirmed, heap not measured | The whole agent side (runtime, tools, egress, both adapters with their SDKs) is 239 KiB gzipped, 24% of the 1 MB Worker budget; the core alone is 26 KiB, 18% of its 150 KB budget. `scripts/measure-bundles.ts`. Startup heap is not measured. |
@@ -651,7 +649,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 | M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. Its terminal and file tree are in the suite: a Playwright test drives the served page in Chromium against a real server and a scripted session, with every call over the WebSocket and no console errors (`packages/evals/evals/test-browser/web-client.test.ts`, in `pnpm run test:browser`). The client protocol is also served over a WebSocket, with the same follow semantics, tested against a real server (`packages/evals/evals/test/server-channel.test.ts`). The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). `serve` runs on Deno too, started by the launcher, and the server's tests run on both runtimes. The Cloudflare host (outside this pull request's tested scope, see below) runs in local workerd: its end-to-end tests with the scripted model pass there (`pnpm run test:cloudflare`: files, code mode, the shell, Python and its tests, numpy installed and used, a compiled package refused, an egress denial, containment, a live follow over the WebSocket, the runtime killed while a program waits on a tool call, and the shipped entry's SDK call through the egress Worker), and its size budgets are measured. It is deployed nowhere, so the platform's memory, CPU and startup limits are unverified, and the agent object's heap is not measured. Not done: a deployment, so "the same task passes on every host" is shown for Node, Deno and local workerd only; a way for a user to run a command (the design has none: the terminal is a view). |
 | M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
 | M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. Conformance: every port but the Egress port, Transport and the PackageInstaller has a host-neutral suite, and each suite passes against every implementation on Node, on Deno and in Chromium (see the departures for what is not in a suite). The wasmtime build exists as a spike that holds (P5): the agent and the realm run as components under wasmtime, a scripted session edits a file and is reopened, and the workspace conformance suite passes there (38 of 38); programs do not run there, and the fact graph's word index does not. The security review is done (`docs/SECURITY-REVIEW.md`): five findings fixed with regression tests, three left open for the owner (a realm reused after Python escaped it, protected paths that miss the code applying the policy, egress hooks that see only `web_fetch`; the last two are fixed since, and the first is closed in part, the rest accepted by the owner as by design, see the review section). A second pass over what was merged after it fixed six more with regression tests (a WebSocket client that stalled the server before its token, programs writing into `site-packages`, the zip reader inflating past an entry's size, the evaluation workflow installing the candidate before closing the protected checkout, the Cloudflare host serving clients with no token, and wasmtime components attaching other databases), fixed one in part (a Local evaluation's candidate no longer inherits the session's secrets, but under `SameUser` can still read them), and left three for the owner (a candidate's metrics as a channel for held-out prompts, since fixed in the main by the owner's decision; a branch's workflow posting the protected-path check; a CI verdict matched by its commits only). Since, a limit of sixteen WebSocket channels waiting for their token closed part of W1's open rest. Named sandboxes (section 28), the Deno launcher's environment guard and that limit were built after the second pass and have had no security pass of their own. The exit criterion "conformance suite passes on every target" holds for Node, Deno and Chromium; on wasmtime for the workspace suite only; on the Cloudflare host in local workerd only through its own end-to-end tests and the BlockStore suite (V1), not the port suites; Firefox and Safari were not run. |
-| M8 | Records, the three modes, the proposal flow, self-review and the protected-path check work on Node, and the flow's tests also pass on Deno, with the scripted model and a stand-in for the repository host under the real egress proxy. The exit criterion is a test with those stand-ins: given a seeded fault, the session records it with the sequence from its log and opens a pull request that four separate reviewers reviewed; a seeded change to the evaluator ends the proposal. The command line builds the evaluation port from the required setting `selfImprovement.evaluator`, so a `propose` configuration opens there: `GitHubActions` starts `evaluate.yml`, which now compares the candidate with its base and uploads the verdict, and is tested against a stand-in for the Actions API under the real egress proxy; `Local` runs this checkout's harness on the pushed commit in a process of its own, and is tested end to end with the scripted model and the repository host's stand-in. `run_tests` runs test files written for `node:test` in the sandbox's JavaScript engine; a proposal's regression case and the checked-out core run there, and the pure packages' own suites pass there (219 of 220 tests, measured with the bench script). Not done: a run with a live model, so no model has found a fault, written a fix or reviewed one; a call to a real repository host or to GitHub Actions, so `evaluate.yml` has still never run; the repository's suites are not in `/self`, so the agent cannot run them on its checkout. |
+| M8 | Records, the three modes, the proposal flow, self-review and the protected-path check work on Node, and the flow's tests also pass on Deno, with the scripted model and a stand-in for the repository host under the real egress proxy. The exit criterion is a test with those stand-ins: given a seeded fault, the session records it with the sequence from its log and opens a pull request that four separate reviewers reviewed; a seeded change to the evaluator ends the proposal. The command line builds the evaluation port from the required setting `selfImprovement.evaluator`, so a `propose` configuration opens there: `GitHubActions` starts `evaluate.yml`, which compares the candidate with its base and uploads the verdict, and is tested against a stand-in for the Actions API under the real egress proxy; `Local` runs this checkout's harness on the pushed commit in a process of its own, and is tested end to end with the scripted model and the repository host's stand-in. `run_tests` runs test files written for `node:test` in the sandbox's JavaScript engine; a proposal's regression case and the checked-out core run there, and the pure packages' own suites pass there (219 of 220 tests, measured with the bench script). Not done: a run with a live model, so no model has found a fault, written a fix or reviewed one; a call to a real repository host or to GitHub Actions, so `evaluate.yml` has still never run; the repository's suites are not in `/self`, so the agent cannot run them on its checkout. |
 
 ## Where the implementation departs from the design, or decided something it left open
 
@@ -660,25 +658,22 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     configuration it reads, so the command line and the web view use one function.
     It and `cli-policy.ts` are added to the protected paths (policy), with a test.
   - A goal lasts one turn and only the root has one. Its executable checks run
-    read-only, as a task's do. The new events `goal_set` and `goal_unmet` and the
-    message `UserGoal` were added without a change of the event schema's version: an
-    older log has none of them and reads as before.
-  - `run` no longer exits 1 for every run that does not complete: each stop reason has
-    its own code (3 to 10), 11 is an answer that does not conform to its schema, and 1
-    is kept for a refusal or a session that could not open. A script that tested for
-    1 must test for non-zero.
+    read-only, as a task's do. The events `goal_set` and `goal_unmet` and the
+    message `UserGoal` came without a change of the event schema's version: an older
+    log has none of them and reads unchanged.
+  - `run` gives each stop reason its own exit code (3 to 10), 11 for an answer that
+    does not conform to its schema, and 1 for a refusal or a session that could not
+    open. A script should test for non-zero.
   - `fwa sandbox verify` takes `--sandboxes` as well as `--config`, which 30.7 does not
     name: on Deno the launcher must grant the scratch directory the realm is made in,
     and it grants the directory of sandboxes already. On Deno its uncontained check
     starts the realm with `deno run -A`, which the realm refuses at once.
-  - Every Deno process that uses a named sandbox is now granted `--allow-sys=uid`, to
+  - Every Deno process that uses a named sandbox is granted `--allow-sys=uid`, to
     read its own user id for the ownership check (C1); nothing else is granted it.
-  - A fetched directory's record written before `git_push` kept the branches it
-    created has no such list, and is refused as unreadable rather than read as empty.
-    Design 7.5 still describes the push as before and was not changed here.
+  - A fetched directory's record without the list of branches `git_push` created is
+    refused as unreadable rather than read as empty.
   - `sandbox-ownership.ts`, `sandbox-verify.ts` and `verify-probe.ts` are covered by
-    the existing `host-node/src/sandbox/**` entry of the protected paths; the test now
-    names them.
+    the `host-node/src/sandbox/**` entry of the protected paths; the test names them.
 
 - **`fwa mcp serve` runs each call as a turn of the role's agent with a stand-in
   model** that answers with the client's call and then ends the turn. That puts the
@@ -705,10 +700,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 - **On Deno, an environment variable the launcher did not grant reads as unset in the
   agent's process** (`host-node/src/cli/deno-environment.ts`). Both vendors' SDKs read
   a few dozen variables of their own when a client is made, and on Deno an ungranted
-  read throws, so no real model call could be made from a Deno session; the scripted
-  model never showed it, and a worker found it on 2026-12-01. The SDKs now see only
-  what the launcher grants (the configuration's secrets and the serving token), as in
-  an environment that holds nothing else. On Node the agent's process still has the
+  read throws, which the scripted model never shows. The SDKs see only what the
+  launcher grants (the configuration's secrets and the serving token), as in an
+  environment that holds nothing else. On Node the agent's process has the
   whole environment, so variables such as `ANTHROPIC_LOG` reach the SDK there.
   `host-node/test-deno/sdk-environment.test.ts` makes an SDK model call under the
   launcher's permission.
@@ -795,7 +789,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   - The engine has no `Intl`, `String.prototype.normalize` or Unicode property
     escapes, and the fact graph's word index needs all three: asserting a fact about
     a concept or a literal, or searching by text, fails on this host. The pattern is
-    now made when called, so the rest of the code loads. Making it work needs an
+    made when called, so the rest of the code loads. Making it work needs an
     engine built with ICU, or the fact index classifying letters itself.
   - The ahead-of-time compiler ComponentizeJS ships (NightMonkey) was tried and was
     killed for lack of memory on this machine after two minutes; weval downloads its
@@ -825,16 +819,14 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   existing kill tests show unanswered effects are run again. Choice questions have
   types and a tested pure part and no decision point that uses them.
 - **Each package's `src/` is divided into directories by concern** (the table under
-  "Layout" in `README.md`). When the files moved, three entries of the protected-path
-  list (18.4) were widened and none was narrowed: `packages/hosts/host-node/src/realm/**`
-  and `packages/hosts/host-node/src/hosts/**` replace the patterns `realm*.ts` and
-  `deno-*.ts`, so the agent's side of the realm channel and the Node host's
-  confinement flags are now covered as well, and `packages/hosts/host-browser/**` is new,
-  because the browser's containment (the second origin, the frame, the content
-  security policy) lives there and no entry covered it.
-- **More events than 8.1 listed** (`model_call`, `hook_call`, `host_call`,
+  "Layout" in `CONTRIBUTING.md`). The protected-path list (18.4) covers them with
+  `packages/hosts/host-node/src/realm/**` and `packages/hosts/host-node/src/hosts/**`
+  (the agent's side of the realm channel and the Node host's confinement flags), and
+  `packages/hosts/host-browser/**` (the browser's containment: the second origin, the
+  frame, the content security policy).
+- **More events than 8.1 first listed** (`model_call`, `hook_call`, `host_call`,
   `layer_changed`), a `Failed` stop reason, a `Literal` shape, and a `runtime`
-  package. DESIGN.md has been updated for each.
+  package; DESIGN.md describes each.
 - **A missing bound secret is a typed denial** (`SecretUnavailable`), not a transport
   failure, so it is not retried.
 - **`self_describe` returns the manifest in brief.** The whole manifest is too large
@@ -861,7 +853,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     are installed and recorded the same way.
 
   What this decided, and its limits:
-  - "The same build" means the same manifest. The manifest now holds the hash of
+  - "The same build" means the same manifest. The manifest holds the hash of
     each document as well as of each source file, so it covers all of `/self`. It also
     holds the tool list, so a configuration change that changes the tools makes a
     different manifest and is recorded as a replacement. A changed working tree at the
@@ -900,10 +892,10 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     A step that fails ends the replacement, and nothing of it can then be committed.
     Staged rows left by a kill are deleted, with their content, when the workspace is
     next opened. The stored manifest is read back in ranges of the same size. Limits:
-    the agent's process still makes the 6.7 MB text of the manifest in memory to hash
-    and send it, as it did before, and the kill between two staged pieces is tested on
+    the agent's process makes the 6.7 MB text of the manifest in memory to hash
+    and send it, and the kill between two staged pieces is tested on
     the filesystem (`mounts.test.ts`), not through a whole session.
-  - `/self/src` is still read from the checkout the agent runs from, not from a
+  - `/self/src` is read from the checkout the agent runs from, not from a
     content-addressed archive as section 16 says.
 - **The project memory is one database per session directory** (`facts.sqlite`), not
   yet one per project shared between sessions, and it is a store with an event log
@@ -953,8 +945,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   every actor of a session sharing one store.
 - **Stores carry a layout version** (the session store is at 2, the workspace database
   at 4: chunks cut by content, 6.2). A workspace database of layout 3 is chunked again
-  when it is opened; a store written by any other version is refused by name. The event wire shape is still version 1 and is not frozen before a
-  first release.
+  when it is opened; a store written by any other version is refused by name. The
+  event schema is at version 7 and is not frozen before a first release.
 - **A new required setting, `acceptanceJudge`**: the lead-tier role whose model
   judges model-judged checks, and the limit on what a judge is shown. The design
   said "a separate session on a lead-tier model" and named no setting. The judge is
@@ -967,9 +959,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   - In the pinned release (314.0.8) scipy does not depend on the lock file's
     `libopenblas`: its wheel carries its own OpenBLAS (`scipy.libs/libopenblas.so`),
     which its compiled modules name as needed and the linker finds through their
-    run path. What stopped scipy was the example's `egress.maxResponseBytes` of
-    10,000,000 against its 14,029,750-byte wheel. The example builder now sets
-    32,000,000. Of the lock file's packages only `inspice`, `libgdal` and
+    run path. Its wheel is 14,029,750 bytes, so the example builder sets
+    `egress.maxResponseBytes` to 32,000,000. Of the lock file's packages only `inspice`, `libgdal` and
     `libsuitesparse` depend on a shared-library wheel.
   - A wheel the lock file marks as a shared library (`install_dir: "dynlib"`, a
     `.zip`) is unpacked into `/.agent/site-packages/.shared-libraries`, with the same
@@ -1039,10 +1030,10 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   (`--allow-net=127.0.0.1` in place of `--deny-net`), so that the server's tests run
   there; the realm's own denials are unchanged and still tested.
 - **Egress rules can name one exact path** (`pathExact` in place of `pathPrefix`).
-  Section 24.2 and E2 describe prefixes only. A prefix rule that lets a pull request
-  be opened also lets it be merged and approved, since those paths lie beneath it, so
-  X7 cannot be met with prefixes. Section 18.3 now says this; 24.2 does not yet. A
-  rule has exactly one of the two.
+  Requirement E2 describes prefixes only; sections 18.3 and 24.2 describe both. A
+  prefix rule that lets a pull request be opened also lets it be merged and approved,
+  since those paths lie beneath it, so X7 cannot be met with prefixes. A rule has
+  exactly one of the two.
 - **The egress proxy gives out its redactor**: a function from text to the text with
   bound secret values replaced by markers. It returns no secret. Records and the pull
   request body are redacted with it before they are sent (X6).
@@ -1108,8 +1099,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   kind. A directory is checked whole only for `git_fetch`; a move or removal is
   checked file by file. Event schema version 7 gives requests to write, move or remove
   and the accesses programs get the zones (version 6 is the snapshots'), and what
-  an earlier version logged loads with none. `run_tests` and `typecheck` run in the sandbox; no build does.
-- **New required settings**: `selfImprovement` is now a union by `mode`, with
+  an earlier version logged loads with none. `run_tests` and `typecheck` run in the
+  sandbox; no build does.
+- **New required settings**: `selfImprovement` is a union by `mode`, with
   `records.maxAutomatic`, `destination`, `retrospective.everyTurns` and, in
   `propose`, `repository`, `reviewers` and `evaluator`. Embedding code passes
   `evaluation` when it opens a session: a port, or none. A `propose` session does not
@@ -1184,9 +1176,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   policy governs what the agent may do, and the holder of the session's token is
   the session's user, who can already message and stop the agent. `/self`, `/tools`
   and `/memory` are listed with the workspace, as the agent sees them.
-- **The client protocol is version 2, and the HTTP routes moved from `/v1/` to
-  `/v2/`.** The path names the protocol's version, so a client of version 1 is
-  answered 404 rather than given shapes it does not know.
+- **The client protocol is version 3, and its HTTP routes are under `/v3/`.** The
+  path names the protocol's version, so a client of an earlier version is answered
+  404 rather than given shapes it does not know.
 - **The WebSocket is written here** (RFC 6455, server side, in `packages/hosts/host-node/src/websocket`;
   the framing rules are pure and checked by `check-core.ts`), with no dependency. The
   tests' clients are the runtime's own `WebSocket` and a hand-written socket client for
@@ -1322,132 +1314,66 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   | Recovery, from start to ready, 10,000 events, Node host | 0.79 s scaled (1.03 s on this machine); earlier 0.69 to 0.96 s | 1 s |
   | Recovery, the same, Deno host | 0.42 s scaled; earlier 0.28 to 0.44 s | 1 s |
   | Recovery, the same, browser host (Chromium) | 0.76 s scaled; earlier 0.55 to 0.67 s | 1 s |
-  | Startup heap before first request, Node host | 20.61 MiB, 99.5% of the limit | baseline 19.72 MiB + 5% |
-  | Startup heap, Deno host | 14.26 MiB, 99% of the limit | baseline 13.78 MiB + 5% |
-  | Startup heap, browser host, the agent's Worker | 3.73 MiB, 98% of the limit | baseline 3.62 MiB + 5% |
+  | Startup heap before first request, Node host | 19.63 MiB, 90% of the limit | baseline 19.72 MiB + 5% |
+  | Startup heap, Deno host | 13.26 MiB, 88% of the limit | baseline 13.78 MiB + 5% |
+  | Startup heap, browser host, the agent's Worker | 3.79 MiB, 96% of the limit | baseline 3.62 MiB + 5% |
   | Workspace code on Cloudflare | 9.29 MB gzipped, with numpy built in | 10 MB |
   | Agent Durable Object steady heap | not measured: local workerd reports no isolate heap, and nothing is deployed | 64 MB |
   | Workspace isolate heap | not measured: the same | 112 MB |
 
-  No budget is exceeded. The figures in the table are from the run on the head commit
-  with every branch merged, on a machine with nothing else running (calibration 0.45 s
-  against 0.35 s on the reference machine, so times were scaled by 0.77); "earlier"
-  gives the runs made while other jobs loaded the machine, where the scaling is least
-  trustworthy. The three startup heap rows are from a later run (2026-12-01, after named
-  sandboxes); a heap does not move with load. **The startup heap is at 98 to 99.5% of its limit on all three hosts.**
-  Each host's baseline was recorded before the last merges (the scipy work, the
-  evaluation port, the WebSocket transport and the Cloudflare and wasmtime hosts each
-  added a little to what the agent loads), and where the growth came from was not
-  looked into. The next change that adds to the agent's startup is likely to fail the
-  check; recording the baselines again is a reviewed change (below).
-- **What the startup heap held, and what was dropped (2026-12-02).** After the merges
-  of skills, hooks, goals, the MCP server and egress serve, the check failed on Node
-  (21.97 MiB, 101% of the limit) and Deno (15.62 MiB, 103%). A heap snapshot of the
-  probe's process (`v8.writeHeapSnapshot`, dominator tree computed from it) showed
-  the largest retained object to be the self-manifest's JSON text, 3.09 MiB, kept by
-  the `manifestJson` field of the opened session. It is 1.62 million characters,
-  nearly all of it the schemas of messages, events and effects (the event schema
-  alone is 0.85 million), and one character outside Latin-1 in a tool's description
-  makes V8 store all of it at two bytes a character. At 77bb879 the same text was
-  2.16 MiB; its growth (0.93 MiB) was most of the 1.2 MiB, and the rest was the
-  agent's own module code (script sources 2.0 to 2.2 MiB; heap once loaded 17.2 to
-  17.5 MiB). The sources and the design read for `/self` were not retained: no string
-  of `docs/DESIGN.md` or of a source file was in the heap except the scripts V8 keeps
-  for the modules it loaded. The opened session no longer carries the manifest text
-  (what needs it reads `/self/manifest.json`), and the check gives Node 19.04 MiB (88%)
-  and Deno 12.64 MiB (84%); the browser host's Worker did not keep it and is
-  unchanged at 3.85 MiB (98%). The baselines were not recorded again.
-- **What the browser Worker's startup heap held, and what was dropped (2026-12-02).**
-  With observability merged the agent's Worker was at 4.04 MiB (102% of its limit),
-  and the tools of 30.3 added about 0.06 MiB more. A heap snapshot of the Worker
-  (taken over the DevTools protocol, dominator tree computed from it) showed what a
-  session just opened kept without needing it:
-  - the parsed Pyodide lock file, 128 KiB, kept by the package installer
-  - the facts of the `self` graph, 100 KiB, built when the session opened
-  - the code-mode prelude, 66 KiB of text
-  - the session's assembly options, which held the build's sources, kept by a closure
-  - codecs built when the bundle loads, for steps that come later
+  No budget is exceeded. The size and recovery rows are from a run with every branch
+  merged on a machine with nothing else running (calibration 0.45 s against 0.35 s on
+  the reference machine, so times were scaled by 0.77); "earlier" gives runs made
+  while other jobs loaded the machine, where the scaling is least trustworthy. The
+  startup heap rows are from the latest run (after protection, snapshots and chunks
+  cut by content); a heap does not move with load. **The browser Worker's startup heap
+  is at 96% of its limit**, and the next change that adds to what it loads at open is
+  likely to fail the check. The baselines were recorded before several merges and have
+  not been recorded again; doing so is a reviewed change (below).
+- **What keeps the startup heap down.** Heap snapshots (dominator trees) of the Node
+  probe and of the browser's agent Worker showed what an opened session held without
+  needing it. Each is now made or decoded at first use:
+  - The self-manifest's JSON text (3.09 MiB, 1.62 million characters, nearly all of it
+    the schemas of messages, events and effects; one character outside Latin-1 makes
+    V8 store it at two bytes a character). The opened session does not carry it; what
+    needs it reads `/self/manifest.json`.
+  - The `self` graph's facts (built at its first query) and the code-mode prelude
+    (made for the first program).
+  - The parsed Pyodide lock file. It is parsed when the session opens, so one that does
+    not parse still stops the open, and read again for each installation.
+  - Codecs for later steps, through the combinator `deferred` (320 bytes each until
+    used): the typecheck tool, the OTLP export requests, a proposal's journal events, a
+    fact indexing run, the facts tools' outputs, the retrospective, and the code host's
+    requests and answers.
 
-  The 'self' graph's facts are now built at its first query, and the prelude for the
-  first program. The lock file is parsed when the session opens, so one that does not
-  parse still stops the open, then read again for each installation. A new codec
-  combinator, `deferred`, builds a codec and its shape at first use. It is used for:
-  - the typecheck tool's answer and output
-  - the OTLP export requests, which the browser never writes
-  - a proposal's journal events
-  - a fact indexing run
-  - the facts tools' outputs
-  - the retrospective
-  - the code host's requests and answers
+  The sources and the design read for `/self` are not retained. What is left in the
+  browser Worker is mostly the codecs a session uses at open (0.46 MiB in module
+  scope), the bundle's top-level bytecode (0.25 MiB), baseline code and V8's maps.
+- **Where the recovery time goes.** Profiles of reopening the 10,000-event session
+  show: Node loading the agent's source (about a third); the agent's side of the
+  session (tools, self-manifest, the hashing for the `/self` and `/tools` check, the
+  hook runner, the project memory, the lock file); the realm's start (about 130
+  modules, 2.6 MB of TypeScript, most of it spent stripping types, then compiling
+  QuickJS and the Python interpreter); and the check of the mounts and the fold of the
+  log. What shortens it:
+  - `assembleSession` starts the realm first and makes the agent's side meanwhile. The
+    hashing for the mounts is outside the check (`expectedMounts` in
+    `self-mount.ts`), and a record of the same build with the digest of its mounts
+    spares it unless the listing differs. A failure on the agent's side ends the realm
+    once it has started (`open-failure.test.ts`).
+  - The realm hashes the Python assets with Web Crypto on Node, Deno and in a browser
+    Worker; the synchronous Cloudflare path keeps the core's hash.
+  - In the browser, the first realm's files are fetched when the agent starts, so the
+    realm starts at 0.43 to 0.52 s from the Worker's start rather than 0.66 to 0.76 s,
+    and the session is ready at 0.86 to 1.09 s rather than 1.15 to 1.19 s.
 
-  Each such codec costs 320 bytes until it is used. What is left is mostly the
-  codecs a session uses at open (0.46 MiB in module scope), the bundle's top-level
-  bytecode (0.25 MiB), baseline code and V8's maps. The check now gives the browser
-  3.72 MiB (94%), Node 19.40 MiB (89%) and Deno 13.04 MiB (86%). The baselines were
-  not recorded again.
-- **Where the recovery time went, and what was changed (2026-12-02).** At b78b11f
-  a run of the check on a quiet machine gave recovery at 95% of its limit on Node
-  and 99% in the browser. Reopens of the 10,000-event session were timed and
-  profiled at 526536e and at b78b11f. The two spend their time the same way; run
-  in turn on the same machine, no difference between them stood out from the
-  machine's load. The time went to:
-  - Node loading the agent's source, about a third of the whole.
-  - The agent's side of the session (the tools, the self-manifest built and
-    encoded, the hashing for the `/self` and `/tools` check, the hook runner,
-    the project memory, the lock file), made before the realm was started.
-  - The realm's start: its process loading about 130 modules (2.6 MB of
-    TypeScript, most of it spent stripping types), compiling QuickJS, and
-    checking and compiling the Python interpreter. The check hashed 12 MB with
-    the core's own SHA-256, about 0.1 s.
-  - The check of the mounts and the session's start, which folds the log.
-
-  Three changes, none to what is measured:
-  - `assembleSession` starts the realm first and makes the agent's side while
-    the realm starts. The hashing for the mounts moved out of the check
-    (`expectedMounts` in `self-mount.ts`), since it needs no workspace. Since
-    the merge of chunks cut by content, a record of the same build with the
-    digest of its mounts spares that hashing; the files are then hashed only
-    when the listing does not match the digest. A failure on the agent's side
-    ends the realm once it has started (test `open-failure.test.ts`).
-  - The realm hashes the Python assets with the platform's Web Crypto. Node,
-    Deno and a browser Worker on a secure origin all have it. The Cloudflare
-    path, which is synchronous, keeps the core's hash.
-  - In the browser, the overlap alone did little. The agent's side holds the
-    Worker's one thread for a few hundred milliseconds. The realm's files,
-    fetched when the realm was asked for, were taken in only after that, so the
-    realm started late. Timed from the Worker's start on this machine, the realm
-    was started at 0.66 to 0.76 s and the session was ready at 1.15 to 1.19 s.
-    The first realm's files are now fetched when the agent starts. The realm is
-    then started at 0.43 to 0.52 s, and the session is ready at 0.86 to 1.09 s
-    (seven of eight reopens; the eighth is below).
-
-  On Node, seven reopens of each alternated on this machine at a load of about 3,
-  from the start of the process to ready, unscaled: b78b11f best 1.22 s and
-  median 1.49 s, after best 1.03 s and median 1.33 s. The check, on a machine
-  whose load rose from under 3 to 5 or 7 during each run:
-
-  | Recovery | b78b11f | After | After, merged with a59bd2a |
-  |---|---|---|---|
-  | Node | 816 ms (82%) | 761 ms (76%) | 728 ms (73%) |
-  | Deno | 470 ms (47%) | 383 ms (38%) | 368 ms (37%) |
-  | Browser | 799 ms (80%) | 758 ms (76%) | 752 ms (75%) |
-
-  Before the merge the startup heaps were unchanged: Node 19.42 and 19.43 MiB,
-  Deno 13.06 and 13.07 MiB, the browser 3.72 and 3.73 MiB (95% of its limit).
-  In runs of the Node probe on one tree, the heap with a session open differs by
-  about 3 KiB, the size of the added source. Merged with a59bd2a (protection,
-  snapshots and chunks cut by content) they are Node 19.63 MiB (90%), Deno
-  13.26 MiB (88%) and the browser 3.79 MiB (96%). a59bd2a by itself gives the
-  same: the browser's Worker 3.79 MiB in each of three runs, within 2 KiB of the
-  merge, and Node's heap grows by the same amount from loaded to ready on both.
-  The browser's heap is above 95% of its limit because of what a59bd2a adds;
-  bringing it back under was not part of this work. Not verified:
-  - The check on a quiet machine. Even at b78b11f this machine gave 80 to 82%
-    where the earlier run gave 95 and 99%, so the scaled figures vary as much as
-    the margin won.
-  - One of eight timed browser reopens took 3.2 s, 2.2 s of it in the check of
-    the mounts, after the realm was ready. It did not recur, and why it
-    happened was not found.
+  The check under a load rising from under 3 to 5 or 7 gave recovery at Node 728 ms
+  (73%), Deno 368 ms (37%) and the browser 752 ms (75%). Not verified:
+  - The check on a quiet machine. The scaled figures on this machine vary between runs
+    by as much as these changes saved (80 to 82% against an earlier 95 and 99% at the
+    same commit).
+  - One of eight timed browser reopens took 3.2 s, 2.2 s of it in the check of the
+    mounts, after the realm was ready. It did not recur, and the cause was not found.
 - **How the budget check reads 3.8 where 3.8 does not say.**
   - Sizes that travel are decimal (150 KB is 150,000 bytes) and compressed means
     gzip at its highest level. Memory is binary (8 MB is 8 MiB), as V5 measured it.
@@ -1558,10 +1484,12 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   protocol, which is the only one `git-receive-pack` has.
 - **Git: a push is stricter than fast-forward.** A fetch is shallow, so the agent
   cannot tell whether its commit descends from a branch's tip unless that tip is the
-  commit the directory came from. A branch is updated only when it is absent or
-  exactly there, and the update carries that expected id, so the remote refuses if
-  the branch moved in between. There is no option to force, and a branch name that
-  starts with `+` or `refs/` is refused.
+  commit it fetched or last pushed. A push creates a branch that is absent, and updates
+  an existing branch only when a push from the same directory created it and it is
+  still at the commit last pushed there (SECURITY-REVIEW L1); any other existing branch
+  is refused (`BranchNotCreatedHere`). The update carries the expected id, so the
+  remote refuses if the branch moved in between. There is no option to force, and a
+  branch name that starts with `+` or `refs/` is refused.
 - **Git: one commit per push, of the whole directory.** There is no index, no
   history and no merge. The pack sent holds only the objects the base commit did not
   have, each stored whole, with no deltas.
@@ -1647,8 +1575,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 - **The relay keeps no account of usage.** Each call states what the session has
   used, and the relay holds its budgets against that. A holder of the relay's token
   that misstates its usage is bounded by the rules, the per-request limits, the size
-  of a call and the number of calls open at once, and not by the budgets. Design 24.4
-  says this now. An account kept by the relay per token would close it and is not
+  of a call and the number of calls open at once, and not by the budgets, as design
+  24.4 says. An account kept by the relay per token would close it and is not
   built.
 - **The relay authenticates by origin and by token.** The design did not say how. The
   token is a setting of the relay, read from an environment variable, and the browser
@@ -1659,7 +1587,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   session without typing.
 - **With `local-key`, all script on the app origin can read the keys**, and a
   redirect cannot be checked against the rules, so a redirected request fails. Both
-  are in design 24.4 now. Neither applies to `relay`.
+  are in design 24.4. Neither applies to `relay`.
 - **The realm's script has a stricter policy than the frame that starts it**, and
   `'unsafe-eval'` is granted nowhere. Chromium governs a Worker by the policy of its
   own script, which a test relies on: served without that header, the realm refuses
@@ -1720,7 +1648,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     the realm's Worker. "A second connection" there is a second database handle in the
     same Worker; a restart across Workers is what the M1 browser tests show. The
     Workspace suite runs against the test session's own realm, on its main agent's
-    layer, each case in a directory of its own: the agent's Worker now tells the
+    layer, each case in a directory of its own: the agent's Worker tells the
     entry's `opened` the workspace as well as the session. The decision adapter is
     given an egress proxy over a stand-in network on every host, as the Node tests do:
     what the browser run shows is that it works in the Worker.
@@ -1775,10 +1703,10 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   - A sandbox's realm settings (working directory, largest file, layer depth, page
     cache, kill grace) are those of the configuration it was made with, and a session
     whose configuration has other values is refused, each difference named. Every
-    other limit travels with the session's own requests, as before.
+    other limit travels with the session's own requests.
   - On Node the sandbox's process runs without the permission model: Node grants a
     Unix-domain socket only with `--allow-net`, which is every network. It holds no
-    secret, runs no program and starts its realm confined as before. On Deno it runs
+    secret, runs no program and starts its realm confined. On Deno it runs
     under the permission model with its socket as its only network.
   - The socket's file modes are the only check of who connects (directory 0700,
     socket 0600); peer credentials are not read, since Node has no call for them.
@@ -1786,16 +1714,15 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     event, `sandbox_notice`, which opens no turn and is a note in the next model
     request. A session is told it joined the first time only; notices are delivered
     at least once (sent again after a crash before the acknowledgement).
-  - The client protocol's `SessionInfo` gained `sandbox` within version 2, since the
-    page is the server's own source and both always match. The web client shows it
+  - The client protocol's `SessionInfo` has `sandbox`, and the web client shows it
     beside the build.
-  - `RealmLink` gained `leave`: a session ending leaves a named sandbox's realm running
-    and only ends its own link; on every other host it is the kill, as before.
-  - `RealmClient` now tries to start its realm again at the next request after a start
-    failed, instead of failing every later request the same way: a named sandbox's
-    process can be started again by its user. With a realm of the session's own the
-    next request now tries too, which is the only change for those sessions.
-  - The realm protocol gained `SharedTree` and `SharedTreeDone`, sent only by the
+  - `RealmLink` has `leave`: a session ending leaves a named sandbox's realm running
+    and only ends its own link; on every other host it is the kill.
+  - `RealmClient` tries to start its realm again at the next request after a start
+    failed, rather than failing every later request the same way, since a named
+    sandbox's process can be started again by its user. This holds for a realm of the
+    session's own too.
+  - The realm protocol has `SharedTree` and `SharedTreeDone`, sent only by the
     sandbox's process; a session's `Fs` request for a snapshot or rewind of the tree is
     turned into one.
   - On Deno, a process can be granted a Unix-domain socket by its exact path only, so
@@ -1804,21 +1731,18 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     is given plus the sandbox's socket (`sandboxDriverProcess`).
   - Named sandboxes have a package entry of their own, `@fwa/host-node/sandbox`, and
     the sandbox client and the `fwa sandbox` commands are loaded only when used, so
-    a session with a sandbox of its own loads none of them. The Node host's startup
-    heap is still at 99% of its limit after this change (20.52 of 20.71 MiB, against
-    97 to 98% before it): the session holds the design's text and the build's
-    sources for `/self`, and section 28 and its code add to both.
-  - `packages/hosts/host-node/src/sandbox/**` is added to the protected paths (containment).
-    The change also edits protected files: the realm client's hosts
-    (`host-node/src/realm`, `host-node/src/hosts`, `deno-launch.ts`, the Cloudflare
-    facet realm and the wasmtime agent, for `leave`).
+    a session with a sandbox of its own loads none of them.
+  - `packages/hosts/host-node/src/sandbox/**` is on the protected paths (containment),
+    as are the realm client's hosts that implement `leave` (`host-node/src/realm`,
+    `host-node/src/hosts`, `deno-launch.ts`, the Cloudflare facet realm and the
+    wasmtime agent).
 - **The hooks of 26.4 decided these** (each is also written in 26.4):
   - `Notification` runs when the main agent stops, which is when 30.6's notice would
     be sent; the notice itself is not built, so there is no other event to attach it
     to.
   - The hooks of the new points run beside the main line, as asides kept in the
-    agent's state. The state gained a field, so the event version is now 2 for every
-    actor's log; a version 1 checkpoint loads with no asides. A stopped agent can
+    agent's state; a checkpoint from before asides (event schema 1) loads with none.
+    A stopped agent can
     have asides still out, so `fwa run` and `fwa chat` wait for them before they end
     or read the next line, and the tests wait for them too.
   - A message refused by a `UserPromptSubmit` hook at rest stops the agent as failed;
@@ -1836,42 +1760,40 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   - Decision hooks are unchanged: their `onYes` is `Deny` or `AddContext`, so none can
     rewrite a call.
   - `packages/agent/runtime/src/config/hooks-config.ts` and
-    `packages/hosts/host-node/src/session/node-config.ts` are added to the protected
-    paths (hooks).
+    `packages/hosts/host-node/src/session/node-config.ts` are on the protected paths
+    (hooks).
 
 - **Instructions, skills and templates (30.2)**, decided where the design left it open:
   - The walk is its own required setting, `instructionFiles`, beside
     `projectInstructions`; walked files come after the listed ones, outermost first.
     Files below the working directory are not read. Like the listed files they are
-    data items, not the system prompt. The shipped examples now walk for AGENTS.md
-    from `/workspace` and read `/memory/MEMORY.md` first.
+    data items, not the system prompt. The shipped examples walk for AGENTS.md from
+    `/workspace` and read `/memory/MEMORY.md` first.
   - A skill's `allowed-tools` lasts until the turn ends, recorded by a `skill_loaded`
     event; it is not inherited by child agents. Front-matter keys outside the Agent
     Skills format, and entries such as `Bash(git:*)`, are refused.
-  - The event schema is now version 2: a checkpoint written before has no skill
-    scope, and is read as unscoped.
-  - The client protocol stays at version 2 with the new `commands` calls added: only
-    the server's own page speaks it, and a new version would move every `/v2/` route.
+  - A checkpoint from before skill scopes is read as unscoped.
+  - The `commands` calls are part of client protocol version 3 (`/v3/commands`).
   - A manifest problem in the skill index escapes control characters, so a value with
     a line break cannot add a line to the index.
   - Not verified: no test types a command at the `chat` prompt or in the web UI's
     composer; the calls they make are tested over HTTP, the channel and the browser
     host's messages.
 
-- **Observability (31), as built on 2026-12-02.** The decisions are in section 31 of
-  the design; these are the ones that change something that was there before.
-  - The ad hoc `diagnostics` callbacks are gone from the hosts' options
-    (`NodeSessionOptions`, the server's, `RelayStart`, the realm client's, the
-    browser and Cloudflare hosts' parts): each takes an observer, and what they wrote
-    is a log of the component it is about. A core fault is logged once, as an error;
-    the hosts' `notify` only publishes it. The command line's own output is unchanged.
-  - The `Telemetry` port is now `emit` and `read` of signals in place of `span`, and
-    its conformance suite was rewritten for that.
-  - Protocols, each additive and versioned: the client protocol is version 3 (every
-    path moved from `/v2/` to `/v3/`; a message gains `trace`, and `POST /v3/signals`
-    and the channel's `Signals` call are new); a realm request gains `trace`; the
-    sandbox protocol is 2 and a sandbox refuses a session that speaks 1; the relay
-    protocol is 3 and allows the `traceparent` header across origins.
+- **Observability (31).** The decisions are in section 31 of the design; these are
+  how it meets the rest of the code.
+  - The hosts' options (`NodeSessionOptions`, the server's, `RelayStart`, the realm
+    client's, the browser and Cloudflare hosts' parts) take an observer, not ad hoc
+    `diagnostics` callbacks, and what they report is a log of the component it is
+    about. A core fault is logged once, as an error; the hosts' `notify` only
+    publishes it. The command line's own output (including what `policy`,
+    `sandbox verify`, `import`, `diff`, `export`, `turns` and `rewind` print) is
+    command output, not signals.
+  - The `Telemetry` port is `emit` and `read` of signals, with a conformance suite.
+  - Protocols: in client protocol version 3 a message carries `trace`, and
+    `POST /v3/signals` and the channel's `Signals` call read signals; a realm request
+    carries `trace`; the sandbox protocol (3) refuses a session of an earlier
+    version; relay protocol 3 allows the `traceparent` header across origins.
   - The realm writes no signals of its own: it passes a request's trace context on,
     and a named sandbox's process writes the program run as a `Server` span in the
     session's trace. A sandbox process and the Cloudflare agent object hold no
@@ -1883,72 +1805,57 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     console and in its memory, which `self_traces` and `self_metrics` read.
   - On Deno, the launcher grants read and write of the signal directory to a session
     and a sandbox, and read of it to `logs`, `traces` and `metrics`.
-  - Merged with the work of 26.4, 29 and 30 (2026-12-02): the commands routes moved to
-    `/v3/commands` with the rest of the client protocol, and `CommandRequest` gained
-    `trace`. `fwa mcp serve` and `fwa egress serve` took observers in place of their
-    `diagnostics` callbacks; no component was added for them: the MCP server is
-    `server` (with `fwa.server.protocol` set to `mcp`) and egress serve is `egress`.
-    `fwa policy` and `fwa sandbox verify` print reports and refusals, which are the
-    command line's own output and stay as they were.
-  - Merged with checkout and rewind (30.1, 30.4): its channel calls `Turns`,
-    `TurnDiff` and `Rewind` are part of client protocol version 3. An import and a
-    rewind are each a span of the session (`import`, `rewind`), an error with its
-    reason when refused; what `import`, `diff`, `export`, `turns` and `rewind` print
-    is command output, like `policy`'s. The evaluation's project driver dropped its
-    `diagnostics` option as the other drivers did.
-  - The protected evaluation harness (`grade-session.ts`, `run.ts`) was edited to
-    drop the `diagnostics` options it passed; nothing it checks changed.
-  - The startup heaps, merged with implement-design at e91cfa1 (2026-12-02): Node
-    19.62 MiB (90% of 21.75) and Deno 13.30 MiB (88% of 15.09) are within their
-    limits; the browser's agent Worker is 4.04 MiB, over its limit of 3.94 (102%), so
-    the budget check fails. implement-design alone measured 3.85 MiB there, so about
-    0.2 MiB of the Worker's heap is this branch's: the signal code, the OTLP codec and
-    the larger client protocol. The baselines were not recorded again.
-  - The browser's Worker now passes, at 3.72 MiB (94%), with what a just-opened
-    session does not need loaded on first use; see "What the browser Worker's
-    startup heap held".
+  - `CommandRequest` carries `trace`. `fwa mcp serve` and `fwa egress serve` take
+    observers; the MCP server logs as `server` (with `fwa.server.protocol` set to
+    `mcp`) and egress serve as `egress`.
+  - An import and a rewind are each a span of the session (`import`, `rewind`), an
+    error with its reason when refused.
+  - The protected evaluation harness (`grade-session.ts`, `run.ts`) and the
+    evaluation's project driver pass no `diagnostics` options; nothing they check
+    changed.
+  - The signal code, the OTLP codec and the larger client protocol added about
+    0.2 MiB to the browser Worker's startup heap; see "What keeps the startup heap
+    down".
 - **Turn snapshot modes, chunks cut by content and retention** (6.2, 6.3, 30.4):
-  - `project.turnSnapshots` is now `{"kind": "Off"}`, `{"kind": "EachTurn"}` or
-    `{"kind": "Interval", "minIntervalMs": n}`; the old `"On"` and `"Off"` strings do
-    not parse. `project.retention` and `filesystem.chunking` are new required
-    settings.
+  - `project.turnSnapshots` is `{"kind": "Off"}`, `{"kind": "EachTurn"}` or
+    `{"kind": "Interval", "minIntervalMs": n}`; the strings `"On"` and `"Off"` do not
+    parse. `project.retention` and `filesystem.chunking` are required settings.
   - `filesystem.chunking` is parsed as three whole numbers; that they are powers of
     two with min < average < max, within 64 B and 16 MiB, is checked when the
     workspace is opened, which refuses the session with its reason.
   - Turns are numbered as the agent counts its user turns, whether or not they have a
-    snapshot; before, only snapshotted turns were numbered. A log written with
-    snapshots on, where a turn was stopped by a bound before its snapshot, numbers
-    its later turns one higher than it did.
+    snapshot. A log written when only snapshotted turns were numbered, where a turn
+    was stopped by a bound before its snapshot, numbers its later turns one higher
+    than it did then.
   - A snapshot's size is the bytes of the distinct chunks its layer refers to that no
     layer below it does; rows and the database's own overhead are not counted. The
     first snapshot of a chain is its base and is never compacted.
-  - The client protocol was not given a new version: a turn in `Turns` gains
-    `snapshot` and `through`. The sandbox protocol is at 3, and a sandbox made
-    before this change is refused by name, to be made again.
-  - The event wire shape is at 6, after the model-facing tools' 5: a checkpoint
-    carries `turnSnapshotAt`, the logged time of the last turn snapshot, and an older
-    checkpoint is upgraded with none.
-  - A `/self` build record made before this change has no chunking, and the build is
-    mounted again on the next start. A record now also keeps one digest of both
+  - A turn in `Turns` has `snapshot` and `through`, within client protocol version 3.
+    The sandbox protocol is at 3, and a sandbox of an earlier version is refused by
+    name, to be made again.
+  - Since event schema 6 a checkpoint carries `turnSnapshotAt`, the logged time of the
+    last turn snapshot; an older checkpoint is upgraded with none.
+  - A `/self` build record without chunking makes the build mounted again on the
+    next start. A record also keeps one digest of both
     mounts as installed: an open of the same build compares it with a listing and
     hashes no file, where chunks cut by content would otherwise have every source
     file over a few kilobytes hashed again on each open.
-- **Leftovers closed on 2026-12-02:**
+- **Outbox upgrades, graded logs, signal rotation, `typecheck` in the browser and
+  image attachments:**
   - An effect waiting in the outbox goes through a chain of upgrades of its own, one
     step per wire version, as events and messages do (8.5, X16). The outbox records
     no version, so every step runs. A write or edit stored before version 5 is read
-    as `Unguarded`; before, it did not parse and the session could not open. A test
-    stores a program and a write as version 4 stored them and opens the session.
+    as `Unguarded`. A test stores a program and a write as version 4 stored them and
+    opens the session.
   - A judge's request gained its objective at version 1 with no new version. A judge
     left waiting by a build older than that cannot be upgraded and does not parse.
-  - The evaluation harness reads a session's log through the upgrades (17.2), where
-    it parsed each event as the current version. A test grades a version 4 log.
+  - The evaluation harness reads a session's log through the upgrades (17.2). A test
+    grades a version 4 log.
   - Signal files are rotated (31). `observability.maxFileBytes` and
-    `observability.maxFiles` are new required settings; the examples rotate past
-    16 MiB and keep eight numbered files of each kind. A file is rotated after the
-    append that takes it past the limit, so a rotated file may pass it by one line.
-    A named sandbox made before this has no rotation settings and is refused by name,
-    to be made again.
+    `observability.maxFiles` are required settings; the examples rotate past 16 MiB
+    and keep eight numbered files of each kind. A file is rotated after the append
+    that takes it past the limit, so a rotated file may pass it by one line. A named
+    sandbox without rotation settings is refused by name, to be made again.
   - `typecheck` runs on the browser host (30.3). The compiler's library files are
     served as one file, fetched at start beside the compiler, handed to the realm's
     Worker unread, and decoded at the first check. A browser test checks a file with
@@ -1957,7 +1864,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     Cloudflare and the P5 test on Wasmtime check the answer.
   - The web client attaches images (PJ3, 21.4): an "Attach images" button opens a
     file picker, and images pasted into the message are attached too. `SessionInfo`
-    now carries the session's `images` limits, within version 3 of the client
+    carries the session's `images` limits, within version 3 of the client
     protocol. A file of another type, too large, past the count, or that would take
     the message past the 1 MiB a connection carries is refused by name with the
     reason, in an alert. Images waiting are listed with a thumbnail and a remove
@@ -1966,15 +1873,15 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     in the log and the model's request; an a11y test checks the composer with images
     and a refusal under axe in both themes, and by keyboard. The pages' CSP allows
     `blob:` images for the thumbnails.
-  - A Cloudflare test sends a message with an image of the largest size the host takes over the agent object's
-    socket (PJ3). The host keeps images in the object's SQLite and moves none
+  - A Cloudflare test sends a message with an image of the largest size the host
+    takes over the agent object's socket (PJ3). The host keeps images in the object's SQLite and moves none
     elsewhere. The test checks the log's reference against the image's own hash and
     size, and the scripted model of the tests reads the bytes of every image a
     request names, as an adapter does, and fails the call when they are not the
     ones the log names.
 
 - **The interfaces of 29.5 and chat parity (30.6), decided here or left out:**
-  - `rpc`, `acp` and `sessions` run on Node only (see "What runs today" for why). The
+  - `rpc`, `acp` and `sessions` run on Node only (see "What runs" for why). The
     design's table did not say which hosts; `mcp serve` and `egress serve` set the
     precedent.
   - `/model` and the protocol's `ChangeModel` are refused while a turn runs:
@@ -2050,15 +1957,15 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 
 - **The tools of 30.3: decisions the design left open, and limits.**
   - Images:
-    - The event wire version is now 5; versions 2, 3 and 4 added skill scopes, asides
-      and the last sealed turn. Logs and agent messages at an earlier version are
-      upgraded when read, through one chain of steps in `codec/src/wire/domain.ts`;
-      the step to 5 is in `codec/src/wire/upgrades.ts`. A user message held for its
-      hooks in a checkpoint is upgraded to one with no images.
-    - Outbox effects stored before an upgrade are upgraded through a chain of their
-      own, and `grade-session.ts` reads logs through the upgrades (see the
-      leftovers closed on 2026-12-02).
-    - The store's layout version was not raised: the two blob tables are made with
+    - Images came with event schema 5 (2 to 4 added skill scopes, asides and the last
+      sealed turn; 6 and 7 came later). Logs and agent messages at an earlier version
+      are upgraded when read, through one chain of steps in
+      `codec/src/wire/domain.ts` and `codec/src/wire/upgrades.ts`. A user message held
+      for its hooks in a checkpoint is upgraded to one with no images.
+    - Outbox effects stored at an earlier version go through a chain of upgrades of
+      their own, and `grade-session.ts` reads logs through the upgrades (see
+      "Outbox upgrades, graded logs" above).
+    - The store's layout version stays at 2: the two blob tables are made with
       `IF NOT EXISTS` when a store opens.
     - A client's request body and a channel message are limited to 1 MiB, so an
       image sent through the client protocol is limited below `images.maxBytes`.
@@ -2066,9 +1973,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
       that would take it past that, with the reason; the browser host's page, which
       reaches the agent by messages, has only the configured limits.
     - `live.ts`, a protected file of the evaluation harness, has an `image` that throws.
-    - The web client attaches images (see the leftovers closed on 2026-12-02). In
-      the client protocol's version 3, `images` is a field of a send beside `trace`,
-      and the session's image limits are part of `SessionInfo`.
+    - The web client attaches images (see "Outbox upgrades, graded logs" above). In
+      client protocol version 3, `images` is a field of a send beside `trace`, and the
+      session's image limits are part of `SessionInfo`.
     - Each image kept is counted in the metrics `fwa.images.kept` and
       `fwa.images.bytes`. An image a request names whose bytes the store lacks is
       logged as an error before the effect fails.
@@ -2111,8 +2018,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     - The Deno launcher grants running the command's program.
     - A command that cannot start, or ends with an error, is a warning in the `cli`
       component's log, which standard error shows. Its exit is not waited for.
-    - `host-node/src/cli/turn-end.ts`, which starts the command, is a new protected
-      path (containment).
+    - `host-node/src/cli/turn-end.ts`, which starts the command, is a protected path
+      (containment).
 - **A local checkout and rewind (30.1, 30.4) decided these:**
   - A rewind or an import is refused while the root agent is in a turn, waits on a
     hook, or has subagents or workflows running or being cancelled, which it names.
@@ -2123,23 +2030,21 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   - Executable bits are not carried by an import, and a patch gives every file mode
     100644.
   - An import into a named sandbox's shared tree tells only the importing session;
-    a rewind tells every session in it, as a sandbox rewind did before.
-  - New required settings: `project.turnSnapshots` and `project.import.maxFiles`,
+    a rewind tells every session in it.
+  - Required settings: `project.turnSnapshots` and `project.import.maxFiles`,
     `maxFileBytes` and `maxTotalBytes`. The Node-host examples take a turn snapshot
     at most every five minutes (`Interval`); the browser examples and the test
     fixtures have them off. The protected regression case
     `stopped-by-turn-bound-takes-next-message` replays a recorded log and expects a
-    message that opens a turn to be followed by a model call, so the case now sets
-    `project.turnSnapshots` to `Off` itself (decided 2026-12-02, under the owner's go-ahead); without
-    that setting it fails under the examples.
-  - The client protocol gained `Turns`, `TurnDiff` and `Rewind` on the channel within
-    version 2, and no HTTP routes. The version should be raised when this is merged
-    with the other changes to the protocol, once, since `/v2` is written into many
-    tests.
+    message that opens a turn to be followed by a model call, so the case sets
+    `project.turnSnapshots` to `Off` itself (decided 2026-12-02, under the owner's
+    go-ahead); without that setting it fails under the examples.
+  - The channel calls `Turns`, `TurnDiff` and `Rewind` are part of client protocol
+    version 3; they have no HTTP routes.
   - `packages/hosts/host-node/src/project/**`, `host-node/src/cli/cli-project.ts` and
-    `packages/agent/runtime/src/project/**` are added to the protected paths
-    (containment). The change also edits protected files: `deno-launch.ts` and
-    `hosts/deno-host.ts`, which grant a project command the host paths it names.
+    `packages/agent/runtime/src/project/**` are on the protected paths (containment),
+    as are `deno-launch.ts` and `hosts/deno-host.ts`, which grant a project command
+    the host paths it names.
 
 ## Not verified for named sandboxes
 
@@ -2215,6 +2120,20 @@ platform's limits, the upload size below) is later work.
   that every host runs, and every browser test opens a session through it; a session
   that one build made and another build opens was not run in a browser.
 
+## Not verified for the site
+
+- The deployment: `pages.yml` has never run, and needs the repository's Pages source
+  set to "GitHub Actions". The site was built and checked on this machine and its
+  pages were served from a local directory, not under the `/<repository>/` path
+  GitHub Pages uses (every link is relative, which the tests check).
+- The workflows' action versions were raised (checkout 7.0.1, pnpm/action-setup 6.1.1,
+  setup-node 7.2.0, upload-artifact 7.0.2, setup-python 7.1.0; upload-pages-artifact
+  5.0.0 and deploy-pages 5.0.1 are new), each pinned by commit, and no workflow has
+  run with them yet.
+- upload-pages-artifact leaves hidden files out of the artifact; the site's only one
+  is the build's marker file, `.fwa-site`, which Pages does not need.
+- Browsers other than Chromium.
+
 ## Questions for the owner
 
 1. **The Cloudflare host does not fit one Worker of 10 MB** (deferred with the rest of
@@ -2233,9 +2152,6 @@ platform's limits, the upload size below) is later work.
 A deployment of the Cloudflare host to an account (out of this pull request's scope);
 programs on the wasmtime host; an evaluation run on a real model at the configured run
 count (one spot check was made once per task).
-
-Designed on 2026-12-02 and not built yet: the Pages site (32.4), which is to publish
-the Storybook build.
 
 The agents, workflows, navigation and observability views (32.3) were built on
 2026-12-02; DESIGN 32.3 "As built" says what they are. Not checked by a test:
