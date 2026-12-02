@@ -177,18 +177,20 @@ export interface RecordList {
 
 export const recordList: Codec<RecordList> = fields<RecordList>({ records: list(string) });
 
-/** Why a request was refused. `detail` is a sentence for a person. */
+/** Why a request was refused. `detail` is a sentence for a person. `ServerError`: the request was sound and the server failed to answer it. */
 export type ClientError =
   | { readonly kind: 'Unauthorized'; readonly detail: string }
   | { readonly kind: 'NotFound'; readonly detail: string }
   | { readonly kind: 'BadRequest'; readonly detail: string }
-  | { readonly kind: 'TooSlow'; readonly detail: string };
+  | { readonly kind: 'TooSlow'; readonly detail: string }
+  | { readonly kind: 'ServerError'; readonly detail: string };
 
 export const clientError: Codec<ClientError> = tagged<ClientError, 'kind'>('kind', {
   Unauthorized: { detail: string },
   NotFound: { detail: string },
   BadRequest: { detail: string },
   TooSlow: { detail: string },
+  ServerError: { detail: string },
 });
 
 // --- the workspace of an agent, read-only (version 2) ----------------------------------------------

@@ -3,10 +3,11 @@
 // scripted model.
 
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { client } from '@fwa/codec';
 import { none } from '@fwa/core';
 import { DEFAULT_EXAMPLE, exampleConfig, reply, say, scriptedProvider } from '@fwa/evals';
 import { openNodeSession, silentTelemetry } from '@fwa/host-node';
@@ -16,11 +17,12 @@ import type { Session } from '@fwa/runtime';
 import type { ClientReply } from '../src/messages/messages.ts';
 import { serveClient } from '../src/web/client-serve.ts';
 
-test('A4: a follow whose log cannot be read is ended and said to be, so the page follows again, and the cause goes to the diagnostics', { timeout: 60_000 }, async () => {
-  const fanout = new NoticeFanout();
+/** A session on Node in a directory of its own, which is removed with it. */
+async function openSession(fanout: NoticeFanout): Promise<{ readonly opened: Awaited<ReturnType<typeof openNodeSession>>; readonly close: () => Promise<void> }> {
+  const directory = mkdtempSync(join(tmpdir(), 'fwa-client-serve-'));
   const opened = await openNodeSession({
     host: hostUnderTest(),
-    directory: mkdtempSync(join(tmpdir(), 'fwa-client-serve-')),
+    directory,
     session: 'test',
     configText: exampleConfig(DEFAULT_EXAMPLE),
     environment: {},
@@ -31,6 +33,21 @@ test('A4: a follow whose log cannot be read is ended and said to be, so the page
     notify: fanout.publish,
     diagnostics: () => undefined,
   });
+  return {
+    opened,
+    close: async () => {
+      try {
+        await opened.workspace.terminate();
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
+test('A4: a follow whose log cannot be read is ended and said to be, so the page follows again, and the cause goes to the diagnostics', { timeout: 60_000 }, async () => {
+  const fanout = new NoticeFanout();
+  const { opened, close } = await openSession(fanout);
   try {
     const healthy = new ClientService(opened.session, fanout, { followQueueLimit: 1000, sandbox: { kind: 'Own' } });
     assert.equal(healthy.send({ text: 'Say hello.', priority: 'Next' }).ok, true);
@@ -72,6 +89,40 @@ test('A4: a follow whose log cannot be read is ended and said to be, so the page
     call(7, { kind: 'Follow', conversation: MAIN_AGENT, from: 0, credit: 16 });
     assert.deepEqual(replies[2], { id: 7, reply: { kind: 'Ok', body: '' } });
   } finally {
-    await opened.workspace.terminate();
+    await close();
+  }
+});
+
+test('21.4: a workspace the realm fails to read is refused as a failure of the server, not as a bad request (third review, G3)', { timeout: 60_000 }, async () => {
+  const fanout = new NoticeFanout();
+  const { opened, close } = await openSession(fanout);
+  try {
+    // The same session, whose realm fails each time its workspace is read.
+    const failing: Session = Object.create(opened.session, {
+      viewWorkspace: { value: () => Promise.reject(new Error('the realm went away')) },
+    });
+    const replies: { readonly id: number; readonly reply: ClientReply }[] = [];
+    const call = serveClient(
+      new ClientService(failing, fanout, { followQueueLimit: 1000, sandbox: { kind: 'Own' } }),
+      (id, answer) => replies.push({ id, reply: answer }),
+      () => undefined,
+    );
+    call(1, { kind: 'Files', conversation: MAIN_AGENT, path: '/workspace' });
+    call(2, { kind: 'File', conversation: MAIN_AGENT, path: '/workspace/notes.txt', offset: 0, length: 16 });
+    const waited = Date.now();
+    while (replies.length < 2) {
+      if (Date.now() - waited > 5_000) throw new Error(`the reads were not answered; the page was sent: ${JSON.stringify(replies)}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const refusal = { kind: 'Refused', error: client.clientError.encode({ kind: 'ServerError', detail: 'the workspace could not be read: the realm went away' }) };
+    assert.deepEqual(
+      [...replies].sort((a, b) => a.id - b.id),
+      [
+        { id: 1, reply: refusal },
+        { id: 2, reply: refusal },
+      ],
+    );
+  } finally {
+    await close();
   }
 });
