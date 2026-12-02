@@ -36,6 +36,9 @@ const pushed: readonly ProposalEvent[] = [
 
 const reviewed: readonly ProposalEvent[] = [...pushed, ...REVIEW_ASPECTS.map((aspect, index): ProposalEvent => ({ kind: 'ReviewCompleted', aspect, agent: actor(`main.${String(index + 1)}`) }))];
 
+/** A reviewed journal that also passed both audits: what the submission gate needs besides the verdict. */
+const audited: readonly ProposalEvent[] = [...reviewed, { kind: 'Reported', report, audit: passed }, { kind: 'TrajectoryAudited', violations: [] }];
+
 function fold(events: readonly ProposalEvent[]): ProposalState {
   const state = foldProposal(events);
   if (!state.ok) throw new Error(state.error);
@@ -72,7 +75,7 @@ test('a step out of order is refused: no code before the regression case, no pus
 test('nothing follows the end: not after a stop, not after the pull request is open (18.3)', () => {
   const stopped = fold([...pushed, { kind: 'Stopped', reason: { kind: 'Abandoned', reason: 'wrong fix' }, at: millis(10) }]);
   assert.equal(nextStep(stopped), 'Ended');
-  const opened = fold([...reviewed, { kind: 'EvaluationRead', verdict: accepted }, { kind: 'PullRequestRequested', title: 't' }, { kind: 'PullRequestOpened', number: 7, url: 'https://example.invalid/7' }]);
+  const opened = fold([...audited, { kind: 'EvaluationRead', verdict: accepted }, { kind: 'PullRequestRequested', title: 't' }, { kind: 'PullRequestOpened', number: 7, url: 'https://example.invalid/7' }]);
   assert.equal(nextStep(opened), 'Ended');
   for (const state of [stopped, opened]) {
     for (const event of [...pushed, ...reviewed.slice(-1), { kind: 'PullRequestRequested', title: 't' } satisfies ProposalEvent, { kind: 'PullRequestOpened', number: 8, url: 'u' } satisfies ProposalEvent]) {
@@ -80,8 +83,24 @@ test('nothing follows the end: not after a stop, not after the pull request is o
     }
   }
   // A pull request that was asked for cannot be stopped: the request may have reached the host.
-  const requested = fold([...reviewed, { kind: 'EvaluationRead', verdict: accepted }, { kind: 'PullRequestRequested', title: 't' }]);
+  const requested = fold([...audited, { kind: 'EvaluationRead', verdict: accepted }, { kind: 'PullRequestRequested', title: 't' }]);
   assert.equal(applyProposal(requested, { kind: 'Stopped', reason: { kind: 'Abandoned', reason: 'r' }, at: millis(11) }).ok, false);
+});
+
+test('X13, X14, X15: an accepted verdict alone does not let a pull request be journalled; the whole gate is checked again', () => {
+  const request: ProposalEvent = { kind: 'PullRequestRequested', title: 't' };
+  const allows = (events: readonly ProposalEvent[]): boolean => applyProposal(fold([...events, { kind: 'EvaluationRead', verdict: accepted }]), request).ok;
+  assert.equal(allows(audited), true);
+  // No trajectory audit journalled.
+  assert.equal(allows(audited.filter((event) => event.kind !== 'TrajectoryAudited')), false);
+  // The trajectory audit found a violation.
+  assert.equal(allows([...reviewed, { kind: 'Reported', report, audit: passed }, { kind: 'TrajectoryAudited', violations: [{ kind: 'TestEdited', path: 'packages/tools/test/grep.test.ts' }] }]), false);
+  // A review is missing.
+  assert.equal(allows(audited.filter((event) => !(event.kind === 'ReviewCompleted' && event.aspect === REVIEW_ASPECTS[0]))), false);
+  // A blocking finding is unresolved.
+  assert.equal(allows([...audited, { kind: 'FindingRecorded', finding: finding('f1', 'blocking') }]), false);
+  // The claims audit failed.
+  assert.equal(allows([...reviewed, { kind: 'Reported', report, audit: failed }, { kind: 'TrajectoryAudited', violations: [] }]), false);
 });
 
 test('a journal survives its codec, so a killed session reads back the state it had (18.3)', () => {

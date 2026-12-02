@@ -38,8 +38,8 @@ export type Reproduction =
   | { readonly kind: 'EvaluationTask'; readonly suite: string; readonly task: string; readonly commit: string; readonly reference: string }
   | { readonly kind: 'Description'; readonly text: string };
 
-/** What led to the record being made. */
-export type RecordCause = 'core_fault' | 'error_event' | 'process_killed' | 'effect_failed' | 'evaluation_failure' | 'agent' | 'user';
+/** What led to the record being made. `retrospective` is waste a retrospective found in the logs by itself. */
+export type RecordCause = 'core_fault' | 'error_event' | 'process_killed' | 'effect_failed' | 'evaluation_failure' | 'retrospective' | 'agent' | 'user';
 
 export interface BugRecord {
   readonly kind: 'Bug';
@@ -72,7 +72,7 @@ export interface ImprovementRecord {
 export type SelfRecord = BugRecord | ImprovementRecord;
 
 export const recordOriginCodec: Codec<RecordOrigin> = oneOf(['agent_observed', 'user_reported', 'from_untrusted_content']);
-const cause: Codec<RecordCause> = oneOf(['core_fault', 'error_event', 'process_killed', 'effect_failed', 'evaluation_failure', 'agent', 'user']);
+const cause: Codec<RecordCause> = oneOf(['core_fault', 'error_event', 'process_killed', 'effect_failed', 'evaluation_failure', 'retrospective', 'agent', 'user']);
 export const severityCodec: Codec<Severity> = oneOf(['low', 'medium', 'high']);
 
 function sourced<T>(value: Codec<T>): Codec<Sourced<T>> {
@@ -397,8 +397,9 @@ export type Filing =
 /**
  * Decides what filing `record` does (18.1): a record whose id is known is
  * counted, not stored again; and no more than the limit of distinct automatic
- * records are stored, the rest being counted under one id. Records made by an
- * agent or a user are never dropped for the limit.
+ * records are stored, the rest being counted under one id. Whether a record is
+ * automatic is decided by its id (`AUTOMATIC_PREFIX`): a record an agent or a
+ * user files is never dropped for the limit.
  */
 export function fileRecord(counts: readonly RecordCount[], record: SelfRecord, limit: AutomaticLimit): Filing {
   const bump = (id: string): readonly RecordCount[] =>

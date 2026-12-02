@@ -194,6 +194,7 @@ const fieldShape: Codec<FieldShape> = fields<FieldShape>({
 export const typeShape: Codec<TypeShape> = tagged<TypeShape, 'kind'>('kind', {
   String: {},
   Number: {},
+  Integer: {},
   Boolean: {},
   Literal: { value: string },
   List: { item: lazy(() => typeShape, { kind: 'Unknown' }) },

@@ -58,6 +58,8 @@ function describeShape(shape: TypeShape, depth: number): string {
       return 'string';
     case 'Number':
       return 'number';
+    case 'Integer':
+      return 'integer';
     case 'Boolean':
       return 'boolean';
     case 'Literal':

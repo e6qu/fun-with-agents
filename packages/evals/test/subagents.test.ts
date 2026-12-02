@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ActorId } from '@fwa/core';
+import { ActorId, OFFLOAD_DIRECTORY } from '@fwa/core';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProviderByAgent } from '../src/index.ts';
-import { open, readFile, settled, tempDirectory, text, toolResults } from './support.ts';
+import { log, open, readFile, settled, tempDirectory, text, toolResults } from './support.ts';
 
 const config = exampleConfig(DEFAULT_EXAMPLE);
 
@@ -100,4 +100,49 @@ test('M7, L4: a role a parent can start with tools may reach no host and carry n
     await opened?.workspace.terminate();
   }
   assert.fail('a configuration that lets a child reach more than its parent was accepted');
+});
+
+test('C4, MA4: offloaded output is kept per agent; merging a child that offloaded neither replaces the parent\'s nor counts as a change', async () => {
+  // Both outputs are larger than the configured offload size, so each agent's result is written to a file.
+  const big = (letter: string): string => `print("${letter}" * 40000)`;
+  const scripted = scriptedProviderByAgent('anthropic', {
+    main: [
+      reply(call('m1', 'run_python', { code: big('a') }), call('m0', 'make_dir', { path: 'lib' })),
+      reply(call('m2', 'spawn', brief)),
+      reply(call('m3', 'wait', { children: ['main.1'] })),
+      reply(call('m4', 'merge_child', { child: 'main.1' })),
+      reply(say('Merged.')),
+    ],
+    'main.1': [
+      reply(call('s1', 'run_python', { code: big('b') }), call('s2', 'write_file', { path: 'lib/greet.py', content: 'def greet(name):\n    return "hello, " + name\n' })),
+      reply(say('greet.py is written.')),
+    ],
+  });
+  const opened = await open(tempDirectory('offload-merge'), config, scripted.provider);
+  try {
+    opened.session.send('Add a greeting function, using a subagent.', 'Next');
+    const state = await settled(opened, 90_000);
+    assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const offloaded = (result: string): string => {
+      const found = /The full output is in (\S+); read the part you need/.exec(result);
+      assert.ok(found !== null, `no offload note in: ${result.slice(-200)}`);
+      return found[1]!;
+    };
+    const mine = offloaded(toolResults(scripted.requestsOf('main')[1]!.items)[0]!);
+    const theirs = offloaded(toolResults(scripted.requestsOf('main.1')[1]!.items)[0]!);
+    assert.match(mine, /^\/\.agent\/offload\/main-\d+\.txt$/);
+    assert.match(theirs, /^\/\.agent\/offload\/main\.1-\d+\.txt$/);
+
+    // The merge carried the child's work, and the parent's offloaded output is still its own.
+    assert.match(toolResults(scripted.requestsOf('main')[4]!.items).at(-1)!, /^Ok: .*\/workspace\/lib\/greet\.py/s);
+    assert.match(await readFile(opened, mine), /a{40000}/);
+    assert.match(await readFile(opened, theirs), /b{40000}/);
+
+    // No result of the parent reports an offloaded file as changed: the trajectory audit would take it for an edited log (17.4).
+    const changed = log(opened).flatMap((event) => (event.kind === 'tool_result' && event.outcome.kind === 'Succeeded' ? event.outcome.changes.map((change) => String(change.path)) : []));
+    assert.ok(changed.includes('/workspace/lib/greet.py'));
+    assert.deepEqual(changed.filter((path) => path.startsWith(`${OFFLOAD_DIRECTORY}/`)), []);
+  } finally {
+    await opened.workspace.terminate();
+  }
 });

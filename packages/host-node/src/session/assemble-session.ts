@@ -5,7 +5,7 @@
 // the build is made of, from files on Node and Deno, from the app origin in
 // the browser. Nothing here touches a file, a process or the network.
 
-import { SessionId, WorkspacePath, none, some } from '@fwa/core';
+import { OFFLOAD_DIRECTORY, SessionId, WorkspacePath, none, some } from '@fwa/core';
 import type { Identity, LayerId, Option } from '@fwa/core';
 import { generatePrelude, generateStubs } from '@fwa/codemode';
 import type { EgressProxy, EgressUsageSnapshot } from '@fwa/egress';
@@ -181,7 +181,7 @@ async function makeDirectories(workspace: RealmClient, layer: LayerId, config: C
     if (reply.kind === 'FsFailed' && reply.error.kind !== 'AlreadyExists') throw new Error(`could not create ${directory}: ${reply.error.kind}`);
     made.add(directory);
   };
-  for (const directory of [config.workingDirectory, '/.agent/offload', SITE_PACKAGES]) await ensure(directory);
+  for (const directory of [config.workingDirectory, OFFLOAD_DIRECTORY, SITE_PACKAGES]) await ensure(directory);
   if (config.memory.kind === 'Directory') await ensure(config.memory.path);
   if (config.compaction.mode === 'Handoff') await ensure(config.compaction.planDirectory);
 }

@@ -61,7 +61,22 @@ const BANNED_GLOBALS = new Set([
   'WebSocket',
   'localStorage',
   'Buffer',
+  // `global` is Node's name for `globalThis` (declared by @types/node, which the tsconfig loads).
+  'global',
+  'clearTimeout',
+  'clearInterval',
+  // Code built from text at run time, and a second engine.
+  'eval',
+  'Function',
+  'WebAssembly',
+  // The host's locale and time zone, and the garbage collector's timing.
+  'Intl',
+  'WeakRef',
+  'FinalizationRegistry',
 ]);
+
+/** Methods whose answer depends on the host's locale. */
+const LOCALE_METHODS = new Set(['localeCompare', 'toLocaleString', 'toLocaleDateString', 'toLocaleTimeString', 'toLocaleUpperCase', 'toLocaleLowerCase']);
 
 interface Finding {
   readonly file: string;
@@ -88,7 +103,7 @@ function check(file: string, source: ts.SourceFile, checker: ts.TypeChecker): Fi
     findings.push({ file: name, line: line + 1, rule, text: node.getText(source).split('\n')[0]?.slice(0, 80) ?? '' });
   };
   const boundary = BOUNDARY(name);
-  const pureDirectory = PURE_DIRECTORIES.find((directory) => name.startsWith(`${directory}/`)) ?? '';
+  const pureDirectory = [...PURE_DIRECTORIES, ...extraDirectories].find((directory) => name.startsWith(`${directory}/`)) ?? '';
 
   const checkImport = (node: ts.Node, target: string): void => {
     if (target.startsWith('.')) {
@@ -146,6 +161,9 @@ function check(file: string, source: ts.SourceFile, checker: ts.TypeChecker): Fi
     if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'Math' && node.name.text === 'random') {
       add(node, 'Math.random');
     }
+    if (ts.isPropertyAccessExpression(node) && LOCALE_METHODS.has(node.name.text)) add(node, `host locale "${node.name.text}"`);
+    // `import.meta` names the module's place on the host (its URL, its directory).
+    if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) add(node, 'import.meta');
     ts.forEachChild(node, visit);
   };
 
@@ -153,11 +171,18 @@ function check(file: string, source: ts.SourceFile, checker: ts.TypeChecker): Fi
   return findings;
 }
 
+// `--only <file>...` checks just those files, each as if its own directory were a pure one: the rules' own test uses it.
+const only = process.argv[2] === '--only' ? process.argv.slice(3).map((file) => resolve(file)) : undefined;
+const extraDirectories = only === undefined ? [] : only.map((file) => relative(root, dirname(file)));
 const files: string[] = [];
-for (const directory of PURE_DIRECTORIES) {
-  // A listed directory that has moved would otherwise go unchecked without a word.
-  if (!existsSync(join(root, directory))) throw new Error(`pure directory not found: ${directory}`);
-  files.push(...walk(join(root, directory)));
+if (only !== undefined) {
+  files.push(...only);
+} else {
+  for (const directory of PURE_DIRECTORIES) {
+    // A listed directory that has moved would otherwise go unchecked without a word.
+    if (!existsSync(join(root, directory))) throw new Error(`pure directory not found: ${directory}`);
+    files.push(...walk(join(root, directory)));
+  }
 }
 
 // The type checker resolves each name in its own scope, so a local `process` in one function

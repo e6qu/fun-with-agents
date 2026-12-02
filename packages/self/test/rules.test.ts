@@ -4,6 +4,7 @@ import { parseJson, wire } from '@fwa/codec';
 import { HostName, RoleName, SecretId } from '@fwa/core';
 import type { AgentEvent, EgressRule, HttpMethod, NonEmptyArray, RulePath, SecretBinding } from '@fwa/core';
 import {
+  AUTOMATIC_PREFIX,
   PROPOSE_TOOL_NAMES,
   REPEAT_THRESHOLD,
   REPORT_TOOL_NAMES,
@@ -149,7 +150,12 @@ test('the retrospective counts what the logs show: errors, limits, loops and ide
 
   const candidates = retrospectiveCandidates(IDENTITY, millis(20), found);
   assert.deepEqual(candidates.map((record) => record.summary.value), ['todo_write was called repeatedly with the same arguments', 'a loop was detected: IdenticalCall Warned', 'the bound ModelTurnsPerUserTurn was reached']);
-  for (const record of candidates) assert.equal(record.evidence.origin, 'agent_observed');
+  for (const record of candidates) {
+    assert.equal(record.evidence.origin, 'agent_observed');
+    // Found by the retrospective itself, not filed by an agent: it is automatic, and may be dropped for the limit.
+    assert.equal(record.cause, 'retrospective');
+    assert.ok(record.id.startsWith(AUTOMATIC_PREFIX));
+  }
 
   // The same waste found by the next retrospective is the same record: counted, not stored again.
   const again = retrospectiveCandidates(IDENTITY, millis(99), found);

@@ -7,6 +7,8 @@ import type { NonEmptyArray } from './result.ts';
 export type TypeShape =
   | { readonly kind: 'String' }
   | { readonly kind: 'Number' }
+  /** A number with no fractional part. Kept apart from `Number` so a schema can say so. */
+  | { readonly kind: 'Integer' }
   | { readonly kind: 'Boolean' }
   | { readonly kind: 'Literal'; readonly value: string }
   | { readonly kind: 'List'; readonly item: TypeShape }

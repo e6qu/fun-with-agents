@@ -5,9 +5,11 @@ import type { Option, Payload } from '@fwa/core';
 import {
   boolean,
   brandedText,
+  conformsTo,
   fields,
   integer,
   list,
+  number,
   optional,
   parseJson,
   parseJsonSchema,
@@ -61,6 +63,8 @@ test('malformed input yields a typed error naming the path', () => {
     ['{"kind":"Circle","radius":1,"extra":true}', '$.extra'],
     ['{"kind":"Group","owner":"bad id!","members":[],"data":{"mediaType":"text/plain","text":""}}', '$.owner'],
     ['{"kind":"Group","owner":"a","members":[{"kind":"Circle","radius":1.5}],"data":{"mediaType":"text/plain","text":""}}', '$.members[0].radius'],
+    // A payload, like any structure, has no field it does not declare.
+    ['{"kind":"Group","owner":"a","members":[],"data":{"mediaType":"text/plain","text":"","note":1}}', '$.data.note'],
     ['not json', '$'],
   ];
   for (const [text, path] of cases) {
@@ -83,6 +87,17 @@ test('schema text is generated from the codec and parses back to the same shape'
   const parsed = parseJsonSchema(schema);
   assert.ok(parsed.ok);
   assert.deepEqual(parsed.value, codec.shape);
+});
+
+test('19.3: an integer stays an integer through the schema, and a fraction does not conform to it', () => {
+  const codec = fields<{ readonly count: number; readonly ratio: number }>({ count: integer, ratio: number });
+  const schema = toJsonSchema(codec.shape);
+  assert.equal(schema, '{"type":"object","properties":{"count":{"type":"integer"},"ratio":{"type":"number"}},"required":["count","ratio"],"additionalProperties":false}');
+  const parsed = parseJsonSchema(schema);
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.value, codec.shape);
+  assert.ok(conformsTo(codec.shape, '{"count":2,"ratio":1.5}').ok);
+  assert.deepEqual(conformsTo(codec.shape, '{"count":1.5,"ratio":1}'), { ok: false, error: { path: '$.count', expected: 'an integer', found: 'number 1.5' } });
 });
 
 test('third-party schema constructs outside the closed union become Unknown', () => {

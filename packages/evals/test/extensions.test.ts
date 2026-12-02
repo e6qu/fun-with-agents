@@ -149,7 +149,7 @@ test('A5, T3, T4: an MCP tool is found by search, called directly and from code,
     // E7: the credential the server echoed was taken out before the result reached the agent.
     assert.equal(results[3], 'Ok: You are calling with [REDACTED:tracker-token].');
     // Arguments are checked against the server's declared schema before anything is sent.
-    assert.equal(results[4], 'Error: invalid tool call "issue_get": $.number: expected a number, found text "seven"');
+    assert.equal(results[4], 'Error: invalid tool call "issue_get": $.number: expected an integer, found text "seven"');
 
     // T3: both calls are in the log like any tool call, the one from code with its caller.
     const events = log(opened);

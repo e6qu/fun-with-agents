@@ -1787,7 +1787,7 @@ Each place data enters has exactly one parser, producing one domain type:
 - **JSON Schema is an output, not a type.** Vendor tool definitions and the
   self-manifest schemas are generated from codecs.
 - **Third-party tool schemas** arrive as JSON Schema text and are parsed into
-  `TypeShape`, a small closed union (string, number, boolean, literal, list, fields,
+  `TypeShape`, a small closed union (string, number, integer, boolean, literal, list, fields,
   union, unknown). Code-mode stubs are generated from `TypeShape`.
 - Codecs are pure functions. They live at the boundary, in `codec` and in each host
   and provider package, never in the domain.

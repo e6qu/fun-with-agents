@@ -38,6 +38,15 @@ import type { ExecRequest, FileChange, FsReply, FsRequest, Program, ProgramAcces
 /** The directory every agent may be given read access to for offloaded tool output (C4). */
 export const OFFLOAD_DIRECTORY = '/.agent/offload';
 
+/** Where an agent's output offloaded by the event `seq` is kept: one file per agent and event. */
+export function offloadPath(agent: ActorId, seq: number): string {
+  return `${OFFLOAD_DIRECTORY}/${agent}-${seq}.txt`;
+}
+
+function isOffloaded(path: WorkspacePath): boolean {
+  return path === OFFLOAD_DIRECTORY || path.startsWith(`${OFFLOAD_DIRECTORY}/`);
+}
+
 interface Tx {
   state: AgentState;
   readonly at: Millis;
@@ -451,7 +460,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     if (!ok) {
       outcome = { kind: 'Failed', content };
     } else if (slot.ref.kind === 'Model' && payloadSize(content) > parameters.offloadBytes) {
-      const pathText = `${OFFLOAD_DIRECTORY}/${seq}.txt`;
+      // Named for the agent as well as the event: a child's layer is forked from its parent's and merged back
+      // into it, so a name only one agent's sequence makes unique would replace, or conflict with, the other's.
+      const pathText = offloadPath(self, seq);
       const path = WorkspacePath.parse(pathText);
       if (!path.ok) throw new Error(`cannot form an offload path from "${pathText}"`);
       push(tx, effectId(seq, 'offload'), 'Detached', {
@@ -1077,8 +1088,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         return [reply.change];
       case 'Removed':
       case 'Moved':
-      case 'Merged':
         return reply.changes;
+      case 'Merged':
+        // A child's offloaded output is the core's own record of its results, never a change a tool made: the
+        // child's log does not count it, so its parent's does not either (C4). The files still arrive with the merge.
+        return reply.changes.filter((change) => !isOffloaded(change.path));
       case 'ReadDone':
       case 'Listed':
       case 'Globbed':
