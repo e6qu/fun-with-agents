@@ -724,6 +724,14 @@
   "turnEndNotice": {
     "kind": "Bell"
   },
+  "project": {
+    "turnSnapshots": "Off",
+    "import": {
+      "maxFiles": 10000,
+      "maxFileBytes": 16777216,
+      "maxTotalBytes": 268435456
+    }
+  },
   "instructionFiles": {
     "kind": "WalkUp",
     "names": [

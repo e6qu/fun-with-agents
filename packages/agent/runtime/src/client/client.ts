@@ -302,4 +302,46 @@ export class ClientService {
   records(): client.RecordList {
     return { records: this.session.records() };
   }
+
+  /** The main agent's turns, each with the files it changed (30.4): what a client shows before a rewind. */
+  async turns(): Promise<client.TurnList> {
+    await this.session.settled();
+    const views = await this.session.project.turns();
+    return {
+      turns: views.map((view) => ({
+        turn: view.turn,
+        fromSeq: view.fromSeq,
+        at: view.at,
+        opening: view.opening,
+        state: view.state,
+        rewindable: view.state === 'Kept' && view.start.kind === 'Some',
+        changes: view.changes.ok
+          ? {
+              kind: 'Known',
+              files: view.changes.value.flatMap((change) =>
+                change.kind === 'Added' || change.kind === 'Modified' || change.kind === 'Removed' ? [{ path: change.path, change: change.kind }] : [],
+              ),
+            }
+          : { kind: 'NotKnown', reason: view.changes.error },
+      })),
+    };
+  }
+
+  /** One turn's changes as a unified diff, cut at `MAX_TURN_DIFF_CHARS`. */
+  async turnDiff(turn: number): Promise<Result<client.TurnDiff, client.ClientError>> {
+    if (!Number.isSafeInteger(turn) || turn < 1) return err({ kind: 'BadRequest', detail: '"turn" must be a whole number, 1 or more' });
+    await this.session.settled();
+    const diff = await this.session.project.turnDiff(turn);
+    if (!diff.ok) return err({ kind: 'NotFound', detail: diff.error });
+    const complete = diff.value.length <= client.MAX_TURN_DIFF_CHARS;
+    return ok({ turn, diff: complete ? diff.value : diff.value.slice(0, client.MAX_TURN_DIFF_CHARS), complete });
+  }
+
+  /** Rewinds the session to the start of `turn` (30.4). Refused, with the reason, unless the session is at rest. */
+  async rewind(turn: number): Promise<Result<number, client.ClientError>> {
+    if (!Number.isSafeInteger(turn) || turn < 1) return err({ kind: 'BadRequest', detail: '"turn" must be a whole number, 1 or more' });
+    await this.session.settled();
+    const rewound = await this.session.project.rewind(turn);
+    return rewound.ok ? ok(rewound.value.turn) : err({ kind: 'BadRequest', detail: rewound.error });
+  }
 }

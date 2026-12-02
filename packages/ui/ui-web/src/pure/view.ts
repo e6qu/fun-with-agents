@@ -386,6 +386,16 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
     case 'sandbox_notice':
       notice('Info', `Sandbox: ${event.text}`);
       return;
+    case 'workspace_moved':
+      notice(
+        event.move.kind === 'ImportAbandoned' ? 'Warning' : 'Info',
+        event.move.kind === 'Imported'
+          ? `Imported ${event.move.files} files from ${event.move.source}`
+          : event.move.kind === 'ImportAbandoned'
+            ? `An import from ${event.move.source} was dropped: ${event.move.detail}`
+            : `Rewound to the start of turn ${event.move.turn}`,
+      );
+      return;
     case 'skill_loaded':
       notice('Info', `Skill ${event.skill} loaded${event.tools.kind === 'Only' ? `; until this turn ends only these tools may be used: ${event.tools.tools.join(', ') || 'none'}` : ''}`);
       return;

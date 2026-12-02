@@ -185,8 +185,10 @@ export interface AgentState {
    * yet (A2). A turn does not end, and a summary does not cut, while this is set.
    */
   readonly unseen: { readonly kind: 'None' } | { readonly kind: 'Since'; readonly seq: EventSeq };
-  /** The files the agent has read or written in its layer (PJ5). Emptied when the layer is rewound. */
+  /** The files the agent has read or written in its layer (PJ5). Emptied when the layer is rewound, or the user moves the workspace. */
   readonly files: readonly FileRecord[];
+  /** The user turn whose opening layer was last sealed (30.4): a root agent seals each turn's once. */
+  readonly snapshotTurn: number;
   /** The narrowing the skills loaded this turn put on its calls (30.2). It ends with the turn. */
   readonly skills: SkillScope;
 }

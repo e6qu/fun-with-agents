@@ -11,8 +11,8 @@ import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { client, parseJson } from '@fwa/codec';
-import { decisionsReport, describeDecisionFailure, describeDenial, none, ok, renderDecisionsReport, some, userLine, utf8Decode } from '@fwa/core';
-import type { AgentEvent, DecisionRecord, Option, Result, StopReason } from '@fwa/core';
+import { decisionsReport, describeDecisionFailure, describeDenial, err, none, ok, renderDecisionsReport, some, userLine, utf8Decode } from '@fwa/core';
+import type { AgentEvent, DecisionRecord, Option, Result, StopReason, WorkspaceMove } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { MAIN_AGENT, expandUserCommand } from '@fwa/runtime';
@@ -32,6 +32,7 @@ import type { NodeSession, NodeSessionOptions } from '../session/open-session.ts
 import type { NamedSandbox } from '../sandbox/sandbox-client.ts';
 import { lineTelemetry, silentTelemetry } from '../session/ports.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
+import type { ProjectCommand } from './cli-project.ts';
 
 /**
  * Whether this entry point can serve the session over HTTP (21.4). The entry
@@ -85,6 +86,17 @@ export function describeStop(reason: StopReason): string {
   }
 }
 
+function describeMove(move: WorkspaceMove): string {
+  switch (move.kind) {
+    case 'Imported':
+      return `imported ${move.files} files from ${move.source}`;
+    case 'ImportAbandoned':
+      return `the import of ${move.source} was dropped: ${move.detail}`;
+    case 'Rewound':
+      return `rewound to the start of turn ${move.turn}`;
+  }
+}
+
 function describe(event: AgentEvent): string | undefined {
   switch (event.kind) {
     case 'decision':
@@ -118,6 +130,8 @@ function describe(event: AgentEvent): string | undefined {
       return event.reason.kind === 'Completed' ? undefined : `! stopped: ${describeStop(event.reason)}`;
     case 'sandbox_notice':
       return `# sandbox: ${event.text}`;
+    case 'workspace_moved':
+      return `# workspace: ${describeMove(event.move)}`;
     case 'skill_loaded':
       return `# skill ${event.skill}${event.tools.kind === 'Only' ? `, allowed tools until the turn ends: ${event.tools.tools.join(', ') || 'none'}` : ''}`;
     case 'goal_set':
@@ -186,6 +200,11 @@ export interface ServeOptions {
 
 export type ServeLine = LineBase & { readonly command: 'serve'; readonly serve: ServeOptions };
 
+type ProjectWord = 'import' | 'diff' | 'export' | 'turns' | 'rewind';
+
+/** `import`, `diff`, `export`, `turns` and `rewind` (30.1, 30.4): what each was asked, in `project`. */
+export type ProjectLine = LineBase & { readonly command: ProjectWord; readonly project: ProjectCommand };
+
 /** The files `run` may be given (30.4, 30.5); every other command is given neither. */
 export interface RunFiles {
   readonly goal: Option<string>;
@@ -193,11 +212,12 @@ export interface RunFiles {
 }
 
 /** A command line in one of the forms of the usage text. `rest` is what follows the options: `run`'s prompt, `record`'s record. */
-export type CommandLine = ServeLine | (LineBase & { readonly command: SessionCommand; readonly rest: readonly string[]; readonly files: RunFiles });
+export type CommandLine = ServeLine | ProjectLine | (LineBase & { readonly command: SessionCommand; readonly rest: readonly string[]; readonly files: RunFiles });
 
 /** The files a command line names for the session process to read, besides the configuration: the Deno launcher grants these. */
 export function inputFilesOf(line: CommandLine): readonly string[] {
-  if (line.command === 'serve') return [];
+  // A project command's host paths are granted by the launcher from what it was asked (30.1).
+  if (line.command === 'serve' || 'project' in line) return [];
   return [...[line.files.goal, line.files.jsonSchema].flatMap((file) => (file.kind === 'Some' ? [file.value] : [])), ...line.images];
 }
 
@@ -212,6 +232,53 @@ function sessionCommand(word: string): Option<SessionCommand> {
 }
 
 const COUNT = /^[1-9][0-9]{0,8}$/;
+
+const PROJECT_WORDS: readonly ProjectWord[] = ['import', 'diff', 'export', 'turns', 'rewind'];
+
+function projectWord(word: string): Option<ProjectWord> {
+  const found = PROJECT_WORDS.find((command) => command === word);
+  return found === undefined ? none : some(found);
+}
+
+/** The arguments and options of `import`, `diff`, `export`, `turns` and `rewind`, checked. */
+function projectCommandOf(
+  word: ProjectWord,
+  rest: readonly string[],
+  options: { readonly stat: boolean; readonly patch: string | undefined; readonly to: string | undefined },
+): Result<ProjectCommand, string> {
+  const given = (['stat', 'patch', 'to'] as const).filter((option) => (option === 'stat' ? options.stat : options[option] !== undefined));
+  const allowed = word === 'diff' ? ['stat'] : word === 'export' ? ['patch', 'to'] : [];
+  const stray = given.filter((option) => !allowed.includes(option));
+  if (stray.length > 0) return err(`--${stray.join(', --')} ${stray.length === 1 ? 'is not an option' : 'are not options'} of \`${word}\``);
+  const turn = (value: string | undefined): Result<number, string> =>
+    value !== undefined && COUNT.test(value) ? ok(Number(value)) : err(`\`${word}\` takes a turn's number, a whole number of at least 1, as \`fwa turns\` lists them`);
+  switch (word) {
+    case 'import': {
+      const [from, ...more] = rest;
+      if (from === undefined || more.length > 0) return err('`import` takes one argument, the directory to import');
+      return ok({ kind: 'Import', from });
+    }
+    case 'diff':
+      if (rest.length > 0) return err(`\`diff\` takes no arguments; it was given "${rest.join(' ')}"`);
+      return ok({ kind: 'Diff', stat: options.stat });
+    case 'export':
+      if (rest.length > 0) return err(`\`export\` takes no arguments; it was given "${rest.join(' ')}"`);
+      if (options.patch !== undefined && options.to === undefined) return ok({ kind: 'ExportPatch', file: options.patch });
+      if (options.to !== undefined && options.patch === undefined) return ok({ kind: 'ExportTo', directory: options.to });
+      return err('`export` takes one of --patch <file> and --to <directory>');
+    case 'turns': {
+      if (rest.length > 1) return err(`\`turns\` takes at most one argument, a turn's number; it was given "${rest.join(' ')}"`);
+      if (rest[0] === undefined) return ok({ kind: 'Turns', turn: none });
+      const number = turn(rest[0]);
+      return number.ok ? ok({ kind: 'Turns', turn: some(number.value) }) : number;
+    }
+    case 'rewind': {
+      if (rest.length !== 1) return err('`rewind` takes one argument, the turn to go back to');
+      const number = turn(rest[0]);
+      return number.ok ? ok({ kind: 'Rewind', turn: number.value }) : number;
+    }
+  }
+}
 
 function wrong(reason: string): CommandLineParse {
   return { kind: 'Wrong', reason };
@@ -234,6 +301,9 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
         listen: { type: 'string' },
         'token-env': { type: 'string' },
         'follow-queue': { type: 'string' },
+        stat: { type: 'boolean' },
+        patch: { type: 'string' },
+        to: { type: 'string' },
         goal: { type: 'string' },
         'json-schema': { type: 'string' },
       },
@@ -244,7 +314,8 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
   const [word, ...rest] = positionals;
   if (values.help === true || word === 'help') return { kind: 'Help' };
   if (word === undefined) return wrong('no command was given');
-  const known = word === 'serve' ? some<'serve' | SessionCommand>('serve') : sessionCommand(word);
+  const project = projectWord(word);
+  const known = word === 'serve' ? some<'serve' | SessionCommand | ProjectWord>('serve') : project.kind === 'Some' ? project : sessionCommand(word);
   if (known.kind === 'None') return wrong(`there is no command "${word}"`);
   const command = known.value;
   if (values.config === undefined) return wrong(`\`${command}\` needs --config <file>`);
@@ -285,6 +356,12 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
   if (serving.length > 0) return wrong(`--${serving.join(', --')} ${serving.length === 1 ? 'is an option' : 'are options'} of \`serve\` only`);
   const running = (['goal', 'json-schema'] as const).filter((option) => values[option] !== undefined);
   if (command !== 'run' && running.length > 0) return wrong(`--${running.join(', --')} ${running.length === 1 ? 'is an option' : 'are options'} of \`run\` only`);
+  if (command === 'import' || command === 'diff' || command === 'export' || command === 'turns' || command === 'rewind') {
+    const asked = projectCommandOf(command, rest, { stat: values.stat === true, patch: values.patch, to: values.to });
+    return asked.ok ? { kind: 'Line', line: { ...base, command, project: asked.value } } : wrong(asked.error);
+  }
+  const exporting = (['stat', 'patch', 'to'] as const).filter((option) => values[option] !== undefined);
+  if (exporting.length > 0) return wrong(`--${exporting.join(', --')} ${exporting.length === 1 ? 'is an option' : 'are options'} of \`diff\` and \`export\` only`);
   const files: RunFiles = { goal: values.goal === undefined ? none : some(values.goal), jsonSchema: values['json-schema'] === undefined ? none : some(values['json-schema']) };
   switch (command) {
     case 'run':
@@ -359,12 +436,13 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     return 2;
   }
   if (line.command === 'log' || line.command === 'records' || line.command === 'decisions') return printStored(line.command, line.directory);
-  const { command, rest } = line;
 
   // `run`'s files are read before anything is opened: a goal or a schema that does not parse is a usage error.
-  const request = rest.join(' ');
-  const goal = line.files.goal.kind === 'Some' ? readGoal(line.files.goal.value, request) : undefined;
-  const schema = line.files.jsonSchema.kind === 'Some' ? readAnswerSchema(line.files.jsonSchema.value) : undefined;
+  // A project command (30.1, 30.4) takes neither.
+  const runFiles: RunFiles = 'project' in line ? { goal: none, jsonSchema: none } : line.files;
+  const request = 'project' in line ? '' : line.rest.join(' ');
+  const goal = runFiles.goal.kind === 'Some' ? readGoal(runFiles.goal.value, request) : undefined;
+  const schema = runFiles.jsonSchema.kind === 'Some' ? readAnswerSchema(runFiles.jsonSchema.value) : undefined;
   for (const read of [goal, schema]) {
     if (read !== undefined && !read.ok) {
       process.stderr.write(`fwa: ${read.error}\n`);
@@ -415,8 +493,8 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     return code;
   };
 
-  if (command === 'record') {
-    const recorded = parseJson(client.recordRequest, rest[0] ?? '');
+  if (line.command === 'record') {
+    const recorded = parseJson(client.recordRequest, line.rest[0] ?? '');
     if (!recorded.ok) {
       process.stderr.write(`the record does not parse at ${recorded.error.path}: expected ${recorded.error.expected}, found ${recorded.error.found}\n`);
       return finish(2);
@@ -482,6 +560,11 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     await waitForTurn(() => ok(null));
   }
 
+  if ('project' in line) {
+    const { projectCommand } = await import('./cli-project.ts');
+    return finish(await projectCommand(opened, line.project));
+  }
+  const { command, rest } = line;
   // The images go with the first message sent, and only with it (PJ3). A file that cannot be read stops here, before anything is sent.
   let images: readonly Uint8Array[] = [];
   try {

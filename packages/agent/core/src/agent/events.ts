@@ -14,7 +14,7 @@ import type { CallRef, EffectFailure, MailBody, MessageKind, Priority } from './
 import type { AgentState } from './state.ts';
 import type { NonEmptyArray } from '../base/result.ts';
 import type { TodoItem, ToolInvocation } from '../domain/tools.ts';
-import type { FileChange, FileSeen } from '../domain/workspace.ts';
+import type { FileChange, FileSeen, WorkspaceMove } from '../domain/workspace.ts';
 import type { ImageRef } from '../domain/images.ts';
 import type { SkillTools } from '../domain/project.ts';
 
@@ -203,6 +203,8 @@ export type AgentEventBody =
   | { readonly kind: 'checkpoint'; readonly state: AgentState }
   /** A notice of the named sandbox the session works in (section 28). The model reads it in its next request. */
   | { readonly kind: 'sandbox_notice'; readonly text: string }
+  /** The user moved the workspace: an import or a rewind (30.1, 30.4). The agent's layer is the move's. */
+  | { readonly kind: 'workspace_moved'; readonly move: WorkspaceMove }
   | { readonly kind: 'process_killed'; readonly execution: ExecutionId; readonly detail: string }
   | { readonly kind: 'stopped'; readonly reason: StopReason }
   | { readonly kind: 'error'; readonly error: AgentError };

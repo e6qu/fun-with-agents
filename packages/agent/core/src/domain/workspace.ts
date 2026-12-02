@@ -2,7 +2,7 @@
 // are the requests the agent side sends over the untrusted channel and the
 // replies it parses back. The logic lives in workspace-core and workspace-host.
 
-import type { Count, ExecutionId, LayerId, Millis, Sha256, WorkspacePath } from '../base/brand.ts';
+import type { Count, EventSeq, ExecutionId, LayerId, Millis, Sha256, WorkspacePath } from '../base/brand.ts';
 import type { Payload } from '../base/payload.ts';
 import type { NonEmptyArray, Option } from '../base/result.ts';
 import type { FilePatch } from './patch.ts';
@@ -310,3 +310,49 @@ export type WheelUnpackReply =
   | { readonly kind: 'AlreadyInstalled' }
   /** Nothing of the wheel is left behind. */
   | { readonly kind: 'InstallFailed'; readonly detail: string };
+
+/**
+ * A move of the main agent's workspace that the user asked for and the
+ * session's shell carried out while the agent was at rest (30.1, 30.4). In
+ * each, `before` is the layer the agent had been writing, sealed as the move
+ * began, and `sealed` is the layer the agent's new writable `layer` stands on.
+ */
+export type WorkspaceMove =
+  /** A host directory was copied in: `sealed` holds what was imported, the base that `fwa diff` and `fwa export` compare against. */
+  | {
+      readonly kind: 'Imported';
+      readonly id: string;
+      /** The host directory, as the user named it. */
+      readonly source: string;
+      /** The hash of the sorted list of each file's path and content hash. */
+      readonly digest: Sha256;
+      readonly files: number;
+      readonly bytes: number;
+      readonly before: LayerId;
+      readonly sealed: LayerId;
+      readonly layer: LayerId;
+    }
+  /** An import that a crash or a failure cut short: what it had written was dropped, and the agent's files are as they were. */
+  | {
+      readonly kind: 'ImportAbandoned';
+      readonly id: string;
+      readonly source: string;
+      readonly detail: string;
+      readonly before: LayerId;
+      readonly sealed: LayerId;
+      readonly layer: LayerId;
+    }
+  /**
+   * The session went back to the start of an earlier turn: its files are as
+   * they were then, and the events from `fromSeq` (the input that opened
+   * that turn) up to this one are no longer part of the conversation.
+   */
+  | {
+      readonly kind: 'Rewound';
+      readonly id: string;
+      readonly turn: number;
+      readonly fromSeq: EventSeq;
+      readonly before: LayerId;
+      readonly sealed: LayerId;
+      readonly layer: LayerId;
+    };

@@ -190,6 +190,16 @@ export async function clientChannelHandler(service: ClientService, token: string
           const piece = await service.file(request.conversation, request.path, request.offset, request.length);
           return piece.ok ? answer(id, { kind: 'File', piece: piece.value }) : refuse(id, piece.error);
         }
+        case 'Turns':
+          return answer(id, { kind: 'Turns', list: await service.turns() });
+        case 'TurnDiff': {
+          const diff = await service.turnDiff(request.turn);
+          return diff.ok ? answer(id, { kind: 'TurnDiff', diff: diff.value }) : refuse(id, diff.error);
+        }
+        case 'Rewind': {
+          const rewound = await service.rewind(request.turn);
+          return rewound.ok ? answer(id, { kind: 'Rewound', turn: rewound.value }) : refuse(id, rewound.error);
+        }
         case 'Commands':
           return answer(id, { kind: 'Commands', list: await service.commands() });
         case 'Command': {

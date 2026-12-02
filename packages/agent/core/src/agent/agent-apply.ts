@@ -71,6 +71,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     instructions: 'NotLoaded',
     unseen: { kind: 'None' },
     files: [],
+    snapshotTurn: 0,
     skills: UNSCOPED,
   };
 }
@@ -412,6 +413,8 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         const existing = topSlots(state);
         const slots: NonEmptyArray<Slot> = isNonEmpty(existing) ? [...existing, added] : [added];
         if (event.ref.purpose === 'AcceptanceCheck') return { ...next, completion: 'Verifying', phase: { kind: 'AwaitingTools', slots } };
+        // Asked once a turn, whatever its answer: a snapshot that failed is not tried again in a loop.
+        if (event.ref.purpose === 'TurnSnapshot') return { ...next, snapshotTurn: state.counters.userTurns, phase: { kind: 'AwaitingTools', slots } };
         return { ...next, todo, instructions: 'Loaded', phase: { kind: 'AwaitingTools', slots } };
       }
       // A re-issued run keeps the calls it already made: they are its replay journal.
@@ -512,6 +515,15 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     case 'layer_changed':
       // A rewind opens a layer whose files the agent has not read (PJ5); a snapshot keeps them as they were.
       return { ...next, layer: event.layer, lastSealed: event.sealed, files: event.cause === 'Rewind' ? [] : state.files };
+
+    case 'workspace_moved':
+      if (event.move.kind === 'Rewound') {
+        // The plan and the edit history were of the turns undone: the files they describe are gone.
+        // PJ5: what the agent read was in the layer left behind; it has read nothing in this one.
+        return { ...next, layer: event.move.layer, lastSealed: event.move.sealed, todo: [], loop: emptyLoopState, files: [] };
+      }
+      // An import put files the agent has not read where it may have read others (PJ5).
+      return { ...next, layer: event.move.layer, lastSealed: event.move.sealed, files: [] };
 
     case 'stopped': {
       // MA3: the agent takes its running children with it, unless it is a root that completed and awaits them.

@@ -196,6 +196,8 @@ export interface AgentParameters {
   readonly projectInstructions: readonly WorkspacePath[];
   /** The memory directory, whose index is read at the start of every epoch (C6). */
   readonly memory: MemorySetting;
+  /** `On`: a root agent seals its layer as each turn opens, so the user can rewind to that turn (30.4). */
+  readonly turnSnapshots: 'On' | 'Off';
 }
 
 export function findRole(catalogue: readonly RoleDefinition[], name: RoleName): Option<RoleDefinition> {

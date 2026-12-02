@@ -22,7 +22,7 @@ function withEmpty(value: Bag, keys: readonly string[]): Bag {
 }
 
 /**
- * Version 3 to 4 (30.3, PJ3, PJ5): a user message and a successful call
+ * Version 4 to 5 (30.3, PJ3, PJ5): a user message and a successful call
  * carry the images they showed the model, a successful call says which file
  * content it showed the agent, and an agent's state holds what it has read.
  * A log written before had none of these.
@@ -55,7 +55,7 @@ function withDeliveryImages(value: unknown): unknown {
   return inner['kind'] === 'Deliver' ? withEmpty(inner, ['images']) : inner;
 }
 
-/** Version 3 to 4 of an agent message (PJ3): a user message carries the images given with it. */
+/** Version 4 to 5 of an agent message (PJ3): a user message carries the images given with it. */
 export function addMessageImages(text: string): string {
   const message = bag(JSON.parse(text), 'message');
   if (message['kind'] !== 'UserMessage') return text;

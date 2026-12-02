@@ -20,4 +20,5 @@ export * from './improve/tools.ts';
 export * from './store/sql-store.ts';
 export * from './realm/realm-client.ts';
 export * from './client/client-channel.ts';
+export * from './project/project.ts';
 export * from './project/templates.ts';
