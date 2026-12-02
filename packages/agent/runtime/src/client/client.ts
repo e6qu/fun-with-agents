@@ -8,7 +8,7 @@
 // in, a follower sees every event once, in sequence.
 
 import { ActorId, WorkspacePath, describeFsError, err, none, ok, parseTraceparent } from '@fwa/core';
-import type { DirectoryState, FsReply, Option, Result, TraceContext } from '@fwa/core';
+import type { DirectoryState, FsReply, ModelRef, Option, Result, TraceContext } from '@fwa/core';
 import { client } from '@fwa/codec';
 import { DIRECTORY, MAIN_AGENT } from '../session/session.ts';
 import type { Session, SessionNotice } from '../session/session.ts';
@@ -294,6 +294,17 @@ export class ClientService {
 
   stop(): void {
     this.session.stop();
+  }
+
+  /** The main agent's model and those it may be switched to (9.3). */
+  models(): client.ModelChoices {
+    return this.session.modelChoices();
+  }
+
+  /** Switches the main agent's model, once no turn is running (9.3). A name the configuration does not give is refused with the names it does. */
+  changeModel(name: string): Result<ModelRef, client.ClientError> {
+    const changed = this.session.changeModel(name);
+    return changed.ok ? changed : err({ kind: 'BadRequest', detail: changed.error });
   }
 
   /** The user's commands, the prompt templates (30.2). */

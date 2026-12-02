@@ -39,6 +39,7 @@ import type {
   IndexedLanguage,
   LayerId,
   ModelFailure,
+  ModelRef,
   ModelRequest,
   Option,
   Goal,
@@ -69,6 +70,7 @@ import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, ren
 import type { CallContext, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry, TypecheckHost } from '@fwa/tools';
 import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
+import { chooseModel, modelChoicesOf } from './model-choice.ts';
 import { agentParameters, decideFirstThresholds, publicConfigJson } from '../config/config.ts';
 import type { Config, DecisionHookConfig } from '../config/config.ts';
 import { askYesNo } from '../decisions/ask.ts';
@@ -769,6 +771,26 @@ export class Session {
 
   stop(): void {
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'StopRequested', at: this.deps.timers.now() });
+  }
+
+  /** The main agent's model, and those it may be switched to: the ones the roles name for its provider (9.3). */
+  modelChoices(): { readonly current: ModelRef; readonly choices: readonly ModelRef[] } {
+    const current = this.stateOf(MAIN_AGENT).model;
+    return { current, choices: modelChoicesOf(this.deps.config.roles, current.provider) };
+  }
+
+  /**
+   * Switches the main agent to the model the configuration names `name` (9.3).
+   * Only the user can: no tool reaches this. The switch waits for the running
+   * turn to end, and is an event in the agent's log, so it replays. It changes
+   * the model and nothing else: the role, its grants and its sandbox stay.
+   */
+  changeModel(name: string): Result<ModelRef, string> {
+    const { current, choices } = this.modelChoices();
+    const chosen = chooseModel(choices, current.provider, name);
+    if (!chosen.ok) return chosen;
+    this.agent(MAIN_AGENT).runner.deliver({ kind: 'ModelChanged', at: this.deps.timers.now(), model: chosen.value });
+    return chosen;
   }
 
   /** The signals a query picks from what this session's telemetry keeps (design 31). */
