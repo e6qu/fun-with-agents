@@ -5,9 +5,10 @@
 // pure functions in workspace-core decide: which row a lookup resolves to,
 // which chunks a write touches, what a diff or a merge consists of.
 //
-// Memory holds a bounded page cache and nothing else (S1). Pages being
-// written through `SyncFs` stay in that cache until it fills, a commit, or
-// the next operation that needs the stored chunk list.
+// Memory holds a bounded page cache and nothing else (S1). Bytes written
+// through `SyncFs` wait, counted against that cache, until it fills, a
+// commit, or the next operation that needs the stored chunk list; then the
+// files they belong to are chunked again around them.
 
 import {
   absurd,
@@ -28,6 +29,8 @@ import {
 import type {
   EntryInfo,
   FileChange,
+  Retention,
+  SnapshotState,
   FilePatch,
   FsError,
   FsReply,
@@ -47,10 +50,8 @@ import type {
 } from '@fwa/core';
 import {
   applyEdit,
-  CHUNK_SIZE,
   MOUNT_PIECE_BYTES,
-  chunkCount,
-  chunkLength,
+  chunkLengths,
   commonAncestor,
   compileGrep,
   computeDiff,
@@ -61,6 +62,9 @@ import {
   globCanDescend,
   globStart,
   globStep,
+  joinSpans,
+  nextBySize,
+  nextThinning,
   grepEnd,
   grepFeed,
   grepStart,
@@ -68,22 +72,26 @@ import {
   lineTotal,
   matchGlob,
   owningLayer,
+  parseChunking,
   parseGlob,
   planMerge,
   planRead,
   planRemoval,
   planReplace,
-  planResize,
   planRewind,
   planSharedRewind,
   planSquash,
-  planWrite,
+  rechunk,
   rebasePath,
   relativePath,
   resolveEntry,
+  sameChunking,
   scanLines,
+  singleChunkHash,
 } from '@fwa/workspace-core';
 import type {
+  ChunkRow,
+  Chunking,
   Glob,
   GlobProgress,
   GrepSettings,
@@ -92,28 +100,35 @@ import type {
   Node,
   PathChange,
   PathState,
-  ResizeOp,
+  ReplacePlan,
   Resolved,
+  SnapshotPoint,
+  Span,
   StoredState,
   VisibleEntry,
 } from '@fwa/workspace-core';
 
 import type { BlockStore, Statement } from './block-store.ts';
+import { ChunkStore } from './chunk-store.ts';
 import { PageCache } from './page-cache.ts';
 import type { PageCacheStats } from './page-cache.ts';
+import { overlay, PendingWrites, runSpans } from './pending-writes.ts';
+import type { Run } from './pending-writes.ts';
 import {
-  blobAt,
+  CHUNK_ROW_COLUMNS,
+  chunkRowAt,
   ENTRY_COLUMNS,
   hashAt,
   intAt,
   LAYER_COLUMNS,
-  META,
+  metaFor,
   parseEntry,
   parseLayer,
   pathAt,
   SCHEMA,
   textAt,
 } from './rows.ts';
+import { storedChunking, upgradeStore } from './upgrade.ts';
 import type { LayerRow, Stored, StoredHash } from './rows.ts';
 
 /** Every option is required: nothing about a workspace is defaulted (principle 3). */
@@ -121,11 +136,13 @@ export interface WorkspaceFsOptions {
   readonly store: BlockStore;
   readonly now: () => Millis;
   readonly newLayerId: () => LayerId;
-  /** Upper bound on workspace data held in memory. At least two chunks. */
+  /** Upper bound on workspace data held in memory. At least four of the largest chunks. */
   readonly pageCacheBytes: number;
   readonly maxFileBytes: number;
   /** Layers in a chain, the writable one included, before the oldest are squashed. At least 2. */
   readonly maxLayerDepth: number;
+  /** How content is cut into chunks (6.2). A store chunked otherwise is chunked again when opened. */
+  readonly chunking: Chunking;
 }
 
 /**
@@ -194,14 +211,6 @@ interface Chain {
   readonly childrenSql: string;
 }
 
-/** A chunk being written: a full-size buffer, zero beyond the end of the file. */
-interface DirtyPage {
-  readonly layer: LayerKey;
-  readonly path: WorkspacePath;
-  readonly seq: number;
-  readonly data: Uint8Array;
-}
-
 interface PreviousFile {
   readonly layer: LayerKey;
   readonly mode: number;
@@ -229,10 +238,6 @@ function entryInfo(path: WorkspacePath, node: Node<Sha256>): EntryInfo {
         content: { kind: 'FileContent', hash: node.hash },
       }
     : { path, kind: 'Directory', size: 0, mode: node.mode, mtime: node.mtime, content: { kind: 'NoContent' } };
-}
-
-function dirtyKey(layer: LayerKey, path: WorkspacePath, seq: number): string {
-  return `${layer}:${seq}:${path}`;
 }
 
 function newDecoder() {
@@ -282,18 +287,26 @@ export class WorkspaceFs {
   private readonly newLayerId: () => LayerId;
   private readonly maxFileBytes: number;
   private readonly maxLayerDepth: number;
-  private readonly maxDirtyPages: number;
+  private readonly chunking: Chunking;
+  /** How many bytes written through `SyncFs` may wait to be chunked. */
+  private readonly pendingBudget: number;
   private readonly cache: PageCache;
+  private readonly chunks: ChunkStore;
   private readonly statements = new Map<string, Statement>();
   private readonly chains = new Map<LayerId, Chain>();
-  private readonly dirty = new Map<string, DirtyPage>();
-  private zeroHash: Option<Sha256> = none;
+  private readonly pending = new PendingWrites();
+  /** How many bytes of what waits are counted against the page cache. */
+  private pinned = 0;
   /** The mounts being replaced, while a replacement is under way. */
   private staged: Option<readonly WorkspacePath[]> = none;
 
   private constructor(options: WorkspaceFsOptions) {
-    if (!Number.isSafeInteger(options.pageCacheBytes) || options.pageCacheBytes < 2 * CHUNK_SIZE) {
-      throw new Error(`pageCacheBytes must be at least ${2 * CHUNK_SIZE} (two chunks), got ${options.pageCacheBytes}`);
+    const { minBytes, averageBytes, maxBytes } = options.chunking;
+    const chunking = parseChunking(minBytes, averageBytes, maxBytes);
+    if (!chunking.ok) throw new Error(chunking.error);
+    // Re-chunking holds a window of one chunk and reads the stored chunks it spans; the rest is for what waits.
+    if (!Number.isSafeInteger(options.pageCacheBytes) || options.pageCacheBytes < 4 * maxBytes) {
+      throw new Error(`pageCacheBytes must be at least ${4 * maxBytes} (four of the largest chunks), got ${options.pageCacheBytes}`);
     }
     if (!isCount(options.maxFileBytes)) {
       throw new Error(`maxFileBytes must be a non-negative integer, got ${options.maxFileBytes}`);
@@ -306,9 +319,11 @@ export class WorkspaceFs {
     this.newLayerId = options.newLayerId;
     this.maxFileBytes = options.maxFileBytes;
     this.maxLayerDepth = options.maxLayerDepth;
+    this.chunking = chunking.value;
     this.cache = new PageCache(options.pageCacheBytes);
-    // One chunk of the budget always stays free for reading.
-    this.maxDirtyPages = Math.floor(options.pageCacheBytes / CHUNK_SIZE) - 1;
+    this.chunks = new ChunkStore((text) => this.sql(text), this.cache);
+    // Two of the largest chunks always stay free for reading while a file is chunked again.
+    this.pendingBudget = options.pageCacheBytes - 2 * maxBytes;
   }
 
   /** Creates a workspace in an empty database and returns its root layer, which is writable. */
@@ -318,7 +333,7 @@ export class WorkspaceFs {
       throw new Error('the database already holds a workspace: open it instead of creating one');
     }
     for (const statement of SCHEMA) fs.store.exec(statement);
-    for (const [key, value] of META) fs.sql('INSERT INTO meta (key, value) VALUES (?, ?)').run([key, value]);
+    for (const [key, value] of metaFor(fs.chunking)) fs.sql('INSERT INTO meta (key, value) VALUES (?, ?)').run([key, value]);
     const root = fs.newLayerId();
     const key = fs.insertLayer(root, none, 'root');
     fs.putEntry(key, WorkspacePath.root, { kind: 'Directory', mode: DIRECTORY_MODE, mtime: fs.now() });
@@ -332,10 +347,15 @@ export class WorkspaceFs {
     if (!fs.tableExists('meta') || !fs.tableExists('layers')) {
       throw new Error('the database holds no workspace: create one first');
     }
-    for (const [key, expected] of META) {
-      const row = fs.sql('SELECT value FROM meta WHERE key = ?').get([key]);
-      const found = row.kind === 'Some' ? textAt(row.value, 0) : 'nothing';
-      if (found !== expected) throw new Error(`workspace database has ${key} = ${found}, this build needs ${expected}`);
+    const stored = storedChunking(fs.store);
+    if (stored.kind !== 'Current' || !sameChunking(stored.chunking, fs.chunking)) {
+      // An older layout, or other chunk sizes: every file is chunked again, in one transaction, before anything reads.
+      fs.store.transaction<true>(() => {
+        upgradeStore(fs.store, stored, fs.chunking, fs.chunks);
+        return { kind: 'Commit', value: true };
+      });
+      fs.store.commit();
+      fs.statements.clear();
     }
     if (fs.layers().length === 0) throw corrupt('it has no layers');
     // A replacement of the mounts that was cut short left rows no layer shows. They are of no use to anyone now.
@@ -349,7 +369,11 @@ export class WorkspaceFs {
 
   /** Performs one request as one transaction and makes it durable. A failed request changes nothing. */
   handle(request: FsRequest): FsReply {
-    return this.once(request, () => this.perform(request));
+    const reply = this.once(request, () => this.perform(request));
+    if (request.kind === 'SnapshotRetained' && reply.kind === 'Snapshotted') {
+      this.compact(`${request.key}:compact`, reply.opened, request.retention);
+    }
+    return reply;
   }
 
   /**
@@ -365,6 +389,7 @@ export class WorkspaceFs {
     const reply = this.once(request, () => {
       switch (request.kind) {
         case 'Snapshot':
+        case 'SnapshotRetained':
           return this.snapshotShared(request.layer, request.label);
         case 'Rewind': {
           const done = this.rewindShared(request.layer, request.to);
@@ -377,18 +402,24 @@ export class WorkspaceFs {
           throw new Error(`${request.kind} is not an operation on a shared working tree`);
       }
     });
+    if (request.kind === 'SnapshotRetained' && reply.kind === 'Snapshotted') {
+      this.compact(`${request.key}:compact`, reply.opened, request.retention);
+    }
     // Read back whether the rewind was done now or asked again: either way it is what the rewind changed.
     const undone = request.kind === 'Rewind' && reply.kind === 'Rewound' ? this.undoneBy(request.key) : { paths: [], total: 0 };
     return { reply, undone };
   }
 
   private once(request: FsRequest, perform: () => FsResult<FsReply>): FsReply {
-    this.flushDirty();
+    this.flushPending();
     let reply: FsReply;
     try {
       reply = this.store.transaction<FsReply>(() => {
         // A keyed operation asked again is answered as it was the first time, and not done again (O4).
-        const key = request.kind === 'Snapshot' || request.kind === 'Rewind' || request.kind === 'Fork' ? some(request.key) : none;
+        const key =
+          request.kind === 'Snapshot' || request.kind === 'SnapshotRetained' || request.kind === 'Rewind' || request.kind === 'Fork'
+            ? some(request.key)
+            : none;
         if (key.kind === 'Some') {
           const before = this.repliedTo(key.value);
           if (before.kind === 'Some') return { kind: 'Commit', value: before.value };
@@ -427,7 +458,7 @@ export class WorkspaceFs {
 
   /** Makes everything written so far durable. */
   commit(): void {
-    this.flushDirty();
+    this.flushPending();
     this.store.commit();
   }
 
@@ -515,7 +546,7 @@ export class WorkspaceFs {
     this.staging((mounts) => {
       const roots = mounts();
       const unfinished = this.sql(
-        `SELECT path FROM entry_chunks AS c WHERE layer_id = ? AND seq = 0
+        `SELECT path FROM file_chunks AS c WHERE layer_id = ? AND start = 0
          AND NOT EXISTS (SELECT 1 FROM entries AS e WHERE e.layer_id = c.layer_id AND e.path = c.path) LIMIT 1`,
       ).get([STAGING]);
       if (unfinished.kind === 'Some') throw new Error(`${textAt(unfinished.value, 0)} was not given to its end`);
@@ -532,7 +563,7 @@ export class WorkspaceFs {
       }
       // The staged rows become the base layer's. A chunk's count of references does not change: its row only moves.
       this.sql('UPDATE entries SET layer_id = ? WHERE layer_id = ?').run([base.top, STAGING]);
-      this.sql('UPDATE entry_chunks SET layer_id = ? WHERE layer_id = ?').run([base.top, STAGING]);
+      this.sql('UPDATE file_chunks SET layer_id = ? WHERE layer_id = ?').run([base.top, STAGING]);
       return none;
     });
   }
@@ -574,7 +605,7 @@ export class WorkspaceFs {
    * layer shows it, and no later step can commit it.
    */
   private staging(step: (mounts: () => readonly WorkspacePath[]) => Option<readonly WorkspacePath[]>): void {
-    this.flushDirty();
+    this.flushPending();
     const before = this.staged;
     this.staged = none;
     const mounts = (): readonly WorkspacePath[] => {
@@ -589,10 +620,10 @@ export class WorkspaceFs {
   /** Drops everything staged, releasing its chunks. */
   private clearStaging(): void {
     for (;;) {
-      const rows = this.sql('SELECT path, seq, hash FROM entry_chunks WHERE layer_id = ? ORDER BY path, seq LIMIT ?').all([STAGING, PAGE_ROWS]);
+      const rows = this.sql('SELECT path, start, hash FROM file_chunks WHERE layer_id = ? ORDER BY path, start LIMIT ?').all([STAGING, PAGE_ROWS]);
       for (const row of rows) {
-        this.releaseChunk(hashAt(row, 2));
-        this.sql('DELETE FROM entry_chunks WHERE layer_id = ? AND path = ? AND seq = ?').run([STAGING, textAt(row, 0), intAt(row, 1)]);
+        this.chunks.release(hashAt(row, 2));
+        this.sql('DELETE FROM file_chunks WHERE layer_id = ? AND path = ? AND start = ?').run([STAGING, textAt(row, 0), intAt(row, 1)]);
       }
       if (rows.length < PAGE_ROWS) break;
     }
@@ -621,20 +652,25 @@ export class WorkspaceFs {
     const { path, offset, bytes } = piece;
     if (!roots.some((root) => WorkspacePath.within(path, root))) throw new Error(`${path} is not inside a mount that is being replaced`);
     if (this.stagedKind(path).kind === 'Some') throw new Error(`${path} is given twice, or is also a directory`);
-    const held = this.sql('SELECT COUNT(*) FROM entry_chunks WHERE layer_id = ? AND path = ?').get([STAGING, path]);
-    const chunks = held.kind === 'Some' ? intAt(held.value, 0) : 0;
-    if (offset !== chunks * CHUNK_SIZE) throw new Error(`a piece of ${path} starts at ${offset}, and ${chunks * CHUNK_SIZE} bytes of it were given`);
-    if (piece.end === 'More' && (bytes.length === 0 || bytes.length % CHUNK_SIZE !== 0)) {
-      throw new Error(`a piece of ${path} that is not its last holds ${bytes.length} bytes, which is not a number of whole chunks`);
-    }
+    const last = this.lastChunkRow(STAGING, path);
+    const given = last.kind === 'Some' ? last.value.start + last.value.length : 0;
+    if (offset !== given) throw new Error(`a piece of ${path} starts at ${offset}, and ${given} bytes of it were given`);
+    if (piece.end === 'More' && bytes.length === 0) throw new Error(`a piece of ${path} that is not its last holds no bytes`);
     const size = offset + bytes.length;
     if (size > this.maxFileBytes) throw new Error(`${path} holds at least ${size} bytes; a file may hold ${this.maxFileBytes}`);
-    if (chunks === 0) this.stageDirectory(roots, WorkspacePath.parent(path));
-    for (let start = 0; start < bytes.length; start += CHUNK_SIZE) {
-      const data = bytes.subarray(start, Math.min(bytes.length, start + CHUNK_SIZE));
-      const hash = hashBytes(data);
-      this.putChunk(hash, data);
-      this.setChunkRow(STAGING, path, chunks + start / CHUNK_SIZE, hash);
+    if (last.kind === 'None') this.stageDirectory(roots, WorkspacePath.parent(path));
+    // Every chunk but the last was cut by its content; the last was cut where the piece ended, so it is cut again with what follows.
+    let start = 0;
+    let content = bytes;
+    if (last.kind === 'Some') {
+      start = last.value.start;
+      content = concatBytes([this.chunks.load(last.value.hash), bytes]);
+      this.dropChunkRow(STAGING, path, last.value);
+    }
+    for (const length of chunkLengths(this.chunking, content)) {
+      this.insertChunk(STAGING, path, start, content.subarray(0, length));
+      content = content.subarray(length);
+      start += length;
     }
     if (piece.end === 'Last') {
       const hash = contentHash(this.chunkHashes(STAGING, path));
@@ -816,7 +852,8 @@ export class WorkspaceFs {
         const changes = this.move(chain.value, request.from, request.to, 'Refuse');
         return changes.ok ? ok({ kind: 'Moved', changes: changes.value }) : changes;
       }
-      case 'Snapshot': {
+      case 'Snapshot':
+      case 'SnapshotRetained': {
         const chain = this.writableChain(request.layer);
         if (!chain.ok) return chain;
         this.seal(chain.value.top);
@@ -872,6 +909,11 @@ export class WorkspaceFs {
         this.seal(chain.value.top);
         return ok({ kind: 'Sealed', layer: request.layer });
       }
+      case 'DescribeSnapshots':
+        return ok({
+          kind: 'SnapshotsDescribed',
+          snapshots: request.layers.map((layer) => ({ layer, state: this.snapshotState(layer) })),
+        });
       default:
         return absurd(request);
     }
@@ -1018,8 +1060,8 @@ export class WorkspaceFs {
       case 'Whole': {
         const bytes = new Uint8Array(node.size);
         const check = new Utf8Check();
-        this.eachChunk(layer, path, node.size, (chunk, seq) => {
-          bytes.set(chunk, seq * CHUNK_SIZE);
+        this.eachChunk(layer, path, node.size, (chunk, start) => {
+          bytes.set(chunk, start);
           check.feed(chunk);
           return 'Continue';
         });
@@ -1191,13 +1233,13 @@ export class WorkspaceFs {
   // ------------------------------------------------- executors' view (SyncFs)
 
   private syncStat(layer: LayerId, path: WorkspacePath): SyncFsResult<EntryInfo> {
-    this.flushDirty();
+    this.flushPending();
     const chain = this.chainOf(layer);
     return chain.ok ? this.infoAt(chain.value, path) : chain;
   }
 
   private syncList(layer: LayerId, path: WorkspacePath): SyncFsResult<readonly EntryInfo[]> {
-    this.flushDirty();
+    this.flushPending();
     const chain = this.chainOf(layer);
     if (!chain.ok) return chain;
     const directory = this.directoryAt(chain.value, path);
@@ -1220,7 +1262,7 @@ export class WorkspaceFs {
   }
 
   private syncCreate(layer: LayerId, path: WorkspacePath, mode: number): SyncFsResult<EntryInfo> {
-    this.flushDirty();
+    this.flushPending();
     return this.unit(() => {
       if (!isCount(mode)) return err({ kind: 'InvalidRange', detail: 'mode must be a non-negative integer' });
       const chain = this.writableChain(layer);
@@ -1237,7 +1279,7 @@ export class WorkspaceFs {
 
   /**
    * Not wrapped in a transaction: everything is checked before anything is
-   * changed, and the pages it touches live in memory, which a rollback would
+   * changed, and the bytes it holds live in memory, which a rollback would
    * not undo.
    */
   private syncWrite(layer: LayerId, path: WorkspacePath, offset: number, data: Uint8Array): SyncFsResult<number> {
@@ -1247,45 +1289,27 @@ export class WorkspaceFs {
     const found = this.find(chain.value, path);
     if (found.kind === 'Absent') return err({ kind: 'NotFound', path });
     if (found.node.kind === 'Directory') return err({ kind: 'NotAFile', path });
-    const plan = planWrite(found.node.size, offset, data.length);
-    if (plan.newSize > this.maxFileBytes) {
-      return err({ kind: 'TooLarge', path, size: plan.newSize, limit: this.maxFileBytes });
-    }
-    if (data.length === 0) return ok(plan.newSize);
+    const size = found.node.size;
+    const newSize = data.length === 0 ? size : Math.max(size, offset + data.length);
+    if (newSize > this.maxFileBytes) return err({ kind: 'TooLarge', path, size: newSize, limit: this.maxFileBytes });
+    if (data.length === 0) return ok(newSize);
     const top = chain.value.top;
     this.copyUp(chain.value, path, found);
-    const [first] = plan.segments;
-    if (
-      first !== undefined &&
-      first.base === 'Whole' &&
-      first.length === plan.newSize &&
-      !this.dirty.has(dirtyKey(top, path, 0))
-    ) {
-      // The data is the whole file and fits one chunk: its content hash is known at once.
-      const hash = hashBytes(data);
-      this.touchFile(top, path, plan.newSize, some(contentHash([hash])));
-      this.storeChunkAt(top, path, 0, hash, data);
-      return ok(plan.newSize);
+    if (offset === 0 && data.length >= size && this.pending.get(top, path) === undefined) {
+      // The data is the whole file: it is chunked now, and its content hash is known at once.
+      const plan = planReplace(this.chunking, this.chunkRows(top, path), data);
+      this.applyReplace(top, path, plan);
+      this.touchFile(top, path, plan.size, some(plan.hash));
+      return ok(newSize);
     }
-    // The size goes first: a page written out below takes its length from it.
-    this.touchFile(top, path, plan.newSize, none);
-    this.applyResize(top, path, plan.grow);
-    for (const segment of plan.segments) {
-      const source = data.subarray(segment.dataOffset, segment.dataOffset + segment.length);
-      const pending = this.dirty.get(dirtyKey(top, path, segment.seq));
-      if (pending !== undefined) {
-        pending.data.set(source, segment.chunkOffset);
-      } else if (segment.base === 'Whole') {
-        this.storeChunkAt(top, path, segment.seq, hashBytes(source), source);
-      } else {
-        this.dirtyPage(top, path, segment.seq, segment.base).data.set(source, segment.chunkOffset);
-      }
-    }
-    return ok(plan.newSize);
+    // The size goes first: chunking what waits takes the file's length from it.
+    this.touchFile(top, path, newSize, none);
+    this.hold(top, path, offset, data);
+    return ok(newSize);
   }
 
   private syncTruncate(layer: LayerId, path: WorkspacePath, size: number): SyncFsResult<number> {
-    this.flushDirty();
+    this.flushPending();
     if (!isCount(size)) return err({ kind: 'InvalidRange', detail: 'size must be a non-negative integer' });
     const chain = this.writableChain(layer);
     if (!chain.ok) return chain;
@@ -1297,12 +1321,14 @@ export class WorkspaceFs {
     const top = chain.value.top;
     this.copyUp(chain.value, path, found);
     this.touchFile(top, path, size, size === 0 ? some(contentHash([])) : none);
-    this.applyResize(top, path, planResize(found.node.size, size));
+    // A file that shrinks is cut now; one that grows is chunked with the zeros it gained when what waits is.
+    if (size < found.node.size) this.shrinkChunks(top, path, size);
+    else this.pending.touch(top, path);
     return ok(size);
   }
 
   private syncMakeDirectory(layer: LayerId, path: WorkspacePath, mode: number): SyncFsResult<EntryInfo> {
-    this.flushDirty();
+    this.flushPending();
     return this.unit(() => {
       if (!isCount(mode)) return err({ kind: 'InvalidRange', detail: 'mode must be a non-negative integer' });
       const chain = this.writableChain(layer);
@@ -1311,7 +1337,7 @@ export class WorkspaceFs {
   }
 
   private syncRemove(layer: LayerId, path: WorkspacePath): SyncFsResult<true> {
-    this.flushDirty();
+    this.flushPending();
     return this.unit(() => {
       const chain = this.writableChain(layer);
       if (!chain.ok) return chain;
@@ -1321,7 +1347,7 @@ export class WorkspaceFs {
   }
 
   private syncRename(layer: LayerId, from: WorkspacePath, to: WorkspacePath): SyncFsResult<true> {
-    this.flushDirty();
+    this.flushPending();
     return this.unit(() => {
       const chain = this.writableChain(layer);
       if (!chain.ok) return chain;
@@ -1331,7 +1357,7 @@ export class WorkspaceFs {
   }
 
   private syncSetMode(layer: LayerId, path: WorkspacePath, mode: number): SyncFsResult<true> {
-    this.flushDirty();
+    this.flushPending();
     return this.unit(() => {
       if (!isCount(mode)) return err({ kind: 'InvalidRange', detail: 'mode must be a non-negative integer' });
       const chain = this.writableChain(layer);
@@ -1456,18 +1482,9 @@ export class WorkspaceFs {
     bytes: Uint8Array,
   ): FileChange {
     const top = chain.top;
-    const existing = previous.kind === 'Some' && previous.value.layer === top ? this.chunkHashes(top, path) : [];
-    const plan = planReplace(existing, bytes);
-    for (const op of plan.ops) {
-      const old = existing[op.seq];
-      if (old !== undefined) this.releaseChunk(old);
-      if (op.kind === 'Put') {
-        this.putChunk(op.hash, op.data);
-        this.setChunkRow(top, path, op.seq, op.hash);
-      } else {
-        this.sql('DELETE FROM entry_chunks WHERE layer_id = ? AND path = ? AND seq = ?').run([top, path, op.seq]);
-      }
-    }
+    const existing = previous.kind === 'Some' && previous.value.layer === top ? this.chunkRows(top, path) : [];
+    const plan = planReplace(this.chunking, existing, bytes);
+    this.applyReplace(top, path, plan);
     const mode = previous.kind === 'Some' ? previous.value.mode : FILE_MODE;
     this.putEntry(top, path, { kind: 'File', mode, size: plan.size, mtime: this.now(), hash: some(plan.hash) });
     return previous.kind === 'Some'
@@ -1485,11 +1502,10 @@ export class WorkspaceFs {
     node: FileNode<StoredHash>,
   ): void {
     this.clearTopFile(chain.top, path, rows);
-    const hashes = this.chunkHashes(sourceLayer, sourcePath);
-    hashes.forEach((hash, seq) => {
-      this.retainChunk(hash);
-      this.setChunkRow(chain.top, path, seq, hash);
-    });
+    for (const row of this.chunkRows(sourceLayer, sourcePath)) {
+      this.chunks.retain(row.hash);
+      this.insertChunkRow(chain.top, path, row);
+    }
     this.putEntry(chain.top, path, node);
   }
 
@@ -1603,7 +1619,7 @@ export class WorkspaceFs {
   /** A file's content hash, computed from its chunk list and stored if it was not yet. */
   private knownHash(layer: LayerKey, path: WorkspacePath, stored: StoredHash): Sha256 {
     if (stored.kind === 'Some') return stored.value;
-    if (this.dirty.size > 0) throw new Error('content hash asked for while pages are unwritten');
+    if (this.pending.size > 0) throw new Error('content hash asked for while writes wait to be chunked');
     const hash = contentHash(this.chunkHashes(layer, path));
     this.sql('UPDATE entries SET hash = ? WHERE layer_id = ? AND path = ?').run([hash, layer, path]);
     return hash;
@@ -1686,115 +1702,129 @@ export class WorkspaceFs {
 
   // ---------------------------------------------------------------- content
 
-  private chunkHashes(layer: LayerKey | typeof STAGING, path: WorkspacePath): readonly Sha256[] {
-    return this.sql('SELECT hash FROM entry_chunks WHERE layer_id = ? AND path = ? ORDER BY seq')
+  /** A file's chunk rows, in order. */
+  private chunkRows(layer: LayerKey | typeof STAGING, path: WorkspacePath): readonly ChunkRow[] {
+    return this.sql(`SELECT ${CHUNK_ROW_COLUMNS} FROM file_chunks WHERE layer_id = ? AND path = ? ORDER BY start`)
       .all([layer, path])
-      .map((row) => hashAt(row, 0));
+      .map((row) => chunkRowAt(row, 0));
   }
 
-  private chunkHashAt(layer: LayerKey, path: WorkspacePath, seq: number): Option<Sha256> {
-    const row = this.sql('SELECT hash FROM entry_chunks WHERE layer_id = ? AND path = ? AND seq = ?').get([
+  private chunkHashes(layer: LayerKey | typeof STAGING, path: WorkspacePath): readonly Sha256[] {
+    return this.chunkRows(layer, path).map((row) => row.hash);
+  }
+
+  /** The row that holds byte `position`, or the last before it when no row does. */
+  private chunkRowBefore(layer: LayerKey | typeof STAGING, path: WorkspacePath, position: number): Option<ChunkRow> {
+    const row = this.sql(
+      `SELECT ${CHUNK_ROW_COLUMNS} FROM file_chunks WHERE layer_id = ? AND path = ? AND start <= ? ORDER BY start DESC LIMIT 1`,
+    ).get([layer, path, position]);
+    return row.kind === 'Some' ? some(chunkRowAt(row.value, 0)) : none;
+  }
+
+  private lastChunkRow(layer: LayerKey | typeof STAGING, path: WorkspacePath): Option<ChunkRow> {
+    return this.chunkRowBefore(layer, path, Number.MAX_SAFE_INTEGER);
+  }
+
+  private insertChunkRow(layer: LayerKey | typeof STAGING, path: WorkspacePath, row: ChunkRow): void {
+    this.sql('INSERT INTO file_chunks (layer_id, path, start, length, hash) VALUES (?, ?, ?, ?, ?)').run([
       layer,
       path,
-      seq,
+      row.start,
+      row.length,
+      row.hash,
     ]);
-    return row.kind === 'Some' ? some(hashAt(row.value, 0)) : none;
   }
 
-  private setChunkRow(layer: LayerKey | typeof STAGING, path: WorkspacePath, seq: number, hash: Sha256): void {
-    this.sql(
-      `INSERT INTO entry_chunks (layer_id, path, seq, hash) VALUES (?, ?, ?, ?)
-       ON CONFLICT (layer_id, path, seq) DO UPDATE SET hash = excluded.hash`,
-    ).run([layer, path, seq, hash]);
+  /** Stores `data` as the chunk of a file that starts at `start`, where no row is. */
+  private insertChunk(layer: LayerKey | typeof STAGING, path: WorkspacePath, start: number, data: Uint8Array): void {
+    const hash = hashBytes(data);
+    this.chunks.put(hash, data);
+    this.insertChunkRow(layer, path, { start, length: data.length, hash });
   }
 
-  /** Makes `data` chunk `seq` of a file, releasing the chunk it replaces. */
-  private storeChunkAt(layer: LayerKey, path: WorkspacePath, seq: number, hash: Sha256, data: Uint8Array): void {
-    const existing = this.chunkHashAt(layer, path, seq);
-    if (existing.kind === 'Some') {
-      if (existing.value === hash) return;
-      this.releaseChunk(existing.value);
-    }
-    this.putChunk(hash, data);
-    this.setChunkRow(layer, path, seq, hash);
+  private dropChunkRow(layer: LayerKey | typeof STAGING, path: WorkspacePath, row: ChunkRow): void {
+    this.chunks.release(row.hash);
+    this.sql('DELETE FROM file_chunks WHERE layer_id = ? AND path = ? AND start = ?').run([layer, path, row.start]);
   }
 
-  /** Adds a reference to the chunk, storing its data if no file has it yet. */
-  private putChunk(hash: Sha256, data: Uint8Array): void {
-    if (this.sql('UPDATE chunks SET refcount = refcount + 1 WHERE hash = ?').run([hash]) === 1) return;
-    this.sql('INSERT INTO chunks (hash, data, refcount) VALUES (?, ?, 1)').run([hash, data]);
-  }
-
-  private retainChunk(hash: Sha256): void {
-    if (this.sql('UPDATE chunks SET refcount = refcount + 1 WHERE hash = ?').run([hash]) !== 1) {
-      throw corrupt(`chunk ${hash} is referenced but missing`);
-    }
-  }
-
-  /** Drops one reference. A chunk nothing refers to is deleted. */
-  private releaseChunk(hash: Sha256): void {
-    if (this.sql('DELETE FROM chunks WHERE hash = ? AND refcount = 1').run([hash]) === 1) {
-      this.cache.delete(hash);
-      return;
-    }
-    if (this.sql('UPDATE chunks SET refcount = refcount - 1 WHERE hash = ? AND refcount > 1').run([hash]) !== 1) {
-      throw corrupt(`chunk ${hash} is referenced but missing`);
+  /** Releases and deletes the rows of a file that start in `[from, to)`, a page at a time. */
+  private dropChunkRows(layer: LayerKey | typeof STAGING, path: WorkspacePath, from: number, to: number): void {
+    for (;;) {
+      const rows = this.sql(
+        `SELECT ${CHUNK_ROW_COLUMNS} FROM file_chunks WHERE layer_id = ? AND path = ? AND start >= ? AND start < ? ORDER BY start LIMIT ?`,
+      )
+        .all([layer, path, from, to, PAGE_ROWS])
+        .map((row) => chunkRowAt(row, 0));
+      for (const row of rows) this.dropChunkRow(layer, path, row);
+      if (rows.length < PAGE_ROWS) return;
     }
   }
 
   private releaseFileChunks(layer: LayerKey, path: WorkspacePath): void {
-    for (const hash of this.chunkHashes(layer, path)) this.releaseChunk(hash);
-    this.sql('DELETE FROM entry_chunks WHERE layer_id = ? AND path = ?').run([layer, path]);
+    this.dropChunkRows(layer, path, 0, Number.MAX_SAFE_INTEGER);
   }
 
-  private loadChunk(hash: Sha256): Uint8Array {
-    const cached = this.cache.get(hash);
-    if (cached.kind === 'Some') return cached.value;
-    const row = this.sql('SELECT data FROM chunks WHERE hash = ?').get([hash]);
-    if (row.kind === 'None') throw corrupt(`chunk ${hash} is referenced but missing`);
-    const data = blobAt(row.value, 0);
-    this.cache.put(hash, data);
-    return data;
+  /** Gives a file the chunks `plan` makes of its new content. */
+  private applyReplace(layer: LayerKey, path: WorkspacePath, plan: ReplacePlan): void {
+    // New chunks are referenced before old ones are released, so a chunk in both is never deleted and stored again.
+    for (const put of plan.put) this.chunks.put(put.row.hash, put.data);
+    for (const row of plan.drop) this.dropChunkRow(layer, path, row);
+    for (const put of plan.put) this.insertChunkRow(layer, path, put.row);
   }
 
-  /** The bytes of chunk `seq`: the page being written if there is one, else the stored chunk. */
-  private page(layer: LayerKey, path: WorkspacePath, seq: number): Uint8Array {
-    if (this.dirty.size > 0) {
-      const pending = this.dirty.get(dirtyKey(layer, path, seq));
-      if (pending !== undefined) return pending.data;
+  /**
+   * Bytes `[offset, offset + length)` of a file as written: its stored chunks,
+   * zeros where none is, and over them `runs`, the bytes waiting to be chunked.
+   */
+  private composeBytes(layer: LayerKey, path: WorkspacePath, runs: readonly Run[], offset: number, length: number): Uint8Array {
+    const out = new Uint8Array(length);
+    if (length === 0) return out;
+    // No chunk is longer than the maximum, so the one that holds `offset` starts after `offset - maxBytes`.
+    const rows = this.sql(
+      `SELECT ${CHUNK_ROW_COLUMNS} FROM file_chunks WHERE layer_id = ? AND path = ? AND start > ? AND start < ? ORDER BY start`,
+    )
+      .all([layer, path, offset - this.chunking.maxBytes, offset + length])
+      .map((row) => chunkRowAt(row, 0));
+    for (const segment of planRead(rows, offset, length)) {
+      const data = this.chunks.load(segment.row.hash);
+      if (data.length !== segment.row.length) throw corrupt(`a chunk of ${path} is not as long as its row says`);
+      out.set(data.subarray(segment.chunkOffset, segment.chunkOffset + segment.length), segment.outOffset);
     }
-    const hash = this.chunkHashAt(layer, path, seq);
-    if (hash.kind === 'None') throw corrupt(`${path} has no chunk ${seq}`);
-    return this.loadChunk(hash.value);
-  }
-
-  private readBytes(layer: LayerKey, path: WorkspacePath, size: number, offset: number, length: number): Uint8Array {
-    const plan = planRead(size, offset, length);
-    const out = new Uint8Array(plan.length);
-    for (const segment of plan.segments) {
-      const page = this.page(layer, path, segment.seq);
-      const end = segment.chunkOffset + segment.length;
-      if (page.length < end) throw corrupt(`chunk ${segment.seq} of ${path} is shorter than the file says`);
-      out.set(page.subarray(segment.chunkOffset, end), segment.outOffset);
-    }
+    overlay(runs, offset, out);
     return out;
   }
 
-  /** Streams a file's stored chunks in order. Only for use when no page is being written. */
+  private readBytes(layer: LayerKey, path: WorkspacePath, size: number, offset: number, length: number): Uint8Array {
+    const from = Math.min(offset, size);
+    const waiting = this.pending.get(layer, path);
+    return this.composeBytes(layer, path, waiting === undefined ? [] : waiting.runs, from, Math.min(length, size - from));
+  }
+
+  /** Streams a file's stored chunks in order. Only for use when nothing waits to be chunked. */
   private eachChunk(
     layer: LayerKey,
     path: WorkspacePath,
     size: number,
-    visit: (chunk: Uint8Array, seq: number) => 'Continue' | 'Stop',
+    visit: (chunk: Uint8Array, start: number) => 'Continue' | 'Stop',
   ): void {
-    if (this.dirty.size > 0) throw new Error('stored chunks streamed while pages are unwritten');
-    const hashes = this.chunkHashes(layer, path);
-    if (hashes.length !== chunkCount(size)) throw corrupt(`${path} has ${hashes.length} chunks for ${size} bytes`);
-    for (const [seq, hash] of hashes.entries()) {
-      const data = this.loadChunk(hash);
-      if (data.length !== chunkLength(size, seq)) throw corrupt(`chunk ${seq} of ${path} has the wrong length`);
-      if (visit(data, seq) === 'Stop') return;
+    if (this.pending.size > 0) throw new Error('stored chunks streamed while writes wait to be chunked');
+    let expected = 0;
+    for (;;) {
+      const rows = this.sql(
+        `SELECT ${CHUNK_ROW_COLUMNS} FROM file_chunks WHERE layer_id = ? AND path = ? AND start >= ? ORDER BY start LIMIT ?`,
+      )
+        .all([layer, path, expected, PAGE_ROWS])
+        .map((row) => chunkRowAt(row, 0));
+      for (const row of rows) {
+        if (row.start !== expected) throw corrupt(`${path} has no chunk at ${expected}`);
+        const data = this.chunks.load(row.hash);
+        if (data.length !== row.length) throw corrupt(`the chunk of ${path} at ${row.start} is not as long as its row says`);
+        if (visit(data, row.start) === 'Stop') return;
+        expected += row.length;
+      }
+      if (rows.length < PAGE_ROWS) break;
     }
+    if (expected !== size) throw corrupt(`${path} has chunks for ${expected} bytes and holds ${size}`);
   }
 
   private countLines(layer: LayerKey, path: WorkspacePath, size: number): number {
@@ -1806,97 +1836,88 @@ export class WorkspaceFs {
     return lineTotal(scan);
   }
 
-  private applyResize(layer: LayerKey, path: WorkspacePath, ops: readonly ResizeOp[]): void {
-    for (const op of ops) {
-      switch (op.kind) {
-        case 'DropFrom': {
-          const rows = this.sql('SELECT hash FROM entry_chunks WHERE layer_id = ? AND path = ? AND seq >= ?').all([
-            layer,
-            path,
-            op.seq,
-          ]);
-          for (const row of rows) this.releaseChunk(hashAt(row, 0));
-          this.sql('DELETE FROM entry_chunks WHERE layer_id = ? AND path = ? AND seq >= ?').run([layer, path, op.seq]);
-          break;
-        }
-        case 'Trim':
-          this.dirtyPage(layer, path, op.seq, 'Existing').data.fill(0, op.length);
-          break;
-        case 'Pad':
-          this.dirtyPage(layer, path, op.seq, 'Existing');
-          break;
-        case 'ZeroChunks': {
-          const hash = this.zeroChunkHash();
-          for (let seq = op.from; seq < op.to; seq++) {
-            if (this.sql('UPDATE chunks SET refcount = refcount + 1 WHERE hash = ?').run([hash]) !== 1) {
-              this.sql('INSERT INTO chunks (hash, data, refcount) VALUES (?, ?, 1)').run([
-                hash,
-                new Uint8Array(CHUNK_SIZE),
-              ]);
-            }
-            this.setChunkRow(layer, path, seq, hash);
-          }
-          break;
-        }
-        case 'ZeroTail':
-          this.dirtyPage(layer, path, op.seq, 'Zero');
-          break;
-        default:
-          absurd(op);
-      }
+  /**
+   * Cuts a file's chunks at `size`, which is less than it holds. What is left
+   * of the chunk the cut falls in is one chunk: a cut depends only on the
+   * bytes before it, and none fell inside that chunk.
+   */
+  private shrinkChunks(layer: LayerKey, path: WorkspacePath, size: number): void {
+    const cut = size === 0 ? none : this.chunkRowBefore(layer, path, size - 1);
+    this.dropChunkRows(layer, path, size, Number.MAX_SAFE_INTEGER);
+    if (cut.kind === 'None' || cut.value.start + cut.value.length <= size) return;
+    const row = cut.value;
+    const kept = this.chunks.load(row.hash).slice(0, size - row.start);
+    const hash = hashBytes(kept);
+    this.chunks.put(hash, kept);
+    this.dropChunkRow(layer, path, row);
+    this.insertChunkRow(layer, path, { start: row.start, length: kept.length, hash });
+  }
+
+  // ------------------------------------------------- writes waiting to be chunked
+
+  /** Holds bytes written at `offset` until they are chunked with the rest of what waits. */
+  private hold(layer: LayerKey, path: WorkspacePath, offset: number, data: Uint8Array): void {
+    if (data.length > this.pendingBudget / 2) {
+      // Too large to wait: what waits goes first, then this, chunked from the caller's bytes.
+      this.flushPending();
+      this.flushFile(layer, path, [{ start: offset, length: data.length, buffer: data }]);
+      return;
     }
+    this.pending.add(layer, path, offset, data);
+    if (this.pending.bytes > this.pendingBudget) this.flushPending();
+    else this.repin();
   }
 
-  private zeroChunkHash(): Sha256 {
-    if (this.zeroHash.kind === 'Some') return this.zeroHash.value;
-    const hash = hashBytes(new Uint8Array(CHUNK_SIZE));
-    this.zeroHash = some(hash);
-    return hash;
+  /** Counts what waits against the page cache's limit. */
+  private repin(): void {
+    const held = this.pending.bytes;
+    if (held > this.pinned) this.cache.pin(held - this.pinned);
+    else this.cache.unpin(this.pinned - held);
+    this.pinned = held;
   }
 
-  // ---------------------------------------------------- pages being written
+  /**
+   * Chunks a file again around `runs`, the bytes written to it in place, and
+   * whatever it grew by. Rows are changed only once the new chunks are known.
+   */
+  private flushFile(layer: LayerKey, path: WorkspacePath, runs: readonly Run[]): void {
+    const row = this.sql(`SELECT size FROM entries WHERE layer_id = ? AND path = ? AND deleted = 0 AND kind = 'File'`).get([
+      layer,
+      path,
+    ]);
+    if (row.kind === 'None') throw new Error(`writes to ${path} wait to be chunked but the file is gone`);
+    const size = intAt(row.value, 0);
+    const last = this.lastChunkRow(layer, path);
+    const covered = last.kind === 'Some' ? last.value.start + last.value.length : 0;
+    if (covered > size) throw new Error(`${path} has chunks past its end`);
+    const dirty = joinSpans([...runSpans(runs), { start: covered, end: size }]);
+    const emitted: ChunkRow[] = [];
+    const replaced: readonly Span[] = rechunk(this.chunking, size, dirty, {
+      chunkStart: (position) => {
+        const found = this.chunkRowBefore(layer, path, position);
+        return found.kind === 'Some' ? found.value.start : 0;
+      },
+      isChunkStart: (position) =>
+        this.sql('SELECT 1 FROM file_chunks WHERE layer_id = ? AND path = ? AND start = ?').get([layer, path, position]).kind === 'Some',
+      bytes: (position, length) => this.composeBytes(layer, path, runs, position, length),
+      emit: (start, data) => {
+        const hash = hashBytes(data);
+        this.chunks.put(hash, data);
+        emitted.push({ start, length: data.length, hash });
+      },
+    });
+    for (const span of replaced) this.dropChunkRows(layer, path, span.start, span.end);
+    for (const chunk of emitted) this.insertChunkRow(layer, path, chunk);
+  }
 
-  private dirtyPage(layer: LayerKey, path: WorkspacePath, seq: number, base: 'Existing' | 'Zero'): DirtyPage {
-    const key = dirtyKey(layer, path, seq);
-    const pending = this.dirty.get(key);
-    if (pending !== undefined) return pending;
-    while (this.dirty.size >= this.maxDirtyPages) {
-      const oldest = this.dirty.values().next();
-      if (oldest.done === true) break;
-      this.flushPage(oldest.value);
+  /** Chunks everything that waits, so the stored chunk lists are complete. */
+  private flushPending(): void {
+    if (this.pending.size === 0) return;
+    for (const file of this.pending.all()) {
+      const taken = this.pending.take(file.layer, file.path);
+      if (taken.file !== undefined) this.flushFile(file.layer, file.path, taken.file.runs);
     }
-    const data = new Uint8Array(CHUNK_SIZE);
-    if (base === 'Existing') {
-      const hash = this.chunkHashAt(layer, path, seq);
-      if (hash.kind === 'None') throw corrupt(`${path} has no chunk ${seq}`);
-      data.set(this.loadChunk(hash.value));
-    }
-    const page: DirtyPage = { layer, path, seq, data };
-    this.cache.pin(CHUNK_SIZE);
-    this.dirty.set(key, page);
-    return page;
-  }
-
-  private flushPage(page: DirtyPage): void {
-    const { layer, path, seq } = page;
-    this.dirty.delete(dirtyKey(layer, path, seq));
-    this.cache.unpin(CHUNK_SIZE);
-    const row = this.sql(
-      `SELECT size FROM entries WHERE layer_id = ? AND path = ? AND deleted = 0 AND kind = 'File'`,
-    ).get([layer, path]);
-    if (row.kind === 'None') throw new Error(`a page of ${path} is unwritten but the file is gone`);
-    const length = chunkLength(intAt(row.value, 0), seq);
-    if (length === 0) throw new Error(`a page of ${path} is unwritten beyond the end of the file`);
-    const bytes = length === CHUNK_SIZE ? page.data : page.data.slice(0, length);
-    const hash = hashBytes(bytes);
-    this.storeChunkAt(layer, path, seq, hash, bytes);
-    this.cache.put(hash, bytes);
-  }
-
-  /** Writes out every page being written, so the stored chunk lists are complete. */
-  private flushDirty(): void {
-    if (this.dirty.size === 0) return;
-    for (const page of [...this.dirty.values()]) this.flushPage(page);
+    this.repin();
   }
 
   // ------------------------------------------------------- shared working tree
@@ -1938,6 +1959,86 @@ export class WorkspaceFs {
   private renameLayer(from: string, to: string): void {
     this.sql('UPDATE layers SET public_id = ? WHERE public_id = ?').run([to, from]);
     this.chains.clear();
+  }
+
+  // -------------------------------------------------------------- compaction
+
+  /**
+   * Merges away the snapshots of `layer`'s chain that `retention` no longer
+   * keeps (6.3), as one transaction recorded under `key`: asked again, after
+   * a crash or not, it is done once (O4). A crash before it commits leaves
+   * the snapshot taken and nothing merged, and asking again does the merging.
+   */
+  private compact(key: string, layer: LayerId, retention: Retention): void {
+    this.flushPending();
+    try {
+      this.store.transaction<true>(() => {
+        if (this.sql('SELECT 1 FROM compactions WHERE key = ?').get([key]).kind === 'Some') return { kind: 'Commit', value: true };
+        let merged = 0;
+        for (;;) {
+          const chain = this.chainOf(layer);
+          if (!chain.ok) throw new Error(`the layer ${layer} that was just snapshotted is gone`);
+          const points = this.snapshotPoints(chain.value);
+          let next = nextThinning(points, retention);
+          if (next.kind === 'None') next = nextBySize(points, this.heldByPoints(chain.value), retention);
+          if (next.kind === 'None') break;
+          const index = chain.value.keys.indexOf(next.value.key);
+          const child = chain.value.keys[index - 1];
+          if (index < 1 || child === undefined) throw new Error('a snapshot to merge has no layer above it');
+          this.squash(child, next.value.key, 'Retention');
+          merged++;
+        }
+        this.sql('INSERT INTO compactions (key, merged) VALUES (?, ?)').run([key, merged]);
+        return { kind: 'Commit', value: true };
+      });
+    } finally {
+      this.chains.clear();
+    }
+    this.store.commit();
+  }
+
+  /** The snapshots of a chain, oldest first: its sealed layers below the top, the base excepted. */
+  private snapshotPoints(chain: Chain): readonly SnapshotPoint[] {
+    const points: SnapshotPoint[] = [];
+    for (let index = chain.keys.length - 2; index >= 1; index--) {
+      const key = chain.keys[index];
+      const child = chain.keys[index - 1];
+      if (key === undefined || child === undefined) continue;
+      const above = this.layerByKey(child);
+      const children = this.sql('SELECT COUNT(*) FROM layers WHERE parent_id = ?').get([key]);
+      const only = children.kind === 'Some' && intAt(children.value, 0) === 1;
+      points.push({ key, takenAt: above.createdAt, mergeable: only && above.sealed });
+    }
+    return points;
+  }
+
+  /** What the snapshots of a chain hold together beyond the base. */
+  private heldByPoints(chain: Chain): number {
+    let total = 0;
+    for (let index = chain.keys.length - 2; index >= 1; index--) total += this.heldBeyond(chain.keys.slice(index));
+    return total;
+  }
+
+  /**
+   * The bytes of the distinct chunks that the first of `keys` refers to and
+   * none of the rest, its ancestors, does: what keeping that layer costs.
+   */
+  private heldBeyond(keys: readonly LayerKey[]): number {
+    const [layer, ...ancestors] = keys;
+    if (layer === undefined) return 0;
+    const below = ancestors.length === 0 ? '' : `AND NOT EXISTS (SELECT 1 FROM file_chunks AS a WHERE a.hash = f.hash AND a.layer_id IN (${ancestors.map(() => '?').join(', ')}))`;
+    const row = this.sql(
+      `SELECT COALESCE(SUM(length), 0) FROM (SELECT DISTINCT f.hash, f.length FROM file_chunks AS f WHERE f.layer_id = ? ${below})`,
+    ).get([layer, ...ancestors]);
+    return row.kind === 'Some' ? intAt(row.value, 0) : 0;
+  }
+
+  private snapshotState(id: LayerId): SnapshotState {
+    const chain = this.chainOf(id);
+    if (chain.ok) return { kind: 'Held', bytes: this.heldBeyond(chain.value.keys) };
+    const merged = this.sql('SELECT cause FROM merged_layers WHERE public_id = ?').get([id]);
+    if (merged.kind === 'None') return { kind: 'Gone' };
+    return textAt(merged.value, 0) === 'Retention' ? { kind: 'Compacted' } : { kind: 'Merged' };
   }
 
   // ------------------------------------------------------------------ layers
@@ -2023,7 +2124,7 @@ export class WorkspaceFs {
       case 'Fits':
         return ok(id);
       case 'Squash':
-        for (const merge of plan.merges) this.squash(merge.upper, merge.lower);
+        for (const merge of plan.merges) this.squash(merge.upper, merge.lower, 'Depth');
         return ok(id);
       case 'Blocked':
         // Every layer that could be merged away is one that other layers fork from.
@@ -2038,8 +2139,10 @@ export class WorkspaceFs {
    * down, which costs what `upper` changed and not what `lower` holds (S5);
    * the merged layer then answers to the id of `upper`, whose content it has.
    */
-  private squash(upper: LayerKey, lower: LayerKey): void {
+  private squash(upper: LayerKey, lower: LayerKey, cause: 'Retention' | 'Depth'): void {
     const upperRow = this.layerByKey(upper);
+    // The id of `lower` is no more: a turn whose snapshot it was says why it cannot be gone back to.
+    this.sql('INSERT OR REPLACE INTO merged_layers (public_id, cause) VALUES (?, ?)').run([this.layerByKey(lower).id, cause]);
     const lowerIsRoot = this.layerByKey(lower).parent.kind === 'None';
     for (;;) {
       const rows = this.sql(`SELECT ${ENTRY_COLUMNS} FROM entries WHERE layer_id = ? ORDER BY path LIMIT ?`)
@@ -2054,7 +2157,7 @@ export class WorkspaceFs {
           this.sql('DELETE FROM entries WHERE layer_id = ? AND path = ?').run([upper, row.path]);
         } else {
           this.sql('UPDATE entries SET layer_id = ? WHERE layer_id = ? AND path = ?').run([lower, upper, row.path]);
-          this.sql('UPDATE entry_chunks SET layer_id = ? WHERE layer_id = ? AND path = ?').run([
+          this.sql('UPDATE file_chunks SET layer_id = ? WHERE layer_id = ? AND path = ?').run([
             lower,
             upper,
             row.path,
@@ -2076,20 +2179,20 @@ export class WorkspaceFs {
 
   private dropLayer(key: LayerKey): void {
     let afterPath = '';
-    let afterSeq = -1;
+    let afterStart = -1;
     for (;;) {
       const rows = this.sql(
-        `SELECT path, seq, hash FROM entry_chunks
-         WHERE layer_id = ? AND (path, seq) > (?, ?) ORDER BY path, seq LIMIT ?`,
-      ).all([key, afterPath, afterSeq, PAGE_ROWS]);
+        `SELECT path, start, hash FROM file_chunks
+         WHERE layer_id = ? AND (path, start) > (?, ?) ORDER BY path, start LIMIT ?`,
+      ).all([key, afterPath, afterStart, PAGE_ROWS]);
       for (const row of rows) {
-        this.releaseChunk(hashAt(row, 2));
+        this.chunks.release(hashAt(row, 2));
         afterPath = textAt(row, 0);
-        afterSeq = intAt(row, 1);
+        afterStart = intAt(row, 1);
       }
       if (rows.length < PAGE_ROWS) break;
     }
-    this.sql('DELETE FROM entry_chunks WHERE layer_id = ?').run([key]);
+    this.sql('DELETE FROM file_chunks WHERE layer_id = ?').run([key]);
     this.sql('DELETE FROM entries WHERE layer_id = ?').run([key]);
     this.sql('DELETE FROM layers WHERE id = ?').run([key]);
     this.chains.clear();

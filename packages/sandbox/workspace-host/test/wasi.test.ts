@@ -47,6 +47,7 @@ function tree(): Tree {
     pageCacheBytes: 2 * 1024 * 1024,
     maxFileBytes: 64 * 1024 * 1024,
     maxLayerDepth: 8,
+    chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
   });
   const view = fs.view(root);
   return {

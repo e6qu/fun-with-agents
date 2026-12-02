@@ -30,6 +30,7 @@ const { fs, root } = WorkspaceFs.create({
   pageCacheBytes: 1024 * 1024,
   maxFileBytes: 64 * 1024 * 1024,
   maxLayerDepth: 8,
+  chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
 });
 
 fs.handle({ kind: 'Write', layer: root, path: path('/committed.txt'), content: textPayload('kept'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });

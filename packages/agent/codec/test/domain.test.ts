@@ -335,3 +335,24 @@ test('X16, 18.4, 30.1: what version 6 logged, a write with its read guard among 
     assert.equal(wire.upgradedEffectText(current), current, 'a current effect is left as it is');
   }
 });
+
+test('X16, 30.4: a checkpoint written at event version 5 loads with no turn snapshot taken yet, so Interval snapshots its next turn', () => {
+  const driver = session();
+  const checkpoint = driver.log.find((event) => event.kind === 'checkpoint');
+  assert.ok(checkpoint?.kind === 'checkpoint');
+  const current: { state: Record<string, unknown> } = JSON.parse(wire.agentEvent.encode(checkpoint));
+  const { turnSnapshotAt: _turnSnapshotAt, ...olderState } = current.state;
+  const older = JSON.stringify({ ...current, state: olderState });
+  const upgrade = (text: string): string => wire.upgradedEventText(text, 5);
+  const upgradedText = upgrade(older);
+  const fields: { state: Record<string, unknown> } = JSON.parse(upgradedText);
+  assert.equal(fields.state['turnSnapshotAt'], null, 'the upgrade writes the field');
+  const upgraded = parseJson(wire.agentEvent, upgradedText);
+  assert.ok(upgraded.ok && upgraded.value.kind === 'checkpoint');
+  assert.deepEqual(upgraded.value, { ...checkpoint, state: { ...checkpoint.state, turnSnapshotAt: { kind: 'None' } } });
+  // A snapshot time the checkpoint holds round-trips, and other events pass unchanged.
+  const taken = { ...checkpoint, state: { ...checkpoint.state, turnSnapshotAt: { kind: 'Some' as const, value: checkpoint.at } } };
+  assert.deepEqual(parseJson(wire.agentEvent, upgrade(wire.agentEvent.encode(taken))), { ok: true, value: taken });
+  const other = wire.agentEvent.encode(driver.log[0]!);
+  assert.equal(upgrade(other), other);
+});

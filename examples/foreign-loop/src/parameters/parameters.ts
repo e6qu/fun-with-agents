@@ -87,7 +87,8 @@ export function foreignLoopParameters(layer: string): AgentParameters {
     projectInstructions: [],
     memory: { kind: 'NoMemory' },
     // This host has no rewind, so its turns are not sealed.
-    turnSnapshots: 'Off',
+    turnSnapshots: { kind: 'Off' },
+    retention: { keepRecent: 8, olderEveryMs: 3_600_000, maxBytes: 1_073_741_824 },
     // Nothing is protected: no project paths, and no proposal checkout (18.4, 30.1).
     protection: { projectRoot: path('/workspace'), projectPaths: [], lineage: [ROLE.name], selfCheckout: { kind: 'None' } },
   };

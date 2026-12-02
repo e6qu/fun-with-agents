@@ -529,8 +529,13 @@ pure functions return the operations to execute; the shell executes them.
 - `layers(id, parent_id, sealed, label, created_at)`: a chain of copy-on-write layers.
 - `entries(layer_id, path, kind, mode, size, mtime, deleted)`: one row per path per layer;
   `deleted` marks a tombstone.
-- `entry_chunks(layer_id, path, seq, hash)`: ordered chunk list for a file.
-- `chunks(hash, data, refcount)`: content-addressed blocks of 256 KiB, deduplicated.
+- `file_chunks(layer_id, path, start, length, hash)`: a file's chunks, by the byte
+  each starts at.
+- `chunks(hash, data, refcount)`: content-addressed blocks, deduplicated; `refcount`
+  is how many `file_chunks` rows refer to the block.
+- `merged_layers(public_id, cause)`: the ids of snapshots merged away, and why
+  (`Retention` or `Depth`); `compactions(key, merged)`: each compaction done, under
+  its key (6.3).
 
 ### 6.2 Behaviour
 
@@ -544,7 +549,30 @@ pure functions return the operations to execute; the shell executes them.
 - **Fork** for a subagent opens a new layer on the parent's sealed layer. **Merge**
   applies the child's diff. A conflict with the parent's changes fails the merge and is
   reported; nothing is merged partially.
+- **Chunks are cut by content** (layout version 4). A gear hash rolls over a file's
+  bytes, as FastCDC's does, and a chunk ends where its high bits match a mask: none
+  is cut in the first `filesystem.chunking.minBytes`, a stricter mask applies up to
+  `averageBytes` and a looser one after, and a chunk is cut at `maxBytes` when the
+  mask never matches. The three are required settings, powers of two with
+  min < average < max, checked when the workspace is opened. The gear table is fixed
+  in the code, so the same bytes are cut the same way in every build and on every
+  host. A cut depends only on the bytes before it: an edit, even one that changes a
+  file's length, changes the chunks around it, and the rest stay shared with the
+  older layers. A file's content hash is SHA-256 over its chunk digests in order.
+  Written as built: a 1 MiB text file with one line in the middle made longer gives
+  a second snapshot 58,993 bytes of new chunks, where the fixed 256 KiB chunks of
+  layout 3 gave 524,272; for a 4 MiB file, 198,974 against 2,097,134 (the test
+  `6.2: a one-line edit ...` in `workspace-host/test/node.test.ts`).
+- **Older stores are chunked again, not refused.** A store of layout 3 (fixed 256
+  KiB chunks by number) is upgraded as it is opened, in one transaction: every file
+  is read, cut again, its content hash recomputed, and the old chunks released. A
+  store of layout 4 cut with other lengths than those configured is chunked again
+  the same way. A crash before the transaction commits leaves the old store as it
+  was, and the next open does it again.
 - **Reads and writes are streamed** by chunk. Memory holds only an LRU page cache.
+  Writes through the synchronous file interface are kept in memory until a
+  commit and are then cut into chunks around the bytes they touched; the page cache
+  must be at least four times `chunking.maxBytes`.
 - **Writes are transactional.** A commit happens at every tool return, at process exit,
   and before any host call leaves the sandbox.
 - **Everything is in SQLite.** A file too large for the store's limits fails to write.
@@ -559,6 +587,42 @@ pure functions return the operations to execute; the shell executes them.
   anything reads, so a kill loses nothing committed and keeps nothing that was
   not. The agent hears of a commit only after the platform has made it durable,
   since a Durable Object's messages wait for its writes.
+
+### 6.3 Retention and compaction
+
+Snapshots taken at every turn (30.4) would otherwise build up for as long as a
+session lasts. `project.retention` bounds them, and every field is required:
+
+- `keepRecent` (at least 1): the newest snapshots of a chain, kept as they are.
+- `olderEveryMs`: the older snapshots are thinned to at most one in each stretch of
+  this length, counted from the oldest kept.
+- `maxBytes`: while the snapshots of the chain hold more than this in all, the
+  oldest older one is merged.
+
+As built:
+
+- The snapshots of a chain are its sealed layers below the writable top; the base of
+  the chain is not one. A snapshot is merged into the layer above it, which then
+  shows what both held, so every later layer reads as before. The rows move down and
+  the chunks that only the merged layer referred to are released by refcount and
+  freed. A snapshot that another layer forks from, or whose layer above is still
+  writable, is never merged; the stretch starts again from it.
+- A turn's snapshot is asked for as `SnapshotRetained`, which carries the retention
+  settings. Once the snapshot is taken and committed, the workspace compacts the
+  chain as one transaction under the key `<snapshot key>:compact`: it merges,
+  thinning first and then by size, until neither bound is exceeded, and records the
+  key and the count merged in `compactions` in the same transaction. Asked again,
+  after a crash or not, the snapshot is answered as before and the compaction is
+  done only if its record is missing, so it is done once. Tests kill a process at
+  each step (snapshot committed, part way through the merges, record written but not
+  committed, committed) and check that asking again leaves the same snapshots, the
+  same files and refcounts that agree.
+- `filesystem.maxLayerDepth` stays the hard cap: a chain longer than it is squashed
+  as before, whatever retention keeps.
+- Each merged snapshot's id is kept in `merged_layers` with its cause. A
+  `DescribeSnapshots` request answers, for each layer asked about, `Held` with the
+  bytes its chunks hold beyond its ancestors', `Compacted` (merged by retention),
+  `Merged` (merged by the depth cap) or `Gone` (dropped by a rewind).
 
 ## 7. Executors
 
@@ -1343,6 +1407,11 @@ If any is false, work stops and the design is revised with the owner.
     is kept where no layer shows it until one transaction puts it in the place of the
     old. A kill leaves the old mounts or the new ones, and the next open finishes
     whichever step is missing.
+  - The hash the workspace gives a file depends on how it cuts content into chunks
+    (6.2), so the record keeps the chunking and one digest of every entry on both
+    mounts as installed. An open of the same build with the same chunking lists the
+    mounts and compares that digest, and the manifest's hash, with the record: when
+    they match, no file is hashed. Otherwise every file is compared, as above.
 - **`self` tools:** `describe`, `config`, `state`, `events(query)`, `metrics`,
   `traces`. They are ordinary effects answered with data.
 - **Host differences are explicit.** A runtime fact a host cannot provide is absent
@@ -3589,12 +3658,21 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
 
 ### 30.4 Rewind and goals
 
-- **Turns.** With `project.turnSnapshots` on (it is off in the shipped examples), each
-  turn of the root agent opens with a snapshot of its workspace, a `TurnSnapshot`
-  tool call the system makes (not the model). A turn's changes are the diff between its snapshot and the next turn's,
-  or the current layer for the last one. `fwa turns` lists the turns, each with its
-  time, its first message, what it changed and whether it was undone; `fwa turns
-  <n>` shows that turn's diff.
+- **Turns.** `project.turnSnapshots` says when a turn of the root agent opens with a
+  snapshot of its workspace, a `TurnSnapshot` tool call the system makes (not the
+  model): `{"kind": "Off"}` never (the shipped examples), `{"kind": "EachTurn"}` at
+  every turn, and `{"kind": "Interval", "minIntervalMs": n}` at a turn that opens at
+  least `n` ms after the last snapshot was taken. The interval is decided from the
+  log alone: the logged time of the message that opened the turn against the logged
+  time of the last `TurnSnapshot` call, both kept in the agent's state, never the
+  clock, so a replay makes the same decisions. A turn stopped by a bound before its
+  first model call takes no snapshot. A turn's changes are the diff between its
+  snapshot and the next snapshot, or the current layer for the last one; turns with
+  no snapshot of their own are counted in with the snapshotted turn before them.
+  `fwa turns` lists every turn, each with its time, its first message, its snapshot
+  (its size, or `no snapshot`, `compacted`, `merged`, `gone`), what it changed and
+  whether it was undone, then what the snapshots hold in all; `fwa turns <n>` shows
+  that turn's diff.
 - **Rewind.** `fwa rewind <n>` puts the session back to the start of turn `n`. The
   agent's layer is sealed first, so the undone turns can still be shown; then an own
   workspace forks a new layer from turn `n`'s snapshot, and a sandbox's shared
@@ -3615,9 +3693,11 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
   child writes into layers forked from its parent's and would go on from files that
   no longer exist. While a move runs, the main agent is held: a message sent then
   waits for it.
-- **Reach.** A turn can be rewound to while the workspace keeps its snapshot. Layers
-  past `filesystem.maxLayerDepth` are merged (6.2); a turn whose snapshot was merged
-  is listed with its changes not known and is refused with that reason.
+- **Reach.** A turn can be rewound to while the workspace holds its snapshot. A turn
+  with no snapshot is refused, naming the nearest kept turns before and after it
+  that have one. A turn whose snapshot was compacted under `project.retention` (6.3)
+  is listed as compacted, with its changes not known, and a rewind to it is refused
+  with that reason; one merged by `filesystem.maxLayerDepth` (6.2) likewise.
 - **The protocol.** The client protocol has `Turns`, `TurnDiff` and `Rewind` calls on
   the channel (the diff cut at 256 KiB, marked incomplete), answered with the same
   refusals. The UI shows the move as a notice.

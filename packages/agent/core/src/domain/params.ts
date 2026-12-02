@@ -8,7 +8,7 @@ import type { HookDefinition } from '../control/hooks.ts';
 import type { ModelRef } from '../agent/model.ts';
 import type { TaskInput } from '../agent/protocol.ts';
 import type { ToolDescriptor, ToolSourceStyle } from './tools.ts';
-import type { ProcessLimits } from './workspace.ts';
+import type { ProcessLimits, Retention } from './workspace.ts';
 import type { ProtectionParameters } from '../control/protected-zones.ts';
 import { WorkspacePath as WorkspacePathBrand } from '../base/brand.ts';
 import { err, none, ok, some } from '../base/result.ts';
@@ -197,10 +197,34 @@ export interface AgentParameters {
   readonly projectInstructions: readonly WorkspacePath[];
   /** The memory directory, whose index is read at the start of every epoch (C6). */
   readonly memory: MemorySetting;
-  /** `On`: a root agent seals its layer as each turn opens, so the user can rewind to that turn (30.4). */
-  readonly turnSnapshots: 'On' | 'Off';
+  /** When a root agent seals its layer as a turn opens, so the user can rewind to that turn (30.4). */
+  readonly turnSnapshots: TurnSnapshots;
+  /** How the workspace thins and bounds the turn snapshots it keeps (6.3). */
+  readonly retention: Retention;
   /** What no tool and no program of this agent may change, whatever its role's paths allow (18.4, 30.1). */
   readonly protection: ProtectionParameters;
+}
+
+/**
+ * Which turns are snapshotted as they open (30.4): none, every one, or a turn
+ * opened at least `minIntervalMs` after the last turn snapshot was asked for.
+ */
+export type TurnSnapshots = { readonly kind: 'Off' } | { readonly kind: 'EachTurn' } | { readonly kind: 'Interval'; readonly minIntervalMs: number };
+
+/**
+ * Whether the turn that opened at `turnOpenedAt` is snapshotted. Both times
+ * are logged ones, the turn's opening input and the last turn snapshot's call,
+ * so a replay of the log decides every turn as it was decided first (X16).
+ */
+export function turnSnapshotDue(mode: TurnSnapshots, turnOpenedAt: number, lastSnapshotAt: Option<number>): boolean {
+  switch (mode.kind) {
+    case 'Off':
+      return false;
+    case 'EachTurn':
+      return true;
+    case 'Interval':
+      return lastSnapshotAt.kind === 'None' || turnOpenedAt - lastSnapshotAt.value >= mode.minIntervalMs;
+  }
 }
 
 export function findRole(catalogue: readonly RoleDefinition[], name: RoleName): Option<RoleDefinition> {

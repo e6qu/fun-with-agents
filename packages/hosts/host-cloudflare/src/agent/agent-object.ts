@@ -175,6 +175,7 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
           pageCacheBytes: config.filesystem.pageCacheBytes,
           maxFileBytes: config.filesystem.maxFileBytes,
           maxLayerDepth: config.filesystem.maxLayerDepth,
+          chunking: config.filesystem.chunking,
           stackBytes: QUICKJS_STACK_BYTES,
           sitePackages: SITE_PACKAGES,
           workspaceMount: config.workingDirectory,

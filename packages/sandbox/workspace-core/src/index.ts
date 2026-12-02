@@ -2,6 +2,7 @@ export * from './paths/paths.ts';
 export * from './content/chunks.ts';
 export * from './layers/layers.ts';
 export * from './layers/diff.ts';
+export * from './layers/retention.ts';
 export * from './paths/glob.ts';
 export * from './content/grep.ts';
 export * from './content/edit.ts';

@@ -78,6 +78,7 @@ async function main(runtime: RealmRuntime): Promise<void> {
     pageCacheBytes: options.pageCacheBytes,
     maxFileBytes: options.maxFileBytes,
     maxLayerDepth: options.maxLayerDepth,
+    chunking: options.chunking,
   };
   let fs: WorkspaceFs;
   let root: LayerId;

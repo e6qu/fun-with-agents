@@ -11,16 +11,27 @@ import type { AgentEvent } from '../agent/events.ts';
 export type TurnEnd = { readonly kind: 'Sealed'; readonly layer: LayerId } | { readonly kind: 'Current' } | { readonly kind: 'Unknown'; readonly reason: string };
 
 export interface TurnRecord {
-  /** Counted from 1 in the order of the log; a turn keeps its number after a rewind. */
+  /** Counted from 1 in the order of the log, as the agent counts its user turns; a turn keeps its number after a rewind. */
   readonly turn: number;
   /** The input that opened the turn: a rewind to it cuts the conversation from here. */
   readonly fromSeq: EventSeq;
   readonly at: Millis;
   /** What opened it: the user's message, or the mail that opened it. */
   readonly opening: string;
-  /** The layer sealed as the turn opened, before anything in it wrote: what a rewind to it goes back to. */
+  /**
+   * The layer sealed as the turn opened, before anything in it wrote: what a
+   * rewind to it goes back to. None when no snapshot was taken (30.4): turn
+   * snapshots were off, the interval had not passed, or the snapshot failed.
+   */
   readonly start: Option<LayerId>;
+  /** Where the changes counted from `start` end. Only a turn with a start has one. */
   readonly end: TurnEnd;
+  /**
+   * The last turn those changes belong to. A turn that was not snapshotted
+   * is counted in with the snapshotted turn before it, so this is past `turn`
+   * when the turns after it have no snapshot of their own.
+   */
+  readonly through: number;
   /** `Undone` once a rewind went back to it or to a turn before it. */
   readonly state: 'Kept' | 'Undone';
 }
@@ -32,68 +43,95 @@ interface Building {
   opening: string;
   start: Option<LayerId>;
   end: TurnEnd | undefined;
+  through: number;
   state: 'Kept' | 'Undone';
 }
 
-interface Input {
-  readonly seq: EventSeq;
-  readonly at: Millis;
-  readonly text: string;
-}
-
 /**
- * Lists the turns of a root agent's log. A turn is known by the snapshot its
- * agent took as it opened (`System` purpose `TurnSnapshot`); a log written
- * with turn snapshots off has none.
+ * Lists every turn of a root agent's log. A turn opens as the agent's own
+ * reducer opens one: input that reaches the agent at rest, or the first
+ * message while a summary for a model change is written. Its snapshot is the
+ * `TurnSnapshot` call the agent made while the turn was the latest.
  */
 export function listTurns(events: readonly AgentEvent[]): readonly TurnRecord[] {
   const turns: Building[] = [];
-  // The first input since the agent last came to rest opened the turn that follows it.
-  let opening: Input | undefined;
-  let lastInput: Input | undefined;
+  // How the agent rests: `Idle` before its first turn, or how it last stopped. `Running` while a turn is open.
+  let rest: 'Idle' | 'Completed' | 'Stopped' | 'Running' = 'Idle';
+  // While a summary for a model change is written, the first message opens the next turn (8.6).
+  let switching = false;
+  // Input that came during a turn and no model request has shown yet.
+  let unseen = false;
   let snapshotting: Building | undefined;
   let awaitingEnd: Building | undefined;
   const endWith = (end: TurnEnd): void => {
-    if (awaitingEnd !== undefined && awaitingEnd.end === undefined) awaitingEnd.end = end;
+    if (awaitingEnd !== undefined && awaitingEnd.end === undefined) {
+      awaitingEnd.end = end;
+      awaitingEnd.through = turns.length - (end.kind === 'Sealed' && snapshotting !== undefined ? 1 : 0);
+    }
     awaitingEnd = undefined;
   };
-  const input = (event: AgentEvent, text: string): void => {
-    lastInput = { seq: event.seq, at: event.at, text };
-    if (opening === undefined) opening = lastInput;
+  const open = (event: AgentEvent, text: string): void => {
+    turns.push({ turn: turns.length + 1, fromSeq: event.seq, at: event.at, opening: text, start: none, end: undefined, through: turns.length + 1, state: 'Kept' });
+    rest = 'Running';
   };
   for (const event of events) {
     switch (event.kind) {
       case 'user_message':
-        input(event, event.text);
+        if (rest !== 'Running') {
+          open(event, event.text);
+          unseen = false;
+        } else if (switching && !unseen) {
+          open(event, event.text);
+          unseen = true;
+        } else {
+          unseen = true;
+        }
         break;
       case 'mail_in':
-        input(event, `mail from ${event.from}`);
+        if (rest === 'Idle' || rest === 'Completed') {
+          open(event, `mail from ${event.from}`);
+          unseen = false;
+        } else if (rest === 'Running') {
+          unseen = true;
+        }
+        break;
+      case 'model_call':
+        rest = 'Running';
+        if (event.purpose === 'Summary') {
+          switching = event.switchTo.kind === 'SwitchTo';
+        } else {
+          switching = false;
+          unseen = false;
+        }
+        break;
+      case 'epoch_start':
+        switching = false;
         break;
       case 'stopped':
-        opening = undefined;
+        rest = event.reason.kind === 'Completed' ? 'Completed' : 'Stopped';
+        switching = false;
+        unseen = false;
         break;
       case 'tool_call': {
         if (event.ref.kind !== 'System' || event.ref.purpose !== 'TurnSnapshot') break;
-        const from = opening ?? lastInput ?? { seq: event.seq, at: event.at, text: '' };
-        const turn: Building = { turn: turns.length + 1, fromSeq: from.seq, at: from.at, opening: from.text, start: none, end: undefined, state: 'Kept' };
-        turns.push(turn);
-        snapshotting = turn;
+        const latest = turns[turns.length - 1];
+        // A log that holds a snapshot before any turn opened is not one this reads; it is left out.
+        if (latest !== undefined && latest.start.kind === 'None') snapshotting = latest;
         break;
       }
       case 'layer_changed':
         if (snapshotting !== undefined && event.cause === 'Snapshot') {
-          snapshotting.start = some(event.sealed);
-          // The layer a turn opened on is where the turn before it ended.
+          // The layer a turn opened on is where the changes counted before it end.
           endWith({ kind: 'Sealed', layer: event.sealed });
+          snapshotting.start = some(event.sealed);
           awaitingEnd = snapshotting;
           snapshotting = undefined;
         }
         break;
       case 'tool_result':
         if (event.ref.kind === 'System' && event.ref.purpose === 'TurnSnapshot' && snapshotting !== undefined) {
-          // The snapshot failed: neither this turn's start nor the last one's end is known.
+          // The snapshot failed: the changes counted before it have no known end, and this turn no start.
           endWith({ kind: 'Unknown', reason: `the snapshot that opened turn ${snapshotting.turn} failed` });
-          awaitingEnd = snapshotting;
           snapshotting = undefined;
         }
         break;
@@ -114,9 +152,28 @@ export function listTurns(events: readonly AgentEvent[]): readonly TurnRecord[] 
     at: turn.at,
     opening: turn.opening,
     start: turn.start,
-    end: turn.end ?? (turn === awaitingEnd ? { kind: 'Current' } : { kind: 'Unknown', reason: 'its end was not recorded' }),
+    end: endOf(turn, awaitingEnd),
+    through: turn === awaitingEnd && turn.end === undefined ? turns.length : turn.through,
     state: turn.state,
   }));
+}
+
+function endOf(turn: Building, awaitingEnd: Building | undefined): TurnEnd {
+  if (turn.end !== undefined) return turn.end;
+  if (turn.start.kind === 'None') return { kind: 'Unknown', reason: 'no snapshot was taken as it opened' };
+  return turn === awaitingEnd ? { kind: 'Current' } : { kind: 'Unknown', reason: 'its end was not recorded' };
+}
+
+/** The turns nearest `turn`, one before and one after, that have a snapshot to go back to and were not undone. */
+export function nearestRewindable(turns: readonly TurnRecord[], turn: number, usable: (record: TurnRecord) => boolean): { readonly before: Option<number>; readonly after: Option<number> } {
+  let before: Option<number> = none;
+  let after: Option<number> = none;
+  for (const record of turns) {
+    if (record.state !== 'Kept' || record.start.kind === 'None' || !usable(record)) continue;
+    if (record.turn < turn) before = some(record.turn);
+    if (record.turn > turn && after.kind === 'None') after = some(record.turn);
+  }
+  return { before, after };
 }
 
 /** The latest import the log records (30.1): what `fwa diff` and `fwa export` compare against. */

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Millis, WorkspacePath, hashText } from '@fwa/core';
+import { Millis, WorkspacePath, hashText, none, some } from '@fwa/core';
 import type { Sha256 } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import { buildManifest, checkMount, replacedBuild, selfEventCodec, selfManifestCodec } from '../src/index.ts';
+import { buildManifest, checkMount, mountDigest, replacedBuild, selfEventCodec, selfManifestCodec } from '../src/index.ts';
 import type { MountEntry, SelfInstalled } from '../src/index.ts';
+
+const CHUNKING = { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 };
 
 function path(text: string): WorkspacePath {
   if (WorkspacePath.is(text)) return text;
@@ -31,6 +33,24 @@ test('X2: a different manifest is another build, and what lies beside it is not 
 
 test('X2: the same manifest with the same content beside it is intact, in whatever order it is listed', () => {
   assert.deepEqual(checkMount(MANIFEST, expected, [...expected].reverse()), { kind: 'Intact' });
+});
+
+test('X2, 6.2: the digest of a mount is the same in whatever order it is listed, and differs whenever checkMount would find a difference', () => {
+  const digest = mountDigest(expected);
+  assert.equal(mountDigest([...expected].reverse()), digest);
+  const [first, ...rest] = expected;
+  assert.ok(first !== undefined);
+  const others = [
+    rest,
+    [...expected, file('/self/src/extra.ts', 'not ours')],
+    [...rest, file('/self/runtime', 'a file where a directory belongs')],
+    expected.map((entry) => (entry.path === '/self/src/a.ts' ? file('/self/src/a.ts', 'a, edited') : entry)),
+    expected.map((entry) => (entry.path === '/self/src/a.ts' ? file('/self/src/a2.ts', 'a') : entry)),
+  ];
+  for (const other of others) {
+    assert.notEqual(checkMount(MANIFEST, expected, other).kind, 'Intact');
+    assert.notEqual(mountDigest(other), digest, JSON.stringify(other));
+  }
 });
 
 test('X2: the same manifest with different content beside it is altered, and every difference is named', () => {
@@ -82,10 +102,16 @@ test('X2: the record of an installation reads back as it was written', () => {
   assert.ok(Millis.is(at));
   const source: Sha256 = hashText('source');
   const events: SelfInstalled[] = [
-    { kind: 'self_installed', seq: 0, at, build: { identity, source, manifest: hashText('m0'), stored: hashText('s0') }, replaced: { kind: 'Nothing' } },
-    { kind: 'self_installed', seq: 1, at, build: { identity: { ...identity, commit: 'def456' }, source, manifest: hashText('m1'), stored: hashText('s1') }, replaced: { kind: 'Build', identity, source } },
-    { kind: 'self_installed', seq: 2, at, build: { identity, source, manifest: hashText('m2'), stored: hashText('s2') }, replaced: { kind: 'UnreadableManifest' } },
-    { kind: 'self_installed', seq: 3, at, build: { identity, source, manifest: hashText('m3'), stored: hashText('s3') }, replaced: { kind: 'Unknown' } },
+    { kind: 'self_installed', seq: 0, at, build: { identity, source, manifest: hashText('m0'), stored: hashText('s0'), chunking: some(CHUNKING), mounts: some(hashText('d0')) }, replaced: { kind: 'Nothing' } },
+    {
+      kind: 'self_installed',
+      seq: 1,
+      at,
+      build: { identity: { ...identity, commit: 'def456' }, source, manifest: hashText('m1'), stored: hashText('s1'), chunking: some(CHUNKING), mounts: some(hashText('d1')) },
+      replaced: { kind: 'Build', identity, source },
+    },
+    { kind: 'self_installed', seq: 2, at, build: { identity, source, manifest: hashText('m2'), stored: hashText('s2'), chunking: none, mounts: none }, replaced: { kind: 'UnreadableManifest' } },
+    { kind: 'self_installed', seq: 3, at, build: { identity, source, manifest: hashText('m3'), stored: hashText('s3'), chunking: none, mounts: none }, replaced: { kind: 'Unknown' } },
   ];
   for (const event of events) {
     const parsed = parseJson(selfEventCodec, selfEventCodec.encode(event));
@@ -93,4 +119,13 @@ test('X2: the record of an installation reads back as it was written', () => {
     assert.deepEqual(parsed.value, event);
   }
   assert.equal(parseJson(selfEventCodec, '{"kind":"self_installed","seq":0}').ok, false);
+});
+
+test('X2, 6.2: a record made before chunks were cut by their content reads with no chunking, so its hash is worked out again', () => {
+  const at = 1_800_000_000_000;
+  assert.ok(Millis.is(at));
+  const event: SelfInstalled = { kind: 'self_installed', seq: 0, at, build: { identity, source: hashText('source'), manifest: hashText('m'), stored: hashText('s'), chunking: none, mounts: none }, replaced: { kind: 'Nothing' } };
+  const older = selfEventCodec.encode(event).replace(',"chunking":null', '').replace(',"mounts":null', '');
+  assert.ok(!older.includes('chunking') && !older.includes('mounts'));
+  assert.deepEqual(parseJson(selfEventCodec, older), { ok: true, value: event });
 });

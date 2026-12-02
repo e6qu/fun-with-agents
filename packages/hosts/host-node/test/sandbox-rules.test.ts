@@ -43,11 +43,22 @@ test('programs of several sessions run in turn, one session after another, each 
 test('a sandbox name is one directory name, and a session joins only a sandbox with its own realm settings (section 28)', () => {
   assert.equal(sandboxNameProblem('web-2.dev_1').kind, 'None');
   for (const bad of ['', '../up', 'a/b', '.hidden', 'x'.repeat(65), 'with space']) assert.equal(sandboxNameProblem(bad).kind, 'Some', bad);
-  const settings = { workingDirectory: '/workspace', maxFileBytes: 10, maxLayerDepth: 8, pageCacheBytes: 100, processKillGraceMs: 2_000 };
+  const settings = {
+    workingDirectory: '/workspace',
+    maxFileBytes: 10,
+    maxLayerDepth: 8,
+    pageCacheBytes: 100,
+    processKillGraceMs: 2_000,
+    chunking: { minBytes: 1_024, averageBytes: 4_096, maxBytes: 16_384 },
+  };
   assert.deepEqual(settingsDifferences(settings, settings), []);
   assert.deepEqual(settingsDifferences(settings, { ...settings, workingDirectory: '/work', maxLayerDepth: 4 }), [
     'workingDirectory is "/workspace" in the sandbox and "/work" in this session\'s configuration',
     'maxLayerDepth is 8 in the sandbox and 4 in this session\'s configuration',
+  ]);
+  // A session that cut content into other chunks would store the shared tree differently (6.2).
+  assert.deepEqual(settingsDifferences(settings, { ...settings, chunking: { ...settings.chunking, averageBytes: 8_192 } }), [
+    'chunking.averageBytes is 4096 in the sandbox and 8192 in this session\'s configuration',
   ]);
 });
 
