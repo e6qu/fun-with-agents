@@ -217,7 +217,16 @@ function allowedIn(event: ProposalEvent, state: ProposalState): boolean {
     case 'EvaluationRead':
       return step === 'Review' && state.verdict.kind === 'None';
     case 'PullRequestRequested':
-      return step === 'Review' && state.pullRequest.kind === 'NotRequested' && state.verdict.kind === 'Some' && state.verdict.value.kind === 'Accepted';
+      // The whole gate again, not only the verdict: a shell that skipped `decideSubmission` cannot journal a
+      // request the gate would refuse (X13, X14, X15).
+      return (
+        step === 'Review' &&
+        state.pullRequest.kind === 'NotRequested' &&
+        state.verdict.kind === 'Some' &&
+        state.verdict.value.kind === 'Accepted' &&
+        state.trajectory.kind === 'Some' &&
+        decideSubmission(state, state.verdict.value, state.trajectory.value).kind === 'Submit'
+      );
     case 'PullRequestOpened':
       return state.pullRequest.kind === 'Requested';
     case 'Stopped':
