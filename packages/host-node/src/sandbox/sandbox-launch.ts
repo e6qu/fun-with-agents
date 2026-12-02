@@ -10,6 +10,7 @@ import { resolve } from 'node:path';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import { SOCKET_PATH_LIMIT, sandboxNameProblem } from './pure/sandbox-rules.ts';
 import type { SandboxSettings } from './pure/sandbox-rules.ts';
+import { processLockHeld } from './process-lock.ts';
 import { askSandbox, createAdvice } from './sandbox-client.ts';
 import type { NamedSandbox } from './sandbox-client.ts';
 import { sandboxPaths } from './sandbox-protocol.ts';
@@ -72,10 +73,14 @@ export async function startSandbox(host: RuntimeHost, sandbox: NamedSandbox, how
   const started = Date.now();
   const tail = (): string => readFileSync(paths.log, 'utf8').split('\n').slice(-6).join('\n');
   for (;;) {
-    if (exited !== undefined) throw new Error(`the process of sandbox "${sandbox.name}" ended as it started (${exited}). The end of ${paths.log}:\n${tail()}`);
+    if (exited !== undefined) {
+      // Another start won the race for the process lock: the sandbox runs, in that one's process.
+      if (processLockHeld(paths.lock)) throw new Error(`sandbox "${sandbox.name}" is already running: another process started it`);
+      throw new Error(`the process of sandbox "${sandbox.name}" ended as it started (${exited}). The end of ${paths.log}:\n${tail()}`);
+    }
     const status = await sandboxStatus(paths, 2_000);
     if (status !== undefined && status.realm === 'Running') return child;
-    // The process starts its realm before it answers anyone; stopped already, the realm could not start.
+    // The process starts its realm as soon as it listens, before it reads any request; stopped already, the realm could not start.
     if (status !== undefined && status.realm === 'Stopped') {
       child.kill('SIGKILL');
       throw new Error(`the realm of sandbox "${sandbox.name}" could not start. The end of ${paths.log}:\n${tail()}`);

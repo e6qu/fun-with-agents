@@ -58,6 +58,19 @@ export function keepRecord(store: Store, record: SelfRecord, limit: AutomaticLim
   });
 }
 
+/**
+ * Every record the store holds (18.1): how often each was seen, whether it was
+ * filed, and the record. One JSON text each, as `fwa records` prints them.
+ */
+export function recordReport(store: Store): readonly string[] {
+  const counts = readCounts(store);
+  const filed = filedIds(store);
+  return readRecords(store).map((record) => {
+    const seen = counts.find((entry) => entry.id === record.id);
+    return `{"seen":${String(seen === undefined ? 1 : seen.count)},"filed":${filed.includes(record.id) ? 'true' : 'false'},"record":${selfRecordCodec.encode(record)}}`;
+  });
+}
+
 /** The ids of the records already sent to the configured destination. */
 export function filedIds(store: Store): readonly string[] {
   return lines(store, FILED_KEY);

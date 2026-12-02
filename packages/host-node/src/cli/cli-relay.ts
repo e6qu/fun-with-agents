@@ -12,17 +12,8 @@ import { parseArgs } from 'node:util';
 import { environmentSecrets, fetchTransport, relayHandler } from '@fwa/egress';
 import { parseSessionConfig } from '../session/assemble-session.ts';
 import { startHttpServer } from '../server/server.ts';
+import { RELAY_USAGE, parsedArguments } from './usage.ts';
 import type { RunningServer } from '../server/server.ts';
-
-export const RELAY_USAGE = `also:
-  fwa relay --config <file> --listen <host>:<port> --token-env <variable>
-            --max-request-bytes <bytes> --max-concurrent <calls>
-
-\`relay\` is the egress proxy for an agent in a browser whose configuration
-says model access is "relay". It serves the app origin the configuration names
-and no other, and every call must present the token read from the environment
-variable named. The egress rules and the secrets are this process's own; a
-caller cannot send any.`;
 
 /** Every option is required; nothing has a default (principle 3). */
 export interface RelayStart {
@@ -62,26 +53,41 @@ export async function startRelay(options: RelayStart): Promise<RunningServer> {
 
 /** Runs `fwa relay` with the arguments after the command's name, until the process is told to end. Returns the exit code. */
 export async function relay(args: readonly string[]): Promise<number> {
-  const { values, positionals } = parseArgs({
-    args: [...args],
-    allowPositionals: true,
-    options: {
-      config: { type: 'string' },
-      listen: { type: 'string' },
-      'token-env': { type: 'string' },
-      'max-request-bytes': { type: 'string' },
-      'max-concurrent': { type: 'string' },
-    },
-  });
+  const parsed = parsedArguments(() =>
+    parseArgs({
+      args: [...args],
+      allowPositionals: true,
+      options: {
+        help: { type: 'boolean', short: 'h' },
+        config: { type: 'string' },
+        listen: { type: 'string' },
+        'token-env': { type: 'string' },
+        'max-request-bytes': { type: 'string' },
+        'max-concurrent': { type: 'string' },
+      },
+    }),
+  );
+  if (parsed.ok && (parsed.value.values.help === true || parsed.value.positionals[0] === 'help')) {
+    process.stdout.write(`${RELAY_USAGE}\n`);
+    return 0;
+  }
+  const refuse = (reason: string): number => {
+    process.stderr.write(`fwa relay: ${reason}\n\n${RELAY_USAGE}\n`);
+    return 2;
+  };
+  if (!parsed.ok) return refuse(parsed.error);
+  const { values, positionals } = parsed.value;
   const address = values.listen === undefined ? null : /^(.+):([0-9]{1,5})$/.exec(values.listen);
   const count = /^[1-9][0-9]{0,8}$/;
   const tokenEnv = values['token-env'];
   const maxRequestBytes = values['max-request-bytes'];
   const maxConcurrent = values['max-concurrent'];
-  if (positionals.length > 0 || values.config === undefined || address === null || tokenEnv === undefined || maxRequestBytes === undefined || !count.test(maxRequestBytes) || maxConcurrent === undefined || !count.test(maxConcurrent)) {
-    process.stderr.write(`${RELAY_USAGE}\n`);
-    return 2;
-  }
+  if (positionals.length > 0) return refuse(`it takes no arguments; it was given "${positionals.join(' ')}"`);
+  if (values.config === undefined) return refuse('it needs --config <file>');
+  if (address === null || Number(address[2]) > 65_535) return refuse('it needs --listen <host>:<port>');
+  if (tokenEnv === undefined) return refuse('it needs --token-env <variable>');
+  if (maxRequestBytes === undefined || !count.test(maxRequestBytes)) return refuse('it needs --max-request-bytes <bytes>, a whole number of at least 1');
+  if (maxConcurrent === undefined || !count.test(maxConcurrent)) return refuse('it needs --max-concurrent <calls>, a whole number of at least 1');
   const host = (address[1] ?? '').replace(/^\[(.*)\]$/, '$1');
   const token = process.env[tokenEnv];
   if (token === undefined || token === '') throw new Error(`the environment variable ${tokenEnv}, named by --token-env, is not set`);

@@ -14,7 +14,7 @@ import type { FsRequest } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { openNodeSession, openSqliteStore, readSelfLog, silentTelemetry } from '@fwa/host-node';
 import type { NodeSession, RuntimeHost } from '@fwa/host-node';
-import { agentProcess } from '@fwa/host-node/testing';
+import { agentProcess, letGoOfSessionDirectory } from '@fwa/host-node/testing';
 import type { ModelProvider } from '@fwa/runtime';
 import { selfManifestCodec } from '@fwa/self';
 import type { BuildRef, SelfInstalled, SelfManifest } from '@fwa/self';
@@ -379,6 +379,8 @@ test("X2: another build's /self and /tools are replaced with the running build's
 function openUntilKilled(directory: string, dieAt: 'replacing' | 'replaced'): string[] {
   const configFile = join(directory, 'config.json');
   writeFileSync(configFile, config);
+  // This process opened the session to make it; it is handed on, as the end of a process would hand it on.
+  letGoOfSessionDirectory(directory);
   const started = agentProcess(driver, [directory, configFile, dieAt], directory, configFile);
   const result = spawnSync(started.command, started.args, { encoding: 'utf8', timeout: 60_000 });
   assert.equal(result.signal, 'SIGKILL', `the driver should die by SIGKILL at ${dieAt}; stderr: ${result.stderr}`);

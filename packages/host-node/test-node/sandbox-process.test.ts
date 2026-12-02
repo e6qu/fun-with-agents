@@ -185,7 +185,9 @@ test('28: a second process for a sandbox ends while the first lives, even when t
         startSandbox(nodeHost(), sandbox, 'Attached').then((child) => {
           second = child;
         }),
-        /already has a process/,
+        // The second ends because the first holds the lock, and the start says that the sandbox runs, not that
+        // its own process ended as it started.
+        /sandbox "racing" is already running: another process started it/,
       );
       assert.equal(first.exitCode, null, 'the first process still runs');
     } finally {

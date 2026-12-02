@@ -12,47 +12,22 @@ import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { client, parseJson } from '@fwa/codec';
 import { decisionsReport, describeDecisionFailure, none, renderDecisionsReport, some, utf8Decode } from '@fwa/core';
-import type { AgentEvent, DecisionRecord, Option } from '@fwa/core';
+import type { AgentEvent, DecisionRecord, Option, StopReason } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
-import { SANDBOX_USAGE } from './sandbox-usage.ts';
+import { SANDBOX_USAGE, USAGE, parsedArguments } from './usage.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 import { configuredEvaluation } from '../evaluation/evaluators.ts';
 import type { HarnessLauncher } from '../evaluation/local.ts';
 import { parseSessionConfig } from '../session/assemble-session.ts';
+import { readSessionStore } from '../session/read-session.ts';
 import { openNodeSession, openNodeSessionInSandbox } from '../session/open-session.ts';
 import type { NodeSession, NodeSessionOptions } from '../session/open-session.ts';
 import type { NamedSandbox } from '../sandbox/sandbox-client.ts';
 import { lineTelemetry, silentTelemetry } from '../session/ports.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
-
-export const USAGE = `usage:
-  fwa run  --config <file> --dir <session directory> "<prompt>"
-  fwa chat --config <file> --dir <session directory>
-  fwa log  --config <file> --dir <session directory>
-  fwa record  --config <file> --dir <session directory> '<record as JSON>'
-  fwa records --config <file> --dir <session directory>
-  fwa decisions --config <file> --dir <session directory>
-
-Each takes --sandbox <name> --sandboxes <directory> (both, or neither) for a
-session whose programs run in a named sandbox, shared with the other sessions
-allocated to it; without them a session has a sandbox of its own. A session
-stays in the sandbox it was made in.
-
-\`record\` keeps a bug or an improvement candidate about the agent itself in the
-session, marked as a user's. The JSON is what the client protocol takes:
-  {"kind":"Bug","summary":"","expected":"","actual":"","severity":"low|medium|high","component":"","reproduction":""}
-  {"kind":"Improvement","summary":"","rationale":"","component":"","evidence":""}
-\`records\` prints what the session holds, one JSON line each. A record is data:
-the agent is never instructed by one.
-\`decisions\` prints what the session's log holds about its decision models
-(section 27 of the design): how often each decision point was asked, what was
-decided, what it cost, and how shadow answers compare with the judge's.
-
-Every option is required. Secrets are read from the environment variables the
-configuration names, by the egress proxy alone.`;
 
 /**
  * Whether this entry point can serve the session over HTTP (21.4). The entry
@@ -60,7 +35,7 @@ configuration names, by the egress proxy alone.`;
  */
 export type ServeCommand =
   | { readonly kind: 'NoServer' }
-  | { readonly kind: 'Serves'; readonly usage: string; readonly serve: (host: RuntimeHost, harness: HarnessLauncher, line: CommandLine) => Promise<number> };
+  | { readonly kind: 'Serves'; readonly usage: string; readonly serve: (host: RuntimeHost, harness: HarnessLauncher, line: ServeLine) => Promise<number> };
 
 function text(bytes: Uint8Array): string {
   const decoded = utf8Decode(bytes);
@@ -86,6 +61,26 @@ function describeDecision(record: DecisionRecord): string {
   return `? decision, ${what}, ${record.mode.kind === 'Shadow' ? 'shadow' : 'acting'}: ${came}`;
 }
 
+function describeStop(reason: StopReason): string {
+  switch (reason.kind) {
+    case 'LimitReached':
+      return `LimitReached (${reason.bound})`;
+    case 'Cancelled':
+      return `Cancelled (by ${reason.by})`;
+    case 'LoopDetected':
+      return `LoopDetected (${reason.pattern})`;
+    case 'HookFailed':
+      return `HookFailed (${reason.hook})`;
+    case 'Failed':
+    case 'CoreFault':
+    case 'RecoveryFailed':
+      return `${reason.kind} (${reason.detail})`;
+    case 'Completed':
+    case 'UserStopped':
+      return reason.kind;
+  }
+}
+
 function describe(event: AgentEvent): string | undefined {
   switch (event.kind) {
     case 'decision':
@@ -105,9 +100,15 @@ function describe(event: AgentEvent): string | undefined {
     case 'compaction':
       return `~ context compacted at ${event.contextTokens} tokens`;
     case 'error':
-      return `! error: ${event.error.kind}${event.error.kind === 'ModelFailed' && event.error.failure.kind === 'ProviderError' ? ` (${event.error.failure.status} ${event.error.failure.detail})` : ''}`;
+      return `! error: ${event.error.kind}${
+        event.error.kind === 'ModelFailed' && event.error.failure.kind === 'ProviderError'
+          ? ` (${event.error.failure.status} ${event.error.failure.detail})`
+          : event.error.kind === 'UnexpectedMessage'
+            ? ` (${event.error.detail})`
+            : ''
+      }`;
     case 'stopped':
-      return event.reason.kind === 'Completed' ? undefined : `! stopped: ${event.reason.kind}${'detail' in event.reason ? ` (${event.reason.detail})` : ''}`;
+      return event.reason.kind === 'Completed' ? undefined : `! stopped: ${describeStop(event.reason)}`;
     case 'sandbox_notice':
       return `# sandbox: ${event.text}`;
     default:
@@ -146,77 +147,188 @@ export async function openForCommandLine(
   return sandbox.kind === 'Some' ? openNodeSessionInSandbox(options, sandbox.value) : openNodeSession(options);
 }
 
-export interface CommandLine {
-  readonly command: string;
+type SessionCommand = 'run' | 'chat' | 'log' | 'record' | 'records' | 'decisions';
+
+interface LineBase {
   readonly config: string;
   readonly directory: string;
   /** The named sandbox the session is in, or none for a sandbox of its own (section 28). */
   readonly sandbox: Option<NamedSandbox>;
   readonly trace: boolean;
-  readonly rest: readonly string[];
-  /** The options of \`serve\`: what was given of them. */
-  readonly listen: Option<string>;
-  readonly tokenEnv: Option<string>;
-  readonly followQueue: Option<string>;
 }
 
-function given(value: string | undefined): Option<string> {
-  return value === undefined ? none : some(value);
+/** What `serve` is told on top of what every command is told, checked. */
+export interface ServeOptions {
+  /** As given: `<host>:<port>`. */
+  readonly listen: string;
+  /** The host to listen on, without the brackets an IPv6 address is given in. */
+  readonly host: string;
+  readonly port: number;
+  /** The environment variable that holds the token every client must present. */
+  readonly tokenEnv: string;
+  readonly followQueue: number;
 }
 
-/** This process's command line, or nothing when it is not one of the forms in the usage text. */
-export function parseCommandLine(): Option<CommandLine> {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      config: { type: 'string' },
-      dir: { type: 'string' },
-      sandbox: { type: 'string' },
-      sandboxes: { type: 'string' },
-      trace: { type: 'boolean' },
-      listen: { type: 'string' },
-      'token-env': { type: 'string' },
-      'follow-queue': { type: 'string' },
-    },
-  });
-  const [command, ...rest] = positionals;
-  if (command === undefined || values.config === undefined || values.dir === undefined || !['run', 'chat', 'log', 'serve', 'record', 'records', 'decisions'].includes(command)) return none;
+export type ServeLine = LineBase & { readonly command: 'serve'; readonly serve: ServeOptions };
+
+/** A command line in one of the forms of the usage text. `rest` is what follows the options: `run`'s prompt, `record`'s record. */
+export type CommandLine = ServeLine | (LineBase & { readonly command: SessionCommand; readonly rest: readonly string[] });
+
+/** What this process's command line asks for: one of the commands, the usage, or nothing it takes, and why. */
+export type CommandLineParse = { readonly kind: 'Help' } | { readonly kind: 'Wrong'; readonly reason: string } | { readonly kind: 'Line'; readonly line: CommandLine };
+
+const SESSION_COMMANDS: readonly SessionCommand[] = ['run', 'chat', 'log', 'record', 'records', 'decisions'];
+
+function sessionCommand(word: string): Option<SessionCommand> {
+  const found = SESSION_COMMANDS.find((command) => command === word);
+  return found === undefined ? none : some(found);
+}
+
+const COUNT = /^[1-9][0-9]{0,8}$/;
+
+function wrong(reason: string): CommandLineParse {
+  return { kind: 'Wrong', reason };
+}
+
+/** The command line after the runtime and the script (`process.argv.slice(2)`), parsed. */
+export function parseCommandLine(args: readonly string[]): CommandLineParse {
+  const parsed = parsedArguments(() =>
+    parseArgs({
+      args: [...args],
+      allowPositionals: true,
+      options: {
+        help: { type: 'boolean', short: 'h' },
+        config: { type: 'string' },
+        dir: { type: 'string' },
+        sandbox: { type: 'string' },
+        sandboxes: { type: 'string' },
+        trace: { type: 'boolean' },
+        listen: { type: 'string' },
+        'token-env': { type: 'string' },
+        'follow-queue': { type: 'string' },
+      },
+    }),
+  );
+  if (!parsed.ok) return wrong(parsed.error);
+  const { values, positionals } = parsed.value;
+  const [word, ...rest] = positionals;
+  if (values.help === true || word === 'help') return { kind: 'Help' };
+  if (word === undefined) return wrong('no command was given');
+  const known = word === 'serve' ? some<'serve' | SessionCommand>('serve') : sessionCommand(word);
+  if (known.kind === 'None') return wrong(`there is no command "${word}"`);
+  const command = known.value;
+  if (values.config === undefined) return wrong(`\`${command}\` needs --config <file>`);
+  if (values.dir === undefined) return wrong(`\`${command}\` needs --dir <session directory>`);
   // A sandbox is named by both or by neither: one without the other is a mistake, not a default.
-  if ((values.sandbox === undefined) !== (values.sandboxes === undefined)) return none;
+  if ((values.sandbox === undefined) !== (values.sandboxes === undefined)) return wrong('--sandbox <name> and --sandboxes <directory> go together: give both, or neither');
   // Checked here, before anything is worked out from it: the Deno launcher grants the sandbox's directory, and
   // a name such as `../x` would name one outside the directory of sandboxes.
-  if (values.sandbox !== undefined && sandboxNameProblem(values.sandbox).kind === 'Some') return none;
-  return some({
-    command,
+  if (values.sandbox !== undefined) {
+    const problem = sandboxNameProblem(values.sandbox);
+    if (problem.kind === 'Some') return wrong(problem.value);
+  }
+  const base: LineBase = {
     config: values.config,
     directory: values.dir,
     sandbox: values.sandbox !== undefined && values.sandboxes !== undefined ? some({ name: values.sandbox, sandboxes: values.sandboxes }) : none,
     trace: values.trace === true,
-    rest,
-    listen: given(values.listen),
-    tokenEnv: given(values['token-env']),
-    followQueue: given(values['follow-queue']),
-  });
+  };
+
+  if (command === 'serve') {
+    if (rest.length > 0) return wrong(`\`serve\` takes no arguments; it was given "${rest.join(' ')}"`);
+    const listen = values.listen;
+    const address = listen === undefined ? null : /^(.+):([0-9]{1,5})$/.exec(listen);
+    if (listen === undefined || address === null) return wrong('`serve` needs --listen <host>:<port>');
+    const port = Number(address[2]);
+    if (port > 65_535) return wrong(`--listen: ${port} is not a port`);
+    const tokenEnv = values['token-env'];
+    if (tokenEnv === undefined) return wrong('`serve` needs --token-env <variable>');
+    const followQueue = values['follow-queue'];
+    if (followQueue === undefined || !COUNT.test(followQueue)) return wrong('`serve` needs --follow-queue <frames>, a whole number of at least 1');
+    return { kind: 'Line', line: { ...base, command, serve: { listen, host: (address[1] ?? '').replace(/^\[(.*)\]$/, '$1'), port, tokenEnv, followQueue: Number(followQueue) } } };
+  }
+
+  const serving = (['listen', 'token-env', 'follow-queue'] as const).filter((option) => values[option] !== undefined);
+  if (serving.length > 0) return wrong(`--${serving.join(', --')} ${serving.length === 1 ? 'is an option' : 'are options'} of \`serve\` only`);
+  switch (command) {
+    case 'run':
+      if (rest.join(' ').trim() === '') return wrong('`run` needs the prompt, after the options');
+      break;
+    case 'record':
+      // One argument, the record. Anything else is a quoting mistake, and guessing at it would keep the wrong record.
+      if (rest.length !== 1) return wrong(`\`record\` takes the record as one argument (quote the JSON); it was given ${rest.length}`);
+      break;
+    case 'chat':
+    case 'log':
+    case 'records':
+    case 'decisions':
+      if (rest.length > 0) return wrong(`\`${command}\` takes no arguments; it was given "${rest.join(' ')}"`);
+      break;
+  }
+  return { kind: 'Line', line: { ...base, command, rest } };
+}
+
+/** How a turn this command line waits for ended. */
+type TurnEnd =
+  /** The main agent stopped: the turn is over, for whatever reason its stop says. */
+  | 'Stopped'
+  /** The session has ended, cannot be resumed, and refused the message. */
+  | 'Refused';
+
+/**
+ * Two interrupts this close together are one press of Ctrl-C. Under the Deno
+ * launcher the terminal's signal reaches this process twice: from the
+ * terminal, and passed on by the launcher, which is in the same process group.
+ */
+const SAME_PRESS_MS = 500;
+
+/** The exit code of a process ended by SIGINT, as a shell reports it. */
+const INTERRUPTED = 130;
+
+/** Prints what the session holds without opening it: no recovery, no realm, no sandbox (see `read-session.ts`). */
+function printStored(command: 'log' | 'records' | 'decisions', directory: string): number {
+  const reading = readSessionStore(directory);
+  if (command === 'log') {
+    for (const event of reading.events(MAIN_AGENT)) process.stdout.write(`${event.seq}\t${event.kind}\t${describe(event) ?? ''}\n`);
+  } else if (command === 'records') {
+    for (const line of reading.records()) process.stdout.write(`${line}\n`);
+  } else {
+    // 27.6: the report is a pure function of the log, over every agent of the session.
+    const events = reading.agents().flatMap((agent) => reading.events(agent));
+    process.stdout.write(`${renderDecisionsReport(decisionsReport(events))}\n`);
+  }
+  return 0;
 }
 
 async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher): Promise<number> {
-  if (process.argv[2] === 'sandbox') return (await import('./cli-sandbox.ts')).sandboxCommand(host, process.argv.slice(3));
+  const args = process.argv.slice(2);
+  if (args[0] === 'sandbox') return (await import('./cli-sandbox.ts')).sandboxCommand(host, args.slice(1));
   const usage = `${server.kind === 'Serves' ? `${USAGE}\n\n${server.usage}` : USAGE}\n\n${SANDBOX_USAGE}`;
-  const parsed = parseCommandLine();
-  if (parsed.kind === 'None') {
-    process.stderr.write(`${usage}\n`);
+  const parsed = parseCommandLine(args);
+  if (parsed.kind === 'Help') {
+    process.stdout.write(`${usage}\n`);
+    return 0;
+  }
+  if (parsed.kind === 'Wrong') {
+    process.stderr.write(`fwa: ${parsed.reason}\n\n${usage}\n`);
     return 2;
   }
-  const { command, rest } = parsed.value;
+  const line = parsed.line;
 
-  if (command === 'serve') {
-    if (server.kind === 'Serves') return server.serve(host, harness, parsed.value);
+  if (line.command === 'serve') {
+    if (server.kind === 'Serves') return server.serve(host, harness, line);
     process.stderr.write(`the ${host.name} host has no \`serve\` command\n`);
     return 2;
   }
+  if (line.command === 'log' || line.command === 'records' || line.command === 'decisions') return printStored(line.command, line.directory);
+  const { command, rest } = line;
 
-  let stopped: () => void = () => undefined;
+  let turnEnded: (how: TurnEnd) => void = () => undefined;
   let midLine = false;
+  const endLine = (): void => {
+    if (midLine) process.stdout.write('\n');
+    midLine = false;
+  };
   const notify = (notice: SessionNotice): void => {
     if (notice.kind === 'Delta') {
       process.stdout.write(notice.text);
@@ -228,79 +340,94 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
       return;
     }
     if (notice.kind !== 'Event' || notice.actor !== MAIN_AGENT) return;
-    const line = describe(notice.event);
-    if (line !== undefined) {
-      if (midLine) process.stdout.write('\n');
-      midLine = false;
-      process.stderr.write(`${line}\n`);
+    const said = describe(notice.event);
+    if (said !== undefined) {
+      endLine();
+      process.stderr.write(`${said}\n`);
     }
     if (notice.event.kind === 'stopped') {
-      if (midLine) process.stdout.write('\n');
-      midLine = false;
-      stopped();
+      endLine();
+      turnEnded('Stopped');
     }
+    // An agent that has stopped and cannot be resumed answers a message with this error alone: no turn starts,
+    // so no stop follows, and waiting for one would be waiting for ever.
+    if (notice.event.kind === 'error' && notice.event.error.kind === 'UnexpectedMessage' && notice.event.error.message === 'UserMessage') turnEnded('Refused');
   };
 
-  const opened = await openForCommandLine(host, harness, parsed.value.config, parsed.value.directory, parsed.value.sandbox, notify, parsed.value.trace);
+  const opened = await openForCommandLine(host, harness, line.config, line.directory, line.sandbox, notify, line.trace);
   const finish = async (code: number): Promise<number> => {
     await opened.workspace.terminate();
     return code;
   };
-  const turnEnds = (): Promise<void> =>
-    new Promise((resolve) => {
-      stopped = resolve;
-    });
-
-  if (command === 'log') {
-    for (const event of opened.session.read(MAIN_AGENT, 0, Number.MAX_SAFE_INTEGER)) {
-      process.stdout.write(`${event.seq}\t${event.kind}\t${describe(event) ?? ''}\n`);
-    }
-    return finish(0);
-  }
-
-  if (command === 'records') {
-    for (const line of opened.session.records()) process.stdout.write(`${line}\n`);
-    return finish(0);
-  }
-
-  if (command === 'decisions') {
-    // 27.6: the report is a pure function of the log, over every agent of the session.
-    const events = opened.session.agentIds().flatMap((agent) => opened.session.read(agent, 0, Number.MAX_SAFE_INTEGER));
-    process.stdout.write(`${renderDecisionsReport(decisionsReport(events))}\n`);
-    return finish(0);
-  }
 
   if (command === 'record') {
-    // One argument, the record. Anything else is a quoting mistake, and guessing at it would keep the wrong record.
-    const [json, ...extra] = rest;
-    if (json === undefined || extra.length > 0) {
-      process.stderr.write(`${usage}\n`);
+    const recorded = parseJson(client.recordRequest, rest[0] ?? '');
+    if (!recorded.ok) {
+      process.stderr.write(`the record does not parse at ${recorded.error.path}: expected ${recorded.error.expected}, found ${recorded.error.found}\n`);
       return finish(2);
     }
-    const parsed = parseJson(client.recordRequest, json);
-    if (!parsed.ok) {
-      process.stderr.write(`the record does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}\n`);
-      return finish(2);
-    }
-    const receipt = opened.session.recordFromUser(parsed.value);
+    const receipt = opened.session.recordFromUser(recorded.value);
     process.stdout.write(`${client.recordReceipt.encode(receipt)}\n`);
     return finish(0);
   }
 
-  if (command === 'run') {
-    const prompt = rest.join(' ');
-    if (prompt === '') {
-      process.stderr.write(`${usage}\n`);
-      return finish(2);
+  // Ctrl-C: the first stops the turn that is running, as a client's stop does; a second, while it stops, ends the
+  // process (crash-only: the session resumes where it was when it is next opened). Between turns, `onIdle`.
+  let turn: 'None' | 'Running' | 'Stopping' = 'None';
+  let lastPress = Number.NEGATIVE_INFINITY;
+  let onIdle: () => void = () => process.exit(INTERRUPTED);
+  const interrupt = (): void => {
+    const now = Date.now();
+    if (now - lastPress < SAME_PRESS_MS) return;
+    lastPress = now;
+    if (turn === 'Running') {
+      turn = 'Stopping';
+      endLine();
+      process.stderr.write('^C stopping the turn; Ctrl-C again ends the process\n');
+      opened.session.stop();
+    } else if (turn === 'Stopping') {
+      process.exit(INTERRUPTED);
+    } else {
+      onIdle();
     }
-    const done = turnEnds();
-    opened.session.send(prompt, 'Next');
-    await done;
+  };
+  process.on('SIGINT', interrupt);
+  const waitForTurn = async (send: () => void): Promise<TurnEnd> => {
+    const ended = new Promise<TurnEnd>((resolve) => {
+      turnEnded = resolve;
+    });
+    turn = 'Running';
+    send();
+    const how = await ended;
+    turnEnded = () => undefined;
+    turn = 'None';
+    return how;
+  };
+  const refused = (): number => {
     const phase = opened.session.stateOf(MAIN_AGENT).phase;
-    return finish(phase.kind === 'Stopped' && phase.reason.kind === 'Completed' ? 0 : 1);
+    process.stderr.write(`! this session has ended${phase.kind === 'Stopped' ? ` (${describeStop(phase.reason)})` : ''} and takes no more messages: start another in a new directory\n`);
+    return 1;
+  };
+
+  // A turn that was running when the session was last open (the process was killed, or interrupted twice) is
+  // resumed by opening it. It ends before anything new is sent, or the new message would wait in the mailbox
+  // behind it, and its stop would be taken for the end of the new one.
+  const phase = opened.session.stateOf(MAIN_AGENT).phase;
+  if (phase.kind !== 'Idle' && phase.kind !== 'Stopped') {
+    process.stderr.write('# resuming the turn that was running when this session was last open\n');
+    await waitForTurn(() => undefined);
+  }
+
+  if (command === 'run') {
+    if ((await waitForTurn(() => opened.session.send(rest.join(' '), 'Next'))) === 'Refused') return finish(refused());
+    const ended = opened.session.stateOf(MAIN_AGENT).phase;
+    return finish(ended.kind === 'Stopped' && ended.reason.kind === 'Completed' ? 0 : 1);
   }
 
   const lines = createInterface({ input: process.stdin, output: process.stderr, prompt: '> ' });
+  // On a terminal, readline reads Ctrl-C as a key and says so here; the process gets no signal.
+  lines.on('SIGINT', interrupt);
+  onIdle = () => lines.close();
   // Input that is not a terminal can end while a turn is still running. The lines already read
   // are still delivered below, but there is nobody left to prompt, and prompting then throws.
   let inputEnded = false;
@@ -311,14 +438,15 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     if (!inputEnded) lines.prompt();
   };
   prompt();
-  for await (const line of lines) {
-    if (line.trim() === '') {
+  for await (const said of lines) {
+    if (said.trim() === '') {
       prompt();
       continue;
     }
-    const done = turnEnds();
-    opened.session.send(line, 'Next');
-    await done;
+    if ((await waitForTurn(() => opened.session.send(said, 'Next'))) === 'Refused') {
+      lines.close();
+      return finish(refused());
+    }
     prompt();
   }
   return finish(0);

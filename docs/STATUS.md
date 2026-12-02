@@ -411,6 +411,32 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   `host-node/test-deno/sdk-environment.test.ts` makes an SDK model call under the
   launcher's permission.
 
+- **The command line: one process per session directory, and reading without
+  opening.** Decided here, where the design left it open:
+  - A process that opens a session holds an SQLite exclusive lock on `session.lock`
+    in its directory until it ends, as a sandbox's process holds `process.lock`
+    (28.2). A second process is refused with "open in another process". The system
+    releases the lock when the process ends, however it ends, so a killed process
+    blocks nothing (crash-only).
+  - `log`, `records` and `decisions` open only `session.sqlite`, read-only: they run
+    no recovery (K2), so they ask no model and replay no program, start no realm and
+    join no sandbox, and they work while another process has the session open. A
+    directory with no `session.sqlite` is refused, and nothing is made.
+  - Ctrl-C stops the running turn as a client's stop does (`UserStopped`). A second
+    press while it stops ends the process with code 130, and the session resumes
+    when it is next opened. At the `chat` prompt, Ctrl-C ends the chat. Two
+    interrupts within 500 ms count as one press, because under the Deno launcher a
+    terminal's Ctrl-C reaches the command line twice.
+  - `run` and `chat` on a session that has stopped and cannot be resumed (a
+    whole-session bound, `Cancelled`, `HookFailed`, `CoreFault`, `RecoveryFailed`)
+    say so and exit 1. A turn that was running when the session was last open is
+    finished before the new message is sent.
+  - Not verified by a test: the second Ctrl-C while a turn stops (a stop ends the
+    turn within milliseconds, so the window is not reached), and Ctrl-C read by
+    readline on a terminal (the tests send the signal; the handler is the same).
+  `host-node/test-node/cli-session.test.ts` runs each case as a real process against
+  a scripted model at the network's far end.
+
 - **Egress hooks on requests made inside an effect (26.3, M7).** Decided here, where
   the design left it open, and written into 26.3:
   - The hooks judge each logical request as its caller made it. A redirect re-enters

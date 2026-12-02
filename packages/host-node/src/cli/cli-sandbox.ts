@@ -10,9 +10,10 @@ import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import { parseSessionConfig } from '../session/assemble-session.ts';
 import { askSandbox, createAdvice, sandboxSettingsOf } from '../sandbox/sandbox-client.ts';
 import { makeSandbox, namedSandboxPaths, sandboxStatus, startSandbox } from '../sandbox/sandbox-launch.ts';
+import { processLockHeld } from '../sandbox/process-lock.ts';
 import type { SandboxStatus } from '../sandbox/sandbox-protocol.ts';
 import { openSandboxRecords } from '../sandbox/sandbox-records.ts';
-import { SANDBOX_USAGE } from './sandbox-usage.ts';
+import { SANDBOX_USAGE, parsedArguments } from './usage.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 
 function print(line: string): void {
@@ -29,17 +30,29 @@ function describeStatus(status: SandboxStatus): readonly string[] {
 
 /** Runs one `fwa sandbox` command and returns its exit code. */
 export async function sandboxCommand(host: RuntimeHost, args: readonly string[]): Promise<number> {
-  const { values, positionals } = parseArgs({ args: [...args], allowPositionals: true, options: { sandboxes: { type: 'string' }, config: { type: 'string' } } });
-  const [command, name, ...extra] = positionals;
-  const sandboxes = values.sandboxes;
-  const usage = (): number => {
-    process.stderr.write(`${SANDBOX_USAGE}\n`);
+  const parsed = parsedArguments(() =>
+    parseArgs({ args: [...args], allowPositionals: true, options: { help: { type: 'boolean', short: 'h' }, sandboxes: { type: 'string' }, config: { type: 'string' } } }),
+  );
+  if (parsed.ok && (parsed.value.values.help === true || parsed.value.positionals[0] === 'help')) {
+    print(SANDBOX_USAGE);
+    return 0;
+  }
+  const refuse = (reason: string): number => {
+    process.stderr.write(`fwa sandbox: ${reason}\n\n${SANDBOX_USAGE}\n`);
     return 2;
   };
-  if (sandboxes === undefined || extra.length > 0) return usage();
+  if (!parsed.ok) return refuse(parsed.error);
+  const { values, positionals } = parsed.value;
+  const [command, name, ...extra] = positionals;
+  const sandboxes = values.sandboxes;
+  if (command === undefined) return refuse('no command was given');
+  if (!['create', 'start', 'stop', 'status', 'list'].includes(command)) return refuse(`there is no command "${command}"`);
+  if (sandboxes === undefined) return refuse(`\`${command}\` needs --sandboxes <directory>`);
+  if (extra.length > 0) return refuse(`\`${command}\` takes one sandbox's name; it was given "${[name, ...extra].join(' ')}"`);
+  if (values.config !== undefined && command !== 'create') return refuse('--config is an option of `create` only');
 
   if (command === 'list') {
-    if (name !== undefined) return usage();
+    if (name !== undefined) return refuse(`\`list\` takes no name; it was given "${name}"`);
     if (!existsSync(sandboxes)) {
       print(`no sandboxes: ${sandboxes} does not exist`);
       return 0;
@@ -52,7 +65,7 @@ export async function sandboxCommand(host: RuntimeHost, args: readonly string[])
       const status = await sandboxStatus(paths, 2_000);
       if (status === undefined) {
         const records = openSandboxRecords(paths.records);
-        print(`${entry}\tstopped\t${records.members().length} sessions`);
+        print(`${entry}\t${processLockHeld(paths.lock) ? 'not answering' : 'stopped'}\t${records.members().length} sessions`);
         records.close();
       } else {
         print(`${entry}\trunning\t${status.members.length} sessions, ${status.members.filter((member) => member.connected === 'Connected').length} connected`);
@@ -61,12 +74,19 @@ export async function sandboxCommand(host: RuntimeHost, args: readonly string[])
     return 0;
   }
 
-  if (name === undefined) return usage();
+  if (name === undefined) return refuse(`\`${command}\` needs the sandbox's name`);
+  const problem = sandboxNameProblem(name);
+  if (problem.kind === 'Some') return refuse(problem.value);
   const sandbox = { sandboxes, name };
   const paths = namedSandboxPaths(sandbox);
+  // A process that holds the sandbox's lock and does not answer on its socket: neither running as it should, nor gone.
+  const notAnswering = (): number => {
+    process.stderr.write(`sandbox "${name}" has a process that does not answer on ${paths.socket}: it holds ${paths.lock}. Look in ${paths.log}; ending that process lets the sandbox be started again\n`);
+    return 1;
+  };
   switch (command) {
     case 'create': {
-      if (values.config === undefined) return usage();
+      if (values.config === undefined) return refuse('`create` needs --config <file>, whose realm settings the sandbox is made with');
       const settings = sandboxSettingsOf(parseSessionConfig(readFileSync(values.config, 'utf8')));
       makeSandbox(sandbox, settings);
       await startSandbox(host, sandbox, 'Detached');
@@ -74,15 +94,14 @@ export async function sandboxCommand(host: RuntimeHost, args: readonly string[])
       return 0;
     }
     case 'start':
-      if (values.config !== undefined) return usage();
       await startSandbox(host, sandbox, 'Detached');
       print(`sandbox "${name}" is running`);
       return 0;
     case 'stop': {
-      if (values.config !== undefined) return usage();
       if (!existsSync(paths.records)) throw new Error(createAdvice(sandbox));
       const answer = await askSandbox(paths.socket, { kind: 'Stop' }, 5_000);
       if (answer.kind === 'None') {
+        if (processLockHeld(paths.lock)) return notAnswering();
         process.stderr.write(`sandbox "${name}" is not running\n`);
         return 1;
       }
@@ -101,7 +120,6 @@ export async function sandboxCommand(host: RuntimeHost, args: readonly string[])
       return 0;
     }
     case 'status': {
-      if (values.config !== undefined) return usage();
       if (!existsSync(paths.records)) throw new Error(createAdvice(sandbox));
       const status = await sandboxStatus(paths, 2_000);
       if (status !== undefined) {
@@ -111,12 +129,12 @@ export async function sandboxCommand(host: RuntimeHost, args: readonly string[])
       const records = openSandboxRecords(paths.records);
       const tree = records.tree();
       print(`sandbox "${records.name}" (${records.id})`);
-      print(`  process: not running; working tree: layer ${tree.kind === 'Some' ? tree.value : '(not made yet)'}`);
+      print(`  process: ${processLockHeld(paths.lock) ? `does not answer (it holds ${paths.lock}; see ${paths.log})` : 'not running'}; working tree: layer ${tree.kind === 'Some' ? tree.value : '(not made yet)'}`);
       for (const member of records.members()) print(`  ${member.id}: session "${member.session}" in ${member.directory}`);
       records.close();
       return 0;
     }
     default:
-      return usage();
+      return refuse(`there is no command "${command}"`);
   }
 }

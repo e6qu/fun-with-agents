@@ -2782,10 +2782,10 @@ and each difference is named. Every other setting is the session's own (28.5).
   state, the working tree's layer, the members and which are connected, and how many
   programs wait.
 - `fwa sandbox list --sandboxes <dir>`: every sandbox there, running or stopped.
-- `--sandbox <name> --sandboxes <dir>` on `run`, `chat` and `serve`, and on the
-  commands that open a session to read it (`log`, `record`, `records`, `decisions`):
-  both, or neither. Without them a session has a sandbox of its own, exactly as before;
-  every other option stays as it was.
+- `--sandbox <name> --sandboxes <dir>` on `run`, `chat`, `serve` and `record`: both,
+  or neither. Without them a session has a sandbox of its own, exactly as before;
+  every other option stays as it was. `log`, `records` and `decisions` read only the
+  session's store and join no sandbox; they take the pair and ignore it.
 
 There is no `merge`: the sessions of a sandbox write one tree, so nothing is held apart
 to merge back. Work moves between sandboxes as files do (the git tools, 7.5). A sandbox
