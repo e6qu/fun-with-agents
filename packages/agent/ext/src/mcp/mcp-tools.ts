@@ -24,6 +24,8 @@ import type { Store } from '@fwa/ports';
 import type { AgentTool } from '@fwa/tools';
 import { McpSessions, connect, listTools } from './mcp-client.ts';
 import type { McpVia } from './mcp-client.ts';
+import { paramHeaders } from './mcp-headers.ts';
+import type { ParamHeader } from './mcp-headers.ts';
 import { describeMcpFault, resultText } from './mcp-protocol.ts';
 import type { CallResult, ClientIdentity, McpFault, RemoteTool } from './mcp-protocol.ts';
 
@@ -51,7 +53,9 @@ export type ToolRejection =
   | { readonly kind: 'InputSchemaMalformed'; readonly error: ParseError }
   /** A tool's arguments are a structure of named fields; a schema that says anything else cannot be offered to a model. */
   | { readonly kind: 'InputNotAStructure'; readonly found: TypeShape['kind'] }
-  | { readonly kind: 'OutputSchemaMalformed'; readonly error: ParseError };
+  | { readonly kind: 'OutputSchemaMalformed'; readonly error: ParseError }
+  /** The schema asks for an argument as a header in a way the protocol does not allow; the protocol says such a tool is left out. */
+  | { readonly kind: 'ParamHeaderInvalid'; readonly problem: string };
 
 export type CatalogueError =
   | { readonly kind: 'ServerFailed'; readonly server: string; readonly fault: McpFault }
@@ -70,6 +74,8 @@ function describeRejection(rejection: ToolRejection): string {
       return `its input schema does not describe a structure of named fields (it converts to ${rejection.found})`;
     case 'OutputSchemaMalformed':
       return `its output schema is malformed at ${rejection.error.path}: expected ${rejection.error.expected}, found ${rejection.error.found}`;
+    case 'ParamHeaderInvalid':
+      return `its input schema cannot be used over HTTP: ${rejection.problem}`;
   }
 }
 
@@ -89,6 +95,8 @@ export interface McpToolEntry {
   readonly server: McpServerConfig;
   readonly tool: McpToolConfig;
   readonly descriptor: ToolDescriptor;
+  /** The arguments the server asked to see as headers. */
+  readonly params: readonly ParamHeader[];
 }
 
 function admit(server: McpServerConfig, tool: McpToolConfig, listed: readonly RemoteTool[], maxDescriptionBytes: number): Result<McpToolEntry, ToolRejection> {
@@ -99,6 +107,8 @@ function admit(server: McpServerConfig, tool: McpToolConfig, listed: readonly Re
   const input = parseJsonSchema(remote.inputSchema);
   if (!input.ok) return err({ kind: 'InputSchemaMalformed', error: input.error });
   if (input.value.kind !== 'Fields') return err({ kind: 'InputNotAStructure', found: input.value.kind });
+  const params = paramHeaders(remote.inputSchema);
+  if (!params.ok) return err({ kind: 'ParamHeaderInvalid', problem: params.error });
   // T5: a tool that declares no output schema is typed `unknown`, explicitly.
   let output: TypeShape = unknownShape;
   if (remote.outputSchema.kind === 'Some') {
@@ -109,6 +119,7 @@ function admit(server: McpServerConfig, tool: McpToolConfig, listed: readonly Re
   return ok({
     server,
     tool,
+    params: params.value,
     descriptor: {
       name: tool.name,
       source: server.source,
@@ -292,7 +303,7 @@ function mcpTool(entry: McpToolEntry, sessions: McpSessions): AgentTool<McpHost>
       const text = argumentsText(args.bytes);
       if (!text.ok) return { kind: 'Failed', message: `invalid arguments: ${text.error}` };
       const via: McpVia = { egress: call.egress, role: call.role, caller: { kind: 'Tool', effect: call.effect }, signal: call.signal, record: call.recordEgress };
-      const result = await sessions.call(server, via, tool.remote, text.value);
+      const result = await sessions.call(server, via, tool.remote, text.value, entry.params);
       if (result.ok) return callOutcome(entry, result.value);
       // E11: a request the proxy refused is a denial naming the missing rule, not a failure to retry.
       if (result.error.kind === 'Denied') return { kind: 'Denied', denial: { kind: 'Egress', denial: result.error.denial } };

@@ -137,6 +137,24 @@ On Node 26, from source:
   command line is tested on Node (`test-node/cli-sandbox.test.ts`) and through the
   Deno launcher (`test-deno/sandbox-cli.test.ts`), and the socket refusing another
   user, as root, on Node (`test-node/sandbox-socket.test.ts`).
+- Another agent's loop with this harness's parts (29.3, 29.4, I3, I5), on Node:
+  `fwa mcp serve --config --role --dir` serves one role's tools over MCP on stdio,
+  revision 2026-07-28 and the `initialize` handshake of the three before it, each call
+  run as a turn of that role's agent so its policy, hooks and bounds apply and the log
+  records it; it works in a named sandbox. `fwa egress serve` is a loopback HTTP proxy
+  with a token for `POST /anthropic/v1/messages` and `/openai/v1/responses`, streamed
+  or not, through the role's egress proxy (rules, scan, egress hooks, budgets, key,
+  redaction), charging spend from the usage it reads at the edge to a ledger that a
+  restart continues from. The MCP client speaks 2026-07-28 too, and falls back to
+  `initialize` for older servers. Tested with a scripted MCP client over stdio
+  (`test-node/cli-mcp.test.ts`, with a containment test, and
+  `test/mcp-stdio-server.test.ts` on Node and Deno), a fake MCP server of either
+  revision (`packages/agent/ext/test/mcp.test.ts`), and fake vendors behind the proxy
+  (`packages/egress/egress/test/edge.test.ts`, `test-node/cli-egress.test.ts`).
+  `examples/interop/` configures pi and Claude Code for both; its `try.sh` ran them
+  against the fake vendors on 2026-12-02 (pi 1.7.0, Claude Code 2.1.334): each called
+  the model through the proxy and wrote a file through `fwa mcp serve`. No real vendor
+  and no real MCP server other than those two clients was involved.
 - Parts that work without the rest (section 29, I1, I6):
   - The port interfaces and the workspace channel's protocol are in `@fwa/ports`
     (`packages/agent/ports`), and the pure git code they need is in `@fwa/git`
@@ -513,6 +531,28 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     the existing `host-node/src/sandbox/**` entry of the protected paths; the test now
     names them.
 
+- **`fwa mcp serve` runs each call as a turn of the role's agent with a stand-in
+  model** that answers with the client's call and then ends the turn. That puts the
+  call through the same policy, hooks, bounds and log as the agent's own, at the cost
+  of two model turns per call against `modelTurnsPerSession` (and two in each user turn
+  against `modelTurnsPerUserTurn`), and log entries
+  (`model_call`, `assistant_message`) that stand for the MCP client's choice, not a
+  model's. Calls run one at a time. A role holding `spawn` or `spawn_workflow` is
+  refused, since a spawned agent would have no model. It takes `--dir` (the session
+  directory), which the design's command line did not name; the directory keeps its
+  role in `mcp-serve-role`.
+- **`fwa egress serve` takes more required options than the design named**: `--role`
+  (whose rules, keys and budgets apply), `--dir` (its ledger), `--listen`,
+  `--token-env`, `--max-request-bytes` and `--max-concurrent`, all required, as for
+  `serve`. A call must name a model the configuration prices and set `max_tokens` or
+  `max_output_tokens`, so that its cost has an upper bound; when usage cannot be read
+  the bound is charged. Spend is checked before a call, as in a session, so the call
+  that crosses a budget completes and the next is refused. A request with an `Origin`
+  header is refused. Routes other than the two (`count_tokens`, `models`) answer 404.
+  The egress hooks see the agent `edge`. A failing `AfterEgress` hook stops the proxy
+  for good on that ledger, as it stops a session.
+- **The two servers are on Node only.** The Deno launcher has no `mcp` or `egress`
+  command.
 - **On Deno, an environment variable the launcher did not grant reads as unset in the
   agent's process** (`host-node/src/cli/deno-environment.ts`). Both vendors' SDKs read
   a few dozen variables of their own when a client is made, and on Deno an ungranted
@@ -1016,7 +1056,11 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   the protocol's SDK: the SDK would hold the connection and the credential, and every
   request here must leave through the egress proxy. It does not open the server's
   event stream, so server-initiated messages, sampling and resources are not
-  supported; tools only.
+  supported; tools only. It probes each server with `server/discover` of revision
+  2026-07-28 and speaks to one that answers statelessly; an older server is set up
+  with `initialize`, asking for 2025-11-25 first. A result that asks the client for
+  input is a fault of the call, since the client has no one to ask. Tested against a
+  fake server of either revision; no real server of revision 2026-07-28 was called.
 - **A plugin's time limit is the host's hard kill.** A plugin call cannot be
   interrupted from inside the realm.
 - **An indexing call is bounded by two settings.** The indexer is a program under
@@ -1545,6 +1589,16 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     composer; the calls they make are tested over HTTP, the channel and the browser
     host's messages.
 
+## Not verified for `fwa mcp serve` and `fwa egress serve`
+
+- A real vendor behind `fwa egress serve`: every test and the runs of
+  `examples/interop/try.sh` used fake vendors that follow the APIs' documented shapes.
+- Claude Code's interactive mode, which MCP revision it chose, and what it does with a
+  404 for a route the proxy does not serve; pi's codemode exposure of MCP tools; any
+  MCP client library (none is a dependency here), and any client but pi and Claude Code.
+- The proxy under load, or with many clients at once beyond `--max-concurrent`.
+- The two servers have had no security pass of their own.
+
 ## Not verified for named sandboxes
 
 - The ownership check against a directory made by another user is tested only when
@@ -1639,8 +1693,7 @@ programs on the wasmtime host; an evaluation run on a real model at the configur
 count (one spot check was made once per task).
 
 Designed on 2026-12-02 and not built yet: the entry points of section 29 (`fwa rpc`,
-`run --events jsonl`, `fwa acp`, pi's RPC dialect, `fwa mcp serve`, `fwa egress serve`,
-export to pi); section 30 (import, diff and export, images, `apply_patch`, `typecheck`,
-read before write, rewind, chat parity, notifications); observability (31); the agents,
-workflows and navigation views (32.3); and the Pages site (32.4), which is to publish the
-Storybook build.
+`run --events jsonl`, `fwa acp`, pi's RPC dialect, export to pi); section 30 (import,
+diff and export, images, `apply_patch`, `typecheck`, read before write, rewind, chat
+parity, notifications); observability (31); the agents, workflows and navigation views
+(32.3); and the Pages site (32.4), which is to publish the Storybook build.

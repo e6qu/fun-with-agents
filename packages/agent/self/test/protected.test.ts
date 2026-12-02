@@ -172,3 +172,19 @@ test('18.4: the code that builds the proxy, hands it the environment and the tra
   for (const path of egress) assert.equal(agentOf(path), 'NeedsOwner', path);
   for (const path of egress) assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes('egress'), path);
 });
+
+test('18.4, 29.4: the two servers another agent reaches this one through need the owner: mcp serve as policy enforcement, egress serve as egress', () => {
+  const served = [
+    ['packages/hosts/host-node/src/cli/cli-mcp.ts', 'policy enforcement'],
+    ['packages/hosts/host-node/src/mcp/mcp-bridge.ts', 'policy enforcement'],
+    ['packages/hosts/host-node/src/mcp/mcp-stdio-server.ts', 'policy enforcement'],
+    ['packages/hosts/host-node/src/cli/cli-egress.ts', 'egress'],
+    ['packages/hosts/host-node/src/egress/edge-ledger.ts', 'egress'],
+    ['packages/hosts/host-node/src/egress/edge-hooks.ts', 'egress'],
+    ['packages/egress/egress/src/edge/edge-server.ts', 'egress'],
+  ] as const;
+  for (const [path, covers] of served) {
+    assert.equal(agentOf(path), 'NeedsOwner', path);
+    assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes(covers), path);
+  }
+});

@@ -64,7 +64,7 @@ function describeDecision(record: DecisionRecord): string {
   return `? decision, ${what}, ${record.mode.kind === 'Shadow' ? 'shadow' : 'acting'}: ${came}`;
 }
 
-function describeStop(reason: StopReason): string {
+export function describeStop(reason: StopReason): string {
   switch (reason.kind) {
     case 'LimitReached':
       return `LimitReached (${reason.bound})`;

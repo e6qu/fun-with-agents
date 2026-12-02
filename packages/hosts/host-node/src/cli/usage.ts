@@ -112,6 +112,29 @@ egress proxy attaches to which host (by id), and the bounds. The agent never
 asks before it acts, so these grants are the whole of what it may do outside
 its sandbox. It reads the file and nothing else.`;
 
+// The usage of `fwa mcp serve` and `fwa egress serve` (29.3).
+export const INTEROP_USAGE = `for another agent (section 29 of the design):
+  fwa mcp serve --config <file> --dir <session directory> --role <role>
+                [--sandbox <name> --sandboxes <directory>]
+  fwa egress serve --config <file> --role <role> --dir <usage directory>
+                   --listen <loopback host>:<port> --token-env <variable>
+                   --max-request-bytes <bytes> --max-concurrent <calls>
+
+\`mcp serve\` speaks MCP over standard input and output to the agent that
+started it, and offers it the tools of one role of the configuration. Each
+call is checked against that role's policy, hooks and bounds, run in the
+session's sandbox, and written to the session's log, as a call by a model of
+this agent would be. The role may not hold \`spawn\` or \`spawn_workflow\`:
+there is no model here to run a child agent.
+
+\`egress serve\` is a local proxy for another agent's model calls: it takes
+POST /anthropic/v1/messages and POST /openai/v1/responses, applies the egress
+rules, hooks and budgets of one role, attaches that role's key, and records
+what each call cost. It listens on a loopback address only, and every call
+must present the token read from the environment variable named. It protects
+the keys and the budgets, not the other agent's own tools: those run with
+whatever access that agent has.`;
+
 // The usage of `fwa sandbox` (section 28).
 export const SANDBOX_USAGE = `named sandboxes (sessions allocated to one share its working tree):
   fwa sandbox create <name> --sandboxes <directory> --config <file>
