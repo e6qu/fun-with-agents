@@ -251,3 +251,13 @@ export interface SyncFs {
 }
 
 export type SyncFsResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: FsError };
+
+/** Where a wheel is unpacked: `site-packages`, or the directory for shared libraries (S10). */
+export type WheelTarget = 'SitePackages' | 'DynamicLibraries';
+
+/** What the workspace answers when asked to unpack a wheel into a layer (S10). */
+export type WheelUnpackReply =
+  | { readonly kind: 'Installed'; readonly files: number; readonly bytes: number }
+  | { readonly kind: 'AlreadyInstalled' }
+  /** Nothing of the wheel is left behind. */
+  | { readonly kind: 'InstallFailed'; readonly detail: string };

@@ -8,14 +8,14 @@
 import { boolean, brandedText, fields, list, oneOf, optional, parseJson, parseError, string } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
 import { err, ok, Sha256 } from '@fwa/core';
-import type { Option, Result } from '@fwa/core';
+import type { Option, Result, WheelTarget } from '@fwa/core';
 
 // --- domain ------------------------------------------------------------------
 
 export type LockPackageKind = 'Package' | 'SharedLibrary' | 'CpythonModule' | 'StaticLibrary';
 
-/** Where a wheel is unpacked: `site-packages`, or the directory for shared libraries. */
-export type WheelTarget = 'SitePackages' | 'DynamicLibraries';
+// Where a wheel is unpacked is a type of the workspace channel, so it is the core's.
+export type { WheelTarget } from '@fwa/core';
 
 export interface LockPackage {
   /** The name as the project spells it. */

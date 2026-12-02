@@ -9,7 +9,7 @@
 import { scriptedProvider } from '@fwa/evals';
 import type { ScriptedReply } from '@fwa/evals';
 import type { ModelRequest } from '@fwa/core';
-import type { ModelProvider } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 import { startAgent } from '../../src/web/agent.ts';
 import { installHooks } from './hooks.ts';
 

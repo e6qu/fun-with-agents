@@ -8,7 +8,7 @@ import type { LayerId, Result } from '@fwa/core';
 import { EgressDeniedError, EgressTransportError } from '@fwa/egress';
 import { WHEEL_MARKER_DIRECTORY, resolveWheels } from '@fwa/python/install';
 import type { PyodideLock, WheelPin } from '@fwa/python/install';
-import type { InstalledPackage, PackageInstaller, Workspace } from '../ports/ports.ts';
+import type { InstalledPackage, PackageInstaller, Workspace } from '@fwa/ports';
 
 /** A compiled package built into a deployment, as the lock file names its wheel (7.2). */
 export interface BundledWheel {

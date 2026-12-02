@@ -11,8 +11,8 @@
 import { concatBytes, err, none, ok, some, utf8Encode } from '@fwa/core';
 import type { HostName, Option, Result } from '@fwa/core';
 import { EgressDeniedError, EgressTransportError, parseHttpsUrl } from '@fwa/egress';
-import { ObjectId, PKT_DELIMITER, PKT_FLUSH, parsePkts, pktData, pktLine, pktText } from './pure/index.ts';
-import type { GitRef, Pkt } from './pure/index.ts';
+import { ObjectId, PKT_DELIMITER, PKT_FLUSH, parsePkts, pktData, pktLine, pktText } from '@fwa/git';
+import type { GitRef, Pkt } from '@fwa/git';
 
 /** A repository on an HTTPS remote. `path` has no trailing slash. */
 export interface GitRemote {

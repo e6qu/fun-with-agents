@@ -21,7 +21,8 @@
 import { ActorId, Count, WorkspacePath, concatBytes, hashBytes, hashText, none, octetPayload, some, utf8Decode } from '@fwa/core';
 import type { Identity, LayerId, Millis, Option, Sha256 } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import type { MountPiece, RealmClient, Store, StoredEvent } from '@fwa/runtime';
+import type { RealmClient } from '@fwa/runtime';
+import type { MountPiece, Store, StoredEvent } from '@fwa/ports';
 import { SELF_EVENT_VERSION, checkMount, replacedBuild, selfEventCodec } from '@fwa/self';
 import type { BuildRef, DocumentFile, MountCheck, MountEntry, Replaced, SelfInstalled, SelfManifest, SourceFile } from '@fwa/self';
 import { CHUNK_SIZE, MOUNT_PIECE_BYTES, contentHash, hashContent } from '@fwa/workspace-core';

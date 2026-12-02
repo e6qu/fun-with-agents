@@ -11,8 +11,8 @@
 
 import { absurd, LayerId, Millis, none } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
-import type { RealmMessageBody } from '@fwa/runtime';
-import { realmMessage, realmRequest } from '@fwa/runtime';
+import type { RealmMessageBody } from '@fwa/ports';
+import { realmMessage, realmRequest } from '@fwa/ports';
 import { WorkspaceFs } from '@fwa/workspace-host';
 import { serveRealm } from '@fwa/workspace-host/realm';
 import { realmOptions, WORKSPACE_DATABASE } from './realm-options.ts';

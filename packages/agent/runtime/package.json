@@ -10,6 +10,8 @@
   "dependencies": {
     "@fwa/core": "workspace:*",
     "@fwa/codec": "workspace:*",
+    "@fwa/git": "workspace:*",
+    "@fwa/ports": "workspace:*",
     "@fwa/egress": "workspace:*",
     "@fwa/tools": "workspace:*",
     "@fwa/self": "workspace:*",

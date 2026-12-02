@@ -23,7 +23,7 @@ import type { Cardinality, Fact, FactIndex, GraphNode, NodeKind, Origin, Predica
 import { selfRecordCodec } from '@fwa/self';
 import type { RecordOrigin, SelfManifest, SelfRecord, Sourced } from '@fwa/self';
 import { actorSpec } from './actor-spec.ts';
-import type { Store } from '../ports/ports.ts';
+import type { Store } from '@fwa/ports';
 
 // --- building blocks -----------------------------------------------------------------
 

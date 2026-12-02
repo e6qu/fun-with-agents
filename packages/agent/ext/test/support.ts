@@ -5,7 +5,8 @@ import { ActorId, CallId, Count, EffectId, EventSeq, HostName, LayerId, MicroUsd
 import type { AgentParameters, EgressParameters, EgressRecord, EntryInfo, ExecRequest, HttpsUrl, Option, Result } from '@fwa/core';
 import { createEgressProxy, fetchTransport, parseHttpsUrl } from '@fwa/egress';
 import type { EgressProxy, EgressUsageSnapshot } from '@fwa/egress';
-import type { McpServerConfig, ProcessResult, Workspace } from '@fwa/runtime';
+import type { McpServerConfig } from '@fwa/runtime';
+import type { ProcessResult, Workspace } from '@fwa/ports';
 import type { CallContext } from '@fwa/tools';
 
 export function must<T, E>(result: Result<T, E>): T {

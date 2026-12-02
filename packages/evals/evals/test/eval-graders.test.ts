@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assembleJudgeRequest } from '@fwa/core';
-import type { ModelProvider } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 import { decideGrader, decideOutcome, decideReplay, judgeOn, measureRun } from '../protected/harness/index.ts';
 import type { Grader, Observation } from '../protected/harness/index.ts';
 import { scriptedProvider } from '../src/index.ts';

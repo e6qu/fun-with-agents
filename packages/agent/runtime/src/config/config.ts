@@ -47,8 +47,8 @@ import type {
 import { queryInputCodec } from '@fwa/facts/pure';
 import type { QueryInput } from '@fwa/facts/pure';
 import { MEMORY_TOOL_NAMES } from '@fwa/tools';
-import { identityCodec, identityProblem } from '@fwa/tools/git';
-import type { Identity as CommitIdentity } from '@fwa/tools/git';
+import { identityCodec, identityProblem } from '@fwa/git';
+import type { Identity as CommitIdentity } from '@fwa/git';
 import { SELF_IMPROVEMENT_TOOL_NAMES, checkRepositoryRules, selfImprovementToolNames } from '@fwa/self';
 import type { ReviewAspect } from '@fwa/self';
 import { fields, list, nonEmptyList, oneOf, parseJson, refine, string, tagged, wire } from '@fwa/codec';

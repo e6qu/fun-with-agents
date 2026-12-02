@@ -16,7 +16,7 @@ import { describeDenial } from '@fwa/egress';
 import type { EgressProxy } from '@fwa/egress';
 import { decisionEndpoint } from '../config/decisions-config.ts';
 import type { DecisionService } from '../config/decisions-config.ts';
-import type { Decisions } from '../ports/ports.ts';
+import type { Decisions } from '@fwa/ports';
 import { wireRequest, wireResponse } from './wire.ts';
 import type { Entries, WireAnswer, WireQuestion } from './wire.ts';
 

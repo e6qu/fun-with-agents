@@ -5,7 +5,7 @@
 
 import { ActorId, HookName, RoleName, ToolName, textPayload } from '@fwa/core';
 import type { HookEvent } from '@fwa/core';
-import type { Hooks } from '../ports/ports.ts';
+import type { Hooks } from '@fwa/ports';
 import { branded, caseList, check, equal } from './expect.ts';
 import type { ConformanceCase } from './expect.ts';
 

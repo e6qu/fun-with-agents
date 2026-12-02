@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isNonEmpty } from '@fwa/core';
 import type { RuntimeHost } from '@fwa/host-node';
-import type { ModelProvider } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 import { LAYERS, armReport, count, decideAcceptance, describeDecision, failureSummary, renderArmReport, renderTotals, summariseFailures } from '../pure/index.ts';
 import type { Layer } from '../pure/index.ts';
 import { TASK_SETS, agentEnvironment, chosen, configFile, isolationOf, required, targetOf } from './options.ts';

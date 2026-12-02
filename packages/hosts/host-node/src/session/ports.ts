@@ -1,7 +1,7 @@
 // The small ports on Node: the clock and timers, and telemetry.
 
 import { Millis } from '@fwa/core';
-import type { Telemetry, TelemetryValue, Timers } from '@fwa/runtime';
+import type { Telemetry, TelemetryValue, Timers } from '@fwa/ports';
 
 export const nodeTimers: Timers = {
   now: () => {

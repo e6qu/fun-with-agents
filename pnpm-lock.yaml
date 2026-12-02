@@ -43,6 +43,9 @@ importers:
       '@fwa/egress':
         specifier: workspace:*
         version: link:../../egress/egress
+      '@fwa/ports':
+        specifier: workspace:*
+        version: link:../ports
       '@fwa/runtime':
         specifier: workspace:*
         version: link:../runtime
@@ -62,6 +65,27 @@ importers:
         specifier: workspace:*
         version: link:../core
 
+  packages/agent/git:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/agent/ports:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../core
+      '@fwa/git':
+        specifier: workspace:*
+        version: link:../git
+
   packages/agent/runtime:
     dependencies:
       '@fwa/codec':
@@ -76,6 +100,12 @@ importers:
       '@fwa/facts':
         specifier: workspace:*
         version: link:../facts
+      '@fwa/git':
+        specifier: workspace:*
+        version: link:../git
+      '@fwa/ports':
+        specifier: workspace:*
+        version: link:../ports
       '@fwa/python':
         specifier: workspace:*
         version: link:../../sandbox/python
@@ -109,6 +139,9 @@ importers:
       '@fwa/facts':
         specifier: workspace:*
         version: link:../facts
+      '@fwa/git':
+        specifier: workspace:*
+        version: link:../git
 
   packages/egress/egress:
     dependencies:
@@ -142,6 +175,9 @@ importers:
       '@fwa/host-node':
         specifier: workspace:*
         version: link:../../hosts/host-node
+      '@fwa/ports':
+        specifier: workspace:*
+        version: link:../../agent/ports
       '@fwa/provider-anthropic':
         specifier: workspace:*
         version: link:../../providers/provider-anthropic
@@ -182,6 +218,9 @@ importers:
       '@fwa/host-node':
         specifier: workspace:*
         version: link:../host-node
+      '@fwa/ports':
+        specifier: workspace:*
+        version: link:../../agent/ports
       '@fwa/provider-anthropic':
         specifier: workspace:*
         version: link:../../providers/provider-anthropic
@@ -243,6 +282,9 @@ importers:
       '@fwa/host-node':
         specifier: workspace:*
         version: link:../host-node
+      '@fwa/ports':
+        specifier: workspace:*
+        version: link:../../agent/ports
       '@fwa/provider-anthropic':
         specifier: workspace:*
         version: link:../../providers/provider-anthropic
@@ -301,6 +343,9 @@ importers:
       '@fwa/facts':
         specifier: workspace:*
         version: link:../../agent/facts
+      '@fwa/ports':
+        specifier: workspace:*
+        version: link:../../agent/ports
       '@fwa/provider-anthropic':
         specifier: workspace:*
         version: link:../../providers/provider-anthropic
@@ -352,6 +397,9 @@ importers:
       '@fwa/host-node':
         specifier: workspace:*
         version: link:../host-node
+      '@fwa/ports':
+        specifier: workspace:*
+        version: link:../../agent/ports
       '@fwa/provider-anthropic':
         specifier: workspace:*
         version: link:../../providers/provider-anthropic
@@ -380,9 +428,9 @@ importers:
       '@fwa/core':
         specifier: workspace:*
         version: link:../../agent/core
-      '@fwa/runtime':
+      '@fwa/ports':
         specifier: workspace:*
-        version: link:../../agent/runtime
+        version: link:../../agent/ports
 
   packages/providers/provider-openai:
     dependencies:
@@ -392,9 +440,9 @@ importers:
       '@fwa/core':
         specifier: workspace:*
         version: link:../../agent/core
-      '@fwa/runtime':
+      '@fwa/ports':
         specifier: workspace:*
-        version: link:../../agent/runtime
+        version: link:../../agent/ports
       openai:
         specifier: 7.65.0
         version: 7.65.0(ws@8.23.1)
@@ -440,15 +488,15 @@ importers:
       '@fwa/facts':
         specifier: workspace:*
         version: link:../../agent/facts
+      '@fwa/git':
+        specifier: workspace:*
+        version: link:../../agent/git
+      '@fwa/ports':
+        specifier: workspace:*
+        version: link:../../agent/ports
       '@fwa/python':
         specifier: workspace:*
         version: link:../python
-      '@fwa/runtime':
-        specifier: workspace:*
-        version: link:../../agent/runtime
-      '@fwa/tools':
-        specifier: workspace:*
-        version: link:../../agent/tools
       '@fwa/wasm-tools':
         specifier: workspace:*
         version: link:../wasm-tools

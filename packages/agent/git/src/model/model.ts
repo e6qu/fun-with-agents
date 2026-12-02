@@ -3,8 +3,8 @@
 
 import { describeFsError, err, none, ok, some } from '@fwa/core';
 import type { FsError, LayerId, Millis, Option, Result, Sha256, WorkspacePath } from '@fwa/core';
-import type { Identity, ObjectId, ObjectType, TreeError } from './objects.ts';
-import type { PackFailure, PackLimits } from './pack.ts';
+import type { Identity, ObjectId, ObjectType, TreeError } from '../objects/objects.ts';
+import type { PackFailure, PackLimits } from '../pack/pack.ts';
 
 /** Which commit of a remote to fetch. A tag that names a tag object is followed to its commit. */
 export type GitRef = { readonly kind: 'Branch'; readonly name: string } | { readonly kind: 'Tag'; readonly name: string } | { readonly kind: 'Commit'; readonly id: ObjectId };

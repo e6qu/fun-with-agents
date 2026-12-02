@@ -10,8 +10,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import { CallId, TokenCount, err, jsonPayload, ok, utf8Decode } from '@fwa/core';
 import type { AssistantMessage, AssistantPart, ContextItem, InjectedData, ModelFailure, ModelRequest, Payload, Result, StopCause } from '@fwa/core';
 import { toJsonSchema } from '@fwa/codec';
-import { providerFailureOf } from '@fwa/runtime';
-import type { ModelCallContext, ModelProvider } from '@fwa/runtime';
+import { providerFailureOf } from '@fwa/core';
+import type { ModelCallContext, ModelProvider } from '@fwa/ports';
 
 /** What the SDK is told its key is. The egress proxy replaces it on the way out. */
 export const PLACEHOLDER_KEY = 'placeholder-replaced-by-the-egress-proxy';

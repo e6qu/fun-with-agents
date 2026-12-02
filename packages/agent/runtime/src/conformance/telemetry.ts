@@ -5,7 +5,7 @@
 // discards them (`recorded` is `None`) is checked for the first part only.
 
 import type { Option } from '@fwa/core';
-import type { Telemetry, TelemetryValue } from '../ports/ports.ts';
+import type { Telemetry, TelemetryValue } from '@fwa/ports';
 import { caseList, equal } from './expect.ts';
 import type { ConformanceCase } from './expect.ts';
 

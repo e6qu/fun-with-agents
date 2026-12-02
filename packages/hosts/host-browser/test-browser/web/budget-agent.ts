@@ -10,7 +10,8 @@
 
 import { BUDGET_NOTES_REQUEST, budgetNotesScript, scriptedProvider } from '@fwa/evals';
 import { MAIN_AGENT } from '@fwa/runtime';
-import type { ModelProvider, Session } from '@fwa/runtime';
+import type { Session } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 import { startAgent } from '../../src/web/agent.ts';
 
 export interface BudgetHooks {

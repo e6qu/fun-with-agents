@@ -2,10 +2,9 @@
 // 5). Everything the realm says is untrusted input and is parsed with these
 // codecs before anything looks at it (19.2).
 
-import type { ExecRequest, ExecutionId, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256, WorkspacePath } from '@fwa/core';
-import type { WheelTarget, WheelUnpackReply } from '@fwa/python/install';
-import { gitReplyCodec, gitRequestCodec } from '@fwa/tools/git';
-import type { GitReply, GitRequest } from '@fwa/tools/git';
+import type { ExecRequest, ExecutionId, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256, WheelTarget, WheelUnpackReply, WorkspacePath } from '@fwa/core';
+import { gitReplyCodec, gitRequestCodec } from '@fwa/git';
+import type { GitReply, GitRequest } from '@fwa/git';
 import { fields, integer, list, oneOf, payload, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 

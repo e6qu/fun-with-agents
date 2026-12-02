@@ -9,7 +9,7 @@ import type { Socket } from 'node:net';
 import { none } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import { ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler } from '@fwa/runtime';
-import type { ModelProvider } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 import { hostUnderTest } from '@fwa/host-node/testing';
 import { openNodeSession, silentTelemetry, startServer, webClientAssets } from '@fwa/host-node';
 import type { NodeSession, RunningServer } from '@fwa/host-node';

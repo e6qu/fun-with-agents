@@ -10,7 +10,7 @@
 
 import { EffectId } from '@fwa/core';
 import type { DecisionRequest, EgressRecord } from '@fwa/core';
-import type { Decisions } from '../ports/ports.ts';
+import type { Decisions } from '@fwa/ports';
 import { branded, caseList, check, equal, fail } from './expect.ts';
 import type { ConformanceCase } from './expect.ts';
 

@@ -16,7 +16,8 @@ import { createEgressProxy, fetchTransport, relayEgressProxy } from '@fwa/egress
 import type { EgressProxy, EgressUsageSnapshot, Transport } from '@fwa/egress';
 import { QUICKJS_STACK_BYTES, RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import { ClientService, NoticeFanout, RealmClient, sqlStore } from '@fwa/runtime';
-import type { Config, ModelProvider, OpenedRealm, Session, StartRealm, Telemetry, Timers, Workspace } from '@fwa/runtime';
+import type { Config, OpenedRealm, Session, StartRealm } from '@fwa/runtime';
+import type { ModelProvider, Telemetry, Timers, Workspace } from '@fwa/ports';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
 import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPath } from '../messages/messages.ts';
 import type { FromAgent, RealmInit, ToAgent } from '../messages/messages.ts';

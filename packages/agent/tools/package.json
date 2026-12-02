@@ -4,12 +4,12 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./git": "./src/git/pure/index.ts"
+    ".": "./src/index.ts"
   },
   "dependencies": {
     "@fwa/core": "workspace:*",
     "@fwa/codec": "workspace:*",
+    "@fwa/git": "workspace:*",
     "@fwa/egress": "workspace:*",
     "@fwa/facts": "workspace:*"
   }

@@ -11,7 +11,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { EffectId, err, ok } from '@fwa/core';
 import { EgressDeniedError, ZERO_USAGE, attachedHeaderNames, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import type { EgressProxy } from '@fwa/egress';
-import type { Config, ModelProvider } from '@fwa/runtime';
+import type { Config } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 import { RELAY_METHOD, RELAY_TARGET, RELAY_TOKEN } from '../../src/drivers/driver-request.ts';
 import type { Judge } from './grade-session.ts';
 

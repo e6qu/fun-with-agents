@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { parseJson } from '@fwa/codec';
 import { selfManifestCodec } from '@fwa/self';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
-import type { ModelProvider } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 import { host, log, mainState, open, readFile, settled, tempDirectory, toolResults } from './support.ts';
 
 const config = exampleConfig(DEFAULT_EXAMPLE);

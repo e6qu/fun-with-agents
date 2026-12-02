@@ -36,7 +36,7 @@ import { WorkspacePath, err, jsonPayload, needsWithinPolicy, ok, textPayload, ut
 import type { AgentParameters, Count, Denial, EgressRule, LayerId, NonEmptyArray, Result, ToolRunOutcome, TypeShape } from '@fwa/core';
 import { conformsTo, fields, list, literal, nonEmptyList, parseJsonSchema, string, toJsonSchema, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
-import type { ProcessResult, Workspace } from '@fwa/runtime';
+import type { ProcessResult, Workspace } from '@fwa/ports';
 import { agentTool, describe } from '@fwa/tools';
 import type { AgentTool } from '@fwa/tools';
 import { PLUGIN_ABI } from '@fwa/wasm-tools';

@@ -4,7 +4,7 @@
 import { fileRecord, recordCountsCodec, selfRecordCodec } from '@fwa/self';
 import type { AutomaticLimit, Filing, RecordCount, SelfRecord } from '@fwa/self';
 import { parseJson } from '@fwa/codec';
-import type { Store } from '../ports/ports.ts';
+import type { Store } from '@fwa/ports';
 
 /** One record per line. The name is from when a record could only be a bug; the fact graph reads it too. */
 export const RECORDS_KEY = 'bugs';

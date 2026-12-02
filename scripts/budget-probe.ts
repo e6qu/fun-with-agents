@@ -14,7 +14,7 @@ import { BUDGET_NOTES_REQUEST, budgetNotesScript, budgetSessionConfig, scriptedP
 import { denoHost, nodeHost, openNodeSession, silentTelemetry } from '../packages/hosts/host-node/src/index.ts';
 import type { NodeSession, RuntimeHost } from '../packages/hosts/host-node/src/index.ts';
 import { MAIN_AGENT } from '../packages/agent/runtime/src/index.ts';
-import type { ModelProvider } from '../packages/agent/runtime/src/index.ts';
+import type { ModelProvider } from '../packages/agent/ports/src/index.ts';
 
 const NO_BROWSER = { kind: 'NoBrowser' } as const;
 

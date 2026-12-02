@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import process from 'node:process';
 import { LayerId, Millis } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import { gitReplyCodec, gitRequestCodec } from '@fwa/tools/git';
+import { gitReplyCodec, gitRequestCodec } from '@fwa/git';
 import { WorkspaceFs } from '../src/index.ts';
 import { handleGit } from '../src/realm/git.ts';
 import { openNodeBlockStore } from '../src/fs/node-store.ts';

@@ -59,7 +59,7 @@ import { agentParameters, decideFirstThresholds, publicConfigJson } from '../con
 import type { Config, DecisionHookConfig } from '../config/config.ts';
 import { askYesNo } from '../decisions/ask.ts';
 import type { YesNoAsk } from '../decisions/ask.ts';
-import type { ActorRecord, Decisions, Hooks, ModelProvider, PackageInstaller, Store, StoredEvent, Telemetry, TelemetryValue, Timers, Workspace } from '../ports/ports.ts';
+import type { ActorRecord, Decisions, Hooks, ModelProvider, PackageInstaller, Store, StoredEvent, Telemetry, TelemetryValue, Timers, Workspace } from '@fwa/ports';
 import { ActorRunner } from './runner.ts';
 import { egressHookGate, hasEgressHooks } from './egress-hooks.ts';
 import type { EvaluationPort } from '../improve/evaluation.ts';

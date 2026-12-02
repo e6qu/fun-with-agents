@@ -9,7 +9,7 @@ import { connect } from 'node:net';
 import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import { realmMessage } from '@fwa/runtime';
+import { realmMessage } from '@fwa/ports';
 import type { Config, StartRealm } from '@fwa/runtime';
 import { onLines } from '../realm/lines.ts';
 import { sandboxNameProblem } from './pure/sandbox-rules.ts';

@@ -6,7 +6,7 @@
 
 import { ActorId } from '@fwa/core';
 import type { Option } from '@fwa/core';
-import type { Store, StoredEffect, StoredEvent } from '../ports/ports.ts';
+import type { Store, StoredEffect, StoredEvent } from '@fwa/ports';
 import { branded, caseList, check, equal, fail, throws } from './expect.ts';
 import type { ConformanceCase } from './expect.ts';
 

@@ -9,6 +9,7 @@ export * from './domain/egress.ts';
 export * from './domain/tools.ts';
 export * from './delegation/brief.ts';
 export * from './agent/model.ts';
+export * from './agent/provider-failure.ts';
 export * from './control/hooks.ts';
 export * from './control/decisions.ts';
 export * from './domain/params.ts';

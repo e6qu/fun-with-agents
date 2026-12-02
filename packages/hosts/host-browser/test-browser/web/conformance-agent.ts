@@ -18,7 +18,8 @@ import { DEFAULT_EXAMPLE, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisio
 import { createHookRunner } from '@fwa/ext';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
 import { MAIN_AGENT, sqlStore, systemOneDecisions } from '@fwa/runtime';
-import type { ModelProvider, Session, Workspace } from '@fwa/runtime';
+import type { Session } from '@fwa/runtime';
+import type { ModelProvider, Workspace } from '@fwa/ports';
 import {
   decisionsConformanceCases,
   hooksConformanceCases,

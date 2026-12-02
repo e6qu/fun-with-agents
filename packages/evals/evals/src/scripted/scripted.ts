@@ -5,7 +5,7 @@
 
 import { CallId, TokenCount, err, jsonPayload, ok } from '@fwa/core';
 import type { AssistantPart, ModelRequest, ProviderName } from '@fwa/core';
-import type { ModelProvider } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 
 export type ScriptedPart = { readonly say: string } | { readonly call: string; readonly tool: string; readonly args: string };
 

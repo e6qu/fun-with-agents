@@ -5,7 +5,7 @@
 
 import type { HookAnswer, HookName } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
-import type { Hooks } from '@fwa/runtime';
+import type { Hooks } from '@fwa/ports';
 import { QuickJs } from '@fwa/wasm-tools';
 import type { WasmModule } from '@fwa/wasm-tools';
 

@@ -30,9 +30,10 @@ import type {
   Result,
   Sha256,
   ToolInvocation,
+  WheelTarget,
+  WheelUnpackReply,
 } from '@fwa/core';
-import type { WheelTarget, WheelUnpackReply } from '@fwa/python/install';
-import type { GitReply, GitRequest } from '@fwa/tools/git';
+import type { GitReply, GitRequest } from '@fwa/git';
 
 // --- Store ----------------------------------------------------------------------
 

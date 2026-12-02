@@ -9,13 +9,11 @@
 // the next request starts a fresh realm on the same database.
 
 import { none, octetPayload, some } from '@fwa/core';
-import type { ExecRequest, FsReply, FsRequest, HostCallResult, LayerId, WorkspacePath } from '@fwa/core';
+import type { ExecRequest, FsReply, FsRequest, HostCallResult, LayerId, WheelUnpackReply, WorkspacePath } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import type { WheelUnpackReply } from '@fwa/python/install';
-import type { GitReply, GitRequest } from '@fwa/tools/git';
-import type { HostCallRequest, ProcessResult, WheelInstallRequest, Workspace } from '../ports/ports.ts';
-import { realmMessage, realmRequest } from './realm-protocol.ts';
-import type { MountPiece, MountPlan, RealmMessageBody, RealmRequestBody } from './realm-protocol.ts';
+import type { GitReply, GitRequest } from '@fwa/git';
+import { realmMessage, realmRequest } from '@fwa/ports';
+import type { HostCallRequest, MountPiece, MountPlan, ProcessResult, RealmMessageBody, RealmRequestBody, WheelInstallRequest, Workspace } from '@fwa/ports';
 
 /** What the client is told about one realm it started. */
 export interface RealmLinkEvents {

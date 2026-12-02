@@ -33,8 +33,8 @@ import {
   planPush,
   treeOfCommit,
   unsafeName,
-} from '@fwa/tools/git';
-import type { FileMode, GitReply, GitRequest, OriginRecord, PackIndex, RealmFailure, Snapshot, TreeEntry, TreeFile } from '@fwa/tools/git';
+} from '@fwa/git';
+import type { FileMode, GitReply, GitRequest, OriginRecord, PackIndex, RealmFailure, Snapshot, TreeEntry, TreeFile } from '@fwa/git';
 
 /** The part of the workspace filesystem the git requests use. */
 export interface GitFs {
