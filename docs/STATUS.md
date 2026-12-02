@@ -1472,6 +1472,10 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     and a sandbox, and read of it to `logs`, `traces` and `metrics`.
   - The protected evaluation harness (`grade-session.ts`, `run.ts`) was edited to
     drop the `diagnostics` options it passed; nothing it checks changed.
+  - The startup heaps grew and are within their limits with little room: on
+    2026-12-02, Node 21.14 MiB (97% of 21.75), Deno 14.74 MiB (98% of 15.09), and the
+    browser's agent Worker 3.88 MiB (99% of 3.94). The signal code, the OTLP codec
+    and the larger client protocol are part of it.
 
 ## Not verified for observability
 

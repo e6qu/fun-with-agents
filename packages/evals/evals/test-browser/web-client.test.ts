@@ -242,7 +242,7 @@ test('21.4, A4: the web client says what failed and recovers: an unreachable ser
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     const wire = new Wire();
-    await page.routeWebSocket(/\/v2\/channel$/, (socket) => wire.connect(socket));
+    await page.routeWebSocket(/\/v3\/channel$/, (socket) => wire.connect(socket));
 
     // G2: the server cannot be reached at first. The page says so and tries again with the token it holds, asking for nothing.
     wire.plan.push('Unreachable');
