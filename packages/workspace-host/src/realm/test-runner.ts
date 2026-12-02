@@ -17,7 +17,7 @@
 // how each ended, or why the file could not be loaded.
 
 /** Bumped when what the runner reports changes. */
-export const TEST_RUNNER_REVISION = 1;
+export const TEST_RUNNER_REVISION = 2;
 
 /**
  * Evaluates to nothing and leaves `__fwaRunTests(root, files)` behind: an
@@ -314,11 +314,13 @@ var __fwaRunTests = (function () {
       for (var t = 0; t < tests.length; t++) {
         var entry = tests[t];
         if (entry.skip || entry.todo) { file.tests.push({ name: entry.name, outcome: 'Skipped', message: '' }); continue; }
+        // A test that calls t.skip() or t.todo() runs on, as in Node, and is reported as skipped, not as passed.
+        var marked = { skipped: false };
         try {
-          var context = { name: entry.name, skip: function () {}, todo: function () {}, diagnostic: function () {}, test: function () { throw new Error('subtests are not supported in the sandbox'); } };
+          var context = { name: entry.name, skip: function () { marked.skipped = true; }, todo: function () { marked.skipped = true; }, diagnostic: function () {}, test: function () { throw new Error('subtests are not supported in the sandbox'); } };
           await entry.run(context);
           if (registered.length > 0) throw new Error('a test registered further tests while it ran, which is not supported in the sandbox');
-          file.tests.push({ name: entry.name, outcome: 'Passed', message: '' });
+          file.tests.push({ name: entry.name, outcome: marked.skipped ? 'Skipped' : 'Passed', message: '' });
         } catch (error) {
           registered = [];
           file.tests.push({ name: entry.name, outcome: 'Failed', message: describe(error) });

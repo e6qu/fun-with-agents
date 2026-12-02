@@ -18,7 +18,7 @@ import { runPython } from '@fwa/python';
 import type { PythonAssets } from '@fwa/python';
 import { QuickJs, describePluginRefusal, describeWasiEnd, describeWasiRefusal, prepareWasi, runPlugin, runWasi } from '@fwa/wasm-tools';
 import type { HostCallSettlement, StreamAnswer, WasiProgram, WasmModule } from '@fwa/wasm-tools';
-import { beneath, subtreeFs } from '@fwa/workspace-core';
+import { beneath, rebasePath, subtreeFs } from '@fwa/workspace-core';
 import { LimitHit, put, runShell } from '../shell/shell.ts';
 import { TEST_RUNNER_PROGRAM } from './test-runner.ts';
 import type { ShellTool, Sink } from '../shell/shell.ts';
@@ -207,6 +207,16 @@ function tracking(fs: SyncFs): { readonly fs: SyncFs; readonly changes: () => re
       before: !info.ok ? { kind: 'Absent' } : info.value.kind === 'Directory' ? { kind: 'Directory' } : { kind: 'File', hash: hashOf(info.value) },
     });
   };
+  const noteTree = (directory: WorkspacePath, from: WorkspacePath, to: WorkspacePath): void => {
+    const listed = fs.list(directory);
+    if (!listed.ok) return;
+    for (const entry of listed.value) {
+      note(entry.path);
+      const moved = rebasePath(entry.path, from, to);
+      if (moved.kind === 'Some') note(moved.value);
+      if (entry.kind === 'Directory') noteTree(entry.path, from, to);
+    }
+  };
   const wrapped: SyncFs = {
     stat: fs.stat,
     list: fs.list,
@@ -236,6 +246,10 @@ function tracking(fs: SyncFs): { readonly fs: SyncFs; readonly changes: () => re
     rename: (from, to) => {
       note(from);
       note(to);
+      // A directory moves with everything under it: each entry and its new place are noted too,
+      // so the run reports the files it moved, as the Move tool does.
+      const info = fs.stat(from);
+      if (info.ok && info.value.kind === 'Directory') noteTree(from, from, to);
       return fs.rename(from, to);
     },
   };

@@ -113,6 +113,8 @@ export function readZipDirectory(bytes: Uint8Array): Result<readonly ZipEntry[],
     if (dataOffset + compressedSize > bytes.length) return err({ kind: 'Corrupt', name, detail: 'the data runs past the archive' });
     if (method === 0 && compressedSize !== size) return err({ kind: 'Corrupt', name, detail: 'a stored entry with two sizes' });
 
+    // A Unix archiver that kept no permission bits leaves them zero: that is no record, not a mode of 0.
+    const mode = (externalAttributes >>> 16) & 0o7777;
     entries.push({
       name,
       kind: name.endsWith('/') ? 'Directory' : 'File',
@@ -120,10 +122,7 @@ export function readZipDirectory(bytes: Uint8Array): Result<readonly ZipEntry[],
       compressedSize,
       size,
       crc32,
-      permissions:
-        madeBy >> 8 === HOST_UNIX
-          ? { kind: 'Recorded', mode: (externalAttributes >>> 16) & 0o7777 }
-          : { kind: 'NotRecorded' },
+      permissions: madeBy >> 8 === HOST_UNIX && (mode & 0o777) !== 0 ? { kind: 'Recorded', mode } : { kind: 'NotRecorded' },
       dataOffset,
     });
   }

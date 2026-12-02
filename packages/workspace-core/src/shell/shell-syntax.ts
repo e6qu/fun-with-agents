@@ -147,9 +147,15 @@ function readDollar(cursor: Cursor, quoted: boolean): WordPart {
   return { kind: 'Literal', text: '$' };
 }
 
-function readDoubleQuoted(cursor: Cursor): WordPart[] {
+/**
+ * Reads double-quoted text, the cursor on the opening quote; or, in `HereDocument`
+ * mode, the whole of an unquoted here-document's body, where `"` is an ordinary
+ * character and the end of the text ends the body.
+ */
+function readDoubleQuoted(cursor: Cursor, mode: 'Quoted' | 'HereDocument'): WordPart[] {
   const start = cursor.at;
-  cursor.at += 1;
+  const quoted = mode === 'Quoted';
+  if (quoted) cursor.at += 1;
   const parts: WordPart[] = [];
   let text = '';
   const flush = (): void => {
@@ -158,9 +164,9 @@ function readDoubleQuoted(cursor: Cursor): WordPart[] {
   };
   for (;;) {
     const c = peek(cursor);
-    if (c === '') syntax('a double quote is never closed', start);
-    if (c === '"') {
-      cursor.at += 1;
+    if (c === '' && quoted) syntax('a double quote is never closed', start);
+    if (c === '' || (c === '"' && quoted)) {
+      if (quoted) cursor.at += 1;
       flush();
       // `""` is the empty string, and still a word.
       return parts.length === 0 ? [{ kind: 'Literal', text: '' }] : parts;
@@ -169,7 +175,8 @@ function readDoubleQuoted(cursor: Cursor): WordPart[] {
       const escaped = peek(cursor, 1);
       if (escaped === '\n') {
         cursor.at += 2;
-      } else if (escaped === '$' || escaped === '"' || escaped === '\\' || escaped === '`') {
+      } else if (escaped === '$' || escaped === '\\' || escaped === '`' || (escaped === '"' && quoted)) {
+        // In a here-document `\"` stays as written, as POSIX says.
         text += escaped;
         cursor.at += 2;
       } else {
@@ -210,7 +217,7 @@ function readWord(cursor: Cursor): Word | undefined {
       cursor.at = close + 1;
     } else if (c === '"') {
       flush();
-      parts.push(...readDoubleQuoted(cursor));
+      parts.push(...readDoubleQuoted(cursor, 'Quoted'));
     } else if (c === '\\') {
       const escaped = peek(cursor, 1);
       if (escaped === '') syntax('a backslash ends the command', cursor.at);
@@ -291,8 +298,7 @@ function readHereDocument(cursor: Cursor, at: number): Word {
   cursor.text = `${cursor.text.slice(0, bodyStart)}${cursor.text.slice(scan)}`;
   if (!expands) return { parts: [{ kind: 'Literal', text: body }] };
   // An unquoted delimiter: variables and substitutions in the body are expanded, as inside double quotes.
-  const inner: Cursor = { text: `"${body.replace(/"/g, '\\"')}"`, at: 0 };
-  return { parts: readDoubleQuoted(inner) };
+  return { parts: readDoubleQuoted({ text: body, at: 0 }, 'HereDocument') };
 }
 
 /** Reads a redirection if the cursor is on one. */

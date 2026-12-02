@@ -17,17 +17,22 @@ function complain(context: CommandContext, message: string): void {
 interface Options {
   readonly flags: ReadonlySet<string>;
   readonly values: ReadonlyMap<string, string>;
+  /** The values of the `repeatable` options, in the order given. */
+  readonly lists: ReadonlyMap<string, readonly string[]>;
   readonly operands: readonly string[];
 }
 
 /**
  * Reads single-letter options. `flags` are the letters that stand alone and
- * `valued` those that take a value. Options may come after operands; `--` ends
- * them. An unknown option is an error.
+ * `valued` those that take a value; of those, the `repeatable` ones may be given
+ * more than once and keep every value. Options may come after operands; `--`
+ * ends them. An unknown option, or a repeat of one that keeps only one value,
+ * is an error.
  */
-function options(context: CommandContext, flags: string, valued: string): Options | undefined {
+function options(context: CommandContext, flags: string, valued: string, repeatable: string): Options | undefined {
   const found = new Set<string>();
   const values = new Map<string, string>();
+  const lists = new Map<string, string[]>();
   const operands: string[] = [];
   const args = context.args;
   for (let i = 0; i < args.length; i++) {
@@ -55,7 +60,14 @@ function options(context: CommandContext, flags: string, valued: string): Option
           complain(context, `option -${letter} needs a value`);
           return undefined;
         }
-        values.set(letter, value);
+        if (repeatable.includes(letter)) {
+          lists.set(letter, [...(lists.get(letter) ?? []), value]);
+        } else if (values.has(letter)) {
+          complain(context, `option -${letter} is given more than once`);
+          return undefined;
+        } else {
+          values.set(letter, value);
+        }
         break;
       } else {
         complain(context, `unknown option -${letter}`);
@@ -63,7 +75,14 @@ function options(context: CommandContext, flags: string, valued: string): Option
       }
     }
   }
-  return { flags: found, values, operands };
+  return { flags: found, values, lists, operands };
+}
+
+/** True, having complained, when a command that takes at most `most` operands was given more: one is never silently dropped. */
+function tooMany(context: CommandContext, operands: readonly string[], most: number): boolean {
+  if (operands.length <= most) return false;
+  complain(context, `extra operand ${operands[most] ?? ''}`);
+  return true;
 }
 
 function count(context: CommandContext, text: string, what: string): number | undefined {
@@ -326,7 +345,7 @@ const printf: CommandRun = (context) => {
 };
 
 const cat: CommandRun = (context) => {
-  const parsed = options(context, '', '');
+  const parsed = options(context, '', '', '');
   if (parsed === undefined) return 2;
   const from = sources(context, parsed.operands);
   if (from === undefined) return 1;
@@ -347,6 +366,7 @@ const pwd: CommandRun = (context) => {
 };
 
 const cd: CommandRun = (context) => {
+  if (tooMany(context, context.args, 1)) return 2;
   const target = context.args[0] ?? context.shell.env.get('HOME') ?? '/';
   const path = pathOf(context, target);
   if (path === undefined) return 1;
@@ -362,7 +382,7 @@ const cd: CommandRun = (context) => {
 };
 
 const ls: CommandRun = (context) => {
-  const parsed = options(context, 'al1d', '');
+  const parsed = options(context, 'al1d', '', '');
   if (parsed === undefined) return 2;
   const all = parsed.flags.has('a');
   const long = parsed.flags.has('l');
@@ -403,7 +423,7 @@ const ls: CommandRun = (context) => {
 };
 
 const mkdir: CommandRun = (context) => {
-  const parsed = options(context, 'p', '');
+  const parsed = options(context, 'p', '', '');
   if (parsed === undefined) return 2;
   if (parsed.operands.length === 0) {
     complain(context, 'a directory name is needed');
@@ -457,7 +477,7 @@ function removeTree(shell: Shell, path: WorkspacePath): FsError | undefined {
 }
 
 const rm: CommandRun = (context) => {
-  const parsed = options(context, 'rRf', '');
+  const parsed = options(context, 'rRf', '', '');
   if (parsed === undefined) return 2;
   const recursive = parsed.flags.has('r') || parsed.flags.has('R');
   const force = parsed.flags.has('f');
@@ -567,7 +587,7 @@ function copyTree(shell: Shell, from: WorkspacePath, to: WorkspacePath): FsError
 }
 
 function transfer(context: CommandContext, flags: string, act: (from: WorkspacePath, to: WorkspacePath, parsed: Options, name: string) => FsError | string | undefined): number {
-  const parsed = options(context, flags, '');
+  const parsed = options(context, flags, '', '');
   if (parsed === undefined) return 2;
   const targetName = parsed.operands[parsed.operands.length - 1];
   const names = parsed.operands.slice(0, -1);
@@ -636,7 +656,7 @@ const touch: CommandRun = (context) => {
 };
 
 const tee: CommandRun = (context) => {
-  const parsed = options(context, 'a', '');
+  const parsed = options(context, 'a', '', '');
   if (parsed === undefined) return 2;
   const sinks: Sink[] = [context.out];
   for (const name of parsed.operands) {
@@ -662,7 +682,7 @@ function lineCount(context: CommandContext): { readonly n: number; readonly oper
     n = Number((args[short] ?? '-10').slice(1));
     args.splice(short, 1);
   }
-  const parsed = options({ ...context, args }, '', 'n');
+  const parsed = options({ ...context, args }, '', 'n', '');
   if (parsed === undefined) return undefined;
   const given = parsed.values.get('n');
   if (given !== undefined) {
@@ -714,7 +734,7 @@ const tail: CommandRun = (context) => {
 };
 
 const wc: CommandRun = (context) => {
-  const parsed = options(context, 'lwc', '');
+  const parsed = options(context, 'lwc', '', '');
   if (parsed === undefined) return 2;
   const from = sources(context, parsed.operands);
   if (from === undefined) return 1;
@@ -752,19 +772,26 @@ const wc: CommandRun = (context) => {
 };
 
 const grep: CommandRun = (context) => {
-  const parsed = options(context, 'ivnrRlcqEFhHwx', 'e');
+  const parsed = options(context, 'ivnrRlcqEFhHwx', 'e', 'e');
   if (parsed === undefined) return 2;
   const operands = [...parsed.operands];
-  const pattern = parsed.values.get('e') ?? operands.shift();
-  if (pattern === undefined) {
+  const first = parsed.lists.has('e') ? undefined : operands.shift();
+  const patterns = parsed.lists.get('e') ?? (first === undefined ? [] : [first]);
+  if (patterns.length === 0) {
     complain(context, 'a pattern is needed');
     return 2;
   }
-  let source = parsed.flags.has('F') ? escapeRegex(pattern) : pattern;
-  if (parsed.flags.has('w')) source = `\\b(?:${source})\\b`;
-  if (parsed.flags.has('x')) source = `^(?:${source})$`;
-  const matcher = regex(context, source, parsed.flags.has('i') ? 'i' : '');
-  if (matcher === undefined) return 2;
+  // Each pattern is its own expression, so a back-reference in one is not renumbered by another.
+  const matchers: RegExp[] = [];
+  for (const pattern of patterns) {
+    let source = parsed.flags.has('F') ? escapeRegex(pattern) : pattern;
+    if (parsed.flags.has('w')) source = `\\b(?:${source})\\b`;
+    if (parsed.flags.has('x')) source = `^(?:${source})$`;
+    const compiled = regex(context, source, parsed.flags.has('i') ? 'i' : '');
+    if (compiled === undefined) return 2;
+    matchers.push(compiled);
+  }
+  const matcher = { test: (line: string): boolean => matchers.some((each) => each.test(line)) };
   const recursive = parsed.flags.has('r') || parsed.flags.has('R');
   const invert = parsed.flags.has('v');
   const quiet = parsed.flags.has('q');
@@ -845,23 +872,26 @@ const find: CommandRun = (context) => {
       return 2;
     }
     i += 1;
-    if (test === '-name' || test === '-iname' || test === '-path') {
+    if (test === '-path') {
+      // `-path` matches the whole path as `find` spells it, `./` and all, and its `*` crosses
+      // directories: it is not a workspace glob, so it has its own matcher, which knows `*` and `?` only.
+      if (/[[\]\\]/.test(value)) {
+        complain(context, `${value}: -path knows only * and ?`);
+        return 2;
+      }
+      const pattern = regex(context, `^${value.split('*').map(escapeRegex).join('.*').replace(/\\\?/g, '.')}$`, '');
+      if (pattern === undefined) return 2;
+      tests.push((_entry, spelled) => pattern.test(spelled));
+    } else if (test === '-name' || test === '-iname') {
       const glob = parseGlob(test === '-iname' ? value.toLowerCase() : value);
       if (!glob.ok) {
         complain(context, `${value}: ${glob.error.detail}`);
         return 2;
       }
-      if (test === '-path') {
-        // `*` in `-path` crosses directories, so each segment separator is matched by hand.
-        const pattern = regex(context, `^${value.split('*').map(escapeRegex).join('.*').replace(/\\\?/g, '.')}$`, '');
-        if (pattern === undefined) return 2;
-        tests.push((_entry, spelled) => pattern.test(spelled));
-      } else {
-        tests.push((entry) => {
-          const base = WorkspacePath.base(entry.path);
-          return matchGlob(glob.value, test === '-iname' ? base.toLowerCase() : base);
-        });
-      }
+      tests.push((entry) => {
+        const base = WorkspacePath.base(entry.path);
+        return matchGlob(glob.value, test === '-iname' ? base.toLowerCase() : base);
+      });
     } else if (test === '-type') {
       if (value !== 'f' && value !== 'd') {
         complain(context, `-type takes f or d, not ${value}`);
@@ -898,7 +928,7 @@ const find: CommandRun = (context) => {
 };
 
 const sort: CommandRun = (context) => {
-  const parsed = options(context, 'rnu', '');
+  const parsed = options(context, 'rnu', '', '');
   if (parsed === undefined) return 2;
   const lines = allLines(context, parsed.operands);
   if (lines === undefined) return 1;
@@ -919,16 +949,39 @@ const sort: CommandRun = (context) => {
 };
 
 const uniq: CommandRun = (context) => {
-  const parsed = options(context, 'cd', '');
+  const parsed = options(context, 'cd', '', '');
   if (parsed === undefined) return 2;
+  if (tooMany(context, parsed.operands, 2)) return 2;
   const from = sources(context, parsed.operands.slice(0, 1));
   if (from === undefined) return 1;
+  // `uniq in out` writes to `out`, as in POSIX.
+  let out = context.out;
+  const target = parsed.operands[1];
+  if (target !== undefined && target !== '-') {
+    const input = from[0];
+    if (input !== undefined && input.kind === 'File') {
+      // The input is checked first, so a missing one leaves the output untouched.
+      const info = context.shell.fs.stat(input.path);
+      if (!info.ok) return fsProblem(context, info.error);
+      // Writing to the input would empty it before it is read.
+      if (context.shell.resolve(target) === input.path) {
+        complain(context, `${target}: the output is the input`);
+        return 2;
+      }
+    }
+    const opened = context.shell.fileSink(target, 'Truncate');
+    if (!opened.ok) {
+      complain(context, opened.problem);
+      return 1;
+    }
+    out = opened.sink;
+  }
   let previous: string | undefined;
   let run = 0;
   const flush = (): void => {
     if (previous === undefined) return;
     if (parsed.flags.has('d') && run < 2) return;
-    put(context.out, `${parsed.flags.has('c') ? `${String(run).padStart(7)} ` : ''}${previous}\n`);
+    put(out,`${parsed.flags.has('c') ? `${String(run).padStart(7)} ` : ''}${previous}\n`);
   };
   let status = 0;
   for (const source of from) {
@@ -965,7 +1018,7 @@ function selection(context: CommandContext, list: string): ((position: number) =
 }
 
 const cut: CommandRun = (context) => {
-  const parsed = options(context, '', 'dfc');
+  const parsed = options(context, '', 'dfc', '');
   if (parsed === undefined) return 2;
   const fieldList = parsed.values.get('f');
   const charList = parsed.values.get('c');
@@ -1035,8 +1088,9 @@ function characterSet(context: CommandContext, text: string): string[] | undefin
 }
 
 const tr: CommandRun = (context) => {
-  const parsed = options(context, 'ds', '');
+  const parsed = options(context, 'ds', '', '');
   if (parsed === undefined) return 2;
+  if (tooMany(context, parsed.operands, 2)) return 2;
   const first = parsed.operands[0];
   const second = parsed.operands[1];
   if (first === undefined || (second === undefined) !== parsed.flags.has('d') || parsed.flags.has('s')) {
@@ -1179,10 +1233,12 @@ function parseSed(context: CommandContext, script: string, extended: boolean): S
 }
 
 const sed: CommandRun = (context) => {
-  const parsed = options(context, 'niEr', 'e');
+  const parsed = options(context, 'niEr', 'e', 'e');
   if (parsed === undefined) return 2;
   const operands = [...parsed.operands];
-  const script = parsed.values.get('e') ?? operands.shift();
+  // Several `-e` scripts run as one, a line each, as in POSIX sed.
+  const scripts = parsed.lists.get('e');
+  const script = scripts === undefined ? operands.shift() : scripts.join('\n');
   if (script === undefined) {
     complain(context, 'a script is needed');
     return 2;
@@ -1364,6 +1420,7 @@ const env: CommandRun = (context) => {
 };
 
 const basename: CommandRun = (context) => {
+  if (tooMany(context, context.args, 2)) return 2;
   const name = context.args[0];
   if (name === undefined) {
     complain(context, 'a path is needed');
@@ -1378,6 +1435,7 @@ const basename: CommandRun = (context) => {
 };
 
 const dirname: CommandRun = (context) => {
+  if (tooMany(context, context.args, 1)) return 2;
   const name = context.args[0];
   if (name === undefined) {
     complain(context, 'a path is needed');
@@ -1408,7 +1466,7 @@ const which: CommandRun = (context) => {
 };
 
 const xargs: CommandRun = (context) => {
-  const parsed = options(context, '', 'nI');
+  const parsed = options(context, '', 'nI', '');
   if (parsed === undefined) return 2;
   if (parsed.values.has('I')) {
     complain(context, '-I is not supported');
@@ -1455,9 +1513,14 @@ const seq: CommandRun = (context) => {
 };
 
 const exit: CommandRun = (context) => {
+  // Too many operands is an error the shell survives, as in bash; a status that is not a number ends it with 2.
+  if (tooMany(context, context.args, 1)) return 2;
   const given = context.args[0];
-  const code = given === undefined ? context.shell.status : /^[0-9]+$/.test(given) ? Number(given) & 0xff : 2;
-  throw new ExitRequested(code);
+  if (given !== undefined && !/^[0-9]+$/.test(given)) {
+    complain(context, `${given}: not a whole number`);
+    throw new ExitRequested(2);
+  }
+  throw new ExitRequested(given === undefined ? context.shell.status : Number(given) & 0xff);
 };
 
 const help: CommandRun = (context) => {

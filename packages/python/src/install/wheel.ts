@@ -29,6 +29,7 @@ export interface WheelInstallOptions {
   readonly target: SyncFs;
 }
 
+// A file whose wheel records no permissions is an ordinary one: readable, not executable.
 const DEFAULT_FILE_MODE = 0o644;
 const DIRECTORY_MODE = 0o755;
 
@@ -187,7 +188,7 @@ export async function installWheel(options: WheelInstallOptions): Promise<Result
     const ensured = ensureDirectory(WorkspacePath.parent(path.value));
     if (!ensured.ok) return ensured;
     const mode = entry.permissions.kind === 'Recorded' ? entry.permissions.mode & 0o777 : DEFAULT_FILE_MODE;
-    const created = target.create(path.value, mode === 0 ? DEFAULT_FILE_MODE : mode);
+    const created = target.create(path.value, mode);
     if (!created.ok) return err({ kind: 'Filesystem', error: created.error });
 
     let offset = 0;
