@@ -2070,6 +2070,27 @@ boundary into a `Workflow` value, which can only be constructed if the graph is 
 - **Failure handling.** `cancel_running` or `finish_running`, stated explicitly (MA10).
 - **Concurrency limit.** How many nodes may run at once.
 
+```mermaid
+flowchart LR
+  accTitle: A workflow as a graph of subagent tasks
+  accDescr {
+    An example. The spawning agent gives the workflow its inputs. The node "change", an implementer, works in a layer forked from the spawning agent's.
+    Its output goes along edges to two reviewers, which run in parallel, each in a layer forked from the sealed layer of "change", so they see its files.
+    Both reviews go to the node "summary", a reader. The declared results go back to the spawning agent as one result.
+    If a node fails, the nodes after it are Skipped, and the failure handling says whether running nodes are cancelled or finish.
+  }
+  spawner(["Spawning agent"]) -- "inputs" --> change["change: implementer, base: the spawner's layer"]
+  change -- "summary of the change" --> tests["review-tests: reviewer, base: change"]
+  change -- "summary of the change" --> safety["review-safety: reviewer, base: change"]
+  tests -- "findings" --> summary["summary: reader"]
+  safety -- "findings" --> summary
+  summary -- "declared results" --> spawner
+```
+
+An example. Each node is an ordinary subagent with its own log, context and layer;
+edges carry typed payloads; the two reviewers run at once, within the concurrency
+limit, and see the files of `change` because it is their workspace base.
+
 ### 20.2 Roles
 
 A role is a named definition: system instructions, permitted tools, tier and limits.
@@ -2937,6 +2958,35 @@ What published work found, and what the agent does with it:
   were counted, and cost more at a stricter threshold (2610.02267). Decisions are
   counted against the same bounds as model calls (DM9).
 
+Where it sits in the loop:
+
+```mermaid
+flowchart TB
+  accTitle: Where the decision model sits in the agent's loop
+  accDescr {
+    The model proposes tool calls. Policy decides first, and a call it denies never reaches a hook.
+    Before an allowed call runs, a decision hook at BeforeToolCall may deny it with a reason the model is given.
+    After the call, a decision hook at AfterToolCall may add a notice to the result.
+    When the model wants to stop, a decision hook at BeforeStop may send it back once with a reason, within the bound on stop denials.
+    When a task ends, each model-judged acceptance check is put to the decision model first; a decided answer settles it, and otherwise the judge model is asked.
+    In shadow mode every answer is recorded and changes nothing. Every question and answer goes through the egress proxy as the decisions role.
+  }
+  model["Model proposes a tool call or a stop"] --> policy{"Policy"}
+  policy -- denied --> model
+  policy -- allowed --> before{"Decision hook, BeforeToolCall: deny?"}
+  before -- "yes: Deny, with the reason" --> model
+  before -- "no, undecided or shadow" --> run["The tool runs in the sandbox"]
+  run --> after{"Decision hook, AfterToolCall: add a notice?"}
+  after -- "yes or no" --> model
+  model -- "stop" --> stop{"Decision hook, BeforeStop: undone?"}
+  stop -- "yes: sent back, within the bound" --> model
+  stop -- "no, undecided or shadow" --> checks["Acceptance checks of a task or a goal: executable ones first"]
+  checks --> first{"Decision model first (decideFirst)"}
+  first -- "decided, in Act" --> verdict["Pass or fail, with no judge call"]
+  first -- "undecided or shadow" --> judge["The judge model"]
+  judge --> verdict
+```
+
 ### 27.2 The service and how it is reached
 
 - **The port.** `Decisions` asks one request: a state and named questions, answered
@@ -3311,34 +3361,15 @@ replaced, used alone, or combined with another harness's parts.
 
 ### 29.1 How the harness is assembled
 
-```mermaid
-flowchart LR
-  subgraph clients[Clients]
-    cli[CLI] --- web[Web UI] --- rpc[RPC, ACP, pi RPC]
-  end
-  subgraph agent[Agent: brain]
-    core[Pure core: step, apply, policy, bounds, loops, workflows]
-    shell[Runtime: actor runner, session, ports]
-    hooks[Hooks and decision models]
-    core --- shell --- hooks
-  end
-  subgraph sandbox[Sandbox: hands]
-    realm[Workspace realm: QuickJS, Pyodide, WASI, shell]
-    db[(SQLite workspace layers)]
-    realm --- db
-  end
-  egress[Egress proxy: rules, secrets, scanning, budgets]
-  providers[Claude and OpenAI SDKs]
-  clients -- client protocol v3 --> shell
-  shell -- workspace channel --> realm
-  shell -- every request --> egress
-  egress --> providers
-  egress --> net[(Allowed hosts)]
-```
-
-A host package (`hosts/*`) does the assembly: it reads the configuration, makes the
-store, the workspace channel, the egress proxy and the providers for its platform,
-and gives them to the runtime. Section 7.3 lists what differs per host.
+Clients reach the runtime through the client protocol (version 3). The runtime
+drives the pure core and performs its effects through ports: the store, the
+workspace channel to the realm, hooks, decisions, timers, telemetry and the model
+providers. The providers' SDKs are given the egress proxy's `fetch`, so every
+request, model calls included, leaves through the proxy (E10). A host package
+(`hosts/*`) does the assembly: it reads the configuration, makes the store, the
+workspace channel, the egress proxy and the providers for its platform, and gives
+them to `assembleSession`, which every host shares. Section 7.3 lists what differs
+per host. [HARNESS.md](HARNESS.md#the-parts) draws the parts and the path of a turn.
 
 ### 29.2 The parts and their seams
 
@@ -4160,3 +4191,40 @@ As built:
 The project's site on GitHub Pages holds a presentation page, the documentation at
 `/docs` and Storybook at `/storybook`. It is built and deployed on every push to
 `main`, with actions pinned by commit.
+
+As built, in `packages/ui/site` (`@fwa/site`):
+
+- **Build.** `pnpm run site:build`, after `pnpm run storybook:build`, writes
+  `build/site`: `index.html` from `content/home.html`; each document of `DOCUMENTS`
+  (`src/pure/documents.ts`: the README, USAGE, HARNESS, CONTRIBUTING, this design,
+  STATUS, CONTAINMENT and the security review) rendered under `docs/`; Storybook
+  under `storybook/`; and under `assets/` the design system's `tokens.css` and
+  `components.css`, the site's styles and script, and the diagrams' renderer. It
+  refuses to replace a directory it did not write.
+- **Rendering.** `marked` (pinned) with a renderer that gives headings the anchors
+  GitHub gives them, rewrites a link to another document into a relative link to
+  its page and a link to any other file of the repository into a link to it on
+  GitHub, and shows raw HTML as text. Every path is relative, so the site works
+  under the `/<repository>/` path Pages serves it at.
+- **Diagrams** are Mermaid blocks in the documents, each with `accTitle` and
+  `accDescr`. Mermaid (pinned) is served from the site, never a CDN, and loaded only
+  by pages that have a diagram. The page's script draws each one with the tokens'
+  colours, and again when the theme changes; the SVG's title and description are the
+  diagram's `accTitle` and `accDescr`, and its source stays beside it as text. A
+  drawing wider than the column scrolls and is in the tab order.
+- **Pages.** Each has the theme's boot script, the design system's skip link and
+  three-way theme toggle, and a policy that allows scripts only from the site and
+  the boot script by its hash. Styles may be inline, since Mermaid writes style
+  attributes into its SVG; nothing else on the site does.
+- **Checks.** `test/site.test.ts` builds the site and checks every link and anchor
+  between its pages, that nothing is loaded from elsewhere, and every relative link
+  and anchor in the repository's Markdown. `test-a11y/site.test.ts` runs axe on the
+  presentation page and on HARNESS (three diagrams) in both themes, wide and at 320
+  pixels, with no sideways scrolling; crosses both with the keyboard; and checks
+  that each diagram is drawn with its title and description and drawn again when
+  the reader picks a theme.
+- **Deployment.** `.github/workflows/pages.yml` builds on every push to `main` and on
+  request, uploads `build/site` with `actions/upload-pages-artifact` and deploys it
+  with `actions/deploy-pages`, with only `contents: read`, `pages: write` and
+  `id-token: write`, one deployment at a time. The `a11y` job of `ci.yml` builds the
+  site on every push and pull request without deploying it.
