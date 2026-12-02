@@ -1,0 +1,418 @@
+// The design system's components, as their stories draw them, checked in
+// Chromium (DESIGN 32.1, 32.2, UI2, UI3): axe finds no WCAG 2.2 AA violation in
+// any story in either theme; every component is reached and left with the
+// keyboard, shows where the focus is, and answers the keys of its WAI-ARIA
+// pattern.
+//
+// The stories are bundled with esbuild and drawn into a plain page, the way
+// Storybook's preview draws them, so the test needs no Storybook build.
+
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { chromium } from 'playwright';
+import type { Browser, Page } from 'playwright';
+import { describe, violations } from './support/axe.ts';
+
+const PACKAGE = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+/** One story per component (DESIGN 32.1), by the name of its export. */
+const EXPECTED = ['Badges', 'Breadcrumbs', 'Buttons', 'Code', 'Colours', 'Combobox', 'Dialog', 'Diff', 'Fields', 'Graph', 'Meters', 'MetricTable', 'SkipLink', 'SplitPanes', 'Table', 'Tabs', 'Terminal', 'ThemeToggle', 'Toasts', 'Toolbar', 'Tree', 'Waterfall'];
+
+interface StoryModule {
+  readonly default: { readonly title: string };
+  readonly [name: string]: unknown;
+}
+
+declare global {
+  // The bundle of the stories, as the page holds it.
+  var fwaStories: readonly StoryModule[];
+}
+
+const STORY_URL = 'http://stories.test/';
+
+let browser: Browser;
+let storyHtml: string;
+
+async function storyDocument(): Promise<string> {
+  const files = readdirSync(join(PACKAGE, 'stories'))
+    .filter((name) => name.endsWith('.stories.ts'))
+    .sort();
+  const entry = `${files.map((name, index) => `import * as s${index} from './stories/${name}';`).join('\n')}\nglobalThis.fwaStories = [${files.map((_, index) => `s${index}`).join(', ')}];\n`;
+  const bundled = await build({ stdin: { contents: entry, resolveDir: PACKAGE, loader: 'ts', sourcefile: 'stories.ts' }, bundle: true, format: 'iife', platform: 'browser', target: 'es2023', write: false, logLevel: 'silent' });
+  const script = bundled.outputFiles[0]?.text;
+  if (script === undefined) throw new Error('esbuild wrote no bundle of the stories');
+  const css = ['styles/tokens.css', 'styles/components.css', '.storybook/stories.css'].map((path) => readFileSync(join(PACKAGE, path), 'utf8')).join('\n');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Story</title><style>${css}</style></head><body><div id="root"></div><script>${script}</script></body></html>`;
+}
+
+before(async () => {
+  storyHtml = await storyDocument();
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  await browser.close();
+});
+
+async function storyPage(colorScheme: 'light' | 'dark' = 'light'): Promise<Page> {
+  const page = await browser.newPage({ colorScheme });
+  const problems: string[] = [];
+  page.on('pageerror', (error) => problems.push(error.message));
+  page.on('console', (entry) => {
+    if (entry.type() === 'error') problems.push(entry.text());
+  });
+  // A real origin, so that the page may keep the theme in its storage.
+  await page.route(STORY_URL, (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: storyHtml }));
+  await page.goto(STORY_URL);
+  page.on('close', () => assert.deepEqual(problems, [], 'the stories write no error'));
+  return page;
+}
+
+async function stories(page: Page): Promise<readonly { readonly title: string; readonly name: string }[]> {
+  return page.evaluate(() =>
+    globalThis.fwaStories.flatMap((module) =>
+      Object.keys(module)
+        .filter((name) => name !== 'default')
+        .map((name) => ({ title: module.default.title, name })),
+    ),
+  );
+}
+
+async function show(page: Page, name: string): Promise<void> {
+  await page.evaluate((wanted) => {
+    const module = globalThis.fwaStories.find((candidate) => wanted in candidate);
+    const story = module?.[wanted];
+    if (typeof story !== 'object' || story === null || !('render' in story) || typeof story.render !== 'function') throw new Error(`no story ${wanted}`);
+    const drawn: unknown = story.render();
+    if (!(drawn instanceof Node)) throw new Error(`the story ${wanted} drew no element`);
+    const root = document.getElementById('root');
+    if (root === null) throw new Error('the page has no root');
+    root.replaceChildren(drawn);
+    document.documentElement.removeAttribute('data-theme');
+  }, name);
+}
+
+/** What has the focus: its role or tag, its key and its text. */
+async function focused(page: Page): Promise<{ readonly role: string; readonly key: string; readonly text: string }> {
+  return page.evaluate(() => {
+    const active = document.activeElement;
+    if (active === null) return { role: 'none', key: '', text: '' };
+    return { role: active.getAttribute('role') ?? active.tagName.toLowerCase(), key: active.getAttribute('data-key') ?? '', text: (active.getAttribute('aria-label') ?? active.textContent ?? '').trim() };
+  });
+}
+
+/** Waits until the story's status line says `text`. */
+async function statusIs(page: Page, text: string): Promise<void> {
+  await page.waitForFunction((wanted) => document.querySelector('#root [role="status"]')?.textContent === wanted, text, { timeout: 5000 });
+}
+
+/** Whether the focused element shows the focus with a ring of its own or of the part that draws it. */
+async function focusShown(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const active = document.activeElement;
+    if (active === null || active === document.body) return true;
+    const ringed = (element: Element | null): boolean => {
+      if (element === null) return false;
+      const style = getComputedStyle(element);
+      return style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0;
+    };
+    if (ringed(active)) return true;
+    if (ringed(active.querySelector(':scope > .fwa-tree-row'))) return true;
+    if (active.matches('input[type="radio"]') && ringed(active.nextElementSibling)) return true;
+    const ring = active.querySelector(':scope > .fwa-graph-focus');
+    return ring !== null && getComputedStyle(ring).stroke !== 'none';
+  });
+}
+
+test('32.1, 32.2, UI2: every component has a story, and axe finds no WCAG 2.2 AA violation in any of them, light or dark', async () => {
+  const found: string[] = [];
+  for (const scheme of ['light', 'dark'] as const) {
+    const page = await storyPage(scheme);
+    const all = await stories(page);
+    assert.deepEqual(all.map((story) => story.name).sort(), EXPECTED, 'one story per component');
+    for (const story of all) {
+      await show(page, story.name);
+      const theme = await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
+      assert.equal(theme, scheme === 'dark', `the page is drawn in the ${scheme} scheme`);
+      const seen = await violations(page);
+      if (seen.length > 0) found.push(`${scheme} ${story.title}/${story.name}:\n${describe(seen)}`);
+    }
+    await page.close();
+  }
+  assert.deepEqual(found, [], found.join('\n\n'));
+});
+
+test('UI3, 32.2: in every story the Tab key reaches each control, shows the focus on it, and leaves the story again, both ways', async () => {
+  const page = await storyPage();
+  for (const story of await stories(page)) {
+    await show(page, story.name);
+    for (const key of ['Tab', 'Shift+Tab']) {
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      let left = false;
+      for (let step = 0; step < 60 && !left; step += 1) {
+        await page.keyboard.press(key);
+        const now = await focused(page);
+        if (now.role === 'body') left = true;
+        else assert.ok(await focusShown(page), `${story.name}: the focus on ${now.role} "${now.text}" is shown`);
+      }
+      assert.ok(left, `${story.name}: ${key} leaves the story, so the keyboard is not trapped`);
+    }
+  }
+  await page.close();
+});
+
+test('UI3: the skip link is the first stop and moves the focus to the main content', async () => {
+  const page = await storyPage();
+  await show(page, 'SkipLink');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).text, 'Skip to the main content');
+  const box = await page.locator('.fwa-skip-link').boundingBox();
+  assert.ok(box !== null && box.y >= 0, 'the link is on the screen while it has the focus');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'story-main');
+  await page.close();
+});
+
+test('UI3: tabs follow the arrows, Home and End, and show their panel', async () => {
+  const page = await storyPage();
+  await show(page, 'Tabs');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).text, 'Conversation');
+  const shown = (): Promise<readonly string[]> => page.$$eval('[role="tabpanel"]:not([hidden])', (panels) => panels.map((panel) => panel.textContent ?? ''));
+  await page.keyboard.press('ArrowRight');
+  assert.equal((await focused(page)).text, 'Graph');
+  assert.deepEqual(await shown(), ['The graph panel. Left and Right move between the tabs.']);
+  await page.keyboard.press('End');
+  assert.equal((await focused(page)).text, 'Files');
+  await page.keyboard.press('ArrowRight');
+  assert.equal((await focused(page)).text, 'Conversation', 'the arrows wrap');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Home');
+  assert.equal((await focused(page)).text, 'Conversation');
+  assert.equal(await page.locator('[role="tab"][aria-selected="true"]').textContent(), 'Conversation');
+  assert.equal(await page.locator('[role="tab"][tabindex="0"]').count(), 1, 'one tab is in the tab order');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).role, 'tabpanel', 'Tab moves from the tabs to the panel');
+  await page.close();
+});
+
+test('UI3: the tree moves with the arrows, opens and closes folders, and chooses a file with Enter', async () => {
+  const page = await storyPage();
+  await show(page, 'Tree');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).key, '/workspace/src/main.ts', 'the chosen file is the tree’s stop');
+  await page.keyboard.press('Home');
+  assert.equal((await focused(page)).key, '/workspace');
+  await page.keyboard.press('ArrowDown');
+  assert.equal((await focused(page)).key, '/workspace/src');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.getAttribute('[data-key="/workspace/src"]', 'aria-expanded'), 'false', 'Left closes an open folder');
+  assert.equal((await focused(page)).key, '/workspace/src');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal((await focused(page)).key, '/workspace', 'Left on a closed folder moves to its parent');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.getAttribute('[data-key="/workspace/src"]', 'aria-expanded'), 'true', 'Right opens a closed folder');
+  await page.keyboard.press('ArrowRight');
+  assert.equal((await focused(page)).key, '/workspace/src/main.ts', 'Right on an open folder moves to its first child');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.getAttribute('[data-key="/workspace/src/words.txt"]', 'aria-selected'), 'true');
+  assert.equal((await focused(page)).key, '/workspace/src/words.txt', 'the focus stays on the item after the tree is drawn again');
+  await page.keyboard.press('m');
+  assert.equal((await focused(page)).key, '/memory', 'typing a letter moves to the next item it starts');
+  assert.equal(await page.locator('[role="treeitem"][tabindex="0"]').count(), 1);
+  await page.close();
+});
+
+test('UI3, UI1: the graph is reached with Tab, moved through with the arrows, Home and End, and opens a node with Enter', async () => {
+  const page = await storyPage();
+  await show(page, 'Graph');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).text, 'main lead · Running');
+  await page.keyboard.press('End');
+  assert.equal((await focused(page)).text, 'flow/1 workflow · Running', 'End moves to the last node in reading order');
+  await page.keyboard.press('ArrowUp');
+  const moved = (await focused(page)).text;
+  assert.notEqual(moved, 'flow/1 workflow · Running');
+  await page.keyboard.press('Home');
+  assert.equal((await focused(page)).text, 'main lead · Running');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  const opened = (await focused(page)).key;
+  await statusIs(page, `Opened ${opened}.`);
+  assert.equal(await page.locator('.fwa-graph-node[tabindex="0"]').count(), 1, 'one node is in the tab order');
+  // The links, which a drawing alone cannot give to the keyboard, are a list of buttons.
+  await page.click('.fwa-graph-links summary');
+  await page.click('.fwa-graph-links button >> text=main/2 reviewed main/1');
+  await statusIs(page, 'Opened the link e3.');
+  await page.close();
+});
+
+test('UI3: Escape closes the dialog and the focus returns to the button that opened it; a choice is returned', async () => {
+  const page = await storyPage();
+  await show(page, 'Dialog');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('dialog[open]').count(), 1);
+  assert.ok(await page.evaluate(() => document.querySelector('dialog[open]')?.contains(document.activeElement) === true), 'the focus is in the dialog');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('dialog[open]').count(), 0);
+  assert.equal((await focused(page)).text, 'Forget stored keys…', 'the focus is back on the opener');
+  await statusIs(page, 'Closed without a choice.');
+  await page.keyboard.press('Enter');
+  await page.click('dialog[open] button >> text=Forget them');
+  await statusIs(page, 'Chose: forget.');
+  assert.equal((await focused(page)).text, 'Forget stored keys…');
+  await page.close();
+});
+
+test('UI3: a toolbar is one tab stop whose buttons follow the arrows, Home and End', async () => {
+  const page = await storyPage();
+  await show(page, 'Toolbar');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).text, 'Refresh');
+  await page.keyboard.press('ArrowRight');
+  assert.equal((await focused(page)).text, 'Copy link');
+  await page.keyboard.press('End');
+  assert.equal((await focused(page)).text, 'Stop');
+  await page.keyboard.press('Home');
+  assert.equal((await focused(page)).text, 'Refresh');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal((await focused(page)).text, 'Stop');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).role, 'body', 'Tab leaves the toolbar after one stop');
+  await page.close();
+});
+
+test('UI3: the split pane separator moves with the arrows, Home and End and says where it is', async () => {
+  const page = await storyPage();
+  await show(page, 'SplitPanes');
+  await page.focus('[role="separator"]');
+  const now = (): Promise<string | null> => page.getAttribute('[role="separator"]', 'aria-valuenow');
+  assert.equal(await now(), '35');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await now(), '40');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await now(), '30');
+  await page.keyboard.press('End');
+  assert.equal(await now(), '90');
+  await page.keyboard.press('Home');
+  assert.equal(await now(), '10');
+  await page.close();
+});
+
+test('UI2: a toast is read out, a failure stays until it is closed, and its close button works from the keyboard', async () => {
+  const page = await storyPage();
+  await show(page, 'Toasts');
+  await page.click('text=Say it failed');
+  await page.waitForFunction(() => document.querySelector('.fwa-toaster [role="alert"]')?.textContent === 'The message was not sent: the connection was lost.');
+  assert.equal(await page.locator('.fwa-toast').count(), 1);
+  await page.focus('.fwa-toast button');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('.fwa-toast').count(), 0);
+  await page.close();
+});
+
+test('UI1: the theme toggle changes the theme and the colour scheme the page is drawn in', async () => {
+  const page = await storyPage('light');
+  await show(page, 'ThemeToggle');
+  const background = (): Promise<string> => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  const light = await background();
+  await page.check('input[value="dark"]');
+  assert.equal(await page.getAttribute('html', 'data-theme'), 'dark');
+  assert.notEqual(await background(), light);
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.getAttribute('html', 'data-theme'), null, 'System follows the system again');
+  assert.equal(await background(), light);
+  await page.check('input[value="light"]');
+  assert.equal(await page.evaluate(() => localStorage.getItem('fwa.theme')), 'light', 'the choice is kept');
+  await page.reload();
+  assert.equal(await page.evaluate(() => localStorage.getItem('fwa.theme')), 'light');
+  await page.close();
+});
+
+test('32.2: the checker is live: it finds an unnamed button and grey text on grey in a story page', async () => {
+  const page = await storyPage();
+  await page.evaluate(() => {
+    const root = document.getElementById('root');
+    if (root === null) throw new Error('the page has no root');
+    const faint = document.createElement('p');
+    faint.textContent = 'Hard to read.';
+    faint.style.color = '#999999';
+    faint.style.background = '#aaaaaa';
+    root.replaceChildren(document.createElement('button'), faint);
+  });
+  const rules = (await violations(page)).map((violation) => violation.rule).sort();
+  assert.deepEqual(rules, ['button-name', 'color-contrast']);
+  await page.close();
+});
+
+test('32.3 UI6: the breadcrumb is a landmark of links, the last marked as the page, each opened by Enter without a reload', async () => {
+  const page = await storyPage();
+  await show(page, 'Breadcrumbs');
+  assert.equal(await page.locator('nav[aria-label="Breadcrumb"] ol > li').count(), 3);
+  assert.equal(await page.getAttribute('nav[aria-label="Breadcrumb"] li:last-child a', 'aria-current'), 'page');
+  assert.equal(await page.locator('nav[aria-label="Breadcrumb"] [aria-current]').count(), 1, 'only the page shown is current');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).text, 'main');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).text, 'main.w1');
+  assert.ok(await focusShown(page));
+  await page.keyboard.press('Enter');
+  await statusIs(page, 'Opened main.w1.');
+  assert.equal(await page.evaluate(() => location.hash), '', 'the page handled the link itself');
+  await page.close();
+});
+
+test('32.3 UI6: the combobox keeps the focus in its field, moves through matches with the arrows, chooses with Enter and closes with Escape', async () => {
+  const page = await storyPage();
+  await show(page, 'Combobox');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).role, 'combobox');
+  const expanded = (): Promise<string | null> => page.getAttribute('[role="combobox"]', 'aria-expanded');
+  const active = (): Promise<string> => page.evaluate(() => {
+    const id = document.querySelector('[role="combobox"]')?.getAttribute('aria-activedescendant') ?? '';
+    return id === '' ? '' : (document.getElementById(id)?.querySelector('.fwa-combobox-label')?.textContent ?? '');
+  });
+  assert.equal(await expanded(), 'false');
+  await page.keyboard.type('node');
+  assert.equal(await expanded(), 'true', 'typing opens the matches');
+  assert.equal(await active(), '', 'no match is chosen for the reader');
+  assert.equal(await page.locator('[role="option"]').count(), 2);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await active(), 'plan in main.w1');
+  assert.equal((await focused(page)).role, 'combobox', 'the focus stays in the field');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await active(), 'build in main.w1');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await active(), 'plan in main.w1', 'the arrows wrap');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await active(), 'build in main.w1');
+  await page.keyboard.press('Escape');
+  assert.equal(await expanded(), 'false', 'Escape closes the list');
+  assert.equal(await page.inputValue('[role="combobox"]'), 'node');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('[role="combobox"]'), '', 'a second Escape empties the field');
+  await page.keyboard.press('Alt+ArrowDown');
+  assert.equal(await expanded(), 'true', 'Alt+Down opens the list');
+  assert.equal(await active(), '');
+  await page.keyboard.press('Alt+ArrowUp');
+  assert.equal(await expanded(), 'false', 'Alt+Up closes it');
+  await page.keyboard.type('notes');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await statusIs(page, 'Opened file:/workspace/notes.txt.');
+  assert.equal(await expanded(), 'false');
+  await page.keyboard.type('main');
+  await page.click('[role="option"] .fwa-combobox-label:text-is("main.w1")');
+  await statusIs(page, 'Opened workflow:main.w1.');
+  assert.equal((await focused(page)).role, 'combobox', 'a click keeps the focus in the field');
+  await page.close();
+});

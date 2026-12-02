@@ -1,0 +1,39 @@
+{
+  "processKillGraceMs": 2000,
+  "filesystem": {
+    "pageCacheBytes": 8388608,
+    "maxFileBytes": 67108864,
+    "maxLayerDepth": 16,
+    "chunking": {
+      "minBytes": 16384,
+      "averageBytes": 65536,
+      "maxBytes": 262144
+    }
+  },
+  "workingDirectory": "/workspace",
+  "sandboxIdleStopMs": 600000,
+  "observability": {
+    "directory": "signals",
+    "levels": {
+      "cli": "info",
+      "session": "info",
+      "provider": "info",
+      "egress": "info",
+      "relay": "info",
+      "realm": "info",
+      "sandbox": "info",
+      "server": "info",
+      "decisions": "info",
+      "store": "info",
+      "evals": "info",
+      "host": "info"
+    },
+    "signals": {
+      "logs": "on",
+      "traces": "on",
+      "metrics": "on"
+    },
+    "maxFileBytes": 16777216,
+    "maxFiles": 8
+  }
+}

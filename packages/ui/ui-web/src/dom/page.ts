@@ -1,0 +1,1248 @@
+// The web client's views (design 5.1, 21.4, A2 to A4): the conversation list,
+// the graph, and any conversation opened from either, followed live, with its
+// program runs as a terminal and its agent's files as a tree. Everything
+// shown is a fold over events the session sent, or a read of the workspace as
+// it is; the page holds nothing a reload loses except the text being typed,
+// and it writes nothing to the workspace. The session is reached through a
+// `ClientApi`: over a WebSocket when a server runs it, over messages to a
+// Worker when the browser does (7.3).
+//
+// The views are built from the design system's components and tokens (DESIGN
+// 32.1, 32.2): the tabs, the tree and the graph follow their WAI-ARIA
+// patterns, a redraw keeps the focus where it was, and what changes while the
+// reader is elsewhere is said through live regions.
+//
+// 32.3 adds the agent tree in the sidebar, a breadcrumb from the root to the
+// open conversation, a jump-to box, an address per conversation and view that
+// Back and Forward move through, and the Details, Turns, Logs, Traces and
+// Metrics views, each loaded the first time it is opened.
+
+import type { ActorId, DirectoryState, LinkKind, Priority } from '@fwa/core';
+import { ActorId as ActorIdBrand, userLine } from '@fwa/core';
+import { client } from '@fwa/codec';
+import { Announcer, Breadcrumb, Combobox, GraphView, Tabs, TerminalSurface, TreeView, button, codeBlock, diffBlock, el, focusedWithin, iconButton, keepFocus, scrollable, statusBadge, tag, themeToggle, visuallyHidden, wireSkipLink, dataTable } from '@fwa/design';
+import type { GraphEdge as DrawnEdge, GraphNode as DrawnNode, TerminalRun as DrawnRun, Tone, TreeNode } from '@fwa/design';
+import { emptyView, foldFrames } from '../pure/view.ts';
+import type { ChatItem, ConversationView, ToolCard, ToolStatus } from '../pure/view.ts';
+import { EMPTY_GRAPH, foldGraph, layoutGraph } from '../pure/graph.ts';
+import { agentTree, pathTo } from '../pure/agents.ts';
+import type { AgentNode } from '../pure/agents.ts';
+import { jumpEntries, matchJump } from '../pure/jump.ts';
+import { VIEWS, formatRoute, parseRoute } from '../pure/route.ts';
+import type { ViewName } from '../pure/route.ts';
+import { describeRunEnd, terminalRuns } from '../pure/terminal.ts';
+import type { RunEnd } from '../pure/terminal.ts';
+import { describeSize, entryName, nextPiece, showFile, workspaceOf } from '../pure/files.ts';
+import { acceptedTypes, attachment, describeAttachment, describeImageLimits, refusedBeforeReading } from '../pure/attachments.ts';
+import type { Attachment } from '../pure/attachments.ts';
+import { ApiError } from './api.ts';
+import type { ClientApi } from './api.ts';
+import type { LazyView, ViewContext } from './views/context.ts';
+
+const RETRY_MS = 1000;
+/** The most of an agent's message that is read out when it arrives; the whole is in the conversation. */
+const ANNOUNCED_CHARACTERS = 300;
+const APP_NAME = 'fun-with-agents';
+
+export function need<T extends Element>(selector: string, type: { new (): T }): T {
+  const found = document.querySelector(selector);
+  if (!(found instanceof type)) throw new Error(`the page has no ${selector}`);
+  return found;
+}
+
+export function message(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+/**
+ * What every host's page does once, before it shows anything: a theme toggle
+ * in each place the page keeps for one, and the skip link moving the focus
+ * itself, since the page's address holds its own state.
+ */
+export function preparePage(): void {
+  for (const slot of document.querySelectorAll('.theme-slot')) slot.replaceChildren(themeToggle());
+  const skip = document.querySelector('.fwa-skip-link');
+  if (skip instanceof HTMLAnchorElement) wireSkipLink(skip, 'main');
+}
+
+/**
+ * Shows the gate (what is needed to open the session, or why it is not open)
+ * or the session's views. The skip link leads to the views, so it is there
+ * only while they are.
+ */
+export function showScreen(which: 'Gate' | 'App'): void {
+  need('#gate', HTMLElement).hidden = which !== 'Gate';
+  need('#app', HTMLElement).hidden = which !== 'App';
+  const skip = document.querySelector('.fwa-skip-link');
+  if (skip instanceof HTMLElement) skip.hidden = which !== 'App';
+  if (which === 'Gate') document.title = APP_NAME;
+}
+
+// --- tones: the status of a thing, said in words and repeated by colour -----------------------------
+
+/** The tone of a conversation's or a node's state. States are the agents' own words, so they are matched loosely. */
+function stateTone(state: string): Tone {
+  if (/fail|denied|cancel|error/i.test(state)) return 'danger';
+  if (/complete|succe|done/i.test(state)) return 'success';
+  if (/unknown|retry/i.test(state)) return 'warning';
+  if (/run|work|start|prepar/i.test(state)) return 'running';
+  return 'neutral';
+}
+
+function toolTone(status: ToolStatus): Tone {
+  switch (status) {
+    case 'Proposed':
+      return 'neutral';
+    case 'Running':
+      return 'running';
+    case 'Succeeded':
+      return 'success';
+    case 'Failed':
+    case 'Denied':
+      return 'danger';
+    case 'OutcomeUnknown':
+      return 'warning';
+  }
+}
+
+function runTone(end: RunEnd): DrawnRun['tone'] {
+  switch (end.kind) {
+    case 'Running':
+      return 'neutral';
+    case 'Succeeded':
+      return 'success';
+    case 'Failed':
+    case 'Denied':
+      return 'danger';
+    case 'OutcomeUnknown':
+      return 'warning';
+  }
+}
+
+/** The design system's kinds of line, by the links they draw. */
+function edgeKind(link: LinkKind): string {
+  switch (link) {
+    case 'spawned':
+    case 'node_of':
+      return 'structural';
+    case 'data':
+      return 'data';
+    case 'mail':
+      return 'mail';
+    case 'workspace_base':
+      return 'workspace';
+    case 'reviewed':
+    case 'reported':
+      return 'review';
+    case 'continued_as':
+    case 'forked_from':
+      return 'lineage';
+  }
+}
+
+// --- rendering one conversation --------------------------------------------------------------------
+
+/** A block of text a reader may need to scroll, reachable by the keyboard while it does. */
+function scrolled(text: string, className: string, label: string): HTMLPreElement {
+  const pre = el('pre', { class: className }, text);
+  scrollable(pre, label);
+  return pre;
+}
+
+/** Text with fenced code shown as code. Nothing is interpreted as markup. */
+function prose(text: string): HTMLElement {
+  const box = el('div', { class: 'prose' });
+  const parts = text.split(/^```[^\n]*$/m);
+  parts.forEach((part, index) => {
+    const body = index % 2 === 1 ? part.replace(/^\n/, '').replace(/\n$/, '') : part.trim();
+    if (body === '') return;
+    box.append(index % 2 === 1 ? codeBlock(body, 'Code') : el('p', {}, body));
+  });
+  return box;
+}
+
+function renderCard(card: ToolCard): HTMLElement {
+  const box = el('details', { class: `card status-${card.status} origin-${card.origin}` });
+  // What needs a reader's eye is shown open; what the agent core did for itself is not.
+  if (card.origin !== 'System' && (card.status === 'Failed' || card.status === 'Denied' || card.status === 'OutcomeUnknown' || card.detail.kind === 'Diff')) box.setAttribute('open', '');
+  const status = card.status === 'OutcomeUnknown' ? 'outcome unknown' : card.status.toLowerCase();
+  const origin = card.origin === 'Code' ? tag('from code') : card.origin === 'System' ? tag('by the agent core') : '';
+  box.append(el('summary', {}, el('span', { class: 'card-title' }, card.title), origin, el('span', { class: 'card-status' }, statusBadge(status, toolTone(card.status)))));
+  const detail = card.detail;
+  switch (detail.kind) {
+    case 'Plain':
+      if (detail.text !== '') box.append(scrolled(detail.text, 'plain', `What ${card.title} was given`));
+      break;
+    case 'Diff':
+      box.append(diffBlock(detail.path, detail.lines));
+      break;
+    case 'Terminal': {
+      const language = detail.language === 'Shell' ? 'shell' : detail.language;
+      const source = el('pre', { class: 'terminal' }, el('span', { class: 'terminal-language', 'aria-hidden': 'true' }, detail.language === 'Shell' ? '$ ' : `${detail.language}\n`), visuallyHidden(`${language} program: `), detail.source);
+      scrollable(source, `The ${language} program`);
+      box.append(source);
+      break;
+    }
+    case 'Todo':
+      box.append(renderTodo(detail.items));
+      break;
+  }
+  if (card.output !== '') box.append(scrolled(card.output, detail.kind === 'Terminal' ? 'terminal output' : 'output', `What ${card.title} wrote`));
+  if (card.changed.length > 0) box.append(el('p', { class: 'changed' }, `Changed: ${card.changed.join(', ')}`));
+  return box;
+}
+
+const TODO_WORDS: { readonly [status: string]: { readonly mark: string; readonly said: string } } = {
+  Done: { mark: '✓', said: 'done' },
+  InProgress: { mark: '▸', said: 'in progress' },
+  Pending: { mark: '○', said: 'not started' },
+};
+
+function renderTodo(items: readonly { readonly text: string; readonly status: string }[]): HTMLElement {
+  const list = el('ul', { class: 'todo' });
+  for (const item of items) {
+    const words = TODO_WORDS[item.status] ?? { mark: '○', said: item.status };
+    // The mark is drawn for the eye and the state said in words (A9).
+    list.append(el('li', { class: `todo-${item.status}` }, el('span', { class: 'todo-mark', 'aria-hidden': 'true' }, words.mark), visuallyHidden(`${words.said}: `), item.text));
+  }
+  return list;
+}
+
+function renderItem(item: ChatItem, open: (conversation: ActorId) => void): HTMLElement {
+  switch (item.kind) {
+    case 'User':
+      return el('article', { class: 'item user' }, el('h3', {}, 'You'), prose(item.text), item.images === 0 ? '' : el('p', { class: 'item-images' }, item.images === 1 ? 'With 1 image.' : `With ${item.images} images.`));
+    case 'Assistant':
+      return el('article', { class: 'item assistant' }, el('h3', {}, 'Agent'), prose(item.text));
+    case 'Tool':
+      return el('article', { class: 'item tool' }, renderCard(item));
+    case 'Notice':
+      return el('p', { class: `item notice tone-${item.tone}` }, item.text);
+    case 'Link':
+      return el('p', { class: 'item notice tone-Info' }, `${item.label} `, button(item.conversation, { variant: 'link', onClick: () => open(item.conversation) }), item.text === '' ? '' : ` ${item.text}`);
+    case 'Stopped':
+      return el('p', { class: `item stopped ${item.completed ? 'completed' : 'not-completed'}` }, item.text);
+  }
+}
+
+/** The controls of an element, in order, for giving the focus back to the same one after a redraw. */
+function controls(root: Element): Element[] {
+  return [...root.querySelectorAll('button, summary, a[href], [tabindex]')];
+}
+
+type Showing = ViewName;
+
+const TAB_IDS: { readonly [view in Showing]: string } = {
+  Conversation: 'tab-conversation',
+  Details: 'tab-details',
+  Graph: 'tab-graph',
+  Files: 'tab-files',
+  Terminal: 'tab-terminal',
+  Turns: 'tab-turns',
+  Logs: 'tab-logs',
+  Traces: 'tab-traces',
+  Metrics: 'tab-metrics',
+};
+
+/** The views of one conversation, which stay open when another is opened; the others are of the whole session. */
+const OF_A_CONVERSATION: readonly Showing[] = ['Conversation', 'Details', 'Files', 'Terminal'];
+
+/** The views loaded the first time they are opened (32.3): the page starts without them. */
+type Lazy = 'Details' | 'Turns' | 'Logs' | 'Traces' | 'Metrics';
+
+function lazyName(view: Showing): Lazy | undefined {
+  return view === 'Details' || view === 'Turns' || view === 'Logs' || view === 'Traces' || view === 'Metrics' ? view : undefined;
+}
+
+const SESSION_TITLES: { readonly [view in Showing]?: string } = { Graph: 'The session graph', Turns: "The main agent's turns", Logs: "The session's logs", Traces: "The session's traces", Metrics: "The session's metrics" };
+
+/** The most matches the jump-to box lists. */
+const JUMP_MATCHES = 12;
+
+interface Status {
+  readonly text: string;
+  readonly problem: boolean;
+}
+
+/** What the Files tab holds for the open conversation: the directories read, and which are open. */
+interface Tree {
+  /** Raised each time the tree is read afresh, so that a late answer to an earlier read is dropped. */
+  readonly generation: number;
+  readonly listings: Map<string, client.WorkspaceListing>;
+  readonly expanded: Set<string>;
+  selected: string | undefined;
+}
+
+function emptyTree(generation: number): Tree {
+  return { generation, listings: new Map(), expanded: new Set(['/', '/workspace']), selected: undefined };
+}
+
+// --- the page ----------------------------------------------------------------------------------------
+
+export class Page {
+  private readonly api: ClientApi;
+  private readonly info: client.SessionInfo;
+  private graph: DirectoryState = EMPTY_GRAPH;
+  private view: ConversationView;
+  private rendered: ChatItem[] = [];
+  private selection = new AbortController();
+  private pending: client.Frame[] = [];
+  private scheduled = false;
+  private showing: Showing = 'Conversation';
+  private tree: Tree = emptyTree(0);
+  /** Whether the graph's follow is running; `start` begins it again once it has ended. */
+  private graphFollowed = false;
+  /**
+   * The status line has two parts: the open conversation's, which its next
+   * catch-up clears, and the graph's, which only the graph's own catch-up
+   * clears, so that a graph that stopped is not hidden by a conversation that goes on.
+   */
+  private conversationStatus: Status = { text: '', problem: false };
+  private graphStatus: Status = { text: '', problem: false };
+  /** Whether the open conversation has caught up once, after which what it adds is read out. */
+  private live = false;
+  private sending = false;
+  /** The images waiting to go with the next message, in the order attached, each with the address of its thumbnail. */
+  private attached: { readonly image: Attachment; readonly thumbnail: string }[] = [];
+  private nextAttachment = 1;
+  /** The paths of the directories in the tree as last drawn, so that choosing one opens it. */
+  private directories = new Set<string>();
+  /** The conversation whose event made each line of the graph, by the line's id. */
+  private edgeActors = new Map<string, ActorId>();
+
+  private readonly items = need('#items', HTMLElement);
+  private readonly streaming = need('#streaming', HTMLElement);
+  private readonly title = need('#title', HTMLElement);
+  private readonly meta = need('#meta', HTMLElement);
+  private readonly side = need('#side', HTMLElement);
+  private readonly status = need('#status', HTMLElement);
+  private readonly composer = need('#composer', HTMLFormElement);
+  private readonly input = need('#input', HTMLTextAreaElement);
+  private readonly priority = need('#priority', HTMLSelectElement);
+  private readonly stopButton = need('#stop', HTMLButtonElement);
+  private readonly sendButton = need('#composer button[type="submit"]', HTMLButtonElement);
+  private readonly attachButton = need('#attach', HTMLButtonElement);
+  private readonly attachInput = need('#attach-input', HTMLInputElement);
+  private readonly attachProblem = need('#attach-problem', HTMLElement);
+  private readonly attachList = need('#attachments', HTMLElement);
+  private readonly graphPane = need('#graph', HTMLElement);
+  private readonly conversationPane = need('#conversation', HTMLElement);
+  private readonly filesPane = need('#files', HTMLElement);
+  private readonly treeBox = need('#tree', HTMLElement);
+  private readonly viewer = need('#viewer', HTMLElement);
+  private readonly viewerTitle = need('#viewer-title', HTMLElement);
+  private readonly viewerContent = need('#viewer-content', HTMLElement);
+  private readonly terminalPane = need('#terminal', HTMLElement);
+  private readonly tabs: Tabs;
+  private readonly announcer = new Announcer();
+  private readonly graphView: GraphView;
+  private readonly legend = el('ul', { class: 'legend', 'aria-label': 'What the lines are' });
+  private readonly treeView: TreeView;
+  private readonly terminal: TerminalSurface;
+  /** The agent tree in the sidebar (32.3): every branch open but those the reader closed. */
+  private readonly agents: TreeView;
+  private readonly closedAgents = new Set<string>();
+  private readonly breadcrumb: Breadcrumb;
+  private readonly jump: Combobox;
+  private readonly panes: { readonly [view in Lazy]: HTMLElement };
+  /** The views loaded so far, and those on their way. */
+  private readonly lazy = new Map<Lazy, LazyView>();
+  private readonly loading = new Set<Lazy>();
+
+  constructor(api: ClientApi, info: client.SessionInfo) {
+    this.api = api;
+    this.info = info;
+    this.view = emptyView(info.main);
+    const sandbox = info.sandbox.kind === 'Own' ? 'its own sandbox' : `sandbox "${info.sandbox.name}", shared with any other session allocated to it`;
+    need('#identity', HTMLElement).textContent = `${info.identity.name} ${info.identity.version} (${info.identity.commit.slice(0, 7)}) on ${info.identity.host}, in ${sandbox}`;
+    document.body.append(this.announcer.element);
+
+    this.tabs = new Tabs(need('#main [role="tablist"]', HTMLElement), {
+      onSelect: (id) => {
+        // Each view has an address of its own: choosing a tab is a step Back returns from.
+        const chosen = VIEWS.find((view) => TAB_IDS[view] === id);
+        if (chosen !== undefined && chosen !== this.showing) this.choose(chosen);
+      },
+    });
+    this.panes = { Details: need('#details', HTMLElement), Turns: need('#turns', HTMLElement), Logs: need('#logs', HTMLElement), Traces: need('#traces', HTMLElement), Metrics: need('#metrics', HTMLElement) };
+
+    this.agents = new TreeView({
+      label: 'Agents',
+      classes: { row: 'conversation', label: 'conversation-id', meta: 'conversation-meta' },
+      onActivate: (id) => {
+        if (!ActorIdBrand.is(id)) return;
+        this.navigate(id, OF_A_CONVERSATION.includes(this.showing) ? this.showing : 'Conversation', true);
+      },
+      onToggle: (id, expand) => {
+        if (expand) this.closedAgents.delete(id);
+        else this.closedAgents.add(id);
+        this.renderList();
+      },
+    });
+    need('#conversations', HTMLElement).replaceChildren(this.agents.element);
+    this.breadcrumb = new Breadcrumb({
+      onOpen: (id) => {
+        if (ActorIdBrand.is(id)) this.navigate(id, OF_A_CONVERSATION.includes(this.showing) ? this.showing : 'Conversation', true);
+      },
+    });
+    need('#trail', HTMLElement).replaceChildren(this.breadcrumb.element);
+    this.jump = new Combobox({
+      label: 'Jump to',
+      description: 'An agent, a workflow, a node, or a file read in the Files view. Type to list them.',
+      search: (text) => matchJump(this.jumpEntries(), text, JUMP_MATCHES).map((entry) => ({ id: entry.id, label: entry.label, detail: entry.detail })),
+      onChoose: (id) => {
+        const entry = this.jumpEntries().find((candidate) => candidate.id === id);
+        if (entry === undefined) return;
+        this.navigate(entry.conversation, entry.view, true);
+        if (entry.kind === 'File') {
+          // The directories down to the file are opened and read, and the file shown.
+          for (let at = entry.path.indexOf('/', 1); at > 0; at = entry.path.indexOf('/', at + 1)) this.tree.expanded.add(entry.path.slice(0, at));
+          this.readTree();
+          void this.openFile(entry.conversation, entry.path);
+        }
+      },
+    });
+    need('#jump', HTMLElement).replaceChildren(this.jump.element);
+
+    this.graphView = new GraphView({
+      label: 'The conversations of this session',
+      onOpenNode: (id) => this.openFrom(id),
+      onOpenEdge: (id) => {
+        const actor = this.edgeActors.get(id);
+        if (actor !== undefined) this.openFrom(actor);
+      },
+      linksLabel: 'The links, as a list',
+    });
+    this.graphPane.replaceChildren(
+      el('p', { class: 'graph-summary' }, 'Choose a box to open its conversation, or a line, or a link in the list under the drawing, to open the conversation whose event made the link. The arrow keys move between the boxes.'),
+      this.legend,
+      this.graphView.element,
+    );
+
+    this.treeView = new TreeView({
+      label: 'Files of the workspace',
+      classes: { row: 'entry', label: 'entry-name', meta: 'entry-size' },
+      onActivate: (id) => {
+        if (this.directories.has(id)) this.toggleDirectory(id, !this.tree.expanded.has(id));
+        else void this.openFile(this.view.conversation, id);
+      },
+      onToggle: (id, expand) => this.toggleDirectory(id, expand),
+    });
+    this.terminal = new TerminalSurface('Program runs', { run: 'run', source: 'run-source', output: 'run-output', end: 'run-end' }, need('#terminal-screen', HTMLElement));
+    scrollable(this.viewer, 'The file shown');
+    scrollable(this.side, 'Todo and nodes');
+
+    this.composer.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.send();
+    });
+    this.input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        void this.send();
+      }
+    });
+    // PJ3: images go with a message, from the file picker or pasted into the message.
+    this.attachInput.accept = acceptedTypes(info.images);
+    need('#attach-help', HTMLElement).textContent = describeImageLimits(info.images);
+    this.attachButton.addEventListener('click', () => this.attachInput.click());
+    this.attachInput.addEventListener('change', () => {
+      const files = [...(this.attachInput.files ?? [])];
+      // Emptied, so that choosing the same file again is a change.
+      this.attachInput.value = '';
+      void this.attach(files);
+    });
+    this.input.addEventListener('paste', (event) => {
+      const files = [...(event.clipboardData?.files ?? [])];
+      // Pasted text goes into the message as usual; pasted files are attached.
+      if (files.length > 0) void this.attach(files);
+    });
+    this.stopButton.addEventListener('click', () => {
+      this.api.stop().then(
+        () => this.announcer.say('Stop requested.', 'polite'),
+        (cause: unknown) => this.say(`Stop was refused: ${message(cause)}`, true),
+      );
+    });
+    need('#files-refresh', HTMLButtonElement).addEventListener('click', () => this.readTree());
+    // Back, Forward, and an address typed or followed: the page shows what it names, with the focus on its title.
+    const followAddress = (): void => {
+      const route = this.addressed();
+      if (route.conversation === this.view.conversation && route.view === this.showing) return;
+      this.apply(route.conversation, route.view);
+      this.title.focus();
+    };
+    window.addEventListener('popstate', followAddress);
+    window.addEventListener('hashchange', followAddress);
+  }
+
+  /**
+   * Follows the graph and opens the conversation and view the address names.
+   * Called again, after the session refused the page and let it in again, it
+   * follows the graph again if that had stopped, and opens the conversation afresh.
+   */
+  start(): void {
+    if (!this.graphFollowed) void this.followGraph();
+    const route = this.addressed();
+    this.open(route.conversation, route.view);
+  }
+
+  /** What the address names; a conversation it does not name, or names wrongly, is the main agent's. */
+  private addressed(): { readonly conversation: ActorId; readonly view: Showing } {
+    const route = parseRoute(location.hash);
+    const wanted = route.conversation;
+    return { conversation: wanted !== undefined && ActorIdBrand.is(wanted) ? wanted : this.info.main, view: route.view };
+  }
+
+  /**
+   * Opens a conversation in one of its views as a step of the browser's
+   * history (32.3, UI6), so that Back returns to what was shown before. When
+   * the reader chose it in a view that gives way to it, the focus goes to its title.
+   */
+  private navigate(conversation: ActorId, view: Showing, focusTitle: boolean): void {
+    const fragment = formatRoute({ conversation, view });
+    if (location.hash !== fragment) history.pushState(null, '', `${location.pathname}${location.search}${fragment}`);
+    // A conversation chosen again is read afresh, as opening it always has been.
+    this.open(conversation, view);
+    if (focusTitle) this.title.focus();
+  }
+
+  /** A tab chosen: another view of the same conversation, as a step of the history. */
+  private choose(view: Showing): void {
+    const fragment = formatRoute({ conversation: this.view.conversation, view });
+    if (location.hash !== fragment) history.pushState(null, '', `${location.pathname}${location.search}${fragment}`);
+    this.show(view);
+  }
+
+  private apply(conversation: ActorId, view: Showing): void {
+    if (conversation !== this.view.conversation) this.open(conversation, view);
+    else this.show(view);
+  }
+
+  /** The things the jump-to box can open, the files of the Files view among them. */
+  private jumpEntries(): ReturnType<typeof jumpEntries> {
+    const paths: string[] = [];
+    for (const listing of this.tree.listings.values()) for (const entry of listing.entries) if (entry.kind === 'File') paths.push(entry.path);
+    return jumpEntries(this.graph, this.info.directory, { conversation: this.view.conversation, paths });
+  }
+
+  /** What a view loaded on first use is given. */
+  private context(): ViewContext {
+    return {
+      api: this.api,
+      info: this.info,
+      announcer: this.announcer,
+      graph: () => this.graph,
+      view: () => this.view,
+      open: (conversation, view) => this.navigate(conversation, view, true),
+      say: (text, problem) => this.say(text, problem),
+    };
+  }
+
+  /** Loads a view the first time it is shown, and shows it once it is there, if it is still wanted. */
+  private showLazy(name: Lazy): void {
+    const loaded = this.lazy.get(name);
+    if (loaded !== undefined) {
+      loaded.show();
+      return;
+    }
+    if (this.loading.has(name)) return;
+    this.loading.add(name);
+    const pane = this.panes[name];
+    pane.replaceChildren(el('p', { class: 'details-note' }, 'Loading the view…'));
+    this.loadView(name, pane).then(
+      (view) => {
+        this.loading.delete(name);
+        this.lazy.set(name, view);
+        if (this.showing === name) view.show();
+      },
+      (cause: unknown) => {
+        this.loading.delete(name);
+        pane.replaceChildren(el('p', { class: 'details-note view-problem' }, `The ${name} view cannot be loaded: ${message(cause)}`));
+      },
+    );
+  }
+
+  private async loadView(name: Lazy, pane: HTMLElement): Promise<LazyView> {
+    const context = this.context();
+    switch (name) {
+      case 'Details':
+        return new (await import('./views/details.ts')).DetailsView(context, pane);
+      case 'Turns':
+        return new (await import('./views/turns.ts')).TurnsView(context, pane);
+      case 'Logs':
+      case 'Traces':
+      case 'Metrics':
+        return new (await import('./views/signals.ts')).SignalsView(context, pane, name);
+    }
+  }
+
+  /** Says something about the open conversation. */
+  private say(text: string, problem: boolean): void {
+    if (problem && text !== '' && text !== this.conversationStatus.text) this.announcer.say(text, 'assertive');
+    this.conversationStatus = { text, problem };
+    this.renderStatus();
+  }
+
+  private sayGraph(text: string, problem: boolean): void {
+    if (problem && text !== '' && text !== this.graphStatus.text) this.announcer.say(text, 'assertive');
+    this.graphStatus = { text, problem };
+    this.renderStatus();
+  }
+
+  private renderStatus(): void {
+    const parts = [this.graphStatus, this.conversationStatus].filter((part) => part.text !== '');
+    this.status.textContent = parts.map((part) => part.text).join(' ');
+    this.status.classList.toggle('problem', parts.some((part) => part.problem));
+  }
+
+  private show(what: Showing): void {
+    const was = this.showing;
+    this.showing = what;
+    this.tabs.select(TAB_IDS[what]);
+    if (what === 'Graph') this.renderGraph();
+    // The files are read when the tab is opened: nothing announces a change to them.
+    if (what === 'Files' && was !== 'Files') this.readTree();
+    if (what === 'Terminal') this.renderTerminal(true);
+    const lazy = lazyName(what);
+    if (lazy !== undefined && was !== what) this.showLazy(lazy);
+    this.renderMeta();
+  }
+
+  /** Says why something the user gave the composer was refused, beside it; an empty text clears it. */
+  private attachSays(text: string): void {
+    this.attachProblem.textContent = text;
+  }
+
+  /**
+   * Attaches the images among `files` that the session's limits and the
+   * connection allow, in order, and says why each other one was refused.
+   */
+  private async attach(files: readonly File[]): Promise<void> {
+    const limits = this.info.images;
+    const refusals: string[] = [];
+    const added: string[] = [];
+    for (const file of files) {
+      const early = refusedBeforeReading(file.name, file.size, limits, this.attached.length);
+      if (!early.ok) {
+        refusals.push(early.error);
+        continue;
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const taken = attachment(this.nextAttachment, file.name, bytes, limits);
+      if (!taken.ok) {
+        refusals.push(taken.error);
+        continue;
+      }
+      const fits = this.api.fits(this.input.value, [...this.attached.map((entry) => entry.image.bytes), taken.value.bytes]);
+      if (!fits.ok) {
+        refusals.push(`${file.name} was not attached: ${fits.error}.`);
+        continue;
+      }
+      this.nextAttachment += 1;
+      this.attached.push({ image: taken.value, thumbnail: URL.createObjectURL(new Blob([bytes], { type: taken.value.mediaType })) });
+      added.push(file.name);
+    }
+    this.renderAttachments();
+    this.attachSays(refusals.join(' '));
+    if (added.length > 0) this.announcer.say(`${added.join(', ')} attached.`, 'polite');
+  }
+
+  private renderAttachments(): void {
+    this.attachList.hidden = this.attached.length === 0;
+    this.attachList.replaceChildren(
+      ...this.attached.map(({ image, thumbnail }) =>
+        el(
+          'li',
+          { class: 'attachment' },
+          // The name beside it says what it is: the thumbnail adds nothing a screen reader needs.
+          el('img', { src: thumbnail, alt: '' }),
+          el('span', { class: 'attachment-name' }, describeAttachment(image)),
+          iconButton('×', `Remove ${image.name}`, { attributes: { 'data-attachment': String(image.id) }, onClick: () => this.detach(image.id) }),
+        ),
+      ),
+    );
+  }
+
+  /** Removes one attached image. The focus goes to the next one's remove button, or the one before, or the attach button. */
+  private detach(id: number): void {
+    const at = this.attached.findIndex((entry) => entry.image.id === id);
+    const removed = this.attached[at];
+    if (removed === undefined) return;
+    URL.revokeObjectURL(removed.thumbnail);
+    this.attached.splice(at, 1);
+    this.renderAttachments();
+    this.attachSays('');
+    const next = this.attached[at] ?? this.attached[at - 1];
+    const target = next === undefined ? this.attachButton : this.attachList.querySelector(`[data-attachment="${next.image.id}"]`);
+    if (target instanceof HTMLElement) target.focus();
+    this.announcer.say(`${removed.image.name} removed.`, 'polite');
+  }
+
+  private clearAttachments(): void {
+    for (const entry of this.attached) URL.revokeObjectURL(entry.thumbnail);
+    this.attached = [];
+    this.renderAttachments();
+  }
+
+  private async send(): Promise<void> {
+    if (this.sending) return;
+    const text = this.input.value;
+    if (text.trim() === '') {
+      if (this.attached.length > 0) this.attachSays('Write a message to go with the images: a message needs text.');
+      return;
+    }
+    const priority: Priority = this.priority.value === 'Interrupt' ? 'Interrupt' : this.priority.value === 'Later' ? 'Later' : 'Next';
+    // 30.2: a line "/name args" runs the prompt template of that name; the session expands it and sends it.
+    // A line starting `//` is text with one `/` removed.
+    const line = userLine(text);
+    if (line.kind === 'Command' && this.attached.length > 0) {
+      this.attachSays('A command cannot carry images: remove them, or send them with a message that is not a command.');
+      return;
+    }
+    // One message at a time: a second press while the first is on its way does nothing (A11).
+    this.sending = true;
+    this.sendButton.setAttribute('aria-disabled', 'true');
+    try {
+      if (line.kind === 'Command') {
+        const sent = await this.api.command(text, priority);
+        this.say(`/${sent.name} was sent as its template.`, false);
+      } else {
+        await this.api.send(line.text, this.attached.map((entry) => entry.image.bytes), priority);
+      }
+      this.input.value = '';
+      this.clearAttachments();
+      this.attachSays('');
+      this.announcer.say('Message sent.', 'polite');
+      if (this.view.conversation !== this.info.main) this.navigate(this.info.main, 'Conversation', false);
+    } catch (cause) {
+      this.say(`The message was not sent: ${message(cause)}`, true);
+    } finally {
+      this.sending = false;
+      this.sendButton.removeAttribute('aria-disabled');
+    }
+  }
+
+  // --- the graph, followed for as long as the page is open (A4) ---
+
+  private async followGraph(): Promise<void> {
+    this.graphFollowed = true;
+    // Aborted only when the graph is found wrong: then nothing more is folded into it.
+    const broken = new AbortController();
+    try {
+      for (;;) {
+        try {
+          const end = await this.api.follow(
+            this.info.directory,
+            this.graph.seq,
+            (frame) => {
+              if (broken.signal.aborted) return;
+              if (frame.kind === 'Event' && frame.event.kind === 'Directory') {
+                try {
+                  this.graph = foldGraph(this.graph, frame.event.event);
+                } catch (cause) {
+                  // A fault in the client or the server: said, and not folded over.
+                  broken.abort();
+                  this.sayGraph(`The graph cannot be shown: ${message(cause)}. Reload the page to read it afresh.`, true);
+                  return;
+                }
+                this.scheduleLists();
+              } else if (frame.kind === 'CaughtUp') {
+                this.sayGraph('', false);
+                this.scheduleLists();
+              }
+            },
+            broken.signal,
+          );
+          if (end.kind === 'Aborted') return;
+          this.sayGraph(`The graph's connection was lost (${end.detail}); reconnecting…`, true);
+        } catch (cause) {
+          this.sayGraph(`The graph cannot be followed: ${message(cause)}`, true);
+          if (cause instanceof ApiError && cause.refusal !== 'TooSlow') return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+      }
+    } finally {
+      this.graphFollowed = false;
+    }
+  }
+
+  private listsScheduled = false;
+
+  private scheduleLists(): void {
+    if (this.listsScheduled) return;
+    this.listsScheduled = true;
+    requestAnimationFrame(() => {
+      this.listsScheduled = false;
+      this.renderList();
+      this.renderMeta();
+      if (this.showing === 'Graph') this.renderGraph();
+      this.updateLazy();
+    });
+  }
+
+  /** The view loaded on first use that is shown, if one is, draws what changed. */
+  private updateLazy(): void {
+    const name = lazyName(this.showing);
+    if (name !== undefined) this.lazy.get(name)?.update();
+  }
+
+  /** The agent tree (32.3, UI4): each agent under the one that started it, the one open chosen, the graph's own log last. */
+  private renderList(): void {
+    const open = this.view.conversation;
+    const node = (agent: AgentNode): TreeNode => {
+      const role = agent.entry.conversation === 'Workflow' ? 'workflow' : agent.entry.role;
+      const children = agent.children.map(node);
+      return {
+        id: agent.id,
+        label: agent.id,
+        meta: `${role} · ${agent.entry.state}`,
+        kind: children.length === 0 ? 'leaf' : 'branch',
+        expanded: !this.closedAgents.has(agent.id),
+        children,
+        selected: agent.id === open,
+        className: `state-${agent.entry.state} tone-${stateTone(agent.entry.state)}`,
+      };
+    };
+    const directory: TreeNode = { id: this.info.directory, label: this.info.directory, meta: "the graph's own log", kind: 'leaf', selected: open === this.info.directory, className: 'apart' };
+    this.agents.update([...agentTree(this.graph).map(node), directory]);
+    this.renderTrail();
+  }
+
+  /** The breadcrumb (32.3, UI6): the conversations from the root down to the one open, each a link to its own address. */
+  private renderTrail(): void {
+    const sessionWide = !OF_A_CONVERSATION.includes(this.showing);
+    this.breadcrumb.element.hidden = sessionWide;
+    if (sessionWide) return;
+    const view = this.showing;
+    this.breadcrumb.update(pathTo(this.graph, this.view.conversation).map((id) => ({ id, label: id, href: formatRoute({ conversation: id, view }) })));
+  }
+
+  private renderGraph(): void {
+    const layout = layoutGraph(this.graph);
+    const W = 190;
+    const H = 54;
+    const GX = 60;
+    const GY = 22;
+    const x = (column: number): number => 16 + column * (W / 2 + GX);
+    const y = (row: number): number => 16 + row * (H + GY);
+    const width = Math.max(1, layout.columns) * (W / 2 + GX) + W / 2 + 200;
+    const height = Math.max(1, layout.rows) * (H + GY) + 16;
+    const at = new Map(layout.nodes.map((node) => [node.id as string, node]));
+
+    const others = layout.edges.filter((edge) => !edge.structural);
+    const edges: DrawnEdge[] = [];
+    this.edgeActors = new Map();
+    for (const edge of layout.edges) {
+      const from = at.get(edge.source);
+      const to = at.get(edge.target);
+      if (from === undefined || to === undefined) continue;
+      let path: string;
+      if (edge.structural) {
+        // Parent to child: down the parent's left edge, then across to the child.
+        const parent = edge.link === 'spawned' ? from : to;
+        const child = edge.link === 'spawned' ? to : from;
+        const px = x(parent.column) + 14;
+        path = `M ${px} ${y(parent.row) + H} V ${y(child.row) + H / 2} H ${x(child.column)}`;
+      } else {
+        const sx = x(from.column) + W;
+        const tx = x(to.column) + W;
+        const bend = Math.max(sx, tx) + 30 + 14 * (others.indexOf(edge) % 6);
+        path = `M ${sx} ${y(from.row) + H / 2} C ${bend} ${y(from.row) + H / 2}, ${bend} ${y(to.row) + H / 2}, ${tx + 6} ${y(to.row) + H / 2}`;
+      }
+      const id = `${edge.event.actor}#${edge.event.seq}#${edge.link}#${edge.source}#${edge.target}`;
+      this.edgeActors.set(id, edge.event.actor);
+      edges.push({
+        id,
+        path,
+        kind: edgeKind(edge.link),
+        arrow: !edge.structural,
+        description: `${edge.source} ${edge.link.replace('_', ' ')} ${edge.target}${edge.detail === '' ? '' : ` (${edge.detail})`}: event ${edge.event.seq} of ${edge.event.actor}`,
+      });
+    }
+    const nodes: DrawnNode[] = layout.nodes.map((node) => {
+      const role = node.entry.conversation === 'Workflow' ? 'workflow' : node.entry.role;
+      return {
+        id: node.id,
+        x: x(node.column),
+        y: y(node.row),
+        width: W,
+        height: H,
+        title: node.id.length > 24 ? `…${node.id.slice(-23)}` : node.id,
+        subtitle: `${role} · ${node.entry.state}`,
+        tone: stateTone(node.entry.state),
+        // The whole name is said, as the box may show only its end (A8).
+        description: `Opens the conversation ${node.id}.`,
+        dashed: node.entry.conversation === 'Workflow',
+      };
+    });
+    this.graphView.update(width, height, nodes, edges);
+    const kinds = [...new Set(layout.edges.map((edge) => edge.link))];
+    this.legend.replaceChildren(...kinds.map((kind) => el('li', {}, el('span', { class: `fwa-graph-swatch fwa-edge-${edgeKind(kind)}`, 'aria-hidden': 'true' }), kind.replace('_', ' '))));
+    this.legend.hidden = kinds.length === 0;
+  }
+
+  // --- one conversation, followed while it is open ---
+
+  /** Opens a conversation the reader chose in a view that then gives way to it, and moves the focus to its title (A3). */
+  private openFrom(id: string): void {
+    if (!ActorIdBrand.is(id)) return;
+    this.navigate(id, 'Conversation', true);
+  }
+
+  /** Opens a conversation in a view, replacing what the address says with that, not adding a step to the history. */
+  open(conversation: ActorId, view: Showing): void {
+    this.selection.abort();
+    this.selection = new AbortController();
+    this.view = emptyView(conversation);
+    this.rendered = [];
+    this.pending = [];
+    this.live = false;
+    this.items.replaceChildren();
+    this.streaming.textContent = '';
+    this.terminal.update([], 'Nothing has run yet.');
+    this.tree = emptyTree(this.tree.generation + 1);
+    this.treeBox.replaceChildren();
+    this.viewerTitle.textContent = '';
+    this.viewerContent.textContent = '';
+    const fragment = formatRoute({ conversation, view });
+    if (location.hash !== fragment) history.replaceState(null, '', `${location.pathname}${location.search}${fragment}`);
+    // Shown afresh, as the conversation under it changed.
+    this.showing = 'Conversation';
+    this.show(view);
+    this.renderList();
+    this.renderMeta();
+    void this.followConversation(conversation, this.selection.signal);
+  }
+
+  private async followConversation(conversation: ActorId, signal: AbortSignal): Promise<void> {
+    this.say('Loading…', false);
+    for (;;) {
+      try {
+        const end = await this.api.follow(
+          conversation,
+          this.nextWanted(),
+          (frame) => {
+            if (signal.aborted) return;
+            this.pending.push(frame);
+            this.schedule();
+          },
+          signal,
+        );
+        if (end.kind === 'Aborted' || signal.aborted) return;
+        this.say(`The connection was lost (${end.detail}); reconnecting…`, true);
+      } catch (cause) {
+        if (signal.aborted) return;
+        this.say(`${conversation} cannot be followed: ${message(cause)}`, true);
+        if (cause instanceof ApiError && cause.refusal !== 'TooSlow') return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+      if (signal.aborted) return;
+    }
+  }
+
+  /** The first event not yet held: what is shown, plus what waits to be shown. */
+  private nextWanted(): number {
+    let next = this.view.next;
+    for (const frame of this.pending) if (frame.kind === 'Event') next += 1;
+    return next;
+  }
+
+  private schedule(): void {
+    if (this.scheduled) return;
+    this.scheduled = true;
+    requestAnimationFrame(() => {
+      this.scheduled = false;
+      this.flush();
+    });
+  }
+
+  private flush(): void {
+    const frames = this.pending;
+    this.pending = [];
+    const folded = foldFrames(this.view, frames);
+    if (!folded.ok) {
+      // A fault in the client or the server. Following on would show the conversation wrongly: it stops, and says so.
+      this.selection.abort();
+      this.say(`${this.view.conversation} cannot be shown: ${folded.error}. Open it again to read it afresh.`, true);
+      return;
+    }
+    this.view = folded.value.view;
+    const status = folded.value.status;
+    if (status.kind === 'Clear') this.say('', false);
+    else if (status.kind === 'Fault') this.say(`A fault in the agent core: ${status.detail}`, true);
+    this.render();
+    // What came before the first catch-up is the conversation as it was; what comes after is news, and is read out.
+    if (status.kind === 'Clear') this.live = true;
+  }
+
+  private render(): void {
+    const nearEnd = this.conversationPane.scrollHeight - this.conversationPane.scrollTop - this.conversationPane.clientHeight < 160;
+    const open = (conversation: ActorId): void => this.openFrom(conversation);
+    const items = this.view.items;
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index];
+      if (item === undefined || this.rendered[index] === item) continue;
+      const node = renderItem(item, open);
+      const existing = this.items.children[index];
+      if (existing === undefined) {
+        this.items.append(node);
+        if (this.live) this.announce(item);
+      } else {
+        // A card keeps the open or closed state its reader gave it, and the focus stays on the control that had it (A3).
+        const was = existing.querySelector('details');
+        const now = node.querySelector('details');
+        if (was !== null && now !== null && was.open) now.open = true;
+        const focused = focusedWithin(existing);
+        const at = focused === undefined ? -1 : controls(existing).indexOf(focused);
+        existing.replaceWith(node);
+        const again = at < 0 ? undefined : controls(node)[at];
+        if (again instanceof HTMLElement) again.focus();
+      }
+    }
+    this.rendered = [...items];
+    if (this.showing === 'Terminal') this.renderTerminal(false);
+    this.streaming.textContent = this.view.streaming;
+    this.streaming.hidden = this.view.streaming === '';
+    this.updateLazy();
+    this.renderMeta();
+    if (nearEnd) this.conversationPane.scrollTop = this.conversationPane.scrollHeight;
+  }
+
+  /** Reads out what a conversation that is followed live has just said or done (A6). */
+  private announce(item: ChatItem): void {
+    if (item.kind === 'Assistant') {
+      const text = item.text.length > ANNOUNCED_CHARACTERS ? `${item.text.slice(0, ANNOUNCED_CHARACTERS)}…` : item.text;
+      this.announcer.say(`The agent said: ${text}`, 'polite');
+    } else if (item.kind === 'Stopped') {
+      this.announcer.say(item.text, 'polite');
+    } else if (item.kind === 'Notice' && item.tone === 'Error') {
+      this.announcer.say(item.text, 'assertive');
+    }
+  }
+
+  private renderMeta(): void {
+    this.renderTrail();
+    const tabName = this.showing === 'Conversation' ? '' : `${this.showing} · `;
+    const sessionTitle = SESSION_TITLES[this.showing];
+    if (sessionTitle !== undefined) {
+      this.title.textContent = sessionTitle;
+      this.meta.textContent = this.showing === 'Graph' ? `${this.graph.conversations.length} conversations, ${this.graph.links.length} links` : '';
+      this.hideComposer(true);
+      this.side.hidden = true;
+      document.title = `${sessionTitle} · ${APP_NAME}`;
+      return;
+    }
+    const id = this.view.conversation;
+    const entry = this.graph.conversations.find((candidate) => candidate.id === id);
+    this.title.textContent = id;
+    document.title = `${tabName}${id} · ${APP_NAME}`;
+    const tokens = this.view.tokens;
+    const parts = [
+      entry === undefined ? (id === this.info.directory ? 'the session directory' : '') : `${entry.conversation === 'Workflow' ? 'workflow' : entry.role} · ${entry.state}`,
+      this.view.activity === 'Working' ? 'working…' : '',
+      tokens.input + tokens.output > 0 ? `${tokens.input} tokens in (${tokens.cacheRead} from cache), ${tokens.output} out` : '',
+    ];
+    this.meta.textContent = parts.filter((part) => part !== '').join(' — ');
+    const isMain = id === this.info.main;
+    this.hideComposer(!isMain || this.showing === 'Files' || this.showing === 'Details');
+    if (this.showing === 'Details') {
+      // The details hold their own table of nodes, and the asks of the agent.
+      this.side.hidden = true;
+      return;
+    }
+
+    keepFocus(this.side, () => {
+      const side: HTMLElement[] = [];
+      if (this.view.todo.length > 0) side.push(el('section', { 'aria-labelledby': 'side-todo' }, el('h2', { id: 'side-todo' }, 'Todo'), renderTodo(this.view.todo)));
+      if (this.view.nodes.length > 0) {
+        const rows = this.view.nodes.map((row) => {
+          const agent = row.agent.kind === 'Some' ? row.agent.value : undefined;
+          return {
+            key: row.node,
+            className: `node-${row.state}`,
+            cells: [
+              // The detail is shown under the node, not in a tooltip (A8).
+              el('span', {}, row.node, row.detail === '' ? '' : el('span', { class: 'node-detail' }, el('br'), row.detail)),
+              statusBadge(row.state, stateTone(row.state)),
+              agent === undefined ? '' : button(agent, { variant: 'link', attributes: { 'data-key': `agent:${agent}` }, onClick: () => this.openFrom(agent) }),
+            ],
+          };
+        });
+        const table = dataTable(
+          'Nodes of this workflow',
+          [
+            { key: 'node', label: 'Node' },
+            { key: 'state', label: 'State' },
+            { key: 'agent', label: 'Conversation' },
+          ],
+          rows,
+          { captionHidden: true },
+        );
+        table.classList.add('nodes');
+        side.push(el('section', { 'aria-labelledby': 'side-nodes' }, el('h2', { id: 'side-nodes' }, 'Nodes'), table));
+      }
+      this.side.replaceChildren(...side);
+      this.side.hidden = side.length === 0;
+    });
+  }
+
+  /** Hides or shows the composer. A composer hidden while it has the focus gives it to the title (A11). */
+  private hideComposer(hide: boolean): void {
+    if (hide && !this.composer.hidden && focusedWithin(this.composer) !== undefined) this.title.focus();
+    this.composer.hidden = hide;
+  }
+
+  // --- the terminal: the program runs of the open conversation ---
+
+  private renderTerminal(jump: boolean): void {
+    const screen = this.terminalPane;
+    const nearEnd = jump || screen.scrollHeight - screen.scrollTop - screen.clientHeight < 160;
+    const runs = terminalRuns(this.view).map(
+      (run): DrawnRun => ({
+        key: String(run.seq),
+        prompt: run.language === 'Shell' ? '$ ' : `${run.language.toLowerCase()}> `,
+        source: run.source,
+        ...(run.origin === 'Code' ? { note: '(from code)' } : {}),
+        output: run.output,
+        end: describeRunEnd(run.end),
+        tone: runTone(run.end),
+        className: `end-${run.end.kind}`,
+      }),
+    );
+    this.terminal.update(runs, this.view.next === 0 ? 'Nothing has run yet.' : 'No program has run in this conversation.');
+    if (nearEnd) screen.scrollTop = screen.scrollHeight;
+  }
+
+  // --- the files of the open conversation's agent, read-only ---
+
+  /** A sentence in place of the tree: why there is none, or that it is being read. */
+  private treeNote(text: string): void {
+    keepFocus(this.treeBox, () => this.treeBox.replaceChildren(el('p', { class: 'tree-note' }, text)));
+  }
+
+  /**
+   * Reads afresh every directory that is open, and the file that is shown.
+   * Answers to an earlier read are dropped, so the file is read again here
+   * rather than left waiting for an answer that is no longer taken.
+   */
+  private readTree(): void {
+    const conversation = this.view.conversation;
+    const previous = this.tree;
+    this.tree = { ...emptyTree(previous.generation + 1), expanded: previous.expanded, selected: previous.selected };
+    const workspace = workspaceOf(this.graph, this.info.directory, conversation);
+    if (workspace !== 'Read') {
+      this.treeNote(workspace === 'Directory' ? 'The session directory has no workspace.' : 'A workflow has no workspace of its own; open one of its nodes.');
+      return;
+    }
+    if (!this.treeBox.contains(this.treeView.element)) this.treeNote('Reading…');
+    void this.readDirectory(conversation, '/', this.tree.generation);
+    if (previous.selected !== undefined) void this.openFile(conversation, previous.selected);
+  }
+
+  private async readDirectory(conversation: ActorId, path: string, generation: number): Promise<void> {
+    try {
+      const listing = await this.api.files(conversation, path);
+      if (generation !== this.tree.generation || conversation !== this.view.conversation) return;
+      this.tree.listings.set(path, listing);
+      this.renderTree();
+      for (const entry of listing.entries) {
+        if (entry.kind === 'Directory' && this.tree.expanded.has(entry.path) && !this.tree.listings.has(entry.path)) void this.readDirectory(conversation, entry.path, generation);
+      }
+    } catch (cause) {
+      if (generation !== this.tree.generation || conversation !== this.view.conversation) return;
+      if (path === '/') {
+        // Nothing of the tree is shown yet: the reason takes the place of "Reading…". Refresh reads it again.
+        this.treeNote(`The workspace cannot be read: ${message(cause)}`);
+        return;
+      }
+      // Shown closed, so that opening it reads it again. A directory gone since it was listed needs no more said.
+      this.tree.expanded.delete(path);
+      this.renderTree();
+      if (!(cause instanceof ApiError && cause.refusal === 'NotFound')) this.say(`${path} cannot be read: ${message(cause)}`, true);
+    }
+  }
+
+  private toggleDirectory(path: string, expand: boolean): void {
+    if (!expand) {
+      this.tree.expanded.delete(path);
+    } else {
+      this.tree.expanded.add(path);
+      if (!this.tree.listings.has(path)) void this.readDirectory(this.view.conversation, path, this.tree.generation);
+    }
+    this.renderTree();
+  }
+
+  private renderTree(): void {
+    const root = this.tree.listings.get('/');
+    if (root === undefined) return;
+    this.directories = new Set();
+    const nodes = this.treeNodes(root);
+    if (!this.treeBox.contains(this.treeView.element)) {
+      const hadFocus = focusedWithin(this.treeBox) !== undefined;
+      this.treeBox.replaceChildren(this.treeView.element);
+      this.treeView.update(nodes);
+      if (hadFocus) this.treeView.focus(this.treeView.data()[0]?.id);
+      return;
+    }
+    this.treeView.update(nodes);
+  }
+
+  private treeNodes(listing: client.WorkspaceListing): TreeNode[] {
+    const nodes: TreeNode[] = listing.entries.map((entry): TreeNode => {
+      if (entry.kind === 'Directory') {
+        this.directories.add(entry.path);
+        const open = this.tree.expanded.has(entry.path);
+        const inner = this.tree.listings.get(entry.path);
+        const children = inner === undefined ? [{ id: `${entry.path}\u0000reading`, label: 'Reading…', kind: 'note' as const }] : this.treeNodes(inner);
+        return { id: entry.path, label: entryName(entry.path), kind: 'branch', expanded: open, children, className: 'entry-Directory' };
+      }
+      return { id: entry.path, label: entryName(entry.path), kind: 'leaf', meta: describeSize(entry.size), selected: this.tree.selected === entry.path, className: 'entry-File' };
+    });
+    if (!listing.complete) nodes.push({ id: `${listing.path}\u0000partial`, label: `Only the first ${listing.entries.length} entries are shown.`, kind: 'note', className: 'tree-note' });
+    if (listing.entries.length === 0) nodes.push({ id: `${listing.path}\u0000empty`, label: 'Empty.', kind: 'note', className: 'tree-note' });
+    return nodes;
+  }
+
+  /** Reads one file in pieces, up to what is shown, and shows it as text, read-only. */
+  private async openFile(conversation: ActorId, path: string): Promise<void> {
+    const generation = this.tree.generation;
+    this.tree.selected = path;
+    this.renderTree();
+    this.viewerTitle.textContent = `${path} — reading…`;
+    this.viewerContent.textContent = '';
+    try {
+      const pieces: Uint8Array[] = [];
+      let held = 0;
+      let size = 0;
+      for (let first = true; ; first = false) {
+        const next = first ? { kind: 'Some' as const, offset: 0, length: client.MAX_FILE_PIECE } : nextPiece(held, size);
+        if (next.kind === 'None') break;
+        const piece = await this.api.file(conversation, path, next.offset, Math.min(next.length, client.MAX_FILE_PIECE));
+        if (generation !== this.tree.generation || this.tree.selected !== path) return;
+        size = piece.size;
+        pieces.push(piece.bytes);
+        held += piece.bytes.length;
+        // The file shrank while it was read: what was read is what there is.
+        if (piece.bytes.length === 0) break;
+      }
+      const bytes = new Uint8Array(held);
+      let at = 0;
+      for (const piece of pieces) {
+        bytes.set(piece, at);
+        at += piece.length;
+      }
+      const shown = showFile(bytes, size);
+      if (shown.kind === 'Text') {
+        this.viewerTitle.textContent = `${path} — ${describeSize(size)}${shown.partial ? `, the first ${describeSize(held)} shown` : ''}`;
+        this.viewerContent.textContent = shown.text;
+      } else {
+        this.viewerTitle.textContent = `${path} — ${describeSize(size)}, not text`;
+        this.viewerContent.textContent = '';
+      }
+    } catch (cause) {
+      // Only the file shown now may say why it is not: a read of another file, or of an earlier tree, is over.
+      if (generation !== this.tree.generation || this.tree.selected !== path) return;
+      this.viewerTitle.textContent = `${path} cannot be read: ${message(cause)}`;
+    }
+  }
+}

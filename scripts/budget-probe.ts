@@ -9,12 +9,12 @@
 //   <node|deno> heap <directory>               the heap of an agent with a new session in <directory>, before its first request
 
 import process from 'node:process';
-import { none } from '../packages/core/src/index.ts';
-import { BUDGET_NOTES_REQUEST, budgetNotesScript, budgetSessionConfig, scriptedProvider } from '../packages/evals/src/index.ts';
-import { denoHost, nodeHost, openNodeSession, silentTelemetry } from '../packages/host-node/src/index.ts';
-import type { NodeSession, RuntimeHost } from '../packages/host-node/src/index.ts';
-import { MAIN_AGENT } from '../packages/runtime/src/index.ts';
-import type { ModelProvider } from '../packages/runtime/src/index.ts';
+import { none } from '../packages/agent/core/src/index.ts';
+import { BUDGET_NOTES_REQUEST, budgetNotesScript, budgetSessionConfig, scriptedProvider } from '../packages/evals/evals/src/index.ts';
+import { denoHost, nodeHost, openNodeSession, silentTelemetry } from '../packages/hosts/host-node/src/index.ts';
+import type { NodeSession, RuntimeHost } from '../packages/hosts/host-node/src/index.ts';
+import { MAIN_AGENT } from '../packages/agent/runtime/src/index.ts';
+import type { ModelProvider } from '../packages/agent/ports/src/index.ts';
 
 const NO_BROWSER = { kind: 'NoBrowser' } as const;
 
@@ -33,7 +33,6 @@ function open(host: RuntimeHost, directory: string, configText: string, provider
     providers: [provider],
     telemetry: silentTelemetry,
     notify: () => undefined,
-    diagnostics: (text) => process.stderr.write(text),
     evaluation: none,
   });
 }

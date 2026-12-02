@@ -7,6 +7,13 @@
 // is passed on to the command, and the directory is removed when the command
 // has ended. Ending this process first would leave the directory behind.
 //
+// The command runs in a process group of its own, and when it ends whatever is
+// left in that group is killed: a test that leaked a child (a realm, a browser,
+// a server) does not keep running, holding files in a directory that is gone.
+// A process that made a session of its own, as a named sandbox's process does,
+// is not in the group. It ends by itself: its records are in the directory,
+// and it ends within seconds of finding them gone (section 28).
+//
 // usage: node scripts/with-temp.ts <command> [arguments...]
 
 import { spawn } from 'node:child_process';
@@ -23,15 +30,28 @@ if (command === undefined) {
 
 const directory = mkdtempSync(join(tmpdir(), 'fwa-run-'));
 
+/** Sends a signal to every process in the command's group, if any is left. */
+function signalGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+  } catch (error) {
+    // The group is empty: everything in it has ended.
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+  }
+}
+
+const child = spawn(command, args, { stdio: 'inherit', env: { ...process.env, TMPDIR: directory }, detached: true });
+
 function finish(status: number): never {
+  if (child.pid !== undefined) signalGroup(child.pid, 'SIGKILL');
   rmSync(directory, { recursive: true, force: true });
   process.exit(status);
 }
 
-const child = spawn(command, args, { stdio: 'inherit', env: { ...process.env, TMPDIR: directory } });
+// In a group of its own, the command no longer gets the terminal's Ctrl-C: it is passed on to the whole group here.
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
   process.on(signal, () => {
-    child.kill(signal);
+    if (child.pid !== undefined) signalGroup(child.pid, signal);
   });
 }
 child.once('error', (error) => {

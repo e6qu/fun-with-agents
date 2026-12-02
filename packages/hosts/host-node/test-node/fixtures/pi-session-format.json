@@ -1,0 +1,50 @@
+{
+  "about": "The lines of a pi session file (version 3), transcribed from pi's docs/session-format.md and docs/message-types.md: under \"documented\" each example as the documentation gives it, under \"shape\" the same with a value of ours written \"<string>\", \"<number>\", \"<boolean>\", \"<object>\" or \"<array>\" for any value of that type. An object lists the fields a line must have, and may have more. The usage the documentation elides (\"usage\":{...}) is written out from message-types.md.",
+  "header": {
+    "documented": "{\"type\":\"session\",\"version\":3,\"id\":\"uuid\",\"timestamp\":\"2024-12-03T14:00:00.000Z\",\"cwd\":\"/path/to/project\"}",
+    "shape": { "type": "session", "version": 3, "id": "<string>", "timestamp": "<string>", "cwd": "<string>" }
+  },
+  "entries": {
+    "user": {
+      "documented": "{\"type\":\"message\",\"id\":\"a1b2c3d4\",\"parentId\":\"prev1234\",\"timestamp\":\"2024-12-03T14:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"Hello\",\"timestamp\":1733234401000}}",
+      "shape": { "type": "message", "id": "<string>", "timestamp": "<string>", "message": { "role": "user", "content": "<string>", "timestamp": "<number>" } }
+    },
+    "assistant": {
+      "documented": "{\"type\":\"message\",\"id\":\"b2c3d4e5\",\"parentId\":\"a1b2c3d4\",\"timestamp\":\"2024-12-03T14:00:02.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Hi!\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-sonnet-4-5\",\"usage\":{...},\"stopReason\":\"stop\",\"timestamp\":1733234402000}}",
+      "shape": {
+        "type": "message",
+        "id": "<string>",
+        "timestamp": "<string>",
+        "message": {
+          "role": "assistant",
+          "content": "<array>",
+          "api": "anthropic-messages",
+          "provider": "anthropic",
+          "model": "<string>",
+          "usage": { "input": "<number>", "output": "<number>", "cacheRead": "<number>", "cacheWrite": "<number>", "totalTokens": "<number>", "cost": { "input": "<number>", "output": "<number>", "cacheRead": "<number>", "cacheWrite": "<number>", "total": "<number>" } },
+          "stopReason": "<string>",
+          "timestamp": "<number>"
+        }
+      }
+    },
+    "toolResult": {
+      "documented": "{\"type\":\"message\",\"id\":\"c3d4e5f6\",\"parentId\":\"b2c3d4e5\",\"timestamp\":\"2024-12-03T14:00:03.000Z\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"call_123\",\"toolName\":\"bash\",\"content\":[{\"type\":\"text\",\"text\":\"output\"}],\"isError\":false,\"timestamp\":1733234403000}}",
+      "shape": { "type": "message", "id": "<string>", "timestamp": "<string>", "message": { "role": "toolResult", "toolCallId": "<string>", "toolName": "<string>", "content": [{ "type": "text", "text": "<string>" }], "isError": "<boolean>", "timestamp": "<number>" } }
+    },
+    "model_change": {
+      "documented": "{\"type\":\"model_change\",\"id\":\"d4e5f6g7\",\"parentId\":\"c3d4e5f6\",\"timestamp\":\"2024-12-03T14:05:00.000Z\",\"provider\":\"openai\",\"modelId\":\"gpt-4o\"}",
+      "shape": { "type": "model_change", "id": "<string>", "timestamp": "<string>", "provider": "<string>", "modelId": "<string>" }
+    }
+  },
+  "content": {
+    "text": {
+      "documented": "interface TextContent { type: \"text\"; text: string; textSignature?: string; }",
+      "shape": { "type": "text", "text": "<string>" }
+    },
+    "toolCall": {
+      "documented": "interface ToolCall { type: \"toolCall\"; id: string; name: string; arguments: Record<string, any>; thoughtSignature?: string; namespace?: string; }",
+      "shape": { "type": "toolCall", "id": "<string>", "name": "<string>", "arguments": "<object>" }
+    }
+  },
+  "stopReasons": ["stop", "length", "toolUse", "error", "aborted"]
+}

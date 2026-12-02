@@ -5,8 +5,8 @@
 //
 // Each bundle here is a part of the code bundled alone, not a host's real
 // artefact: the browser host's scripts are built by
-// `packages/host-browser/src/node/build.ts`, the Cloudflare host's by
-// `packages/host-cloudflare/src/bundle/measure.ts`, and both are measured by
+// `packages/hosts/host-browser/src/node/build.ts`, the Cloudflare host's by
+// `packages/hosts/host-cloudflare/src/bundle/measure.ts`, and both are measured by
 // `scripts/budgets.ts`.
 
 import { fileURLToPath } from 'node:url';
@@ -26,15 +26,15 @@ export interface BundleSize {
 }
 
 /** The pure core with the codecs its messages and events are read and written with: what a browser loads to be an agent core. */
-export const CORE_BUNDLE: BundleTarget = { name: 'core with its codecs', entries: ['packages/core/src/index.ts', 'packages/codec/src/index.ts'], budgetBytes: 150_000 };
+export const CORE_BUNDLE: BundleTarget = { name: 'core with its codecs', entries: ['packages/agent/core/src/index.ts', 'packages/agent/codec/src/index.ts'], budgetBytes: 150_000 };
 /** Everything on the agent side except a host package: what an agent Worker would carry. */
 export const AGENT_BUNDLE: BundleTarget = { name: 'agent side: runtime, tools, egress, both adapters', entries: ['scripts/bundle-entry-agent.ts'], budgetBytes: 1_000_000 };
 
 const targets: readonly BundleTarget[] = [
-  { name: 'core (pure agent core)', entries: ['packages/core/src/index.ts'], budgetBytes: 150_000 },
+  { name: 'core (pure agent core)', entries: ['packages/agent/core/src/index.ts'], budgetBytes: 150_000 },
   CORE_BUNDLE,
-  { name: 'Claude adapter with its SDK', entries: ['packages/provider-anthropic/src/index.ts'], budgetBytes: 1_000_000 },
-  { name: 'OpenAI adapter with its SDK', entries: ['packages/provider-openai/src/index.ts'], budgetBytes: 1_000_000 },
+  { name: 'Claude adapter with its SDK', entries: ['packages/providers/provider-anthropic/src/index.ts'], budgetBytes: 1_000_000 },
+  { name: 'OpenAI adapter with its SDK', entries: ['packages/providers/provider-openai/src/index.ts'], budgetBytes: 1_000_000 },
   AGENT_BUNDLE,
 ];
 

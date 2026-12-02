@@ -1,0 +1,13 @@
+{
+  // The design system's accessibility tests draw its components in a page and
+  // read it with the DOM's types. The web client's own a11y tests import the
+  // server, whose types clash with the DOM's, so the root configuration checks
+  // those, without the DOM, as it does the other browser tests.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "types": ["node"]
+  },
+  "include": ["packages/ui/design/test-a11y/**/*.ts", "packages/ui/site/test-a11y/**/*.ts"],
+  "exclude": []
+}

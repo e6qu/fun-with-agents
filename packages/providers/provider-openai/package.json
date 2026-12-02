@@ -1,0 +1,13 @@
+{
+  "name": "@fwa/provider-openai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "openai": "7.65.0",
+    "@fwa/core": "workspace:*",
+    "@fwa/codec": "workspace:*",
+    "@fwa/ports": "workspace:*"
+  }
+}

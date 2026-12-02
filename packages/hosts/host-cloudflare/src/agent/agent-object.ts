@@ -1,0 +1,372 @@
+// The agent on Cloudflare (7.3): one Durable Object per session. It runs the
+// same `Session` as every host, assembled the same way (`assembleSession`);
+// this file opens what differs here. The event log and the project memory are
+// the object's own SQLite. The workspace realm is a facet of the object,
+// loaded with outbound network disabled. Outbound requests go through the
+// egress Worker, which alone holds the secrets (24.4), by service binding.
+// Clients speak the protocol of 21.4 over hibernating WebSockets, each of
+// which presents the client token first, and timers are backed by the
+// object's alarm. The Worker routes a socket to its object only with a ticket
+// made with that token, so no object is created for a caller without it.
+//
+// There is no start other than recovery (K2): the first request, socket
+// message or alarm that reaches a new instance opens the session from its log.
+
+import { DurableObject } from 'cloudflare:workers';
+import { none, some } from '@fwa/core';
+import { parseJson } from '@fwa/codec';
+import { relayEgressProxy } from '@fwa/egress';
+import { selfBundle } from '@fwa/host-browser/messages';
+import { QUICKJS_STACK_BYTES, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
+import type { HostProfile } from '@fwa/host-node/assemble';
+import { CLOUDFLARE_NO_TYPECHECK } from './no-typecheck.ts';
+import { ClientService, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore, tokenDigest, tokenMatches } from '@fwa/runtime';
+import type { Observer, OpenedRealm, Session } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
+import { wasmModuleFrom } from '@fwa/wasm-tools';
+import { upgraded, webSocketPair } from '../platform/platform.ts';
+import type { Fetcher, ObjectNamespace, PlatformWebSocket, WorkerLoader } from '../platform/platform.ts';
+import { objectStoreConnection, projectMemoryStore } from '../store/object-sql.ts';
+import { alarmTimers } from './alarm-timers.ts';
+import { CLOSE_POLICY_VIOLATION, admit, attach, attachmentOf, closeSocket, serveSocket, socketHello } from './client-socket.ts';
+import { facetRealm } from './facet-realm.ts';
+import { ticketMatches } from './session-ticket.ts';
+import { imageLimitProblem } from './stored-values.ts';
+import { EGRESS_CALLER_ORIGIN, EGRESS_ORIGIN } from '../egress/egress-names.ts';
+import { deployment } from './fwa-deployment.js';
+
+/** The bindings of the agent's Worker. Each is required. */
+export interface AgentEnv {
+  readonly AGENT: ObjectNamespace;
+  readonly LOADER: WorkerLoader;
+  /** The egress Worker, by service binding: the only way out (O3, 24.4). */
+  readonly EGRESS: Fetcher;
+  /** The token the egress Worker asks of its caller. It is that Worker's own credential and opens no upstream. */
+  readonly EGRESS_TOKEN: string;
+  /** The configuration, as JSON text: the same file the egress Worker is given. */
+  readonly CONFIG: string;
+  /**
+   * The token every client presents as its first message (21.4), at least 32
+   * characters. It opens the sessions of this deployment and nothing upstream.
+   */
+  readonly CLIENT_TOKEN: string;
+}
+
+/**
+ * What this host runs of the build (P7): no WASI tools (7.1), the compiled
+ * Python packages it was deployed with (7.2), and no type check (30.3).
+ */
+export const CLOUDFLARE_PROFILE: HostProfile = {
+  wasiTools: 'NotOnThisHost',
+  compiledPython: { kind: 'Bundled', wheels: deployment.pythonPackages },
+  typecheck: { kind: 'NotOnThisHost', reason: CLOUDFLARE_NO_TYPECHECK },
+};
+
+/**
+ * How many signals an instance keeps in memory, for `self_traces` and
+ * `self_metrics` to read. Every signal is also written to the console, where
+ * the platform's logs (Workers Logs, `wrangler tail`) have it; an instance
+ * the platform evicts loses only what it kept.
+ */
+const SIGNALS_KEPT = 10_000;
+
+/**
+ * The agent object holds no secret: they are the egress Worker's bindings
+ * (24.4), and what comes back from it was redacted there (E7). There is no
+ * value here for a redaction to take out of a signal; the egress Worker's own
+ * signals pass the redaction of its secrets.
+ */
+const NO_SECRETS_HERE = (text: string): string => text;
+
+/** Where a session's object is asked for: `/sessions/<name>/connect`. */
+const SESSION_PATH = /^\/sessions\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/connect$/;
+
+/** The WebSocket close codes for a binary message and for a session that failed (RFC 6455, 7.4.1). */
+const CLOSE_UNSUPPORTED_DATA = 1003;
+const CLOSE_SERVER_ERROR = 1011;
+
+/**
+ * How long a socket may wait to present the token, and how many may wait at
+ * once; the upgrade of one more is refused with 503. The same limits as the
+ * Node server's channel (W1), which closes the one more with 1013: a socket
+ * that has not presented the token holds nothing open but itself, and these
+ * bound how many of those a caller can hold.
+ */
+const HELLO_DEADLINE_MS = 10_000;
+const MAX_WAITING_SOCKETS = 16;
+
+/**
+ * A WebSocket is not covered by CORS: a page on any site may open one. The
+ * token is the control; a page from another origin is refused before that as
+ * well. A client that is not a browser sends no `Origin`.
+ */
+function crossOrigin(request: Request): boolean {
+  const origin = request.headers.get('origin');
+  return origin !== null && origin !== new URL(request.url).origin;
+}
+
+interface Opened {
+  readonly session: Session;
+  readonly service: ClientService;
+  readonly log: Observer;
+}
+
+function bytes(value: unknown, name: string): Uint8Array {
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  throw new Error(`${name} was not deployed as bytes`);
+}
+
+/** The agent object's class, with the model providers it is given: the vendors' SDKs, or a scripted model in a test. */
+export function agentObject(providers: () => readonly ModelProvider[]): new (ctx: never, env: AgentEnv) => object {
+  return class Agent extends DurableObject<AgentEnv> {
+    private opening: Promise<Opened> | undefined;
+    private readonly clients = new Map<PlatformWebSocket, (message: string) => void>();
+    /** For each socket of this instance that has sent its first message: whether that was the token. */
+    private readonly admissions = new Map<PlatformWebSocket, Promise<boolean>>();
+    private expected: Promise<Uint8Array> | undefined;
+
+    /** What happens before a session's configuration is read: written to the console, as every signal here is. */
+    private readonly hostLog: Observer = observer(consoleTelemetry(console, 1), 'host', Date.now);
+
+    /**
+     * The session this object is. It is recorded when the session is first
+     * opened, after the event log has made its tables (the log's layout check
+     * counts every table), and an object is that one session for good.
+     */
+    private sessionName(asked: string | undefined): string {
+      const sql = this.ctx.storage.sql;
+      const recorded = sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_fwa_session'").toArray().length > 0;
+      const found = recorded ? sql.exec('SELECT name FROM _fwa_session').toArray()[0]?.['name'] : undefined;
+      if (typeof found === 'string') {
+        if (asked !== undefined && asked !== found) throw new Error(`this object is the session ${found}, not ${asked}`);
+        return found;
+      }
+      if (asked === undefined) throw new Error('this object was woken before any session was opened in it');
+      return asked;
+    }
+
+    private recordSessionName(name: string): void {
+      this.ctx.storage.transactionSync(() => {
+        const sql = this.ctx.storage.sql;
+        sql.exec('CREATE TABLE IF NOT EXISTS _fwa_session (name TEXT NOT NULL)').toArray();
+        if (sql.exec('SELECT name FROM _fwa_session').toArray().length === 0) sql.exec('INSERT INTO _fwa_session (name) VALUES (?)', name).toArray();
+      });
+    }
+
+    private open(asked: string | undefined): Promise<Opened> {
+      this.opening ??= this.start(this.sessionName(asked)).catch((cause: unknown) => {
+        // A session that could not open is tried again by the next request, from the log.
+        this.opening = undefined;
+        throw cause;
+      });
+      return this.opening;
+    }
+
+    private async start(name: string): Promise<Opened> {
+      const env = this.env;
+      const config = parseSessionConfig(env.CONFIG, CLOUDFLARE_PROFILE);
+      if (config.browser.kind !== 'NoBrowser') throw new Error('this configuration is for the browser host (browser.kind is "Browser"); on Cloudflare it must be "NoBrowser"');
+      const imageProblem = imageLimitProblem(config.images.maxBytes);
+      if (imageProblem !== undefined) throw new Error(imageProblem);
+      const self =parseJson(selfBundle, deployment.self);
+      if (!self.ok) throw new Error(`what the build is made of does not parse at ${self.error.path}`);
+      const telemetry = observed(consoleTelemetry(console, SIGNALS_KEPT), config.observability, NO_SECRETS_HERE);
+      const log = observer(telemetry, 'host', Date.now).with([['fwa.session', name]]);
+      // The event log first: its layout check counts the database's tables, and the project memory adds its own.
+      const store = sqlStore(objectStoreConnection(this.ctx.storage), `the agent object of ${name}`);
+      this.recordSessionName(name);
+      const facts = projectMemoryStore(this.ctx.storage);
+      const fanout = new NoticeFanout();
+      const timers = alarmTimers(this.ctx.storage, log);
+      const start = facetRealm({
+        ctx: this.ctx,
+        loader: env.LOADER,
+        worker: deployment.workspace,
+        init: {
+          pageCacheBytes: config.filesystem.pageCacheBytes,
+          maxFileBytes: config.filesystem.maxFileBytes,
+          maxLayerDepth: config.filesystem.maxLayerDepth,
+          chunking: config.filesystem.chunking,
+          stackBytes: QUICKJS_STACK_BYTES,
+          sitePackages: SITE_PACKAGES,
+          workspaceMount: config.workingDirectory,
+        },
+        log: log.as('realm'),
+      });
+      const egressFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        // The relay client asks that a redirect be an error. This platform has no such mode, so a redirect is
+        // not followed and is refused here; the egress Worker never answers with one.
+        const request = new Request(input, { ...init, redirect: 'manual' });
+        // The egress Worker serves one caller, named by this origin, and asks for its token as well.
+        const headers = new Headers(request.headers);
+        headers.set('origin', EGRESS_CALLER_ORIGIN);
+        const response = await env.EGRESS.fetch(new Request(request, { headers }));
+        if (response.status >= 300 && response.status < 400) throw new TypeError(`the egress Worker answered with a redirect (${response.status})`);
+        return response;
+      };
+      const assembled = await assembleSession({
+        session: name,
+        config,
+        self: self.value,
+        store,
+        facts,
+        egress: (initialUsage, traces) =>
+          relayEgressProxy({
+            relay: EGRESS_ORIGIN,
+            token: () => env.EGRESS_TOKEN,
+            fetch: egressFetch,
+            parameters: config.egress,
+            initialUsage,
+            // The egress Worker continues the trace of the span each request is made in (OB2).
+            traceparent: (request) => traces.traceparentOf(request.caller),
+          }),
+        profile: CLOUDFLARE_PROFILE,
+        quickjs: some(wasmModuleFrom(deployment.quickjs)),
+        pyodideLock: async () => new TextDecoder('utf-8', { fatal: true }).decode(bytes(deployment.pyodideLock, 'the lock file')),
+        openWorkspace: (prelude, realmLog): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog }),
+        timers,
+        providers: providers(),
+        telemetry,
+        // A fault is logged as an error, on the console (31).
+        notify: (notice) => fanout.publish(notice),
+        // Nothing reaches an evaluation from here, so a configuration in the `propose` mode does not open on this host.
+        evaluation: none,
+      });
+      return { session: assembled.session, service: new ClientService(assembled.session, fanout, { followQueueLimit: deployment.followQueue, sandbox: { kind: 'Own' }, signals: { kind: 'Memory', keep: SIGNALS_KEPT, reason: 'a Worker has no files: its signals go to the Workers log, as console lines' } }), log };
+    }
+
+    async fetch(request: Request): Promise<Response> {
+      const match = SESSION_PATH.exec(new URL(request.url).pathname);
+      if (match === null || match[1] === undefined) return new Response('not found', { status: 404 });
+      if (request.headers.get('upgrade') !== 'websocket') return new Response('the client protocol is spoken over a WebSocket here', { status: 426 });
+      if (crossOrigin(request)) return new Response("a WebSocket is accepted only from a page of this deployment's own origin", { status: 403 });
+      const name = match[1];
+      const now = Date.now();
+      // Refused before the handshake: a close sent on a socket before its upgrade is answered does not reach the client here.
+      if (this.waiting(now) >= MAX_WAITING_SOCKETS) return new Response(`${MAX_WAITING_SOCKETS} sockets are waiting to present the token; try again later`, { status: 503, headers: { 'retry-after': '10' } });
+      // Nothing is opened for a socket until it has presented the token: the session is opened after its Hello.
+      const { client, server } = webSocketPair();
+      // Accepted for hibernation: the platform keeps it open while this instance is evicted.
+      this.ctx.acceptWebSocket(server);
+      attach(server, name, now);
+      // Closed if it has not presented the token by the deadline. An instance evicted before then loses this
+      // timer; the socket's next message, or the next socket accepted, closes it instead.
+      setTimeout(() => this.closeIfLate(server, Date.now()), HELLO_DEADLINE_MS);
+      return upgraded(client);
+    }
+
+    /** Closes `socket` when it has not presented the token within the deadline. Says whether it did. */
+    private closeIfLate(socket: PlatformWebSocket, now: number): boolean {
+      const attached = attachmentOf(socket);
+      if (attached === undefined || attached.admitted || this.admissions.has(socket) || now - attached.acceptedAt < HELLO_DEADLINE_MS) return false;
+      try {
+        socket.close(CLOSE_POLICY_VIOLATION, `no Hello with the token within ${HELLO_DEADLINE_MS} ms`);
+      } catch {
+        // Already closed from the other end.
+      }
+      return true;
+    }
+
+    /** How many sockets are waiting to present the token, once those past the deadline are closed. */
+    private waiting(now: number): number {
+      let count = 0;
+      for (const socket of this.ctx.getWebSockets()) {
+        const attached = attachmentOf(socket);
+        if (attached === undefined || attached.admitted || this.closeIfLate(socket, now)) continue;
+        count += 1;
+      }
+      return count;
+    }
+
+    /** Whether `message`, the first a socket sent, is the Hello with the client token. Compared by digest, as over HTTP. */
+    private async hello(message: string): Promise<boolean> {
+      this.expected ??= tokenDigest(this.env.CLIENT_TOKEN);
+      const parsed = parseJson(socketHello, message);
+      return parsed.ok && (await tokenMatches(parsed.value.token, await this.expected));
+    }
+
+    async webSocketMessage(socket: PlatformWebSocket, message: unknown): Promise<void> {
+      if (typeof message !== 'string') {
+        socket.close(CLOSE_UNSUPPORTED_DATA, 'the client protocol has no binary messages');
+        return;
+      }
+      const attached = attachmentOf(socket);
+      if (attached === undefined) {
+        socket.close(CLOSE_POLICY_VIOLATION, 'this socket was not accepted for a session');
+        return;
+      }
+      if (!attached.admitted) {
+        const admission = this.admissions.get(socket);
+        if (admission === undefined) {
+          // A Hello after the deadline is not read: the timer that would have closed the socket went with an earlier instance.
+          if (this.closeIfLate(socket, Date.now())) return;
+          // The first message, and only as Hello. What the client sends behind it waits for this check.
+          const checked = this.hello(message);
+          this.admissions.set(socket, checked);
+          if (!(await checked)) {
+            socket.close(CLOSE_POLICY_VIOLATION, 'the first message must be Hello with the token this deployment was given');
+            return;
+          }
+          admit(socket, attached);
+          return;
+        }
+        if (!(await admission)) return;
+      }
+      let serve = this.clients.get(socket);
+      if (serve === undefined) {
+        // A socket that has just presented the token, or one an earlier instance served: the session is opened, from its log (K2).
+        let opened: Opened;
+        try {
+          opened = await this.open(attached.session);
+        } catch (cause) {
+          this.hostLog.error(`the session ${attached.session} could not be opened: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}`, [['fwa.session', attached.session]]);
+          socket.close(CLOSE_SERVER_ERROR, 'the session could not be opened; see the logs');
+          return;
+        }
+        serve = this.clients.get(socket) ?? serveSocket(socket, opened.service, opened.log.as('server'));
+        this.clients.set(socket, serve);
+      }
+      serve(message);
+    }
+
+    async webSocketClose(socket: PlatformWebSocket): Promise<void> {
+      const serve = this.clients.get(socket);
+      this.clients.delete(socket);
+      this.admissions.delete(socket);
+      if (serve !== undefined) closeSocket(serve, socket);
+      try {
+        socket.close(1000, 'closed');
+      } catch {
+        // Already closed from the other end.
+      }
+    }
+
+    async alarm(): Promise<void> {
+      // A timer was due while the object may have been gone: opening is recovering, and the session sets its timers again.
+      await this.open(undefined);
+    }
+  };
+}
+
+/**
+ * Sends a request for a session to its object, once the Worker has checked
+ * what it can without one. Naming an object is what creates it, so a request
+ * is refused here, before `idFromName`, unless it is an upgrade from no other
+ * origin that carries the session's ticket (21.4): without the client token
+ * no object is created, whatever names are asked for. The object checks the
+ * upgrade and the origin again, and the token itself in the socket's first
+ * message.
+ */
+export async function routeToSession(request: Request, env: AgentEnv): Promise<Response> {
+  const url = new URL(request.url);
+  const match = SESSION_PATH.exec(url.pathname);
+  if (match === null || match[1] === undefined) return new Response('not found', { status: 404 });
+  if (request.headers.get('upgrade') !== 'websocket') return new Response('the client protocol is spoken over a WebSocket here', { status: 426 });
+  if (crossOrigin(request)) return new Response("a WebSocket is accepted only from a page of this deployment's own origin", { status: 403 });
+  const name = match[1];
+  const ticket = url.searchParams.get('ticket');
+  if (ticket === null || !(await ticketMatches(env.CLIENT_TOKEN, name, ticket))) {
+    return new Response(`a session's socket is opened at /sessions/${name}/connect?ticket=<its ticket>, made with the client token (21.4)`, { status: 401 });
+  }
+  return env.AGENT.get(env.AGENT.idFromName(name)).fetch(request);
+}

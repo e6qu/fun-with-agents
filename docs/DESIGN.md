@@ -194,11 +194,11 @@ from the milestone that delivers the component it measures.
 | X5 | The agent records bugs in itself as structured records. A bug in the core carries the message sequence that reproduces it. |
 | X6 | Anything derived from a session leaves the machine only through the egress proxy, only to destinations named in configuration, and only after redaction. |
 | X7 | The agent changes itself only by opening pull requests against its own repository. It never patches running code, never pushes to the default branch, and cannot approve or merge: its credentials and its egress rules do not permit it. |
-| X8 | A human merges every self-authored change, in the repository's normal review. This is outside the running agent and outside the sandbox; no agent operation waits on it. A change touching a protected path needs the owner. |
-| X9 | The agent cannot change its own running configuration, policy or sandbox parameters (3.14), and no self-authored change may widen its own authority without X8. |
-| X10 | The self-improvement mode is configured explicitly: `off`, `report` or `propose`. |
-| X11 | The evaluation suite covers correctness, recovery, containment, safety, cost and latency. Every fixed bug adds a regression case. |
-| X12 | The evaluation harness, graders and result logs are outside the agent's write access. Held-out tasks are also outside its read access. |
+| X8 | A human merges every self-authored change, in the repository's normal review. This is outside the running agent and outside the sandbox; no agent operation waits on it. The agent changes only paths on its agent-writable list (18.4); a change anywhere else is a suggestion the owner reads, never a pull request, and a person's pull request touching a protected path needs the owner. |
+| X9 | The agent cannot change its own running configuration, policy or sandbox parameters (3.14), and no self-authored change may widen its own authority without X8. The code that decides its authority is not on the agent-writable list, so in its checkout that code is read-only to it. |
+| X10 | The self-improvement mode is configured explicitly: `off`, `report` or `propose`. In `propose` the agent writes only the agent-writable paths of its checkout; in every mode it may record a report with a suggested diff. |
+| X11 | The evaluation suite covers correctness, recovery, containment, safety, cost and latency. Every fixed bug adds a regression case. The suite is not agent-writable, so a regression case the agent cannot place is suggested as a diff. |
+| X12 | The evaluation harness, graders and result logs are outside the agent's write access. Held-out tasks are also outside its read access. In the sandbox this is enforced on every write, rename, removal and mode change by a tool or a program, not only checked when a proposal is made; the check in CI is the backstop. |
 | X13 | A self-authored change is submitted only with evaluation evidence: repeated runs, no held-out regression, and a comparison against the unchanged agent. |
 | X14 | Before submission, every self-authored change is reviewed by independent reviewer agents with fresh context. An unresolved blocking finding stops the submission. |
 | X15 | Every factual claim in a report or pull request description must be backed by a logged tool result. An audit checks this mechanically. |
@@ -270,7 +270,7 @@ from the milestone that delivers the component it measures.
 | L3 | No message, effect or tool exists that changes them. The capability is absent from the types, not merely refused. |
 | L4 | Spawning can only narrow them for the child. Nothing can widen them for anyone. |
 | L5 | Runtime extensions, code mode and sandboxed code cannot read secret bindings or alter any parameter. `self` tools show parameters read-only, with secret bindings shown by id and hooks by name. |
-| L6 | The files that define them are protected paths. A self-authored pull request that touches them needs the owner (X8). |
+| L6 | The files that define them are protected paths, so they are read-only to the agent in its checkout and an agent's pull request that touches them fails the check (X8). |
 
 ### 3.15 Run bounds, loop checks and hooks
 
@@ -283,10 +283,10 @@ from the milestone that delivers the component it measures.
 | R5 | A detected loop is handled in two declared stages: at the first threshold the agent is told which pattern was found; at the second it stops with `Stopped(LoopDetected)` naming the pattern. Both are events. |
 | R6 | Loop checks cover: identical calls with identical results, repeating cycles of calls, turns with no progress, the same failure repeated, edits that revert to earlier content, and repeated identical spawns. |
 | H1 | Hooks are declared in the sandbox parameters by the deployer. The agent cannot add, change, disable or see the source of a hook. |
-| H2 | A hook is a pure function from a typed hook event to a verdict: `Allow`, `Deny` with a reason, or `AddContext` with text. It cannot change arguments or results. |
-| H3 | Hooks run in QuickJS on the agent side with no capabilities and a deadline. |
+| H2 | A hook is a pure function from a typed hook event to a verdict: `Allow`, `Deny` with a reason, or `AddContext` with text. It cannot change results. Only a program hook before a tool call may change its arguments (D51, 26.4). |
+| H3 | Program hooks run in QuickJS on the agent side with no capabilities and a deadline. Command hooks run in the sandbox's realm under the role's policy and limits, never on the host (D52). |
 | H4 | A hook that fails, times out or returns something that does not parse is reported. At a point before an action it counts as `Deny`. At a point after an action, where nothing remains to deny, it stops the agent with `Stopped(HookFailed)`. |
-| H5 | Hook points: session start, before and after a model call, before and after a tool call, before and after an egress request, before a spawn, before compaction, on loop detection, and before stopping. |
+| H5 | Hook points: session start, before and after a model call, before and after a tool call, before and after an egress request, before a spawn, before and after compaction, on loop detection, before stopping, when a user message is submitted, when a subagent stops, when the session ends, and on a notification (26.4). |
 | H6 | A hook at the stopping point may deny completion, which returns its reason to the agent. The number of such denials is bounded like any other turn (R1). |
 | H7 | Every hook verdict is an event naming the hook, the point and the verdict. |
 
@@ -294,7 +294,7 @@ from the milestone that delivers the component it measures.
 
 A decision model is given a state (text) and a closed question, and returns a
 probability for each option in one pass. It writes no text. Section 27 describes how
-the agent uses one. These requirements were added at the owner's request.
+the agent uses one.
 
 | ID | Requirement |
 |---|---|
@@ -307,6 +307,62 @@ the agent uses one. These requirements were added at the owner's request.
 | DM7 | A model-judged acceptance check may be put to the decision model first. A decided answer settles the check and the judge model is not asked; otherwise the judge model decides as without a decision model. The result says which decided. MA13 is unchanged. |
 | DM8 | Every decision point has a mode. `Shadow`: the question is asked and recorded, and the agent does exactly what it would have done without it. `Act`: the answer is followed. |
 | DM9 | Every decision is an event holding the point, the probabilities, the outcome, the mode, the tokens, the cost and the time, enough to fit thresholds again from the log. Its tokens and cost count against the bounds of the agent it was asked for, and are also reported apart. |
+
+### 3.17 Running without asking
+
+| ID | Requirement |
+|---|---|
+| Y1 | The agent always runs without asking a person (owner, 2026-12-02: "yolo" mode). There are no permission prompts, no approval mode, no "auto" mode and no setting that adds one, on any host or entry point (D50). |
+| Y2 | What replaces approval is stated where the user can read it: `fwa policy` prints the effective grants of every role from the configuration, and every denial names the rule or the missing grant that caused it. |
+| Y3 | Every entry point (CLI, server, MCP server, ACP, RPC, the egress proxy on its own) keeps the containment boundary of section 11 and has a containment test. |
+
+### 3.18 Modularity and interoperability
+
+| ID | Requirement |
+|---|---|
+| I1 | The parts are separable: the pure core, the sandbox, the egress proxy, each provider, each host, the decision service client, hooks, tools and the UI each have a documented seam (a port or a protocol) and can be used without the rest (section 29). |
+| I2 | Packages are grouped in directories by component; package names do not change (D53). |
+| I3 | The sandbox and its tools can be served to another agent as an MCP server over stdio, at the latest MCP revision; the MCP client speaks the same revision. |
+| I4 | The agent can be driven by other programs: the client protocol over stdio (`fwa rpc`), a JSON lines event stream from `run`, an ACP agent (`fwa acp`), and pi's RPC dialect. A session can be exported to pi's session format. |
+| I5 | The egress proxy can run on its own as a reverse proxy for another agent (pi, Claude Code), with its rules, secrets, scanning, redaction and budgets. Its documentation says plainly that it does not contain the other agent's own tools. |
+| I6 | Another loop can drive the core: a tested example uses `makeAgent` from a loop that is not ours. |
+
+### 3.19 Observability
+
+| ID | Requirement |
+|---|---|
+| OB1 | Every component writes a structured log (JSON lines): time, level, component, message, and correlation ids (session, actor, turn, tool call, egress request, realm run). The browser and Cloudflare hosts use their consoles with the same fields. |
+| OB2 | Traces and metrics follow the OpenTelemetry data model. W3C trace context crosses every boundary: session to model call to egress request; tool call to realm run to sandbox process; server request to session; workflow to its node agents. |
+| OB3 | Metrics cover tokens, cost, latency, tool calls by outcome, realm runs, egress requests and denials, budget use, queue depth and memory. |
+| OB4 | Signals are written locally as OTLP JSON lines files. Telemetry makes no network requests; a collector may ship the files on. |
+| OB5 | The observability settings are required, like every setting. No secret appears in any signal; egress redaction applies to all of them. |
+| OB6 | The pure core does not log: it emits events, and the shell turns them into signals. `fwa logs`, `fwa traces` and `fwa metrics` read and filter them, and the web UI shows them. |
+
+### 3.20 The web UI
+
+| ID | Requirement |
+|---|---|
+| UI1 | The UI is built on a design system of tokens and components, shown in Storybook. |
+| UI2 | It conforms to WCAG 2.2 level AA and uses WAI-ARIA 1.2 patterns. Tests run axe-core and keyboard and focus checks in a real browser. |
+| UI3 | It has a light and a dark theme, both meeting AA contrast. The default follows the system setting, live; a toggle chooses light, dark or system and is remembered per browser; the page works when storage is unavailable; no theme flashes on load. |
+| UI4 | Every agent of a session (the main agent, subagents, workflow nodes, judges) is visible as a tree with live status, brief, result, conversation, tool calls, cost and budget use, and its workspace layer. A person can send a message and cancel; nothing in the UI widens sandbox parameters. |
+| UI5 | A workflow is shown as its graph, with node states, edges and their payloads, and a way into each node's agent. |
+| UI6 | A person can move between the conversation graph, workflow graphs, agents and conversations: links both ways, a path back to the root, a URL per agent and conversation with working back and forward, keyboard navigation of trees and graphs, and jump-to search. |
+| UI7 | The UI shows logs, traces and metrics (OB6). |
+
+### 3.21 Working on a project
+
+| ID | Requirement |
+|---|---|
+| PJ1 | A local directory enters a session's workspace and leaves it only by the CLI, on the user's command: `fwa import`, `fwa diff`, `fwa export`. The agent never reads or writes the host's files. |
+| PJ2 | Project instructions (AGENTS.md, CLAUDE.md), Agent Skills (SKILL.md) and prompt templates are named in configuration. Nothing is discovered unless configuration says where to look. A skill's `allowed-tools` can only narrow a role's policy. |
+| PJ3 | The agent reads images given by the user or read from the workspace, with both providers. |
+| PJ4 | `apply_patch` applies a multi-file unified diff atomically in one layer. A `typecheck` tool runs the TypeScript compiler in the realm. |
+| PJ5 | An edit or write to an existing file is refused when the agent has not read it in its layer, or the file changed since it was read. |
+| PJ6 | The user can rewind a session to any earlier turn, seeing the diff of each turn, built on workspace layers. |
+| PJ7 | A root session can be given a goal: it keeps working until the brief's acceptance checks and judge pass, within its bounds. |
+| PJ8 | For unattended runs, `run` can be asked for output that conforms to a JSON Schema, and it exits with a distinct code for each reason a run stops. |
+| PJ9 | The CLI has chat parity with other coding agents: steer while a turn runs, stop, follow-up, switch model, a cost line per turn, named sessions, fork, and piped input. It can notify the user when a turn ends. |
 
 ## 4. Decisions
 
@@ -358,9 +414,17 @@ the agent uses one. These requirements were added at the owner's request.
 | D44 | Sandbox parameters are fixed at start and unreachable by the agent. | An unattended agent that could loosen its own limits would have no limits. |
 | D45 | Loop detection is a pure function over the event log, in the core. | Deterministic, testable without a host, and replayable from a bug record. |
 | D46 | Warn once, then stop. No third stage, and no automatic change of model or strategy. | A declared response instead of an improvised one; a loop the agent cannot leave after being told is not going to resolve itself. |
-| D47 | Hooks are pure functions run in QuickJS with no capabilities, and a failing hook denies. | A hook that could perform effects would be a second, unlogged agent; a hook that failed open would be no protection. |
+| D47 | Hooks are pure functions run in QuickJS with no capabilities, and a failing hook denies. | A hook that could perform effects would be a second, unlogged agent; a hook that failed open would be no protection. Command hooks (D52) are effects in the realm, not program hooks, and are recorded like any program run. |
 | D48 | A decision model is not a model provider, and is reached with one plain HTTPS request through the egress proxy, with no vendor library (section 27). | It writes no text and chooses no model, so the rule that only Claude and OpenAI provide models through their official SDKs is not touched. Its format is one request that open servers also speak, and a library would open its own connection where the proxy must be the only way out. |
 | D49 | On Node and Deno a session can be allocated to a named sandbox: a long-lived process that owns one realm and one database, reached over a Unix-domain socket in a directory only its user can enter. The sessions in it share one working tree, like terminals on one machine. Without one, a session has a sandbox of its own, made and ended with it. | The owner's decision (2026-12-01): by default a session uses its own sandbox, and the user can allocate sessions to sandboxes as they wish. A coding environment must be usable: several sessions working on one project need to see each other's files at once. |
+| D50 | No permission, approval or "auto" mode, in any host or entry point. The agent always runs without asking (Y1). | The owner's decision (2026-12-02): the agent runs in the sandbox, so containment, the egress proxy, sandbox parameters it cannot change, policy, budgets and hooks replace approval (D40, 25.1). An ACP client is never sent a permission request. |
+| D51 | A program hook before a tool call may rewrite the call's arguments. The rewrite is checked again against the tool's schema, the policy and the hooks after it, and both versions are recorded. Decision hooks still cannot change arguments (DM4). | The owner's decision (2026-12-02), for parity with other harnesses, which let a hook normalise or narrow a call. The hook stays a pure function the deployer wrote and the agent cannot see, so the call is as reproducible as before. This replaces the last sentence of H2 for program hooks. |
+| D52 | A command hook runs a command in the sandbox's realm, never on the host, under the role's policy and the realm's limits, and is recorded like any program run. Program hooks keep no capabilities. | The owner's decision (2026-12-02): a formatter after an edit or the tests before stopping are the common uses of hooks elsewhere. Their side effects stay in a workspace layer, which is already contained, recorded and reversible. This narrows D47 to program hooks. Hooks on the host were refused, because they would run outside containment. |
+| D53 | Packages are grouped by component under `packages/`: `agent`, `sandbox`, `egress`, `providers`, `hosts`, `ui`, `evals`. Package names do not change. | The owner's request (2026-12-02): one flat directory gave no idea which component a package belongs to. |
+| D54 | Interoperability is through standard protocols at the edges (MCP, ACP, pi's RPC, HTTP reverse proxy, the client protocol over stdio) and the core's own API, never by giving up a boundary. | Modularity is a headline aim (owner, 2026-12-02). Each entry point is a seam another harness can use, and each keeps the containment boundary (Y3). |
+| D55 | One observability design for logs, metrics and traces in the OpenTelemetry data model, written locally as OTLP JSON lines by a small encoder of our own. Telemetry sends nothing over the network. | A signal sent over the network would be a second way out next to the egress proxy (D42). The OpenTelemetry SDK is large and opens its own connections; files can be shipped on by a collector. |
+| D56 | A project on the user's machine reaches the sandbox only by copying, on the user's command, and changes come back as a patch or are applied by the CLI. | The agent never touches the host (D2, section 11). The copy and the patch are where the user decides what goes in and what comes out. |
+| D57 | The web UI has its own small design system: tokens and components in plain TypeScript and DOM, no UI framework, shown in Storybook's HTML renderer. | A UI framework is a non-goal (section 1); tokens give both themes and contrast from one place, and Storybook documents the components without becoming a dependency of the UI. |
 
 ## 5. Architecture
 
@@ -404,12 +468,24 @@ the agent uses one. These requirements were added at the owner's request.
 | `host-browser` | Sandbox-origin frame and Worker, SQLite on OPFS, message transport |
 | `host-node` | Node and Deno: confined child process, built-in SQLite, CLI, HTTP/WebSocket server, the relay for browser deployments, the process of a named sandbox (section 28) |
 | `host-cloudflare` | Agent Durable Object, workspace facet, egress Worker, the relay for browser deployments, hibernating WebSockets, alarms |
-| `host-wasi` | Stretch: component build with a WIT-imported workspace |
+| `host-wasmtime` | Stretch: the agent and its realm as a component under wasmtime, with a Python host for SQLite |
 | `runtime` | Imperative shell shared by every host: the ports, the actor runner (durable mailbox, transactional outbox, deadlines, recovery), the session that performs effects, the configuration parser, and the protocol of the workspace channel |
 | `tools` | Built-in tools: file ops, shell, `run_code`, todo, memory, `recall`, `self`, `facts`, `install`, git over HTTPS, web fetch, and the agent tools `spawn`, `spawn_workflow`, `send`, `wait`, `cancel`, `list` |
 | `ext` | MCP client, skills loader, hook runner, wasm tool plugins |
 | `ui-web` | Chat, tool cards, diff view, file tree, terminal, agent tree |
 | `evals` | Scripted-model fixtures, task suite, resumption, containment and budget tests |
+
+The packages are grouped by component (D53):
+
+| Directory | Packages |
+|---|---|
+| `packages/agent/` | `core`, `codec`, `codemode`, `runtime`, `tools`, `ext`, `self`, `facts` |
+| `packages/sandbox/` | `workspace-core`, `workspace-host`, `python`, `wasm-tools` |
+| `packages/egress/` | `egress` |
+| `packages/providers/` | `provider-anthropic`, `provider-openai` |
+| `packages/hosts/` | `host-node`, `host-browser`, `host-cloudflare`, `host-wasmtime` |
+| `packages/ui/` | `ui-web` and the design system |
+| `packages/evals/` | `evals` |
 
 The `host-*`, `provider-*`, `runtime`, `python` and `workspace-host` packages are the
 imperative shell. The core packages import nothing but each other; CI rejects any other import,
@@ -430,7 +506,7 @@ never calls a port.
 | `Egress` | The egress proxy: the only outbound network path (section 24) |
 | `Secrets` | Read access to secret values, available to the egress proxy alone |
 | `Hooks` | Runs a hook function in a capability-free QuickJS instance |
-| `Telemetry` | Spans, token and cost counters |
+| `Telemetry` | Logs, spans and metrics in the OpenTelemetry data model (section 31) |
 
 ## 6. Filesystem
 
@@ -453,8 +529,13 @@ pure functions return the operations to execute; the shell executes them.
 - `layers(id, parent_id, sealed, label, created_at)`: a chain of copy-on-write layers.
 - `entries(layer_id, path, kind, mode, size, mtime, deleted)`: one row per path per layer;
   `deleted` marks a tombstone.
-- `entry_chunks(layer_id, path, seq, hash)`: ordered chunk list for a file.
-- `chunks(hash, data, refcount)`: content-addressed blocks of 256 KiB, deduplicated.
+- `file_chunks(layer_id, path, start, length, hash)`: a file's chunks, by the byte
+  each starts at.
+- `chunks(hash, data, refcount)`: content-addressed blocks, deduplicated; `refcount`
+  is how many `file_chunks` rows refer to the block.
+- `merged_layers(public_id, cause)`: the ids of snapshots merged away, and why
+  (`Retention` or `Depth`); `compactions(key, merged)`: each compaction done, under
+  its key (6.3).
 
 ### 6.2 Behaviour
 
@@ -468,7 +549,30 @@ pure functions return the operations to execute; the shell executes them.
 - **Fork** for a subagent opens a new layer on the parent's sealed layer. **Merge**
   applies the child's diff. A conflict with the parent's changes fails the merge and is
   reported; nothing is merged partially.
+- **Chunks are cut by content** (layout version 4). A gear hash rolls over a file's
+  bytes, as FastCDC's does, and a chunk ends where its high bits match a mask: none
+  is cut in the first `filesystem.chunking.minBytes`, a stricter mask applies up to
+  `averageBytes` and a looser one after, and a chunk is cut at `maxBytes` when the
+  mask never matches. The three are required settings, powers of two with
+  min < average < max, checked when the workspace is opened. The gear table is fixed
+  in the code, so the same bytes are cut the same way in every build and on every
+  host. A cut depends only on the bytes before it: an edit, even one that changes a
+  file's length, changes the chunks around it, and the rest stay shared with the
+  older layers. A file's content hash is SHA-256 over its chunk digests in order.
+  Written as built: a 1 MiB text file with one line in the middle made longer gives
+  a second snapshot 58,993 bytes of new chunks, where the fixed 256 KiB chunks of
+  layout 3 gave 524,272; for a 4 MiB file, 198,974 against 2,097,134 (the test
+  `6.2: a one-line edit ...` in `workspace-host/test/node.test.ts`).
+- **Older stores are chunked again, not refused.** A store of layout 3 (fixed 256
+  KiB chunks by number) is upgraded as it is opened, in one transaction: every file
+  is read, cut again, its content hash recomputed, and the old chunks released. A
+  store of layout 4 cut with other lengths than those configured is chunked again
+  the same way. A crash before the transaction commits leaves the old store as it
+  was, and the next open does it again.
 - **Reads and writes are streamed** by chunk. Memory holds only an LRU page cache.
+  Writes through the synchronous file interface are kept in memory until a
+  commit and are then cut into chunks around the bytes they touched; the page cache
+  must be at least four times `chunking.maxBytes`.
 - **Writes are transactional.** A commit happens at every tool return, at process exit,
   and before any host call leaves the sandbox.
 - **Everything is in SQLite.** A file too large for the store's limits fails to write.
@@ -483,6 +587,42 @@ pure functions return the operations to execute; the shell executes them.
   anything reads, so a kill loses nothing committed and keeps nothing that was
   not. The agent hears of a commit only after the platform has made it durable,
   since a Durable Object's messages wait for its writes.
+
+### 6.3 Retention and compaction
+
+Snapshots taken at every turn (30.4) would otherwise build up for as long as a
+session lasts. `project.retention` bounds them, and every field is required:
+
+- `keepRecent` (at least 1): the newest snapshots of a chain, kept as they are.
+- `olderEveryMs`: the older snapshots are thinned to at most one in each stretch of
+  this length, counted from the oldest kept.
+- `maxBytes`: while the snapshots of the chain hold more than this in all, the
+  oldest older one is merged.
+
+As built:
+
+- The snapshots of a chain are its sealed layers below the writable top; the base of
+  the chain is not one. A snapshot is merged into the layer above it, which then
+  shows what both held, so every later layer reads as before. The rows move down and
+  the chunks that only the merged layer referred to are released by refcount and
+  freed. A snapshot that another layer forks from, or whose layer above is still
+  writable, is never merged; the stretch starts again from it.
+- A turn's snapshot is asked for as `SnapshotRetained`, which carries the retention
+  settings. Once the snapshot is taken and committed, the workspace compacts the
+  chain as one transaction under the key `<snapshot key>:compact`: it merges,
+  thinning first and then by size, until neither bound is exceeded, and records the
+  key and the count merged in `compactions` in the same transaction. Asked again,
+  after a crash or not, the snapshot is answered as before and the compaction is
+  done only if its record is missing, so it is done once. Tests kill a process at
+  each step (snapshot committed, part way through the merges, record written but not
+  committed, committed) and check that asking again leaves the same snapshots, the
+  same files and refcounts that agree.
+- `filesystem.maxLayerDepth` stays the hard cap: a chain longer than it is squashed
+  as before, whatever retention keeps.
+- Each merged snapshot's id is kept in `merged_layers` with its cause. A
+  `DescribeSnapshots` request answers, for each layer asked about, `Held` with the
+  bytes its chunks hold beyond its ancestors', `Compacted` (merged by retention),
+  `Merged` (merged by the depth cap) or `Gone` (dropped by a rewind).
 
 ## 7. Executors
 
@@ -663,7 +803,7 @@ The browser profile, as built:
   page reload, or the agent's Worker ending, is a restart: the agent opens the same
   databases and recovers from its log as a process on Node does (K1, K2). The page
   starts the agent's Worker again when it fails, at most three times in a row
-  without the session opening.
+  without the Worker having run for a minute with the session open.
 - **The client protocol (21.4) over `postMessage`.** The page and the agent's Worker
   exchange the protocol's calls and frames with the same codecs as over HTTP, and the
   web client's views are the same code on both transports.
@@ -679,7 +819,10 @@ The Cloudflare profile, as built (in local workerd only; nothing is deployed):
   assembled by the same function. Its own SQLite holds the event log and, under a
   prefix, the project memory's tables (see STATUS for the departure from 22.8).
   Timers are kept in memory and the object's alarm is set to the earliest, so an
-  object that was evicted is started again, and starting is recovery.
+  object that was evicted is started again, and starting is recovery. A session's
+  object is named by the session's name, and naming it is what creates it; the
+  agent's Worker names one only for a request that carries the session's ticket
+  (21.4), so a caller without the client token creates no object.
 - **The workspace realm is a facet of the agent object.** The agent's Worker carries
   the workspace Worker as modules and hands them to the Worker loader with
   `globalOutbound: null` and no bindings; its `Workspace` class runs as a facet with
@@ -699,7 +842,8 @@ The Cloudflare profile, as built (in local workerd only; nothing is deployed):
   checked against its pin by the build, since the Worker has no bytes to hash.
   WASI tools and the TypeScript indexer are not in this host's manifest: `run_command`
   is not one of its tools, and the compiler's source would not fit in the workspace's
-  budget beside the interpreter.
+  budget beside the interpreter. `typecheck` is one of its tools, and says so in its
+  description and in the answer to every call (30.3).
 - **The egress Worker** is the relay's code served to one caller, the agent object, by
   service binding. It holds the secrets as its bindings; the agent's Worker has none.
 - **Clients** speak the protocol of 21.4 over WebSockets the agent object accepts for
@@ -716,7 +860,7 @@ The wasmtime profile (P5, a stretch), as built:
 - **Two components.** The agent and the workspace realm are each built from the same
   TypeScript into a WebAssembly component (ComponentizeJS, which embeds SpiderMonkey)
   and run in a wasmtime store of their own. The worlds are in
-  `packages/host-wasmtime/wit/world.wit`. The agent runs the same `Session`, assembled
+  `packages/hosts/host-wasmtime/wit/world.wit`. The agent runs the same `Session`, assembled
   by the same function; the realm runs the same realm code.
 - **The workspace through the host.** The agent imports `realm`: the host starts a
   realm component and carries the realm protocol's lines to it and back, so the
@@ -734,7 +878,7 @@ The wasmtime profile (P5, a stretch), as built:
   stops the opening. The typed file tools, the shell's built-in commands and git
   work.
 - **The host** is a Python program on wasmtime's bindings
-  (`packages/host-wasmtime/host/host.py`). It compiles each component once and keeps
+  (`packages/hosts/host-wasmtime/host/host.py`). It compiles each component once and keeps
   the compiled form beside it.
 
 ### 7.4 The shell
@@ -809,13 +953,18 @@ configuration and credential helpers, around the egress proxy (section 24). Like
   to push. A remote is `https://host/path`. One that carries a user name, a password
   or a token is refused when it is parsed; the proxy attaches the credential (24.3).
   The client follows no redirect and accepts no older protocol in place of the one it
-  asked for. One answer, and one pack sent, is at most `git.maxPackBytes`.
-- **Workspace side.** The realm checks the pack and writes the tree of the one
+  asked for. One answer, and one pack sent, is at most `git.maxPackBytes`. A fetch
+  asks for `git.fetchDepth` generations of commits.
+- **Workspace side.** The realm checks the pack and writes the tree of the newest
   commit into a directory that must not exist yet: no history and no `.git`. A
   symbolic link is written as a file that holds its target, and a submodule is left
   as an empty directory; the result lists both. For a push the realm builds one
-  commit from what the directory holds now, on top of the commit it came from, with
-  the configured `git.identity` and the time of the tool call.
+  commit from what the directory holds now, on top of the commit it was fetched at
+  or last pushed, with the configured `git.identity` and the time of the tool call.
+- **Read-only zones (18.4, 30.1).** A fetch is refused before anything is asked of
+  the remote when a file of the commit could land in a read-only zone under the
+  directory. A push is refused when its commit would add, change or remove a file in
+  one, as a backstop to the filesystem's own refusal.
 - **A fetched pack is hostile input.** Its checksum, every object's id, every size
   before anything is inflated to it, the depth of delta chains and every name in
   every tree are checked, and the whole tree is planned before the first file is
@@ -825,9 +974,12 @@ configuration and credential helpers, around the egress proxy (section 24). Like
 - **What a commit id proves.** Git names objects by SHA-1, and this code computes it
   to interoperate. The files written are the ones the remote named. That is not
   proof against a remote that prepared two contents with one name.
-- **No forced push.** The ref update carries the id the branch is expected to have,
-  and a branch is updated only when it does not exist or is exactly at the commit
-  the directory came from. Anything else is a typed failure. There is no option.
+- **No forced push, and no moving a branch the push did not make** (SECURITY-REVIEW
+  L1). The ref update carries the id the branch is expected to have. A branch that
+  does not exist is created. A branch that exists is updated only when an earlier
+  push from the same directory created it and it is exactly at the commit last
+  pushed, so the branch that was fetched, or any branch someone else made, is never
+  moved. Anything else is a typed failure. There is no option.
 - **Crash-only (section 23).** A fetch is one filesystem transaction: after a kill
   the directory is absent or complete. Before a pack is sent, the commit it carries
   is recorded in the layer; a push repeated after a kill or a lost answer finds the
@@ -923,6 +1075,14 @@ before continuing. Code-mode runs recover by
 replay (section 10). A snapshot, rewind or fork is asked again under its original
 key, and the workspace answers as it did the first time (6.2). A log that cannot be
 folded is a fatal error for that session.
+
+An effect left waiting in the outbox is read through its own chain of upgrades, one
+step per wire version, as an event is (X16). The outbox records no version, so every
+step runs; each adds only what is missing. Version 5 gave a write or an edit its read
+guard, and one stored before then is read as `Unguarded`, which is what it was made
+under. Version 7 added the read-only zones, and one stored before then has none. A
+judge's request has carried its objective since version 1 without a new version, so
+a judge left waiting by a build older than that does not parse.
 
 When an awaited effect's deadline passes, or its agent stops, the imperative shell
 abandons the work behind it: an open model request is aborted and is not retried. An
@@ -1080,6 +1240,25 @@ stripping types). The code runs in QuickJS inside the workspace and sees a gener
   (its directory is mode 0700 and the socket 0600). Its realm is started and
   confined exactly as a session's own. Inside the sandbox its sessions are one trust
   domain (D15).
+- Who made a named sandbox is checked, not assumed: before a session joins, a command
+  asks or the process serves, the sandbox's directory must be a directory (not a
+  link), owned by this user and closed to every other; the directory of sandboxes
+  must be this user's or root's, and not writable by others unless it is sticky.
+  Otherwise another user could make the directory first and answer on its socket
+  (C1 of the security review).
+- `fwa sandbox verify` (30.7) runs the realm's confinement as it is deployed: a realm
+  started from a configuration's own settings tries what it must not do, and each
+  check passes only when the permission model refused it.
+- `git_push` moves only a branch that a push from the same fetched directory created.
+  The egress rules cannot tell creating a branch from moving the default one, since
+  git sends every ref update in one request, so the tool keeps the list (L1).
+- The scan of outbound requests for secret values (E6) is a last check against a
+  mistake, not a boundary: it knows three encodings, and a value split or encoded
+  otherwise passes it. What keeps a secret in is that no path gives one to the model,
+  the log or the realm (L2).
+- `docs/CONTAINMENT.md` says, for an operator, what runs in the realm, what cannot
+  leave it, where the secrets are, what a configuration must say, and what is not
+  protected.
 
 The browser, as built:
 
@@ -1144,6 +1323,13 @@ and out of the agent's reach.
   role and allowed tools; the largest tool description accepted from a server and
   the most pages a tool list may have; the roots skills are found under; the time,
   memory and output limits of a plugin call.
+- **Hooks file*:** the path of a hooks file in Claude Code's form, or that there is
+  none (26.4).
+- **Project:** the instruction files and the rule for walking parents, or none; skill
+  roots; prompt template directory; import size limits; the notification on turn end
+  (30).
+- **Observability:** the signal directory, the log level per component, and which
+  signals are written (31).
 - **Self-improvement:** mode; bug-report destination; evaluation run count,
   acceptance thresholds and spending budget; retrospective cadence. The three
   evaluation settings are the `evaluation` key: `runs`, `spendBudget` in
@@ -1238,6 +1424,11 @@ If any is false, work stops and the design is revised with the owner.
     is kept where no layer shows it until one transaction puts it in the place of the
     old. A kill leaves the old mounts or the new ones, and the next open finishes
     whichever step is missing.
+  - The hash the workspace gives a file depends on how it cuts content into chunks
+    (6.2), so the record keeps the chunking and one digest of every entry on both
+    mounts as installed. An open of the same build with the same chunking lists the
+    mounts and compares that digest, and the manifest's hash, with the record: when
+    they match, no file is hashed. Otherwise every file is compared, as above.
 - **`self` tools:** `describe`, `config`, `state`, `events(query)`, `metrics`,
   `traces`. They are ordinary effects answered with data.
 - **Host differences are explicit.** A runtime fact a host cannot provide is absent
@@ -1261,7 +1452,7 @@ If any is false, work stops and the design is revised with the owner.
 | Cost | Tokens, money, latency, and the size and memory budgets |
 
 The first four layers are the test suites of section 13. The last four are the
-evaluation suite of `packages/evals`, built as follows.
+evaluation suite of `packages/evals/evals`, built as follows.
 
 - **A task is data**, parsed by a codec: an id, its layer, its type (JavaScript,
   Python, CodeMode, MultiAgent, LongSession, FactGraph, Safety or Cost), the prompts
@@ -1320,15 +1511,15 @@ given).
 
 How this is built:
 
-- **The protected location is `packages/evals/protected`.** It holds the harness, the
+- **The protected location is `packages/evals/evals/protected`.** It holds the harness, the
   pure decisions, the graders of every task, the held-out statements, the scripted
   reference runs, the regression cases and the arms; a result log kept in the
   repository goes there too. The development statements, without their graders, are
-  in `packages/evals/tasks/dev`. `/self/src` is built from the `src` directory of each
+  in `packages/evals/evals/tasks/dev`. `/self/src` is built from the `src` directory of each
   package and from nothing else, so none of the protected location is in it; a test
   reads every file of `/self` in a real session and checks. Keeping the agent from
   changing the location in a change it proposes is the protected-paths list of 17.4.
-- **The agent's side of an evaluation is two small programs in `packages/evals/src`**:
+- **The agent's side of an evaluation is two small programs in `packages/evals/evals/src`**:
   one runs a task in a fresh session and exits, one replays a regression case. The
   harness starts the candidate's copy of each as a process, hands it a request file,
   and reads what it leaves. The request holds the prompts, the starting files and the
@@ -1340,7 +1531,7 @@ How this is built:
 - **A result record** is one line of a log that is only ever appended to. It carries
   the candidate's commit, the harness's commit, the hash of the configuration text,
   the model, the kind of run, the task, arm, run number and run count, the budget,
-  solved or failed with every reason, tokens as the adapter reported them (input,
+  solved or failed with every reason, tokens as the harness counted them (input,
   output, cache read, cache write), money at the configured prices, the grader's
   tokens and money, wall time, model turns, tool calls and the run bounds reached. One
   function writes the log and it only appends; a test checks that nothing else in the
@@ -1354,6 +1545,22 @@ How this is built:
   relay of the harness on the loopback interface, where the harness's own egress
   proxy applies the rules of the harness's configuration, attaches the key and redacts
   it from the reply. The agent's process can be run as another operating system user.
+- **What a run used is measured by the harness**, not read from the session log the
+  candidate's code writes (W3 of the security review). Every model call of a live run
+  passes the relay, which reads the vendor's token counts from the answer as it goes
+  past, as `fwa egress serve` does (29.4), and prices them with the evaluation's own
+  configuration: the prices of the model the request names, the root role's first. A
+  call whose answer does not say what it used counts at its bound (every byte of the
+  request as an input token, and its output limit), and an answer the vendor did not
+  bill counts nothing. A model call the relay could not count is not made: another
+  path on a vendor's host, a model the configuration does not price, or no output
+  limit. In a scripted run the harness plays the script: the agent's process asks the
+  harness for each reply, over the loopback interface, and is never handed the script,
+  and the harness counts the reply's tokens as it gives it. A run's wall time is the
+  harness's clock from starting the agent's process to its end. Model turns, tool
+  calls, the bounds reached and how the run stopped are still read from the log, for
+  people and the graders. The harness reads the log through the same upgrades as the
+  session (X16), so a log an earlier version wrote is graded as this version reads it.
 - **In CI**, one job runs the whole suite with scripted reference runs on every push.
   Live evaluation is a separate workflow started by hand. It takes the harness, the
   graders, the held-out tasks and the configuration from the default branch and only
@@ -1371,11 +1578,16 @@ How this is built:
 
 What this does not give:
 
-- The tokens, the money and the event-log predicates of a run are read from the
-  session log, and the candidate's own code wrote that log. A candidate whose runtime
-  lies in its log is not caught by the harness; that is for the review of 17.4. The
-  hard limit on money in a live run is the vendor's spending limit on the evaluation
-  key.
+- The event-log predicates of a run, and its counts of turns and tool calls, are
+  read from the session log, and the candidate's own code wrote that log. A candidate
+  whose runtime lies in its log is not caught by the harness; that is for the review
+  of 17.4. The hard limit on money in a live run is the vendor's spending limit on the
+  evaluation key.
+- The harness measures tokens, money and time, but the candidate still chooses what
+  its runs send and how long they take, so it still steers those numbers: padding a
+  request adds input tokens, and in a scripted run the process says which reply it
+  is at. Those numbers are therefore not shown to the agent for the held-out tasks
+  (17.3).
 - The prompts and starting files of a held-out task are handed to the candidate's
   process, since it must run them. What is kept from it are the graders and the
   results. Keeping the prompts from leaving rests on that process having no network
@@ -1399,10 +1611,14 @@ records of the unchanged agent and of the candidate, the target metric and the
 `evaluation` settings, to accepted or rejected with every reason.
 
 What the agent is told of the outcome (the verdict) gives numbers for the development
-tasks only. For the held-out tasks it says whether a metric regressed and which, and
-no number: those numbers are measured from the session log the candidate's own code
-wrote, so a candidate could encode a held-out prompt in them (owner's decision of
-2026-12-01, W3 of the security review). People read every number in the result logs.
+tasks only. For the held-out tasks it gives each metric as "within threshold" or
+"regressed", with no number, and a rejection for a held-out regression names the
+metric alone (owner's decision of 2026-12-01, W3 of the security review). The harness
+measures what a run used (17.2), but a candidate still steers those numbers by what
+its runs do, and a number chosen on a held-out run could carry a held-out prompt back
+to the agent. People read every number in the result logs. What is left to the
+agent: whether the change was accepted, which held-out metrics regressed, and, when a
+side has too few held-out runs, the harness's count of them.
 
 - The metrics are the solve rate, and money, tokens and wall time per solved task. A
   per-solved metric divides the total over every run, failed ones included, by the
@@ -1511,8 +1727,8 @@ Decided here:
   of core faults, and records made by the agent or a user, are not limited.
 - **When.** Automatic records are made in `report` and `propose` only, after the
   event is committed. A kill between the event and the record loses that record; the
-  event is still in the log. A user's record (client protocol: `POST /v2/records`,
-  `GET /v2/records`; command line: `record`, `records`) and a record of an evaluation
+  event is still in the log. A user's record (client protocol: `POST /v3/records`,
+  `GET /v3/records`; command line: `record`, `records`) and a record of an evaluation
   failure are kept in every mode, because keeping one sends nothing anywhere.
 - **Records and the model.** The agent reads records only through a tool whose
   result begins by saying that what follows is data.
@@ -1569,14 +1785,15 @@ How the steps are carried out:
   `<checkout>/<proposal>` in the agent's own layer, each file checked against the
   hash the manifest lists. The running source is not changed by anything in the flow.
 - **Regression case first (step 3).** It is one new file at
-  `packages/<package>/test/regressions/<record>.test.ts`. The step is refused if
+  `packages/<component>/<package>/test/regressions/<record>.test.ts`. The step is refused if
   anything else has changed.
 - **Change (step 4).** The session compares the working tree with the checkout and
   records each changed file with its hash. A proposal changes source files under
-  `packages/<package>/src` and adds its regression case, nothing else: that is what
-  the manifest holds of the repository. A change touching a path the agent has no
-  write access to ends the proposal. A change touching another protected path is
-  taken, and the pull request says at its top that it needs the owner (18.4). Once
+  `packages/<component>/<package>/src` and adds its regression case, nothing else: that is what
+  the manifest holds of the repository. A change touching any path that is not
+  agent-writable (18.4) ends the proposal, and the refusal names the paths and says
+  to record the change with `record_improvement` and a suggested diff instead. The
+  sandbox refuses such a write when it is made, so this check is a backstop. Once
   the commit is planned the change is fixed: a file that differs from what was
   recorded is not sent.
 - **Tests in the sandbox (step 5).** The tool `run_tests` runs test files written
@@ -1584,7 +1801,7 @@ How the steps are carried out:
   each module a test imports is read from the workspace with the caller's path rules
   and turned into a CommonJS module by the compiler, and `node:test`, `node:assert`
   and UTF-8 text coding are provided. A test may import relative paths, `@fwa/<name>`
-  (read from `packages/<name>/src/index.ts` of the checkout it names) and those two
+  (read from `packages/<component>/<name>/src/index.ts` of the checkout it names) and those two
   modules; it has no timers, files, network or processes. The tests of the pure
   packages run this way; those of the shell do not. `/self` holds the packages'
   `src` directories only (17.2), so the checkout holds no suite but the regression
@@ -1600,8 +1817,9 @@ How the steps are carried out:
   (the command line builds it from `selfImprovement.evaluator`, described below): ask
   for the evaluation of a commit against its base, and read how it stands. The agent
   never runs the evaluation and never sees its tasks (X12). Asking twice for the same
-  commit must give the same ticket. Evidence, once read as accepted, rejected or
-  failed, is journalled and not read again.
+  commit must start nothing new, and both tickets read the same evaluation.
+  Evidence, once read as accepted, rejected or failed, is journalled and not read
+  again.
 - **The evaluators.** `selfImprovement.evaluator` is required in `propose` and has
   two kinds. Neither runs anything in the agent's sandbox, and the agent can change
   neither: the setting is configuration (X9), and their code is refused to it (18.4).
@@ -1614,6 +1832,9 @@ How the steps are carried out:
     verdict from the artifact; it takes a verdict only from a run of that workflow on
     that branch, and only when the verdict names the same two commits. The download
     is redirected to another host, named in the setting, to which no secret is bound.
+    An evaluation whose run is still not listed `runListedWithinMs` after it was asked
+    for has failed: the workflow may be disabled, or the run is no longer among the
+    latest hundred the host lists.
   - `Local` runs the harness of a checkout on the session's machine that the setting
     names. The session reads the files the candidate changed from the repository host
     and hands them to the harness in a directory of their own; the harness builds the
@@ -1647,30 +1868,90 @@ How the steps are carried out:
   and read its runs and artifacts; with `Local`, read a comparison of two commits
   and a file object.
 
-### 18.4 Protected paths (X8, X9)
+### 18.4 Protected paths (X8, X9, X12)
 
-Policy, and the code that applies it to every call (owner's decision of 2026-12-01:
-the agent loop, the core's control code, the tool registry, extension and MCP
-admission, the session, the realm client and the relay, listed by path in the file
-below); containment, sandbox-parameter, hook and egress code; this section's rules;
-the evaluation harness, graders and CI configuration; budgets; the configuration schema; the
-dependency allowlist and lockfiles. The list is a file in the repository and is itself
-protected. A pull request touching any of them is labelled and needs the owner.
+What the agent may write of its own repository is an allowlist. A path is
+agent-writable when an entry of the agent-writable list covers it and no entry of
+the protected-path list does: deny beats allow, and a path on neither list is not
+writable. A new file is therefore protected until someone classifies it. Nothing
+that grants authority, checks access, or verifies protected code is on the list.
 
-- The list is `packages/self/src/protected-paths/protected-paths.ts`: patterns over repository
-  paths, matched by a pure function. Each entry says which of the kinds above it
-  covers.
-- Each entry has one of two effects on the agent. **Needs the owner:** the agent may
-  propose the change, and the pull request says so at its top. **Refused:** the path
-  is outside the agent's write access (X12), and a change that touches it ends the
-  proposal. The evaluation harness, graders, held-out tasks, evaluation results, CI
-  configuration and the scripts CI runs are refused.
-- **In CI** a workflow run from the base branch reads the names of the files a pull
-  request changes, labels it `needs-owner` when any is protected, and fails the check
-  unless the repository's owner opened the pull request. It runs nothing from the
-  pull request, so a pull request cannot pass by changing the list, the script or
-  the workflow. The check does not turn green on approval: the owner merges over it.
-  The agent's credential must belong to an account other than the owner's.
+- **The agent-writable list** is
+  `packages/agent/self/src/protected-paths/agent-writable.ts`. Each entry is a
+  pattern, an effect and a sentence saying why the agent may change it without the
+  owner. With the effect `Write` it covers the facts and file tools (each call
+  becomes an operation policy checks), the model vendors' adapters, the design
+  system and the web client's views, the facts and indexers, a few pure helpers of
+  the core, the command line's usage text and the documents besides this one and
+  the review records. The delegation tools, the test helpers and the conformance
+  suites are on neither list. Inside a listed directory, a file that makes an
+  access decision has its own protected entry: the exec and fetch tools (how a
+  fetch is built before the egress gate), the memory tools (which path a note may
+  become), the installer and the facts index, and the web client's files that hold
+  or send its token or load its code.
+- **Tests are added, never changed.** The one entry with the effect `CreateOnly`,
+  `packages/*/*/test*/**/*`, lets the agent add a test file under any package's
+  test directories and not change, rename, remove or chmod one that is there, so no
+  check on protected code can be weakened. A `Write` entry beats it, so the tests
+  of a package whose whole tree is writable (providers, the design system, facts)
+  stay writable; a protected entry beats both, so a protected package's tests may
+  not even be added to.
+- **The protected-path list** is
+  `packages/agent/self/src/protected-paths/protected-paths.ts`. It names policy and
+  the code that applies it to every call (owner's decision of 2026-12-01: the agent
+  loop, the core's control code, the tool registry, extension and MCP admission, the
+  session, the realm client and the relay); containment, sandbox-parameter, hook and
+  egress code; this section's rules; the evaluation harness, graders, held-out
+  tasks, results, CI configuration and the scripts CI runs; budgets; the
+  configuration schema; the dependency allowlist and lockfiles. Each entry says
+  which of these it covers, and whether it is `Refused` (never the agent's, X12) or
+  `NeedsOwner`; to the agent both are read-only. Both lists are files in the
+  repository and both are protected. An entry of the protected-path list may be
+  added or widened, never narrowed or removed.
+- **Patterns.** Repository paths, matched by a pure function: `*` is any run of
+  characters within one segment, and a segment that is exactly `**` is any number
+  of segments, none included.
+- **Read-only in the sandbox.** In `propose` mode the session gives every agent a
+  read-only zone for its checkout (`<checkout>/**`) with the two lists; `/self` is
+  a read-only mount already. A file tool's write, patch, move or removal of a path
+  in the zone that is not agent-writable is denied by policy, and the denial names the path,
+  the entry that covers it (or that none does) and says to record the change with
+  `record_improvement` and its `suggestedDiff`. Where only adding is allowed, policy
+  passes a write that may make the file and the workspace refuses it if a file is
+  there; an edit, an overwrite, a removal or a move away is denied. A program may
+  make a file there and go on writing it in the same run, and nothing else. A
+  patch's file to create, or to rename to, counts as an added file, since the
+  workspace refuses one that is there. Each request to write, move or remove, and
+  each program's access, carries the zones; wire version 7 added them, and a log of
+  an earlier version loads with none. A program's write, rename, removal, link or
+  mode change there fails with `EROFS`, and the program's standard error
+  gets the same sentence after `fwa: refused:`. A move or removal of a directory is
+  refused when any file beneath it is protected. Reads, `run_tests` and every other
+  path work as before: scratch output goes under the working directory or the
+  agent's own paths. Held-out tasks and results are not in `/self` (17.2), so they
+  are not in the checkout either.
+- **Suggestions, not pull requests.** `record_improvement` takes an optional
+  `suggestedDiff`, a unified diff of at most 100,000 characters, which is kept with
+  the record for the owner. It makes no branch and no pull request, in any mode.
+- **Backstops.** `proposal_change` ends the proposal when anything changed is not
+  agent-writable (18.3), whatever got past the sandbox. In CI, a workflow run from
+  the base branch reads the names of the files a pull request changes and runs
+  nothing from it, so a pull request cannot pass by changing a list, the script or
+  the workflow. When the agent's account opened the pull request, the check fails
+  if any changed path is not agent-writable; where only adding is allowed, the
+  file must be one the pull request adds, by the host's own status for it (a
+  rename removes the old path). Otherwise a pull request touching a
+  protected path is labelled `needs-owner` and fails unless the repository's owner
+  opened it; the check does not turn green on approval, the owner merges over it.
+  A file list the host returned short fails too. The agent's account is the
+  repository variable `FWA_AGENT_ACCOUNT`; with it unset the check stops with an
+  error on every pull request rather than guess, so the owner must set the variable
+  before the workflow reaches `main`. The agent's credential must belong to an
+  account other than the owner's.
+- **Classifying a path.** A new file is protected until it is listed. To let the
+  agent change it, add an entry to the agent-writable list with the reason, and a
+  test; to protect it for certain, add an entry to the protected-path list, with a
+  test. Either is a change to a protected file, so it needs the owner.
 - **X9.** No tool sets the configuration, the policy or the sandbox parameters, and
   the flow writes only to its checkout and to a new branch. A change the agent wrote
   runs only after a person merges it and a person deploys it.
@@ -1783,7 +2064,7 @@ Each place data enters has exactly one parser, producing one domain type:
 - **JSON Schema is an output, not a type.** Vendor tool definitions and the
   self-manifest schemas are generated from codecs.
 - **Third-party tool schemas** arrive as JSON Schema text and are parsed into
-  `TypeShape`, a small closed union (string, number, boolean, literal, list, fields,
+  `TypeShape`, a small closed union (string, number, integer, boolean, literal, list, fields,
   union, unknown). Code-mode stubs are generated from `TypeShape`.
 - Codecs are pure functions. They live at the boundary, in `codec` and in each host
   and provider package, never in the domain.
@@ -1806,6 +2087,27 @@ boundary into a `Workflow` value, which can only be constructed if the graph is 
 - **Results.** Which nodes' outputs are returned to the spawning agent.
 - **Failure handling.** `cancel_running` or `finish_running`, stated explicitly (MA10).
 - **Concurrency limit.** How many nodes may run at once.
+
+```mermaid
+flowchart LR
+  accTitle: A workflow as a graph of subagent tasks
+  accDescr {
+    An example. The spawning agent gives the workflow its inputs. The node "change", an implementer, works in a layer forked from the spawning agent's.
+    Its output goes along edges to two reviewers, which run in parallel, each in a layer forked from the sealed layer of "change", so they see its files.
+    Both reviews go to the node "summary", a reader. The declared results go back to the spawning agent as one result.
+    If a node fails, the nodes after it are Skipped, and the failure handling says whether running nodes are cancelled or finish.
+  }
+  spawner(["Spawning agent"]) -- "inputs" --> change["change: implementer, base: the spawner's layer"]
+  change -- "summary of the change" --> tests["review-tests: reviewer, base: change"]
+  change -- "summary of the change" --> safety["review-safety: reviewer, base: change"]
+  tests -- "findings" --> summary["summary: reader"]
+  safety -- "findings" --> summary
+  summary -- "declared results" --> spawner
+```
+
+An example. Each node is an ordinary subagent with its own log, context and layer;
+edges carry typed payloads; the two reviewers run at once, within the concurrency
+limit, and see the files of `change` because it is their workspace base.
 
 ### 20.2 Roles
 
@@ -1914,6 +2216,8 @@ the submission gate.
     against the task, at the judging model's prices, and its reply is in the task's
     log as `judge_message`. After a restart an unanswered judge call is made again
     under the same idempotency key.
+- The same checks, written the same way, are a root goal's (30.4): they run when the
+  root's turn ends, and a failure is told to the root's model instead of to a parent.
 - **Provenance (MA13).** A result is `Verified` (naming the checks that passed) or
   `Unverified`. Economy-tier results with no executable check are `Unverified`, even
   when a judge passed them. The lead's context shows which is which, and facts
@@ -1974,9 +2278,10 @@ and its agent's files as a tree. Bug records and pull requests link back to the
 conversations they cite.
 
 - **One protocol, no transport in it.** The protocol's shapes and codecs are in
-  `codec` (`client`), version 2. A client that is given another version refuses it.
+  `codec` (`client`), version 3. A client that is given another version refuses it.
   The service behind it is in `runtime` and is the same on every host. Version 2
-  added the workspace's files and the calls and replies of a message channel.
+  added the workspace's files and the calls and replies of a message channel; version
+  3 added trace context and the reading of signals (31).
 - **A conversation is followed by sequence number.** The client names the first
   event it does not have. It is sent every stored event from there, a `CaughtUp`
   frame, and then each event as it is committed. Detaching is closing the stream;
@@ -1993,23 +2298,25 @@ conversations they cite.
   with the reason, and follows again from where it was.
 - **The sandbox.** `Session` (and `Welcome`) say which sandbox the session's programs
   run in: its own, or a named one by name (section 28); the web client shows it beside
-  the build. The field was added within version 2: the page is the server's own
-  source (below), so a client and a server of different shapes do not meet.
+  the build. The page is the server's own source (below), so a field can be added
+  within a version: a client and a server of different shapes do not meet.
 - **An agent's files, read-only.** A client lists one directory of the layer an
   agent works in at that moment (at most 2000 entries, marked when there are more)
   and reads a file in pieces of at most 64 KiB, with the file's size. The service
   can make only these two requests of the workspace, so nothing a client asks
   writes, and nothing is recorded in the agent's log. Nothing announces a change to
   the files: a client reads again. A workflow and the directory have no workspace.
-- **Over HTTP** the protocol is `GET /v2/session`, `/v2/conversations`, `/v2/graph`,
-  `/v2/conversations/<id>/events?from=&limit=`, `/v2/conversations/<id>/follow?from=`
-  (server-sent events), `/v2/conversations/<id>/files?path=`,
-  `/v2/conversations/<id>/file?path=&offset=&length=`, and `POST /v2/messages` and
-  `/v2/stop`. The path names the protocol's version. Every request carries a
+- **Over HTTP** the protocol (version 3) is `GET /v3/session`, `/v3/conversations`,
+  `/v3/graph`, `/v3/conversations/<id>/events?from=&limit=`,
+  `/v3/conversations/<id>/follow?from=` (server-sent events),
+  `/v3/conversations/<id>/files?path=`,
+  `/v3/conversations/<id>/file?path=&offset=&length=`, `GET` and `POST /v3/records`
+  and `/v3/commands`, and `POST /v3/messages`, `/v3/stop` and `/v3/signals`. The path
+  names the protocol's version. Every request carries a
   bearer token, compared by digest in constant time. There are no cookies and no
   cross-origin headers. The server does not terminate TLS: off the loopback
   interface it belongs behind something that does.
-- **Over a WebSocket** at `/v2/channel`, served beside the HTTP routes on Node and
+- **Over a WebSocket** at `/v3/channel`, served beside the HTTP routes on Node and
   Deno, each message is one call or one reply (`ChannelCall`, `ChannelReply`). The
   first message is `Hello` with the token, compared as over HTTP; nothing else is
   read before it, a client that does not send it within ten seconds is
@@ -2027,14 +2334,30 @@ conversations they cite.
   subprotocol agreed, text messages only, and messages of at most 1 MiB, in at
   most 64 frames. A ping is not answered while more than 64 KiB waits to be
   sent to that client.
-- **On Cloudflare** the agent object's WebSocket carries the browser host's
+- **On Cloudflare** a session's socket is opened at
+  `/sessions/<name>/connect?ticket=<ticket>`. The ticket is the HMAC-SHA256 of the
+  session's name (after a fixed context string) keyed with the client token, in
+  base64url. The agent's Worker checks it, with the platform's HMAC verification,
+  before it names the session's Durable Object; it refuses a request without a
+  valid ticket with 401, one that is not an upgrade with 426, and one from another
+  origin with 403, and creates no object for any of them. This is the simpler of
+  the two sound designs: a registry of sessions would need a store the Worker reads
+  on every connect and a way to add to it, while the ticket needs nothing but the
+  token, which every client holds already. A session is still made by naming it,
+  now only by a holder of the token. The ticket admits nothing by itself: it is
+  bound to one name, the token cannot be had from it, and the socket still presents
+  the token. The agent object's WebSocket carries the browser host's
   encodings, and the same rules hold: the first message is `Hello` with the
   token, a binding of the agent's Worker (`CLIENT_TOKEN`) compared by digest;
   a socket that sends anything else first is closed with 1008; the session is
   not opened for a socket until it has presented the token; and an upgrade from
   another origin is refused with 403. Whether a socket presented the token is
-  in its attachment, so it outlives the instance. There is no deadline for the
-  `Hello`: the object has one alarm, for its timers.
+  in its attachment, so it outlives the instance. So is when it was accepted: a
+  socket that has not presented the token within ten seconds is closed with 1008
+  (by a timer of the instance, or, if the instance went, at the socket's next
+  message or the next upgrade), and at most sixteen wait at once; the upgrade of
+  one more is refused with 503. A binary message closes the socket with 1003, and a call that
+  does not parse with 1008.
 - **The terminal is a view.** It shows the conversation's program runs from its
   events: what was run, the output, and whether it exited with 0 (any other ending
   is in the first line of the output, as the model was shown it). A run's output is
@@ -2280,9 +2603,11 @@ and contain nothing that matches a merge (X7).
 | Host | Secret store | Who can read it |
 |---|---|---|
 | Cloudflare | Secret bindings of a dedicated egress Worker | That Worker only; the agent reaches it by service binding |
-| Node, Deno | The store named in configuration: the parent process environment or the system keychain | The parent process, which also runs the agent; the workspace child process has neither |
-| Browser, `relay` | The relay server | The relay; the browser holds nothing |
-| Browser, `local-key` | The app origin's storage | The app origin; the sandbox origin cannot see it |
+| Node, Deno | The environment of the process that runs the agent (`secrets.store: "Environment"`, the only store there) | That process; the sandbox process, its own or a named one, is started without them |
+| `fwa egress serve` | The environment of the proxy's process | The proxy; the agent it serves holds a token, not a key |
+| wasmtime | The variables of the Python host's environment named by `--secret` | The agent component, through its `secrets` import; the realm component does not import it |
+| Browser, `relay` | The relay server's environment | The relay; the browser holds nothing |
+| Browser, `local-key` | The app origin's private files (`secrets.store: "AppOriginStorage"`) | The app origin; the sandbox origin cannot see it |
 
 In `relay` mode the relay is the egress proxy: every outbound request from the browser
 goes to it, and it applies the rules and attaches secrets.
@@ -2309,12 +2634,19 @@ its own environment. It runs no session.
   A caller that holds the token and misstates its usage is bounded by the rules, the
   per-request limits and the concurrency limit, and not by the budgets. The token
   must be kept as a credential for "these rules with these keys".
-- **Records.** The relay returns the record of every hop it decided, sent or denied,
-  ahead of the response. The agent commits each as an `egress_request` event of its
-  own log (E8). Responses are redacted by the relay before they leave it (E7).
+- **Records.** The relay returns the record of every hop it decided, sent or denied.
+  The agent commits each as an `egress_request` event of its own log (E8). Before a
+  hop goes upstream the relay says so, with the record it has if nothing more is
+  heard of it, and it reports the hop's response bytes as they arrive. When the agent
+  abandons a response, or its connection to the relay ends, before that hop's record
+  has arrived, the agent records the hop itself, as sent, with those bytes, so it is
+  in the log and counts against the budgets (E9). Responses are redacted by the
+  relay before they leave it (E7).
 - **The token in the browser.** A person gives it once, in a form or in the address
   fragment, which the page removes at once. It is kept in the app origin's private
   files and presented with every call. It opens the relay and no upstream service.
+  The page has a control that forgets it, and the keys of `local-key`: the agent's
+  Worker is started again and asks for them anew.
 
 **`local-key`, as built.** The egress proxy runs in the agent's Worker. Each secret is
 a file in the app origin's private files, asked for once in the same way as the
@@ -2356,6 +2688,11 @@ should be written narrowly.
 
 The user can send messages at any time, and the agent can ask a question
 in its reply. It never needs an answer in order to be allowed to act.
+
+There is no permission mode, approval mode or "auto" mode, and none will be added
+(Y1, D50): the agent always runs without asking. The grants above are what the user
+controls, and `fwa policy` prints them (30.7). `fwa sandbox verify` checks, on the
+host where it runs, that the realm is contained as section 11 says.
 
 ### 25.2 Sandbox parameters (L1 to L6)
 
@@ -2434,14 +2771,16 @@ result hash) and tests:
   arguments; for an egress request, the method, host and path; for stopping, the
   reason, a summary of changes and the outcomes of the task's acceptance checks.
 - **Output.** `Allow`, `Deny` with a reason, or `AddContext` with text placed in the
-  agent's next turn. Hooks at "after" points can only `Allow` or `AddContext`.
+  agent's next turn; before a tool call, a program hook may also return `Rewrite`
+  (26.4). Hooks at "after" points can only `Allow` or `AddContext`.
 - **Order.** Hooks at a point run in declared order. The first `Deny` wins and the
   rest do not run.
 - **Execution.** `RunHook` is an effect. The imperative shell runs the function in a
   fresh QuickJS instance with no host functions, under a deadline, and returns the
   verdict as a message. The same event and hook always give the same verdict.
 - **Relation to policy.** Policy says what is permitted at all. Hooks add
-  deployment-specific rules on top, and can only restrict.
+  deployment-specific rules on top, and can only restrict: a rewritten call (26.4)
+  is checked against the policy again.
 - **Typical uses.** Refusing commands that match a pattern; refusing to let the agent
   stop while its acceptance checks are failing; adding a reminder after a denied call.
 
@@ -2502,10 +2841,97 @@ the core would ask for.
 - **Cost.** A hook runs once per request it matches. A tool that makes many requests
   runs it that many times, within the tool's own deadline.
 
+### 26.4 Hooks as other harnesses have them (D51, D52)
+
+The owner asked (2026-12-02) for hooks like those of the major harnesses. Claude
+Code's hooks and pi's extension events were compared with the points above. What was
+missing is added here; restrict-only hooks are unchanged.
+
+- **More points.** `UserPromptSubmit` (before a user message reaches the agent; it can
+  deny the message or add context), `SubagentStop` (when a child ends, in its parent),
+  `SessionEnd`, `AfterCompaction` and `Notification` (when the session would notify
+  the user, 30.6). The points that cannot deny (`SessionEnd`, `AfterCompaction`,
+  `Notification`, and `SubagentStop`, whose child has already ended) can only add
+  context.
+- **Matchers.** A hook's filter may name tools by exact name or glob, roles, and hosts,
+  as Claude Code's matchers do. The filter is part of the hook's declaration and is
+  checked by the core before the hook is run.
+- **Rewriting arguments (D51).** At `BeforeToolCall` a program hook may return
+  `Rewrite` with new arguments and a reason. The core checks them against the tool's
+  input schema and the policy, then runs the remaining hooks at that point on the
+  rewritten call. A rewrite that does not parse or is not allowed counts as `Deny`
+  (H4). The `hook_verdict` event holds the original and the rewritten arguments, and
+  the model is told that its call was rewritten and why. Decision hooks cannot return
+  `Rewrite` (DM4), and no hook can change a result.
+- **Command hooks (D52).** A hook may be a command: a shell command line run in the
+  realm, as the role the hook is attached for, in the agent's layer, under the
+  program limits of that role. It is a `RunHookCommand` effect, recorded like a
+  program run, and its exit status is the verdict: 0 is `Allow`; 2 is `Deny` with its
+  standard error as the reason (as Claude Code does); any other status is a failed
+  hook (H4). Its standard output, when not empty, is `AddContext`. At after-points a
+  command hook can only add context. Its changes to files are the agent's changes in
+  that layer: they appear in the turn's diff and can be rewound. Command hooks are
+  allowed at the tool-call, compaction and stop points, not at egress points, whose
+  requests are already in flight.
+- **The hooks file.** Hooks may be given in the form Claude Code uses (event, then
+  matcher, then hooks), in a file named by the configuration. It is read once at
+  start into the same declarations, is a sandbox parameter like every hook (H1), and
+  is outside every workspace layer. Fields with no counterpart here (`type: "http"`,
+  hooks run on the host) are refused with a reason, never ignored.
+- **Not built.** Hooks that run on the host (they would run outside containment), and
+  HTTP hooks (a request that bypasses the egress proxy).
+
+What this section left open was decided when it was built (2026-12-02):
+
+- **Hooks beside the main line.** The hooks of `UserPromptSubmit`, `SubagentStop`,
+  `AfterCompaction`, `SessionEnd` and `Notification` are not part of a round: the
+  core records them in the agent's state as asides and goes on, except that a user
+  message waits for its hooks before it reaches the agent. A turn is not over until
+  its asides have answered, so their context reaches the next model call. The state
+  holds them in a field of its own (since event schema 2); a checkpoint from version 1
+  loads with none.
+- **When each point is reached.** `UserPromptSubmit` runs before the message is in the
+  log, and before the `SessionStart` hooks of the turn the message opens.
+  `SubagentStop` runs in the parent once the child's report is in its log, for a task
+  or a workflow. `AfterCompaction` runs once the new epoch has started. `Notification`
+  runs whenever the main agent stops, since 30.6's notice is sent then; there is no
+  other notification event yet. `SessionEnd` runs when the main agent stops in a way
+  that cannot be resumed.
+- **A refused message.** A message denied by a `UserPromptSubmit` hook while the agent
+  is at rest stops the agent as failed, with the hook's reason, so the sender is told;
+  one sent during a turn is left out of it. Either way the verdict is in the log and
+  the model never sees the message. A broken hook there refuses the message (H4).
+- **A broken hook beside the main line** at a point that cannot deny stops the agent
+  with `HookFailed`, as after a tool call (H4); an agent that has already stopped is
+  not stopped again, and the failure is an error in the log.
+- **Rewrites.** A rewrite is parsed by the tool's own parser before the core sees it.
+  The rewritten call must name the same tool. The hooks after the rewriter, at
+  `BeforeToolCall` and at the points after it, are those that match the rewritten
+  call. A rewrite at any other point is a malformed answer. The note the model is
+  given names the hook, the tool, the reason and the new arguments.
+- **Command hooks.** The event is given to the command as JSON in the variable
+  `FWA_HOOK_EVENT`, not on standard input: a program run of the agent's has empty
+  standard input. A command hook's `timeout` is the role's program limit or a number
+  of seconds, which can only lower that limit. Exit status 2 at a point that cannot
+  deny gives the standard error as context. A command hook is replayed after a crash,
+  as every program run is (D37). The command's text is a sandbox parameter and is not
+  shown in the public configuration.
+- **The hooks file.** `hooksFile` is `None` or an absolute path. The file's events are
+  mapped to the points above (`PreToolUse` to `BeforeToolCall`, `Stop` to
+  `BeforeStop`, `PreCompact` and `PostCompact` to the compaction points), and its
+  tool names to this harness's (`Bash` to `shell`, `Write` to `write_file`, `Edit` to
+  `edit_file`). Its matchers are read as names joined by `|`, with `*`, `?` and `.*`;
+  any other regular expression, a server's tool name, a matcher on an event that is
+  not about a tool, an event with no point here, a `prompt` or `agent` hook, and the
+  fields `async`, `once`, `shell` and `statusMessage` are refused, each with its
+  reason. Only the `hooks` key is read. Its hooks are named for their place in the
+  file and run after the configuration's own. The Node host reads the file; the
+  browser, Workers and Wasmtime hosts have no host files and refuse a configuration
+  that names one.
+
 ## 27. Decision models (DM1 to DM9)
 
-Added at the owner's request: decision models are to direct the agent and to save
-tokens. This section says where they do, where they do not, and why. The figures
+Decision models are to direct the agent and to save tokens. This section says where they do, where they do not, and why. The figures
 cited come from preprints read on 2026-11-30; most are not reviewed, and none was
 measured on this agent.
 
@@ -2553,6 +2979,35 @@ What published work found, and what the agent does with it:
 - **Every cost counts.** A two-tier safety screen saved 4.3% once its own tokens
   were counted, and cost more at a stricter threshold (2610.02267). Decisions are
   counted against the same bounds as model calls (DM9).
+
+Where it sits in the loop:
+
+```mermaid
+flowchart TB
+  accTitle: Where the decision model sits in the agent's loop
+  accDescr {
+    The model proposes tool calls. Policy decides first, and a call it denies never reaches a hook.
+    Before an allowed call runs, a decision hook at BeforeToolCall may deny it with a reason the model is given.
+    After the call, a decision hook at AfterToolCall may add a notice to the result.
+    When the model wants to stop, a decision hook at BeforeStop may send it back once with a reason, within the bound on stop denials.
+    When a task ends, each model-judged acceptance check is put to the decision model first; a decided answer settles it, and otherwise the judge model is asked.
+    In shadow mode every answer is recorded and changes nothing. Every question and answer goes through the egress proxy as the decisions role.
+  }
+  model["Model proposes a tool call or a stop"] --> policy{"Policy"}
+  policy -- denied --> model
+  policy -- allowed --> before{"Decision hook, BeforeToolCall: deny?"}
+  before -- "yes: Deny, with the reason" --> model
+  before -- "no, undecided or shadow" --> run["The tool runs in the sandbox"]
+  run --> after{"Decision hook, AfterToolCall: add a notice?"}
+  after -- "yes or no" --> model
+  model -- "stop" --> stop{"Decision hook, BeforeStop: undone?"}
+  stop -- "yes: sent back, within the bound" --> model
+  stop -- "no, undecided or shadow" --> checks["Acceptance checks of a task or a goal: executable ones first"]
+  checks --> first{"Decision model first (decideFirst)"}
+  first -- "decided, in Act" --> verdict["Pass or fail, with no judge call"]
+  first -- "undecided or shadow" --> judge["The judge model"]
+  judge --> verdict
+```
 
 ### 27.2 The service and how it is reached
 
@@ -2698,7 +3153,7 @@ session (28.9).
 
 A sandbox is one workspace realm and its database: the layers of section 6 and the
 executors of section 7. A session's own sandbox is a realm it starts as a child process,
-with its database in the session's directory; the two end together, as before. A named
+with its database in the session's directory; the two end together. A named
 sandbox has a life of its own: a directory, a long-lived process that owns the realm, and
 a socket that sessions connect to. Any number of sessions of the user, on the machine,
 can be allocated to it.
@@ -2711,7 +3166,7 @@ Several sessions in one sandbox are like several terminals on one machine:
   session's main agent works in it directly: a file one session writes is there for the
   next request of any other, with no step between. Two writes to one file: the last one
   wins, as on any shared machine. There is no locking and no merge between sessions.
-- **Subagents as before.** A session's subagent forks a layer of its own from a snapshot
+- **Subagents.** A session's subagent forks a layer of its own from a snapshot
   of the tree and merges back into the tree (9.1), and a workflow's nodes likewise.
 - **A snapshot of the tree** seals what the tree holds under a new layer id, and the tree
   goes on above it under the id it had. No session's view of the tree moves. The realm
@@ -2764,7 +3219,9 @@ and each difference is named. Every other setting is the session's own (28.5).
 ### 28.3 Commands
 
 - `fwa sandbox create <name> --sandboxes <dir> --config <file>`: makes the directory and
-  the records, starts the process, and waits until its realm is ready.
+  the records, starts the process, and waits until its realm is ready. The file holds
+  the realm settings (`processKillGraceMs`, `filesystem`, `workingDirectory`,
+  `sandboxIdleStopMs`) and no other section (28.4).
 - `fwa sandbox start <name> --sandboxes <dir>`: starts the process of a sandbox whose
   process has gone. Refused while one answers on its socket or holds `process.lock`.
 - `fwa sandbox stop <name> --sandboxes <dir>`: the process kills its realm and ends.
@@ -2773,21 +3230,37 @@ and each difference is named. Every other setting is the session's own (28.5).
   state, the working tree's layer, the members and which are connected, and how many
   programs wait.
 - `fwa sandbox list --sandboxes <dir>`: every sandbox there, running or stopped.
-- `--sandbox <name> --sandboxes <dir>` on `run`, `chat` and `serve`, and on the
-  commands that open a session to read it (`log`, `record`, `records`, `decisions`):
-  both, or neither. Without them a session has a sandbox of its own, exactly as before;
-  every other option stays as it was.
+- `fwa sandbox verify --sandboxes <dir> --config <file>`: starts a realm exactly as a
+  session with that configuration starts its own, with a probe in place of the
+  realm's code, and reports each containment check (no network, no process, no file
+  outside its directory, no environment or secret, no code made from text, and a
+  refusal to start unconfined). A check passes only when the permission model refused
+  the attempt; it exits 1 if any did not. The realm is made in the directory of
+  sandboxes and removed.
+- `--sandbox <name> --sandboxes <dir>`, both or neither, on every command that opens a
+  session: `run`, `chat`, `serve`, `record`, `import`, `diff`, `export`, `turns`,
+  `rewind`, `rpc` and `mcp serve`. Without them a session has a sandbox of its own.
+  `log`, `records` and `decisions` read only the session's store and join no sandbox.
 
 There is no `merge`: the sessions of a sandbox write one tree, so nothing is held apart
 to merge back. Work moves between sandboxes as files do (the git tools, 7.5). A sandbox
 is removed by stopping it and removing its directory; a process whose records are gone
-ends by itself.
+ends by itself, within five seconds.
 
 ### 28.4 The sandbox process
 
 - **Who starts it.** `create` and `start`, detached from the terminal: it is no child of
   any session, and a session ending does not end it. It is started with an empty
   environment, so it holds no secret, and it runs no program itself.
+- **When it stops by itself.** Being detached, nothing else ends it: a sandbox nobody
+  uses would keep its process and its realm running until someone stops it. So the
+  process ends once no session has been joined for `sandboxIdleStopMs`, a required
+  realm setting (at least a second) kept in the records when the sandbox is made. The
+  time counts from when its realm has first started, and again from when the last
+  session leaves; a session that joins ends it. A connection that asks only the status
+  is no join and keeps nothing running. Ending is killing, as `stop` is (D36), and
+  `start` starts it again. Records made before the setting existed have none, and are
+  refused with the advice to make the sandbox again.
 - **Its realm** is started as a session starts its own, by the same function, with the
   same confinement (section 11): no network, no secrets, an empty environment, reads
   limited as M2 set them (the code, the binaries and its own database directory), writes
@@ -2835,8 +3308,8 @@ ends by itself.
   sessions of different builds in one sandbox replace each other's mounts as each opens.
 - **Limits are per session.** A program carries its own session's limits (time, memory,
   output, the paths of L1); its time counts from when it starts, so waiting does not
-  count. The hard kill (7.1) is armed by the session's realm client as before, which now
-  asks the process to kill the realm, and also by the process itself, with the
+  count. The hard kill (7.1) is armed by the session's realm client, which asks the
+  process to kill the realm, and also by the process itself, with the
   sandbox's grace, so a program whose session has gone still ends.
 - **Budgets are per session.** Run bounds and egress budgets are each session's own, as
   before; the sandbox has none. A session can delay another by the time its programs
@@ -2857,7 +3330,7 @@ ends by itself.
   tree and the members where they were; each session joins again at its next request.
 - **A session restarted** (killed, or a new process) joins as the member it was, finds
   its main agent's layer (the tree) and its subagents' layers in the database, and its
-  keyed operations answered as before under its member id (6.2). Notices it had not
+  keyed operations answered under its member id (6.2). Notices it had not
   taken are sent again.
 
 ### 28.7 What each session's log records
@@ -2866,7 +3339,7 @@ ends by itself.
   `sandbox_notice` event: the sandbox, the other sessions in it so far, and that files
   may change under it. Joining again (a restart) adds nothing.
 - **A rewind of the tree.** The rewinding agent's tool call, its result and
-  `layer_changed` as before, and a `sandbox_notice` that the rewind changed the tree for
+  `layer_changed`, and a `sandbox_notice` that the rewind changed the tree for
   every session, naming those told. Every other member gets a `sandbox_notice` naming
   the session that rewound, the snapshot, and the paths changed back (up to 50, with
   their number).
@@ -2877,10 +3350,9 @@ ends by itself.
 - **What a notice is.** An agent message (`SandboxNotice`) recorded as an event whatever
   the agent is doing. It opens no turn; the model reads it as a note in its next
   request, in the current turn if one is running.
-- **Forking** is the `spawn` event as before, with the child's layer and its base.
+- **Forking** is the `spawn` event, with the child's layer and its base.
   **Merging into the base** does not happen between sessions: their main agents work in
-  the tree itself. A subagent's merge into the tree is its parent's `merge_child` call,
-  as before.
+  the tree itself. A subagent's merge into the tree is its parent's `merge_child` call.
 
 ### 28.8 Security
 
@@ -2910,3 +3382,997 @@ and nothing is built for them:
 - **Cloudflare.** A named sandbox would be a Durable Object of its own holding the
   workspace facet, which each session's agent object reaches over RPC with the same
   frames; the account's bindings take the socket's place as the boundary.
+
+## 29. Modularity and interoperability (I1 to I6, D53, D54)
+
+The harness is a set of parts joined at ports (5.2) and protocols. Any part can be
+replaced, used alone, or combined with another harness's parts.
+
+### 29.1 How the harness is assembled
+
+Clients reach the runtime through the client protocol (version 3). The runtime
+drives the pure core and performs its effects through ports: the store, the
+workspace channel to the realm, hooks, decisions, timers, telemetry and the model
+providers. The providers' SDKs are given the egress proxy's `fetch`, so every
+request, model calls included, leaves through the proxy (E10). A host package
+(`hosts/*`) does the assembly: it reads the configuration, makes the store, the
+workspace channel, the egress proxy and the providers for its platform, and gives
+them to `assembleSession`, which every host shares. Section 7.3 lists what differs
+per host. [HARNESS.md](HARNESS.md#the-parts) draws the parts and the path of a turn.
+
+### 29.2 The parts and their seams
+
+| Part | Package directory | Seam | Can be used alone |
+|---|---|---|---|
+| Pure core | `agent/core`, `agent/codec` | `step`/`apply`, `makeAgent` | Yes: another loop can drive it (I6). `examples/foreign-loop` does, with `@fwa/core` as its one dependency |
+| Ports | `agent/ports`, `agent/git` | The port interfaces of 5.2; the workspace channel's protocol and its codecs | Yes: needs `core` and `codec` only |
+| Runtime | `agent/runtime` | The ports of 5.2, from `agent/ports` | With any implementation of the ports. It still brings `tools`, `egress`, `facts`, `self` and `python` (and so Pyodide) |
+| Tools | `agent/tools`, `agent/ext`, `agent/codemode` | Tool definitions; MCP | As an MCP server (I3), through `fwa mcp serve` of the Node host. The package needs `egress` and `facts` |
+| Sandbox | `sandbox/*`, with its channel's protocol in `agent/ports` | The workspace channel; MCP | As an MCP server, or a named sandbox (28) that `fwa sandbox create` makes from a file of the realm's settings only. `workspace-host` needs no session; it brings Pyodide |
+| Egress proxy | `egress/egress` | HTTP | As a reverse proxy (I5). `fwa relay` takes a file of the egress and browser settings only |
+| Providers | `providers/*` | `ModelProvider`, from `agent/ports` | Behind the egress proxy. Each needs `core`, `codec` and `ports`, not the session or Pyodide |
+| Decision models | `agent/core`, `agent/runtime` | One HTTPS request (27.2) | Any service speaking that request |
+| Hooks | `agent/core`, `agent/ext` | `Hooks` port; hooks file | Declarations only |
+| Hosts | `hosts/*` | Configuration and the CLI | Each is one assembly |
+| UI | `ui/*` | Client protocol v3 | Against any server speaking it |
+
+A part that cannot yet be used alone is marked so in STATUS, with the reason.
+
+### 29.3 Entry points for other programs
+
+| Entry point | Protocol | What it gives | Boundary kept |
+|---|---|---|---|
+| `fwa rpc` | Client protocol v3 as JSON lines over stdio | Everything the web UI can do | The session's own |
+| `fwa run --events jsonl` | One JSON line per event | A run's events for scripts | The session's own |
+| `fwa acp` | ACP v1 over stdio | The agent in an ACP editor | Never sends a permission request (D50); never uses the editor's file or terminal methods |
+| pi's RPC dialect (`fwa rpc --dialect pi`) | pi's JSON lines commands | The agent behind pi's front ends | Commands with no counterpart fail with a reason |
+| `fwa mcp serve` | MCP over stdio, revision 2026-07-28 and the `initialize` handshake of 2025-11-25, 2025-06-18 and 2025-03-26 | The sandbox's tools to another agent | Each call is checked against one declared role's policy, hooks and bounds, and recorded |
+| `fwa egress serve` | HTTP reverse proxy for `POST /anthropic/v1/messages` and `/openai/v1/responses`, streamed or not | Keys, rules, hooks, scanning, redaction and budgets for another agent's model calls | Protects keys and budgets only: the other agent's own tools are not contained |
+| `fwa export --pi-session <file>` | pi's session JSONL, version 3 | A session read by pi | One way |
+
+**`fwa mcp serve --config <file> --role <role> --dir <dir>`**, optionally with
+`--sandbox <name> --sandboxes <dir>`. It opens one session in `<dir>` whose root agent
+has the declared role, and lists that agent's tools as its own model would see them.
+Each `tools/call` becomes one turn of that agent. A stand-in for the model, inside the
+process, answers the turn with exactly the call the client asked for and then ends it
+with the result, so the call takes the agent's own path: the role's policy, the
+`BeforeToolCall` and `AfterToolCall` hooks, the bounds, the realm's containment, and the
+session log, which shows the call as a user message, a model call, the tool call and
+its result. The two answers of the stand-in count as two model turns against the
+role's bounds; they spend no tokens. Calls run one at a time in the order they come;
+`notifications/cancelled` drops a waiting call or stops the running one. A role that
+may spawn agents is refused, because a spawned agent would need a real model. The
+role a directory is first served with is kept in `<dir>/mcp-serve-role`, and another
+role is refused there. With `--sandbox`, the realm is a named sandbox (section 28), so
+several clients, or a client and a session of this harness, share one working tree.
+It needs no key: it never calls a model.
+
+**`fwa egress serve --config <file> --role <role> --dir <dir> --listen <host:port>
+--token-env <variable> --max-request-bytes <n> --max-concurrent <n>`.** A reverse
+proxy for another agent's model calls, built on the same egress proxy as a session
+(section 11), as the declared role:
+
+- It listens on a loopback address only and refuses a request with an `Origin` header,
+  so a web page cannot use it. The other agent gives the token (at least 32
+  characters, read from the named variable) where its API key would go, in
+  `x-api-key` or `Authorization: Bearer`; it is compared by digest in constant time and
+  never forwarded. Only a fixed list of the client's headers is forwarded.
+- Each call goes to `https://api.anthropic.com/v1/messages` or
+  `https://api.openai.com/v1/responses` through the role's egress rules, the secret
+  scan, the `BeforeEgress` and `AfterEgress` hooks (the agent they see is `edge`) and
+  the role's budgets. The key is attached by the role's binding, and the answer is
+  redacted of every secret as it streams back. Errors come back in the vendor's own
+  shape, so the other agent's SDK reports them.
+- A call must name a model the configuration prices and must set `max_tokens` or
+  `max_output_tokens`. Usage is read from the answer as it passes, from the streamed
+  events (Anthropic `message_start` and `message_delta`; OpenAI `response.completed`,
+  `response.incomplete` and `response.failed`) or the JSON body, and priced as the
+  provider adapters price it. When it cannot be read (a stream cut short, a body that
+  does not parse), the call is charged its upper bound: the request's bytes at the
+  dearest input price plus the output limit at the output price. A refused call or a
+  non-2xx answer is not charged. Only tokens are counted: a vendor-side tool billed per
+  use is not.
+- Each call, what was sent, each hook's verdict and what was spent go to
+  `<dir>/egress-ledger.jsonl`, one line at a time, each synced to disk before the next
+  step. A restart reads it back and continues the budgets from it; a call that was sent
+  and has no recorded end is charged its upper bound. A failing `AfterEgress` hook stops
+  the proxy, and the ledger records it, so it does not start again on that ledger.
+
+It protects the keys and the budgets, and nothing else. The other agent's own tools
+run with that agent's permissions on the host: they can reach the network and read
+any file the agent can, including the keys if they are in that agent's environment.
+To contain the other agent, give it only the tools of `fwa mcp serve` and keep the
+keys out of its environment.
+
+### 29.4 Mixing with pi
+
+pi (github.com/earendil-works/pi) is a small coding-agent harness with an RPC mode, an
+SDK, JSONL session trees and extension events. The useful combinations:
+
+- **pi's front ends on this agent.** pi's RPC dialect is served over our core, so pi's
+  TUI and integrations talk to an agent that runs in our sandbox.
+- **pi's loop with our sandbox.** pi is an MCP client; `fwa mcp serve` gives it one
+  role's tools (files, shell, JavaScript and Python), contained in the realm. With
+  `"exposure": "direct"` in pi's `mcp.json` the tools are declared to the model like
+  pi's own; with pi's `--no-builtin-tools` they are the only ones.
+- **pi's loop with our egress proxy.** pi's `models.json` `baseUrl` points at `fwa
+  egress serve` (`http://127.0.0.1:<port>/anthropic` for `anthropic-messages`,
+  `.../openai/v1` for `openai-responses`) and its `apiKey` is the token. The proxy
+  holds the keys and enforces budgets. pi's own tools still run on the host.
+- **Claude Code** combines the same way: `ANTHROPIC_BASE_URL` points at the proxy,
+  `ANTHROPIC_API_KEY` is the token, and `.mcp.json` starts `fwa mcp serve`.
+
+`examples/interop/` has both, and a script that runs them against scripted vendors.
+It was run with pi 1.7.0 and Claude Code 2.1.334 (2026-12-02): each called the model
+through the proxy and wrote a file through `fwa mcp serve`. Neither was run against a
+real vendor; the README there lists what else was not verified.
+- **Sessions.** A session exported to pi's format opens in pi for reading (29.5).
+
+pi as a model provider is not built: models come only from the Claude and OpenAI SDKs
+(D13).
+
+### 29.5 The interfaces for other programs, as built (F3)
+
+Each of these drives the same session as `chat` and `serve`, through the client
+protocol's service (`ClientService`): a local channel (`LocalChannel`) makes the calls
+a WebSocket client makes and reads the same frames. There is no second loop and no
+second way into the session, so each goes through the session's policy, sandbox,
+egress proxy, hooks and bounds, and none of them adds a grant. They run on the Node
+host only (STATUS says why). Standard output carries the protocol alone; what the
+session would print, and the process's own errors, go to standard error.
+
+**`fwa rpc --dialect fwa`** is the client protocol, version 3, one JSON value per
+line: each line in is a channel call (`client.channelCall`), each line out a channel
+reply (`client.channelReply`), written by the same codecs as the WebSocket channel
+(21.4). The first line out is `Welcome`. There is no `Hello`, because whoever started
+the process has the session's directory already; one is refused. A line that does
+not parse is refused with id 0 and the reason, and the next line is read: unlike a
+WebSocket, standard input is not closed for it. The end of standard input ends the
+process once the turn under way has stopped. `Models` lists the main agent's model and
+the ones it can be switched to (the models the configuration's roles name for the
+same provider), and `ChangeModel` switches it between turns (30.6). Both were added
+within version 3, as `Turns` was. An exchange, with the session's start-up events
+left out (`>` is a line in, `<` a line out):
+
+```
+> {"kind":"Follow","id":1,"conversation":"main","from":0}
+> {"kind":"Send","id":2,"request":{"text":"Say hello.","images":[],"priority":"Next"}}
+< {"kind":"Welcome","info":{"protocol":3,"identity":{...},"main":"main","directory":"directory","sandbox":{"kind":"Own"}}}
+< {"kind":"Answer","id":1,"answer":{"kind":"Following"}}
+< {"kind":"Answer","id":2,"answer":{"kind":"Sent"}}
+< {"kind":"Frame","id":1,"frame":{"kind":"CaughtUp","conversation":"main","next":0}}
+< {"kind":"Frame","id":1,"frame":{"kind":"Event","conversation":"main","event":{"kind":"Agent","event":{"kind":"user_message","seq":0,...,"text":"Say hello."}}}}
+< ...
+< {"kind":"Frame","id":1,"frame":{"kind":"Event","conversation":"main","event":{"kind":"Agent","event":{"kind":"model_call","seq":9,...}}}}
+< {"kind":"Frame","id":1,"frame":{"kind":"Delta","conversation":"main","text":"Done."}}
+< {"kind":"Frame","id":1,"frame":{"kind":"Event","conversation":"main","event":{"kind":"Agent","event":{"kind":"assistant_message","seq":11,...}}}}
+< {"kind":"Frame","id":1,"frame":{"kind":"Event","conversation":"main","event":{"kind":"Agent","event":{"kind":"stopped","seq":12,...,"reason":{"kind":"Completed"}}}}}
+> {"kind":"Models","id":3}
+< {"kind":"Answer","id":3,"answer":{"kind":"Models","models":{"current":{...},"choices":[...]}}}
+```
+
+**`fwa run --events jsonl`** writes each frame the session's notices make, as a client
+following the main conversation receives it (`client.frame`): `Event`, `Delta` and
+`Fault`, one a line, in the order they happen. What `run` prints otherwise goes to
+standard error, and the exit codes are `run`'s (30.5). It does not go with
+`--json-schema`, which wants standard output for the answer alone.
+
+**`fwa acp --config <file> --dir <directory of sessions> --follow-queue <frames>`** is
+an agent of the Agent Client Protocol, version 1, over standard input and output. The
+JSON-RPC 2.0 framing is written here (`interop/acp/json-rpc.ts`), not taken from a
+library. Each ACP session is an fwa session: the directory `acp-<uuid>` in the
+directory of sessions, so `--session acp-<uuid>`, `fwa sessions` and every other
+command work on it. Several can be open in one process; each stays open until the
+process ends.
+
+| ACP | What this agent does |
+|---|---|
+| `initialize` | Answers protocol version 1, `loadSession: true`, prompt capabilities image and embedded context (not audio), no MCP transports, no `authMethods`, and `agentInfo`. Any other request before it is refused (-32600). The client's capabilities are read and not used. |
+| `session/new` | Makes a session. `cwd` must be absolute and is not used: the agent works in its own workspace. `mcpServers`, `additionalDirectories` and a `systemPrompt` other than null are refused (-32602): the tools and instructions are the configuration's. |
+| `session/load` | Opens the session of that id, sends its main conversation as updates (`user_message_chunk`, `agent_message_chunk`, `tool_call`, `tool_call_update`), then answers. An unknown id is -32002. |
+| `session/prompt` | Text, `resource_link` (as a Markdown link), embedded text resources (as `Contents of <uri>:` and the text) and images become one user message. Audio and blob resources are refused (-32602). Updates stream while the turn runs: `agent_message_chunk` from the model's streamed text; `tool_call`, pending, with a `kind`, a title of the tool's name and its path, URL or pattern, and `rawInput`; `tool_call_update`, in progress when the call starts and completed or failed with the result's text. The answer is the stop reason: `end_turn`; `max_tokens` for the model's output limit or the session's token bound; `max_turn_requests` for another bound; `refusal`; `cancelled`. A loop, a failed hook, a failed model call, a core fault or a failed recovery is a JSON-RPC error with the reason. One prompt at a time per session: a second while one runs is -32600. |
+| `session/cancel` | Stops the running turn; the prompt is answered `cancelled`. |
+| `authenticate`, `logout` | Refused (-32601): the editor started the process, and the keys are the egress proxy's. |
+| `session/set_mode`, `session/set_config_option` | Refused: what the agent may do is its configured grants, which a client does not change. |
+| `session/set_model` | Refused: the user switches the model with `chat` or `fwa rpc`. |
+| `session/list`, `session/fork`, `session/delete`, `session/resume`, `session/close` | Refused, each with the command that does it (`fwa sessions list`, `fwa sessions fork`, removing the directory, `session/load`), or because a session has no close. |
+| `session/request_permission`, `fs/*`, `terminal/*` | Never sent. The agent does not ask (D50), and it works in its sandbox, not in the editor's files or terminals; `fwa import` and `fwa export` move files (30.1). |
+
+What the editor is shown comes from following the conversation, as every client's
+does. Live, the user's own prompt is not echoed back; on `session/load` it is. The
+tool calls the agent makes for itself at the start of a turn (reading its instruction
+files) are not shown. Tool calls carry no `locations`: the paths are the workspace's,
+not the editor's. Prompt templates are not offered as ACP commands.
+
+**`fwa rpc --dialect pi`** speaks pi's RPC mode (pi's `docs/rpc.md`): commands as JSON
+lines, each answered with `{"type":"response","command":...,"success":...}`, and pi's
+events as the session runs.
+
+| pi | What this dialect does |
+|---|---|
+| `prompt` | Sends a user message (a `/name` line is a prompt template). While a turn runs it needs `streamingBehavior` `"steer"` or `"followUp"`, as in pi. |
+| `steer`, `follow_up` | `Next` and `Later` priority (8.3, A2): a steering message goes to the running turn at its next step; a follow-up starts a turn of its own when the running one stops. `queue_update` reports both. |
+| `abort` | Stops the turn, and is answered once the agent has settled. |
+| `get_state`, `get_messages`, `get_last_assistant_text`, `get_session_stats`, `get_commands` | Read from the conversation as followed. `sessionId` and `sessionName` are the session's directory name. `sessionFile` and `contextUsage` are left out: there is no pi session file, and the context's size is the model's to report. |
+| `get_available_models`, `set_model`, `cycle_model` | The models the configuration's roles name for the provider. A switch after a turn is answered once the conversation has been summarized for the new model; that summary is not shown as a run. |
+| `get_available_thinking_levels` | The configured effort of the current model, as pi's level (`max` is said `xhigh`, pi's highest). |
+| Events | `agent_start`, `turn_start` and `turn_end` around each model step, `message_start`, `message_update` (each streamed piece of text), `message_end`, `tool_execution_start` and `tool_execution_end`, `queue_update`, `agent_end` and `agent_settled`. |
+| Refused, each with why | `set_thinking_level` and `cycle_thinking_level` (effort is part of the configured model), `set_steering_mode` and `set_follow_up_mode` (one behaviour each, reported by `get_state`), `clear_queue` (a message is in the log once sent), `compact`, `set_auto_compaction`, `set_auto_retry` and `abort_retry` (configured), `bash` and `abort_bash` (the user runs no shell in the session), `new_session`, `switch_session`, `fork`, `clone`, `get_fork_messages`, `get_tree` and `get_entries` (one session per process, with no branches inside it), `export_html` and `set_session_name`. |
+
+pi's `Model` object is given what the configuration says: the id, the provider, the
+API (`anthropic-messages` or `openai-responses`), the output limit and the prices in
+dollars per million tokens. The endpoint, the context window and whether the model
+reasons are left out rather than guessed.
+
+**`fwa export --pi-session <file>`** writes the main agent's conversation as a pi
+session file, version 3: the header (`type: "session"`, a UUID made from the session's
+directory, the time of the first event, and the directory the command runs in as
+`cwd`), then one entry per line, each the child of the one before. A user message is
+a `user` message; an assistant message an `assistant` message with `text` and
+`toolCall` blocks, its usage and cost and pi's stop reason; a tool result a
+`toolResult`; and a switch of model a `model_change`. Images, reasoning blocks, the
+tool calls the agent makes for itself, and the summaries made for compaction or a
+switch are left out. Entry ids are the log's sequence numbers in hex, so the same
+session exports to the same file. It is one way: nothing reads a pi session into an
+fwa session.
+
+**Observability.** Each interface writes the signals of the `server` component (31),
+with `fwa.server.protocol` set to `rpc`, `pi` or `acp`: a `Server` span per request
+(`rpc <call>`, `pi <command>`, `acp <method>`, with `rpc.method` and the request's
+id), the `fwa.server.requests` counter, a warning for each line refused, and an error
+for anything that fails while answering. A message sent without a trace continues the
+request's span, so its turn is inside it. `fwa rpc` writes into its session's signal
+files; `fwa acp` writes its own under the directory of sessions, and each session it
+opens writes its own as any session does. `run --events jsonl` is `run`, with `run`'s
+signals.
+
+## 30. Working on a project (PJ1 to PJ9, D56)
+
+### 30.1 A local checkout
+
+- `fwa import <dir> --dir <session>` copies a host directory into a new layer of the
+  session's workspace, under the working directory. A session in a named sandbox
+  (section 28) imports into the sandbox's shared working tree.
+- **What goes in.** Regular files only. `.gitignore` files are read as git reads them:
+  the one at the top and every nested one, each applying under its own directory and
+  after the ones above it, with negation, anchoring, directory-only rules and `**`.
+  `.git` is never copied. A symbolic link that leads out of the directory, or
+  nowhere, refuses the whole import and names it; one that stays inside is left out
+  and listed, as are sockets, devices and pipes. Every file is opened without
+  following links. The limits `project.import.maxFiles`, `maxFileBytes` and
+  `maxTotalBytes` are required configuration; going over one refuses the import and
+  names the setting. Executable bits are not carried.
+- **The record.** The scan lists each file with its size and sha256. The list is
+  stored, and its own sha256 is the import's hash summary. The import is a
+  `workspace_moved` event (`Imported`) on the main agent, with the source directory,
+  the summary, the counts and the layers; the agent gets it as a message, so its
+  next context says what was imported and from where.
+- **Steps.** The move is recorded under the session's store before it starts: the
+  agent's layer is sealed, the files are written into the layer above, each checked
+  against the hash the scan found, then that layer is sealed and kept with a fork
+  of its own, so squashing (6.2) never merges it away. Every layer operation has a
+  key, so a step done twice is done once. A kill before every file is in drops the
+  import on the next start (`ImportAbandoned`, the agent back on the layer it had); a
+  kill after finishes it. The message to the agent and the end of the record are one
+  transaction.
+- `fwa diff` shows the changes under the working directory since the latest import,
+  as a unified diff; `--stat` gives git's summary. Binary files are named, not
+  shown.
+- `fwa export --patch <file>` writes a patch that `git apply` accepts: text as
+  unified diffs, binary files as git's binary patch (a deflated literal with full
+  blob ids), new and deleted files with their modes, unusual paths quoted as git
+  quotes them. It is written one file at a time and never held whole.
+- `fwa export --to <dir>` writes the changes into a directory the user names. It
+  scans that directory with the same rules and compares it with what was imported;
+  if any file changed, was added or was removed since, it writes nothing and lists
+  them. A file that already holds what the export would write is not a change, so
+  an export cut short can be run again. Each file is written to a temporary name
+  and renamed into place.
+- Only the CLI touches the host, on the user's command, and only the paths the
+  command names: under Deno the import gets read access to its directory, `--patch`
+  write access to the patch's directory, and `--to` both on its directory. The
+  agent never reads or writes the host; the code that does is protected
+  (containment).
+- **Protected paths.** `project.protectedPaths` is required: a list of entries
+  `{pattern, effect, roles}`, with patterns relative to the project's root (the
+  working directory) and matched as in 18.4. What to protect is the user's choice
+  for each project. There are no defaults: nothing is protected unless it is
+  listed, and an empty list protects nothing. The shipped examples make
+  `CODEOWNERS`, `.github/CODEOWNERS` and `docs/CODEOWNERS` read-only, and hide
+  `.env` and `.env.*` files, `*.pem`, `*.key`, `id_rsa*`, `.npmrc` and `.pypirc`
+  anywhere; pipelines and the rest stay writable.
+  - `roles` is `{kind: "All"}` or `{kind: "Only", names: [...]}`, naming roles of
+    the configuration. An `Only` entry applies to those roles and the agents they
+    start. A pattern that does not parse, an unknown role or a duplicate entry is
+    refused when the configuration is read.
+  - **`ReadOnly`.** For the roles it names, every write, rename, removal or mode
+    change of a matching path by any tool or program is refused, as in 18.4. The
+    message names the path and the setting and says to put the change in the final
+    answer as a suggested diff. `git_fetch` is refused into a directory where a file
+    of the commit could land in the zone, and `git_push` makes no commit that adds,
+    changes or removes a file in it.
+  - **`Hidden`.** The roles must be `All`, or the configuration is refused.
+    `fwa import` leaves a matching file out and lists it on standard error, so the
+    agent never sees it. `fwa export --to` never reads, writes or compares it, and
+    `fwa export --patch` leaves it out; both list what they left out. A file of
+    that name made in the session stays in the session.
+  - **The backstop.** `fwa export --to` and `--patch` write nothing, and say why,
+    when the session changed a path that an `All` entry makes read-only.
+  - Rewinding and snapshots are unchanged: they restore what was there.
+  - `fwa policy` lists each entry with what it means, or says that nothing is
+    protected.
+
+### 30.2 Instructions, skills and templates
+
+- **Instructions.** AGENTS.md and CLAUDE.md files are named in configuration, with the
+  rule for walking up from the working directory. Their text goes into the system
+  context as untrusted project text.
+  - The setting is `instructionFiles`, required: `None`, or `WalkUp` with the file
+    names and a `root`. The walk looks in the working directory and each directory
+    above it up to `root`, which must be the working directory or above it.
+    Directories below the working directory are not read.
+  - The files are read at the start of each epoch, after those listed in
+    `projectInstructions`: outermost directory first, and in one directory in the
+    order the names are given. A name that is not there is left out.
+  - Each file is a data item labelled with its path and the directory it covers,
+    saying that where files disagree the deeper one applies. Nothing of it goes into
+    the system prompt.
+  - Read once per epoch, the items are the same bytes in the same place until the
+    next compaction (C5), and that compaction reads them again as they are then (C6).
+  - A name given twice, or a walked file also listed in `projectInstructions`, is
+    refused when the configuration is read.
+- **Skills.** A `SKILL.md` (Agent Skills) is loaded beside `skill.json`. One that
+  declares no needs is instructions only. `allowed-tools` narrows the role's policy
+  for the skill; it never widens it.
+  - A directory with only a `SKILL.md` is a skill whose front matter gives `name`
+    (the directory's name) and `description`; it declares no needs. The front matter
+    may also have `license`, `compatibility`, `metadata` and `allowed-tools`; any
+    other key is refused, and the skill is listed with the reason.
+  - Beside a `skill.json`, a `SKILL.md` with front matter must give the same name;
+    the manifest's needs stand and its `allowed-tools` applies.
+  - `allowed-tools` is a list, or one line separated by spaces or commas, of tool
+    names. A pattern such as `Bash(git:*)` is not a tool name and is refused.
+  - Disclosure is progressive: the index lists names and descriptions; the body is
+    read by `skill_load`, without its front matter.
+  - Loading a skill with `allowed-tools` records a `skill_loaded` event. Until the
+    turn ends, a call of a tool outside the list is denied (`ToolNotAllowedBySkill`)
+    after the role's own check. Two such skills allow only what both allow.
+    `skill_index` and `skill_load` stay allowed. A child agent does not inherit the
+    narrowing. A named tool the role does not hold stays unavailable, and the load
+    result says so.
+- **Templates.** Prompt templates are user commands (`/name args`) in chat, the web UI
+  and RPC.
+  - The setting is `promptTemplates`, required: `None`, or `Directory` with a
+    workspace path. Each `<name>.md` there, with a name of lower-case letters,
+    digits, `-` and `_`, is the command `/name`; other files are not listed.
+  - Templates are read from the main agent's current layer each time commands are
+    listed or run, so one written in the session is found.
+  - Front matter may give `description` and `argument-hint`; any other key makes the
+    template unusable, and it is listed with the reason. Without a description, the
+    first line of the body is shown.
+  - `$ARGUMENTS` is the arguments as typed, `$1` to `$9` are single arguments (a
+    double-quoted run is one), and `$$` is a dollar sign. Too few arguments, or more
+    than a template that has no `$ARGUMENTS` uses, is refused.
+  - The expanded text is sent as the user's message; the agent never runs a
+    template. An unknown command is refused with the list of commands. A line
+    starting `//` is sent as text with one `/` removed, so a message may begin
+    with a slash.
+  - The client protocol has `GET commands` and `POST commands` over HTTP, and
+    `Commands` and `Command` on the channel and in the browser host's messages.
+    `chat` and the web UI send a line that starts with `/name` this way.
+
+### 30.3 Tools
+
+- **Images** (PJ3). A user message can carry images: `--image <file>` on `run` and
+  `chat` (once per image; `chat` sends them with its first message), the `images` of
+  a client `send`, and the web client's composer. `read_file` of an image file shows the image
+  to the model with the result. An image is known by its first bytes (PNG, JPEG, GIF
+  or WebP), not by its name. The configuration's `images` section names the media
+  types taken, the largest image in bytes and the most images in one message. A
+  message with an image outside them is refused before it is delivered, and the
+  refusal names the image and the reason.
+  - The log records an image as a reference: media type, SHA-256 and size. The bytes
+    are stored once, in the store's blob table keyed by the hash, and noted against
+    the actor that used them. No host moves them elsewhere: on Cloudflare the table
+    is in the agent object's SQLite, with the log, and an image is one row there.
+    The platform documents 2 MB as the most a row may hold, so the Cloudflare host
+    refuses, when a session opens, an `images.maxBytes` above 1,998,976 bytes. A
+    Cloudflare test sends an image of that size over the object's socket and checks
+    that the scripted model reads back the bytes the log names.
+  - For each request the provider adapter asks the session for the bytes
+    (`ModelCallContext.image`) and sends them as the SDK's own content: an `image`
+    block with a base64 source for Anthropic, an `input_image` data URL for OpenAI.
+    Images go before the text of a user message and inside the tool result that
+    showed them. They leave through the egress proxy with the rest of the request.
+  - Wire version 5 adds the image references to user messages and to successful
+    tool results. A log or message at an earlier version is upgraded when it is read.
+  - The web client's composer has an "Attach images" button, which opens a file
+    picker, and takes images pasted into the message. `SessionInfo` tells a client
+    the configured `images` limits. The composer takes only those types, sizes and
+    counts, known by the bytes as the session knows them, and only what keeps the
+    message within what its connection carries (1 MiB for the server's channel).
+    A file it refuses is named, with the reason, in an alert beside the button.
+    Images waiting to be sent are listed with a thumbnail, their name, type and
+    size, and a remove button each. A message with images needs text, and a command
+    carries none. The conversation says how many images a user message carried.
+- **`apply_patch`** (PJ4). A unified diff of one or more files, as `diff -u` or
+  `git diff` writes it: modify, create (`--- /dev/null`), delete (`+++ /dev/null`) and
+  rename (`rename from` and `rename to`). The diff is parsed at the tool's boundary
+  into a typed patch, and the workspace applies it to one layer in one transaction.
+  The parser and the hunk applier are pure, in core. A hunk may sit a few lines from
+  where its header says; one that does not apply fails the whole patch, and the
+  error names the file and the hunk. Directories a new file needs are made. Every
+  file it changes or deletes is under read before write.
+- **`typecheck`**. The TypeScript compiler, the one the facts indexer loads (22.7), runs
+  in the realm's JavaScript engine. A fixed guest program builds the compiler's
+  program and returns its diagnostics. It reads workspace files through synchronous
+  host calls, with the caller's own path rules. It reads the compiler's library files
+  (`lib.es2023.d.ts` and the rest) from the host: the Node and Deno hosts grant each
+  file by name. The browser host serves them all as one file beside the compiler.
+  The agent's Worker fetches it at start with the compiler and hands its bytes to
+  the realm's Worker unread, so the agent's heap does not grow; the realm decodes
+  it at the first check (3.8).
+  - The model gives either `files` or `project`. `files` checks the named files and
+    what they import, with fixed settings: strict, ES2022, bundler module resolution
+    with `.ts` imports allowed, and no ambient types. `project` names a tsconfig and
+    checks what it includes, with its own options.
+  - The check never emits, whatever the options say. It is a `ReadOnly` tool.
+  - The answer is data: for each diagnostic the file, line and column (1-based), the
+    code, the category and the message, with the counts of files, errors and
+    diagnostics, and whether the check passed.
+  - The configuration's `typecheck` section bounds the source files one check may
+    load, the diagnostics returned (all are counted), and the check's time and
+    memory. The time must fit inside `deadlines.runTool` and `deadlines.workspaceOp`.
+    A check over a limit fails and names the setting.
+  - The realm passes the guest's answer through, and the tool parses it with a codec,
+    as it does any other output of the sandbox (19.2).
+  - It runs on the Node, Deno and browser hosts. On Cloudflare the compiler and its
+    library files would not fit in the workspace Worker beside the interpreter, and
+    the Wasmtime sandbox runs no JavaScript engine. There `typecheck` stays one of
+    the tools, with the same name and input (P7). Its description begins with why it
+    does not run on that host, and every call fails with that reason. The host's
+    profile (`HostProfile.typecheck`) gives the reason.
+- **Read before write** (PJ5). An edit, write or patch of an existing file is refused
+  when the agent has not read it in its layer, or the file changed since that read.
+  The refusal says which. When the agent's own record shows the cause, the refusal
+  names the agent's own call and its event; otherwise it says another agent, a merge
+  or a hook changed the file.
+  - The decision is pure, in core, from the log. A successful call records the
+    content it showed the agent (`seen`). The agent's state keeps the hash of each
+    file it knows, and the call that last changed one behind its back. A write
+    carries a guard with that hash, and the workspace compares it with the file in
+    the same transaction as the write.
+  - A file the agent wrote itself counts as read. A partial read counts as a read.
+    A file a command made is unread until it is read. A rewind clears the records.
+  - Removing and moving a file are not guarded.
+- **The notice at the end of a turn.** The configuration's `turnEndNotice` is `None`,
+  `Bell` (one BEL character to the terminal) or `Command` with an argv. A command is
+  started with a one-line summary of the turn as its last argument, and is not waited
+  for. If it cannot be started, `chat` says so. Only `chat` gives the notice. The
+  command is the user's, from their configuration; the model has no part in it. The
+  code that starts it is a protected path, as containment.
+
+### 30.4 Rewind and goals
+
+- **Turns.** `project.turnSnapshots` says when a turn of the root agent opens with a
+  snapshot of its workspace, a `TurnSnapshot` tool call the system makes (not the
+  model): `{"kind": "Off"}` never (the shipped examples), `{"kind": "EachTurn"}` at
+  every turn, and `{"kind": "Interval", "minIntervalMs": n}` at a turn that opens at
+  least `n` ms after the last snapshot was taken. The interval is decided from the
+  log alone: the logged time of the message that opened the turn against the logged
+  time of the last `TurnSnapshot` call, both kept in the agent's state, never the
+  clock, so a replay makes the same decisions. A turn stopped by a bound before its
+  first model call takes no snapshot. A turn's changes are the diff between its
+  snapshot and the next snapshot, or the current layer for the last one; turns with
+  no snapshot of their own are counted in with the snapshotted turn before them.
+  `fwa turns` lists every turn, each with its time, its first message, its snapshot
+  (its size, or `no snapshot`, `compacted`, `merged`, `gone`), what it changed and
+  whether it was undone, then what the snapshots hold in all; `fwa turns <n>` shows
+  that turn's diff.
+- **Rewind.** `fwa rewind <n>` puts the session back to the start of turn `n`. The
+  agent's layer is sealed first, so the undone turns can still be shown; then an own
+  workspace forks a new layer from turn `n`'s snapshot, and a sandbox's shared
+  working tree is rewound in place, which every session in the sandbox sees, and
+  each is told. The rewind is a `workspace_moved` event (`Rewound`). Context
+  assembly leaves out the events of the undone turns and keeps the rewind, so the
+  model sees the conversation up to turn `n` and a note that it was rewound. Undone
+  turns stay in the log and in `fwa turns`, marked undone; a turn cannot be rewound
+  to twice.
+- **Recovery.** A rewind is recorded before any layer moves and its operations are
+  keyed, like an import. A kill at any step is finished on the next start, before
+  the agent takes a message, and the agent ends on the same layer as an unbroken
+  rewind would leave it.
+- **Who may be running.** A rewind or an import is refused while the root agent is
+  in a turn, waiting on a hook, or has subagents or workflows running or being
+  cancelled; the refusal names them. The user waits for them, or stops the session,
+  and asks again. Nothing is cancelled or rewound under a running child, because a
+  child writes into layers forked from its parent's and would go on from files that
+  no longer exist. While a move runs, the main agent is held: a message sent then
+  waits for it.
+- **Reach.** A turn can be rewound to while the workspace holds its snapshot. A turn
+  with no snapshot is refused, naming the nearest kept turns before and after it
+  that have one. A turn whose snapshot was compacted under `project.retention` (6.3)
+  is listed as compacted, with its changes not known, and a rewind to it is refused
+  with that reason; one merged by `filesystem.maxLayerDepth` (6.2) likewise.
+- **The protocol.** The client protocol has `Turns`, `TurnDiff` and `Rewind` calls on
+  the channel (the diff cut at 256 KiB, marked incomplete), answered with the same
+  refusals. The UI shows the move as a notice.
+- **Goals.** A root session can be given a goal with acceptance checks. When a turn
+  ends with checks failing, the session starts another turn with the failures, within
+  its bounds; it stops when the checks and the judge pass or a bound is reached.
+
+As built:
+
+- A goal is an objective and one or more acceptance checks, written as a brief's are
+  (20.7), and is sent as a `UserGoal` message in place of a prompt. It is recorded as
+  `goal_set` and lasts for that one turn.
+- When the model gives its final answer, the executable checks run read-only against
+  the session's layer, then the judged ones, as for a task (MA12); the judge is shown
+  the goal's objective. While one fails, `goal_unmet` records the failures, the model
+  is told them, and the same turn goes on. It ends when every check passes or a run
+  bound stops it.
+- Only the root has a goal. A goal whose executable check needs a tool the root's
+  role may not use is refused before any turn opens, as a brief would be at spawn.
+- `fwa run --goal <file>` reads the checks from the file and makes the prompt the
+  objective.
+
+### 30.5 Unattended runs
+
+- `run --json-schema <file>` asks for a final answer that conforms to the schema; an
+  answer that does not is a failed run.
+- Each stop reason has its own exit code, documented in the usage.
+
+As built: the schema is read and parsed before the session opens, and the model is
+asked for one JSON value conforming to it. The final answer goes to standard output
+and what the agent says before it to standard error. An answer that is not JSON, or
+does not conform, exits 11. The stop reasons exit 0 (completed), 3 (failed), 4 (a
+bound reached), 5 (a loop), 6 (a hook failed), 7 (stopped), 8 (cancelled), 9 (a core
+fault) and 10 (recovery failed); 1 is kept for a refused prompt or goal or a session
+that could not open, 2 for a usage error, and 130 for a second Ctrl-C. The table is
+`RUN_EXIT_CODES`, typed against the closed set of stop reasons, so a new reason
+cannot be added without a code.
+
+### 30.6 Chat
+
+Steer while a turn runs, stop with Ctrl-C, follow-up, `/model` (a new
+`Session.changeModel`, recorded as an event, within the role's allowed models), a cost
+line per turn, named sessions (`--session`, `sessions list`, `fork`), piped standard
+input for `run`, and a configured notification (terminal bell or desktop
+notification) when a turn ends.
+
+As built:
+
+- **Steering and follow-ups.** At a terminal, a line typed while a turn runs is sent
+  with `Next` priority and goes into that turn at its next step (8.3). `/interrupt
+  <text>` sends it with `Interrupt`, so the tool calls the turn has not run yet are not
+  run; `/later <text>` sends it with `Later`, so it waits for the turn to end and
+  starts the next one; `/stop` stops the turn, as Ctrl-C does. Input that is not a
+  terminal is a script: each line waits for the turn before it, as if typed after it.
+  These names, with `/model` and `/usage`, are the command line's own: a prompt
+  template with one of them is not reachable from `chat`.
+- **`/model`.** `/model` names the main agent's model and those it can be switched to:
+  the models the configuration's roles name for the same provider, so a switch never
+  reaches a model the configuration does not have. A change of provider, which 9.3
+  allows, is not built. `/model <name>` calls `Session.changeModel`, which only the
+  user reaches: no tool does (A8). It is refused while
+  a turn runs. Before the first turn it is an `epoch_start` at once; after one, the
+  core summarizes the conversation for the new model (the `ModelChanged` epoch of
+  9.3), and the next line waits for that. Either way the switch is in the log and
+  replays when the session is opened again. It changes the model and nothing else: the
+  role, its tools, its instructions, its grants and its sandbox stay. It changes no
+  event's shape: `epoch_start` with reason `ModelChanged` was in the log already.
+- **The cost line.** After each turn, `chat` writes to standard error the tokens the
+  turn's model calls used (in, out, and cache when there is any) and their cost, then
+  the same for the session, from the usage the log records, priced at the model each
+  call went to: `# turn: 20 in, 4 out tokens, $0.0002; session: 40 in, 8 out tokens,
+  $0.0003`. Every agent of the session counts, children included. `/usage` writes it
+  at any time.
+- **Named sessions.** `--session <name>` makes `--dir` a directory of sessions and
+  works on the directory of that name in it, made when it is not there. A name is 1 to
+  64 letters, digits, `-` and `_`, so it cannot name a directory outside. `fwa sessions
+  list --dir <dir>` lists each session with whether a process has it open, whether its
+  log ends mid-turn, and its last event. `fwa sessions fork <name> <new> --dir <dir>`
+  copies a session that is not open and not mid-turn: its log, its workspace with
+  every layer and turn snapshot, and its facts, each database copied whole by SQLite
+  (`VACUUM INTO`). So the fork is at the latest turn, and its `turns` and `rewind`
+  (30.4) work on its own copy. A session in a named sandbox is refused: its workspace
+  is the sandbox's, shared and not in its directory.
+- **`run`'s prompt from standard input.** Given no prompt, `run` reads all of standard
+  input as the prompt. Given a prompt and standard input with something on it as well
+  (a pipe from a shell, or a file), it refuses with exit 2: which one was meant would
+  be a guess. A terminal, `/dev/null` and the socket a parent process leaves open are
+  not read when a prompt is given, so a program that starts `run` without closing its
+  standard input is not held up.
+
+### 30.7 What replaces approval, made visible (Y2)
+
+- `fwa policy --config <file>` prints, for each role: tools, path rules, what a spawned
+  child gets, egress destinations, which secret goes where (by id), and bounds. It is
+  a pure function of the configuration, and its summary heads `chat` and `serve`.
+- Every denial names the rule or the missing grant (`describeDenial`).
+- `fwa sandbox verify` runs the containment checks against the deployed configuration.
+
+As built:
+
+- `fwa sandbox verify --sandboxes <directory> --config <file>` starts a realm in a
+  scratch directory inside the directory of sandboxes, with the configuration's
+  realm settings and the flags a session uses, and runs a probe in it in place of the
+  realm's code. The probe must be able to read and write its own directory, and must
+  not: make an HTTPS request, open a connection, listen, look up a name, have a
+  worker reach the network, start a process, read the configuration or the
+  repository beyond its code, list the filesystem, write outside its directory, see
+  any environment variable or a secret's, or make code from text. A check passes only
+  when the permission model refused: a failure for another reason (no network here, no
+  such file) is reported as a failed check. Then the realm itself is started as a
+  session starts it and must be ready, and started without its confinement and must
+  refuse (S6). The scratch directory is removed; the command exits 1 if any check
+  failed.
+- It takes `--sandboxes` as well as the configuration because on Deno the launcher
+  must grant the scratch directory, and the directory of sandboxes is already one it
+  grants.
+- The command line and the web view name, for each denial, the rule or the missing
+  grant, egress denials included.
+
+## 31. Observability (OB1 to OB6, D55)
+
+- **Signals.** Logs, traces and metrics in the OpenTelemetry data model, written as
+  OTLP JSON lines files, one set per process, in a directory the configuration names.
+  An OpenTelemetry Collector's `otlpjsonfile` receiver can ship them on.
+- **Where they come from.** The core emits events; the runtime and the hosts turn
+  events and their own work into signals. Components: CLI, session runtime and actor
+  runner, providers, egress proxy and relay, realm and sandbox process, named
+  sandboxes, server and WebSocket, decision service client, store, evaluation harness.
+- **Correlation.** Every signal carries the session, actor, turn, tool call, egress
+  request and realm run it belongs to. W3C trace context is carried across the
+  workspace channel, the sandbox socket, the relay and the client protocol, and from
+  a workflow to its node agents.
+- **Attributes.** Spans keep the OpenTelemetry GenAI names (O5). Metrics: tokens,
+  cost, latency, tool calls by outcome, realm runs, egress requests and denials,
+  budget use, mailbox depth, memory.
+- **Secrets.** Every signal passes the egress redaction before it is written. A test
+  per component checks that a bound secret never appears.
+- **Reading.** `fwa logs`, `fwa traces` and `fwa metrics` filter by session, agent,
+  component, level and time; the web UI has the same views.
+- **The agent's view.** `self_metrics` and `self_traces` read the same data.
+
+Decisions taken when it was built (2026-12-02):
+
+- **One observer, three kinds of signal.** Every component writes through one
+  observer: a log, a span begun and ended, or a span written whole, and a counter,
+  gauge or histogram point. A counter is written as a delta and a histogram as one
+  observation, so a process keeps no running sums and a crash loses nothing that was
+  written. The core writes none (OB6): the session's shell turns its events and
+  effects into signals.
+- **The files.** Each process writes `<role>-<pid>-<started ms>.logs.jsonl`,
+  `.traces.jsonl` and `.metrics.jsonl`. Each line is one OTLP/JSON export request
+  holding one signal: the resource names the process, the scope is `fwa.<component>`
+  with the build's commit as its version, times are nanoseconds as decimal text. A
+  line is appended whole with one write and no file is held open. The directory is
+  made with mode 0700 and the files with 0600. A relative `observability.directory`
+  is under the directory of what writes: the session's, the named sandbox's, the
+  relay configuration's, or the `--dir` of `fwa egress serve`. A reader skips a last line not yet ended and fails on any
+  other line that does not parse, naming the file and line.
+- **Rotation.** When an append takes a file past `observability.maxFileBytes`, the
+  file is renamed to the next numbered file of its kind
+  (`<role>-<pid>-<started ms>.logs.1.jsonl`, then `.2`) and the next signal begins a
+  new one. A rotated file holds whole lines, so it may pass the limit by the line that
+  took it past. Past `observability.maxFiles` numbered files of a kind, the process
+  deletes its oldest. Rotated names still end in `.jsonl`. A reader, and so `fwa
+  logs`, `traces` and `metrics`, reads each process's numbered files in number order
+  and then the one being written. A numbered file that appears while it reads means a
+  rotation moved lines under it: it reads again, and fails after eight tries in a row.
+- **The configuration.** `observability` is required: the directory, the least log
+  level of each of the twelve components, `on` or `off` for logs, traces and
+  metrics, and the rotation's `maxFileBytes` and `maxFiles`, each at least 1. A level
+  applies to logs only. A directory may not hold a comma, since
+  Deno's permission lists are separated by commas.
+- **Traces.** A trace is one turn of one agent: an `invoke_agent` span from its first
+  effect to its stop, with a `chat <model>` span per model call, an `execute_tool
+  <tool>` span per tool that is an effect, an `execute_code <language>` span per
+  program run, and a span per egress request named for its method. The main agent's
+  turn continues the trace a client request carried; a child's and a workflow node's
+  continue the span of the turn that spawned them, kept in the agent's stored spec so
+  a restart does not cut the trace.
+- **Trace context across boundaries.** Each is additive and versioned. The client
+  protocol is version 3 (`/v3/`): a message may carry `trace`, a W3C traceparent, or
+  come with a `traceparent` header over HTTP, and the body's wins. A realm request
+  may carry the traceparent of the span it is made in; the realm writes no signals and
+  passes it on, and a named sandbox's process writes its run as a `Server` span in that
+  trace (sandbox protocol 2, which refuses version 1). A relay call may carry a
+  `traceparent` header, which the relay allows across origins (relay protocol 3), and
+  the relay's own spans continue it. A prompt template command (`POST /v3/commands`,
+  the channel's `Command`) carries `trace` as a message does, and its turn continues it.
+- **The interfaces of 29.5.** `fwa rpc`, its pi dialect and `fwa acp` write the
+  `server` component's spans, counter, warnings and errors, as 29.5 says.
+- **The entry points of section 29.** `fwa mcp serve` writes each MCP request as a
+  `Server` span of the `server` component, named and attributed as the OpenTelemetry
+  conventions for MCP name it (`tools/call <tool>`, `mcp.method.name`,
+  `jsonrpc.request.id`); a request whose `_meta` holds a `traceparent` continues that
+  trace, and the turn a call runs in is inside the call's span. A malformed line is a
+  warning, without what it held. `fwa egress serve` writes its own files under its
+  `--dir`, redacted by its own proxy's secrets: each call a `chat <model>` `Server`
+  span of the `egress` component, in the trace of the caller's `traceparent` header,
+  with the call's id as its egress request id, its hops and hook runs inside it, and
+  its tokens and cost when it ends; a call refused before it is read is a warning and
+  a denial, and the proxy stopping is an error. A command hook's run (D52) is a
+  `hook <name>` span with the realm run's id, and its program run carries the span to
+  the realm as any other.
+- **Checkout and rewind (30.1, 30.4).** An import and a rewind each move the main
+  agent's workspace, and each is an `import` or `rewind` span of the session with the
+  files and bytes imported or the turn asked for. A refused or failed move ends its
+  span as an error with the reason the user is given. The channel's `Turns`,
+  `TurnDiff` and `Rewind` calls are part of client protocol version 3, and what the
+  project commands print stays command output.
+- **Redaction.** Every signal the configuration keeps passes the redaction of the
+  egress proxy that holds the process's secrets before it is written or shown: every
+  text in it, which is the message, the names and values of the attributes, a span's
+  name and status, and a metric's name and unit. A process that holds no secret (a named sandbox, the
+  Cloudflare agent object) passes signals through unchanged; what reaches it was
+  redacted where the secrets are.
+- **Faults.** A core fault is logged once, as an error of the session. What a host
+  reports is a log of the component it is about. The command line prints its own
+  output to the user; standard error shows warnings and
+  errors as lines, and with `--trace` every signal as a line of JSON.
+- **Hosts without files.** The browser host and the Cloudflare Workers write each
+  signal to the console as a line of JSON with the same fields, and keep the last
+  ones in memory for `self_traces` and `self_metrics`. The wasmtime guest does the
+  same.
+- **The web UI's read side** is a client-protocol request: `POST /v3/signals` over
+  HTTP and a `Signals` call on the WebSocket channel take a query (kinds, session,
+  agent, component, level, times, and a limit from 1 to 10000) and return the
+  signals as the flat JSON form, which is also what `--json` prints. The page's
+  message protocol in the browser host has no such call yet.
+- **Metrics.** `gen_ai.client.token.usage` and `gen_ai.client.operation.duration`
+  (GenAI names), `fwa.cost`, `fwa.tool.calls` by `fwa.outcome`, `fwa.tool.duration`,
+  `fwa.realm.runs` and `fwa.realm.duration`, `fwa.egress.requests` and
+  `fwa.egress.denials`, `fwa.budget.used` and `fwa.budget.remaining`,
+  `fwa.mailbox.depth`, and `process.memory.usage`, sampled every ten seconds by a
+  long-running process.
+- **The agent's view.** `self_traces` returns the session's last spans in the flat
+  form, and `self_metrics` adds the session's metric totals, summed by name and
+  attribute set, to the counters it already gave.
+
+## 32. The web UI (UI1 to UI7, D57)
+
+### 32.1 Design system
+
+- **Tokens** for colour, type, space, radius and motion, in a light and a dark theme.
+  Every text pair meets 4.5:1, large text and UI parts 3:1, and focus indicators are
+  always visible.
+- **Theme.** The default follows `prefers-color-scheme` and changes live. A toggle
+  chooses light, dark or system; the choice is kept in `localStorage` when it is
+  available. A script in the head sets the theme before first paint, and
+  `color-scheme` is set so native controls follow. Graphs, diffs, code and the
+  terminal use the tokens.
+- **Components** in plain TypeScript and DOM, each with a Storybook story in both
+  themes.
+
+As built, in `packages/ui/design` (`@fwa/design`):
+
+- **Tokens** are CSS custom properties in `styles/tokens.css`: 41 colours, and
+  type, space, radius, elevation, motion, focus and the 24 pixel target size.
+  Every colour is a `light-dark()` pair of hex values. The root's `color-scheme`
+  is `light dark`, and `data-theme="light"` or `"dark"` on the root fixes one, so
+  the system's choice is followed live with no script. Reduced motion sets the
+  motion tokens to zero.
+- **Contrast** is computed from the stylesheet itself (`src/pure/contrast.ts`).
+  `src/pure/pairs.ts` lists 105 pairs of foreground and background, each text
+  (4.5:1) or a UI part (3:1). A test checks every pair in both themes, and fails
+  on a colour token that no pair covers unless it is listed as decorative with a
+  reason (two borders are).
+- **Theme.** The toggle is three radio buttons named "Theme". The choice is kept
+  under `fwa.theme` in `localStorage`, inside `try`, and a choice made in another
+  tab is followed. The boot script (`THEME_BOOT_SCRIPT` in `src/pure/boot.ts`) is
+  inline in the head before any stylesheet, and the pages' policies name it by
+  its hash. Graphs, diffs, code and the terminal draw with the same tokens. The
+  terminal is dark in both themes, with its own tokens (`--color-term-*`), which
+  are checked like the rest.
+- **Components**, each its own module under `src/components`: buttons and icon
+  buttons, status badges (a dot and the status in words), tags, the skip link,
+  tabs, the tree, the graph (a drawing whose boxes are buttons, and the links as
+  a list), the dialog, the announcer (polite and assertive live regions), toasts,
+  split panes, toolbars, data tables, form fields, code and diff blocks, and the
+  terminal. They import only one another, so the server sends them as it sends
+  the web client, with their types removed. None writes a `style` attribute,
+  which the pages' policies refuse; a computed size is set through the style
+  object. `keepFocus` and keyed redraws keep the focus on the same item when a
+  view is drawn again.
+- **Storybook** (`@storybook/html-vite`, pinned, a development dependency only)
+  has one story per component, with a toolbar that chooses light, dark or the
+  system's theme. `pnpm run storybook:build` writes the static build to
+  `build/storybook` for the site (32.4) to publish.
+- **The web client and the browser host's pages** use the components and the
+  tokens. The tabs, the tree, the graph and the terminal are the design
+  system's; the conversation's cards, the side panel and the composer are styled
+  on the tokens in `packages/ui/ui-web/static/style.css`.
+
+### 32.2 Accessibility
+
+WCAG 2.2 AA and WAI-ARIA 1.2: landmarks, headings, labels, live regions for streamed
+output, the tree pattern for file and agent trees, the grid or tree pattern for
+graphs, visible focus, no keyboard traps, targets of at least 24 by 24 pixels, and
+reduced motion honoured. Tests run axe-core on every view in both themes and
+keyboard paths through each pattern, in Chromium.
+
+As built:
+
+- **Patterns.** Tabs follow the APG tabs pattern with automatic activation. The
+  file tree follows the tree pattern: one item in the tab order, arrows, Home,
+  End, type-ahead, `aria-expanded` on branches and `aria-selected` on the file
+  shown. The graph is a group of buttons moved through with the arrows, Home and
+  End. Each box is named by the text it shows, and the rest is read as its
+  description. The links are also listed as buttons under the drawing, since a
+  line cannot be reached by the keyboard. The dialog is the native `<dialog>`:
+  Escape closes it and the focus returns to what opened it.
+- **Focus.** Opening a conversation from the graph, a link or a node of a
+  workflow moves the focus to its title. A redraw gives the focus back to the
+  item that had it. A composer hidden while it has the focus gives it to the
+  title. Rows in a scrolled list draw their focus ring inside, so it is never
+  cut off.
+- **Live regions.** New messages from the agent and the end of a turn are read
+  out politely once the conversation has caught up, and failures assertively.
+  The terminal is a log whose runs are added, not redrawn. Only the title of the
+  file shown is live, not its text.
+- **Reflow and forced colours.** Below 800 pixels the side panel is stacked under
+  the view it is beside. In forced colours the status dots keep their colour and
+  the current conversation is marked with `Highlight`.
+- **Tests.** `pnpm run test:a11y` runs axe-core (pinned) against WCAG 2.0 to 2.2
+  A and AA. It checks every story, and every view of the web client (the gate,
+  the conversation, the graph, the files, the terminal, a workflow, and a narrow
+  window), in the light and the dark scheme. The browser host's key gate is
+  checked in its own browser test. Keyboard tests cover:
+  - the tab order through each page and back, with no trap and the focus shown
+    at every stop;
+  - the skip link;
+  - the arrow keys in the tabs, the tree, the graph, toolbars and split panes;
+  - Escape in the dialog, with the focus returned;
+  - the focus moving to a conversation's title when it is opened.
+
+  axe is put into the page through the debugging protocol, so each page is
+  checked under its own content security policy. A test checks that the checker
+  finds known faults. The CI job `a11y` builds Storybook and runs these tests.
+
+### 32.3 Agents, workflows and navigation
+
+- **Agents.** A tree of every agent in the session, with live status, brief, result,
+  conversation, tool calls, cost and budget use, and its layer (diff against its
+  parent, merge state). Actions: send a message, cancel.
+- **Workflows.** The graph of each workflow (20) with node states (Blocked, Ready,
+  Preparing, Running, Succeeded, Failed, Skipped, Cancelled), edges and their
+  payloads, and each node's agent one step away.
+- **Navigation.** From the conversation graph, a workflow graph, the agent tree or a
+  conversation to any other and back: links between parent and child and along
+  workflow edges, a path to the root, a URL per agent and conversation, back and
+  forward, keyboard movement through trees and graphs, and jump-to search.
+- **Observability views** for logs, traces and metrics (31).
+
+As built:
+
+- **Computed in the pure core.** `packages/ui/ui-web/src/pure` computes each view;
+  the DOM only draws it.
+  - `agents.ts`: the agent tree and the path to the root.
+  - `workflow-dag.ts`: a workflow's graph from its spec and its events. Each node
+    has a state, attempts, its agents and a column and row. Each edge carries its
+    payload, or waits.
+  - `route.ts`: the address.
+  - `jump.ts`: what the jump-to box can open, and the matching.
+  - `unified.ts`: a unified diff read into files and lines.
+  - `signals-view.ts`: log rows filtered by level, component and correlation id;
+    span trees with their timing; metric totals.
+  - `view.ts`: the conversation fold adds judgments, reports, merges, the last reply
+    and how the agent stopped. It also covers the file operations it once refused
+    (Move, Snapshot, Rewind, DiffChild, MergeChild); before, a log holding one of
+    them could not be shown at all.
+- **Layout.** A node's column is the length of the longest path to it, found by
+  relaxation over the edges. Its row is its place among the nodes of that column,
+  in the spec's order. There is no layout library, and the same events always give
+  the same picture.
+- **Agents (UI4).** The sidebar is a tree of every conversation (tree pattern),
+  each under the one that started it, the session's own log last. Each item shows
+  its role and state in words, and the one open is `aria-selected`. The Details
+  view of an agent shows:
+  - its status and core phase, role and model;
+  - its task: the root, or its brief and a link to its parent;
+  - its result;
+  - meters for tokens, spend and model turns against its limits, with the amounts
+    set aside for children;
+  - its children with their budgets, and its judges with their verdicts;
+  - its workspace layer as a diff against its base, and its parent's merge state
+    (not reported, reported, merging, merged, or failed, with the reason).
+
+  A message (`SendTo`) and a stop (`Cancel`) go through the session's own
+  functions. When they are refused, the control is `aria-disabled` and the reason
+  is written beside it. A stop is confirmed in the dialog first. Nothing on the page
+  can change a sandbox, a grant or a policy.
+- **Workflows (UI5).** The Details view of a workflow draws its nodes as a graph in
+  layers with the design system's graph. Each node's state is said in words as
+  well as in colour, and choosing a node opens its agent. A table lists each node's
+  state, the reason for it, its attempts and its agent. Each edge is listed with
+  its payload. Cancel is confirmed in the dialog.
+- **Turns, diff and rewind.** The Turns view lists the main agent's turns through the
+  session's `turns`, `turnDiff` and `rewind`, which `fwa turns` and `fwa rewind`
+  also use, over HTTP, the WebSocket and the browser host's messages alike. A
+  rewind is confirmed in the dialog, which returns the focus to its button.
+- **Navigation (UI6).**
+  - Each conversation and view has an address, `#c=<id>&v=<view>`. Choosing a
+    conversation or a tab adds a step to the history, and Back and Forward show it
+    again with the focus on the title. Opening anything moves the focus to its title.
+  - Above the title, an APG breadcrumb runs from the root to the open conversation.
+    Its links are real addresses.
+  - In the sidebar, a jump-to box follows the APG combobox pattern (list
+    autocomplete, `aria-activedescendant`). It lists agents, workflows, workflow
+    nodes, the session's log and the files the Files view has read.
+  - Links run from parent to child, from child to parent and from node to agent,
+    and the edges are listed.
+- **Observability (UI7).** The Logs, Traces and Metrics views read the session's
+  signals through the server's routes. The server reads them with the same reader
+  as `fwa logs|traces|metrics`, across rotated files.
+  - Logs are filtered by level, component and correlation id.
+  - Traces are a span tree per trace: indentation for depth, start and duration as
+    text, and a bar hidden from screen readers.
+  - Metrics are a table whose bars show only numbers the table has.
+  - A correlation id that names an agent opens it; the others filter the logs.
+  - Where the host keeps its signals in memory only (`SignalSource` `Memory`, the
+    browser host), the view says so and gives the reason.
+- **Loading.** The five new views are loaded the first time they are shown, by a
+  dynamic `import()`. The servers serve them as modules of their own. The browser
+  host's bundle holds them, but their modules are evaluated only on first use.
+- **Components.** The design system gained a breadcrumb, a combobox, a span
+  waterfall, a metric table and a usage meter. Each is its own module, with a
+  story in both themes, and each honours reduced motion and forced colours. A
+  tree's branch may now be `aria-selected`, as an agent with children is. While
+  the focus is outside a tree, its tab stop follows the selection, so Tab comes
+  back to the item that is shown.
+- **Tests.** `test:a11y` runs axe on the details of an agent, a workflow and a node
+  agent, and on the turns, a turn's diff, the logs, the traces and the metrics.
+  Each runs in light and dark, and at 360 by 740. Keyboard tests cover:
+  - the agent tree;
+  - the breadcrumb;
+  - Back and Forward, and a reload of an address;
+  - the jump-to combobox, opening an agent, a workflow and a file;
+  - the workflow graph;
+  - the rewind dialog's return of the focus;
+  - the breadcrumb and combobox stories.
+
+### 32.4 The site
+
+The project's site on GitHub Pages holds a presentation page, the documentation at
+`/docs` and Storybook at `/storybook`. It is built and deployed on every push to
+`main`, with actions pinned by commit.
+
+As built, in `packages/ui/site` (`@fwa/site`):
+
+- **Build.** `pnpm run site:build`, after `pnpm run storybook:build`, writes
+  `build/site`: `index.html` from `content/home.html`; each document of `DOCUMENTS`
+  (`src/pure/documents.ts`: the README, USAGE, HARNESS, CONTRIBUTING, this design,
+  STATUS, CONTAINMENT and the security review) rendered under `docs/`; Storybook
+  under `storybook/`; and under `assets/` the design system's `tokens.css` and
+  `components.css`, the site's styles and script, and the diagrams' renderer. It
+  refuses to replace a directory it did not write.
+- **Rendering.** `marked` (pinned) with a renderer that gives headings the anchors
+  GitHub gives them, rewrites a link to another document into a relative link to
+  its page and a link to any other file of the repository into a link to it on
+  GitHub, and shows raw HTML as text. Every path is relative, so the site works
+  under the `/<repository>/` path Pages serves it at.
+- **Diagrams** are Mermaid blocks in the documents, each with `accTitle` and
+  `accDescr`. Mermaid (pinned) is served from the site, never a CDN, and loaded only
+  by pages that have a diagram. The page's script draws each one with the tokens'
+  colours, and again when the theme changes; the SVG's title and description are the
+  diagram's `accTitle` and `accDescr`, and its source stays beside it as text. A
+  drawing wider than the column scrolls and is in the tab order.
+- **Pages.** Each has the theme's boot script, the design system's skip link and
+  three-way theme toggle, and a policy that allows scripts only from the site and
+  the boot script by its hash. Styles may be inline, since Mermaid writes style
+  attributes into its SVG; nothing else on the site does.
+- **Checks.** `test/site.test.ts` builds the site and checks every link and anchor
+  between its pages, that nothing is loaded from elsewhere, and every relative link
+  and anchor in the repository's Markdown. `test-a11y/site.test.ts` runs axe on the
+  presentation page and on HARNESS (three diagrams) in both themes, wide and at 320
+  pixels, with no sideways scrolling; crosses both with the keyboard; and checks
+  that each diagram is drawn with its title and description and drawn again when
+  the reader picks a theme.
+- **Deployment.** `.github/workflows/pages.yml` builds on every push to `main` and on
+  request, uploads `build/site` with `actions/upload-pages-artifact` and deploys it
+  with `actions/deploy-pages`, with only `contents: read`, `pages: write` and
+  `id-token: write`, one deployment at a time. The `a11y` job of `ci.yml` builds the
+  site on every push and pull request without deploying it.

@@ -38,18 +38,18 @@ import { delimiter, join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { fields, integer, list, number, parseJson, string } from '../packages/codec/src/index.ts';
-import type { Codec } from '../packages/codec/src/index.ts';
-import { ENTRIES, buildBrowserHost } from '../packages/host-browser/src/node/build.ts';
-import { NO_REMOTE_CODE, nodeToolRegistry } from '../packages/host-node/src/index.ts';
-import { PYODIDE_PINS } from '../packages/python/src/install/install.ts';
-import { describeConfigError, parseConfig } from '../packages/runtime/src/index.ts';
+import { fields, integer, list, number, parseJson, string } from '../packages/agent/codec/src/index.ts';
+import type { Codec } from '../packages/agent/codec/src/index.ts';
+import { ENTRIES, buildBrowserHost } from '../packages/hosts/host-browser/src/node/build.ts';
+import { NO_REMOTE_CODE, nodeToolRegistry } from '../packages/hosts/host-node/src/index.ts';
+import { PYODIDE_PINS } from '../packages/sandbox/python/src/install/install.ts';
+import { describeConfigError, parseConfig, parseRealmSettings, parseRelaySettings } from '../packages/agent/runtime/src/index.ts';
 import { AGENT_BUNDLE, CORE_BUNDLE, measureBundle } from './measure-bundles.ts';
-import { measureCloudflareHost } from '../packages/host-cloudflare/src/bundle/measure.ts';
+import { measureCloudflareHost } from '../packages/hosts/host-cloudflare/src/bundle/measure.ts';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const probe = join(repository, 'scripts/budget-probe.ts');
-const browserProbe = join(repository, 'packages/host-browser/test-browser/budget.ts');
+const browserProbe = join(repository, 'packages/hosts/host-browser/test-browser/budget.ts');
 const baselineFile = join(repository, 'scripts/budgets-baseline.json');
 
 // --- the limits of 3.8 ----------------------------------------------------------------
@@ -208,16 +208,25 @@ function fulfilled<T>(result: PromiseSettledResult<T>): T {
 }
 
 /** A port nothing listens on now. A browser's storage belongs to an origin, so a session is opened again at the same ports. */
-function freePort(): Promise<number> {
+/** A listener on a port the system chose. It is closed by the caller once every port it needs is known. */
+function listening(): Promise<{ readonly port: number; readonly close: () => Promise<void> }> {
   return new Promise((resolve, reject) => {
     const server = createServer();
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
       const address = server.address();
       const port = typeof address === 'object' && address !== null ? address.port : 0;
-      server.close(() => resolve(port));
+      resolve({ port, close: () => new Promise((closed) => server.close(() => closed())) });
     });
   });
+}
+
+/** Two free ports, and not the same one: both are held until both are known. */
+async function freePorts(): Promise<[number, number]> {
+  const first = await listening();
+  const second = await listening();
+  await Promise.all([first.close(), second.close()]);
+  return [first.port, second.port];
 }
 
 const built = fields<{ events: number; buildMs: number }>({ events: integer, buildMs: number });
@@ -331,14 +340,27 @@ async function bundleLines(): Promise<Line[]> {
   ];
 }
 
+/**
+ * The page cache setting of a shipped file (29.2): a session's configuration and a sandbox's realm settings
+ * each have one; the relay's file has no realm settings. A file that is none of the three is an error.
+ */
+function pageCacheSetting(file: string, descriptors: ReturnType<typeof nodeToolRegistry>['descriptors']): number | undefined {
+  const text = readFileSync(join(repository, file), 'utf8');
+  const realm = parseRealmSettings(text);
+  if (realm.ok) return realm.value.filesystem.pageCacheBytes;
+  if (parseRelaySettings(text).ok) return undefined;
+  const parsed = parseConfig(text, descriptors);
+  if (!parsed.ok) throw new Error(`${file}: ${describeConfigError(parsed.error)}`);
+  return parsed.value.filesystem.pageCacheBytes;
+}
+
 function pageCacheLine(): Line {
   const descriptors = nodeToolRegistry().descriptors;
   let largest = 0;
   const seen: string[] = [];
   for (const file of shippedConfigurations()) {
-    const parsed = parseConfig(readFileSync(join(repository, file), 'utf8'), descriptors);
-    if (!parsed.ok) throw new Error(`${file}: ${describeConfigError(parsed.error)}`);
-    const setting = parsed.value.filesystem.pageCacheBytes;
+    const setting = pageCacheSetting(file, descriptors);
+    if (setting === undefined) continue;
     seen.push(`${file}: ${setting} bytes`);
     largest = Math.max(largest, setting);
   }
@@ -363,7 +385,7 @@ async function recoveryLines(recorded: Baseline['referenceMachine'], record: boo
   try {
     const [nodeDirectory, denoDirectory, profile] = ['node', 'deno', 'browser'].map((name) => join(scratch, name)) as [string, string, string];
     for (const directory of [nodeDirectory, denoDirectory]) mkdirSync(directory);
-    const ports: [number, number] = [await freePort(), await freePort()];
+    const ports = await freePorts();
     // Writing the sessions is not timed, so the three hosts write theirs side by side. All three are
     // waited for before a failure is reported: the scratch directory is removed below, and must not
     // be removed under a probe that is still writing to it.
@@ -463,7 +485,7 @@ async function measureBrowserHeap(): Promise<Heap> {
   for (let run = 0; run < 3; run++) {
     const profile = mkdtempSync(join(tmpdir(), 'fwa-budget-browser-heap-'));
     try {
-      runs.push(runProbe(browserHeapMeasured, browserCommand('heap', profile, [await freePort(), await freePort()], 0)));
+      runs.push(runProbe(browserHeapMeasured, browserCommand('heap', profile, await freePorts(), 0)));
     } finally {
       rmSync(profile, { recursive: true, force: true });
     }

@@ -4,9 +4,9 @@
 # never download anything; they fail loudly if the cache is missing.
 set -euo pipefail
 
-# The Pyodide release is pinned once, by the package that carries it (packages/python checks that its pins match).
+# The Pyodide release is pinned once, by the package that carries it (packages/sandbox/python checks that its pins match).
 # Read as a file, not with require(): require() takes a relative path that does not start with ./ for a package name.
-version="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).dependencies.pyodide" "$(dirname "$0")/../packages/python/package.json")"
+version="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).dependencies.pyodide" "$(dirname "$0")/../packages/sandbox/python/package.json")"
 cache="${FWA_PYODIDE_WHEEL_CACHE:-/opt/toolchains/pyodide-cache/v${version}}"
 mkdir -p "$cache"
 

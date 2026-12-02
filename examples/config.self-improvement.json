@@ -8,6 +8,7 @@
         "read_file",
         "write_file",
         "edit_file",
+        "apply_patch",
         "list_dir",
         "glob",
         "grep",
@@ -23,6 +24,7 @@
         "shell",
         "run_command",
         "run_tests",
+        "typecheck",
         "install",
         "git_fetch",
         "git_push",
@@ -141,6 +143,7 @@
         "facts_vocabulary",
         "write_file",
         "edit_file",
+        "apply_patch",
         "make_dir",
         "remove",
         "move",
@@ -149,6 +152,7 @@
         "shell",
         "run_command",
         "run_tests",
+        "typecheck",
         "install",
         "todo"
       ],
@@ -379,7 +383,8 @@
         "run_python",
         "shell",
         "run_command",
-        "run_tests"
+        "run_tests",
+        "typecheck"
       ],
       "paths": [
         {
@@ -737,6 +742,9 @@
     }
   },
   "hooks": [],
+  "hooksFile": {
+    "kind": "None"
+  },
   "egress": {
     "rules": [
       {
@@ -1157,11 +1165,16 @@
   "filesystem": {
     "pageCacheBytes": 8388608,
     "maxFileBytes": 67108864,
-    "maxLayerDepth": 16
+    "maxLayerDepth": 16,
+    "chunking": {
+      "minBytes": 16384,
+      "averageBytes": 65536,
+      "maxBytes": 262144
+    }
   },
   "workingDirectory": "/workspace",
+  "sandboxIdleStopMs": 600000,
   "projectInstructions": [
-    "/workspace/AGENTS.md",
     "/memory/MEMORY.md"
   ],
   "memory": {
@@ -1228,6 +1241,7 @@
       "kind": "GitHubActions",
       "workflow": "evaluate.yml",
       "artifactHost": "productionresultssa0.blob.core.windows.net",
+      "runListedWithinMs": 1800000,
       "suite": {
         "config": "examples/config.claude.json",
         "layers": [
@@ -1278,5 +1292,147 @@
       "memoryBytes": 67108864,
       "outputBytes": 200000
     }
+  },
+  "images": {
+    "mediaTypes": [
+      "image/png",
+      "image/jpeg",
+      "image/gif",
+      "image/webp"
+    ],
+    "maxBytes": 5000000,
+    "maxPerMessage": 8
+  },
+  "typecheck": {
+    "maxFiles": 400,
+    "maxDiagnostics": 100,
+    "wallMs": 50000,
+    "memoryBytes": 536870912
+  },
+  "turnEndNotice": {
+    "kind": "Bell"
+  },
+  "project": {
+    "turnSnapshots": {
+      "kind": "Interval",
+      "minIntervalMs": 300000
+    },
+    "retention": {
+      "keepRecent": 8,
+      "olderEveryMs": 3600000,
+      "maxBytes": 1073741824
+    },
+    "import": {
+      "maxFiles": 10000,
+      "maxFileBytes": 16777216,
+      "maxTotalBytes": 268435456
+    },
+    "protectedPaths": [
+      {
+        "pattern": "CODEOWNERS",
+        "effect": "ReadOnly",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": ".github/CODEOWNERS",
+        "effect": "ReadOnly",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "docs/CODEOWNERS",
+        "effect": "ReadOnly",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/.env",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/.env.*",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/*.pem",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/*.key",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/id_rsa*",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/.npmrc",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      },
+      {
+        "pattern": "**/.pypirc",
+        "effect": "Hidden",
+        "roles": {
+          "kind": "All"
+        }
+      }
+    ]
+  },
+  "instructionFiles": {
+    "kind": "WalkUp",
+    "names": [
+      "AGENTS.md"
+    ],
+    "root": "/workspace"
+  },
+  "promptTemplates": {
+    "kind": "Directory",
+    "path": "/workspace/prompts"
+  },
+  "observability": {
+    "directory": "signals",
+    "levels": {
+      "cli": "info",
+      "session": "info",
+      "provider": "info",
+      "egress": "info",
+      "relay": "info",
+      "realm": "info",
+      "sandbox": "info",
+      "server": "info",
+      "decisions": "info",
+      "store": "info",
+      "evals": "info",
+      "host": "info"
+    },
+    "signals": {
+      "logs": "on",
+      "traces": "on",
+      "metrics": "on"
+    },
+    "maxFileBytes": 16777216,
+    "maxFiles": 8
   }
 }

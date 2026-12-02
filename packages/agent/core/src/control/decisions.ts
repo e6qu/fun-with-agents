@@ -1,0 +1,330 @@
+// Decision models (3.16, section 27): what a question to one is, what comes
+// back, and how an answer becomes a decision. A decision model returns a
+// probability for each option of a closed question and writes no text. All of
+// this is pure: the shell asks, and these functions say what the answer means.
+//
+// The rule that runs through this file: a decision never widens anything. A
+// hook's "yes" denies or adds context; everything else, and every failure to
+// decide, leaves the agent exactly where it would be without the decision.
+
+import type { Brand, BrandError, HookName, MicroUsd, TokenCount } from '../base/brand.ts';
+import { err, none, ok, some } from '../base/result.ts';
+import type { NonEmptyArray, Option, Result } from '../base/result.ts';
+import type { HookAnswer, HookPoint } from './hooks.ts';
+
+/** A probability: a finite number from 0 to 1. Created only by its parser. */
+export type Probability = Brand<number, 'Probability'>;
+
+function isProbability(value: number): value is Probability {
+  return Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+export const Probability = {
+  is: isProbability,
+  parse(value: number): Result<Probability, BrandError> {
+    return isProbability(value) ? ok(value) : err({ brand: 'Probability', expected: 'a number from 0 to 1', found: String(value) });
+  },
+};
+
+// --- questions and answers ------------------------------------------------------------
+
+export interface ChoiceOption {
+  readonly name: string;
+  readonly description: string;
+}
+
+/** The most options one choice question may have: the service's limit. */
+export const MAX_CHOICE_OPTIONS = 255;
+
+export type DecisionQuestion =
+  /** `yes` and `no` each say what that answer means, in words. */
+  | { readonly kind: 'YesNo'; readonly instructions: string; readonly yes: string; readonly no: string }
+  | { readonly kind: 'Choice'; readonly instructions: string; readonly options: NonEmptyArray<ChoiceOption> };
+
+export interface OptionProbability {
+  readonly option: string;
+  readonly probability: Probability;
+}
+
+/** A probability for each option of the question asked, and for no other. */
+export type DecisionAnswer =
+  /** The probability of "yes"; that of "no" is the rest. */
+  | { readonly kind: 'YesNo'; readonly yes: Probability }
+  | { readonly kind: 'Choice'; readonly probabilities: NonEmptyArray<OptionProbability> };
+
+export interface NamedQuestion {
+  readonly name: string;
+  readonly question: DecisionQuestion;
+}
+
+/** One request: every question is answered independently against the same state. */
+export interface DecisionRequest {
+  readonly state: string;
+  readonly questions: NonEmptyArray<NamedQuestion>;
+}
+
+export interface DecisionUsage {
+  readonly inputTokens: TokenCount;
+  readonly outputTokens: TokenCount;
+}
+
+export interface NamedAnswer {
+  readonly name: string;
+  readonly answer: DecisionAnswer;
+}
+
+export interface DecisionReply {
+  readonly answers: readonly NamedAnswer[];
+  readonly usage: DecisionUsage;
+}
+
+/** Why a decision service gave no usable answer. None of these is ever turned into an answer. */
+export type DecisionFailure =
+  /** The service answered with an error status. */
+  | { readonly kind: 'Status'; readonly status: number; readonly detail: string }
+  /** The egress proxy refused the request. */
+  | { readonly kind: 'Denied'; readonly detail: string }
+  | { readonly kind: 'Transport'; readonly detail: string }
+  /** The answer does not parse, or is not an answer to what was asked. */
+  | { readonly kind: 'Malformed'; readonly detail: string }
+  /** The answer names another model than the configured one. */
+  | { readonly kind: 'WrongModel'; readonly asked: string; readonly answered: string }
+  | { readonly kind: 'TimedOut' };
+
+/** The two statuses that say "later": the only failures that are tried again. */
+export function decisionRetryable(failure: DecisionFailure): boolean {
+  return failure.kind === 'Status' && (failure.status === 429 || failure.status === 529);
+}
+
+export function describeDecisionFailure(failure: DecisionFailure): string {
+  switch (failure.kind) {
+    case 'Status':
+      return `the decision service answered ${failure.status}: ${failure.detail}`;
+    case 'Denied':
+      return `the request to the decision service was refused: ${failure.detail}`;
+    case 'Transport':
+      return `the decision service could not be reached: ${failure.detail}`;
+    case 'Malformed':
+      return `the decision service's answer is not an answer to what was asked: ${failure.detail}`;
+    case 'WrongModel':
+      return `the decision service answered as model "${failure.answered}", and "${failure.asked}" was asked`;
+    case 'TimedOut':
+      return 'the decision service did not answer in time';
+  }
+}
+
+/** Price per million tokens, in millionths of a US dollar, as stated in configuration. */
+export interface DecisionPricing {
+  readonly inputPerMillion: MicroUsd;
+  readonly outputPerMillion: MicroUsd;
+}
+
+/** What one answer cost, from the usage the service reported and the configured price. */
+export function decisionCost(usage: DecisionUsage, pricing: DecisionPricing): number {
+  return Math.ceil((usage.inputTokens * pricing.inputPerMillion + usage.outputTokens * pricing.outputPerMillion) / 1_000_000);
+}
+
+// --- thresholds -----------------------------------------------------------------------
+
+/** "Yes" is decided at `yesAtLeast` or above, "no" at `noAtMost` or below, and nothing in between. */
+export interface YesNoThresholds {
+  readonly yesAtLeast: Probability;
+  readonly noAtMost: Probability;
+}
+
+/** An option is decided when it is the most probable, at `minProbability` or above, and leads the next by `minMargin` or more. */
+export interface ChoiceThresholds {
+  readonly minProbability: Probability;
+  readonly minMargin: Probability;
+}
+
+/** What is wrong with a pair of thresholds, if anything: the two must leave no probability that is both "yes" and "no". */
+export function yesNoThresholdsProblem(thresholds: YesNoThresholds): Option<string> {
+  return thresholds.noAtMost < thresholds.yesAtLeast ? none : some(`noAtMost (${thresholds.noAtMost}) must be below yesAtLeast (${thresholds.yesAtLeast})`);
+}
+
+export type YesNoDecision =
+  | { readonly kind: 'Decided'; readonly answer: 'Yes' | 'No'; readonly probability: number; readonly margin: number }
+  | { readonly kind: 'Undecided'; readonly probability: number; readonly margin: number };
+
+/** `probability` is that of the more probable answer; `margin` is its lead over the other. */
+export function decideYesNo(yes: Probability, thresholds: YesNoThresholds): YesNoDecision {
+  const probability = Math.max(yes, 1 - yes);
+  const margin = Math.abs(2 * yes - 1);
+  if (yes >= thresholds.yesAtLeast) return { kind: 'Decided', answer: 'Yes', probability, margin };
+  if (yes <= thresholds.noAtMost) return { kind: 'Decided', answer: 'No', probability, margin };
+  return { kind: 'Undecided', probability, margin };
+}
+
+export type ChoiceDecision =
+  | { readonly kind: 'Decided'; readonly option: string; readonly probability: number; readonly margin: number }
+  | { readonly kind: 'Undecided'; readonly probability: number; readonly margin: number };
+
+/** A tie for first place has no margin, so it is never decided unless `minMargin` is 0, and then the option named first wins. */
+export function decideChoice(probabilities: NonEmptyArray<OptionProbability>, thresholds: ChoiceThresholds): ChoiceDecision {
+  let top = probabilities[0];
+  for (const entry of probabilities) if (entry.probability > top.probability) top = entry;
+  let second = 0;
+  for (const entry of probabilities) if (entry !== top && entry.probability > second) second = entry.probability;
+  const margin = top.probability - second;
+  if (top.probability >= thresholds.minProbability && margin >= thresholds.minMargin) return { kind: 'Decided', option: top.option, probability: top.probability, margin };
+  return { kind: 'Undecided', probability: top.probability, margin };
+}
+
+/**
+ * Checks what came back for one choice question against what was asked: every
+ * option asked has a probability, no other option has one, none twice. The
+ * probabilities are in the order of the question.
+ */
+export function choiceAnswer(options: NonEmptyArray<ChoiceOption>, given: readonly OptionProbability[]): Result<DecisionAnswer, string> {
+  for (const entry of given) {
+    if (!options.some((option) => option.name === entry.option)) return err(`it gives a probability for "${entry.option}", which was not an option`);
+    if (given.filter((other) => other.option === entry.option).length > 1) return err(`it gives a probability for "${entry.option}" twice`);
+  }
+  const [first, ...rest] = options;
+  const find = (option: ChoiceOption): OptionProbability | undefined => given.find((entry) => entry.option === option.name);
+  const head = find(first);
+  if (head === undefined) return err(`it gives no probability for the option "${first.name}"`);
+  const tail: OptionProbability[] = [];
+  for (const option of rest) {
+    const found = find(option);
+    if (found === undefined) return err(`it gives no probability for the option "${option.name}"`);
+    tail.push(found);
+  }
+  return ok({ kind: 'Choice', probabilities: [head, ...tail] });
+}
+
+// --- decision points --------------------------------------------------------------------
+
+/**
+ * Whether an answer is acted on. In `Shadow` the question is asked and the
+ * answer recorded, and the agent does exactly what it would have done without
+ * it. In `Act` the answer is followed, and `whenUnavailable` says what happens
+ * when there is none: the agent goes on as if undecided, or the turn stops.
+ */
+export type DecisionMode = { readonly kind: 'Shadow' } | { readonly kind: 'Act'; readonly whenUnavailable: 'Undecided' | 'Stop' };
+
+/** What a decision hook's "yes" does. There is nothing else it can do. */
+export type DecisionHookEffect = { readonly kind: 'Deny'; readonly reason: string } | { readonly kind: 'AddContext'; readonly text: string };
+
+/** The hook points a decision may attach to, and no others. */
+export const DECISION_HOOK_POINTS: NonEmptyArray<HookPoint> = ['BeforeToolCall', 'BeforeSpawn', 'BeforeStop', 'AfterToolCall', 'AfterModelCall'];
+
+/** At the three points before an action "yes" denies; at the two after one it adds context. */
+export function decisionEffectAt(point: HookPoint): 'Deny' | 'AddContext' | 'NotADecisionPoint' {
+  switch (point) {
+    case 'BeforeToolCall':
+    case 'BeforeSpawn':
+    case 'BeforeStop':
+      return 'Deny';
+    case 'AfterToolCall':
+    case 'AfterModelCall':
+      return 'AddContext';
+    case 'SessionStart':
+    case 'BeforeModelCall':
+    case 'BeforeEgress':
+    case 'AfterEgress':
+    case 'BeforeCompaction':
+    case 'OnLoopDetected':
+    // The points of 26.4 are not decision points: 27.4 puts a question only where it saves a model's work.
+    case 'UserPromptSubmit':
+    case 'SubagentStop':
+    case 'SessionEnd':
+    case 'AfterCompaction':
+    case 'Notification':
+      return 'NotADecisionPoint';
+  }
+}
+
+/** Where a decision was asked for. */
+export type DecisionUse =
+  | { readonly kind: 'Hook'; readonly hook: HookName; readonly point: HookPoint; readonly onYes: 'Deny' | 'AddContext' }
+  /** A model-judged acceptance check, put to the decision model before the judge (27.5). */
+  | { readonly kind: 'Judge'; readonly check: string };
+
+export type DecisionOutcome =
+  | { readonly kind: 'Decided'; readonly answer: 'Yes' | 'No'; readonly yes: Probability }
+  | {
+      readonly kind: 'Undecided';
+      readonly why:
+        | { readonly kind: 'BetweenThresholds'; readonly yes: Probability }
+        /** The state was larger than the limit. It is never cut to fit, and nothing was sent. */
+        | { readonly kind: 'StateTooLarge'; readonly bytes: number; readonly limit: number };
+    }
+  /** No usable answer came back. `retried` is how many times the identical request was repeated. */
+  | { readonly kind: 'Unavailable'; readonly failure: DecisionFailure; readonly retried: number };
+
+/** Everything recorded about one decision: enough to fit thresholds again from the log alone. */
+export interface DecisionRecord {
+  readonly use: DecisionUse;
+  readonly mode: DecisionMode;
+  readonly thresholds: YesNoThresholds;
+  readonly outcome: DecisionOutcome;
+  readonly usage: DecisionUsage;
+  readonly cost: MicroUsd;
+  readonly elapsedMs: number;
+}
+
+export function outcomeOf(yes: Probability, thresholds: YesNoThresholds): DecisionOutcome {
+  const decision = decideYesNo(yes, thresholds);
+  return decision.kind === 'Decided' ? { kind: 'Decided', answer: decision.answer, yes } : { kind: 'Undecided', why: { kind: 'BetweenThresholds', yes } };
+}
+
+/** Whether the turn stops because the answer was needed and there was none. Never in shadow mode. */
+export function stopsForLackOfAnswer(mode: DecisionMode, outcome: DecisionOutcome): boolean {
+  return outcome.kind === 'Unavailable' && mode.kind === 'Act' && mode.whenUnavailable === 'Stop';
+}
+
+/**
+ * What an answer would do at a hook if it were acted on: the hook's effect on a
+ * decided "yes", and nothing otherwise. The same in both modes, so a shadow
+ * record says what `Act` would have done.
+ */
+export function hookEffectOf(outcome: DecisionOutcome, onYes: 'Deny' | 'AddContext'): 'Deny' | 'AddContext' | 'Nothing' {
+  return outcome.kind === 'Decided' && outcome.answer === 'Yes' ? onYes : 'Nothing';
+}
+
+/**
+ * The verdict of a decision hook (27.4). Only a decided "yes" in `Act` mode
+ * does anything, and what it does is deny or add context. A decided "no",
+ * `Undecided` and shadow mode are all `Allow`: the same as no hook.
+ */
+export function decisionHookAnswer(mode: DecisionMode, outcome: DecisionOutcome, onYes: DecisionHookEffect): HookAnswer {
+  if (stopsForLackOfAnswer(mode, outcome) && outcome.kind === 'Unavailable') {
+    return { kind: 'Unavailable', detail: `${describeDecisionFailure(outcome.failure)}; this hook's whenUnavailable is "Stop"` };
+  }
+  if (mode.kind === 'Act' && outcome.kind === 'Decided' && outcome.answer === 'Yes') {
+    return { kind: 'Verdict', verdict: onYes.kind === 'Deny' ? { kind: 'Deny', reason: onYes.reason } : { kind: 'AddContext', text: onYes.text } };
+  }
+  return { kind: 'Verdict', verdict: { kind: 'Allow' } };
+}
+
+/** What a decision means for a judged acceptance check (27.5). `AskJudge`: the judge model decides, as without a decision model. */
+export type JudgeStep =
+  | { readonly kind: 'Pass'; readonly reason: string }
+  | { readonly kind: 'Fail'; readonly reason: string }
+  | { readonly kind: 'AskJudge' };
+
+function shown(probability: number): string {
+  return probability.toFixed(3);
+}
+
+export function judgeStep(record: DecisionRecord): JudgeStep {
+  const { mode, outcome, thresholds } = record;
+  if (mode.kind === 'Shadow') return { kind: 'AskJudge' };
+  switch (outcome.kind) {
+    case 'Decided':
+      return outcome.answer === 'Yes'
+        ? { kind: 'Pass', reason: `decided by the decision model, not the judge: the probability that the criterion is met is ${shown(outcome.yes)}, at or above passAtLeast ${shown(thresholds.yesAtLeast)}` }
+        : { kind: 'Fail', reason: `decided by the decision model, not the judge: the probability that the criterion is met is ${shown(outcome.yes)}, at or below failAtMost ${shown(thresholds.noAtMost)}` };
+    case 'Undecided':
+      return { kind: 'AskJudge' };
+    case 'Unavailable':
+      return mode.whenUnavailable === 'Stop'
+        ? { kind: 'Fail', reason: `not judged: ${describeDecisionFailure(outcome.failure)}, and acceptanceJudge.decideFirst says the task stops then` }
+        : { kind: 'AskJudge' };
+  }
+}
+
+/** Whether a decision was asked for alongside an effect, and what came of it. */
+export type DecisionReport = { readonly kind: 'NoDecision' } | { readonly kind: 'Asked'; readonly record: DecisionRecord };

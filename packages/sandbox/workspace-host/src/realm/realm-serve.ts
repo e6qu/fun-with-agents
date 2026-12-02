@@ -1,0 +1,180 @@
+// What a workspace realm does once it is open, on every host (7.3): it answers
+// the agent's requests against the filesystem and the executors. The host
+// around it differs: a child process reading lines on Node and Deno, a Worker
+// on the sandbox origin in the browser. Nothing here reads a file, a clock
+// other than the host's, or the network.
+
+import { octetPayload } from '@fwa/core';
+import type { Option, WorkspacePath } from '@fwa/core';
+import { parseJson } from '@fwa/codec';
+import type { PythonAssets } from '@fwa/python';
+import { realmRequest } from '@fwa/ports';
+import type { RealmMessageBody, RealmRequest } from '@fwa/ports';
+import type { WasmModule } from '@fwa/wasm-tools';
+import { ProcessRunner } from './process-runner.ts';
+import type { ProcessRunnerOptions } from './process-runner.ts';
+import { unpackWheel } from './wheels.ts';
+import { handleGit } from './git.ts';
+import type { WorkspaceFs } from '../fs/workspace-fs.ts';
+
+export interface RealmServeOptions {
+  readonly fs: WorkspaceFs;
+  /** Absent where the realm cannot run WebAssembly (a component under wasmtime). */
+  readonly quickjs: Option<WasmModule>;
+  readonly python: Option<PythonAssets>;
+  /** The WASI tools `run_command` may run, by command name. The host has checked each against its pin (S8). */
+  readonly wasiTools: ReadonlyMap<string, Uint8Array>;
+  readonly sitePackages: WorkspacePath;
+  readonly workspaceMount: WorkspacePath;
+  readonly typescriptCompiler: Option<() => string>;
+  readonly typescriptLibrary: Option<(fileName: string) => Option<string>>;
+  readonly stripTypes: ProcessRunnerOptions['stripTypes'];
+  readonly stackBytes: number;
+  /** Sends one message to the agent. Request 0 is the realm itself. */
+  readonly send: (id: number, body: RealmMessageBody) => void;
+  /** Ends the realm at once, as a kill would: what was not committed is gone (K1). Nothing is handled after it. */
+  readonly end: () => void;
+}
+
+/**
+ * Makes the type remover a program needs from one that removes the types of a
+ * whole module, keeping every character's position.
+ */
+export function programStripper(strip: (source: string) => string): ProcessRunnerOptions['stripTypes'] {
+  return (code) => {
+    // A program is the body of an async function, so `return` and `await` are legal at its top level.
+    // It is wrapped to be parsed as one, and stripping keeps every character's position, so the wrapper is cut off again.
+    const head = 'async function program() {\n';
+    const tail = '\n}';
+    try {
+      const stripped = strip(`${head}${code}${tail}`);
+      return { ok: true, code: stripped.slice(head.length, stripped.length - tail.length) };
+    } catch (cause) {
+      return { ok: false, message: cause instanceof Error ? cause.message : 'the code could not be parsed' };
+    }
+  };
+}
+
+/** Starts serving. What is returned takes each request the agent sends, as its encoded text. */
+export function serveRealm(options: RealmServeOptions): (line: string) => void {
+  const { fs, send } = options;
+  const sitePackages = options.sitePackages;
+  /** The request each running program belongs to, so its host calls carry that request's id. */
+  const requestOf = new Map<string, number>();
+  const runner = new ProcessRunner({
+    fs,
+    quickjs: options.quickjs,
+    python: options.python,
+    wasiTools: options.wasiTools,
+    sitePackages,
+    workspaceMount: options.workspaceMount,
+    typescriptCompiler: options.typescriptCompiler,
+    typescriptLibrary: options.typescriptLibrary,
+    stripTypes: options.stripTypes,
+    now: () => Date.now(),
+    after: (delayMs, fire) => {
+      const handle = setTimeout(fire, delayMs);
+      return () => clearTimeout(handle);
+    },
+    started: (execution) => {
+      const id = requestOf.get(execution);
+      if (id !== undefined) send(id, { kind: 'Started' });
+    },
+    hostCall: (execution, index, tool, args) => {
+      const id = requestOf.get(execution);
+      if (id !== undefined) send(id, { kind: 'HostCall', index, tool, args });
+    },
+    stackBytes: options.stackBytes,
+  });
+
+  const handle = (request: RealmRequest): void => {
+    const body = request.body;
+    switch (body.kind) {
+      case 'Fs':
+        send(request.id, { kind: 'FsDone', reply: fs.handle(body.request) });
+        return;
+      case 'SharedTree': {
+        const done = fs.handleShared(body.request);
+        send(request.id, { kind: 'SharedTreeDone', reply: done.reply, undone: done.undone });
+        return;
+      }
+      case 'Exec': {
+        const execution = body.request.execution;
+        requestOf.set(execution, request.id);
+        runner.run(body.request, body.prelude).then(
+          (done) => {
+            requestOf.delete(execution);
+            send(request.id, {
+              kind: 'ProcessDone',
+              end: done.end,
+              stdout: octetPayload(done.stdout),
+              stderr: octetPayload(done.stderr),
+              value: done.value.kind === 'Some' ? { kind: 'Returned', json: done.value.value } : { kind: 'NoValue' },
+              changes: done.changes,
+            });
+          },
+          (cause: unknown) => {
+            requestOf.delete(execution);
+            send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the process runner failed' });
+          },
+        );
+        return;
+      }
+      case 'HostReturn':
+        runner.hostReturn(body.execution, body.index, body.order, body.result);
+        send(request.id, { kind: 'Done' });
+        return;
+      case 'Kill':
+        runner.kill(body.execution);
+        send(request.id, { kind: 'Done' });
+        return;
+      case 'InstallWheel':
+        // In a turn of its own: unpacking waits on the inflater between files, and no program may run on the half-written layer then.
+        runner.inTurn(() => unpackWheel(fs, sitePackages, { layer: body.layer, fileName: body.fileName, sha256: body.sha256, target: body.target, wheel: body.wheel.bytes })).then(
+          (reply) => send(request.id, { kind: 'WheelDone', reply }),
+          (cause: unknown) => send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the wheel could not be unpacked' }),
+        );
+        return;
+      case 'Git':
+        // Synchronous: no other request is handled until this one has committed or changed nothing.
+        try {
+          send(request.id, { kind: 'GitDone', reply: handleGit(fs, body.request) });
+        } catch (cause) {
+          // A refusal is a reply; an exception is a bug, and may have left part of a directory written and not
+          // committed. Crash-only (K1): the realm ends, and with it everything that was not committed.
+          send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the git request failed' });
+          options.end();
+        }
+        return;
+      // The host's own requests (design 16, X2). One that cannot be done throws, which is answered as a fault.
+      case 'StageMounts':
+        fs.stageMounts(body.mounts);
+        send(request.id, { kind: 'Done' });
+        return;
+      case 'StageFiles':
+        fs.stageFiles(body.pieces.map((piece) => ({ path: piece.path, offset: piece.offset, bytes: piece.content.bytes, end: piece.end })));
+        send(request.id, { kind: 'Done' });
+        return;
+      case 'CommitMounts':
+        fs.commitMounts();
+        send(request.id, { kind: 'Done' });
+        return;
+      case 'MountOverlays':
+        send(request.id, { kind: 'Overlays', paths: fs.mountOverlays(body.mounts, body.limit) });
+        return;
+    }
+  };
+
+  return (line) => {
+    const request = parseJson(realmRequest, line);
+    if (!request.ok) {
+      send(0, { kind: 'Fault', detail: `request: ${request.error.path}: expected ${request.error.expected}` });
+      return;
+    }
+    try {
+      handle(request.value);
+    } catch (cause) {
+      send(request.value.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the realm failed' });
+    }
+  };
+}

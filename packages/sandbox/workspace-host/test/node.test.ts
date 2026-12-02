@@ -1,0 +1,314 @@
+// Runs the conformance suite against the Node backend, and checks S4 against
+// a real process kill.
+
+import { spawnSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+
+import { Count, hashBytes, LayerId, Millis, textPayload, utf8Decode, WorkspacePath } from '@fwa/core';
+import type { BlockStore } from '../src/index.ts';
+import { conformanceCases, WorkspaceFs } from '../src/index.ts';
+import { openNodeBlockStore } from '../src/fs/node-store.ts';
+
+const directories: string[] = [];
+
+function freshDatabase(): string {
+  const directory = mkdtempSync(join(tmpdir(), 'fwa-workspace-'));
+  directories.push(directory);
+  return join(directory, 'workspace.db');
+}
+
+after(() => {
+  for (const directory of directories) rmSync(directory, { recursive: true, force: true });
+});
+
+const cases = conformanceCases(() => {
+  const file = freshDatabase();
+  return { store: openNodeBlockStore(file), reopen: () => openNodeBlockStore(file) };
+});
+
+for (const { name, run } of cases) test(name, run);
+
+test('there is no in-memory mode', () => {
+  assert.throws(() => openNodeBlockStore(':memory:'), /no in-memory mode/);
+  assert.throws(() => openNodeBlockStore(''), /no in-memory mode/);
+  assert.throws(() => openNodeBlockStore('file::memory:?cache=shared'), /no in-memory mode/);
+});
+
+test('opening fails when the database cannot be a file', () => {
+  assert.throws(() => openNodeBlockStore(join(freshDatabase(), 'missing-directory', 'workspace.db')));
+});
+
+test('a transaction that rolls back or throws leaves nothing behind', () => {
+  const store = openNodeBlockStore(freshDatabase());
+  store.exec('CREATE TABLE t (v INTEGER)');
+  const insert = store.prepare('INSERT INTO t (v) VALUES (?)');
+  const count = (): unknown => {
+    const row = store.prepare('SELECT COUNT(*) FROM t').get([]);
+    return row.kind === 'Some' ? row.value[0] : undefined;
+  };
+  assert.equal(insert.run([1]), 1);
+  const rolledBack = store.transaction(() => {
+    insert.run([2]);
+    return { kind: 'Rollback', value: 'undone' };
+  });
+  assert.equal(rolledBack, 'undone');
+  assert.throws(() =>
+    store.transaction(() => {
+      insert.run([3]);
+      throw new Error('boom');
+    }),
+  );
+  store.transaction(() => {
+    insert.run([4]);
+    return { kind: 'Commit', value: true };
+  });
+  assert.throws(
+    () =>
+      store.transaction(() => {
+        store.transaction(() => ({ kind: 'Commit', value: 1 }));
+        return { kind: 'Commit', value: 1 };
+      }),
+    /do not nest/,
+  );
+  assert.equal(count(), 2);
+  store.commit();
+  assert.equal(count(), 2);
+});
+
+function options(store: BlockStore) {
+  let layers = 100;
+  let clock = 1_800_000_000_000;
+  return {
+    store,
+    now: () => {
+      clock += 1;
+      if (Millis.is(clock)) return clock;
+      throw new Error('clock out of range');
+    },
+    newLayerId: () => {
+      layers += 1;
+      const id = `K${layers}`;
+      if (LayerId.is(id)) return id;
+      throw new Error('bad layer id');
+    },
+    pageCacheBytes: 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    maxLayerDepth: 8,
+    chunking: { minBytes: 16_384, averageBytes: 65_536, maxBytes: 262_144 },
+  };
+}
+
+function path(text: string): WorkspacePath {
+  if (WorkspacePath.is(text)) return text;
+  throw new Error(`not a path: ${text}`);
+}
+
+test('S4: a process killed with SIGKILL loses nothing it committed', () => {
+  const file = freshDatabase();
+  const child = spawnSync(process.execPath, [join(import.meta.dirname, 'killed-writer.ts'), file], {
+    encoding: 'utf8',
+  });
+  assert.equal(child.signal, 'SIGKILL', child.stderr);
+  const root = child.stdout.trim();
+  assert.ok(LayerId.is(root), `the child reported its root layer, got "${child.stdout}"`);
+
+  const fs = WorkspaceFs.open(options(openNodeBlockStore(file)));
+  const read = (name: string) => fs.handle({ kind: 'Read', layer: root, path: path(name), range: { kind: 'Whole' } });
+
+  const committed = read('/committed.txt');
+  assert.equal(committed.kind, 'ReadDone');
+  if (committed.kind === 'ReadDone') assert.deepEqual(utf8Decode(committed.content.bytes), { kind: 'Text', text: 'kept' });
+
+  const large = fs.view(root).read(path('/large.bin'), 0, 4 * 1024 * 1024);
+  assert.ok(large.ok);
+  if (large.ok) {
+    assert.equal(large.value.length, 3 * 1024 * 1024);
+    assert.ok(large.value.every((byte, index) => byte === (index * 7 + (index >>> 9)) % 256));
+  }
+
+  // Written after the last commit: gone as a whole, and the database is consistent without it.
+  const uncommitted = read('/uncommitted.txt');
+  assert.equal(uncommitted.kind, 'FsFailed');
+  if (uncommitted.kind === 'FsFailed') assert.equal(uncommitted.error.kind, 'NotFound');
+  const depth = 9;
+  assert.ok(Count.is(depth));
+  const listed = fs.handle({ kind: 'List', layer: root, path: path('/'), depth });
+  assert.equal(listed.kind, 'Listed');
+  if (listed.kind === 'Listed') {
+    assert.deepEqual(listed.entries.map((entry) => entry.path), ['/committed.txt', '/large.bin']);
+  }
+});
+
+/** One number a query of the store answers. */
+function scalar(store: BlockStore, sql: string, params: readonly (string | number)[] = []): unknown {
+  const row = store.prepare(sql).get(params);
+  return row.kind === 'Some' ? row.value[0] : undefined;
+}
+
+/** Bytes of the chunks of `after` that `before` does not hold, cut as layout 3 cut every file: 256 KiB at a time. */
+function fixedChunkBytes(before: Uint8Array, after: Uint8Array): number {
+  const FIXED = 256 * 1024;
+  const pieces = (bytes: Uint8Array): Map<string, number> => {
+    const out = new Map<string, number>();
+    for (let start = 0; start < bytes.length; start += FIXED) {
+      const piece = bytes.subarray(start, Math.min(bytes.length, start + FIXED));
+      out.set(hashBytes(piece), piece.length);
+    }
+    return out;
+  };
+  const held = pieces(before);
+  let bytes = 0;
+  for (const [hash, length] of pieces(after)) if (!held.has(hash)) bytes += length;
+  return bytes;
+}
+
+test('6.2: a one-line edit in the middle of a file costs a snapshot a few chunks, where fixed 256 KiB chunks cost everything after the edit', (t) => {
+  for (const kib of [1024, 4096]) {
+    const store = openNodeBlockStore(freshDatabase());
+    const { fs, root } = WorkspaceFs.create(options(store));
+    let text = '';
+    for (let line = 0; text.length < kib * 1024; line++) text += `line ${line}: the quick brown fox jumps over the lazy dog ${line * 7919}\n`;
+    text = text.slice(0, kib * 1024);
+    const middle = text.indexOf('\n', text.length / 2) + 1;
+    const end = text.indexOf('\n', middle) + 1;
+    const edited = `${text.slice(0, middle)}an edited line, longer than the one it replaces\n${text.slice(end)}`;
+    const put = (layer: LayerId, content: string): void => {
+      assert.equal(fs.handle({ kind: 'Write', layer, path: path('/big.txt'), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } }).kind, 'Written');
+    };
+    const snapshot = (layer: LayerId, key: string): { sealed: LayerId; opened: LayerId } => {
+      const reply = fs.handle({ kind: 'Snapshot', layer, label: key, key });
+      assert.equal(reply.kind, 'Snapshotted');
+      if (reply.kind !== 'Snapshotted') throw new Error('no snapshot');
+      return reply;
+    };
+    put(root, text);
+    const first = snapshot(root, 'first');
+    put(first.opened, edited);
+    const second = snapshot(first.opened, 'second');
+    const described = fs.handle({ kind: 'DescribeSnapshots', layers: [first.sealed, second.sealed] });
+    assert.equal(described.kind, 'SnapshotsDescribed');
+    if (described.kind !== 'SnapshotsDescribed') return;
+    const [whole, edit] = described.snapshots.map((snapshot) => (snapshot.state.kind === 'Held' ? snapshot.state.bytes : -1));
+    const fixed = fixedChunkBytes(new TextEncoder().encode(text), new TextEncoder().encode(edited));
+    assert.equal(whole, kib * 1024, 'the first snapshot holds the whole file');
+    assert.ok(edit !== undefined && edit > 0 && edit <= 3 * 262_144, `the edit holds at most a few chunks, held ${edit}`);
+    assert.ok(edit < fixed, `content-defined chunks (${edit}) hold less than fixed ones (${fixed})`);
+    t.diagnostic(`${kib} KiB file, one line edited in the middle: ${edit} bytes of new chunks with content-defined chunking, ${fixed} with fixed 256 KiB chunks`);
+  }
+});
+
+for (const step of ['taken', 'merging', 'recorded', 'committed'] as const) {
+  test(`6.3, S4: a compaction killed at step "${step}" is done once, whole, when the snapshot is asked for again`, () => {
+    const file = freshDatabase();
+    const child = spawnSync(process.execPath, [join(import.meta.dirname, 'killed-compaction.ts'), file, step], { encoding: 'utf8' });
+    assert.equal(child.signal, 'SIGKILL', child.stderr);
+    const [setup, answered] = child.stdout.trim().split('\n');
+    assert.ok(setup !== undefined);
+    const built: { layer: string; sealed: string[] } = JSON.parse(setup);
+    const layer = built.layer;
+    assert.ok(LayerId.is(layer));
+    // Only a compaction killed after its commit answered before it died.
+    assert.equal(answered !== undefined, step === 'committed');
+
+    const store = openNodeBlockStore(file);
+    const fs = WorkspaceFs.open({ ...options(store), maxLayerDepth: 16 });
+    const retention = { keepRecent: 1, olderEveryMs: 1_000_000_000, maxBytes: 1_000_000_000 };
+    const reply = fs.handle({ kind: 'SnapshotRetained', layer, label: 'turn 6', key: 'turn-6', retention });
+    assert.equal(reply.kind, 'Snapshotted');
+    if (reply.kind !== 'Snapshotted') return;
+    if (answered !== undefined) assert.deepEqual(JSON.parse(answered), reply, 'asked again, the same answer');
+    // Asked a third time, nothing more is merged.
+    assert.deepEqual(fs.handle({ kind: 'SnapshotRetained', layer, label: 'turn 6', key: 'turn-6', retention }), reply);
+
+    const ids = [...built.sealed, reply.sealed].filter((id): id is LayerId => LayerId.is(id));
+    const described = fs.handle({ kind: 'DescribeSnapshots', layers: ids });
+    assert.equal(described.kind, 'SnapshotsDescribed');
+    if (described.kind === 'SnapshotsDescribed') {
+      assert.deepEqual(
+        described.snapshots.map((snapshot) => snapshot.state.kind),
+        ['Held', 'Held', 'Compacted', 'Compacted', 'Compacted', 'Compacted', 'Held'],
+        'the base, the oldest older snapshot and the newest are kept',
+      );
+    }
+    assert.equal(scalar(store, 'SELECT COUNT(*) FROM compactions WHERE key = ?', ['turn-6:compact']), 1, 'one record of the compaction');
+    assert.equal(scalar(store, 'SELECT merged FROM compactions WHERE key = ?', ['turn-6:compact']), 4, 'four snapshots merged, once');
+    for (let turn = 0; turn < 7; turn++) {
+      const read = fs.handle({ kind: 'Read', layer: reply.opened, path: path(`/f${turn}`), range: { kind: 'Whole' } });
+      assert.equal(read.kind, 'ReadDone');
+      if (read.kind === 'ReadDone') assert.deepEqual(utf8Decode(read.content.bytes), { kind: 'Text', text: `v${turn}` });
+    }
+    assert.equal(scalar(store, 'SELECT COUNT(*) FROM chunks WHERE refcount <> (SELECT COUNT(*) FROM file_chunks WHERE file_chunks.hash = chunks.hash)'), 0, 'refcounts agree');
+    assert.equal(scalar(store, 'SELECT COUNT(*) FROM file_chunks WHERE hash NOT IN (SELECT hash FROM chunks)'), 0, 'no reference without a chunk');
+  });
+}
+
+test('a snapshot of a shared working tree keeps the tree under its own id, and what it sealed under a new one (section 28)', () => {
+  const store = openNodeBlockStore(freshDatabase());
+  const { fs, root: tree } = WorkspaceFs.create(options(store));
+  const write = (content: string): void => {
+    const reply = fs.handle({ kind: 'Write', layer: tree, path: path('/a.txt'), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
+    assert.equal(reply.kind, 'Written');
+  };
+  const read = (layer: LayerId): string => {
+    const reply = fs.handle({ kind: 'Read', layer, path: path('/a.txt'), range: { kind: 'Whole' } });
+    assert.ok(reply.kind === 'ReadDone', `read answered ${reply.kind}`);
+    const decoded = utf8Decode(reply.content.bytes);
+    return decoded.kind === 'Text' ? decoded.text : '';
+  };
+  write('one');
+  const snapshot = fs.handleShared({ kind: 'Snapshot', layer: tree, label: 'before', key: 's1-k1' });
+  assert.ok(snapshot.reply.kind === 'Snapshotted', `answered ${snapshot.reply.kind}`);
+  assert.equal(snapshot.reply.opened, tree, 'the tree keeps its id');
+  const sealed = snapshot.reply.sealed;
+  assert.notEqual(sealed, tree);
+  write('two');
+  assert.equal(read(tree), 'two');
+  assert.equal(read(sealed), 'one', 'the snapshot holds what the tree held');
+  // A subagent forks from the snapshot as it would from any sealed layer.
+  assert.equal(fs.handle({ kind: 'Fork', base: sealed, label: 'child', key: 's1-k2' }).kind, 'Forked');
+  // Asked again under its key, the snapshot is answered as before and not taken again.
+  assert.deepEqual(fs.handleShared({ kind: 'Snapshot', layer: tree, label: 'before', key: 's1-k1' }).reply, snapshot.reply);
+  assert.equal(read(tree), 'two');
+  assert.throws(() => fs.handleShared({ kind: 'Seal', layer: tree }), /not an operation on a shared working tree/);
+});
+
+test('a rewind of a shared working tree restores it under its own id although another session forked in between (section 28)', () => {
+  const store = openNodeBlockStore(freshDatabase());
+  const { fs, root: tree } = WorkspaceFs.create(options(store));
+  const write = (layer: LayerId, file: string, content: string): void => {
+    const reply = fs.handle({ kind: 'Write', layer, path: path(file), content: textPayload(content), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
+    assert.equal(reply.kind, 'Written');
+  };
+  const exists = (layer: LayerId, file: string): boolean => fs.handle({ kind: 'Stat', layer, path: path(file) }).kind === 'Statted';
+  write(tree, '/kept.txt', 'kept');
+  const first = fs.handleShared({ kind: 'Snapshot', layer: tree, label: 'first', key: 's1-a' }).reply;
+  assert.ok(first.kind === 'Snapshotted');
+  write(tree, '/later.txt', 'later');
+  const second = fs.handleShared({ kind: 'Snapshot', layer: tree, label: 'second', key: 's2-a' }).reply;
+  assert.ok(second.kind === 'Snapshotted');
+  // Another session's subagent works in a fork of the second snapshot.
+  const fork = fs.handle({ kind: 'Fork', base: second.sealed, label: 'child', key: 's2-b' });
+  assert.ok(fork.kind === 'Forked');
+  write(fork.opened, '/child.txt', 'child');
+  write(tree, '/latest.txt', 'latest');
+  // The ordinary rewind refuses, since a layer it would drop has a fork of its own.
+  assert.equal(fs.handle({ kind: 'Rewind', layer: tree, to: first.sealed, key: 's1-plain' }).kind, 'FsFailed');
+
+  const rewound = fs.handleShared({ kind: 'Rewind', layer: tree, to: first.sealed, key: 's1-b' });
+  assert.ok(rewound.reply.kind === 'Rewound', `answered ${rewound.reply.kind}`);
+  assert.equal(rewound.reply.opened, tree, 'the tree keeps its id');
+  assert.deepEqual([...rewound.undone.paths].sort(), ['/later.txt', '/latest.txt']);
+  assert.equal(rewound.undone.total, 2);
+  // Asked again under its key (O4), as after a reply that was lost: answered the same, with what it changed back.
+  assert.deepEqual(fs.handleShared({ kind: 'Rewind', layer: tree, to: first.sealed, key: 's1-b' }), rewound);
+  assert.ok(exists(tree, '/kept.txt'));
+  assert.ok(!exists(tree, '/later.txt') && !exists(tree, '/latest.txt'), 'the tree is as it was at the first snapshot');
+  // The fork, and the snapshot it is built on, are still there.
+  assert.ok(exists(fork.opened, '/child.txt') && exists(fork.opened, '/later.txt'));
+  write(tree, '/after.txt', 'after');
+  assert.ok(exists(tree, '/after.txt'));
+});

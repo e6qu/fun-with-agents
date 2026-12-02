@@ -1,0 +1,105 @@
+// What passes over a named sandbox's socket (section 28), and where its files
+// are. Every line is one message. A line that starts with `R` is the realm
+// protocol of every host (section 5), unchanged; one that starts with `S` is
+// one of the frames below, between a session (or the command line) and the
+// sandbox process. Both sides parse what they read with these codecs (19.2).
+
+import { fields, integer, list, oneOf, string, tagged, wire } from '@fwa/codec';
+import type { Codec } from '@fwa/codec';
+import type { LayerId } from '@fwa/core';
+import type { SandboxSettings } from './pure/sandbox-rules.ts';
+
+/**
+ * The version of these frames. A sandbox process refuses a session that speaks another.
+ * 2: realm requests carry the traceparent of the span they are made in (31, OB2).
+ * 3: a session's settings carry `chunking`, and the workspace takes retained snapshots and describes them (6.2, 6.3).
+ */
+export const SANDBOX_PROTOCOL = 3;
+
+export const REALM_LINE = 'R';
+export const SANDBOX_LINE = 'S';
+
+export const sandboxSettings: Codec<SandboxSettings> = fields<SandboxSettings>({
+  workingDirectory: string,
+  maxFileBytes: integer,
+  maxLayerDepth: integer,
+  pageCacheBytes: integer,
+  processKillGraceMs: integer,
+  chunking: fields({ minBytes: integer, averageBytes: integer, maxBytes: integer }),
+});
+
+/** What a session or the command line sends the sandbox process. */
+export type ToSandbox =
+  /** The first frame of a session: who it is, and its configuration's settings for the realm. */
+  | { readonly kind: 'Join'; readonly protocol: number; readonly directory: string; readonly session: string; readonly settings: SandboxSettings }
+  /** The notice with this number is in the session's log: the process need not keep it any longer. */
+  | { readonly kind: 'Ack'; readonly notice: number }
+  /** The hard time limit of one of the session's programs passed (7.1): the realm is killed. */
+  | { readonly kind: 'KillRealm' }
+  /** From the command line: how the sandbox stands. Answered, then the connection is closed. */
+  | { readonly kind: 'Status' }
+  /** From the command line: kill the realm and end the process. */
+  | { readonly kind: 'Stop' };
+
+export interface MemberStatus {
+  readonly member: string;
+  readonly directory: string;
+  readonly session: string;
+  readonly connected: 'Connected' | 'Away';
+}
+
+export interface SandboxStatus {
+  readonly name: string;
+  readonly id: string;
+  readonly tree: string;
+  readonly realm: 'Running' | 'Starting' | 'Stopped';
+  readonly members: readonly MemberStatus[];
+  /** Programs that wait for the realm, of every session. */
+  readonly waiting: number;
+}
+
+/** What the sandbox process sends a session or the command line. */
+export type FromSandbox =
+  | {
+      readonly kind: 'Joined';
+      /** The sandbox's id, made when it was: a sandbox made again under the same name has another. */
+      readonly sandbox: string;
+      readonly name: string;
+      /** The session's name in the sandbox. Its program ids and keyed requests are kept apart under it. */
+      readonly member: string;
+      /** The working tree every session in the sandbox works in. */
+      readonly tree: LayerId;
+      readonly database: 'Created' | 'Opened';
+    }
+  | { readonly kind: 'Refused'; readonly detail: string }
+  | { readonly kind: 'Notice'; readonly seq: number; readonly text: string }
+  | { readonly kind: 'Status'; readonly status: SandboxStatus }
+  | { readonly kind: 'Stopping' };
+
+export const toSandbox: Codec<ToSandbox> = tagged<ToSandbox, 'kind'>('kind', {
+  Join: { protocol: integer, directory: string, session: string, settings: sandboxSettings },
+  Ack: { notice: integer },
+  KillRealm: {},
+  Status: {},
+  Stop: {},
+});
+
+const sandboxStatus: Codec<SandboxStatus> = fields<SandboxStatus>({
+  name: string,
+  id: string,
+  tree: string,
+  realm: oneOf(['Running', 'Starting', 'Stopped']),
+  members: list(fields<MemberStatus>({ member: string, directory: string, session: string, connected: oneOf(['Connected', 'Away']) })),
+  waiting: integer,
+});
+
+export const fromSandbox: Codec<FromSandbox> = tagged<FromSandbox, 'kind'>('kind', {
+  Joined: { sandbox: string, name: string, member: string, tree: wire.layerId, database: oneOf(['Created', 'Opened']) },
+  Refused: { detail: string },
+  Notice: { seq: integer, text: string },
+  Status: { status: sandboxStatus },
+  Stopping: {},
+});
+
+export { sandboxPaths, startAdvice } from './sandbox-paths.ts';
+export type { SandboxPaths } from './sandbox-paths.ts';

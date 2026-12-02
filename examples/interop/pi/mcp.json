@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "fwa": {
+      "exposure": "direct",
+      "command": "node",
+      "args": [
+        "/path/to/fun-with-agents/packages/hosts/host-node/src/cli/cli.ts",
+        "mcp", "serve",
+        "--config", "/path/to/fun-with-agents/examples/config.claude.json",
+        "--role", "implementer",
+        "--dir", "/path/to/sessions/pi-implementer"
+      ]
+    }
+  }
+}
