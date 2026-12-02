@@ -75,6 +75,13 @@ test('18.4: a list of changed files known to be short needs the owner, whoever o
   }
 });
 
+test('18.4: a list of changed files longer than the pull request had when the check started needs the owner, and says it changed meanwhile', () => {
+  const verdict = ownerVerdict({ changed: [{ path: 'README.md', change: 'Modified' }], listedFiles: 903, expectedFiles: 879, author: 'the-owner', owner: 'the-owner', agentAccount: AGENT_ACCOUNT });
+  assert.deepEqual(verdict, { kind: 'Incomplete', listed: 903, expected: 879 });
+  assert.equal(verdictPasses(verdict), false);
+  assert.match(describeVerdict(verdict), /listed 903 changed file\(s\), more than the 879 the pull request had when this check started: it changed while it was checked/);
+});
+
 test('18.4: a path that climbs out of the repository is treated as protected', () => {
   const verdict = ownerVerdict(facts(['../outside.ts'], 'the-agent'));
   assert.equal(verdict.kind, 'NeedsOwner');

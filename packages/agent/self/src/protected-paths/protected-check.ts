@@ -40,7 +40,10 @@ export type OwnerVerdict =
   | { readonly kind: 'NeedsOwner'; readonly touched: readonly ProtectedTouch[]; readonly byOwner: boolean }
   /** The agent's account opened it, and it changes paths the agent may not write (X12): it fails, and is labelled. */
   | { readonly kind: 'AgentOutsideWritable'; readonly paths: readonly NotWritable[] }
-  /** The host listed fewer files than the pull request changes, so a protected path may be among the ones not seen. */
+  /**
+   * The host listed a number of files other than the pull request changes: fewer, so a protected path may be among
+   * the ones not seen, or more, so the pull request changed while it was checked and the list is of another commit.
+   */
   | { readonly kind: 'Incomplete'; readonly listed: number; readonly expected: number };
 
 /** Account names on the repository host differ only by case when they are the same account. An empty name is nobody. */
@@ -83,7 +86,9 @@ export function describeVerdict(verdict: OwnerVerdict): string {
     case 'Clear':
       return 'No protected path is touched.';
     case 'Incomplete':
-      return `The repository host listed ${String(verdict.listed)} changed file(s) of ${String(verdict.expected)}. A protected path may be among the rest, so this pull request needs the owner.`;
+      return verdict.listed < verdict.expected
+        ? `The repository host listed ${String(verdict.listed)} changed file(s) of ${String(verdict.expected)}. A protected path may be among the rest, so this pull request needs the owner.`
+        : `The repository host listed ${String(verdict.listed)} changed file(s), more than the ${String(verdict.expected)} the pull request had when this check started: it changed while it was checked, so the list is not of the commit this run is for. The run for the newer commit checks it again; until then this pull request needs the owner.`;
     case 'AgentOutsideWritable': {
       const lines = verdict.paths.map((path) => `- ${path.path} (${describeNotWritable(path)})`);
       return [
