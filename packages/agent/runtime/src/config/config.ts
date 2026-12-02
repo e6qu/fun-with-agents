@@ -1112,7 +1112,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   // A type check is a program run for a tool call: it ends by its own limit, then by the host, before the call is given up on.
   const { typecheck } = config;
   if (typecheck.maxFiles < 1 || typecheck.maxDiagnostics < 1 || typecheck.wallMs < 1 || typecheck.memoryBytes < 1) problems.push('typecheck: every limit must be at least 1');
-  if (config.diff.maxFiles < 1 || config.diff.maxBytes < 1) problems.push('diff: maxFiles and maxBytes must each be at least 1');
+  if (config.diff.maxFiles < 1 || config.diff.maxBytes < 1) problems.push('diff: every limit must be at least 1');
   const longestCheck = typecheck.wallMs + config.processKillGraceMs;
   if (config.deadlines.runTool <= longestCheck) problems.push(`deadlines.runTool (${config.deadlines.runTool} ms) must be greater than typecheck.wallMs + processKillGraceMs (${longestCheck} ms)`);
   if (config.deadlines.workspaceOp <= longestCheck) {

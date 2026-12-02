@@ -3,58 +3,56 @@
 // and the turn diffs use. Nothing here writes.
 
 import { agentSnapshots, err, latestImport, ok } from '@fwa/core';
-import type { ActorId, AgentEvent, AgentSnapshot, FilePair, LayerId, Result } from '@fwa/core';
+import type { AgentEvent, AgentSnapshot, FilePair, LayerId, Result } from '@fwa/core';
 import type { CallContext, DiffAgainst } from '@fwa/tools';
 import type { Project } from './project.ts';
 
-/** What the comparison needs of the session. */
+/** What the comparison needs of the session, for the calling agent. */
 export interface OwnDiffHost {
   readonly project: Project;
-  /** An agent's whole log. */
-  readonly events: (actor: ActorId) => readonly AgentEvent[];
+  /** The calling agent's log, up to the call. */
+  readonly events: () => readonly AgentEvent[];
   /** The layer a spawned agent was forked from, as the session's agents view finds it (32.3). */
-  readonly forkBase: (actor: ActorId) => Result<LayerId, string>;
+  readonly forkBase: () => Result<LayerId, string>;
 }
-
-type Walk = (layer: LayerId, visit: (pair: FilePair) => void) => Promise<Result<number, string>>;
 
 /** Visits the files the calling agent's layer changed since `against`; answers what that was, in words. */
 export async function ownChanges(host: OwnDiffHost, call: CallContext, against: DiffAgainst, visit: (pair: FilePair) => void): Promise<Result<string, string>> {
   const found = await comparedWith(host, call, against);
   if (!found.ok) return found;
-  const walked = await found.value.walk(call.layer, visit);
-  return walked.ok ? ok(found.value.since) : err(`cannot compare with ${found.value.since}: ${walked.error}`);
+  const [since, base] = found.value;
+  // Nothing imported: every file of the layer is new.
+  const walked = base === undefined ? await host.project.eachFile(call.layer, visit) : await host.project.eachPair(call.layer, base, visit);
+  return walked.ok ? ok(since) : err(`cannot compare with ${since}: ${walked.error}`);
 }
 
-async function comparedWith(host: OwnDiffHost, call: CallContext, against: DiffAgainst): Promise<Result<{ readonly since: string; readonly walk: Walk }, string>> {
-  const project = host.project;
-  const between = (base: LayerId): Walk => (layer, visit) => project.eachPair(layer, base, visit);
+/** What `against` is, in words, and its layer; none for the empty workspace. */
+async function comparedWith(host: OwnDiffHost, call: CallContext, against: DiffAgainst): Promise<Result<readonly [string, LayerId | undefined], string>> {
   // Only the main agent is a root: its turns are the session's, and so is what was imported (30.1, 30.4).
   const root = call.parameters.task.kind === 'Root';
   switch (against.kind) {
     case 'Base': {
       if (!root) {
-        const base = host.forkBase(call.agent);
-        return base.ok ? ok({ since: 'your parent\'s layer when you started', walk: between(base.value) }) : err(`no base to compare with: ${base.error}`);
+        const base = host.forkBase();
+        return base.ok ? ok(['your parent\'s layer when you started', base.value]) : err(`no base to compare with: ${base.error}`);
       }
-      const imported = latestImport(host.events(call.agent));
-      if (imported.kind === 'Some' && imported.value.move.kind === 'Imported') return ok({ since: `the import of ${imported.value.move.source}`, walk: between(imported.value.move.sealed) });
-      return ok({ since: 'the empty workspace (nothing was imported)', walk: (layer, visit) => project.eachFile(layer, visit) });
+      const imported = latestImport(host.events());
+      return imported.kind === 'Some' && imported.value.move.kind === 'Imported' ? ok([`the import of ${imported.value.move.source}`, imported.value.move.sealed]) : ok(['the empty workspace (nothing was imported)', undefined]);
     }
     case 'Turn': {
       if (!root) return err('only the main agent has turns; use Base or Snapshot');
-      const start = await project.turnStart(against.turn);
-      return start.ok ? ok({ since: `turn ${against.turn} opened`, walk: between(start.value) }) : start;
+      const held = await host.project.heldTurn(against.turn, 'compared against', 'turns are counted from 1');
+      return held.ok ? ok([`turn ${against.turn} opened`, held.value.start]) : held;
     }
     case 'Snapshot': {
       // An id names one snapshot; a label may have been given to several.
-      const taken = agentSnapshots(host.events(call.agent));
+      const taken = agentSnapshots(host.events());
       const named = (snapshot: AgentSnapshot): string => `snapshot ${snapshot.layer} ("${snapshot.label}")`;
       const byId = taken.filter((snapshot) => snapshot.layer === against.name);
       const found = byId.length > 0 ? byId : taken.filter((snapshot) => snapshot.label === against.name);
       const [only] = found;
-      if (only !== undefined && found.length === 1) return ok({ since: named(only), walk: between(only.layer) });
-      return err(only !== undefined ? `"${against.name}" labels ${found.length} of your snapshots; name one by its id: ${found.map(named).join(', ')}` : `you took no snapshot "${against.name}"; yours: ${taken.map(named).join(', ') || 'none'}`);
+      if (only !== undefined && found.length === 1) return ok([named(only), only.layer]);
+      return err(`"${against.name}" ${only === undefined ? 'names none' : 'labels several'} of your snapshots; yours, by id: ${taken.map(named).join(', ') || 'none'}`);
     }
   }
 }

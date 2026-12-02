@@ -1675,9 +1675,7 @@ export class Session {
       },
       typecheck: (call, target) => this.runTypecheck(call, target),
       diffSettings: { bounds: config.diff, hidden: hiddenPatterns(config.project.protectedPaths) },
-      // `this.project` is made after this host, so it is read when a call comes.
-      ownChanges: (call, against, visit) =>
-        ownChanges({ project: this.project, events: (actor) => this.read(actor, 0, this.logEnd(actor) - 1), forkBase: (actor) => this.agentBase(actor) }, call, against, visit),
+      ownChanges: (call, against, visit) => ownChanges({ project: this.project, events: () => this.read(call.agent, 0, call.seq), forkBase: () => this.agentBase(call.agent) }, call, against, visit),
       // G7: an agent reads only its own conversation.
       searchHistory: (agent, query, limit) =>
         store

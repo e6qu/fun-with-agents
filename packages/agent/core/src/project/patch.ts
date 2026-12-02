@@ -259,15 +259,6 @@ export function fileDiff(pair: FilePair): { readonly text: string; readonly coun
   return { text: `diff --git a/${pair.path} b/${pair.path}\n--- ${a}\n+++ ${b}\n${hunks}`, counts: { kind: 'Text', added, removed } };
 }
 
-/** One file's part of a unified diff; a binary file is named, not shown. */
-export function unifiedFile(pair: FilePair): string {
-  return fileDiff(pair).text;
-}
-
-export function lineCounts(pair: FilePair): LineCounts {
-  return fileDiff(pair).counts;
-}
-
 /** One file's line of `git diff --stat`. */
 export function statLine(path: string, counts: LineCounts): string {
   if (counts.kind === 'Binary') return ` ${path} | Bin\n`;

@@ -51,7 +51,7 @@ const inputCodec: Codec<DiffInput> = fields<DiffInput>(
     paths: optional(nonEmptyList(string)),
     format: oneOf(['Stat', 'Patch']),
   },
-  { against: 'Base, Turn with `turn`, or Snapshot with `name` (an id or a label).', paths: 'Globs relative to the working directory; every changed file when omitted.', format: 'Stat or Patch.' },
+  { against: 'Base, Turn (with turn) or Snapshot (with name: an id or label).', paths: 'Globs under the working directory; all files when omitted.', format: 'Stat or Patch.' },
 );
 
 /** How one changed file is treated. */
@@ -132,7 +132,7 @@ function chooser(call: CallContext, patterns: Option<readonly string[]>, hidden:
 }
 
 const DIFF_DESCRIPTION =
-  "Show what you changed in your own workspace since `against`: a unified diff (Patch) or one line per file (Stat). Call it before you say a task is done and before work is merged, to review every change. Base: where your layer started (for the main agent the import, or the empty workspace if nothing was imported; for a spawned agent its parent's files when it started). Turn n: the workspace as turn n opened (main agent only; refused if that turn has no snapshot). Snapshot: one you took with `snapshot`, by id or label. A patch reversed is one apply_patch takes. Binary files are named; hidden files never shown; past the configured bounds files are only listed.";
+  "Show what you changed in your workspace since `against`: a unified diff (Patch) or one line per file (Stat). Call it to review your changes before you say a task is done or your work is merged. Base: where your layer started (the import, or the empty workspace if nothing was imported; for a spawned agent, its parent's files when it started). Turn n: the workspace as turn n opened (main agent only; refused if that turn has no snapshot). Snapshot: one you took, by id or label. A patch reversed is one apply_patch takes. Binary files are named, hidden ones never shown, files past the bounds only listed.";
 
 export const diffTool: AgentTool<DiffHost> = agentTool<DiffInput, DiffHost>(describe('diff', 'ReadOnly', DIFF_DESCRIPTION), inputCodec, async (input, host, call): Promise<ToolRunOutcome> => {
   if (input.against.kind === 'Turn' && !(Number.isSafeInteger(input.against.turn) && input.against.turn >= 1)) return { kind: 'Failed', message: 'against.turn: turns are counted from 1' };

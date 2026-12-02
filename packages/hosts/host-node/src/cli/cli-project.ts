@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { renameSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import process from 'node:process';
-import { lineCounts, statLine, statSummary } from '@fwa/core';
+import { fileDiff, statLine, statSummary } from '@fwa/core';
 import type { FileChange, Option } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { TurnView } from '@fwa/runtime';
@@ -108,7 +108,7 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
       let removed = 0;
       const stat = await project.eachPair(base.value.layer, base.value.move.sealed, (pair) => {
         files++;
-        const lines = lineCounts(pair);
+        const lines = fileDiff(pair).counts;
         if (lines.kind === 'Text') {
           added += lines.added;
           removed += lines.removed;

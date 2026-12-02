@@ -6,7 +6,7 @@
 // layer operations are idempotent under their keys (O4), and the message that
 // tells the agent is committed in the same transaction that closes the record.
 
-import { OCTET_STREAM, WorkspacePath, describeFsError, err, hashBytes, isNonEmpty, latestImport, listTurns, nearestRewindable, none, ok, some, unifiedFile } from '@fwa/core';
+import { OCTET_STREAM, WorkspacePath, describeFsError, err, fileDiff, hashBytes, isNonEmpty, latestImport, listTurns, nearestRewindable, none, ok, some } from '@fwa/core';
 import type {
   AgentEvent,
   AgentMessage,
@@ -294,10 +294,7 @@ export class Project {
     return ok(count);
   }
 
-  /**
-   * Each file under the working directory of `layer`, as added: the layer
-   * against the empty workspace, which no layer holds to compare against.
-   */
+  /** Each file of `layer` under the working directory, as added: the layer against the empty workspace. */
   async eachFile(layer: LayerId, visit: (pair: FilePair) => Promise<void> | void): Promise<Result<number, ProjectError>> {
     const listed = await this.host.workspace.fs({ kind: 'Glob', layer, base: this.host.workingDirectory, pattern: '**' });
     if (listed.kind === 'FsFailed') return err(this.layerProblem(describeFsError(listed.error)));
@@ -319,7 +316,7 @@ export class Project {
   async unified(layer: LayerId, against: LayerId): Promise<Result<string, ProjectError>> {
     let out = '';
     const done = await this.eachPair(layer, against, (pair) => {
-      out += unifiedFile(pair);
+      out += fileDiff(pair).text;
     });
     return done.ok ? ok(out) : done;
   }
@@ -482,12 +479,8 @@ export class Project {
     return listTurns(this.host.events());
   }
 
-  /**
-   * A turn that is kept and whose snapshot the workspace still holds, with that
-   * snapshot; or why it has none, naming the nearest turns that have one (30.4).
-   * `use` says what the snapshot is wanted for, `listed` where the turns are listed.
-   */
-  private async heldTurn(turn: number, use: string, listed: string): Promise<Result<{ readonly record: TurnRecord; readonly start: LayerId }, ProjectError>> {
+  /** A kept turn and the snapshot it opened with, or why it cannot be `use` (30.4); `listed` says where turns are listed. */
+  async heldTurn(turn: number, use: string, listed: string): Promise<Result<{ readonly record: TurnRecord; readonly start: LayerId }, ProjectError>> {
     const records = this.turnRecords();
     const target = records.find((record) => record.turn === turn);
     if (target === undefined) return err(`there is no turn ${turn}; ${listed}`);
@@ -499,12 +492,6 @@ export class Project {
       return err(`turn ${turn} cannot be ${use}: ${why}; ${nearest(nearestRewindable(records, turn, held))}`);
     }
     return ok({ record: target, start: target.start.value });
-  }
-
-  /** The main agent's workspace as turn `turn` opened: the snapshot the `diff` tool compares against, refused as a rewind to it would be. */
-  async turnStart(turn: number): Promise<Result<LayerId, ProjectError>> {
-    const found = await this.heldTurn(turn, 'compared against', 'turns are counted from 1, one for each message that started your work');
-    return found.ok ? ok(found.value.start) : found;
   }
 
   /** What became of each turn's snapshot, asked of the workspace in one request. */

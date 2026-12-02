@@ -225,7 +225,7 @@ test('30.3, PJ6: diff against a turn shows what changed since that turn opened; 
     const results = toolResults(scripted.requests[4]!.items).slice(1);
     assert.match(body(results[1]), /^# Changed since turn 2 opened: 1 file\(s\), \+1 -0 lines\.\n b\.txt \| 1 \+\n/);
     assert.match(body(results[2]), /^# Changed since turn 1 opened: 2 file\(s\), \+2 -0 lines\.\n a\.txt \| 1 \+\n b\.txt \| 1 \+\n/);
-    assert.equal(results[3], 'Error: there is no turn 7; turns are counted from 1, one for each message that started your work');
+    assert.equal(results[3], 'Error: there is no turn 7; turns are counted from 1');
     assert.equal(results[4], 'Error: against.turn: turns are counted from 1');
   } finally {
     await opened.workspace.terminate();
@@ -268,7 +268,7 @@ test('30.3: diff against a snapshot the agent took, by its label or its id; one 
     const expected = `# Changed since snapshot ${id} ("before-b"): 1 file(s), +1 -0 lines.\n b.txt | 1 +\n 1 file changed, 1 insertion(+), 0 deletions(-)\n`;
     assert.equal(body(results[3]), expected);
     assert.equal(body(results[4]), expected);
-    assert.equal(results[5], `Error: you took no snapshot "nope"; yours: snapshot ${id} ("before-b")`);
+    assert.equal(results[5], `Error: "nope" names none of your snapshots; yours, by id: snapshot ${id} ("before-b")`);
   } finally {
     await opened.workspace.terminate();
   }
