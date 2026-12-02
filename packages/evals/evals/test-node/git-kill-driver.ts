@@ -56,7 +56,6 @@ const opened = await openNodeSession({
   fetch: server.fetch,
   providers: [scriptedProvider('anthropic', options.script).provider],
   telemetry: silentTelemetry,
-  diagnostics: (text) => process.stderr.write(text),
   evaluation: none,
   notify: () => undefined,
 });

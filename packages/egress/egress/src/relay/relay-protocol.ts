@@ -19,6 +19,9 @@
 // the connection to the relay ended, was still sent: the agent records it
 // from these, so that it is logged and counted against the budgets (E8, E9).
 //
+// A call may carry a W3C `traceparent` header: the span of the agent's that
+// made the request, which the relay's own signals are written inside (31).
+//
 // A call carries no rule, binding, budget or secret: those are the relay's own
 // configuration. It carries what the session has used so far, which only the
 // agent's event log knows (E9); the relay keeps nothing between calls.
@@ -28,7 +31,13 @@ import type { Codec } from '@fwa/codec';
 import type { EgressDenial, EgressRecord, EgressRequest, EgressUsage, HttpHeader } from '@fwa/core';
 import type { EgressUsageSnapshot } from '../proxy/proxy.ts';
 
-export const RELAY_PROTOCOL_VERSION = 2;
+/**
+ * Raised when a call or a frame changes shape, or what a caller sends does.
+ *
+ *   2  records of hops sent (`Sending`), and the bytes received so far
+ *   3  a call may carry a `traceparent` header, which the relay allows
+ */
+export const RELAY_PROTOCOL_VERSION = 3;
 export const RELAY_PATH = '/relay/v1/egress';
 
 export interface RelayCall {

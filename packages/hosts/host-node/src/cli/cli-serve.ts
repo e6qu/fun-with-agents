@@ -10,6 +10,7 @@ import type { ServeLine } from './cli-main.ts';
 import type { HarnessLauncher } from '../evaluation/local.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import { startServer } from '../server/server.ts';
+import { sampleMemoryEvery } from '../observability/process-signals.ts';
 import { webClientAssets } from '../server/ui-assets.ts';
 
 /** How long a WebSocket client has to present the token. A fixed part of the protocol's service, not a setting. */
@@ -34,10 +35,8 @@ export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line
     line.config,
     line.directory,
     line.sandbox,
-    (notice) => {
-      if (notice.kind === 'Fault') process.stderr.write(`! core fault in ${notice.actor}: ${notice.detail}\n`);
-      fanout.publish(notice);
-    },
+    // A fault is logged as an error, which standard error shows (31).
+    (notice) => fanout.publish(notice),
     line.trace,
   );
   const service = new ClientService(opened.session, fanout, { followQueueLimit: followQueue, sandbox: opened.sandbox });
@@ -45,18 +44,21 @@ export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line
     host,
     port,
     api: await clientHttpHandler(service, token),
-    channel: await clientChannelHandler(service, token, { helloDeadlineMs: HELLO_DEADLINE_MS, maxWaiting: MAX_WAITING_CHANNELS, diagnostics: (text) => process.stderr.write(text) }),
+    channel: await clientChannelHandler(service, token, { helloDeadlineMs: HELLO_DEADLINE_MS, maxWaiting: MAX_WAITING_CHANNELS, log: opened.signals.observer('server') }),
     assets: webClientAssets(),
-    diagnostics: (text) => process.stderr.write(text),
+    log: opened.signals.observer('server'),
   });
   // Y2: whoever starts the server sees first what the agent may do without asking.
   process.stderr.write(policyHeader(line.config));
+  // A server runs for long: its memory is sampled while it does (OB3).
+  const stopSampling = sampleMemoryEvery(opened.signals.observer('host'));
   process.stderr.write(`serving the session in ${line.directory} at http://${host.includes(':') ? `[${host}]` : host}:${server.port}/ (the token is in ${tokenEnv})\n`);
 
   await new Promise<void>((resolve) => {
     process.once('SIGINT', resolve);
     process.once('SIGTERM', resolve);
   });
+  stopSampling();
   await server.close();
   await opened.workspace.terminate();
   return 0;

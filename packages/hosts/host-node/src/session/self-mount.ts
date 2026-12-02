@@ -21,7 +21,7 @@
 import { ActorId, Count, WorkspacePath, concatBytes, hashBytes, hashText, none, octetPayload, some, utf8Decode } from '@fwa/core';
 import type { Identity, LayerId, Millis, Option, Sha256 } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import type { RealmClient } from '@fwa/runtime';
+import type { Observer, RealmClient } from '@fwa/runtime';
 import type { MountPiece, Store, StoredEvent } from '@fwa/ports';
 import { SELF_EVENT_VERSION, checkMount, replacedBuild, selfEventCodec } from '@fwa/self';
 import type { BuildRef, DocumentFile, MountCheck, MountEntry, Replaced, SelfInstalled, SelfManifest, SourceFile } from '@fwa/self';
@@ -152,7 +152,7 @@ export interface SelfMountDeps {
   readonly store: Store;
   readonly now: () => Millis;
   /** Told when another build's mounts are replaced: an operator should see that a session changed builds. */
-  readonly diagnostics: (text: string) => void;
+  readonly log: Observer;
 }
 
 /** Everything beneath a mount, each file with the hash of its content. No file is read for it. */
@@ -302,7 +302,7 @@ export async function settleBuildMounts(deps: SelfMountDeps, content: BuildConte
   }
   const replaced: Replaced = check.kind === 'NoManifest' ? { kind: 'Nothing' } : await storedManifest(deps);
   if (check.kind === 'NoManifest') await whenNew();
-  else deps.diagnostics(`self: replacing /self and /tools of ${describeReplaced(replaced)} with those of build ${running}\n`);
+  else deps.log.warn(`self: replacing /self and /tools of ${describeReplaced(replaced)} with those of build ${running}`);
   // Staged where no layer shows it, a bounded piece in each request, then put in place at once: killed before
   // the last of these, the workspace has the mounts it had.
   await deps.workspace.stageMounts([
@@ -311,7 +311,7 @@ export async function settleBuildMounts(deps: SelfMountDeps, content: BuildConte
   ]);
   await stageFiles(deps.workspace, [{ path: MANIFEST, text: manifestText() }, ...files, ...stubs]);
   await deps.workspace.commitMounts();
-  if (check.kind === 'OtherBuild') deps.diagnostics(`self: /self and /tools now hold build ${running}\n`);
+  if (check.kind === 'OtherBuild') deps.log.warn(`self: /self and /tools now hold build ${running}`);
   record(deps, build, replaced);
   return { kind: 'Installed', replaced };
 }

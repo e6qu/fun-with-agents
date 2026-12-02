@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { none } from '@fwa/core';
 import { client, wire } from '@fwa/codec';
 import { DIRECTORY, MAIN_AGENT, clientChannelHandler } from '@fwa/runtime';
 import type { ChannelClose } from '@fwa/runtime';
@@ -32,7 +33,7 @@ test('A2, A4: over a WebSocket a client follows from a sequence number, sees Cau
     channel.send({ kind: 'Follow', id: 1, conversation: MAIN_AGENT, from: 0 });
     assert.deepEqual(await answerTo(channel, 1), { kind: 'Answer', id: 1, answer: { kind: 'Following' } });
     assert.deepEqual(await channel.take((r) => r.kind === 'Frame'), { kind: 'Frame', id: 1, frame: { kind: 'CaughtUp', conversation: MAIN_AGENT, next: 0 } });
-    channel.send({ kind: 'Send', id: 2, request: { text: 'Write the note.', images: [], priority: 'Next' } });
+    channel.send({ kind: 'Send', id: 2, request: { text: 'Write the note.', images: [], priority: 'Next', trace: none } });
     assert.deepEqual(await answerTo(channel, 2), { kind: 'Answer', id: 2, answer: { kind: 'Sent' } });
     const first: client.ChannelReply[] = [];
     for (;;) {
@@ -64,7 +65,7 @@ test('A2, A4: over a WebSocket a client follows from a sequence number, sees Cau
     assert.deepEqual(encoded([...held, ...after]), encoded(stored));
 
     // A second turn on the same follow: the streamed text arrives before the message that holds it.
-    channel.send({ kind: 'Send', id: 4, request: { text: 'And again.', images: [], priority: 'Next' } });
+    channel.send({ kind: 'Send', id: 4, request: { text: 'And again.', images: [], priority: 'Next', trace: none } });
     const second: client.ChannelReply[] = [];
     for (;;) {
       const frame = await channel.take((r) => r.kind === 'Frame' && r.id === 3);
@@ -96,7 +97,7 @@ test('A2, A4: over a WebSocket a client follows from a sequence number, sees Cau
     assert.deepEqual(await answerTo(channel, 9), { kind: 'Refused', id: 9, error: { kind: 'NotFound', detail: 'this session has no conversation "nobody"' } });
     channel.send({ kind: 'Follow', id: 3, conversation: DIRECTORY, from: 0 });
     assert.deepEqual(await answerTo(channel, 3), { kind: 'Refused', id: 3, error: { kind: 'BadRequest', detail: 'a follow with id 3 is already open on this channel' } });
-    channel.send({ kind: 'Send', id: 10, request: { text: '   ', images: [], priority: 'Next' } });
+    channel.send({ kind: 'Send', id: 10, request: { text: '   ', images: [], priority: 'Next', trace: none } });
     assert.equal((await answerTo(channel, 10)).kind, 'Refused');
     channel.send({ kind: 'Session', id: 0 });
     assert.deepEqual(await answerTo(channel, 0), { kind: 'Refused', id: 0, error: { kind: 'BadRequest', detail: 'a call needs an id of 1 or more' } });
@@ -152,12 +153,12 @@ test('21.4: the WebSocket reads nothing before the token, which is the first mes
     assert.ok(plain.response.includes(`Sec-WebSocket-Accept: ${acceptFor(plain.key)}`));
     assert.doesNotMatch(plain.response, /Sec-WebSocket-(Protocol|Extensions)/i);
     // A call before Hello is refused as unauthorized, and the channel is closed.
-    plain.text(client.channelCall.encode({ kind: 'Send', id: 1, request: { text: 'hi', images: [], priority: 'Next' } }));
+    plain.text(client.channelCall.encode({ kind: 'Send', id: 1, request: { text: 'hi', images: [], priority: 'Next', trace: none } }));
     assert.deepEqual(await expectClosed(plain, 1008), [{ kind: 'Refused', id: 0, error: { kind: 'Unauthorized', detail: 'the first message must be {"kind":"Hello","token":"<token>"} with the token the server was started with' } }]);
 
     const wrong = await rawWebSocket(served.channel);
     wrong.text(client.channelCall.encode({ kind: 'Hello', token: 'not-the-token-not-the-token-not-the-token' }));
-    wrong.text(client.channelCall.encode({ kind: 'Send', id: 1, request: { text: 'hi', images: [], priority: 'Next' } }));
+    wrong.text(client.channelCall.encode({ kind: 'Send', id: 1, request: { text: 'hi', images: [], priority: 'Next', trace: none } }));
     assert.deepEqual(await expectClosed(wrong, 1008), [{ kind: 'Refused', id: 0, error: { kind: 'Unauthorized', detail: 'the server refused that token' } }]);
 
     // Silence is not waited on for ever.
@@ -192,17 +193,17 @@ test('21.4: the WebSocket reads nothing before the token, which is the first mes
     // Upgrades anywhere else, or not as RFC 6455 says, are refused over HTTP.
     const key = 'dGhlIHNhbXBsZSBub25jZQ==';
     const upgrade = (path: string, extra: string): string => `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\n${extra}\r\n`;
-    assert.match(await upgradeAnswer(served, upgrade('/v2/elsewhere', 'Sec-WebSocket-Version: 13\r\n')), /^HTTP\/1\.1 404 /);
+    assert.match(await upgradeAnswer(served, upgrade('/v3/elsewhere', 'Sec-WebSocket-Version: 13\r\n')), /^HTTP\/1\.1 404 /);
     assert.match(await upgradeAnswer(served, upgrade('/v1/channel', 'Sec-WebSocket-Version: 13\r\n')), /^HTTP\/1\.1 404 /);
-    assert.match(await upgradeAnswer(served, upgrade('/v2/channel', 'Sec-WebSocket-Version: 8\r\n')), /^HTTP\/1\.1 426 [^]*Sec-WebSocket-Version: 13/);
+    assert.match(await upgradeAnswer(served, upgrade('/v3/channel', 'Sec-WebSocket-Version: 8\r\n')), /^HTTP\/1\.1 426 [^]*Sec-WebSocket-Version: 13/);
     // A page from another origin is refused before the handshake; its own origin, or no Origin, is not (21.4).
     const v13 = 'Sec-WebSocket-Version: 13\r\n';
-    assert.match(await upgradeAnswer(served, upgrade('/v2/channel', `${v13}Origin: https://attacker.example\r\n`)), /^HTTP\/1\.1 403 /);
-    assert.match(await upgradeAnswer(served, upgrade('/v2/channel', `${v13}Origin: http://127.0.0.1.attacker.example\r\n`)), /^HTTP\/1\.1 403 /);
-    assert.match(await upgradeAnswer(served, upgrade('/v2/channel', `${v13}Origin: null\r\n`)), /^HTTP\/1\.1 403 /);
-    assert.match(await upgradeAnswer(served, upgrade('/v2/channel', `${v13}Origin: http://127.0.0.1\r\n`)), /^HTTP\/1\.1 101 /);
+    assert.match(await upgradeAnswer(served, upgrade('/v3/channel', `${v13}Origin: https://attacker.example\r\n`)), /^HTTP\/1\.1 403 /);
+    assert.match(await upgradeAnswer(served, upgrade('/v3/channel', `${v13}Origin: http://127.0.0.1.attacker.example\r\n`)), /^HTTP\/1\.1 403 /);
+    assert.match(await upgradeAnswer(served, upgrade('/v3/channel', `${v13}Origin: null\r\n`)), /^HTTP\/1\.1 403 /);
+    assert.match(await upgradeAnswer(served, upgrade('/v3/channel', `${v13}Origin: http://127.0.0.1\r\n`)), /^HTTP\/1\.1 101 /);
     // Without an upgrade, the address is an HTTP route like the others, behind the token.
-    assert.equal((await fetch(`${served.base}/v2/channel`)).status, 401);
+    assert.equal((await fetch(`${served.base}/v3/channel`)).status, 401);
   } finally {
     await served.close();
   }
@@ -325,7 +326,7 @@ test('W1: only so many channels may wait for their token at once; one more is to
 test('W1, C1: the calls a channel sends behind its Hello, held while the token is checked, may come to no more than one message', async () => {
   const served = await serve('channel-early', scriptedProvider('anthropic', [reply(say('Hello.'))]).provider);
   try {
-    const handler = await clientChannelHandler(served.service, TOKEN, { helloDeadlineMs: 10_000, maxWaiting: 16, diagnostics: () => undefined });
+    const handler = await clientChannelHandler(served.service, TOKEN, { helloDeadlineMs: 10_000, maxWaiting: 16, log: served.opened.signals.observer('server') });
     const opened = (): { readonly closes: ChannelClose[]; readonly sent: string[]; readonly receive: (text: string) => void } => {
       const closes: ChannelClose[] = [];
       const sent: string[] = [];

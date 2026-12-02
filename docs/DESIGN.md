@@ -3577,6 +3577,91 @@ As built:
   component, level and time; the web UI has the same views.
 - **The agent's view.** `self_metrics` and `self_traces` read the same data.
 
+Decisions taken when it was built (2026-12-02):
+
+- **One observer, three kinds of signal.** Every component writes through one
+  observer: a log, a span begun and ended, or a span written whole, and a counter,
+  gauge or histogram point. A counter is written as a delta and a histogram as one
+  observation, so a process keeps no running sums and a crash loses nothing that was
+  written. The core writes none (OB6): the session's shell turns its events and
+  effects into signals.
+- **The files.** Each process writes `<role>-<pid>-<started ms>.logs.jsonl`,
+  `.traces.jsonl` and `.metrics.jsonl`. Each line is one OTLP/JSON export request
+  holding one signal: the resource names the process, the scope is `fwa.<component>`
+  with the build's commit as its version, times are nanoseconds as decimal text. A
+  line is appended whole with one write and no file is held open. The directory is
+  made with mode 0700 and the files with 0600. A relative `observability.directory`
+  is under the directory of what writes: the session's, the named sandbox's, the
+  relay configuration's, or the `--dir` of `fwa egress serve`. A reader skips a last line not yet ended and fails on any
+  other line that does not parse, naming the file and line.
+- **The configuration.** `observability` is required: the directory, the least log
+  level of each of the twelve components, and `on` or `off` for logs, traces and
+  metrics. A level applies to logs only. A directory may not hold a comma, since
+  Deno's permission lists are separated by commas.
+- **Traces.** A trace is one turn of one agent: an `invoke_agent` span from its first
+  effect to its stop, with a `chat <model>` span per model call, an `execute_tool
+  <tool>` span per tool that is an effect, an `execute_code <language>` span per
+  program run, and a span per egress request named for its method. The main agent's
+  turn continues the trace a client request carried; a child's and a workflow node's
+  continue the span of the turn that spawned them, kept in the agent's stored spec so
+  a restart does not cut the trace.
+- **Trace context across boundaries.** Each is additive and versioned. The client
+  protocol is version 3 (`/v3/`): a message may carry `trace`, a W3C traceparent, or
+  come with a `traceparent` header over HTTP, and the body's wins. A realm request
+  may carry the traceparent of the span it is made in; the realm writes no signals and
+  passes it on, and a named sandbox's process writes its run as a `Server` span in that
+  trace (sandbox protocol 2, which refuses version 1). A relay call may carry a
+  `traceparent` header, which the relay allows across origins (relay protocol 3), and
+  the relay's own spans continue it. A prompt template command (`POST /v3/commands`,
+  the channel's `Command`) carries `trace` as a message does, and its turn continues it.
+- **The entry points of section 29.** `fwa mcp serve` writes each MCP request as a
+  `Server` span of the `server` component, named and attributed as the OpenTelemetry
+  conventions for MCP name it (`tools/call <tool>`, `mcp.method.name`,
+  `jsonrpc.request.id`); a request whose `_meta` holds a `traceparent` continues that
+  trace, and the turn a call runs in is inside the call's span. A malformed line is a
+  warning, without what it held. `fwa egress serve` writes its own files under its
+  `--dir`, redacted by its own proxy's secrets: each call a `chat <model>` `Server`
+  span of the `egress` component, in the trace of the caller's `traceparent` header,
+  with the call's id as its egress request id, its hops and hook runs inside it, and
+  its tokens and cost when it ends; a call refused before it is read is a warning and
+  a denial, and the proxy stopping is an error. A command hook's run (D52) is a
+  `hook <name>` span with the realm run's id, and its program run carries the span to
+  the realm as any other.
+- **Checkout and rewind (30.1, 30.4).** An import and a rewind each move the main
+  agent's workspace, and each is an `import` or `rewind` span of the session with the
+  files and bytes imported or the turn asked for. A refused or failed move ends its
+  span as an error with the reason the user is given. The channel's `Turns`,
+  `TurnDiff` and `Rewind` calls are part of client protocol version 3, and what the
+  project commands print stays command output.
+- **Redaction.** Every signal the configuration keeps passes the redaction of the
+  egress proxy that holds the process's secrets before it is written or shown: every
+  text in it, which is the message, the names and values of the attributes, a span's
+  name and status, and a metric's name and unit. A process that holds no secret (a named sandbox, the
+  Cloudflare agent object) passes signals through unchanged; what reaches it was
+  redacted where the secrets are.
+- **Faults.** A core fault is logged once, as an error of the session. What hosts
+  wrote as ad hoc diagnostics is now a log of the component it is about. The command
+  line still prints its own output to the user; standard error shows warnings and
+  errors as lines, and with `--trace` every signal as a line of JSON.
+- **Hosts without files.** The browser host and the Cloudflare Workers write each
+  signal to the console as a line of JSON with the same fields, and keep the last
+  ones in memory for `self_traces` and `self_metrics`. The wasmtime guest does the
+  same.
+- **The web UI's read side** is a client-protocol request: `POST /v3/signals` over
+  HTTP and a `Signals` call on the WebSocket channel take a query (kinds, session,
+  agent, component, level, times, and a limit from 1 to 10000) and return the
+  signals as the flat JSON form, which is also what `--json` prints. The page's
+  message protocol in the browser host has no such call yet.
+- **Metrics.** `gen_ai.client.token.usage` and `gen_ai.client.operation.duration`
+  (GenAI names), `fwa.cost`, `fwa.tool.calls` by `fwa.outcome`, `fwa.tool.duration`,
+  `fwa.realm.runs` and `fwa.realm.duration`, `fwa.egress.requests` and
+  `fwa.egress.denials`, `fwa.budget.used` and `fwa.budget.remaining`,
+  `fwa.mailbox.depth`, and `process.memory.usage`, sampled every ten seconds by a
+  long-running process.
+- **The agent's view.** `self_traces` returns the session's last spans in the flat
+  form, and `self_metrics` adds the session's metric totals, summed by name and
+  attribute set, to the counters it already gave.
+
 ## 32. The web UI (UI1 to UI7, D57)
 
 ### 32.1 Design system

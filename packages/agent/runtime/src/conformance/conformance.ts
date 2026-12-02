@@ -20,7 +20,7 @@ export type { SqlStoreUnderTest } from './sql-store.ts';
 export { storeConformanceCases } from './store.ts';
 export type { StoreUnderTest } from './store.ts';
 export { telemetryConformanceCases } from './telemetry.ts';
-export type { SpanRecord, TelemetryUnderTest } from './telemetry.ts';
+export type { TelemetryUnderTest } from './telemetry.ts';
 export { timersConformanceCases } from './timers.ts';
 export { CONFORMANCE_HOST_TOOL, workspaceConformanceCases } from './workspace.ts';
 export type { WorkspaceUnderTest } from './workspace.ts';

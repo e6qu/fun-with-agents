@@ -45,7 +45,6 @@ const opened = await openNodeSession({
   providers: [scriptedProvider('anthropic', script).provider],
   evaluation: none,
   telemetry: silentTelemetry,
-  diagnostics: (text) => process.stderr.write(text),
   notify: (notice) => {
     if (moving && notice.kind === 'Event' && notice.actor === MAIN_AGENT && notice.event.kind === 'workspace_moved') reached('workspace_moved');
   },

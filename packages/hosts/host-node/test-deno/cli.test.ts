@@ -43,8 +43,9 @@ test('the agent on Deno is given only its files, its secrets\' variables, its eg
     '--no-remote',
     '--node-modules-dir=manual',
     `--deny-import=${DENO_IMPORT_HOSTS.join(',')}`,
-    `--allow-read=${repoRoot},${configFile},${directory}`,
-    `--allow-write=${directory}`,
+    // The session's signal files (31) are under it, in the configured `signals` directory.
+    `--allow-read=${repoRoot},${configFile},${directory},${join(directory, 'signals')}`,
+    `--allow-write=${directory},${join(directory, 'signals')}`,
     `--allow-run=${host.binary},git`,
     '--allow-env=ANTHROPIC_API_KEY,NODE_V8_COVERAGE',
     '--allow-net=api.anthropic.com:443,cdn.jsdelivr.net:443',
@@ -54,7 +55,7 @@ test('the agent on Deno is given only its files, its secrets\' variables, its eg
   assert.ok(config.ok);
   const notifying = { ...config.value, turnEndNotice: { kind: 'Command' as const, argv: ['notify-send', '--app-name=fwa'] as const } };
   const flags = denoAgentPermissions(denoAgentAccess(notifying, configFile, ['shot.png'], directory, none, none));
-  assert.ok(flags.includes(`--allow-read=${repoRoot},${configFile},${resolve('shot.png')},${directory}`), flags.join(' '));
+  assert.ok(flags.includes(`--allow-read=${repoRoot},${configFile},${resolve('shot.png')},${directory},${join(directory, 'signals')}`), flags.join(' '));
   assert.ok(flags.includes(`--allow-run=${host.binary},git,notify-send`), flags.join(' '));
 });
 
@@ -69,7 +70,7 @@ test('30.4, 30.5: `run`\'s goal and schema files are read as well, and nothing e
     granted.filter((flag) => !flag.startsWith('--allow-read=')),
     plain.filter((flag) => !flag.startsWith('--allow-read=')),
   );
-  assert.ok(granted.includes(`--allow-read=${repoRoot},${configFile},${files.map((file) => resolve(file)).join(',')},${directory}`), granted.join(' '));
+  assert.ok(granted.includes(`--allow-read=${repoRoot},${configFile},${files.map((file) => resolve(file)).join(',')},${directory},${join(directory, 'signals')}`), granted.join(' '));
 });
 
 test('run, chat and log work on Deno with the agent\'s permissions, and a host that was not granted cannot be reached', () => {

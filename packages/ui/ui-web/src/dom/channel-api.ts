@@ -7,6 +7,7 @@
 // ends as lost, and the views follow again from the last event they hold
 // (A4). Nothing is sent to keep a connection open.
 
+import { none } from '@fwa/core';
 import type { ActorId, DirectoryState, Priority } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import { ApiError } from './api.ts';
@@ -135,7 +136,7 @@ export class ChannelApi implements ClientApi {
     (await this.ask('Page', (id) => ({ kind: 'Page', id, conversation, from, limit }))).page;
 
   readonly send = async (text: string, priority: Priority): Promise<void> => {
-    await this.ask('Sent', (id) => ({ kind: 'Send', id, request: { text, images: [], priority } }));
+    await this.ask('Sent', (id) => ({ kind: 'Send', id, request: { text, images: [], priority, trace: none } }));
   };
 
   readonly stop = async (): Promise<void> => {
@@ -145,7 +146,7 @@ export class ChannelApi implements ClientApi {
   readonly commands = async (): Promise<client.CommandList> => (await this.ask('Commands', (id) => ({ kind: 'Commands', id }))).list;
 
   readonly command = async (line: string, priority: Priority): Promise<client.CommandSent> =>
-    (await this.ask('CommandSent', (id) => ({ kind: 'Command', id, request: { line, priority } }))).sent;
+    (await this.ask('CommandSent', (id) => ({ kind: 'Command', id, request: { line, priority, trace: none } }))).sent;
 
   readonly files = async (conversation: ActorId, path: string): Promise<client.WorkspaceListing> =>
     (await this.ask('Files', (id) => ({ kind: 'Files', id, conversation, path }))).listing;

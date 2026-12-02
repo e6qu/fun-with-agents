@@ -283,7 +283,7 @@ async function runSessionTask(options: EvaluationOptions, config: Config, task: 
     // What the run spent before it failed still counts against the budget.
     return { outcome: { kind: 'Failed', reasons: [{ kind: 'RunFailed', detail }] }, measures: copied.kind === 'Copied' ? measureRun(readLogs(graded, config)) : ZERO_MEASURES, graded: noGrader };
   }
-  const result = await gradeSession({ host: options.host, directory: graded, configText, task, judge, diagnostics: () => undefined });
+  const result = await gradeSession({ host: options.host, directory: graded, configText, task, judge });
   return { outcome: decideOutcome(result.results), measures: result.measures, graded: result };
 }
 

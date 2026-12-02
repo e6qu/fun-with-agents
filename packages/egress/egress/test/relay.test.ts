@@ -4,11 +4,14 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { none } from '@fwa/core';
 import type { EgressParameters, EgressRecord } from '@fwa/core';
 import { createEgressProxy, EgressDeniedError, RELAY_PATH, RELAY_PROTOCOL_VERSION, relayCall, relayEgressProxy, relayHandler } from '../src/index.ts';
-import type { EgressProxy, EgressUsageSnapshot, RelayOptions, Transport, TransportRequest } from '../src/index.ts';
+import type { EgressProxy, EgressUsageSnapshot, RelayObserver, RelayOptions, Transport, TransportRequest } from '../src/index.ts';
 import { budget, caller, CODER, count, fakeTransport, MODEL_KEY, NO_USAGE, parameters, request, secrets, serialise, text } from './support.ts';
 import type { FakeTransport, Reply } from './support.ts';
+
+const UNOBSERVED: RelayObserver = { now: () => 0, refused: () => undefined, record: () => undefined };
 
 const APP = 'https://app.example';
 const RELAY = 'https://relay.example';
@@ -32,7 +35,7 @@ interface JoinOptions {
 
 async function join(respond: (request: TransportRequest) => Reply, options: JoinOptions = {}): Promise<Joined> {
   const fake = fakeTransport(respond);
-  const handler = await relayHandler({ parameters: parameters(), secrets, transport: fake.transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4, ...options.relay });
+  const handler = await relayHandler({ parameters: parameters(), secrets, transport: fake.transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4, observe: UNOBSERVED, ...options.relay });
   const calls: Request[] = [];
   const proxy = relayEgressProxy({
     relay: RELAY,
@@ -46,6 +49,7 @@ async function join(respond: (request: TransportRequest) => Reply, options: Join
     },
     parameters: options.clientParameters ?? parameters(),
     initialUsage: options.initialUsage ?? NO_USAGE,
+    traceparent: () => none,
   });
   return { proxy, fake, handler, calls };
 }
@@ -136,7 +140,8 @@ test('a page of another origin is refused and is given no cross-origin headers',
   const preflight = await call(APP, 'OPTIONS');
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get('access-control-allow-origin'), APP);
-  assert.equal(preflight.headers.get('access-control-allow-headers'), 'authorization, content-type');
+  // `traceparent` carries the page's trace to the relay (OB2): a header it reads, never one it forwards.
+  assert.equal(preflight.headers.get('access-control-allow-headers'), 'authorization, content-type, traceparent');
 });
 
 test('a call that is too large, or one too many at once, is refused before anything is sent', async () => {
@@ -166,7 +171,7 @@ test('a call that is too large, or one too many at once, is refused before anyth
 test('the budgets are the relay\'s, held against what the session has used so far (E9)', async () => {
   const tight = { perSession: budget(2, 10_000_000, 1_000_000), perRole: [{ role: CODER, budget: budget(2, 10_000_000, 1_000_000) }] };
   const fake = fakeTransport(() => ({ status: 200, body: 'ok' }));
-  const handler = await relayHandler({ parameters: parameters({ budgets: tight }), secrets, transport: fake.transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4 });
+  const handler = await relayHandler({ parameters: parameters({ budgets: tight }), secrets, transport: fake.transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4, observe: UNOBSERVED });
   const proxy = relayEgressProxy({
     relay: RELAY,
     token: () => TOKEN,
@@ -178,6 +183,7 @@ test('the budgets are the relay\'s, held against what the session has used so fa
     parameters: parameters(),
     // A reopened session: one request is already in its log.
     initialUsage: { session: { requests: 1, bytes: 100, spend: 0 }, perRole: [{ role: CODER, usage: { requests: 1, bytes: 100, spend: 0 } }] },
+    traceparent: () => none,
   });
   const first = await proxy.request(request('GET', 'https://docs.example.com/a'), never);
   assert.equal(first.kind, 'Responded');
@@ -190,7 +196,7 @@ test('the budgets are the relay\'s, held against what the session has used so fa
 test('E9: through the relay, a request that was sent counts against the budgets however it ended; repeated oversized responses use them up', async () => {
   const tight = { perSession: budget(2, 10_000_000, 1_000_000), perRole: [{ role: CODER, budget: budget(2, 10_000_000, 1_000_000) }] };
   const fake = fakeTransport(() => ({ status: 200, body: 'x'.repeat(64) }));
-  const handler = await relayHandler({ parameters: parameters({ budgets: tight, maxResponseBytes: count(16) }), secrets, transport: fake.transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4 });
+  const handler = await relayHandler({ parameters: parameters({ budgets: tight, maxResponseBytes: count(16) }), secrets, transport: fake.transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4, observe: UNOBSERVED });
   const proxy = relayEgressProxy({
     relay: RELAY,
     token: () => TOKEN,
@@ -201,6 +207,7 @@ test('E9: through the relay, a request that was sent counts against the budgets 
     },
     parameters: parameters(),
     initialUsage: NO_USAGE,
+    traceparent: () => none,
   });
   for (const url of ['https://docs.example.com/a', 'https://docs.example.com/b']) {
     const outcome = await proxy.request(request('GET', url), never);
@@ -215,7 +222,7 @@ test('E9: through the relay, a request that was sent counts against the budgets 
 
 /** A client joined to a relay over a connection that `connect` may cut. */
 async function joinOver(transport: Transport, connect: (answer: Response) => Response): Promise<EgressProxy> {
-  const handler = await relayHandler({ parameters: parameters(), secrets, transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4 });
+  const handler = await relayHandler({ parameters: parameters(), secrets, transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4, observe: UNOBSERVED });
   return relayEgressProxy({
     relay: RELAY,
     token: () => TOKEN,
@@ -226,6 +233,7 @@ async function joinOver(transport: Transport, connect: (answer: Response) => Res
     },
     parameters: parameters(),
     initialUsage: NO_USAGE,
+    traceparent: () => none,
   });
 }
 
@@ -314,12 +322,12 @@ test('E8, E9: a hop whose relay connection ends before the upstream answered is 
 });
 
 test('a relay that cannot be reached, or answers with something else, leaves a record and a failure', async () => {
-  const unreachable = relayEgressProxy({ relay: RELAY, token: () => TOKEN, fetch: () => Promise.reject(new TypeError('Failed to fetch')), parameters: parameters(), initialUsage: NO_USAGE });
+  const unreachable = relayEgressProxy({ relay: RELAY, token: () => TOKEN, fetch: () => Promise.reject(new TypeError('Failed to fetch')), parameters: parameters(), initialUsage: NO_USAGE, traceparent: () => none });
   const lost = await unreachable.request(request('GET', 'https://docs.example.com/a'), never);
   assert.ok(lost.kind === 'TransportFailed' && lost.detail.includes('could not be reached'));
   assert.equal(lost.records.length, 1);
 
-  const garbled = relayEgressProxy({ relay: RELAY, token: () => TOKEN, fetch: () => Promise.resolve(new Response('<html>not the relay</html>\n', { status: 200 })), parameters: parameters(), initialUsage: NO_USAGE });
+  const garbled = relayEgressProxy({ relay: RELAY, token: () => TOKEN, fetch: () => Promise.resolve(new Response('<html>not the relay</html>\n', { status: 200 })), parameters: parameters(), initialUsage: NO_USAGE, traceparent: () => none });
   const odd = await garbled.request(request('GET', 'https://docs.example.com/a'), never);
   assert.ok(odd.kind === 'TransportFailed' && odd.detail.includes('not its protocol'), serialise(odd));
   assert.equal(odd.records.length, 1);
@@ -327,7 +335,7 @@ test('a relay that cannot be reached, or answers with something else, leaves a r
 });
 
 test('the relay does not start with a short token or without bounds', async () => {
-  const base = { parameters: parameters(), secrets, transport: fakeTransport(() => ({ status: 200 })).transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1000, maxConcurrent: 1 };
+  const base = { parameters: parameters(), secrets, transport: fakeTransport(() => ({ status: 200 })).transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1000, maxConcurrent: 1, observe: UNOBSERVED };
   await assert.rejects(relayHandler({ ...base, token: 'short' }), /at least 32/);
   await assert.rejects(relayHandler({ ...base, maxRequestBytes: 0 }), /largest call/);
   await assert.rejects(relayHandler({ ...base, maxConcurrent: 0 }), /one call/);

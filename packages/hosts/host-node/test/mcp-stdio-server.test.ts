@@ -1,10 +1,13 @@
 // The server half of MCP that `fwa mcp serve` speaks (29.3, I3), line by
 // line: what it answers in each era, what it refuses and with which code, and
-// that a cancelled call gets no answer. The tools behind it are a stand-in
-// here; `test-node/cli-mcp.test.ts` runs it in front of a real session.
+// that a cancelled call gets no answer, and the span each request is. The
+// tools behind it are a stand-in here; `test-node/cli-mcp.test.ts` runs it in
+// front of a real session.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { Signal, TraceContext } from '@fwa/core';
+import { memoryTelemetry, observer } from '@fwa/runtime';
 import { McpStdioServer } from '../src/mcp/mcp-stdio-server.ts';
 import type { ServedResult, ServedTools } from '../src/mcp/mcp-stdio-server.ts';
 
@@ -20,15 +23,23 @@ interface Harness {
   /** Calls the stand-in holds open, by request key, with what finishes each. */
   readonly open: Map<string, (result: ServedResult) => void>;
   readonly cancelled: string[];
+  /** The trace each call was given, by request key. */
+  readonly traces: Map<string, TraceContext>;
+  readonly signals: () => readonly Signal[];
 }
 
 function harness(): Harness {
   const written: Bag[] = [];
   const open = new Map<string, (result: ServedResult) => void>();
   const cancelled: string[] = [];
+  const traces = new Map<string, TraceContext>();
+  const telemetry = memoryTelemetry(1000);
   const tools: ServedTools = {
     list: () => [{ name: 'echo', description: 'Says its text back.', inputSchema: '{"type":"object","properties":{"text":{"type":"string"}}}' }],
-    call: (name, argumentsJson, key) => new Promise((done) => open.set(key, (result) => done(result))),
+    call: (name, argumentsJson, key, trace) => {
+      traces.set(key, trace);
+      return new Promise((done) => open.set(key, (result) => done(result)));
+    },
     cancel: (key) => {
       cancelled.push(key);
       open.get(key)?.({ text: 'stopped', isError: true });
@@ -37,8 +48,8 @@ function harness(): Harness {
   const server = new McpStdioServer(tools, { name: 'fwa', version: '0' }, 'test tools', (line) => {
     assert.ok(line.endsWith('\n') && !line.slice(0, -1).includes('\n'), 'one message per line');
     written.push(JSON.parse(line) as Bag);
-  });
-  return { server, written, open, cancelled, send: (message) => server.receive(JSON.stringify({ jsonrpc: '2.0', ...message })) };
+  }, observer(telemetry, 'server', Date.now));
+  return { server, written, open, cancelled, traces, signals: telemetry.signals, send: (message) => server.receive(JSON.stringify({ jsonrpc: '2.0', ...message })) };
 }
 
 function last(h: Harness): Bag {
@@ -131,4 +142,40 @@ test('29.3: a call is answered when it ends; a cancelled one is stopped and not 
   // A cancellation for a request that is not running changes nothing.
   h.send({ method: 'notifications/cancelled', params: { requestId: 99 } });
   assert.deepEqual(h.cancelled, ['7']);
+});
+
+test('31, OB2: each request is a server span; a call continues the client\'s traceparent, and its turn is given the call\'s span', async () => {
+  const h = harness();
+  const client = { traceId: '4bf92f3577b34da6a3ce929d0e0e4736', spanId: '00f067aa0ba902b7' };
+  h.send({ id: 1, method: 'tools/call', params: { _meta: { ...META, traceparent: `00-${client.traceId}-${client.spanId}-01` }, name: 'echo', arguments: { text: 'hi' } } });
+  h.open.get('1')?.({ text: 'hi', isError: false });
+  h.send({ id: 2, method: 'tools/call', params: { _meta: META, name: 'echo', arguments: {} } });
+  h.open.get('2')?.({ text: 'no text', isError: true });
+  await h.server.settled();
+  h.send({ id: 3, method: 'resources/list', params: { _meta: META } });
+  h.server.receive('{ not json');
+
+  const spans = h.signals().flatMap((signal) => (signal.kind === 'Span' ? [signal] : []));
+  const [called, failed, unknown] = spans;
+  assert.equal(spans.length, 3);
+  assert.ok(called !== undefined && failed !== undefined && unknown !== undefined);
+  assert.equal(called.name, 'tools/call echo');
+  assert.equal(called.spanKind, 'Server');
+  assert.equal(called.context.traceId, client.traceId);
+  assert.deepEqual(called.parent, { kind: 'Some', value: client.spanId });
+  assert.deepEqual(called.status, { kind: 'Ok' });
+  assert.deepEqual(h.traces.get('1'), called.context, 'the call is made in its request\'s span');
+  assert.ok(called.attributes.some(([key, value]) => key === 'mcp.method.name' && value === 'tools/call'));
+  assert.ok(called.attributes.some(([key, value]) => key === 'jsonrpc.request.id' && value === '1'));
+
+  // Without a traceparent a request starts a trace; a tool's error is answered and still an error.
+  assert.deepEqual(failed.parent, { kind: 'None' });
+  assert.deepEqual(failed.status, { kind: 'Error', message: 'the tool call failed' });
+  assert.ok(failed.attributes.some(([key, value]) => key === 'error.type' && value === 'tool_error'));
+  assert.equal(unknown.name, 'resources/list');
+  assert.ok(unknown.attributes.some(([key, value]) => key === 'rpc.jsonrpc.error_code' && value === -32601));
+
+  // A line that is not JSON is logged without what it held.
+  const logs = h.signals().flatMap((signal) => (signal.kind === 'Log' ? [signal] : []));
+  assert.deepEqual(logs.map((log) => [log.level, log.message]), [['warn', 'a line from the MCP client is not JSON']]);
 });

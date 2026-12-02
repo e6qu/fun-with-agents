@@ -1,7 +1,8 @@
-// The small ports on Node: the clock and timers, and telemetry.
+// The small ports on Node: the clock and timers, and where else signals go.
 
 import { Millis } from '@fwa/core';
-import type { Telemetry, TelemetryValue, Timers } from '@fwa/ports';
+import type { Telemetry, Timers } from '@fwa/ports';
+import { discardTelemetry } from '@fwa/runtime';
 
 export const nodeTimers: Timers = {
   now: () => {
@@ -15,21 +16,5 @@ export const nodeTimers: Timers = {
   },
 };
 
-export interface RecordedSpan {
-  readonly name: string;
-  readonly startMs: number;
-  readonly endMs: number;
-  readonly attributes: readonly (readonly [string, TelemetryValue])[];
-}
-
-/** Spans as newline-delimited JSON, one per line, with OpenTelemetry GenAI attribute names (O5). */
-export function lineTelemetry(write: (line: string) => void): Telemetry {
-  return {
-    span: (name, startMs, endMs, attributes) => {
-      const fields = attributes.map(([key, value]) => `${JSON.stringify(key)}:${JSON.stringify(value)}`).join(',');
-      write(`{"name":${JSON.stringify(name)},"startMs":${startMs},"durationMs":${endMs - startMs},"attributes":{${fields}}}`);
-    },
-  };
-}
-
-export const silentTelemetry: Telemetry = { span: () => undefined };
+/** Signals that go nowhere but the session's own files: a session opened with no other place for them. */
+export const silentTelemetry: Telemetry = discardTelemetry;

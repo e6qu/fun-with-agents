@@ -192,6 +192,11 @@ export function sqlStore(db: SqlConnection, name: string): Store {
       db.run('DELETE FROM mailbox WHERE id = ?', [id]);
     },
 
+    mailboxDepth: (actor) => {
+      const row = first('SELECT COUNT(*) AS depth FROM mailbox WHERE actor = ?', [actor]);
+      return row === undefined ? 0 : int(row, 'depth');
+    },
+
     putEffect: (actor, effect) => {
       db.run(
         'INSERT INTO outbox(actor, id, mode, deadline_at, settled, body) VALUES (?, ?, ?, ?, 0, ?) ' +

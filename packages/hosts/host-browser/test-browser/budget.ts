@@ -22,7 +22,8 @@ import { chromium } from 'playwright';
 import type { BrowserContext, CDPSession, Page } from 'playwright';
 import { budgetSessionConfig } from '@fwa/evals';
 import type { ExampleBrowser } from '@fwa/evals';
-import { nodeHost } from '@fwa/host-node';
+import { observer } from '@fwa/runtime';
+import { nodeHost, stderrTelemetry } from '@fwa/host-node';
 import { ENTRIES, startBrowserHost } from '../src/node/index.ts';
 import type { BuildEntries, RunningBrowserHost } from '../src/node/index.ts';
 import type { BudgetHooks } from './web/budget-agent.ts';
@@ -47,7 +48,7 @@ async function serve(appPort: number, sandboxPort: number, events: number): Prom
     sandbox: { host: '127.0.0.1', port: sandboxPort },
     entries,
     commit: nodeHost().commit,
-    diagnostics: (line) => process.stderr.write(line),
+    log: observer(stderrTelemetry((line) => process.stderr.write(line), false), 'server', Date.now),
   });
   return { host, app };
 }

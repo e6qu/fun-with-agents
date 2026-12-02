@@ -10,6 +10,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { LayerId, none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
+import { observabilityConfig } from '@fwa/runtime';
+import type { ObservabilityConfig } from '@fwa/runtime';
 import type { SandboxSettings } from './pure/sandbox-rules.ts';
 import { sandboxSettings } from './sandbox-protocol.ts';
 
@@ -37,6 +39,8 @@ export interface SandboxRecords {
   readonly id: string;
   readonly name: string;
   readonly settings: SandboxSettings;
+  /** Where and what the sandbox's process writes of its signals (31), from the file it was made with. */
+  readonly observability: ObservabilityConfig;
   /** The layer of the working tree, once the realm has made it. */
   readonly tree: () => Option<LayerId>;
   readonly setTree: (tree: LayerId) => void;
@@ -69,7 +73,7 @@ function whole(value: unknown, what: string): number {
 }
 
 /** Writes the records of a new sandbox. The file must not exist yet. */
-export function createSandboxRecords(file: string, made: { readonly id: string; readonly name: string; readonly settings: SandboxSettings }): void {
+export function createSandboxRecords(file: string, made: { readonly id: string; readonly name: string; readonly settings: SandboxSettings; readonly observability: ObservabilityConfig }): void {
   if (existsSync(file)) throw new Error(`${file} already exists`);
   const db = open(file);
   try {
@@ -78,6 +82,7 @@ export function createSandboxRecords(file: string, made: { readonly id: string; 
     insert.run('id', made.id);
     insert.run('name', made.name);
     insert.run('settings', sandboxSettings.encode(made.settings));
+    insert.run('observability', observabilityConfig.encode(made.observability));
     db.exec('COMMIT');
   } finally {
     db.close();
@@ -99,12 +104,18 @@ export function openSandboxRecords(file: string): SandboxRecords {
   };
   const settings = parseJson(sandboxSettings, required('settings'));
   if (!settings.ok) throw new Error(`the sandbox's records are corrupt: its settings do not parse at ${settings.error.path}`);
+  const observability = meta('observability');
+  // A sandbox made before its process wrote signals has no such settings, and none is assumed for it (principle 3).
+  if (observability.kind === 'None') throw new Error('this sandbox was made before sandboxes wrote signals and has no observability settings: make it again with `fwa sandbox create`');
+  const observed = parseJson(observabilityConfig, observability.value);
+  if (!observed.ok) throw new Error(`the sandbox's records are corrupt: its observability settings do not parse at ${observed.error.path}`);
   const toMember = (row: Record<string, unknown>): Member => ({ id: text(row['id'], 'a member id'), directory: text(row['directory'], 'a directory'), session: text(row['session'], 'a session') });
 
   return {
     id: required('id'),
     name: required('name'),
     settings: settings.value,
+    observability: observed.value,
     tree: () => {
       const value = meta('tree');
       if (value.kind === 'None') return none;

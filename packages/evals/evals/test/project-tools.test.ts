@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OCTET_STREAM, WorkspacePath, hashBytes, utf8Encode } from '@fwa/core';
+import { OCTET_STREAM, WorkspacePath, hashBytes, none, utf8Encode } from '@fwa/core';
 import type { ImageRef } from '@fwa/core';
 import type { ModelProvider } from '@fwa/ports';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
@@ -136,13 +136,13 @@ test('PJ3: images sent with a message and read with read_file are logged by hash
     const written = await opened.workspace.fs({ kind: 'Write', layer: mainState(opened).layer, path: path.value, content: { mediaType: OCTET_STREAM, bytes: PNG }, mode: 'Create', guard: { kind: 'Unguarded' } });
     assert.equal(written.kind, 'Written');
 
-    const tooMany = opened.session.sendWithImages('Nine.', Array.from({ length: 9 }, () => JPEG), 'Next');
+    const tooMany = opened.session.sendWithImages(none, 'Nine.', Array.from({ length: 9 }, () => JPEG), 'Next');
     assert.deepEqual(tooMany, { ok: false, error: 'a message may carry at most 8 images; this one has 9' });
-    const notImage = opened.session.sendWithImages('Text.', [JPEG, utf8Encode('hello')], 'Next');
+    const notImage = opened.session.sendWithImages(none, 'Text.', [JPEG, utf8Encode('hello')], 'Next');
     assert.deepEqual(notImage, { ok: false, error: 'image 2: not a PNG, JPEG, GIF or WebP image' });
     assert.equal(log(opened).length, 0, 'a refused message is not delivered');
 
-    assert.deepEqual(opened.session.sendWithImages('What is this?', [JPEG], 'Next'), { ok: true, value: null });
+    assert.deepEqual(opened.session.sendWithImages(none, 'What is this?', [JPEG], 'Next'), { ok: true, value: null });
     await settled(opened);
     const jpeg: ImageRef = { mediaType: 'image/jpeg', hash: hashBytes(JPEG), size: JPEG.length };
     const png: ImageRef = { mediaType: 'image/png', hash: hashBytes(PNG), size: PNG.length };

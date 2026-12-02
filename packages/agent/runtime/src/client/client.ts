@@ -7,12 +7,19 @@
 // notice only says how far the log now reaches. Whatever order notices arrive
 // in, a follower sees every event once, in sequence.
 
-import { ActorId, WorkspacePath, describeFsError, err, ok } from '@fwa/core';
-import type { DirectoryState, FsReply, Result } from '@fwa/core';
+import { ActorId, WorkspacePath, describeFsError, err, none, ok, parseTraceparent } from '@fwa/core';
+import type { DirectoryState, FsReply, Option, Result, TraceContext } from '@fwa/core';
 import { client } from '@fwa/codec';
 import { DIRECTORY, MAIN_AGENT } from '../session/session.ts';
 import type { Session, SessionNotice } from '../session/session.ts';
 import { listUserCommands, runUserCommand } from '../project/templates.ts';
+
+/** The trace context a message or a command names, which must be a W3C traceparent of version 00 when it names one (OB2). */
+function requestTrace(trace: Option<string>): Result<Option<TraceContext>, client.ClientError> {
+  if (trace.kind === 'None') return ok(none);
+  const parsed = parseTraceparent(trace.value);
+  return parsed.kind === 'Some' ? ok(parsed) : err({ kind: 'BadRequest', detail: `"${trace.value}" is not a W3C traceparent of version 00` });
+}
 
 /** Hands every notice of a session to whoever is listening at that moment. */
 export class NoticeFanout {
@@ -267,12 +274,22 @@ export class ClientService {
 
   send(request: client.SendRequest): Result<null, client.ClientError> {
     if (request.text.trim() === '') return err({ kind: 'BadRequest', detail: 'the message has no text' });
+    const trace = requestTrace(request.trace);
+    if (!trace.ok) return trace;
     if (request.images.length === 0) {
-      this.session.send(request.text, request.priority);
+      this.session.sendIn(trace.value, request.text, request.priority);
       return ok(null);
     }
-    const sent = this.session.sendWithImages(request.text, request.images, request.priority);
+    const sent = this.session.sendWithImages(trace.value, request.text, request.images, request.priority);
     return sent.ok ? sent : err({ kind: 'BadRequest', detail: sent.error });
+  }
+
+  /** The signals a query picks (design 31): what a web view of the session's logs, traces and metrics reads. */
+  async signals(query: client.SignalQuery): Promise<Result<client.SignalList, client.ClientError>> {
+    if (!Number.isSafeInteger(query.limit) || query.limit < 1 || query.limit > client.MAX_SIGNALS) {
+      return err({ kind: 'BadRequest', detail: `"limit" must be a whole number from 1 to ${client.MAX_SIGNALS}` });
+    }
+    return ok({ signals: await this.session.signals(query) });
   }
 
   stop(): void {
@@ -286,7 +303,9 @@ export class ClientService {
 
   /** Runs a command: its template, expanded, is sent as a user message. An unknown one is refused with the list of commands. */
   async command(request: client.CommandRequest): Promise<Result<client.CommandSent, client.ClientError>> {
-    const ran = await runUserCommand(this.session, request.line, request.priority);
+    const trace = requestTrace(request.trace);
+    if (!trace.ok) return trace;
+    const ran = await runUserCommand(this.session, request.line, request.priority, trace.value);
     if (ran.ok) return ran;
     if (ran.error.kind === 'NotACommand') return err({ kind: 'BadRequest', detail: 'a command is a line "/name", then its arguments' });
     return err({ kind: 'BadRequest', detail: ran.error.detail });

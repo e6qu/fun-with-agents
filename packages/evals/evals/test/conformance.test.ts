@@ -18,10 +18,10 @@ import { generatePrelude } from '@fwa/codemode';
 import { ZERO_USAGE, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { createHookRunner } from '@fwa/ext';
 import { openNodeSqlStore } from '@fwa/facts/node';
-import { NodeWorkspace, lineTelemetry, nodeTimers, openSqliteStore, silentTelemetry, typescriptCompiler } from '@fwa/host-node';
+import { NodeWorkspace, nodeTimers, openSqliteStore, signalFiles, silentTelemetry, typescriptCompiler } from '@fwa/host-node';
 import { nodeToolRegistry } from '@fwa/host-node';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
-import { systemOneDecisions } from '@fwa/runtime';
+import { observer, systemOneDecisions } from '@fwa/runtime';
 import {
   CONFORMANCE_HOST_TOOL,
   decisionsConformanceCases,
@@ -34,7 +34,7 @@ import {
   timersConformanceCases,
   workspaceConformanceCases,
 } from '@fwa/runtime/conformance';
-import type { ConformanceCase, SpanRecord } from '@fwa/runtime/conformance';
+import type { ConformanceCase } from '@fwa/runtime/conformance';
 import { PLACEHOLDER_KEY as ANTHROPIC_PLACEHOLDER, anthropicProvider } from '@fwa/provider-anthropic';
 import { PLACEHOLDER_KEY as OPENAI_PLACEHOLDER, openaiProvider } from '@fwa/provider-openai';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
@@ -60,6 +60,14 @@ function run(port: string, cases: readonly ConformanceCase[]): void {
 }
 
 // --- the stores: SQLite files, as a session keeps them ------------------------------------
+
+// Signal files, written as OTLP/JSON and read back through their codec: each case has a directory of its own.
+const signalDirectories = scratch('signals');
+let signalCase = 0;
+run(
+  'signalFiles',
+  telemetryConformanceCases(() => ({ telemetry: signalFiles({ directory: join(signalDirectories, String(signalCase++)), role: 'test', startedMs: 1, version: 'test' }), keeps: true })),
+);
 
 const stores = scratch('stores');
 run(
@@ -87,19 +95,7 @@ run(
 
 run('nodeTimers', timersConformanceCases(nodeTimers));
 
-run(
-  'lineTelemetry',
-  telemetryConformanceCases(() => {
-    const lines: string[] = [];
-    // A line is read back as the record it stands for: what a collector of these lines would see.
-    const parse = (line: string): SpanRecord => {
-      const span = JSON.parse(line) as { name: string; startMs: number; durationMs: number; attributes: { [key: string]: string | number | boolean } };
-      return { name: span.name, startMs: span.startMs, endMs: span.startMs + span.durationMs, attributes: Object.entries(span.attributes) };
-    };
-    return { telemetry: lineTelemetry((line) => lines.push(line)), recorded: some(() => lines.map(parse)) };
-  }),
-);
-run('silentTelemetry', telemetryConformanceCases(() => ({ telemetry: silentTelemetry, recorded: none })));
+run('silentTelemetry', telemetryConformanceCases(() => ({ telemetry: silentTelemetry, keeps: false })));
 
 // The process's own environment, which is what both command lines give the egress proxy.
 const held: string[] = [];
@@ -186,7 +182,7 @@ run(
       },
       prelude: () => prelude,
       hardKillGraceMs: 2_000,
-      diagnostics: (text) => process.stderr.write(text),
+      log: observer(silentTelemetry, 'realm', Date.now),
     });
     realms.push(opened.workspace);
     // The directories a session makes before its first agent runs.

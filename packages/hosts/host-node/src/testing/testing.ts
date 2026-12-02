@@ -11,11 +11,23 @@ import { deno } from '../hosts/deno-api.ts';
 import { NO_REMOTE_CODE, denoAgentPermissions, denoHost } from '../hosts/deno-host.ts';
 import { nodeHost } from '../hosts/node-host.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
+import type { ObservabilityConfig } from '@fwa/runtime';
 
 export { letGoOfSessionDirectory } from '../session/session-lock.ts';
 
 const onDeno = 'Deno' in globalThis;
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
+
+/**
+ * The observability settings a test's sandbox or relay is made with: every
+ * signal, at every level, in `signals` under the directory of what writes
+ * them, as the shipped configuration has it.
+ */
+export const TEST_OBSERVABILITY: ObservabilityConfig = {
+  directory: 'signals',
+  levels: { cli: 'debug', session: 'debug', provider: 'debug', egress: 'debug', relay: 'debug', realm: 'debug', sandbox: 'debug', server: 'debug', decisions: 'debug', store: 'debug', evals: 'debug', host: 'debug' },
+  signals: { logs: 'on', traces: 'on', metrics: 'on' },
+};
 
 export function hostUnderTest(): RuntimeHost {
   return onDeno ? denoHost() : nodeHost();
@@ -47,10 +59,11 @@ export function sandboxDriverProcess(module: string, args: readonly string[], ro
  * How a test starts a module as another agent process on the runtime under
  * test. On Deno it gets what the launcher gives the agent for a session in
  * `sessionDirectory`, with no host to connect to and no secret to read: no
- * test reaches the network.
+ * test reaches the network. The test configurations write their signals to
+ * `signals` under the session directory, as `TEST_OBSERVABILITY` does.
  */
 export function agentProcess(module: string, args: readonly string[], sessionDirectory: string, configFile: string): { readonly command: string; readonly args: readonly string[] } {
   if (!onDeno) return { command: process.execPath, args: ['--no-warnings', module, ...args] };
-  const permissions = denoAgentPermissions({ repository, configFile, inputFiles: [], sessionDirectory, egressHosts: [], secretVariables: [], serving: none, sandbox: none, turnEndCommand: none });
+  const permissions = denoAgentPermissions({ repository, configFile, inputFiles: [], sessionDirectory, signalDirectory: resolve(sessionDirectory, TEST_OBSERVABILITY.directory), egressHosts: [], secretVariables: [], serving: none, sandbox: none, turnEndCommand: none });
   return { command: deno().execPath(), args: ['run', ...permissions, module, ...args] };
 }

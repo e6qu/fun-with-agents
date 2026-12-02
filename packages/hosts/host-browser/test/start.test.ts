@@ -5,11 +5,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
 import { DEFAULT_EXAMPLE, exampleConfig, exampleSections } from '@fwa/evals';
-import { RELAY_SECTIONS } from '@fwa/runtime';
+import { RELAY_SECTIONS, observer } from '@fwa/runtime';
 import type { ExampleOptions } from '@fwa/evals';
-import { nodeHost } from '@fwa/host-node';
+import { nodeHost, silentTelemetry } from '@fwa/host-node';
 import { startRelay } from '@fwa/host-node/relay';
 import { ENTRIES, startBrowserHost } from '../src/node/index.ts';
 import type { ListenAddress } from '../src/node/index.ts';
@@ -27,14 +30,18 @@ const notForBrowser = exampleConfig(DEFAULT_EXAMPLE);
 const relayFile = (browser: ExampleOptions['browser']): string => exampleSections({ ...DEFAULT_EXAMPLE, browser }, RELAY_SECTIONS);
 const relayWithRelay = relayFile({ kind: 'Browser', appOrigin: APP, sandboxOrigin: SANDBOX, modelAccess: { kind: 'relay', origin: RELAY } });
 
-const quiet = (): void => undefined;
+const quiet = observer(silentTelemetry, 'server', Date.now);
+// Where the relays these tests start write their signals; removed with it at the end.
+const relaySignals = mkdtempSync(join(tmpdir(), 'fwa-relay-signals-'));
+after(() => rmSync(relaySignals, { recursive: true, force: true }));
+const relayQuiet = (): { readonly base: string; readonly also: typeof silentTelemetry; readonly now: () => number; readonly version: string } => ({ base: relaySignals, also: silentTelemetry, now: Date.now, version: 'test' });
 
 function serve(configText: string, app: ListenAddress, sandbox: ListenAddress): Promise<unknown> {
-  return startBrowserHost({ configText, session: 'test', followQueue: 1000, app, sandbox, entries: ENTRIES, commit: nodeHost().commit, diagnostics: quiet });
+  return startBrowserHost({ configText, session: 'test', followQueue: 1000, app, sandbox, entries: ENTRIES, commit: nodeHost().commit, log: quiet });
 }
 
 function relay(configText: string): Promise<unknown> {
-  return startRelay({ configText, environment: {}, fetch: () => Promise.reject(new Error('no network in this test')), host: '127.0.0.1', port: 0, token: TOKEN, maxRequestBytes: 1000, maxConcurrent: 1, diagnostics: quiet });
+  return startRelay({ configText, environment: {}, fetch: () => Promise.reject(new Error('no network in this test')), host: '127.0.0.1', port: 0, token: TOKEN, maxRequestBytes: 1000, maxConcurrent: 1, ...relayQuiet() });
 }
 
 test('section 11: the two origins served at one address are refused at start, in development too', async () => {
@@ -85,7 +92,7 @@ test('29.2, principle 3: every setting of the relay\'s own sections is required'
 });
 
 test('24.4: the relay started by the command serves the app origin of its configuration, to callers with its token', async () => {
-  const running = await startRelay({ configText: relayWithRelay, environment: {}, fetch: () => Promise.reject(new Error('no network in this test')), host: '127.0.0.1', port: 0, token: TOKEN, maxRequestBytes: 1000, maxConcurrent: 1, diagnostics: quiet });
+  const running = await startRelay({ configText: relayWithRelay, environment: {}, fetch: () => Promise.reject(new Error('no network in this test')), host: '127.0.0.1', port: 0, token: TOKEN, maxRequestBytes: 1000, maxConcurrent: 1, ...relayQuiet() });
   try {
     const call = (headers: { readonly [name: string]: string }): Promise<Response> => fetch(`http://127.0.0.1:${running.port}/relay/v1/egress`, { method: 'POST', headers, body: '{}' });
     assert.equal((await call({ origin: SANDBOX, authorization: `Bearer ${TOKEN}` })).status, 403);
