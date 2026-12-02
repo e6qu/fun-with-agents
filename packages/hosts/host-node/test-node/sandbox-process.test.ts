@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
 import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -20,6 +20,8 @@ import { REALM_LINE, SANDBOX_LINE, SANDBOX_PROTOCOL, fromSandbox, makeSandbox, s
 import type { FromSandbox, ToSandbox } from '../src/sandbox/sandbox.ts';
 
 const SETTINGS = { workingDirectory: '/workspace', maxFileBytes: 64 * 1024 * 1024, maxLayerDepth: 16, pageCacheBytes: 8 * 1024 * 1024, processKillGraceMs: 2_000 };
+// Longer than any test here takes: none of them waits for the idle stop but the one that sets its own.
+const IDLE_STOP_MS = 600_000;
 
 /** One connection to the sandbox's socket, and every line it has been sent. */
 class RawClient {
@@ -94,11 +96,11 @@ async function until<T>(what: string, ms: number, probe: () => T | undefined | P
 const joinedOrRefused = (client: RawClient): string | undefined => client.frames().find((frame) => frame.kind === 'Joined' || frame.kind === 'Refused')?.kind;
 
 /** A sandbox made in a directory of its own, removed with it at the end. */
-async function withSandbox(name: string, body: (root: string, sandbox: { readonly sandboxes: string; readonly name: string }) => Promise<void>): Promise<void> {
+async function withSandbox(name: string, idleStopMs: number, body: (root: string, sandbox: { readonly sandboxes: string; readonly name: string }) => Promise<void>): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), 'fwa-sbx-'));
   try {
     const sandbox = { sandboxes: join(root, 'sandboxes'), name };
-    makeSandbox(sandbox, SETTINGS);
+    makeSandbox(sandbox, SETTINGS, idleStopMs);
     await body(root, sandbox);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -106,7 +108,7 @@ async function withSandbox(name: string, body: (root: string, sandbox: { readonl
 }
 
 test('28: a session whose connection the process closes still gives up its turn at the mounts, so the next session is not stalled', async () => {
-  await withSandbox('mounts', async (_root, sandbox) => {
+  await withSandbox('mounts', IDLE_STOP_MS, async (_root, sandbox) => {
     const child = await startSandbox(nodeHost(), sandbox, 'Attached');
     const clients: RawClient[] = [];
     try {
@@ -136,7 +138,7 @@ test('28: a session whose connection the process closes still gives up its turn 
 });
 
 test('28 and 28.7: two connections of one session that join while the realm starts are not both let in, and the one let in is told of the sandbox', async () => {
-  await withSandbox('twice', async (_root, sandbox) => {
+  await withSandbox('twice', IDLE_STOP_MS, async (_root, sandbox) => {
     const child = await startSandbox(nodeHost(), sandbox, 'Attached');
     const clients: RawClient[] = [];
     try {
@@ -173,7 +175,7 @@ test('28 and 28.7: two connections of one session that join while the realm star
 });
 
 test('28: a second process for a sandbox ends while the first lives, even when the first\'s socket does not answer', async () => {
-  await withSandbox('racing', async (_root, sandbox) => {
+  await withSandbox('racing', IDLE_STOP_MS, async (_root, sandbox) => {
     const paths = sandboxPaths(sandbox.sandboxes, sandbox.name);
     const first = await startSandbox(nodeHost(), sandbox, 'Attached');
     let second: ChildProcess | undefined;
@@ -193,6 +195,37 @@ test('28: a second process for a sandbox ends while the first lives, even when t
     } finally {
       first.kill('SIGKILL');
       second?.kill('SIGKILL');
+    }
+  });
+});
+
+test('28: a named sandbox with no session joined stops itself after its idle stop, and a joined session keeps it running', async () => {
+  // Long enough for the session to join after the start returns on a loaded machine; the test waits for it three times.
+  const idleStopMs = 6_000;
+  await withSandbox('idle', idleStopMs, async (_root, sandbox) => {
+    const paths = sandboxPaths(sandbox.sandboxes, sandbox.name);
+    const child = await startSandbox(nodeHost(), sandbox, 'Attached');
+    const exited = new Promise<number>((resolve) => child.once('exit', () => resolve(Date.now())));
+    let client: RawClient | undefined;
+    try {
+      // Joined before the idle stop: the process outlives it while the session stays.
+      client = await RawClient.open(paths.socket);
+      client.join('one');
+      assert.equal(await until('the session to join', 30_000, () => joinedOrRefused(client as RawClient)), 'Joined');
+      await sleep(idleStopMs * 1.5);
+      assert.equal(child.exitCode, null, 'the process runs while a session is joined');
+      // Asking the status is no join: it does not keep the process running.
+      assert.equal((await sandboxStatus(paths, 2_000))?.members.length, 1);
+
+      const left = Date.now();
+      client.socket.destroy();
+      const ended = await Promise.race([exited, sleep(idleStopMs + 30_000).then(() => undefined)]);
+      assert.ok(ended !== undefined, 'the process ended after the last session left');
+      assert.ok(ended - left >= idleStopMs - 200, `the process ended ${ended - left} ms after the session left, before its idle stop`);
+      assert.match(readFileSync(paths.log, 'utf8'), /no session has been joined for 6000 ms; the process ends/);
+    } finally {
+      client?.socket.destroy();
+      child.kill('SIGKILL');
     }
   });
 });

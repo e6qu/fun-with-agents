@@ -5,5 +5,6 @@
     "maxFileBytes": 67108864,
     "maxLayerDepth": 16
   },
-  "workingDirectory": "/workspace"
+  "workingDirectory": "/workspace",
+  "sandboxIdleStopMs": 600000
 }

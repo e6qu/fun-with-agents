@@ -468,6 +468,22 @@ Decided by the owner, or still open (details and what each would take are in the
   no number measured on a held-out task, only whether a held-out metric regressed and
   which. People read the numbers in the result logs.
 
+Hardening, 2026-12-02:
+
+- A named sandbox stops itself once no session has been joined for
+  `sandboxIdleStopMs`, a new required realm setting (28.4). Before, a sandbox nobody
+  used ran until stopped: a test run that was killed left one running for hours. The
+  tests that make a sandbox from the command line now make it inside their `try`, and
+  their `finally` removes the directory as well as stopping it. `scripts/with-temp.ts`
+  runs the command in a process group of its own and kills what is left of the group
+  when it ends.
+- The server test that failed now and then with ECONNRESET rebuilt the web client's
+  files for every import it checked, which held the event loop it shares with the
+  server for seconds on a loaded machine. Past the server's keep-alive timeout, the
+  server's idle timer closed the connection the next fetch had already sent on. It
+  builds them once now. The race itself belongs to HTTP keep-alive; it needs a client
+  and a server in one blocked process to show.
+
 ## Assumptions (design section 15)
 
 | # | Status | Evidence |

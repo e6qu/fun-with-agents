@@ -2978,7 +2978,8 @@ and each difference is named. Every other setting is the session's own (28.5).
 ### 28.3 Commands
 
 - `fwa sandbox create <name> --sandboxes <dir> --config <file>`: makes the directory and
-  the records, starts the process, and waits until its realm is ready.
+  the records, starts the process, and waits until its realm is ready. The file holds
+  the realm settings and nothing else, `sandboxIdleStopMs` among them (28.4).
 - `fwa sandbox start <name> --sandboxes <dir>`: starts the process of a sandbox whose
   process has gone. Refused while one answers on its socket or holds `process.lock`.
 - `fwa sandbox stop <name> --sandboxes <dir>`: the process kills its realm and ends.
@@ -2995,13 +2996,22 @@ and each difference is named. Every other setting is the session's own (28.5).
 There is no `merge`: the sessions of a sandbox write one tree, so nothing is held apart
 to merge back. Work moves between sandboxes as files do (the git tools, 7.5). A sandbox
 is removed by stopping it and removing its directory; a process whose records are gone
-ends by itself.
+ends by itself, within five seconds.
 
 ### 28.4 The sandbox process
 
 - **Who starts it.** `create` and `start`, detached from the terminal: it is no child of
   any session, and a session ending does not end it. It is started with an empty
   environment, so it holds no secret, and it runs no program itself.
+- **When it stops by itself.** Being detached, nothing else ends it: a sandbox nobody
+  uses would keep its process and its realm running until someone stops it. So the
+  process ends once no session has been joined for `sandboxIdleStopMs`, a required
+  realm setting (at least a second) kept in the records when the sandbox is made. The
+  time counts from when its realm has first started, and again from when the last
+  session leaves; a session that joins ends it. A connection that asks only the status
+  is no join and keeps nothing running. Ending is killing, as `stop` is (D36), and
+  `start` starts it again. Records made before the setting existed have none, and are
+  refused with the advice to make the sandbox again.
 - **Its realm** is started as a session starts its own, by the same function, with the
   same confinement (section 11): no network, no secrets, an empty environment, reads
   limited as M2 set them (the code, the binaries and its own database directory), writes

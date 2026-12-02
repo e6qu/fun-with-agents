@@ -1163,6 +1163,7 @@
     "maxLayerDepth": 16
   },
   "workingDirectory": "/workspace",
+  "sandboxIdleStopMs": 600000,
   "projectInstructions": [
     "/memory/MEMORY.md"
   ],

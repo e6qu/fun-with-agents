@@ -126,6 +126,25 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   };
   const joined = (): readonly Connection[] => [...connections].filter((connection) => connection.open && connection.member.kind === 'Some');
 
+  // The idle stop: the process was started detached and outlives every command and session, so a sandbox nobody
+  // joins would otherwise run, with its realm, until someone stops it. It runs while no session is joined, from
+  // when the process listens and from when the last session leaves; a session joining ends it. A connection that
+  // only asks the status does not join, and so does not keep the sandbox running.
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const stopIdle = (): void => {
+    if (idleTimer !== undefined) clearTimeout(idleTimer);
+    idleTimer = undefined;
+  };
+  const startIdle = (): void => {
+    stopIdle();
+    idleTimer = setTimeout(() => {
+      log(`no session has been joined for ${records.idleStopMs} ms; the process ends`);
+      if (state.kind === 'Running') state.realm.process.kill();
+      // Crash-only (K1), as a stop is: nothing is flushed that was not already committed.
+      process.exit(0);
+    }, records.idleStopMs);
+  };
+
   const tree = (): LayerId => {
     const value = records.tree();
     if (value.kind === 'None') throw new Error('the sandbox has no working tree yet');
@@ -436,6 +455,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
     }
     mountWaiting = mountWaiting.filter((held) => held.connection !== connection);
     releaseMounts(member.id);
+    if (joined().length === 0) startIdle();
   };
 
   const onJoin = async (connection: Connection, frame: Extract<ToSandbox, { readonly kind: 'Join' }>): Promise<void> => {
@@ -460,6 +480,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       return refuse(`session "${frame.session}" in ${frame.directory} is already connected to sandbox "${records.name}"`);
     }
     connection.member = some(member);
+    stopIdle();
     log(`${member.id} joined: session "${member.session}" in ${member.directory}`);
     send(connection, { kind: 'Joined', sandbox: records.id, name: records.name, member: member.id, tree: tree(), database: realm.database });
     if (fresh) records.addNotice(member.id, joinedNotice(records.name, records.members().filter((other) => other.id !== member.id)));
@@ -529,7 +550,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   });
   // Only this user may connect (section 28): the directory is theirs alone, and so is the socket.
   chmodSync(paths.socket, 0o600);
-  log(`sandbox "${records.name}" listening at ${paths.socket} (sandboxes in ${sandboxes})`);
+  log(`sandbox "${records.name}" listening at ${paths.socket} (sandboxes in ${sandboxes}); it stops after ${records.idleStopMs} ms with no session joined`);
   // A sandbox whose directory was removed has nothing left to serve: its process ends rather than linger.
   const watch = setInterval(() => {
     if (existsSync(paths.records)) return;
@@ -544,6 +565,9 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   } catch (cause) {
     log(cause instanceof Error ? cause.message : 'the realm could not be started');
   }
+  // Counted from here, not from listening: a slow realm start is not idle time, and the command that started
+  // the process waits for the realm before it returns.
+  if (joined().length === 0) startIdle();
 }
 
 /** Whether something answers on this socket. */

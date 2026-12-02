@@ -359,6 +359,12 @@ export interface RealmSettings {
   readonly processKillGraceMs: Count;
   readonly filesystem: { readonly pageCacheBytes: Count; readonly maxFileBytes: Count; readonly maxLayerDepth: Count };
   readonly workingDirectory: WorkspacePath;
+  /**
+   * How long a named sandbox's process runs with no session joined before it
+   * stops itself (section 28). Nothing else ends a sandbox nobody uses: it was
+   * started detached, and outlives every command and session.
+   */
+  readonly sandboxIdleStopMs: Count;
 }
 
 /** What the agents are told besides the conversation, and who judges their work. */
@@ -673,6 +679,7 @@ const realmFields: FieldCodecs<RealmSettings> = {
   processKillGraceMs: wire.count,
   filesystem: fields({ pageCacheBytes: wire.count, maxFileBytes: wire.count, maxLayerDepth: wire.count }),
   workingDirectory: wire.workspacePath,
+  sandboxIdleStopMs: wire.count,
 };
 
 const contextFields: FieldCodecs<ContextSettings> = {
@@ -982,6 +989,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
     if (injected.query.cursor.kind === 'Some') problems.push(`injectedFacts: the query "${injected.name}" has a cursor; a configured query starts from the beginning`);
   }
   if (config.facts.maxPatterns < 1 || config.facts.maxDepth < 1 || config.facts.maxResults < 1) problems.push('facts: every limit must be at least 1');
+  problems.push(...checkRealmSettings(config));
   if (config.offloadPreviewBytes > config.offloadBytes) problems.push('offloadPreviewBytes may not exceed offloadBytes');
   // A program is ended by its own limit, then by the host; only after both may its effect be given up on.
   // A file operation can wait behind a running program for as long, so its deadline has the same floor.
@@ -1116,9 +1124,15 @@ function parseSections<T>(codec: Codec<T>, part: string, keys: readonly string[]
   return ok(parsed.value);
 }
 
+/** What the realm settings must be, in a session's configuration and in the file `fwa sandbox create` takes. */
+function checkRealmSettings(settings: RealmSettings): readonly string[] {
+  // A sandbox that stopped as it started could never be joined.
+  return settings.sandboxIdleStopMs < 1_000 ? [`sandboxIdleStopMs is ${String(settings.sandboxIdleStopMs)}; it must be at least 1000 (a second)`] : [];
+}
+
 /** The realm settings alone, as `fwa sandbox create` is given them. */
 export function parseRealmSettings(text: string): Result<RealmSettings, ConfigError> {
-  return parseSections(realmSettingsCodec, 'realm settings', REALM_SECTIONS, () => [], text);
+  return parseSections(realmSettingsCodec, 'realm settings', REALM_SECTIONS, checkRealmSettings, text);
 }
 
 /** The egress and browser settings alone, as `fwa relay` is given them, checked as the session's parser checks them. */
@@ -1129,7 +1143,7 @@ export function parseRelaySettings(text: string): Result<RelaySettings, ConfigEr
 
 /** The realm settings of a session's configuration, as the file `fwa sandbox create` takes. */
 export function realmSettingsJson(config: RealmSettings): string {
-  return realmSettingsCodec.encode({ processKillGraceMs: config.processKillGraceMs, filesystem: config.filesystem, workingDirectory: config.workingDirectory });
+  return realmSettingsCodec.encode({ processKillGraceMs: config.processKillGraceMs, filesystem: config.filesystem, workingDirectory: config.workingDirectory, sandboxIdleStopMs: config.sandboxIdleStopMs });
 }
 
 /** The egress and browser settings of a session's configuration, as the file `fwa relay` takes. */

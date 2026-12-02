@@ -17,6 +17,8 @@ import { none } from '@fwa/core';
 
 const CLI = join(import.meta.dirname, '../src/cli/cli.ts');
 const SETTINGS = { workingDirectory: '/workspace', maxFileBytes: 64 * 1024 * 1024, maxLayerDepth: 16, pageCacheBytes: 8 * 1024 * 1024, processKillGraceMs: 2_000 };
+// Longer than any test here takes: none of them waits for the idle stop but the one that sets its own.
+const IDLE_STOP_MS = 600_000;
 
 /** What another user gets when it connects to `socket`: "connected", or the error code. */
 function connectAs(uid: number, socket: string): string {
@@ -34,7 +36,7 @@ test('only the user who made a sandbox can connect to it: its directories are 07
   let child: ChildProcess | undefined;
   try {
     // Inside the try, so that the directory is removed even when making or starting the sandbox fails.
-    makeSandbox(sandbox, SETTINGS);
+    makeSandbox(sandbox, SETTINGS, IDLE_STOP_MS);
     child = await startSandbox(nodeHost(), sandbox, 'Attached');
     assert.equal(statSync(sandbox.sandboxes).mode & 0o777, 0o700);
     assert.equal(statSync(paths.directory).mode & 0o777, 0o700);
@@ -71,7 +73,7 @@ test('C1: a sandbox whose directory others may enter, or may replace, is not joi
   const sandbox = { sandboxes: join(root, 'sandboxes'), name: 'loose' };
   const paths = sandboxPaths(sandbox.sandboxes, sandbox.name);
   try {
-    makeSandbox(sandbox, SETTINGS);
+    makeSandbox(sandbox, SETTINGS, IDLE_STOP_MS);
     chmodSync(paths.directory, 0o755);
     const open = /sandboxes\/loose is open to other users \(mode 0755\); a sandbox's directory is its user's alone/;
     await assert.rejects(startSandbox(nodeHost(), sandbox, 'Attached'), open);
@@ -84,11 +86,11 @@ test('C1: a sandbox whose directory others may enter, or may replace, is not joi
     // A directory of sandboxes any user may write, and that is not sticky: another could rename one away and put theirs in its place.
     chmodSync(sandbox.sandboxes, 0o777);
     const replaceable = /sandboxes may be written by other users \(mode 0777\) and is not sticky/;
-    assert.throws(() => makeSandbox({ ...sandbox, name: 'second' }, SETTINGS), replaceable);
+    assert.throws(() => makeSandbox({ ...sandbox, name: 'second' }, SETTINGS, IDLE_STOP_MS), replaceable);
     await assert.rejects(startSandbox(nodeHost(), sandbox, 'Attached'), replaceable);
     // Sticky, as /tmp is, it is safe: no user may rename or remove another's entry in it.
     chmodSync(sandbox.sandboxes, 0o1777);
-    makeSandbox({ ...sandbox, name: 'second' }, SETTINGS);
+    makeSandbox({ ...sandbox, name: 'second' }, SETTINGS, IDLE_STOP_MS);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

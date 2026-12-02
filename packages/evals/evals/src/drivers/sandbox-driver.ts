@@ -78,7 +78,8 @@ function place(label: string): string {
 /** A named sandbox made with `configText`'s settings, its process started and attached to this test. */
 async function namedSandbox(name: string, configText: string = config): Promise<{ readonly sandbox: NamedSandbox; readonly process: () => ChildProcess; readonly restart: () => Promise<void> }> {
   const sandbox = { sandboxes: join(root, 'sandboxes'), name };
-  makeSandbox(sandbox, sandboxSettingsOf(parseSessionConfig(configText)));
+  const parsed = parseSessionConfig(configText);
+  makeSandbox(sandbox, sandboxSettingsOf(parsed), parsed.sandboxIdleStopMs);
   let child = await startSandbox(host, sandbox, 'Attached');
   started.push(child);
   return {

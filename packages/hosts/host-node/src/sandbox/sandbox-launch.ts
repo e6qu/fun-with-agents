@@ -28,8 +28,12 @@ export function namedSandboxPaths(sandbox: NamedSandbox): SandboxPaths {
   return sandboxPaths(resolve(sandbox.sandboxes), sandbox.name);
 }
 
-/** Makes a named sandbox's directory and records. Its process is not started. */
-export function makeSandbox(sandbox: NamedSandbox, settings: SandboxSettings): SandboxPaths {
+/**
+ * Makes a named sandbox's directory and records. Its process is not started.
+ * `idleStopMs` is how long that process will run with no session joined
+ * before it stops itself.
+ */
+export function makeSandbox(sandbox: NamedSandbox, settings: SandboxSettings, idleStopMs: number): SandboxPaths {
   const paths = namedSandboxPaths(sandbox);
   const socketBytes = new TextEncoder().encode(paths.socket).length;
   if (socketBytes > SOCKET_PATH_LIMIT) {
@@ -43,7 +47,7 @@ export function makeSandbox(sandbox: NamedSandbox, settings: SandboxSettings): S
   if (unsafe.kind === 'Some') throw new Error(unsafe.value);
   mkdirSync(paths.directory, { mode: 0o700 });
   mkdirSync(resolve(paths.database, '..'), { mode: 0o700 });
-  createSandboxRecords(paths.records, { id: randomUUID(), name: sandbox.name, settings });
+  createSandboxRecords(paths.records, { id: randomUUID(), name: sandbox.name, settings, idleStopMs });
   return paths;
 }
 
