@@ -67,7 +67,7 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/agent/core/src/control/decision-state.ts', covers: 'hooks', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/runtime/src/decisions/**', covers: 'hooks', agent: 'NeedsOwner' },
   // Egress.
-  { pattern: 'packages/egress/egress/**', covers: 'egress', agent: 'NeedsOwner' },
+  { pattern: 'packages/egress/**', covers: 'egress', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/core/src/domain/egress.ts', covers: 'egress', agent: 'NeedsOwner' },
   // Where the session's proxy is built and what it is given: the secrets' source and the transport.
   { pattern: 'packages/hosts/host-node/src/session/open-session.ts', covers: 'egress', agent: 'NeedsOwner' },
@@ -81,7 +81,7 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/agent/runtime/src/improve/**', covers: 'self-improvement rules', agent: 'NeedsOwner' },
   { pattern: 'docs/DESIGN.md', covers: 'self-improvement rules', agent: 'NeedsOwner' },
   // The evaluation harness, graders, result logs and held-out tasks (X12).
-  { pattern: 'packages/evals/evals/**', covers: 'evaluation harness and graders', agent: 'Refused' },
+  { pattern: 'packages/evals/**', covers: 'evaluation harness and graders', agent: 'Refused' },
   { pattern: 'evals/**', covers: 'evaluation harness and graders', agent: 'Refused' },
   { pattern: '**/held-out/**', covers: 'held-out tasks', agent: 'Refused' },
   { pattern: '**/heldout/**', covers: 'held-out tasks', agent: 'Refused' },

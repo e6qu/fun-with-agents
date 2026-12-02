@@ -77,6 +77,8 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
     'packages/agent/runtime/src/config/decisions-config.ts',
     // egress
     'packages/egress/egress/src/pure/rules.ts',
+    // D53: the whole egress component, so a package added beside the proxy is covered too.
+    'packages/egress/relay-tools/src/a.ts',
     'packages/agent/core/src/domain/egress.ts',
     // section 18's own rules
     'docs/DESIGN.md',
@@ -108,6 +110,8 @@ test('the list covers what design 18.4 names (X8, X9)', () => {
     'evals/held-out/one.json',
     'anywhere/heldout/one.json',
     'packages/evals/evals/eval-results/run-1.json',
+    // D53: the whole evaluation component, so a package added beside the harness is covered too.
+    'packages/evals/graders-extra/src/a.ts',
     '.github/workflows/ci.yml',
     'scripts/check-core.ts',
     'scripts/measure-bundles.ts',
