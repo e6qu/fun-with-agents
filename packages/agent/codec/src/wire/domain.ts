@@ -236,14 +236,14 @@ const grepGlob = tagged<Extract<FsRequest, { kind: 'Grep' }>['glob'], 'kind'>('k
 
 export const protectedZone: Codec<ProtectedZone> = tagged<ProtectedZone, 'kind'>('kind', {
   Project: { root: workspacePath, readOnly: list(string) },
-  SelfCheckout: { root: workspacePath, writable: list(string), denied: list(string) },
+  SelfCheckout: { root: workspacePath, writable: list(string), createOnly: list(string), denied: list(string) },
 });
 
-const protectedRule: Codec<ProtectedRule> = tagged<ProtectedRule, 'kind'>('kind', { Listed: { pattern: string }, Unlisted: {} });
+const protectedRule: Codec<ProtectedRule> = tagged<ProtectedRule, 'kind'>('kind', { Listed: { pattern: string }, Unlisted: {}, CreateOnly: { pattern: string } });
 
 export const fsRequest: Codec<FsRequest> = tagged<FsRequest, 'kind'>('kind', {
   Read: { layer: layerId, path: workspacePath, range: readRange },
-  Write: { layer: layerId, path: workspacePath, content: payload, mode: writeMode },
+  Write: { layer: layerId, path: workspacePath, content: payload, mode: writeMode, protected: list(protectedZone) },
   Edit: { layer: layerId, path: workspacePath, find: string, replace: string, occurrence: editOccurrence },
   List: { layer: layerId, path: workspacePath, depth: count },
   Glob: { layer: layerId, base: workspacePath, pattern: string },
@@ -1261,19 +1261,20 @@ function withEmptyZones(value: unknown): unknown {
   const out: { [key: string]: unknown } = {};
   for (const [key, item] of Object.entries(value)) out[key] = withEmptyZones(item);
   if (Array.isArray(out['readable']) && Array.isArray(out['writable']) && !('protected' in out)) out['protected'] = [];
-  // A workspace request to move or remove, which carries the zones from version 5.
-  const request = (out['kind'] === 'Move' && 'from' in out && 'to' in out) || (out['kind'] === 'Remove' && 'recursive' in out);
+  // A workspace request to write, move or remove, which carries the zones from version 5.
+  const request =
+    (out['kind'] === 'Move' && 'from' in out && 'to' in out) || (out['kind'] === 'Remove' && 'recursive' in out) || (out['kind'] === 'Write' && 'content' in out && 'mode' in out);
   if (request && 'layer' in out && !('protected' in out)) out['protected'] = [];
   return out;
 }
 
 /**
- * Version 5 gave a program's access, and a request to move or remove, the
+ * Version 5 gave a program's access, and a request to write, move or remove, the
  * read-only zones they may not change (18.4, 30.1), wherever one is logged.
  * One logged before then had none.
  */
 function addProtectedZones(text: string): string {
-  if (!text.includes('"writable"') && !text.includes('"Move"') && !text.includes('"Remove"')) return text;
+  if (!text.includes('"writable"') && !text.includes('"Move"') && !text.includes('"Remove"') && !text.includes('"Write"')) return text;
   return JSON.stringify(withEmptyZones(JSON.parse(text)));
 }
 

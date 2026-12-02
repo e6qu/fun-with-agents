@@ -374,12 +374,13 @@ function protectedInCommit(directory: WorkspacePath, zones: readonly ProtectedZo
   const key = (file: TreeFile): string => (file.kind === 'File' ? `${file.mode} ${file.id}` : `submodule ${file.id}`);
   const before = new Map(parent.files.map((file) => [file.path, key(file)]));
   const after = new Map(files.map((file) => [file.path, key(file)]));
-  const changed = [...after].filter(([path, value]) => before.get(path) !== value).map(([path]) => path);
-  for (const path of before.keys()) if (!after.has(path)) changed.push(path);
-  for (const relative of changed) {
+  // A file the parent does not have is added: where a zone lets the agent only add files, that is allowed.
+  const changed: (readonly [string, 'File' | 'NewFile'])[] = [...after].filter(([path, value]) => before.get(path) !== value).map(([path]) => [path, before.has(path) ? 'File' : 'NewFile'] as const);
+  for (const path of before.keys()) if (!after.has(path)) changed.push([path, 'File']);
+  for (const [relative, reach] of changed) {
     const full = WorkspacePath.parse(`${directory}/${relative}`);
     if (!full.ok) continue; // the tree's own paths were checked as it was built
-    const found = protectedChange(zones, full.value, 'File');
+    const found = protectedChange(zones, full.value, reach);
     if (found.kind === 'Some') return { kind: 'Filesystem', error: { kind: 'ProtectedPath', ...found.value } };
   }
   return undefined;

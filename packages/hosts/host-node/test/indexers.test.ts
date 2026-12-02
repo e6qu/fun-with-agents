@@ -46,7 +46,7 @@ async function write(layer: LayerId, file: string, text: string): Promise<void> 
     const made = await workspace.fs({ kind: 'MakeDirectory', layer, path: ancestor });
     assert.ok(made.kind === 'DirectoryMade' || (made.kind === 'FsFailed' && made.error.kind === 'AlreadyExists'), JSON.stringify(made));
   }
-  const written = await workspace.fs({ kind: 'Write', layer, path: path(file), content: textPayload(text), mode: 'CreateOrOverwrite' });
+  const written = await workspace.fs({ kind: 'Write', layer, path: path(file), content: textPayload(text), mode: 'CreateOrOverwrite', protected: [] });
   assert.equal(written.kind, 'Written');
 }
 

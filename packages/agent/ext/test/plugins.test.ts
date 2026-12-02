@@ -132,7 +132,7 @@ test('S7: a call starts the module in the realm with the declared paths read-onl
       program: { kind: 'Plugin', module: `${DIRECTORY}/plugin.wasm`, tool: 'count_words', input: '{"text":"one two three"}' },
       limits: { wallMs: 2_000, memoryBytes: 8_000_000, outputBytes: 50_000, hostCalls: 0 },
       seed: { time: made.call.at, random: 0 },
-      access: { readable: ['/workspace/data', `${DIRECTORY}/plugin.wasm`], writable: [] },
+      access: { readable: ['/workspace/data', `${DIRECTORY}/plugin.wasm`], writable: [], protected: [] },
     },
   ]);
 });

@@ -463,7 +463,7 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
       base.push(`${reply.info.content.hash} packages/${source.path}`);
       const target = `${root}/packages/${source.path}`;
       await ensure(parent(target));
-      const written = await workspace.fs({ kind: 'Write', layer, path: workspacePath(target), content: reply.content, mode: 'CreateOrOverwrite' });
+      const written = await workspace.fs({ kind: 'Write', layer, path: workspacePath(target), content: reply.content, mode: 'CreateOrOverwrite', protected: [] });
       if (written.kind === 'FsFailed') return err(`${target} could not be written: ${describeFsError(written.error)}`);
     }
     // Where a regression case goes, in each package: there, so that writing one is one step.
@@ -569,7 +569,8 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
     if (!isNonEmpty(others)) return failed('no code differs from the checkout yet');
     // 18.4, X12: the agent proposes changes to what it may write, and nothing else. The checkout's
     // filesystem already refuses the rest; this is the backstop. The attempt ends the proposal and is on record.
-    const refused = notAgentWritable(AGENT_WRITABLE, PROTECTED_PATHS, scanned.value.map((file) => file.path)).map((outside) => outside.path);
+    // A path where the agent may only add files is refused unless the change adds the file.
+    const refused = notAgentWritable(AGENT_WRITABLE, PROTECTED_PATHS, scanned.value).map((outside) => outside.path);
     if (isNonEmpty(refused)) {
       const reason: StopReason = { kind: 'RefusedPaths', paths: refused };
       append(state, { kind: 'Stopped', reason, at: call.at });

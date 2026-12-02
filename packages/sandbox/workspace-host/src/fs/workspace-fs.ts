@@ -704,6 +704,9 @@ export class WorkspaceFs {
         const { path, mode } = request;
         const bytes = request.content.bytes;
         const found = this.find(chain.value, path);
+        // 18.4, 30.1: where a zone lets the agent only add files, one that is there is not written.
+        const zoned = protectedChange(request.protected, path, found.kind === 'Present' ? 'File' : 'NewFile');
+        if (zoned.kind === 'Some') return err({ kind: 'ProtectedPath', ...zoned.value });
         let previous: Option<PreviousFile> = none;
         if (found.kind === 'Present') {
           if (found.node.kind === 'Directory') return err({ kind: 'NotAFile', path });
@@ -1492,10 +1495,13 @@ export class WorkspaceFs {
     if (found.kind === 'Absent' || found.node.kind === 'File') files.push(from);
     else for (const entry of this.walk(chain, from)) if (entry.node.kind === 'File') files.push(entry.path);
     for (const file of files) {
+      const left = protectedChange(zones, file, 'File');
+      if (left.kind === 'Some') return err({ kind: 'ProtectedPath', ...left.value });
+      // A move never replaces a file (it is refused when one is at `to`), so where a file goes no file is.
       const moved = rebasePath(file, from, to);
-      for (const path of moved.kind === 'Some' && moved.value !== file ? [file, moved.value] : [file]) {
-        const change = protectedChange(zones, path, 'File');
-        if (change.kind === 'Some') return err({ kind: 'ProtectedPath', ...change.value });
+      if (moved.kind === 'Some' && moved.value !== file) {
+        const arrived = protectedChange(zones, moved.value, this.find(chain, moved.value).kind === 'Present' ? 'File' : 'NewFile');
+        if (arrived.kind === 'Some') return err({ kind: 'ProtectedPath', ...arrived.value });
       }
     }
     return ok(true);

@@ -150,6 +150,21 @@ export function agentMayWrite(writable: readonly string[], denied: readonly stri
   return writable.some((pattern) => patternMatchesSegments(pattern, segments));
 }
 
+/**
+ * What the agent may do to a repository path. `Write`: anything. `CreateOnly`:
+ * add a file where none is, and never change, rename, remove or chmod one that
+ * is there. `None`: nothing. A pattern of `denied` beats both lists, and
+ * `writable` beats `createOnly`, so a package whose whole tree is writable keeps
+ * its tests writable too.
+ */
+export type AgentAccess = 'Write' | 'CreateOnly' | 'None';
+
+export function agentAccess(writable: readonly string[], createOnly: readonly string[], denied: readonly string[], segments: readonly string[]): AgentAccess {
+  if (denied.some((pattern) => patternMatchesSegments(pattern, segments))) return 'None';
+  if (writable.some((pattern) => patternMatchesSegments(pattern, segments))) return 'Write';
+  return createOnly.some((pattern) => patternMatchesSegments(pattern, segments)) ? 'CreateOnly' : 'None';
+}
+
 /** Whether the agent may write everything that can lie beneath the directory `segments`. */
 export function agentMayWriteBeneath(writable: readonly string[], denied: readonly string[], segments: readonly string[]): boolean {
   if (denied.some((pattern) => patternMatchesBeneath(pattern, segments))) return false;

@@ -293,7 +293,7 @@ test('30.1: a hidden file is not imported and never touched by an export; a read
 
     // Were a hole in the filesystem to let a change to a read-only file through, the export refuses to carry it.
     const layer = mainState(opened).layer;
-    const injected = await opened.workspace.fs({ kind: 'Write', layer, path: workspacePath('/workspace/CODEOWNERS'), content: textPayload('* @agent\n'), mode: 'CreateOrOverwrite' });
+    const injected = await opened.workspace.fs({ kind: 'Write', layer, path: workspacePath('/workspace/CODEOWNERS'), content: textPayload('* @agent\n'), mode: 'CreateOrOverwrite', protected: [] });
     assert.equal(injected.kind, 'Written');
     const untouched = tree(source);
     for (const refused of [await exportTo(opened.session.project, source, LIMITS, GUARD), await exportPatch(opened.session.project, join(parent, 'refused.patch'), GUARD)]) {

@@ -371,7 +371,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       emit(tx, { kind: 'tool_call', effect: id, ref: { kind: 'System', purpose: 'PlanFile', index: 0 }, invocation: { kind: 'File', tool: SYSTEM_WRITE, op } });
       push(tx, id, 'Awaited', {
         kind: 'WorkspaceOp',
-        op: { kind: 'Fs', request: { kind: 'Write', layer: tx.state.layer, path: plan, content, mode: 'CreateOrOverwrite' }, render: 'ForModel' },
+        op: { kind: 'Fs', request: { kind: 'Write', layer: tx.state.layer, path: plan, content, mode: 'CreateOrOverwrite', protected: [] }, render: 'ForModel' },
       });
     }
     if (indexed) {
@@ -535,7 +535,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         kind: 'WorkspaceOp',
         op: {
           kind: 'Fs',
-          request: { kind: 'Write', layer: tx.state.layer, path: path.value, content, mode: 'CreateOrOverwrite' },
+          request: { kind: 'Write', layer: tx.state.layer, path: path.value, content, mode: 'CreateOrOverwrite', protected: [] },
           render: 'ForModel',
         },
       });
@@ -577,7 +577,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'Read':
         return ok({ kind: 'Read', layer, path: op.path, range: op.range });
       case 'Write':
-        return ok({ kind: 'Write', layer, path: op.path, content: op.content, mode: op.mode });
+        return ok({ kind: 'Write', layer, path: op.path, content: op.content, mode: op.mode, protected: protectedZones(parameters.protection) });
       case 'Edit':
         return ok({ kind: 'Edit', layer, path: op.path, find: op.find, replace: op.replace, occurrence: op.occurrence });
       case 'List':

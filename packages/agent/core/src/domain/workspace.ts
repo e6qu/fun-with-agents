@@ -42,12 +42,18 @@ export interface GrepLimits {
  */
 export type FsRequest =
   | { readonly kind: 'Read'; readonly layer: LayerId; readonly path: WorkspacePath; readonly range: ReadRange }
+  /**
+   * `protected`: the read-only zones of the agent that asks (18.4, 30.1). A
+   * file where a zone lets the agent only add files is written only when none
+   * is there; policy cannot see whether one is, the workspace can.
+   */
   | {
       readonly kind: 'Write';
       readonly layer: LayerId;
       readonly path: WorkspacePath;
       readonly content: Payload;
       readonly mode: WriteMode;
+      readonly protected: readonly ProtectedZone[];
     }
   | {
       readonly kind: 'Edit';

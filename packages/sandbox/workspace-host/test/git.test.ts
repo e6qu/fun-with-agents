@@ -546,6 +546,26 @@ test('18.4, 30.1 push: a commit that adds, changes or removes a file in a read-o
   assert.equal(prepare(ws, '/workspace/project', { protected: zones }).kind, 'Prepared');
 });
 
+test('18.4 push: where a zone lets the agent only add files, a commit that adds one is made, and one that changes or removes a file that was there is not', () => {
+  const { ws } = fetched();
+  // The checkout's root holds proposal directories; `project` is one.
+  const zones: readonly ProtectedZone[] = [{ kind: 'SelfCheckout', root: path('/workspace'), writable: ['README.md'], createOnly: ['docs/**'], denied: [] }];
+  const refused = (): string => {
+    const reply = prepare(ws, '/workspace/project', { protected: zones });
+    assert.ok(reply.kind === 'GitFailed' && reply.failure.kind === 'Filesystem' && reply.failure.error.kind === 'ProtectedPath', JSON.stringify(reply).slice(0, 300));
+    return describeRealmFailure(reply.failure);
+  };
+  writeText(ws.view, '/workspace/project/docs/deep/a/b.txt', 'changed\n');
+  assert.match(refused(), /^\/workspace\/project\/docs\/deep\/a\/b\.txt is a file that is there already: the agent-writable entry "docs\/\*\*" lets the agent add new files there/);
+  assert.ok(ws.view.remove(path('/workspace/project/docs/deep/a/b.txt')).ok);
+  assert.match(refused(), /^\/workspace\/project\/docs\/deep\/a\/b\.txt is a file that is there already/, 'a removal');
+  writeText(ws.view, '/workspace/project/docs/deep/a/b.txt', 'deep\n');
+  // An added file and a change the writable list allows are committed.
+  writeText(ws.view, '/workspace/project/docs/new.txt', 'new\n');
+  writeText(ws.view, '/workspace/project/README.md', '# Changed\n');
+  assert.equal(prepare(ws, '/workspace/project', { protected: zones }).kind, 'Prepared');
+});
+
 test('24.1 push: nothing to commit, an unsafe name, a directory that was not fetched and a pack over the limit are typed failures', () => {
   const { ws } = fetched();
   assert.equal(refusal(prepare(ws, '/workspace/project')), 'NothingToCommit');

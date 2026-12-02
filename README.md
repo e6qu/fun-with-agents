@@ -84,8 +84,14 @@ is protected, so a new file is read-only to the agent until someone classifies i
 
 - If the agent may change it without the owner, add an entry to the agent-writable
   list with a sentence saying why that is safe. Only code that cannot widen the
-  agent's authority belongs there: no policy, containment, egress, hooks, budgets,
-  configuration schema, evaluation harness, CI or dependencies.
+  agent's authority belongs there: nothing that grants authority, checks access or
+  verifies protected code, so no policy, containment, egress, hooks, budgets,
+  configuration schema, evaluation harness, CI, dependencies, test helpers or
+  conformance suites. Use the effect `CreateOnly` where the agent may add files but
+  not change those that are there, as for tests.
+- In a writable directory, give each file that makes an access decision (a path
+  check, which role may do what, how a request is built before the egress gate,
+  where a credential is kept or sent) its own entry on the protected-path list.
 - If it belongs to one of those, add an entry to the protected-path list saying
   which, so it stays protected even when a wider writable pattern covers it.
 - Add a test for the new entry (`agent-writable.test.ts` or `protected.test.ts` in

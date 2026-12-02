@@ -242,8 +242,8 @@ On Node 26, from source:
 - Self-review (17.4): findings with a severity, the claims audit and the trajectory
   audit as pure functions, and a retrospective at the configured cadence.
 - Protected paths (18.4): an agent-writable list beside the protected-path list
-  (deny beats allow, unlisted means protected), enforced in the proposal checkout on
-  every tool and program, with `record_improvement`'s `suggestedDiff` for a change
+  (deny beats allow, unlisted means protected; tests may be added, not changed),
+  enforced in the proposal checkout on every tool and program, with `record_improvement`'s `suggestedDiff` for a change
   elsewhere, and a CI workflow (`.github/workflows/protected-paths.yml`) that fails
   the agent's pull request when it touches a path that is not agent-writable, and
   labels a person's that touches a protected path and fails it unless the owner

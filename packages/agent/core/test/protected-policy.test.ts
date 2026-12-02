@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { authorize, describeDenial, mayReplaceTree, mayWrite, programAccess } from '../src/index.ts';
+import { authorize, describeDenial, mayReplaceTree, mayWrite, programAccess, textPayload } from '../src/index.ts';
 import type { AgentParameters, CallRef, ToolInvocation } from '../src/index.ts';
 import { callId, parameters, path, roleName, tool, write } from './support.ts';
 
@@ -19,7 +19,7 @@ const protecting = (overrides: Partial<AgentParameters['protection']> = {}): Age
         { pattern: '**/.env', effect: 'Hidden', roles: { kind: 'All' } },
       ],
       lineage: [roleName('lead')],
-      selfCheckout: { kind: 'Some', value: { root: path('/workspace/proposals'), writable: ['docs/**'], denied: ['docs/DESIGN.md'] } },
+      selfCheckout: { kind: 'Some', value: { root: path('/workspace/proposals'), writable: ['docs/**'], createOnly: ['packages/*/*/test*/**'], denied: ['docs/DESIGN.md'] } },
       ...overrides,
     },
   });
@@ -71,7 +71,25 @@ test('18.4, 30.1: a program is given the zones of its agent, whatever paths it m
   const access = programAccess(protecting());
   assert.deepEqual(access.protected, [
     { kind: 'Project', root: '/workspace', readOnly: ['CODEOWNERS', '.github/workflows/**'] },
-    { kind: 'SelfCheckout', root: '/workspace/proposals', writable: ['docs/**'], denied: ['docs/DESIGN.md'] },
+    { kind: 'SelfCheckout', root: '/workspace/proposals', writable: ['docs/**'], createOnly: ['packages/*/*/test*/**'], denied: ['docs/DESIGN.md'] },
   ]);
   assert.deepEqual(programAccess(parameters()).protected, [], 'nothing is protected unless listed');
+});
+
+test('18.4: where the agent may only add files, a write that may make one passes policy and is left to the workspace, and an edit, an overwrite, a removal or a move away is denied', () => {
+  const test = '/workspace/proposals/p.1/packages/agent/core/test/a.test.ts';
+  // Policy cannot see whether the file is there; the request carries the zones, and the workspace refuses one that is.
+  assert.equal(authorize(protecting(), write(test, 'x'), ref).ok, true);
+  assert.equal(authorize(protecting(), file({ kind: 'Write', path: path(test), content: textPayload('x'), mode: 'Create' }), ref).ok, true);
+  assert.deepEqual(authorize(protecting(), file({ kind: 'Move', from: path('/workspace/proposals/p.1/docs/a.test.ts'), to: path(test) }), ref), { ok: true, value: true });
+  const refused: readonly ToolInvocation[] = [
+    file({ kind: 'Write', path: path(test), content: textPayload('x'), mode: 'Overwrite' }),
+    file({ kind: 'Edit', path: path(test), find: 'a', replace: 'b', occurrence: 'ExactlyOne' }),
+    file({ kind: 'Remove', path: path(test), recursive: false }),
+    file({ kind: 'Move', from: path(test), to: path('/workspace/proposals/p.1/packages/agent/core/test/b.test.ts') }),
+  ];
+  for (const invocation of refused) {
+    const result = authorize(protecting(), invocation, ref);
+    assert.ok(!result.ok && result.error.kind === 'ProtectedPath' && result.error.rule.kind === 'CreateOnly', JSON.stringify(invocation));
+  }
 });

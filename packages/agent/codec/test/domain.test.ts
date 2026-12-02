@@ -270,11 +270,12 @@ function withoutZones(value: unknown): unknown {
   return out;
 }
 
-test('X16, 18.4, 30.1: what version 4 logged loads with no read-only zones on a program\'s access or on a removal, and a waiting request is upgraded however old', () => {
+test('X16, 18.4, 30.1: what version 4 logged loads with no read-only zones on a program\'s access, a write or a removal, and a waiting request is upgraded however old', () => {
   assert.equal(wire.EVENT_SCHEMA_VERSION, 5);
   const calls: readonly ToolInvocation[] = [
     { kind: 'Exec', tool: tool('run_code'), program: { kind: 'JavaScript', code: '1' } },
     { kind: 'File', tool: tool('write_file'), op: { kind: 'Remove', path: path('/workspace/old'), recursive: true } },
+    { kind: 'File', tool: tool('write_file'), op: { kind: 'Write', path: path('/workspace/new'), content: textPayload('x'), mode: 'CreateOrOverwrite' } },
   ];
   for (const call of calls) {
     const driver = new Driver(parameters());

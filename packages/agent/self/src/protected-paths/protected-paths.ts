@@ -109,6 +109,16 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   // `fwa egress serve` (29.4): where it may listen, the token, the keys from the environment, its ledger and its hooks.
   { pattern: 'packages/hosts/host-node/src/cli/cli-egress.ts', covers: 'egress', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/egress/**', covers: 'egress', agent: 'NeedsOwner' },
+  // The exec and fetch tools: how a web_fetch request is built (its address, method, headers and body) before the egress gate.
+  { pattern: 'packages/agent/tools/src/workspace/exec-tools.ts', covers: 'egress', agent: 'NeedsOwner' },
+  // The memory tools: which path a note's name may become (one file directly in the memory directory).
+  { pattern: 'packages/agent/tools/src/workspace/memory-tools.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  // The web client's credentials: where it takes, keeps and sends the token, how it talks to the server, and what code the page loads.
+  { pattern: 'packages/ui/ui-web/src/dom/main.ts', covers: 'client credentials', agent: 'NeedsOwner' },
+  { pattern: 'packages/ui/ui-web/src/dom/api.ts', covers: 'client credentials', agent: 'NeedsOwner' },
+  { pattern: 'packages/ui/ui-web/src/dom/channel-api.ts', covers: 'client credentials', agent: 'NeedsOwner' },
+  { pattern: 'packages/ui/ui-web/src/pure/sse.ts', covers: 'client credentials', agent: 'NeedsOwner' },
+  { pattern: 'packages/ui/ui-web/static/index.html', covers: 'client credentials', agent: 'NeedsOwner' },
   // The git tools: which directory a fetch may replace, and what a push may carry to which remote.
   { pattern: 'packages/agent/tools/src/git/**', covers: 'egress', agent: 'NeedsOwner' },
   // The egress usage a reopened session continues its budgets from (E9).
@@ -117,6 +127,11 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/agent/self/**', covers: 'self-improvement rules', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/runtime/src/improve/**', covers: 'self-improvement rules', agent: 'NeedsOwner' },
   { pattern: 'docs/DESIGN.md', covers: 'self-improvement rules', agent: 'NeedsOwner' },
+  // The review records: what was found and whether it is fixed. The agent does not mark its own findings fixed.
+  { pattern: 'docs/SECURITY-REVIEW.md', covers: 'review records', agent: 'NeedsOwner' },
+  { pattern: 'docs/**/*REVIEW*', covers: 'review records', agent: 'NeedsOwner' },
+  { pattern: 'docs/**/*review*', covers: 'review records', agent: 'NeedsOwner' },
+  { pattern: 'docs/**/*Review*', covers: 'review records', agent: 'NeedsOwner' },
   // The evaluation harness, graders, result logs and held-out tasks (X12).
   { pattern: 'packages/evals/**', covers: 'evaluation harness and graders', agent: 'Refused' },
   { pattern: 'evals/**', covers: 'evaluation harness and graders', agent: 'Refused' },

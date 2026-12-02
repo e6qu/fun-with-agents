@@ -32,7 +32,7 @@ const { fs, root } = WorkspaceFs.create({
   maxLayerDepth: 8,
 });
 
-fs.handle({ kind: 'Write', layer: root, path: path('/committed.txt'), content: textPayload('kept'), mode: 'Create' });
+fs.handle({ kind: 'Write', layer: root, path: path('/committed.txt'), content: textPayload('kept'), mode: 'Create', protected: [] });
 
 const view = fs.view(root);
 const large = new Uint8Array(3 * 1024 * 1024);

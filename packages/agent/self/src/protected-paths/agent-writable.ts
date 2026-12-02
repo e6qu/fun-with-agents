@@ -4,7 +4,8 @@
 //
 // In `propose` mode the agent may change a path of its own repository only when
 // an entry here covers it and no entry of the protected-path list does: deny
-// beats allow. A path on neither list is not writable. A new file is therefore
+// beats allow. A path on neither list is not writable. A `CreateOnly` entry lets
+// the agent add files and change none that is there. A new file is therefore
 // protected until someone classifies it, by adding an entry here (or to the
 // protected-path list, to say so for certain).
 //
@@ -14,46 +15,53 @@
 
 export interface WritableEntry {
   readonly pattern: string;
+  /**
+   * `Write`: the agent may add, change, rename or remove a file the pattern
+   * covers. `CreateOnly`: it may add a file where none is, and may not change,
+   * rename, remove or chmod one that is there. Where a `Write` entry and a
+   * `CreateOnly` entry both cover a path, `Write` holds.
+   */
+  readonly effect: 'Write' | 'CreateOnly';
   /** Why the agent may change it without the owner: what it is, and why it has no bearing on what 18.4 protects. */
   readonly why: string;
 }
 
+// Nothing that grants authority, checks access, or verifies protected code is
+// on this list. That leaves out the delegation tools (what a child is asked to
+// do and as which role), the test helpers and conformance suites (they check
+// protected code), and, by entries of the protected-path list, the files of a
+// listed directory that make an access decision.
 export const AGENT_WRITABLE: readonly WritableEntry[] = [
-  // Tools. The registry, the git tools, the facts index and the installer are protected entries, so they stay with the owner.
-  { pattern: 'packages/agent/tools/src/agents/**', why: 'the agent, delegation and self-inspection tools: what they ask for still passes policy, and a child is narrowed in params.ts' },
-  { pattern: 'packages/agent/tools/src/facts/**', why: 'the facts query tools: they read through the workspace as the agent (facts-index.ts, which filters what an indexer reads, is protected)' },
-  { pattern: 'packages/agent/tools/src/workspace/**', why: 'the file, shell, fetch and memory tools: each call they make is authorised by policy and each program runs with its access (install-tools.ts is protected)' },
+  // Tools. The registry, the git tools, the facts index, the installer, the exec and fetch tools and the memory tools are
+  // protected entries, so they stay with the owner; the delegation tools are on neither list.
+  { pattern: 'packages/agent/tools/src/facts/**', effect: 'Write', why: 'the facts query tools: they read through the workspace as the agent (facts-index.ts, which filters what an indexer reads, is protected)' },
+  {
+    pattern: 'packages/agent/tools/src/workspace/**',
+    effect: 'Write',
+    why: 'the file tools: each turns a call into a file operation that policy then checks, path and access by the operation itself (the exec and fetch tools, the memory tools and the installer are protected)',
+  },
   // Providers.
-  { pattern: 'packages/providers/**', why: 'the model vendors\' adapters: they shape requests and parse answers; the egress proxy attaches keys and decides where requests go' },
-  // The user interface and the design system.
-  { pattern: 'packages/ui/**', why: 'the web client and the design system: views of the session, shown to the person; they hold no policy and run outside the sandbox\'s trust' },
+  { pattern: 'packages/providers/**', effect: 'Write', why: 'the model vendors\' adapters: they shape requests and parse answers; the egress proxy attaches keys and decides where requests go' },
+  // The user interface and the design system. The web client's token, its connection and its requests are protected entries.
+  { pattern: 'packages/ui/design/**', effect: 'Write', why: 'the design system: components and styles, holding no token and sending nothing' },
+  { pattern: 'packages/ui/ui-web/src/**', effect: 'Write', why: 'the web client\'s views of the session, shown to the person (main.ts, api.ts, channel-api.ts and sse.ts, which hold the token and talk to the server, are protected)' },
+  { pattern: 'packages/ui/ui-web/static/**', effect: 'Write', why: 'the web client\'s styles (index.html, which says what code the page loads, is protected)' },
   // Facts and indexers.
-  { pattern: 'packages/agent/facts/**', why: 'the fact store, queries and the code indexers: indexers run as programs inside the realm, under its limits' },
+  { pattern: 'packages/agent/facts/**', effect: 'Write', why: 'the fact store, queries and the code indexers: indexers run as programs inside the realm, under its limits' },
   // Pure helpers of the core with no say in what is allowed.
-  { pattern: 'packages/agent/core/src/agent/render.ts', why: 'how tool results and calls are rendered as text for the model' },
-  { pattern: 'packages/agent/core/src/agent/provider-failure.ts', why: 'how a provider\'s failure is classified for retrying; the retry bound is in the protected parameters' },
-  { pattern: 'packages/agent/core/src/base/bytes.ts', why: 'byte and text helpers' },
-  { pattern: 'packages/agent/core/src/base/payload.ts', why: 'the payload type and its helpers' },
-  { pattern: 'packages/agent/core/src/base/result.ts', why: 'Result and Option and their helpers' },
-  { pattern: 'packages/agent/core/src/base/shape.ts', why: 'the shapes of tool inputs, used to describe and check them' },
-  // Conformance suites for the ports that have no bearing on policy, secrets, hooks or the workspace.
-  { pattern: 'packages/agent/runtime/src/conformance/conformance.ts', why: 'the conformance harness itself' },
-  { pattern: 'packages/agent/runtime/src/conformance/expect.ts', why: 'assertion helpers of the conformance suites' },
-  { pattern: 'packages/agent/runtime/src/conformance/model-provider.ts', why: 'the model provider port\'s suite' },
-  { pattern: 'packages/agent/runtime/src/conformance/sql-store.ts', why: 'the SQL store port\'s suite' },
-  { pattern: 'packages/agent/runtime/src/conformance/store.ts', why: 'the event store port\'s suite' },
-  { pattern: 'packages/agent/runtime/src/conformance/telemetry.ts', why: 'the telemetry port\'s suite' },
-  { pattern: 'packages/agent/runtime/src/conformance/timers.ts', why: 'the timers port\'s suite' },
-  // The command line's words, and test helpers.
-  { pattern: 'packages/hosts/host-node/src/cli/usage.ts', why: 'the usage text the command line prints' },
-  { pattern: 'packages/hosts/host-node/src/testing/**', why: 'helpers that only tests import' },
-  // Tests outside the evaluation harness. Those of protected packages stay protected, by their package's entry.
-  { pattern: 'packages/*/*/test/**', why: 'unit tests; a protected package\'s tests, and the containment tests, are protected entries' },
-  { pattern: 'packages/*/*/test-node/**', why: 'tests run by Node only' },
-  { pattern: 'packages/*/*/test-deno/**', why: 'tests run by Deno only' },
-  { pattern: 'packages/*/*/test-a11y/**', why: 'accessibility tests of the design system' },
-  { pattern: 'packages/*/*/test-browser/**', why: 'browser tests' },
-  // Documents. DESIGN.md is a protected entry.
-  { pattern: 'docs/**', why: 'the documents besides the design: status, notes and reviews, read by people' },
-  { pattern: 'README.md', why: 'the readme' },
+  { pattern: 'packages/agent/core/src/agent/render.ts', effect: 'Write', why: 'how tool results and calls are rendered as text for the model' },
+  { pattern: 'packages/agent/core/src/agent/provider-failure.ts', effect: 'Write', why: 'how a provider\'s failure is classified for retrying; the retry bound is in the protected parameters' },
+  { pattern: 'packages/agent/core/src/base/bytes.ts', effect: 'Write', why: 'byte and text helpers' },
+  { pattern: 'packages/agent/core/src/base/payload.ts', effect: 'Write', why: 'the payload type and its helpers' },
+  { pattern: 'packages/agent/core/src/base/result.ts', effect: 'Write', why: 'Result and Option and their helpers' },
+  { pattern: 'packages/agent/core/src/base/shape.ts', effect: 'Write', why: 'the shapes of tool inputs, used to describe and check them' },
+  // The command line's words.
+  { pattern: 'packages/hosts/host-node/src/cli/usage.ts', effect: 'Write', why: 'the usage text the command line prints' },
+  // Tests: a new one may be added anywhere a package keeps its tests, and none that is there may be changed or removed,
+  // so no check on protected code can be weakened. A package whose whole tree is writable keeps its tests writable.
+  // Those of a protected package, and the containment tests, are protected entries.
+  { pattern: 'packages/*/*/test*/**/*', effect: 'CreateOnly', why: 'a new test adds a check and weakens none; the tests that are there stay as they are' },
+  // Documents. DESIGN.md and the review records are protected entries.
+  { pattern: 'docs/**', effect: 'Write', why: 'the documents besides the design and the review records: status and notes, read by people' },
+  { pattern: 'README.md', effect: 'Write', why: 'the readme' },
 ];

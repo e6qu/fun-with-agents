@@ -26,6 +26,7 @@ import { dirname, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import type { PathChange } from '../packages/agent/self/src/protected-paths/protected.ts';
 
 const CORE = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), '../packages/agent/core/src/index.ts')).href;
 registerHooks({ resolve: (specifier, context, next) => (specifier === '@fwa/core' ? { url: CORE, shortCircuit: true } : next(specifier, context)) });
@@ -86,17 +87,27 @@ function headers(token: string): Record<string, string> {
   return { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'fwa-protected-paths' };
 }
 
-/** One listed file: its path, and the path it had before when it was renamed. */
-function pathsOf(entry: unknown): readonly string[] {
+/**
+ * One listed file: its path and how it changed, and for a rename the path it
+ * had before, removed. A status the host adds later is taken as a change to a
+ * file that is there, the reading that allows least.
+ */
+function pathsOf(entry: unknown): readonly PathChange[] {
   if (typeof entry !== 'object' || entry === null || !('filename' in entry) || typeof entry.filename !== 'string') throw new Error('the host listed a file with no name');
-  if (!('previous_filename' in entry) || entry.previous_filename === undefined || entry.previous_filename === null) return [entry.filename];
+  const status = 'status' in entry && typeof entry.status === 'string' ? entry.status : '';
+  const added = status === 'added' || status === 'copied' || status === 'renamed';
+  const own: PathChange = { path: entry.filename, change: status === 'removed' ? 'Removed' : added ? 'Added' : 'Modified' };
+  if (!('previous_filename' in entry) || entry.previous_filename === undefined || entry.previous_filename === null) {
+    if (status === 'renamed') throw new Error(`the host listed ${entry.filename} as renamed with no previous name`);
+    return [own];
+  }
   if (typeof entry.previous_filename !== 'string') throw new Error(`the host listed ${entry.filename} with a previous name that is not text`);
-  // A file moved out of a protected directory touches it as much as one moved in.
-  return [entry.filename, entry.previous_filename];
+  // A file moved out of a protected directory touches it as much as one moved in; a renamed file is no longer where it was.
+  return [own, { path: entry.previous_filename, change: status === 'copied' ? 'Modified' : 'Removed' }];
 }
 
-async function changedPaths(given: Options): Promise<{ readonly paths: readonly string[]; readonly files: number }> {
-  const paths: string[] = [];
+async function changedPaths(given: Options): Promise<{ readonly paths: readonly PathChange[]; readonly files: number }> {
+  const paths: PathChange[] = [];
   let files = 0;
   for (let page = 1; page <= MAX_PAGES; page += 1) {
     const url = `${given.api}/repos/${given.repository}/pulls/${given.pullRequest}/files?per_page=${String(PAGE_SIZE)}&page=${String(page)}`;

@@ -302,7 +302,9 @@ interface Guarded {
  * error output names each path and why. A directory there may still be made,
  * and an empty one removed: neither is a file of the zone. A directory renamed
  * whole is refused when any file it holds, where it is or where it would go, is
- * in a zone.
+ * in a zone. Where a zone lets the agent only add files (`CreateOnly`), a file
+ * may be made where none is, and the run that made it may go on writing it;
+ * one that was there when the run began is not changed.
  */
 function guarded(fs: SyncFs, access: ProgramAccess, alwaysReadable: WorkspacePath): Guarded {
   const sees = (path: WorkspacePath): 'Whole' | 'Ancestor' | 'Nothing' => (WorkspacePath.within(path, alwaysReadable) ? 'Whole' : programSees(access, path));
@@ -310,9 +312,15 @@ function guarded(fs: SyncFs, access: ProgramAccess, alwaysReadable: WorkspacePat
   const readOnly = <T>(path: WorkspacePath): SyncFsResult<T> => ({ ok: false, error: { kind: 'ReadOnlyMount', path } });
   const notes: string[] = [];
   let unnoted = 0;
+  /** The files this run made where none was: it may go on writing them, as a program writes the file it creates. */
+  const made = new Set<WorkspacePath>();
+  const isFile = (path: WorkspacePath): boolean => {
+    const info = fs.stat(path);
+    return info.ok && info.value.kind !== 'Directory';
+  };
   /** Whether a change to the file `path` is outside every zone; a refusal is noted once. */
-  const outsideZones = (path: WorkspacePath): boolean => {
-    const found = programProtected(access, path, 'File');
+  const outsideZones = (path: WorkspacePath, reach: 'File' | 'NewFile' = made.has(path) ? 'NewFile' : 'File'): boolean => {
+    const found = programProtected(access, path, reach);
     if (found.kind === 'None') return true;
     const note = `fwa: refused: ${describeProtectedChange(found.value)}.`;
     if (!notes.includes(note)) {
@@ -335,17 +343,29 @@ function guarded(fs: SyncFs, access: ProgramAccess, alwaysReadable: WorkspacePat
   /** A change to a file, or to a directory, which no zone holds. */
   const changing = <T>(path: WorkspacePath, run: () => SyncFsResult<T>): SyncFsResult<T> =>
     writing(path, () => (isDirectory(path) || outsideZones(path) ? run() : readOnly(path)));
+  /** Where a file is moved to: a new file there, unless one is there already or this run made it. */
+  const arriving = (to: WorkspacePath): 'File' | 'NewFile' => (made.has(to) || !isFile(to) ? 'NewFile' : 'File');
   const renaming = (from: WorkspacePath, to: WorkspacePath): ReturnType<SyncFs['rename']> => {
     if (!isDirectory(from)) {
       if (!outsideZones(from)) return readOnly(from);
-      return outsideZones(to) ? fs.rename(from, to) : readOnly(to);
+      if (!outsideZones(to, arriving(to))) return readOnly(to);
+      const renamed = fs.rename(from, to);
+      if (renamed.ok && made.delete(from)) made.add(to);
+      return renamed;
     }
     for (const file of filesBeneath(from)) {
       if (!outsideZones(file)) return readOnly(file);
       const moved = rebasePath(file, from, to);
-      if (moved.kind === 'Some' && !outsideZones(moved.value)) return readOnly(moved.value);
+      if (moved.kind === 'Some' && !outsideZones(moved.value, arriving(moved.value))) return readOnly(moved.value);
     }
     return fs.rename(from, to);
+  };
+  const creating = (path: WorkspacePath, mode: number): ReturnType<SyncFs['create']> => {
+    const fresh = !isFile(path);
+    if (!outsideZones(path, fresh || made.has(path) ? 'NewFile' : 'File')) return readOnly(path);
+    const created = fs.create(path, mode);
+    if (created.ok && fresh) made.add(path);
+    return created;
   };
   const view: SyncFs = {
     stat: (path) => (sees(path) === 'Nothing' ? absent(path) : fs.stat(path)),
@@ -357,11 +377,16 @@ function guarded(fs: SyncFs, access: ProgramAccess, alwaysReadable: WorkspacePat
       return { ok: true, value: listed.value.filter((entry) => sees(entry.path) !== 'Nothing') };
     },
     read: (path, offset, length) => (sees(path) === 'Whole' ? fs.read(path, offset, length) : absent(path)),
-    create: (path, mode) => writing(path, () => (outsideZones(path) ? fs.create(path, mode) : readOnly(path))),
+    create: (path, mode) => writing(path, () => creating(path, mode)),
     write: (path, offset, data) => writing(path, () => (outsideZones(path) ? fs.write(path, offset, data) : readOnly(path))),
     truncate: (path, size) => writing(path, () => (outsideZones(path) ? fs.truncate(path, size) : readOnly(path))),
     makeDirectory: (path, mode) => writing(path, () => fs.makeDirectory(path, mode)),
-    remove: (path) => changing(path, () => fs.remove(path)),
+    remove: (path) =>
+      changing(path, () => {
+        const removed = fs.remove(path);
+        if (removed.ok) made.delete(path);
+        return removed;
+      }),
     rename: (from, to) => writing(from, () => writing(to, () => renaming(from, to))),
     setMode: (path, mode) => changing(path, () => fs.setMode(path, mode)),
     commit: fs.commit,

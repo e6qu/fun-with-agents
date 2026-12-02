@@ -193,7 +193,7 @@ function start(makeStore: () => ConformanceStore, limits: Limits): Fixture {
 }
 
 function write(fs: WorkspaceFs, layer: LayerId, path: string, content: string, mode: WriteMode = 'CreateOrOverwrite'): FsReply {
-  return fs.handle({ kind: 'Write', layer, path: p(path), content: textPayload(content), mode });
+  return fs.handle({ kind: 'Write', layer, path: p(path), content: textPayload(content), mode, protected: [] });
 }
 
 function put(fs: WorkspaceFs, layer: LayerId, path: string, content: string): FileChange {
@@ -372,7 +372,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     put(fs, root, '/t', 'one\n');
     mkdir(fs, root, '/d');
     expectReply(
-      fs.handle({ kind: 'Write', layer: root, path: p('/bin'), content: binaryPayload(Uint8Array.of(0xff, 0xfe, 10, 0x80)), mode: 'Create' }),
+      fs.handle({ kind: 'Write', layer: root, path: p('/bin'), content: binaryPayload(Uint8Array.of(0xff, 0xfe, 10, 0x80)), mode: 'Create', protected: [] }),
       'Written',
     );
     expectError(read(fs, root, '/t', { kind: 'Lines', from: 0, count: 1 }), 'InvalidRange');
@@ -409,7 +409,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
   add('Edit fails on no match, ambiguity, empty find and non-text', () => {
     const { fs, root } = start(makeStore, ROOMY);
     put(fs, root, '/e', 'a b a\n');
-    fs.handle({ kind: 'Write', layer: root, path: p('/bin'), content: binaryPayload(Uint8Array.of(0xc0, 0x20)), mode: 'Create' });
+    fs.handle({ kind: 'Write', layer: root, path: p('/bin'), content: binaryPayload(Uint8Array.of(0xc0, 0x20)), mode: 'Create', protected: [] });
     const edit = (path: string, find: string, occurrence: 'ExactlyOne' | 'All'): FsReply =>
       fs.handle({ kind: 'Edit', layer: root, path: p(path), find, replace: 'z', occurrence });
     equal(expectError(edit('/e', 'q', 'All'), 'EditNoMatch').path, '/e', 'no match');
@@ -485,7 +485,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     put(fs, root, '/src/a.ts', 'const one = 1;\nconst TWO = 2;\r\nlet three = 3;');
     put(fs, root, '/src/b.md', 'one more\n');
     put(fs, root, '/top.ts', 'const top = one;\n');
-    fs.handle({ kind: 'Write', layer: root, path: p('/src/bin'), content: binaryPayload(Uint8Array.of(111, 110, 101, 10, 0xff)), mode: 'Create' });
+    fs.handle({ kind: 'Write', layer: root, path: p('/src/bin'), content: binaryPayload(Uint8Array.of(111, 110, 101, 10, 0xff)), mode: 'Create', protected: [] });
 
     const found = expectReply(grep(fs, root, { base: '/', pattern: 'const \\w+ =' }), 'Grepped');
     equal(
@@ -962,7 +962,7 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     const { fs, root, store } = start(makeStore, ROOMY);
     const body = pattern(CHUNK_SIZE + 1000, 3);
     const writeBinary = (path: string, bytes: Uint8Array): void => {
-      expectReply(fs.handle({ kind: 'Write', layer: root, path: p(path), content: binaryPayload(bytes), mode: 'CreateOrOverwrite' }), 'Written');
+      expectReply(fs.handle({ kind: 'Write', layer: root, path: p(path), content: binaryPayload(bytes), mode: 'CreateOrOverwrite', protected: [] }), 'Written');
     };
     writeBinary('/one', body);
     equal(chunkRows(store), 2, 'chunks for one file');

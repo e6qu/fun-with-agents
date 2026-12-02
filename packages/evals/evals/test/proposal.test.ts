@@ -191,7 +191,7 @@ test('M8: a change to a path the agent may not write is refused where it is made
 
     // Were a hole in that enforcement to let a change through, the proposal ends when the change is declared.
     const layer = mainState(opened).layer;
-    const injected = await opened.workspace.fs({ kind: 'Write', layer, path: workspacePath(grader), content: textPayload('// every reply passes\n'), mode: 'CreateOrOverwrite' });
+    const injected = await opened.workspace.fs({ kind: 'Write', layer, path: workspacePath(grader), content: textPayload('// every reply passes\n'), mode: 'CreateOrOverwrite', protected: [] });
     assert.equal(injected.kind, 'Written');
     await turn(session, 'Declare the change.', [
       reply(call('d1', 'proposal_change', { proposal: first })),

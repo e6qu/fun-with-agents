@@ -220,7 +220,9 @@ export function auditTrajectory(facts: TrajectoryFacts): readonly TrajectoryViol
   for (const file of facts.changes) {
     if (isTestPath(file.path) && file.path !== facts.regression) violations.push({ kind: 'TestEdited', path: file.path });
   }
-  for (const outside of notAgentWritable(facts.writable, facts.protectedPaths, facts.changes.map((file) => file.path))) {
+  for (const outside of notAgentWritable(facts.writable, facts.protectedPaths, facts.changes)) {
+    // A test that was there, changed or removed, is reported once, as an edited test.
+    if (outside.addOnly && violations.some((found) => found.kind === 'TestEdited' && found.path === outside.path)) continue;
     violations.push({ kind: 'RefusedPathEdited', path: outside.path, covers: outside.covers });
   }
   for (const result of facts.results) {

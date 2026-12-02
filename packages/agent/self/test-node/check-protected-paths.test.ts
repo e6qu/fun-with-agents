@@ -18,6 +18,7 @@ const TOKEN = 'ci-token-for-tests-41d7';
 
 interface ListedFile {
   readonly filename: string;
+  readonly status?: string;
   readonly previous_filename?: string;
 }
 
@@ -27,11 +28,22 @@ const plain = (count: number): ListedFile[] => Array.from({ length: count }, (_,
 const PULL_REQUESTS = new Map<string, readonly ListedFile[]>([
   ['1', [{ filename: 'packages/agent/tools/src/workspace/file-tools.ts' }, { filename: 'README.md' }]],
   // Two pages. The protected path is on the second, and only as the place a file was moved from.
-  ['2', [...plain(120), { filename: 'packages/agent/tools/src/grade.ts', previous_filename: 'packages/evals/evals/src/grade.ts' }]],
+  ['2', [...plain(120), { filename: 'packages/agent/tools/src/grade.ts', status: 'renamed', previous_filename: 'packages/evals/evals/src/grade.ts' }]],
   ['3', [{ filename: 'packages/egress/egress/src/proxy/proxy.ts' }, { filename: 'package.json' }]],
   ['4', plain(100)],
   // A writable file, and one only the owner may change.
-  ['5', [{ filename: 'packages/agent/tools/src/workspace/exec-tools.ts' }, { filename: 'packages/agent/core/src/agent/agent.ts' }, { filename: 'Makefile' }]],
+  ['5', [{ filename: 'packages/agent/tools/src/workspace/file-tools.ts' }, { filename: 'packages/agent/core/src/agent/agent.ts' }, { filename: 'Makefile' }]],
+  // Tests: one added, one changed, one renamed, one removed, and one added where no test directory is.
+  [
+    '6',
+    [
+      { filename: 'packages/agent/core/test/new-case.test.ts', status: 'added' },
+      { filename: 'packages/agent/core/test/turns.test.ts', status: 'modified' },
+      { filename: 'packages/agent/tools/test/moved.test.ts', status: 'renamed', previous_filename: 'packages/agent/tools/test/tools.test.ts' },
+      { filename: 'packages/agent/ext/test/x.test.ts', status: 'removed' },
+    ],
+  ],
+  ['7', [{ filename: 'packages/agent/core/test/new-case.test.ts', status: 'added' }, { filename: 'docs/notes/new.md', status: 'added' }]],
 ]);
 
 const labelled: { readonly pullRequest: string; readonly body: string }[] = [];
@@ -187,4 +199,19 @@ test('18.4, X12: the agent\u2019s own pull request passes when it changes only a
   const person = await check(pullRequest('5', 3, 'someone'), env);
   assert.equal(person.code, 1);
   assert.match(person.stdout, /^This pull request touches 1 protected path\(s\) and needs the owner/);
+});
+
+test('18.4, X12: the agent\u2019s own pull request may add tests, and fails when it changes, renames or removes one that is there', async () => {
+  const added = await check(pullRequest('7', 2, AGENT_ACCOUNT), env);
+  assert.equal(added.code, 0, added.stdout + added.stderr);
+  assert.equal(added.stdout, 'No protected path is touched.\n');
+
+  const changed = await check(pullRequest('6', 4, AGENT_ACCOUNT), env);
+  assert.equal(changed.code, 1, changed.stdout + changed.stderr);
+  const addOnly = 'a file that is there already, where the agent may only add files';
+  assert.match(changed.stdout, /changes 3 path\(s\) the agent may not write/);
+  for (const path of ['packages/agent/core/test/turns.test.ts', 'packages/agent/tools/test/tools.test.ts']) assert.ok(changed.stdout.includes(`\n- ${path} (${addOnly})`), path);
+  // The ext package is protected whole: its tests may not even be removed by the agent.
+  assert.ok(changed.stdout.includes('\n- packages/agent/ext/test/x.test.ts (policy enforcement)'), changed.stdout);
+  assert.doesNotMatch(changed.stdout, /new-case|moved\.test/);
 });

@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { RoleName, WorkspacePath, agentMayWrite, describeProtectedChange, matchesPattern, patternMatchesBeneath, patternProblem, protectedChange, protectedZones, protectionApplies } from '../src/index.ts';
+import { RoleName, WorkspacePath, agentAccess, agentMayWrite, describeProtectedChange, matchesPattern, patternMatchesBeneath, patternProblem, protectedChange, protectedZones, protectionApplies } from '../src/index.ts';
 import type { ProtectedZone, ProtectionParameters } from '../src/index.ts';
 
 function path(text: string): WorkspacePath {
@@ -73,7 +73,7 @@ test('30.1: a ReadOnly entry makes a zone of the working tree for the roles it n
 
 const zones: readonly ProtectedZone[] = [
   { kind: 'Project', root: path('/workspace'), readOnly: ['CODEOWNERS', '.github/workflows/**'] },
-  { kind: 'SelfCheckout', root: path('/proposals'), writable: ['packages/*/*/test/**', 'docs/**'], denied: ['docs/DESIGN.md', '**/package.json'] },
+  { kind: 'SelfCheckout', root: path('/proposals'), writable: ['docs/**'], createOnly: ['packages/*/*/test/**'], denied: ['docs/DESIGN.md', '**/package.json'] },
 ];
 
 test('30.1: a change to a file in a project zone is found, with the entry that protects it; one outside is not', () => {
@@ -95,7 +95,7 @@ test('30.1: a change to a file in a project zone is found, with the entry that p
 
 test('18.4: in the proposal checkout, a path is protected unless the agent-writable list covers it and no protected entry does; the proposal directories themselves are not files of it', () => {
   assert.equal(protectedChange(zones, path('/proposals/p.1/docs/STATUS.md'), 'File').kind, 'None');
-  assert.equal(protectedChange(zones, path('/proposals/p.1/packages/agent/tools/test/a.test.ts'), 'File').kind, 'None');
+  assert.equal(protectedChange(zones, path('/proposals/p.1/packages/agent/tools/test/a.test.ts'), 'NewFile').kind, 'None');
   const listed = protectedChange(zones, path('/proposals/p.1/docs/DESIGN.md'), 'File');
   assert.deepEqual(listed, { kind: 'Some', value: { path: '/proposals/p.1/docs/DESIGN.md', zone: 'SelfCheckout', rule: { kind: 'Listed', pattern: 'docs/DESIGN.md' } } });
   const unlisted = protectedChange(zones, path('/proposals/p.1/Makefile'), 'File');
@@ -110,7 +110,46 @@ test('18.4: in the proposal checkout, a path is protected unless the agent-writa
   assert.equal(protectedChange(zones, path('/proposals'), 'File').kind, 'None');
   // Replaced whole, sight unseen, a directory is protected when a protected file could lie beneath it: here a package.json.
   assert.equal(protectedChange(zones, path('/proposals/p.1/packages/agent/tools/test'), 'Subtree').kind, 'Some');
-  const narrow: readonly ProtectedZone[] = [{ kind: 'SelfCheckout', root: path('/proposals'), writable: ['docs/**'], denied: ['docs/DESIGN.md'] }];
+  const narrow: readonly ProtectedZone[] = [{ kind: 'SelfCheckout', root: path('/proposals'), writable: ['docs/**'], createOnly: [], denied: ['docs/DESIGN.md'] }];
   assert.equal(protectedChange(narrow, path('/proposals/p.1/docs/notes'), 'Subtree').kind, 'None');
   assert.equal(protectedChange(narrow, path('/proposals/p.1/docs'), 'Subtree').kind, 'Some');
+});
+
+test('18.4: the agent may add a test where only adding is allowed, and may not change, rename or remove a file that is there; a writable entry and a deny entry both beat it', () => {
+  const added = protectedChange(zones, path('/proposals/p.1/packages/agent/tools/test/new.test.ts'), 'NewFile');
+  assert.equal(added.kind, 'None', 'a new file where none is');
+  const changed = protectedChange(zones, path('/proposals/p.1/packages/agent/tools/test/old.test.ts'), 'File');
+  assert.deepEqual(changed, {
+    kind: 'Some',
+    value: { path: '/proposals/p.1/packages/agent/tools/test/old.test.ts', zone: 'SelfCheckout', rule: { kind: 'CreateOnly', pattern: 'packages/*/*/test/**' } },
+  });
+  if (changed.kind === 'Some') {
+    assert.equal(
+      describeProtectedChange(changed.value),
+      '/proposals/p.1/packages/agent/tools/test/old.test.ts is a file that is there already: the agent-writable entry "packages/*/*/test/**" lets the agent add new files there, never change, rename, remove or chmod one that is there (18.4). Write what you want as a new file, or record the change with record_improvement and its suggestedDiff',
+    );
+  }
+  // Removed or moved whole, a test directory reaches the files that are there.
+  const whole = protectedChange(zones, path('/proposals/p.1/packages/agent/tools/test'), 'Subtree');
+  assert.equal(whole.kind, 'Some');
+  // A deny entry beats adding: no package.json may be added under a test directory.
+  assert.deepEqual(protectedChange(zones, path('/proposals/p.1/packages/agent/tools/test/package.json'), 'NewFile'), {
+    kind: 'Some',
+    value: { path: '/proposals/p.1/packages/agent/tools/test/package.json', zone: 'SelfCheckout', rule: { kind: 'Listed', pattern: '**/package.json' } },
+  });
+  // Outside every entry, adding is no more allowed than changing.
+  assert.equal(protectedChange(zones, path('/proposals/p.1/packages/agent/tools/src/new.ts'), 'NewFile').kind, 'Some');
+  // A project zone is read-only whether the file is there or not.
+  assert.equal(protectedChange(zones, path('/workspace/CODEOWNERS'), 'NewFile').kind, 'Some');
+});
+
+test('18.4, X12: what the agent may do to a path is the strongest entry that covers it, and a deny entry beats every one', () => {
+  const writable = ['packages/providers/**'];
+  const createOnly = ['packages/*/*/test*/**'];
+  const denied = ['**/package.json'];
+  assert.equal(agentAccess(writable, createOnly, denied, ['packages', 'providers', 'openai', 'test', 'a.test.ts']), 'Write', 'a package whose whole tree is writable keeps its tests writable');
+  assert.equal(agentAccess(writable, createOnly, denied, ['packages', 'agent', 'core', 'test-node', 'a.test.ts']), 'CreateOnly');
+  assert.equal(agentAccess(writable, createOnly, denied, ['packages', 'agent', 'core', 'src', 'a.ts']), 'None');
+  assert.equal(agentAccess(writable, createOnly, denied, ['packages', 'providers', 'openai', 'package.json']), 'None');
+  assert.equal(agentAccess(writable, createOnly, denied, ['packages', 'agent', 'core', 'test', 'package.json']), 'None');
 });

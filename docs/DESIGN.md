@@ -1759,16 +1759,29 @@ How the steps are carried out:
 What the agent may write of its own repository is an allowlist. A path is
 agent-writable when an entry of the agent-writable list covers it and no entry of
 the protected-path list does: deny beats allow, and a path on neither list is not
-writable. A new file is therefore protected until someone classifies it.
+writable. A new file is therefore protected until someone classifies it. Nothing
+that grants authority, checks access, or verifies protected code is on the list.
 
 - **The agent-writable list** is
   `packages/agent/self/src/protected-paths/agent-writable.ts`. Each entry is a
-  pattern with a sentence saying why the agent may change it without the owner. It
-  covers the tools that act through policy (the agent, facts and workspace tools),
-  the model vendors' adapters, the user interface, the facts and indexers, a few
-  pure helpers of the core, the conformance suites of ports that have no bearing on
-  policy, the command line's usage text, the tests outside the evaluation harness
-  and the documents besides this one.
+  pattern, an effect and a sentence saying why the agent may change it without the
+  owner. With the effect `Write` it covers the facts and file tools (each call
+  becomes an operation policy checks), the model vendors' adapters, the design
+  system and the web client's views, the facts and indexers, a few pure helpers of
+  the core, the command line's usage text and the documents besides this one and
+  the review records. The delegation tools, the test helpers and the conformance
+  suites are on neither list. Inside a listed directory, a file that makes an
+  access decision has its own protected entry: the exec and fetch tools (how a
+  fetch is built before the egress gate), the memory tools (which path a note may
+  become), the installer and the facts index, and the web client's files that hold
+  or send its token or load its code.
+- **Tests are added, never changed.** The one entry with the effect `CreateOnly`,
+  `packages/*/*/test*/**/*`, lets the agent add a test file under any package's
+  test directories and not change, rename, remove or chmod one that is there, so no
+  check on protected code can be weakened. A `Write` entry beats it, so the tests
+  of a package whose whole tree is writable (providers, the design system, facts)
+  stay writable; a protected entry beats both, so a protected package's tests may
+  not even be added to.
 - **The protected-path list** is
   `packages/agent/self/src/protected-paths/protected-paths.ts`. It names policy and
   the code that applies it to every call (owner's decision of 2026-12-01: the agent
@@ -1789,7 +1802,11 @@ writable. A new file is therefore protected until someone classifies it.
   a read-only mount already. A file tool's write, move or removal of a path in the
   zone that is not agent-writable is denied by policy, and the denial names the path,
   the entry that covers it (or that none does) and says to record the change with
-  `record_improvement` and its `suggestedDiff`. A program's write, rename, removal,
+  `record_improvement` and its `suggestedDiff`. Where only adding is allowed, policy
+  passes a write that may make the file and the workspace refuses it if a file is
+  there; an edit, an overwrite, a removal or a move away is denied. A program may
+  make a file there and go on writing it in the same run, and nothing else. A
+  program's write, rename, removal,
   link or mode change there fails with `EROFS`, and the program's standard error
   gets the same sentence after `fwa: refused:`. A move or removal of a directory is
   refused when any file beneath it is protected. Reads, `run_tests` and every other
@@ -1804,7 +1821,9 @@ writable. A new file is therefore protected until someone classifies it.
   the base branch reads the names of the files a pull request changes and runs
   nothing from it, so a pull request cannot pass by changing a list, the script or
   the workflow. When the agent's account opened the pull request, the check fails
-  if any changed path is not agent-writable. Otherwise a pull request touching a
+  if any changed path is not agent-writable; where only adding is allowed, the
+  file must be one the pull request adds, by the host's own status for it (a
+  rename removes the old path). Otherwise a pull request touching a
   protected path is labelled `needs-owner` and fails unless the repository's owner
   opened it; the check does not turn green on approval, the owner merges over it.
   A file list the host returned short fails too. The agent's account is the

@@ -11,7 +11,7 @@ import { WorkspacePath } from '../base/brand.ts';
 import type { RoleName } from '../base/brand.ts';
 import { none, some } from '../base/result.ts';
 import type { NonEmptyArray, Option } from '../base/result.ts';
-import { agentMayWrite, agentMayWriteBeneath, patternMatchesBeneath, patternMatchesSegments } from './protection.ts';
+import { agentAccess, agentMayWriteBeneath, patternMatchesBeneath, patternMatchesSegments } from './protection.ts';
 
 /** Which agents an entry of `project.protectedPaths` applies to: every one, or those whose role, or a role above them, is named. */
 export type ProtectedRoles = { readonly kind: 'All' } | { readonly kind: 'Only'; readonly names: NonEmptyArray<RoleName> };
@@ -31,9 +31,11 @@ export interface ProjectProtectedPath {
 /** The proposal checkout in `propose` mode: beneath `root`, one directory per proposal, each a checkout of the agent's repository. */
 export interface SelfCheckoutProtection {
   readonly root: WorkspacePath;
-  /** The agent-writable list (18.4). */
+  /** The agent-writable list (18.4): its entries that let the agent change a file. */
   readonly writable: readonly string[];
-  /** The protected-path list: an entry here beats one in `writable`. */
+  /** Its entries that let the agent add a file where none is, and change none that is there. */
+  readonly createOnly: readonly string[];
+  /** The protected-path list: an entry here beats one in `writable` or `createOnly`. */
   readonly denied: readonly string[];
 }
 
@@ -54,10 +56,20 @@ export interface ProtectionParameters {
 /** A part of the workspace an agent's tools and programs may not change. */
 export type ProtectedZone =
   | { readonly kind: 'Project'; readonly root: WorkspacePath; readonly readOnly: readonly string[] }
-  | { readonly kind: 'SelfCheckout'; readonly root: WorkspacePath; readonly writable: readonly string[]; readonly denied: readonly string[] };
+  | {
+      readonly kind: 'SelfCheckout';
+      readonly root: WorkspacePath;
+      readonly writable: readonly string[];
+      readonly createOnly: readonly string[];
+      readonly denied: readonly string[];
+    };
 
-/** Why a path is protected: an entry names it, or nothing on the agent-writable list does. */
-export type ProtectedRule = { readonly kind: 'Listed'; readonly pattern: string } | { readonly kind: 'Unlisted' };
+/**
+ * Why a path is protected: an entry names it, nothing on the agent-writable
+ * list does, or an entry of that list lets the agent add a file there but not
+ * change one that is there (`CreateOnly`).
+ */
+export type ProtectedRule = { readonly kind: 'Listed'; readonly pattern: string } | { readonly kind: 'Unlisted' } | { readonly kind: 'CreateOnly'; readonly pattern: string };
 
 export interface ProtectedChange {
   readonly path: WorkspacePath;
@@ -66,11 +78,13 @@ export interface ProtectedChange {
 }
 
 /**
- * How much a change reaches. `File`: the one path. `Subtree`: the path and
- * whatever may lie beneath it, for a directory moved or removed whole when
- * what is in it is not known; any protected path that could be there refuses it.
+ * How much a change reaches. `File`: the one path, which may hold a file
+ * already. `NewFile`: the one path, where no file is: a file made there, or
+ * moved there. `Subtree`: the path and whatever may lie beneath it, for a
+ * directory moved or removed whole when what is in it is not known; any
+ * protected path that could be there refuses it.
  */
-export type ChangeReach = 'File' | 'Subtree';
+export type ChangeReach = 'File' | 'NewFile' | 'Subtree';
 
 /** Whether an entry applies to an agent of this lineage. */
 export function protectionApplies(roles: ProtectedRoles, lineage: readonly RoleName[]): boolean {
@@ -84,7 +98,7 @@ export function protectedZones(protection: ProtectionParameters): readonly Prote
   if (readOnly.length > 0) zones.push({ kind: 'Project', root: protection.projectRoot, readOnly });
   if (protection.selfCheckout.kind === 'Some') {
     const checkout = protection.selfCheckout.value;
-    zones.push({ kind: 'SelfCheckout', root: checkout.root, writable: checkout.writable, denied: checkout.denied });
+    zones.push({ kind: 'SelfCheckout', root: checkout.root, writable: checkout.writable, createOnly: checkout.createOnly, denied: checkout.denied });
   }
   return zones;
 }
@@ -105,21 +119,30 @@ function projectRule(readOnly: readonly string[], segments: readonly string[], r
     const exact = readOnly.find((pattern) => patternMatchesSegments(pattern, segments));
     if (exact !== undefined) return some(listed(exact));
   }
-  if (reach === 'File') return none;
+  if (reach !== 'Subtree') return none;
   const beneath = readOnly.find((pattern) => patternMatchesBeneath(pattern, segments));
   return beneath === undefined ? none : some(listed(beneath));
 }
 
-function checkoutRule(writable: readonly string[], denied: readonly string[], segments: readonly string[], reach: ChangeReach): Option<ProtectedRule> {
+function checkoutRule(zone: Extract<ProtectedZone, { kind: 'SelfCheckout' }>, segments: readonly string[], reach: ChangeReach): Option<ProtectedRule> {
+  const { writable, createOnly, denied } = zone;
   // The first segment is the proposal's own directory. It and the root above it hold checkouts; they are not files of one.
   const repository = segments.slice(1);
-  if (repository.length > 0 && !agentMayWrite(writable, denied, repository)) {
-    const by = denied.find((pattern) => patternMatchesSegments(pattern, repository));
-    return some(by === undefined ? { kind: 'Unlisted' } : listed(by));
+  if (repository.length > 0) {
+    const access = agentAccess(writable, createOnly, denied, repository);
+    if (access === 'None') {
+      const by = denied.find((pattern) => patternMatchesSegments(pattern, repository));
+      return some(by === undefined ? { kind: 'Unlisted' } : listed(by));
+    }
+    // A file may be added where none is; one that is there is not changed, renamed, removed or chmodded.
+    const adding = createOnly.find((pattern) => patternMatchesSegments(pattern, repository));
+    if (access === 'CreateOnly' && reach !== 'NewFile' && adding !== undefined) return some({ kind: 'CreateOnly', pattern: adding });
   }
-  if (reach === 'File' || agentMayWriteBeneath(writable, denied, repository)) return none;
+  if (reach !== 'Subtree' || agentMayWriteBeneath(writable, denied, repository)) return none;
   const by = denied.find((pattern) => patternMatchesBeneath(pattern, repository));
-  return some(by === undefined ? { kind: 'Unlisted' } : listed(by));
+  if (by !== undefined) return some(listed(by));
+  const adding = createOnly.find((pattern) => patternMatchesBeneath(pattern, repository));
+  return some(adding === undefined ? { kind: 'Unlisted' } : { kind: 'CreateOnly', pattern: adding });
 }
 
 /** Whether a change to `path` falls in a zone, and if so which and why. */
@@ -129,7 +152,7 @@ export function protectedChange(zones: readonly ProtectedZone[], path: Workspace
     // A directory above the zone, moved or removed whole, takes the zone with it.
     const segments = inside.kind === 'Some' ? inside.value : reach === 'Subtree' && WorkspacePath.within(zone.root, path) ? [] : undefined;
     if (segments === undefined) continue;
-    const rule = zone.kind === 'Project' ? projectRule(zone.readOnly, segments, reach) : checkoutRule(zone.writable, zone.denied, segments, reach);
+    const rule = zone.kind === 'Project' ? projectRule(zone.readOnly, segments, reach) : checkoutRule(zone, segments, reach);
     if (rule.kind === 'Some') return some({ path, zone: zone.kind, rule: rule.value });
   }
   return none;
@@ -141,6 +164,9 @@ export function describeProtectedChange(change: ProtectedChange): string {
     case 'Project':
       return `${change.path} is read-only: project.protectedPaths protects it${change.rule.kind === 'Listed' ? ` ("${change.rule.pattern}")` : ''}, so no tool or program may write, rename, remove or chmod it. Put the change you want in your final answer as a suggested diff instead`;
     case 'SelfCheckout': {
+      if (change.rule.kind === 'CreateOnly') {
+        return `${change.path} is a file that is there already: the agent-writable entry "${change.rule.pattern}" lets the agent add new files there, never change, rename, remove or chmod one that is there (18.4). Write what you want as a new file, or record the change with record_improvement and its suggestedDiff`;
+      }
       const why = change.rule.kind === 'Listed' ? `the protected-path entry "${change.rule.pattern}" covers it` : 'no entry of the agent-writable list covers it';
       return `${change.path} is protected: ${why}, so changing it needs the owner's review (18.4). Record the change you want with record_improvement and its suggestedDiff instead; that makes no branch and no pull request`;
     }

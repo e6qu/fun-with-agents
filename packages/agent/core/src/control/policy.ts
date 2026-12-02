@@ -45,7 +45,10 @@ export function pathsOf(op: FileOp): readonly PathUse[] {
     case 'Glob':
     case 'Grep':
       return [{ path: op.base, access: 'Read', reach: 'File' }];
+    // A write that may make the file is checked as making it: the workspace knows whether one is
+    // there, and checks the zones the request carries again (18.4). An edit changes a file that is there.
     case 'Write':
+      return [{ path: op.path, access: 'Write', reach: op.mode === 'Overwrite' ? 'File' : 'NewFile' }];
     case 'Edit':
       return [{ path: op.path, access: 'Write', reach: 'File' }];
     case 'MakeDirectory':
@@ -54,10 +57,11 @@ export function pathsOf(op: FileOp): readonly PathUse[] {
     // workspace checks every file beneath it against the zones the request carries.
     case 'Remove':
       return [{ path: op.path, access: 'Write', reach: 'File' }];
+    // A move never replaces what is at `to`: the workspace refuses one that would.
     case 'Move':
       return [
         { path: op.from, access: 'Write', reach: 'File' },
-        { path: op.to, access: 'Write', reach: 'File' },
+        { path: op.to, access: 'Write', reach: 'NewFile' },
       ];
     case 'Snapshot':
     case 'Rewind':
