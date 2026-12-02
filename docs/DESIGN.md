@@ -294,7 +294,7 @@ from the milestone that delivers the component it measures.
 
 A decision model is given a state (text) and a closed question, and returns a
 probability for each option in one pass. It writes no text. Section 27 describes how
-the agent uses one. These requirements were added at the owner's request.
+the agent uses one.
 
 | ID | Requirement |
 |---|---|
@@ -952,13 +952,18 @@ configuration and credential helpers, around the egress proxy (section 24). Like
   to push. A remote is `https://host/path`. One that carries a user name, a password
   or a token is refused when it is parsed; the proxy attaches the credential (24.3).
   The client follows no redirect and accepts no older protocol in place of the one it
-  asked for. One answer, and one pack sent, is at most `git.maxPackBytes`.
-- **Workspace side.** The realm checks the pack and writes the tree of the one
+  asked for. One answer, and one pack sent, is at most `git.maxPackBytes`. A fetch
+  asks for `git.fetchDepth` generations of commits.
+- **Workspace side.** The realm checks the pack and writes the tree of the newest
   commit into a directory that must not exist yet: no history and no `.git`. A
   symbolic link is written as a file that holds its target, and a submodule is left
   as an empty directory; the result lists both. For a push the realm builds one
-  commit from what the directory holds now, on top of the commit it came from, with
-  the configured `git.identity` and the time of the tool call.
+  commit from what the directory holds now, on top of the commit it was fetched at
+  or last pushed, with the configured `git.identity` and the time of the tool call.
+- **Read-only zones (18.4, 30.1).** A fetch is refused before anything is asked of
+  the remote when a file of the commit could land in a read-only zone under the
+  directory. A push is refused when its commit would add, change or remove a file in
+  one, as a backstop to the filesystem's own refusal.
 - **A fetched pack is hostile input.** Its checksum, every object's id, every size
   before anything is inflated to it, the depth of delta chains and every name in
   every tree are checked, and the whole tree is planned before the first file is
@@ -968,9 +973,12 @@ configuration and credential helpers, around the egress proxy (section 24). Like
 - **What a commit id proves.** Git names objects by SHA-1, and this code computes it
   to interoperate. The files written are the ones the remote named. That is not
   proof against a remote that prepared two contents with one name.
-- **No forced push.** The ref update carries the id the branch is expected to have,
-  and a branch is updated only when it does not exist or is exactly at the commit
-  the directory came from. Anything else is a typed failure. There is no option.
+- **No forced push, and no moving a branch the push did not make** (SECURITY-REVIEW
+  L1). The ref update carries the id the branch is expected to have. A branch that
+  does not exist is created. A branch that exists is updated only when an earlier
+  push from the same directory created it and it is exactly at the commit last
+  pushed, so the branch that was fetched, or any branch someone else made, is never
+  moved. Anything else is a typed failure. There is no option.
 - **Crash-only (section 23).** A fetch is one filesystem transaction: after a kill
   the directory is absent or complete. Before a pack is sent, the commit it carries
   is recorded in the layer; a push repeated after a kill or a lost answer finds the
@@ -1709,8 +1717,8 @@ Decided here:
   of core faults, and records made by the agent or a user, are not limited.
 - **When.** Automatic records are made in `report` and `propose` only, after the
   event is committed. A kill between the event and the record loses that record; the
-  event is still in the log. A user's record (client protocol: `POST /v2/records`,
-  `GET /v2/records`; command line: `record`, `records`) and a record of an evaluation
+  event is still in the log. A user's record (client protocol: `POST /v3/records`,
+  `GET /v3/records`; command line: `record`, `records`) and a record of an evaluation
   failure are kept in every mode, because keeping one sends nothing anywhere.
 - **Records and the model.** The agent reads records only through a tool whose
   result begins by saying that what follows is data.
@@ -1887,7 +1895,7 @@ that grants authority, checks access, or verifies protected code is on the list.
   tasks, results, CI configuration and the scripts CI runs; budgets; the
   configuration schema; the dependency allowlist and lockfiles. Each entry says
   which of these it covers, and whether it is `Refused` (never the agent's, X12) or
-  `NeedsOwner`; to the agent both are now read-only. Both lists are files in the
+  `NeedsOwner`; to the agent both are read-only. Both lists are files in the
   repository and both are protected. An entry of the protected-path list may be
   added or widened, never narrowed or removed.
 - **Patterns.** Repository paths, matched by a pure function: `*` is any run of
@@ -2260,9 +2268,10 @@ and its agent's files as a tree. Bug records and pull requests link back to the
 conversations they cite.
 
 - **One protocol, no transport in it.** The protocol's shapes and codecs are in
-  `codec` (`client`), version 2. A client that is given another version refuses it.
+  `codec` (`client`), version 3. A client that is given another version refuses it.
   The service behind it is in `runtime` and is the same on every host. Version 2
-  added the workspace's files and the calls and replies of a message channel.
+  added the workspace's files and the calls and replies of a message channel; version
+  3 added trace context and the reading of signals (31).
 - **A conversation is followed by sequence number.** The client names the first
   event it does not have. It is sent every stored event from there, a `CaughtUp`
   frame, and then each event as it is committed. Detaching is closing the stream;
@@ -2279,23 +2288,25 @@ conversations they cite.
   with the reason, and follows again from where it was.
 - **The sandbox.** `Session` (and `Welcome`) say which sandbox the session's programs
   run in: its own, or a named one by name (section 28); the web client shows it beside
-  the build. The field was added within version 2: the page is the server's own
-  source (below), so a client and a server of different shapes do not meet.
+  the build. The page is the server's own source (below), so a field can be added
+  within a version: a client and a server of different shapes do not meet.
 - **An agent's files, read-only.** A client lists one directory of the layer an
   agent works in at that moment (at most 2000 entries, marked when there are more)
   and reads a file in pieces of at most 64 KiB, with the file's size. The service
   can make only these two requests of the workspace, so nothing a client asks
   writes, and nothing is recorded in the agent's log. Nothing announces a change to
   the files: a client reads again. A workflow and the directory have no workspace.
-- **Over HTTP** the protocol is `GET /v2/session`, `/v2/conversations`, `/v2/graph`,
-  `/v2/conversations/<id>/events?from=&limit=`, `/v2/conversations/<id>/follow?from=`
-  (server-sent events), `/v2/conversations/<id>/files?path=`,
-  `/v2/conversations/<id>/file?path=&offset=&length=`, and `POST /v2/messages` and
-  `/v2/stop`. The path names the protocol's version. Every request carries a
+- **Over HTTP** the protocol (version 3) is `GET /v3/session`, `/v3/conversations`,
+  `/v3/graph`, `/v3/conversations/<id>/events?from=&limit=`,
+  `/v3/conversations/<id>/follow?from=` (server-sent events),
+  `/v3/conversations/<id>/files?path=`,
+  `/v3/conversations/<id>/file?path=&offset=&length=`, `GET` and `POST /v3/records`
+  and `/v3/commands`, and `POST /v3/messages`, `/v3/stop` and `/v3/signals`. The path
+  names the protocol's version. Every request carries a
   bearer token, compared by digest in constant time. There are no cookies and no
   cross-origin headers. The server does not terminate TLS: off the loopback
   interface it belongs behind something that does.
-- **Over a WebSocket** at `/v2/channel`, served beside the HTTP routes on Node and
+- **Over a WebSocket** at `/v3/channel`, served beside the HTTP routes on Node and
   Deno, each message is one call or one reply (`ChannelCall`, `ChannelReply`). The
   first message is `Hello` with the token, compared as over HTTP; nothing else is
   read before it, a client that does not send it within ten seconds is
@@ -2582,9 +2593,11 @@ and contain nothing that matches a merge (X7).
 | Host | Secret store | Who can read it |
 |---|---|---|
 | Cloudflare | Secret bindings of a dedicated egress Worker | That Worker only; the agent reaches it by service binding |
-| Node, Deno | The store named in configuration: the parent process environment or the system keychain | The parent process, which also runs the agent; the workspace child process has neither |
-| Browser, `relay` | The relay server | The relay; the browser holds nothing |
-| Browser, `local-key` | The app origin's storage | The app origin; the sandbox origin cannot see it |
+| Node, Deno | The environment of the process that runs the agent (`secrets.store: "Environment"`, the only store there) | That process; the sandbox process, its own or a named one, is started without them |
+| `fwa egress serve` | The environment of the proxy's process | The proxy; the agent it serves holds a token, not a key |
+| wasmtime | The variables of the Python host's environment named by `--secret` | The agent component, through its `secrets` import; the realm component does not import it |
+| Browser, `relay` | The relay server's environment | The relay; the browser holds nothing |
+| Browser, `local-key` | The app origin's private files (`secrets.store: "AppOriginStorage"`) | The app origin; the sandbox origin cannot see it |
 
 In `relay` mode the relay is the egress proxy: every outbound request from the browser
 goes to it, and it applies the rules and attaches secrets.
@@ -2865,8 +2878,8 @@ What this section left open was decided when it was built (2026-12-02):
   core records them in the agent's state as asides and goes on, except that a user
   message waits for its hooks before it reaches the agent. A turn is not over until
   its asides have answered, so their context reaches the next model call. The state
-  gained a field for them, and the event version is now 2; a checkpoint from version
-  1 loads with none.
+  holds them in a field of its own (since event schema 2); a checkpoint from version 1
+  loads with none.
 - **When each point is reached.** `UserPromptSubmit` runs before the message is in the
   log, and before the `SessionStart` hooks of the turn the message opens.
   `SubagentStop` runs in the parent once the child's report is in its log, for a task
@@ -2908,8 +2921,7 @@ What this section left open was decided when it was built (2026-12-02):
 
 ## 27. Decision models (DM1 to DM9)
 
-Added at the owner's request: decision models are to direct the agent and to save
-tokens. This section says where they do, where they do not, and why. The figures
+Decision models are to direct the agent and to save tokens. This section says where they do, where they do not, and why. The figures
 cited come from preprints read on 2026-11-30; most are not reviewed, and none was
 measured on this agent.
 
@@ -3131,7 +3143,7 @@ session (28.9).
 
 A sandbox is one workspace realm and its database: the layers of section 6 and the
 executors of section 7. A session's own sandbox is a realm it starts as a child process,
-with its database in the session's directory; the two end together, as before. A named
+with its database in the session's directory; the two end together. A named
 sandbox has a life of its own: a directory, a long-lived process that owns the realm, and
 a socket that sessions connect to. Any number of sessions of the user, on the machine,
 can be allocated to it.
@@ -3144,7 +3156,7 @@ Several sessions in one sandbox are like several terminals on one machine:
   session's main agent works in it directly: a file one session writes is there for the
   next request of any other, with no step between. Two writes to one file: the last one
   wins, as on any shared machine. There is no locking and no merge between sessions.
-- **Subagents as before.** A session's subagent forks a layer of its own from a snapshot
+- **Subagents.** A session's subagent forks a layer of its own from a snapshot
   of the tree and merges back into the tree (9.1), and a workflow's nodes likewise.
 - **A snapshot of the tree** seals what the tree holds under a new layer id, and the tree
   goes on above it under the id it had. No session's view of the tree moves. The realm
@@ -3198,7 +3210,8 @@ and each difference is named. Every other setting is the session's own (28.5).
 
 - `fwa sandbox create <name> --sandboxes <dir> --config <file>`: makes the directory and
   the records, starts the process, and waits until its realm is ready. The file holds
-  the realm settings and nothing else, `sandboxIdleStopMs` among them (28.4).
+  the realm settings (`processKillGraceMs`, `filesystem`, `workingDirectory`,
+  `sandboxIdleStopMs`) and no other section (28.4).
 - `fwa sandbox start <name> --sandboxes <dir>`: starts the process of a sandbox whose
   process has gone. Refused while one answers on its socket or holds `process.lock`.
 - `fwa sandbox stop <name> --sandboxes <dir>`: the process kills its realm and ends.
@@ -3207,10 +3220,17 @@ and each difference is named. Every other setting is the session's own (28.5).
   state, the working tree's layer, the members and which are connected, and how many
   programs wait.
 - `fwa sandbox list --sandboxes <dir>`: every sandbox there, running or stopped.
-- `--sandbox <name> --sandboxes <dir>` on `run`, `chat`, `serve` and `record`: both,
-  or neither. Without them a session has a sandbox of its own, exactly as before;
-  every other option stays as it was. `log`, `records` and `decisions` read only the
-  session's store and join no sandbox; they take the pair and ignore it.
+- `fwa sandbox verify --sandboxes <dir> --config <file>`: starts a realm exactly as a
+  session with that configuration starts its own, with a probe in place of the
+  realm's code, and reports each containment check (no network, no process, no file
+  outside its directory, no environment or secret, no code made from text, and a
+  refusal to start unconfined). A check passes only when the permission model refused
+  the attempt; it exits 1 if any did not. The realm is made in the directory of
+  sandboxes and removed.
+- `--sandbox <name> --sandboxes <dir>`, both or neither, on every command that opens a
+  session: `run`, `chat`, `serve`, `record`, `import`, `diff`, `export`, `turns`,
+  `rewind`, `rpc` and `mcp serve`. Without them a session has a sandbox of its own.
+  `log`, `records` and `decisions` read only the session's store and join no sandbox.
 
 There is no `merge`: the sessions of a sandbox write one tree, so nothing is held apart
 to merge back. Work moves between sandboxes as files do (the git tools, 7.5). A sandbox
@@ -3278,8 +3298,8 @@ ends by itself, within five seconds.
   sessions of different builds in one sandbox replace each other's mounts as each opens.
 - **Limits are per session.** A program carries its own session's limits (time, memory,
   output, the paths of L1); its time counts from when it starts, so waiting does not
-  count. The hard kill (7.1) is armed by the session's realm client as before, which now
-  asks the process to kill the realm, and also by the process itself, with the
+  count. The hard kill (7.1) is armed by the session's realm client, which asks the
+  process to kill the realm, and also by the process itself, with the
   sandbox's grace, so a program whose session has gone still ends.
 - **Budgets are per session.** Run bounds and egress budgets are each session's own, as
   before; the sandbox has none. A session can delay another by the time its programs
@@ -3300,7 +3320,7 @@ ends by itself, within five seconds.
   tree and the members where they were; each session joins again at its next request.
 - **A session restarted** (killed, or a new process) joins as the member it was, finds
   its main agent's layer (the tree) and its subagents' layers in the database, and its
-  keyed operations answered as before under its member id (6.2). Notices it had not
+  keyed operations answered under its member id (6.2). Notices it had not
   taken are sent again.
 
 ### 28.7 What each session's log records
@@ -3309,7 +3329,7 @@ ends by itself, within five seconds.
   `sandbox_notice` event: the sandbox, the other sessions in it so far, and that files
   may change under it. Joining again (a restart) adds nothing.
 - **A rewind of the tree.** The rewinding agent's tool call, its result and
-  `layer_changed` as before, and a `sandbox_notice` that the rewind changed the tree for
+  `layer_changed`, and a `sandbox_notice` that the rewind changed the tree for
   every session, naming those told. Every other member gets a `sandbox_notice` naming
   the session that rewound, the snapshot, and the paths changed back (up to 50, with
   their number).
@@ -3320,10 +3340,9 @@ ends by itself, within five seconds.
 - **What a notice is.** An agent message (`SandboxNotice`) recorded as an event whatever
   the agent is doing. It opens no turn; the model reads it as a note in its next
   request, in the current turn if one is running.
-- **Forking** is the `spawn` event as before, with the child's layer and its base.
+- **Forking** is the `spawn` event, with the child's layer and its base.
   **Merging into the base** does not happen between sessions: their main agents work in
-  the tree itself. A subagent's merge into the tree is its parent's `merge_child` call,
-  as before.
+  the tree itself. A subagent's merge into the tree is its parent's `merge_child` call.
 
 ### 28.8 Security
 
@@ -4049,9 +4068,9 @@ Decisions taken when it was built (2026-12-02):
   name and status, and a metric's name and unit. A process that holds no secret (a named sandbox, the
   Cloudflare agent object) passes signals through unchanged; what reaches it was
   redacted where the secrets are.
-- **Faults.** A core fault is logged once, as an error of the session. What hosts
-  wrote as ad hoc diagnostics is now a log of the component it is about. The command
-  line still prints its own output to the user; standard error shows warnings and
+- **Faults.** A core fault is logged once, as an error of the session. What a host
+  reports is a log of the component it is about. The command line prints its own
+  output to the user; standard error shows warnings and
   errors as lines, and with `--trace` every signal as a line of JSON.
 - **Hosts without files.** The browser host and the Cloudflare Workers write each
   signal to the console as a line of JSON with the same fields, and keep the last
