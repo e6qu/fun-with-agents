@@ -4,7 +4,7 @@ Reviewed on 2026-12-01, on the branch that starts from `d3b74c0` ("Merge decisio
 models"). The reviewer read the code, not `STATUS.md`'s account of what holds, and
 tried each claim with real components: the realm process under its permission
 model, the real egress proxy and relay handler, real sessions with the scripted
-model (`packages/evals/src/scripted/scripted.ts`) and real configurations.
+model (`packages/evals/evals/src/scripted/scripted.ts`) and real configurations.
 
 ## The threat
 
@@ -87,14 +87,14 @@ host with its credential attached.
 
 **Done.** The session holds the prelude's list (`callableFromCode`, from
 `assemble-session.ts`) and turns a call for any other tool into an invalid call.
-Test: `packages/evals/test/realm-escape.test.ts`. Commit `657c169`.
+Test: `packages/evals/evals/test/realm-escape.test.ts`. Commit `657c169`.
 
 ### M2. The Node realm could read the whole repository (medium, fixed)
 
 **The attack.** The realm was started with `--allow-fs-read=<repository root>` so
 that it could load its own modules. A program that leaves Pyodide reads what the
 realm may: the probe listed the repository and read
-`packages/evals/protected/graders/js-roman.json`. That breaks D19 ("the agent can
+`packages/evals/evals/protected/graders/js-roman.json`. That breaks D19 ("the agent can
 read the development tasks ... and nothing else"), exposes `.git` (where a
 checkout with persisted credentials keeps a token), and exposes any session
 directory kept inside the checkout, other sessions' logs included. The Deno realm
@@ -102,7 +102,7 @@ was already limited to its database directory and binaries.
 
 **Done.** The Node realm reads the packages `@fwa/host-node` depends on (computed
 from the `package.json` files), the installed modules, its binaries and its
-database directory. Test: `packages/host-node/test-node/containment.test.ts`
+database directory. Test: `packages/hosts/host-node/test-node/containment.test.ts`
 (graders, held-out tasks, `README.md`, `docs`, `examples` and `.git` are denied;
 its own code is read). Commit `b2832dd`.
 
@@ -119,7 +119,7 @@ or a person it was handed to.
 
 **Done.** The proxy's `decide` refuses, before any rule is matched, a URL that its
 own parser would not produce from the URL's text (`isNormalHttpsUrl`). Every entry
-to the proxy passes through it. Test: `packages/egress/test/relay.test.ts` (dot
+to the proxy passes through it. Test: `packages/egress/egress/test/relay.test.ts` (dot
 segments, `%2e%2e`, empty segments, backslashes, a space, `?` in the path, `#` in
 the query). Commit `0b74947`.
 
@@ -134,7 +134,7 @@ branch included. The same held for the decision service's key. This needs an
 operator's mistake, which the checks exist to catch.
 
 **Done.** Both checks refuse a binding of the protected secret to any other host.
-Tests: `packages/self/test/rules.test.ts`, `packages/evals/test/decisions.test.ts`
+Tests: `packages/agent/self/test/rules.test.ts`, `packages/evals/evals/test/decisions.test.ts`
 (a refusal in the DM1, DM3 test). Commit `ea2e211`.
 
 ### M5. A child's egress was its catalogue role's, not narrowed to its parent's (medium, fixed)
@@ -149,37 +149,37 @@ secret, and reach it through the child. L4 says spawning can only narrow.
 `spawn_workflow` can start another role with a tool and that role is allowed a
 request, or bound a secret, that the spawning role is not. A role that would start
 with no tool is exempt: it sends nothing but its model calls. The shipped examples
-all pass. Test: `packages/evals/test/subagents.test.ts`. Commit `a0b6f76`.
+all pass. Test: `packages/evals/evals/test/subagents.test.ts`. Commit `a0b6f76`.
 
 ### M6. The protected-path list misses code that applies the policy (medium, fixed by the owner's decision)
 
-**The attack.** A proposal may change any file under `packages/<package>/src`, and
+**The attack.** A proposal may change any file under `packages/<component>/<package>/src`, and
 the list protects `policy.ts` but not the code that calls it. A proposal that
-changes `packages/core/src/agent/agent.ts` (where `authorize`, the hooks and the
-bounds are applied to every call), `packages/tools/src/registry/definition.ts`
-(which turns a call into what the policy judges), `packages/core/src/base/brand.ts`
+changes `packages/agent/core/src/agent/agent.ts` (where `authorize`, the hooks and the
+bounds are applied to every call), `packages/agent/tools/src/registry/definition.ts`
+(which turns a call into what the policy judges), `packages/agent/core/src/base/brand.ts`
 (`WorkspacePath.within` and `HostName`, which the path and egress checks rest on),
-`packages/runtime/src/session/session.ts` (which tools a program may call, which
-role a request leaves as), `packages/host-node/src/session/assemble-session.ts`,
-`packages/runtime/src/realm/realm-client.ts`, `packages/ext/**` (extension and MCP
-admission) or `packages/host-node/src/cli/cli-relay.ts` is not labelled, the CI
+`packages/agent/runtime/src/session/session.ts` (which tools a program may call, which
+role a request leaves as), `packages/hosts/host-node/src/session/assemble-session.ts`,
+`packages/agent/runtime/src/realm/realm-client.ts`, `packages/agent/ext/**` (extension and MCP
+admission) or `packages/hosts/host-node/src/cli/cli-relay.ts` is not labelled, the CI
 check passes, and any person with merge rights can merge it. X8's control is that
 such a change needs the owner.
 
 **Not done, and why.** The owner approved the list as it stands, and
-`packages/self/test/protected.test.ts` asserts that `agent.ts` is ordinary source.
+`packages/agent/self/test/protected.test.ts` asserts that `agent.ts` is ordinary source.
 Adding entries for existing code is the owner's decision. Proposed entries (all
-`NeedsOwner`): `packages/core/src/agent/agent.ts`, `packages/core/src/control/**`,
-`packages/core/src/base/brand.ts`, `packages/tools/src/registry/**`,
-`packages/ext/**`, `packages/runtime/src/session/session.ts`,
-`packages/host-node/src/session/assemble-session.ts`,
-`packages/runtime/src/realm/**`, `packages/host-node/src/cli/cli-relay.ts`. A list of
+`NeedsOwner`): `packages/agent/core/src/agent/agent.ts`, `packages/agent/core/src/control/**`,
+`packages/agent/core/src/base/brand.ts`, `packages/agent/tools/src/registry/**`,
+`packages/agent/ext/**`, `packages/agent/runtime/src/session/session.ts`,
+`packages/hosts/host-node/src/session/assemble-session.ts`,
+`packages/agent/runtime/src/realm/**`, `packages/hosts/host-node/src/cli/cli-relay.ts`. A list of
 paths cannot cover everything a protected file imports; the owner reading every
 self-authored pull request remains the backstop.
 
 **What was done (2026-12-01).** The owner decided to protect these paths. Every
 proposed entry above is now in the list, as `NeedsOwner` with the kind "policy
-enforcement", and `packages/self/test/protected.test.ts` asserts each one (the test
+enforcement", and `packages/agent/self/test/protected.test.ts` asserts each one (the test
 that called `agent.ts` ordinary source now names `render.ts` instead). The agent can
 still propose a change to any of them; the pull request is labelled and needs the
 owner. What the list cannot do is unchanged: it cannot follow imports.
@@ -216,11 +216,11 @@ agent runs as and whose destinations the configuration fixes (filing a record, t
 repository role for proposals and their evaluation, the decision service, which
 DM3 already confines to one request), and the MCP tool list fetched when the
 session opens, before any agent exists. Redirects re-enter the rules and not the
-hooks, as for `web_fetch`. Tests: `packages/evals/test/egress-hooks.test.ts`
+hooks, as for `web_fetch`. Tests: `packages/evals/evals/test/egress-hooks.test.ts`
 (`git_push`, an MCP call and a model call refused by a hook on the host, an
 `install` download's status seen after, a broken after-hook stopping the agent, and
 a kill at the verdict followed by recovery that does not ask the hook again),
-`packages/egress/test/gated.test.ts`, and two in `packages/core/test/agent.test.ts`.
+`packages/egress/egress/test/gated.test.ts`, and two in `packages/agent/core/test/agent.test.ts`.
 
 ### L1. `git_push` moves any branch that is where it was fetched (low, open)
 
@@ -335,7 +335,7 @@ be reviewed again once merged:
 Once merged (2026-12-01), one of these was settled at the merge: the WebSocket
 upgrade now refuses an `Origin` other than the server's own with 403 before the
 handshake, and the token is a first message, never in the URL
-(`packages/evals/test/server-channel.test.ts`). All of them, and the Cloudflare and
+(`packages/evals/evals/test/server-channel.test.ts`). All of them, and the Cloudflare and
 wasmtime hosts, were then reviewed again: see "Second pass (after the merge)" below.
 
 ## Checks run
@@ -495,7 +495,7 @@ the session that asked (`cli-main.ts` passes `process.env`), which on Node is th
 secret store (24.4): the vendor's key and the repository's credential, which X7
 binds to the repository role alone. With the scripted provider the harness handed
 the candidate's driver its whole environment (`Inherit`), and the driver,
-`packages/evals/src/drivers/eval-driver.ts`, is a file a proposal may change. Code
+`packages/evals/evals/src/drivers/eval-driver.ts`, is a file a proposal may change. Code
 the agent wrote thus ran with the repository's credential and, since a Local
 evaluation restricts no network, could use it past every rule of 18.3.
 
@@ -550,7 +550,7 @@ post a check run named as the protected-path job, concluded as success, on the p
 request's head, after the real one has failed; both come from the GitHub Actions
 app, so a required check pinned to that app does not tell them apart. A pull request
 touching a protected path would then show the check green to anyone with merge
-rights. The agent cannot do this: the proposal flow commits only `packages/*/src`
+rights. The agent cannot do this: the proposal flow commits only `packages/*/*/src`
 and a regression case. It needs a person who can push a branch, or a holder of the
 repository credential (L3). Not tried: it needs GitHub.
 

@@ -178,7 +178,7 @@ jobs:
       - name: Close the default branch's checkout to that user
         run: |
           chmod -R go-rwx base
-          if sudo -u "$CANDIDATE_USER" cat "$PWD/base/packages/evals/protected/arms.json" > /dev/null 2>&1; then
+          if sudo -u "$CANDIDATE_USER" cat "$PWD/base/packages/evals/evals/protected/arms.json" > /dev/null 2>&1; then
             echo "the candidate's user can read the protected location"; exit 1
           fi
           if sudo -u "$CANDIDATE_USER" ls "$WORK/results" > /dev/null 2>&1; then
@@ -225,7 +225,7 @@ jobs:
           ARM: ${{ inputs.arm }}
           RUNS: ${{ inputs.runs }}
         run: >
-          node packages/evals/protected/harness/cli-node.ts run
+          node packages/evals/evals/protected/harness/cli-node.ts run
           --config "$CONFIG" --provider live
           --set "$TASK_SET" --layer "$LAYER" --arm "$ARM" --runs "$RUNS"
           --results "$WORK/results/base.jsonl" --work "$WORK/work-base"
@@ -244,7 +244,7 @@ jobs:
           ARM: ${{ inputs.arm }}
           RUNS: ${{ inputs.runs }}
         run: >
-          node packages/evals/protected/harness/cli-node.ts run
+          node packages/evals/evals/protected/harness/cli-node.ts run
           --config "$CONFIG" --provider live
           --set "$TASK_SET" --layer "$LAYER" --arm "$ARM" --runs "$RUNS"
           --results "$WORK/results/results.jsonl" --work "$WORK/work"
@@ -259,7 +259,7 @@ jobs:
           CONFIG: ${{ inputs.config }}
           TARGET: ${{ inputs.target }}
         run: >
-          node packages/evals/protected/harness/cli-node.ts verdict
+          node packages/evals/evals/protected/harness/cli-node.ts verdict
           --config "$CONFIG" --target "$TARGET"
           --baseline "$WORK/results/base.jsonl" --candidate "$WORK/results/results.jsonl"
           --out "$WORK/results/verdict.json"
@@ -267,7 +267,7 @@ jobs:
       - name: Report cost per solved task by arm
         if: always()
         working-directory: base
-        run: node packages/evals/protected/harness/cli-node.ts report --results "$WORK/results/results.jsonl" >> "$GITHUB_STEP_SUMMARY"
+        run: node packages/evals/evals/protected/harness/cli-node.ts report --results "$WORK/results/results.jsonl" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

@@ -18,8 +18,8 @@
 
 import process from 'node:process';
 import { parseArgs } from 'node:util';
-import { NEEDS_OWNER_LABEL, describeVerdict, ownerVerdict, verdictLabels, verdictPasses } from '../packages/self/src/protected-paths/protected-check.ts';
-import { PROTECTED_PATHS } from '../packages/self/src/protected-paths/protected-paths.ts';
+import { NEEDS_OWNER_LABEL, describeVerdict, ownerVerdict, verdictLabels, verdictPasses } from '../packages/agent/self/src/protected-paths/protected-check.ts';
+import { PROTECTED_PATHS } from '../packages/agent/self/src/protected-paths/protected-paths.ts';
 
 const PAGE_SIZE = 100;
 /** The host lists at most this many pages of files. Beyond them the count below no longer adds up, and the verdict says so. */

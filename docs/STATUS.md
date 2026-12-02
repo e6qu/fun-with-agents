@@ -20,8 +20,8 @@ On Node 26, from source:
   from source in this repository, `awk` and `sqlite3`. The shell finds them by name
   after its built-in commands, and the `run_command` tool runs one without the shell.
   Each binary is pinned like QuickJS: source, patch, flags, imports and output hash in
-  `packages/wasm-tools/pins.json`, rebuilt bit for bit by
-  `packages/wasm-tools/build/wasi/build.sh`, and checked against its hash in CI and
+  `packages/sandbox/wasm-tools/pins.json`, rebuilt bit for bit by
+  `packages/sandbox/wasm-tools/build/wasi/build.sh`, and checked against its hash in CI and
   when the realm starts.
 - Python packages: the `install` tool resolves names against the pinned Pyodide lock
   file, downloads wheels through the egress proxy, checks their hashes and unpacks
@@ -51,7 +51,7 @@ On Node 26, from source:
   secrets, alarms behind the timers, and the client protocol over WebSockets the
   object accepts for hibernation. QuickJS, Python with numpy built in, the shell
   and the typed file tools run there; WASI tools and the TypeScript indexer do not.
-  Built by `packages/host-cloudflare/src/bundle/build.ts`; tested by
+  Built by `packages/hosts/host-cloudflare/src/bundle/build.ts`; tested by
   `pnpm run test:cloudflare`.
 - `/self`, the `self` tools, the self-manifest, and bug records for core faults.
 - Subagents: an agent hands a task to another through a typed brief; the child runs in
@@ -85,7 +85,7 @@ On Node 26, from source:
   every epoch, with tools to keep notes in it; compaction to a summary with the
   latest rounds kept and the history searchable, or a handoff to a plan file.
 - The session directory: every conversation and the links between them.
-- A command line: `node packages/host-node/src/cli/cli.ts run|chat|log|record|records|decisions|serve|relay|sandbox`.
+- A command line: `node packages/hosts/host-node/src/cli/cli.ts run|chat|log|record|records|decisions|serve|relay|sandbox`.
 - The budgets of design 3.8 as a check: `pnpm run budgets` measures what can be
   measured today, fails when one is over its limit, and names the rest as not
   measured with the reason. CI runs it on every push.
@@ -111,7 +111,7 @@ On Node 26, from source:
   sessions in their logs, with who did it and what changed. Programs of several
   sessions are given the realm in turn. Without `--sandbox` a session has a sandbox
   of its own, as before. Tested on both runtimes with the scripted model, each
-  scenario in a process of its own (`packages/evals/test/sandbox-shared.test.ts`):
+  scenario in a process of its own (`packages/evals/evals/test/sandbox-shared.test.ts`):
   two sessions sharing the tree, opened at the same moment; a rewind announced; a
   hard kill while two sessions' programs are queued; the sandbox's process killed
   with SIGKILL and started again, its sessions going on with their files; and the
@@ -129,10 +129,10 @@ On Node 26, from source:
   pure function. With scripted reference runs every run of the starter suite is
   solved (19 of 19 on Node 26, about a minute), in a CI job on every push. The
   tokens and costs of those runs are the scripts' numbers, not measurements of a
-  model. See `packages/evals/protected/README.md`.
+  model. See `packages/evals/evals/protected/README.md`.
 - The wasmtime host (P5, stretch): the agent and the workspace realm built from the
   same TypeScript into two WebAssembly components (ComponentizeJS 0.24, which embeds
-  SpiderMonkey), and run by a Python host on wasmtime 51 (`packages/host-wasmtime`).
+  SpiderMonkey), and run by a Python host on wasmtime 51 (`packages/hosts/host-wasmtime`).
   The WIT world gives the agent its event log and project memory (`sql`), the realm
   through the host (`realm`), named secrets and wasi:http; it gives the realm its
   workspace database and WASI without wasi:http. A scripted session edits a file, and
@@ -166,16 +166,16 @@ On Node 26, from source:
   of an error status; one repeat after a 429; both settings of `whenUnavailable`; a
   state over the limit not sent; the configuration checks of DM1 and DM3; decision
   tokens and cost counted against the agent's bounds; and `fwa decisions`, the report
-  that thresholds are fitted from (`packages/evals/test/decisions.test.ts`,
-  `packages/core/test/decisions.test.ts`).
+  that thresholds are fitted from (`packages/evals/evals/test/decisions.test.ts`,
+  `packages/agent/core/test/decisions.test.ts`).
 - Conformance (13, 17.1: "every port and storage backend on every host"): a
   host-neutral suite for each of these ports, in `@fwa/runtime/conformance`: the Store, the fact
   graph's SQL store, Secrets, Timers, Telemetry, Hooks, Decisions, ModelProvider and
   the Workspace realm, beside the workspace filesystem's suite over the BlockStore
   (`@fwa/workspace-host`). Each is run against every implementation of its port on
-  Node and on Deno (`packages/evals/test/conformance.test.ts`, 64 cases on each; the
-  BlockStore suite's 38 in `packages/workspace-host/test/node.test.ts`) and in
-  Chromium (`packages/host-browser/test-browser/conformance.test.ts`, 100 cases): the
+  Node and on Deno (`packages/evals/evals/test/conformance.test.ts`, 64 cases on each; the
+  BlockStore suite's 38 in `packages/sandbox/workspace-host/test/node.test.ts`) and in
+  Chromium (`packages/hosts/host-browser/test-browser/conformance.test.ts`, 100 cases): the
   Store and the fact store on OPFS, the timers, telemetry, the secrets in the app
   origin's storage, the hook runner, the decision adapter and both vendors' adapters
   in the agent's Worker on the app origin; the Workspace suite against the session's
@@ -201,11 +201,11 @@ In a browser (Chromium), served from Node:
   which is refused and takes nothing from the first.
 
 ```bash
-node packages/host-browser/src/node/cli.ts serve --config examples/config.browser-relay.json --session main --app-listen 127.0.0.1:8787 --sandbox-listen 127.0.0.1:8788 --follow-queue 1000
+node packages/hosts/host-browser/src/node/cli.ts serve --config examples/config.browser-relay.json --session main --app-listen 127.0.0.1:8787 --sandbox-listen 127.0.0.1:8788 --follow-queue 1000
 ```
 
 ```bash
-RELAY_TOKEN=... ANTHROPIC_API_KEY=... node packages/host-node/src/cli/cli.ts relay --config examples/config.browser-relay.json --listen 127.0.0.1:8789 --token-env RELAY_TOKEN --max-request-bytes 4000000 --max-concurrent 8
+RELAY_TOKEN=... ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts relay --config examples/config.browser-relay.json --listen 127.0.0.1:8789 --token-env RELAY_TOKEN --max-request-bytes 4000000 --max-concurrent 8
 ```
 
 The page at `http://127.0.0.1:8787/` asks for the relay's token once. The `browser`
@@ -229,7 +229,7 @@ pnpm run check
 ```
 
 ```bash
-ANTHROPIC_API_KEY=... node packages/host-node/src/cli/cli.ts run --config examples/config.claude.json --dir ./session "Write hello.py and run it."
+ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts run --config examples/config.claude.json --dir ./session "Write hello.py and run it."
 ```
 
 The examples in `examples/` are written by `scripts/write-examples.ts` from the same
@@ -269,8 +269,8 @@ on commit 7ccfcb6. The key was organization-scoped, so the model key's binding s
 ## Review
 
 An independent review of the core and the runtime reported fifteen faults. Each is
-fixed and has a regression test (`packages/core/test/turns.test.ts`,
-`packages/host-node/test/runner.test.ts`, and additions to the realm, workspace and
+fixed and has a regression test (`packages/agent/core/test/turns.test.ts`,
+`packages/hosts/host-node/test/runner.test.ts`, and additions to the realm, workspace and
 session tests):
 
 1. A stopped agent was restarted by its children's reports.
@@ -348,18 +348,18 @@ Decided by the owner, or still open (details and what each would take are in the
 
 | # | Status | Evidence |
 |---|---|---|
-| V1 | Decided, built and tested in local workerd | Durable Object SQLite is synchronous and runs the filesystem unchanged. It has no commit, and the owner decided (2026-12-01) that S4 holds as written: the store on it keeps a journal and a restart undoes what was not committed (DESIGN 6.2). The workspace conformance suite passes on that store inside Durable Objects; an object aborted at each of 40 steps of a program keeps exactly its last commit; the same kills on a store without the journal keep uncommitted writes, so the kills reach them; and the runtime killed under four running programs at three moments leaves each at some commit (`packages/host-cloudflare/test-workerd/journal.test.ts`). Replication, latency and size limits cannot be seen locally. |
+| V1 | Decided, built and tested in local workerd | Durable Object SQLite is synchronous and runs the filesystem unchanged. It has no commit, and the owner decided (2026-12-01) that S4 holds as written: the store on it keeps a journal and a restart undoes what was not committed (DESIGN 6.2). The workspace conformance suite passes on that store inside Durable Objects; an object aborted at each of 40 steps of a program keeps exactly its last commit; the same kills on a store without the journal keep uncommitted writes, so the kills reach them; and the runtime killed under four running programs at three moments leaves each at some commit (`packages/hosts/host-cloudflare/test-workerd/journal.test.ts`). Replication, latency and size limits cannot be seen locally. |
 | V2 | Size measured; CPU and memory not | QuickJS programs run in the workspace facet of the built host, through the realm's process runner, with files on the facet's SQLite. Size: within the 10 MB of workspace code with the interpreter and numpy (see the budget table). Local workerd enforces no CPU, memory or size limit, so the platform's accounting is not tested; that waits for a deployment to an account the owner provides. In local workerd the facet runs on its agent object's thread (see the departures). |
-| V3 | Confirmed on Chromium only | SQLite 3.54 on OPFS (the pool-of-access-handles VFS) runs in a Worker inside a frame on a second origin, with no cross-origin isolation and no SharedArrayBuffer, and its data persists across page loads. With the sandbox origin's content security policy, `fetch` and WebSocket from the Worker are blocked, so the SQLite binary is fetched by the app and passed in. The browser host now runs whole sessions this way, on both origins (`pnpm run test:browser`: in CI on Chrome Headless Shell 153, the one the pinned Playwright runs, and on this machine on 158). Three things were learned. The pool deletes its own files when opening them fails, unless told to keep them, and opening fails whenever another Worker still holds them: the host tells it to keep them. A Worker that was terminated, or a page that was reloaded, lets go of the files a moment later, so the next open is tried again for a bounded time. And one tab holds a session at a time. The first open of a session took 10 to 12 s on this machine, most of it loading Pyodide; recovery after a reload took about 1.5 s. Firefox and Safari are not installed here and are untested. `packages/host-browser/spike/v3-opfs.ts`. |
+| V3 | Confirmed on Chromium only | SQLite 3.54 on OPFS (the pool-of-access-handles VFS) runs in a Worker inside a frame on a second origin, with no cross-origin isolation and no SharedArrayBuffer, and its data persists across page loads. With the sandbox origin's content security policy, `fetch` and WebSocket from the Worker are blocked, so the SQLite binary is fetched by the app and passed in. The browser host now runs whole sessions this way, on both origins (`pnpm run test:browser`: in CI on Chrome Headless Shell 153, the one the pinned Playwright runs, and on this machine on 158). Three things were learned. The pool deletes its own files when opening them fails, unless told to keep them, and opening fails whenever another Worker still holds them: the host tells it to keep them. A Worker that was terminated, or a page that was reloaded, lets go of the files a moment later, so the next open is tried again for a bounded time. And one tab holds a session at a time. The first open of a session took 10 to 12 s on this machine, most of it loading Pyodide; recovery after a reload took about 1.5 s. Firefox and Safari are not installed here and are untested. `packages/hosts/host-browser/spike/v3-opfs.ts`. |
 | V4 | Confirmed | Deno 2.9.6's built-in SQLite passes the same 42 workspace tests as Node's. They run in the `deno` CI job. |
-| V5 | Confirmed on Node | 10,000 files, 50 MiB: grep over everything in about 0.4 s cold, page cache at its 8 MiB limit. Process RSS on Node is not bounded by the cache budget (SQLite and V8 allocate per read); to be re-checked on Cloudflare. `packages/workspace-host/bench/v5.ts`. |
+| V5 | Confirmed on Node | 10,000 files, 50 MiB: grep over everything in about 0.4 s cold, page cache at its 8 MiB limit. Process RSS on Node is not bounded by the cache budget (SQLite and V8 allocate per read); to be re-checked on Cloudflare. `packages/sandbox/workspace-host/bench/v5.ts`. |
 | V6 | Size confirmed, heap not measured | The whole agent side (runtime, tools, egress, both adapters with their SDKs) is 239 KiB gzipped, 24% of the 1 MB Worker budget; the core alone is 26 KiB, 18% of its 150 KB budget. `scripts/measure-bundles.ts`. Startup heap is not measured. |
 | V7 | Confirmed on Node | numpy imports from site-packages on the SQLite-backed filesystem in a fresh interpreter. |
 | V8 | Confirmed, cooperative only | Deadline through the interpreter's interrupt check and a ceiling on wasm memory growth, both from the same thread. Long C-level calls (`time.sleep`, large numpy operations) are not interrupted; the hard kill covers them, as 7.1 expects. Memory outside the wasm heap is not covered by the ceiling. |
 | V9 | **False on Node 24, true on Node 25 and later, true on Deno 2.9 with stated denials** | Node 24's permission model does not deny network access. The owner chose Node 26 as the minimum; P3 was changed. On Deno, withholding a permission is not enough: imports from Deno's default hosts work without network permission, a bare `--deny-import` has no effect, and `localStorage` and the Cache API need no permission. The realm is started with each denial stated and the import hosts named, and checks itself at start (S6). Deno still lets the process start worker threads; a worker has no more permissions than its parent. |
 | V10 | Decided; built and tested in local workerd; limits unverified | The owner decided (2026-12-01): the workspace Worker runs without Node compatibility with a stand-in global `location`; compiled packages load by a second path, as modules of the Worker fixed at deploy time, registered before a program runs and linked against the interpreter alone; the 128 MB and startup limits wait for a deployment. Built that way: `adoptCompiledPythonAssets` makes the interpreter's assets from the module the platform compiled, `runPython` registers the built-in libraries of installed wheels, and an agent installs numpy through the egress Worker and uses it, end to end with the scripted model. Workspace code with numpy: 9.29 MB of 10 MB gzipped. The 128 MB and startup limits are not enforced locally and are untested. |
-| V11 | Half | Type-checking the core inside QuickJS works: 6 to 8 s and about 107 MiB of wasm memory for 27 files. The core's tests run inside QuickJS with the sandbox's test runner: 87 of 87 in about 11 s and 62 MiB of wasm memory, compiler loading included (`packages/wasm-tools/bench/tests-in-quickjs.ts`, on Node, on a busy machine). The agent cannot yet run them on its own checkout: `/self` holds no tests. That memory is tight for Cloudflare. |
-| V12 | Confirmed on Node | 1,000 generated files through the real path (`packages/evals/bench/v12.ts`): the TypeScript indexer takes 13.4 s alone and 17.6 s as a whole `facts_index` call; the Python indexer 4.6 s and 8.6 s. Both are inside the example configuration's limits (120 s for a program, 60 s for a tool call). About 1.8 KB of database for each fact. Not measured on any other host. |
+| V11 | Half | Type-checking the core inside QuickJS works: 6 to 8 s and about 107 MiB of wasm memory for 27 files. The core's tests run inside QuickJS with the sandbox's test runner: 87 of 87 in about 11 s and 62 MiB of wasm memory, compiler loading included (`packages/sandbox/wasm-tools/bench/tests-in-quickjs.ts`, on Node, on a busy machine). The agent cannot yet run them on its own checkout: `/self` holds no tests. That memory is tight for Cloudflare. |
+| V12 | Confirmed on Node | 1,000 generated files through the real path (`packages/evals/evals/bench/v12.ts`): the TypeScript indexer takes 13.4 s alone and 17.6 s as a whole `facts_index` call; the Python indexer 4.6 s and 8.6 s. Both are inside the example configuration's limits (120 s for a program, 60 s for a tool call). About 1.8 KB of database for each fact. Not measured on any other host. |
 | V13 | Confirmed | Both SDKs take an injected `fetch` and a placeholder key. Neither sends an idempotency key by itself; the adapters add the header. Whether Anthropic's API deduplicates on it is not verified. Both also run in a browser's Worker; OpenAI's refuses to start there unless told to (see the departures). |
 
 M0's exit criterion is "every assumption confirmed". It is not met: V1, V2 and V10
@@ -393,8 +393,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 | M2 | On Node: QuickJS, Pyodide, limits, code mode with replay after a kill, hooks, snapshots and rewind. The shell and its command language, and the `install` tool with numpy through the agent, work on Node. In the browser (Chromium) the same executors run in the realm's Worker: the agent writes, runs and tests JavaScript (TypeScript included) and Python, installs numpy from the real wheel through the relay and uses it, a program that was running when the page was reloaded resumes by replay without repeating its effects, and the containment tests pass. WASI tools work on Node, on Deno and in the browser (Chromium): the host, `awk` and `sqlite3`, from the shell and through `run_command`, under the path rules and the limits of 7.1, with the hard kill as their only time limit. Wheels with shared libraries work on Node, on Deno and in the browser (Chromium): the agent installs scipy and solves a linear system with `scipy.linalg`, and installs the release's libopenblas and calls it through `ctypes`; each library loaded counts against the run's memory limit. On Cloudflare (local workerd) compiled packages are bundled at build time as design 7.2 has it, and an agent installs numpy through the egress Worker and uses it (V10); the platform's limits are untested. |
 | M3 | Compaction in both modes (summary with recall, and handoff to a plan file), offload, the memory directory and its tools, configured injection of fact queries into context (F7), the fact graph with its tools, vocabulary and map view, the two code indexers behind `facts_index`, and the system graph (F8) work on Node. Not done: prompt-cache measurements. The with/without-facts cost comparison exists as two arms of the evaluation suite and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
 | M4 | Subagents, mail, briefs, the role catalogue with tiers, write scopes, executable acceptance checks, output-shape checks and workflows work on Node, end to end with a scripted model. A three-stage workflow with a parallel middle stage completes; an invalid graph, an incomplete brief and overlapping write scopes are each rejected at parse time. Model-judged checks work, with a scripted judge. A workflow whose session is killed at each of the three boundaries of each node (twelve kill points) finishes after a restart with every node run once. Not done: a judge on a real model. The cost comparison against a single-agent baseline (MA16) exists as three arms of the evaluation suite (single agent, delegation, workflow) and a report; it has been run with scripted replies only, so it has measured nothing on a real model. |
-| M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. Its terminal and file tree are in the suite: a Playwright test drives the served page in Chromium against a real server and a scripted session, with every call over the WebSocket and no console errors (`packages/evals/test-browser/web-client.test.ts`, in `pnpm run test:browser`). The client protocol is also served over a WebSocket, with the same follow semantics, tested against a real server (`packages/evals/test/server-channel.test.ts`). The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). `serve` runs on Deno too, started by the launcher, and the server's tests run on both runtimes. The Cloudflare host (outside this pull request's tested scope, see below) runs in local workerd: its end-to-end tests with the scripted model pass there (`pnpm run test:cloudflare`: files, code mode, the shell, Python and its tests, numpy installed and used, a compiled package refused, an egress denial, containment, a live follow over the WebSocket, the runtime killed while a program waits on a tool call, and the shipped entry's SDK call through the egress Worker), and its size budgets are measured. It is deployed nowhere, so the platform's memory, CPU and startup limits are unverified, and the agent object's heap is not measured. Not done: a deployment, so "the same task passes on every host" is shown for Node, Deno and local workerd only; a way for a user to run a command (the design has none: the terminal is a view). |
-| M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
+| M5 | Server mode, the client protocol, the web client with the conversation list and the graph, and the CLI work on Node. The exit criterion's second half is a test: after a workflow run every conversation and every link is read through the protocol, each link's event is the one that made it, and the directory's log folds to the graph served. The web client was also driven in Chromium against a scripted session (send, live follow, reload, graph, workflow view, narrow screen), with no console errors; that check is not in the test suite. Its terminal and file tree are in the suite: a Playwright test drives the served page in Chromium against a real server and a scripted session, with every call over the WebSocket and no console errors (`packages/evals/evals/test-browser/web-client.test.ts`, in `pnpm run test:browser`). The client protocol is also served over a WebSocket, with the same follow semantics, tested against a real server (`packages/evals/evals/test/server-channel.test.ts`). The Deno host works: the agent and its confined realm run on Deno 2.9.6, started by a launcher that works out the narrowest permissions from the configuration, and the end-to-end tests with the scripted model pass there (`pnpm run test:deno`). `serve` runs on Deno too, started by the launcher, and the server's tests run on both runtimes. The Cloudflare host (outside this pull request's tested scope, see below) runs in local workerd: its end-to-end tests with the scripted model pass there (`pnpm run test:cloudflare`: files, code mode, the shell, Python and its tests, numpy installed and used, a compiled package refused, an egress denial, containment, a live follow over the WebSocket, the runtime killed while a program waits on a tool call, and the shipped entry's SDK call through the egress Worker), and its size budgets are measured. It is deployed nowhere, so the platform's memory, CPU and startup limits are unverified, and the agent object's heap is not measured. Not done: a deployment, so "the same task passes on every host" is shown for Node, Deno and local workerd only; a way for a user to run a command (the design has none: the terminal is a view). |
+| M6 | MCP servers, skills, wasm tool plugins and runtime extensions work on Node, with the scripted model. The exit criterion is a test: a wasm tool not written here runs sandboxed, reads only its declared paths, and a crash or a module that will not stop is a failed call (`packages/evals/evals/test/extensions.test.ts`). The MCP server in the tests is an in-process fetch under the real egress proxy: no real MCP server has been called. |
 | M7 | "More WASI tools": the recipe builds any number of tools from one table in `pins.json`, and two are shipped (`awk`, `sqlite3`); see the departures below for what was left out and why. Conformance: every port but the Egress port, Transport and the PackageInstaller has a host-neutral suite, and each suite passes against every implementation on Node, on Deno and in Chromium (see the departures for what is not in a suite). The wasmtime build exists as a spike that holds (P5): the agent and the realm run as components under wasmtime, a scripted session edits a file and is reopened, and the workspace conformance suite passes there (38 of 38); programs do not run there, and the fact graph's word index does not. The security review is done (`docs/SECURITY-REVIEW.md`): five findings fixed with regression tests, three left open for the owner (a realm reused after Python escaped it, protected paths that miss the code applying the policy, egress hooks that see only `web_fetch`; the last two are fixed since, and the first is closed in part, the rest accepted by the owner as by design, see the review section). A second pass over what was merged after it fixed six more with regression tests (a WebSocket client that stalled the server before its token, programs writing into `site-packages`, the zip reader inflating past an entry's size, the evaluation workflow installing the candidate before closing the protected checkout, the Cloudflare host serving clients with no token, and wasmtime components attaching other databases), fixed one in part (a Local evaluation's candidate no longer inherits the session's secrets, but under `SameUser` can still read them), and left three for the owner (a candidate's metrics as a channel for held-out prompts, since fixed in the main by the owner's decision; a branch's workflow posting the protected-path check; a CI verdict matched by its commits only). Since, a limit of sixteen WebSocket channels waiting for their token closed part of W1's open rest. Named sandboxes (section 28), the Deno launcher's environment guard and that limit were built after the second pass and have had no security pass of their own. The exit criterion "conformance suite passes on every target" holds for Node, Deno and Chromium; on wasmtime for the workspace suite only; on the Cloudflare host in local workerd only through its own end-to-end tests and the BlockStore suite (V1), not the port suites; Firefox and Safari were not run. |
 | M8 | Records, the three modes, the proposal flow, self-review and the protected-path check work on Node, and the flow's tests also pass on Deno, with the scripted model and a stand-in for the repository host under the real egress proxy. The exit criterion is a test with those stand-ins: given a seeded fault, the session records it with the sequence from its log and opens a pull request that four separate reviewers reviewed; a seeded change to the evaluator ends the proposal. The command line builds the evaluation port from the required setting `selfImprovement.evaluator`, so a `propose` configuration opens there: `GitHubActions` starts `evaluate.yml`, which now compares the candidate with its base and uploads the verdict, and is tested against a stand-in for the Actions API under the real egress proxy; `Local` runs this checkout's harness on the pushed commit in a process of its own, and is tested end to end with the scripted model and the repository host's stand-in. `run_tests` runs test files written for `node:test` in the sandbox's JavaScript engine; a proposal's regression case and the checked-out core run there, and the pure packages' own suites pass there (219 of 220 tests, measured with the bench script). Not done: a run with a live model, so no model has found a fault, written a fix or reviewed one; a call to a real repository host or to GitHub Actions, so `evaluate.yml` has still never run; the repository's suites are not in `/self`, so the agent cannot run them on its checkout. |
 
@@ -500,7 +500,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     binary from GitHub releases, which are not reachable here. So the components are
     interpreted, which is why a new session takes about 40 s to open.
   - ComponentizeJS and its engine are some hundreds of megabytes; they are installed
-    on their own in `packages/host-wasmtime/toolchain` from an npm lock file, not as
+    on their own in `packages/hosts/host-wasmtime/toolchain` from an npm lock file, not as
     a dependency of the workspace. The esbuild bundle is taken as for a browser.
   - Not verified: an answered request through wasi:http (direct connections are
     refused here, so a request the proxy sent ended as a transport failure); a kill
@@ -524,10 +524,10 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   types and a tested pure part and no decision point that uses them.
 - **Each package's `src/` is divided into directories by concern** (the table under
   "Layout" in `README.md`). When the files moved, three entries of the protected-path
-  list (18.4) were widened and none was narrowed: `packages/host-node/src/realm/**`
-  and `packages/host-node/src/hosts/**` replace the patterns `realm*.ts` and
+  list (18.4) were widened and none was narrowed: `packages/hosts/host-node/src/realm/**`
+  and `packages/hosts/host-node/src/hosts/**` replace the patterns `realm*.ts` and
   `deno-*.ts`, so the agent's side of the realm channel and the Node host's
-  confinement flags are now covered as well, and `packages/host-browser/**` is new,
+  confinement flags are now covered as well, and `packages/hosts/host-browser/**` is new,
   because the browser's containment (the second origin, the frame, the content
   security policy) lives there and no entry covered it.
 - **More events than 8.1 listed** (`model_call`, `hook_call`, `host_call`,
@@ -553,8 +553,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     the session holds the old mounts, the next open drops what had been brought and
     replaces them from the start. Killed after it and before the event, it holds the
     new mounts and the next open writes the event. The kills are tests with a real
-    `SIGKILL` (`packages/evals/test/self-upgrade.test.ts`,
-    `packages/workspace-host/test/mounts.test.ts`).
+    `SIGKILL` (`packages/evals/evals/test/self-upgrade.test.ts`,
+    `packages/sandbox/workspace-host/test/mounts.test.ts`).
   - No manifest is there (a new workspace, or a creation that was killed): the mounts
     are installed and recorded the same way.
 
@@ -624,7 +624,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   changes on both sides merge.
 - **Python:** `os.utime` is not supported (so `shutil.copy2` fails), `asyncio.run`
   raises, and Pyodide's loader is entered through an experimental option. See the
-  comments in `packages/python`.
+  comments in `packages/sandbox/python`.
 - **On Node, Pyodide asks for an internal (`process.binding`) that the permission
   model blocks.** The realm answers it with the public `fs.constants` and nothing else.
 - **Tool names use underscores** (`facts_assert`, `self_state`) where DESIGN.md writes
@@ -691,7 +691,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     from the moment it is read to the end of the run, and the interpreter's memory
     plus the libraries loaded must stay within `processLimits.memoryBytes`. A library
     with no room is not read: the linker reports a failed load to Python and the run
-    ends as the memory limit (`packages/python/src/runtime/libraries.ts`). Not
+    ends as the memory limit (`packages/sandbox/python/src/runtime/libraries.ts`). Not
     counted: the engine's compiled code beyond the bytes (functions are compiled
     lazily; compiling libopenblas's 6.5 MB without running it raised Node's resident
     memory by 7.5 MB), and for the one library being loaded, the moment when the
@@ -754,7 +754,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   repository host that allows anything but reading must be for the repository role
   alone, name one exact path, and be one of the requests the flow makes. The
   credential may be bound to that role alone.
-- **A proposal changes `packages/*/src` and adds one regression case.** The checkout
+- **A proposal changes `packages/*/*/src` and adds one regression case.** The checkout
   is what `/self/src` holds, so documentation, scripts, CI and package manifests are
   not in it and cannot be proposed. The commit is built on the running commit's tree,
   so those files are in the branch unchanged.
@@ -816,7 +816,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   `proposal`, keeps each evaluation in a directory of its own under the configured
   work directory, and restarts a harness that stopped without a verdict (its
   heartbeat older than a minute) three times at most. It refuses a candidate that
-  changes more than `packages/*/src` and one regression case, so the candidate's
+  changes more than `packages/*/*/src` and one regression case, so the candidate's
   lockfile and package settings are the base's when it is installed. Its evaluation
   configuration may be an absolute path. The Deno command line, `serve` included,
   cannot start the harness, a Node program, and says so.
@@ -829,8 +829,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 - **The verdict's reasons name no held-out task.** A reason about too few runs of a
   held-out task, or about the two sides running different tasks, keeps its numbers
   and drops the names (X12). Each summary gives the four metrics on each set.
-- **The evaluators' code is refused to the agent.** `packages/runtime/src/evaluation`
-  and `packages/host-node/src/evaluation` are new `Refused` entries of the protected
+- **The evaluators' code is refused to the agent.** `packages/agent/runtime/src/evaluation`
+  and `packages/hosts/host-node/src/evaluation` are new `Refused` entries of the protected
   paths list (18.4), with a test.
 - **A paid evaluation per pushed proposal.** With `GitHubActions` each pushed
   proposal starts one live evaluation of two agents. The workflow runs one at a time;
@@ -875,7 +875,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 - **The client protocol is version 2, and the HTTP routes moved from `/v1/` to
   `/v2/`.** The path names the protocol's version, so a client of version 1 is
   answered 404 rather than given shapes it does not know.
-- **The WebSocket is written here** (RFC 6455, server side, in `packages/host-node/src/websocket`;
+- **The WebSocket is written here** (RFC 6455, server side, in `packages/hosts/host-node/src/websocket`;
   the framing rules are pure and checked by `check-core.ts`), with no dependency. The
   tests' clients are the runtime's own `WebSocket` and a hand-written socket client for
   what a browser never sends. No extension (compression) and no subprotocol is
@@ -884,7 +884,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   than node:http keeps an idle connection, and it stays open and silent. TCP
   keep-alive is on, so a peer that vanished is found by the operating system.
 - **The page a server sends uses the WebSocket only.** The HTTP client (`Api` in
-  `packages/ui-web/src/dom/api.ts`) stays, with the new requests, for clients that
+  `packages/ui/ui-web/src/dom/api.ts`) stays, with the new requests, for clients that
   cannot open a WebSocket; the page does not fall back to it.
 - **The server's settings are command-line options, all required**: the address, the
   environment variable that holds the token, and the follower queue limit. They are
@@ -1183,9 +1183,9 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   acceptance thresholds per metric, 17.3). Section 12 listed these under
   self-improvement; they are a key of their own because the evaluation commands need
   them with or without self-improvement, and a proposal's evaluation reads them there too.
-- **The evaluation suite's protected location is `packages/evals/protected`**, and the
+- **The evaluation suite's protected location is `packages/evals/evals/protected`**, and the
   agent's part of a run is a separate process started from the candidate's
-  `packages/evals/src`. The design did not say where either lives.
+  `packages/evals/evals/src`. The design did not say where either lives.
 - **The acceptance rule's details were left open and are decided** (17.3): the four
   metrics; the target measured on development tasks and every metric checked on
   held-out tasks; thresholds relative to the unchanged agent, strict, in exact
@@ -1266,7 +1266,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
 - **Where the conformance suites are, and what they cover** (13, 17.1). The design
   names the ports of 5.2 and asks for one suite per port; the build has more ports
   than that table, and some of its names have one implementation shared by every host.
-  - The suites are in `packages/runtime/src/conformance/`, behind a separate entry
+  - The suites are in `packages/agent/runtime/src/conformance/`, behind a separate entry
     (`@fwa/runtime/conformance`) so that no host ships them, except the workspace
     filesystem's, which stays in `@fwa/workspace-host`. Each takes a way to make the
     implementation and returns named cases that throw; it imports nothing of a
@@ -1382,7 +1382,7 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     heap is still at 99% of its limit after this change (20.52 of 20.71 MiB, against
     97 to 98% before it): the session holds the design's text and the build's
     sources for `/self`, and section 28 and its code add to both.
-  - `packages/host-node/src/sandbox/**` is added to the protected paths (containment).
+  - `packages/hosts/host-node/src/sandbox/**` is added to the protected paths (containment).
     The change also edits protected files: the realm client's hosts
     (`host-node/src/realm`, `host-node/src/hosts`, `deno-launch.ts`, the Cloudflare
     facet realm and the wasmtime agent, for `leave`).

@@ -18,76 +18,21 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
-  packages/codec:
+  packages/agent/codec:
     dependencies:
       '@fwa/core':
         specifier: workspace:*
         version: link:../core
 
-  packages/codemode:
+  packages/agent/codemode:
     dependencies:
       '@fwa/core':
         specifier: workspace:*
         version: link:../core
 
-  packages/core: {}
+  packages/agent/core: {}
 
-  packages/egress:
-    dependencies:
-      '@fwa/codec':
-        specifier: workspace:*
-        version: link:../codec
-      '@fwa/core':
-        specifier: workspace:*
-        version: link:../core
-
-  packages/evals:
-    dependencies:
-      '@fwa/codec':
-        specifier: workspace:*
-        version: link:../codec
-      '@fwa/codemode':
-        specifier: workspace:*
-        version: link:../codemode
-      '@fwa/core':
-        specifier: workspace:*
-        version: link:../core
-      '@fwa/egress':
-        specifier: workspace:*
-        version: link:../egress
-      '@fwa/ext':
-        specifier: workspace:*
-        version: link:../ext
-      '@fwa/facts':
-        specifier: workspace:*
-        version: link:../facts
-      '@fwa/host-node':
-        specifier: workspace:*
-        version: link:../host-node
-      '@fwa/provider-anthropic':
-        specifier: workspace:*
-        version: link:../provider-anthropic
-      '@fwa/provider-openai':
-        specifier: workspace:*
-        version: link:../provider-openai
-      '@fwa/runtime':
-        specifier: workspace:*
-        version: link:../runtime
-      '@fwa/self':
-        specifier: workspace:*
-        version: link:../self
-      '@fwa/ui-web':
-        specifier: workspace:*
-        version: link:../ui-web
-      '@fwa/wasm-tools':
-        specifier: workspace:*
-        version: link:../wasm-tools
-    devDependencies:
-      playwright:
-        specifier: 1.63.0
-        version: 1.63.0
-
-  packages/ext:
+  packages/agent/ext:
     dependencies:
       '@fwa/codec':
         specifier: workspace:*
@@ -97,7 +42,7 @@ importers:
         version: link:../core
       '@fwa/egress':
         specifier: workspace:*
-        version: link:../egress
+        version: link:../../egress/egress
       '@fwa/runtime':
         specifier: workspace:*
         version: link:../runtime
@@ -106,9 +51,9 @@ importers:
         version: link:../tools
       '@fwa/wasm-tools':
         specifier: workspace:*
-        version: link:../wasm-tools
+        version: link:../../sandbox/wasm-tools
 
-  packages/facts:
+  packages/agent/facts:
     dependencies:
       '@fwa/codec':
         specifier: workspace:*
@@ -117,7 +62,7 @@ importers:
         specifier: workspace:*
         version: link:../core
 
-  packages/host-browser:
+  packages/agent/runtime:
     dependencies:
       '@fwa/codec':
         specifier: workspace:*
@@ -127,37 +72,140 @@ importers:
         version: link:../core
       '@fwa/egress':
         specifier: workspace:*
-        version: link:../egress
+        version: link:../../egress/egress
       '@fwa/facts':
         specifier: workspace:*
         version: link:../facts
+      '@fwa/python':
+        specifier: workspace:*
+        version: link:../../sandbox/python
+      '@fwa/self':
+        specifier: workspace:*
+        version: link:../self
+      '@fwa/tools':
+        specifier: workspace:*
+        version: link:../tools
+
+  packages/agent/self:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/agent/tools:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../core
+      '@fwa/egress':
+        specifier: workspace:*
+        version: link:../../egress/egress
+      '@fwa/facts':
+        specifier: workspace:*
+        version: link:../facts
+
+  packages/egress/egress:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../../agent/codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../../agent/core
+
+  packages/evals/evals:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../../agent/codec
+      '@fwa/codemode':
+        specifier: workspace:*
+        version: link:../../agent/codemode
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../../agent/core
+      '@fwa/egress':
+        specifier: workspace:*
+        version: link:../../egress/egress
+      '@fwa/ext':
+        specifier: workspace:*
+        version: link:../../agent/ext
+      '@fwa/facts':
+        specifier: workspace:*
+        version: link:../../agent/facts
+      '@fwa/host-node':
+        specifier: workspace:*
+        version: link:../../hosts/host-node
+      '@fwa/provider-anthropic':
+        specifier: workspace:*
+        version: link:../../providers/provider-anthropic
+      '@fwa/provider-openai':
+        specifier: workspace:*
+        version: link:../../providers/provider-openai
+      '@fwa/runtime':
+        specifier: workspace:*
+        version: link:../../agent/runtime
+      '@fwa/self':
+        specifier: workspace:*
+        version: link:../../agent/self
+      '@fwa/ui-web':
+        specifier: workspace:*
+        version: link:../../ui/ui-web
+      '@fwa/wasm-tools':
+        specifier: workspace:*
+        version: link:../../sandbox/wasm-tools
+    devDependencies:
+      playwright:
+        specifier: 1.63.0
+        version: 1.63.0
+
+  packages/hosts/host-browser:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../../agent/codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../../agent/core
+      '@fwa/egress':
+        specifier: workspace:*
+        version: link:../../egress/egress
+      '@fwa/facts':
+        specifier: workspace:*
+        version: link:../../agent/facts
       '@fwa/host-node':
         specifier: workspace:*
         version: link:../host-node
       '@fwa/provider-anthropic':
         specifier: workspace:*
-        version: link:../provider-anthropic
+        version: link:../../providers/provider-anthropic
       '@fwa/provider-openai':
         specifier: workspace:*
-        version: link:../provider-openai
+        version: link:../../providers/provider-openai
       '@fwa/python':
         specifier: workspace:*
-        version: link:../python
+        version: link:../../sandbox/python
       '@fwa/runtime':
         specifier: workspace:*
-        version: link:../runtime
+        version: link:../../agent/runtime
       '@fwa/self':
         specifier: workspace:*
-        version: link:../self
+        version: link:../../agent/self
       '@fwa/ui-web':
         specifier: workspace:*
-        version: link:../ui-web
+        version: link:../../ui/ui-web
       '@fwa/wasm-tools':
         specifier: workspace:*
-        version: link:../wasm-tools
+        version: link:../../sandbox/wasm-tools
       '@fwa/workspace-host':
         specifier: workspace:*
-        version: link:../workspace-host
+        version: link:../../sandbox/workspace-host
       '@sqlite.org/sqlite-wasm':
         specifier: 3.54.1-build1
         version: 3.54.1-build1
@@ -167,28 +215,28 @@ importers:
     devDependencies:
       '@fwa/evals':
         specifier: workspace:*
-        version: link:../evals
+        version: link:../../evals/evals
       '@fwa/ext':
         specifier: workspace:*
-        version: link:../ext
+        version: link:../../agent/ext
       playwright:
         specifier: 1.63.0
         version: 1.63.0
 
-  packages/host-cloudflare:
+  packages/hosts/host-cloudflare:
     dependencies:
       '@fwa/codec':
         specifier: workspace:*
-        version: link:../codec
+        version: link:../../agent/codec
       '@fwa/core':
         specifier: workspace:*
-        version: link:../core
+        version: link:../../agent/core
       '@fwa/egress':
         specifier: workspace:*
-        version: link:../egress
+        version: link:../../egress/egress
       '@fwa/facts':
         specifier: workspace:*
-        version: link:../facts
+        version: link:../../agent/facts
       '@fwa/host-browser':
         specifier: workspace:*
         version: link:../host-browser
@@ -197,35 +245,35 @@ importers:
         version: link:../host-node
       '@fwa/provider-anthropic':
         specifier: workspace:*
-        version: link:../provider-anthropic
+        version: link:../../providers/provider-anthropic
       '@fwa/provider-openai':
         specifier: workspace:*
-        version: link:../provider-openai
+        version: link:../../providers/provider-openai
       '@fwa/python':
         specifier: workspace:*
-        version: link:../python
+        version: link:../../sandbox/python
       '@fwa/runtime':
         specifier: workspace:*
-        version: link:../runtime
+        version: link:../../agent/runtime
       '@fwa/self':
         specifier: workspace:*
-        version: link:../self
+        version: link:../../agent/self
       '@fwa/wasm-tools':
         specifier: workspace:*
-        version: link:../wasm-tools
+        version: link:../../sandbox/wasm-tools
       '@fwa/workspace-core':
         specifier: workspace:*
-        version: link:../workspace-core
+        version: link:../../sandbox/workspace-core
       '@fwa/workspace-host':
         specifier: workspace:*
-        version: link:../workspace-host
+        version: link:../../sandbox/workspace-host
       amaro:
         specifier: 1.1.11
         version: 1.1.11
     devDependencies:
       '@fwa/evals':
         specifier: workspace:*
-        version: link:../evals
+        version: link:../../evals/evals
       pyodide:
         specifier: 314.0.8
         version: 314.0.8
@@ -233,71 +281,71 @@ importers:
         specifier: 1.20261129.1
         version: 1.20261129.1
 
-  packages/host-node:
+  packages/hosts/host-node:
     dependencies:
       '@fwa/codec':
         specifier: workspace:*
-        version: link:../codec
+        version: link:../../agent/codec
       '@fwa/codemode':
         specifier: workspace:*
-        version: link:../codemode
+        version: link:../../agent/codemode
       '@fwa/core':
         specifier: workspace:*
-        version: link:../core
+        version: link:../../agent/core
       '@fwa/egress':
         specifier: workspace:*
-        version: link:../egress
+        version: link:../../egress/egress
       '@fwa/ext':
         specifier: workspace:*
-        version: link:../ext
+        version: link:../../agent/ext
       '@fwa/facts':
         specifier: workspace:*
-        version: link:../facts
+        version: link:../../agent/facts
       '@fwa/provider-anthropic':
         specifier: workspace:*
-        version: link:../provider-anthropic
+        version: link:../../providers/provider-anthropic
       '@fwa/provider-openai':
         specifier: workspace:*
-        version: link:../provider-openai
+        version: link:../../providers/provider-openai
       '@fwa/python':
         specifier: workspace:*
-        version: link:../python
+        version: link:../../sandbox/python
       '@fwa/runtime':
         specifier: workspace:*
-        version: link:../runtime
+        version: link:../../agent/runtime
       '@fwa/self':
         specifier: workspace:*
-        version: link:../self
+        version: link:../../agent/self
       '@fwa/tools':
         specifier: workspace:*
-        version: link:../tools
+        version: link:../../agent/tools
       '@fwa/ui-web':
         specifier: workspace:*
-        version: link:../ui-web
+        version: link:../../ui/ui-web
       '@fwa/wasm-tools':
         specifier: workspace:*
-        version: link:../wasm-tools
+        version: link:../../sandbox/wasm-tools
       '@fwa/workspace-core':
         specifier: workspace:*
-        version: link:../workspace-core
+        version: link:../../sandbox/workspace-core
       '@fwa/workspace-host':
         specifier: workspace:*
-        version: link:../workspace-host
+        version: link:../../sandbox/workspace-host
 
-  packages/host-wasmtime:
+  packages/hosts/host-wasmtime:
     dependencies:
       '@fwa/codec':
         specifier: workspace:*
-        version: link:../codec
+        version: link:../../agent/codec
       '@fwa/core':
         specifier: workspace:*
-        version: link:../core
+        version: link:../../agent/core
       '@fwa/egress':
         specifier: workspace:*
-        version: link:../egress
+        version: link:../../egress/egress
       '@fwa/facts':
         specifier: workspace:*
-        version: link:../facts
+        version: link:../../agent/facts
       '@fwa/host-browser':
         specifier: workspace:*
         version: link:../host-browser
@@ -306,164 +354,116 @@ importers:
         version: link:../host-node
       '@fwa/provider-anthropic':
         specifier: workspace:*
-        version: link:../provider-anthropic
+        version: link:../../providers/provider-anthropic
       '@fwa/provider-openai':
         specifier: workspace:*
-        version: link:../provider-openai
+        version: link:../../providers/provider-openai
       '@fwa/runtime':
         specifier: workspace:*
-        version: link:../runtime
+        version: link:../../agent/runtime
       '@fwa/workspace-host':
         specifier: workspace:*
-        version: link:../workspace-host
+        version: link:../../sandbox/workspace-host
     devDependencies:
       '@fwa/evals':
         specifier: workspace:*
-        version: link:../evals
+        version: link:../../evals/evals
 
-  packages/provider-anthropic:
+  packages/providers/provider-anthropic:
     dependencies:
       '@anthropic-ai/sdk':
         specifier: 1.14.0
         version: 1.14.0
       '@fwa/codec':
         specifier: workspace:*
-        version: link:../codec
+        version: link:../../agent/codec
       '@fwa/core':
         specifier: workspace:*
-        version: link:../core
+        version: link:../../agent/core
       '@fwa/runtime':
         specifier: workspace:*
-        version: link:../runtime
+        version: link:../../agent/runtime
 
-  packages/provider-openai:
+  packages/providers/provider-openai:
     dependencies:
       '@fwa/codec':
         specifier: workspace:*
-        version: link:../codec
+        version: link:../../agent/codec
       '@fwa/core':
         specifier: workspace:*
-        version: link:../core
+        version: link:../../agent/core
       '@fwa/runtime':
         specifier: workspace:*
-        version: link:../runtime
+        version: link:../../agent/runtime
       openai:
         specifier: 7.65.0
         version: 7.65.0(ws@8.23.1)
 
-  packages/python:
+  packages/sandbox/python:
     dependencies:
       '@fwa/codec':
         specifier: workspace:*
-        version: link:../codec
+        version: link:../../agent/codec
       '@fwa/core':
         specifier: workspace:*
-        version: link:../core
+        version: link:../../agent/core
       pyodide:
         specifier: 314.0.8
         version: 314.0.8
 
-  packages/runtime:
-    dependencies:
-      '@fwa/codec':
-        specifier: workspace:*
-        version: link:../codec
-      '@fwa/core':
-        specifier: workspace:*
-        version: link:../core
-      '@fwa/egress':
-        specifier: workspace:*
-        version: link:../egress
-      '@fwa/facts':
-        specifier: workspace:*
-        version: link:../facts
-      '@fwa/python':
-        specifier: workspace:*
-        version: link:../python
-      '@fwa/self':
-        specifier: workspace:*
-        version: link:../self
-      '@fwa/tools':
-        specifier: workspace:*
-        version: link:../tools
-
-  packages/self:
-    dependencies:
-      '@fwa/codec':
-        specifier: workspace:*
-        version: link:../codec
-      '@fwa/core':
-        specifier: workspace:*
-        version: link:../core
-
-  packages/tools:
-    dependencies:
-      '@fwa/codec':
-        specifier: workspace:*
-        version: link:../codec
-      '@fwa/core':
-        specifier: workspace:*
-        version: link:../core
-      '@fwa/egress':
-        specifier: workspace:*
-        version: link:../egress
-      '@fwa/facts':
-        specifier: workspace:*
-        version: link:../facts
-
-  packages/ui-web:
-    dependencies:
-      '@fwa/codec':
-        specifier: workspace:*
-        version: link:../codec
-      '@fwa/core':
-        specifier: workspace:*
-        version: link:../core
-
-  packages/wasm-tools:
+  packages/sandbox/wasm-tools:
     dependencies:
       '@fwa/core':
         specifier: workspace:*
-        version: link:../core
+        version: link:../../agent/core
 
-  packages/workspace-core:
+  packages/sandbox/workspace-core:
     dependencies:
       '@fwa/codec':
         specifier: workspace:*
-        version: link:../codec
+        version: link:../../agent/codec
       '@fwa/core':
         specifier: workspace:*
-        version: link:../core
+        version: link:../../agent/core
 
-  packages/workspace-host:
+  packages/sandbox/workspace-host:
     dependencies:
       '@fwa/codec':
         specifier: workspace:*
-        version: link:../codec
+        version: link:../../agent/codec
       '@fwa/codemode':
         specifier: workspace:*
-        version: link:../codemode
+        version: link:../../agent/codemode
       '@fwa/core':
         specifier: workspace:*
-        version: link:../core
+        version: link:../../agent/core
       '@fwa/facts':
         specifier: workspace:*
-        version: link:../facts
+        version: link:../../agent/facts
       '@fwa/python':
         specifier: workspace:*
         version: link:../python
       '@fwa/runtime':
         specifier: workspace:*
-        version: link:../runtime
+        version: link:../../agent/runtime
       '@fwa/tools':
         specifier: workspace:*
-        version: link:../tools
+        version: link:../../agent/tools
       '@fwa/wasm-tools':
         specifier: workspace:*
         version: link:../wasm-tools
       '@fwa/workspace-core':
         specifier: workspace:*
         version: link:../workspace-core
+
+  packages/ui/ui-web:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../../agent/codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../../agent/core
 
 packages:
 

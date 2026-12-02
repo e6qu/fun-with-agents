@@ -18,6 +18,6 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["packages/*/src/**/*.ts", "packages/*/test/**/*.ts", "packages/*/test-node/**/*.ts", "packages/*/test-deno/**/*.ts", "packages/*/test-browser/**/*.ts", "packages/*/test-workerd/**/*.ts", "packages/*/test-wasmtime/**/*.ts", "packages/*/protected/**/*.ts", "packages/*/bench/**/*.ts", "scripts/**/*.ts"],
-  "exclude": ["packages/ui-web/src/dom/**", "packages/host-browser/src/web/page/**"]
+  "include": ["packages/*/*/src/**/*.ts", "packages/*/*/test/**/*.ts", "packages/*/*/test-node/**/*.ts", "packages/*/*/test-deno/**/*.ts", "packages/*/*/test-browser/**/*.ts", "packages/*/*/test-workerd/**/*.ts", "packages/*/*/test-wasmtime/**/*.ts", "packages/*/*/protected/**/*.ts", "packages/*/*/bench/**/*.ts", "scripts/**/*.ts"],
+  "exclude": ["packages/ui/ui-web/src/dom/**", "packages/hosts/host-browser/src/web/page/**"]
 }

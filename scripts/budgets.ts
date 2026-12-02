@@ -38,18 +38,18 @@ import { delimiter, join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { fields, integer, list, number, parseJson, string } from '../packages/codec/src/index.ts';
-import type { Codec } from '../packages/codec/src/index.ts';
-import { ENTRIES, buildBrowserHost } from '../packages/host-browser/src/node/build.ts';
-import { NO_REMOTE_CODE, nodeToolRegistry } from '../packages/host-node/src/index.ts';
-import { PYODIDE_PINS } from '../packages/python/src/install/install.ts';
-import { describeConfigError, parseConfig } from '../packages/runtime/src/index.ts';
+import { fields, integer, list, number, parseJson, string } from '../packages/agent/codec/src/index.ts';
+import type { Codec } from '../packages/agent/codec/src/index.ts';
+import { ENTRIES, buildBrowserHost } from '../packages/hosts/host-browser/src/node/build.ts';
+import { NO_REMOTE_CODE, nodeToolRegistry } from '../packages/hosts/host-node/src/index.ts';
+import { PYODIDE_PINS } from '../packages/sandbox/python/src/install/install.ts';
+import { describeConfigError, parseConfig } from '../packages/agent/runtime/src/index.ts';
 import { AGENT_BUNDLE, CORE_BUNDLE, measureBundle } from './measure-bundles.ts';
-import { measureCloudflareHost } from '../packages/host-cloudflare/src/bundle/measure.ts';
+import { measureCloudflareHost } from '../packages/hosts/host-cloudflare/src/bundle/measure.ts';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const probe = join(repository, 'scripts/budget-probe.ts');
-const browserProbe = join(repository, 'packages/host-browser/test-browser/budget.ts');
+const browserProbe = join(repository, 'packages/hosts/host-browser/test-browser/budget.ts');
 const baselineFile = join(repository, 'scripts/budgets-baseline.json');
 
 // --- the limits of 3.8 ----------------------------------------------------------------

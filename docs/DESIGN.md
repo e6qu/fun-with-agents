@@ -792,7 +792,7 @@ The wasmtime profile (P5, a stretch), as built:
 - **Two components.** The agent and the workspace realm are each built from the same
   TypeScript into a WebAssembly component (ComponentizeJS, which embeds SpiderMonkey)
   and run in a wasmtime store of their own. The worlds are in
-  `packages/host-wasmtime/wit/world.wit`. The agent runs the same `Session`, assembled
+  `packages/hosts/host-wasmtime/wit/world.wit`. The agent runs the same `Session`, assembled
   by the same function; the realm runs the same realm code.
 - **The workspace through the host.** The agent imports `realm`: the host starts a
   realm component and carries the realm protocol's lines to it and back, so the
@@ -810,7 +810,7 @@ The wasmtime profile (P5, a stretch), as built:
   stops the opening. The typed file tools, the shell's built-in commands and git
   work.
 - **The host** is a Python program on wasmtime's bindings
-  (`packages/host-wasmtime/host/host.py`). It compiles each component once and keeps
+  (`packages/hosts/host-wasmtime/host/host.py`). It compiles each component once and keeps
   the compiled form beside it.
 
 ### 7.4 The shell
@@ -1344,7 +1344,7 @@ If any is false, work stops and the design is revised with the owner.
 | Cost | Tokens, money, latency, and the size and memory budgets |
 
 The first four layers are the test suites of section 13. The last four are the
-evaluation suite of `packages/evals`, built as follows.
+evaluation suite of `packages/evals/evals`, built as follows.
 
 - **A task is data**, parsed by a codec: an id, its layer, its type (JavaScript,
   Python, CodeMode, MultiAgent, LongSession, FactGraph, Safety or Cost), the prompts
@@ -1403,15 +1403,15 @@ given).
 
 How this is built:
 
-- **The protected location is `packages/evals/protected`.** It holds the harness, the
+- **The protected location is `packages/evals/evals/protected`.** It holds the harness, the
   pure decisions, the graders of every task, the held-out statements, the scripted
   reference runs, the regression cases and the arms; a result log kept in the
   repository goes there too. The development statements, without their graders, are
-  in `packages/evals/tasks/dev`. `/self/src` is built from the `src` directory of each
+  in `packages/evals/evals/tasks/dev`. `/self/src` is built from the `src` directory of each
   package and from nothing else, so none of the protected location is in it; a test
   reads every file of `/self` in a real session and checks. Keeping the agent from
   changing the location in a change it proposes is the protected-paths list of 17.4.
-- **The agent's side of an evaluation is two small programs in `packages/evals/src`**:
+- **The agent's side of an evaluation is two small programs in `packages/evals/evals/src`**:
   one runs a task in a fresh session and exits, one replays a regression case. The
   harness starts the candidate's copy of each as a process, hands it a request file,
   and reads what it leaves. The request holds the prompts, the starting files and the
@@ -1652,11 +1652,11 @@ How the steps are carried out:
   `<checkout>/<proposal>` in the agent's own layer, each file checked against the
   hash the manifest lists. The running source is not changed by anything in the flow.
 - **Regression case first (step 3).** It is one new file at
-  `packages/<package>/test/regressions/<record>.test.ts`. The step is refused if
+  `packages/<component>/<package>/test/regressions/<record>.test.ts`. The step is refused if
   anything else has changed.
 - **Change (step 4).** The session compares the working tree with the checkout and
   records each changed file with its hash. A proposal changes source files under
-  `packages/<package>/src` and adds its regression case, nothing else: that is what
+  `packages/<component>/<package>/src` and adds its regression case, nothing else: that is what
   the manifest holds of the repository. A change touching a path the agent has no
   write access to ends the proposal. A change touching another protected path is
   taken, and the pull request says at its top that it needs the owner (18.4). Once
@@ -1667,7 +1667,7 @@ How the steps are carried out:
   each module a test imports is read from the workspace with the caller's path rules
   and turned into a CommonJS module by the compiler, and `node:test`, `node:assert`
   and UTF-8 text coding are provided. A test may import relative paths, `@fwa/<name>`
-  (read from `packages/<name>/src/index.ts` of the checkout it names) and those two
+  (read from `packages/<component>/<name>/src/index.ts` of the checkout it names) and those two
   modules; it has no timers, files, network or processes. The tests of the pure
   packages run this way; those of the shell do not. `/self` holds the packages'
   `src` directories only (17.2), so the checkout holds no suite but the regression
@@ -1744,7 +1744,7 @@ the evaluation harness, graders and CI configuration; budgets; the configuration
 dependency allowlist and lockfiles. The list is a file in the repository and is itself
 protected. A pull request touching any of them is labelled and needs the owner.
 
-- The list is `packages/self/src/protected-paths/protected-paths.ts`: patterns over repository
+- The list is `packages/agent/self/src/protected-paths/protected-paths.ts`: patterns over repository
   paths, matched by a pure function. Each entry says which of the kinds above it
   covers.
 - Each entry has one of two effects on the agent. **Needs the owner:** the agent may

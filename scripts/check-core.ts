@@ -18,27 +18,27 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Directories whose every file must be pure. */
 const PURE_DIRECTORIES = [
-  'packages/core/src',
-  'packages/codec/src',
-  'packages/workspace-core/src',
-  'packages/codemode/src',
-  'packages/self/src',
-  'packages/egress/src/pure',
-  'packages/facts/src/pure',
-  'packages/tools/src/git/pure',
-  'packages/host-node/src/websocket/pure',
-  'packages/host-node/src/sandbox/pure',
-  'packages/ui-web/src/pure',
-  'packages/evals/protected/pure',
+  'packages/agent/core/src',
+  'packages/agent/codec/src',
+  'packages/sandbox/workspace-core/src',
+  'packages/agent/codemode/src',
+  'packages/agent/self/src',
+  'packages/egress/egress/src/pure',
+  'packages/agent/facts/src/pure',
+  'packages/agent/tools/src/git/pure',
+  'packages/hosts/host-node/src/websocket/pure',
+  'packages/hosts/host-node/src/sandbox/pure',
+  'packages/ui/ui-web/src/pure',
+  'packages/evals/evals/protected/pure',
 ];
 
 const PURE_PACKAGES = new Set(['@fwa/core', '@fwa/codec', '@fwa/workspace-core', '@fwa/codemode', '@fwa/self']);
 
 /** Files that sit on the wire boundary and may use JSON and inspect untyped input. */
-const BOUNDARY = (file: string): boolean => file.startsWith('packages/codec/src/') || file.endsWith('/codec.ts') || file.endsWith('/codecs.ts');
+const BOUNDARY = (file: string): boolean => file.startsWith('packages/agent/codec/src/') || file.endsWith('/codec.ts') || file.endsWith('/codecs.ts');
 
 /** The one file where type assertions are permitted: the generic codec combinators. */
-const ASSERTIONS_ALLOWED = new Set(['packages/codec/src/combinators/codec.ts']);
+const ASSERTIONS_ALLOWED = new Set(['packages/agent/codec/src/combinators/codec.ts']);
 
 const BANNED_GLOBALS = new Set([
   'Date',
