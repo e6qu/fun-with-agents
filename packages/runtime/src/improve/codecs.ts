@@ -10,13 +10,13 @@ import type { Codec, FieldCodecs, ParseError } from '@fwa/codec';
 
 type Structure = { readonly [key: string]: unknown };
 
-function isStructure(input: unknown): input is Structure {
+export function isStructure(input: unknown): input is Structure {
   return typeof input === 'object' && input !== null && !Array.isArray(input);
 }
 
 /**
- * A structure of which only the named fields are read. The host adds fields to
- * its answers over time; they are ignored, where `fields` would refuse them.
+ * A structure of which only the named fields are read. A host or service adds
+ * fields to its answers over time; they are ignored, where `fields` would refuse them.
  */
 export function among<T>(codecs: FieldCodecs<T>): Codec<T> {
   const strict = fields<T>(codecs);
