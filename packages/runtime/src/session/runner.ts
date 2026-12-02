@@ -48,7 +48,7 @@ export interface RunnerHost<E> {
   /** Called when an awaited effect passed its deadline unanswered (K4), so the work behind it can be abandoned. */
   readonly expired: (actor: ActorId, effect: EffectId) => void;
   /** Called when the core faulted, with the message that reproduces it (K6, X5). */
-  readonly faulted: (actor: ActorId, detail: string, lastCheckpointOrStart: number, message: string) => void;
+  readonly faulted: (actor: ActorId, detail: string, message: string) => void;
   /** K7: how many times recovery may fail at one log position. */
   readonly crashLoopLimit: number;
 }
@@ -273,7 +273,7 @@ export class ActorRunner<S, M, E> {
           });
           this.current = halted;
           this.host.committed(this.id, events);
-          this.host.faulted(this.id, detail, 0, next.value.body);
+          this.host.faulted(this.id, detail, next.value.body);
           break;
         }
         const { events, effects } = decision;

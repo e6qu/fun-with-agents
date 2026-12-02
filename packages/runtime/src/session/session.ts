@@ -23,6 +23,7 @@ import type {
   DirectoryState,
   Effect,
   EffectId,
+  EgressOutcome,
   EgressRecord,
   FsReply,
   HookEvent,
@@ -41,6 +42,7 @@ import type {
   StateMaterial,
   StopReason,
   ToolInvocation,
+  ToolRunOutcome,
   WorkspacePath,
 } from '@fwa/core';
 import { conformsTo, parseJson, wire } from '@fwa/codec';
@@ -296,7 +298,7 @@ export class Session {
         }
       },
       expired: (_actor, effect) => this.abandon(effect),
-      faulted: (actor, detail, _from, message) => this.recordFault(actor, detail, message),
+      faulted: (actor, detail, message) => this.recordFault(actor, detail, message),
       crashLoopLimit: config.crashLoopLimit,
     });
     this.agents.set(record.id, { runner, parameters });
@@ -771,24 +773,29 @@ export class Session {
         // E8: what the tool sent through the egress proxy is logged with its result.
         const records: EgressRecord[] = [];
         const egress = this.egressFor(actor, effect.id, parameters, { kind: 'Tool', name: body.tool });
-        const call: CallContext = {
-          agent: actor,
-          role: parameters.role.name,
-          caller: body.caller,
-          layer: body.layer,
-          at: timers.now(),
-          seq: seqOfEffect(effect.id),
-          effect: effect.id,
-          parameters,
-          signal: this.signalFor(effect.id),
-          recordEgress: (record) => records.push(record),
-          fetch: egress.fetchFor(parameters.role.name, { kind: 'Tool', effect: effect.id }, (record) => records.push(record)),
-          egress: { request: egress.request },
+        const run = async (): Promise<ToolRunOutcome> => {
+          if (tool === undefined || tool.kind !== 'Agent') return { kind: 'Failed', message: `"${body.tool}" is not a tool this host can run` };
+          const call: CallContext = {
+            agent: actor,
+            role: parameters.role.name,
+            caller: body.caller,
+            layer: body.layer,
+            at: timers.now(),
+            seq: seqOfEffect(effect.id),
+            effect: effect.id,
+            parameters,
+            signal: this.signalFor(effect.id),
+            recordEgress: (record) => records.push(record),
+            fetch: egress.fetchFor(parameters.role.name, { kind: 'Tool', effect: effect.id }, (record) => records.push(record)),
+            egress: { request: egress.request },
+          };
+          try {
+            return await tool.run(body.args, this.toolHost, call);
+          } finally {
+            this.aborts.delete(effect.id);
+          }
         };
-        const outcome =
-          tool === undefined || tool.kind !== 'Agent'
-            ? ({ kind: 'Failed', message: `"${body.tool}" is not a tool this host can run` } as const)
-            : await tool.run(body.args, this.toolHost, call).finally(() => this.aborts.delete(effect.id));
+        const outcome = await run();
         this.span('execute_tool', started, [['gen_ai.tool.name', body.tool], ['gen_ai.operation.name', 'execute_tool'], ['fwa.outcome', outcome.kind]]);
         runner.answer(effect.id, { kind: 'ToolResult', at: timers.now(), effect: effect.id, outcome, egress: records }, true);
         return;
@@ -814,8 +821,12 @@ export class Session {
       }
 
       case 'Egress': {
-        const outcome = await this.deps.egress.request(body.request, this.signalFor(effect.id));
-        this.aborts.delete(effect.id);
+        let outcome: EgressOutcome;
+        try {
+          outcome = await this.deps.egress.request(body.request, this.signalFor(effect.id));
+        } finally {
+          this.aborts.delete(effect.id);
+        }
         const forCode = body.request.caller.kind === 'Sandbox';
         const content =
           outcome.kind === 'Responded'
@@ -978,7 +989,14 @@ export class Session {
     const started = timers.now();
     // The controller stays registered until the answer is handed on, so `abandon` is seen by whoever asked.
     const signal = this.signalFor(effect);
-    const record = await askYesNo({ decisions: decisions.value, timers, service }, ask, { effect, signal, record: (entry) => records.push(entry) });
+    let record: DecisionRecord;
+    try {
+      record = await askYesNo({ decisions: decisions.value, timers, service }, ask, { effect, signal, record: (entry) => records.push(entry) });
+    } catch (cause) {
+      // Nobody is handed the answer, so nobody would remove the controller.
+      this.aborts.delete(effect);
+      throw cause;
+    }
     egress.recordSpend(service.role, record.cost);
     this.span('decision', started, [
       ['gen_ai.request.model', service.model],
@@ -1079,54 +1097,51 @@ export class Session {
     // One signal for the call and its repeats: once nobody waits for the answer, nothing more is sent.
     const signal = this.signalFor(effect);
     let retried = 0;
-    for (;;) {
-      const started = timers.now();
-      const result = await provider.call(request, {
-        idempotencyKey: effect,
-        signal,
-        fetch: proxied,
-        parseToolCall: (name, args) => tools.parse(name, args, parseContext),
-        onDelta,
-      });
-      const attributes: (readonly [string, TelemetryValue])[] = [
-        ['gen_ai.operation.name', 'chat'],
-        ['gen_ai.system', body.model.provider],
-        ['gen_ai.request.model', body.model.model],
-        ['fwa.retried', retried],
-      ];
-      if (result.ok) {
-        attributes.push(['gen_ai.usage.input_tokens', result.value.usage.input], ['gen_ai.usage.output_tokens', result.value.usage.output]);
+    try {
+      for (;;) {
+        const started = timers.now();
+        const result = await provider.call(request, {
+          idempotencyKey: effect,
+          signal,
+          fetch: proxied,
+          parseToolCall: (name, args) => tools.parse(name, args, parseContext),
+          onDelta,
+        });
+        const attributes: (readonly [string, TelemetryValue])[] = [
+          ['gen_ai.operation.name', 'chat'],
+          ['gen_ai.system', body.model.provider],
+          ['gen_ai.request.model', body.model.model],
+          ['fwa.retried', retried],
+        ];
+        if (result.ok) {
+          attributes.push(['gen_ai.usage.input_tokens', result.value.usage.input], ['gen_ai.usage.output_tokens', result.value.usage.output]);
+          this.span('chat', started, attributes);
+          egress.recordSpend(role, microUsd(usageCost(result.value.usage, body.model.pricing)));
+          return result;
+        }
+        attributes.push(['error.type', result.error.kind]);
         this.span('chat', started, attributes);
-        egress.recordSpend(role, microUsd(usageCost(result.value.usage, body.model.pricing)));
-        this.aborts.delete(effect);
-        return result;
+        // Principle 2: the identical request may be repeated a bounded number of
+        // times under the same idempotency key. Nothing else is tried.
+        const failure: Result<AssistantMessage, ModelFailure> = result.error.kind === 'ProviderError' ? { ok: false, error: { ...result.error, retried } } : result;
+        if (signal.aborted || !retryable(result.error) || retried >= config.modelRetries) return failure;
+        retried++;
+        // Once nobody waits for the answer, the wait ends and the request is not repeated.
+        await new Promise<void>((resolve) => {
+          const cancel = timers.after(500 * 2 ** (retried - 1), resolve);
+          signal.addEventListener(
+            'abort',
+            () => {
+              cancel();
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        if (signal.aborted) return failure;
       }
-      attributes.push(['error.type', result.error.kind]);
-      this.span('chat', started, attributes);
-      // Principle 2: the identical request may be repeated a bounded number of
-      // times under the same idempotency key. Nothing else is tried.
-      const failure: Result<AssistantMessage, ModelFailure> = result.error.kind === 'ProviderError' ? { ok: false, error: { ...result.error, retried } } : result;
-      if (signal.aborted || !retryable(result.error) || retried >= config.modelRetries) {
-        this.aborts.delete(effect);
-        return failure;
-      }
-      retried++;
-      // Once nobody waits for the answer, the wait ends and the request is not repeated.
-      await new Promise<void>((resolve) => {
-        const cancel = timers.after(500 * 2 ** (retried - 1), resolve);
-        signal.addEventListener(
-          'abort',
-          () => {
-            cancel();
-            resolve();
-          },
-          { once: true },
-        );
-      });
-      if (signal.aborted) {
-        this.aborts.delete(effect);
-        return failure;
-      }
+    } finally {
+      this.aborts.delete(effect);
     }
   }
 
@@ -1145,6 +1160,8 @@ export class Session {
     if (!ExecutionId.is(execution)) throw new Error(`cannot form an execution id from "${execution}"`);
     // Once nobody waits for the call, the run is ended and what it found is not used.
     const signal = call.signal;
+    // A signal that has already fired does not fire again for a listener added now.
+    if (signal.aborted) return { kind: 'Abandoned' };
     signal.addEventListener('abort', () => workspace.kill(execution), { once: true });
     const result = await workspace.exec(
       {
