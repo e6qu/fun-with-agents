@@ -69,7 +69,6 @@ export interface NodeSession {
   readonly session: Session;
   readonly workspace: NodeWorkspace;
   readonly config: Config;
-  readonly manifestJson: string;
   /** Which sandbox the session's programs run in. */
   readonly sandbox: client.SandboxPlacement;
   /** The session's signals: its telemetry, the directory they are written to, and observers for its parts. */

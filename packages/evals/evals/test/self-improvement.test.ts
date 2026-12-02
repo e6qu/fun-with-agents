@@ -8,7 +8,7 @@ import { none } from '@fwa/core';
 import { SELF_IMPROVEMENT_TOOL_NAMES } from '@fwa/self';
 import { DEFAULT_EXAMPLE, EXAMPLE_DESTINATION, PROPOSE_TOOLS, REPORT_TOOLS, TEST_SECRETS, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
 import type { ScriptedReply } from '../src/index.ts';
-import { log, openEvaluated, settled, tempDirectory, toolResults } from './support.ts';
+import { log, openEvaluated, readFile, settled, tempDirectory, toolResults } from './support.ts';
 import type { Opened } from './support.ts';
 
 /** The configuration `text` with one thing changed, as a person editing the file would. */
@@ -54,8 +54,8 @@ async function running(name: string, config: string): Promise<Running> {
 }
 
 /** The names of the tools the session's manifest lists (L1). The manifest also holds the configuration's schema, which names settings and not tools. */
-function manifestTools(opened: Opened): string[] {
-  const manifest: unknown = JSON.parse(opened.manifestJson);
+async function manifestTools(opened: Opened): Promise<string[]> {
+  const manifest: unknown = JSON.parse(await readFile(opened, '/self/manifest.json'));
   if (typeof manifest !== 'object' || manifest === null || !('tools' in manifest) || !Array.isArray(manifest.tools)) throw new Error('the manifest lists no tools');
   return manifest.tools.map((tool: unknown) => (typeof tool === 'object' && tool !== null && 'name' in tool ? String(tool.name) : ''));
 }
@@ -134,7 +134,7 @@ test('18.2, X6: in report mode a record is filed through the egress proxy to the
 
     // X10: `report` has the tools of records and none of the proposal flow.
     const offered = session.firstTools();
-    const listed = manifestTools(opened);
+    const listed = await manifestTools(opened);
     for (const tool of REPORT_TOOLS) assert.ok(listed.includes(tool), `the manifest does not list ${tool}`);
     for (const tool of PROPOSE_TOOLS) {
       assert.equal(offered.includes(tool), false, `${tool} is offered`);
@@ -229,7 +229,7 @@ test('X10: in off mode no self-improvement tool exists for any role, a call to o
     assert.match(told[1] ?? '', /^Error: /);
     // Nothing the agent is shown offers one: not its tool list, not a search, not the manifest it can read.
     const offered = session.firstTools();
-    const listed = manifestTools(opened);
+    const listed = await manifestTools(opened);
     assert.ok(listed.includes('read_file'));
     for (const tool of SELF_IMPROVEMENT_TOOL_NAMES) {
       assert.equal(offered.includes(tool), false, `${tool} is offered`);

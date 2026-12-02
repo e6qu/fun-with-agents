@@ -153,11 +153,15 @@ export interface AssembleOptions {
   readonly evaluation: Option<EvaluationPort>;
 }
 
+/**
+ * A session, once its mounts are written. The manifest's text (megabytes: it
+ * holds the schemas) is in `/self/manifest.json` and is not kept here, so that
+ * a running session does not carry it (3.8); what needs it reads that file.
+ */
 export interface AssembledSession {
   readonly session: Session;
   readonly workspace: RealmClient;
   readonly config: Config;
-  readonly manifestJson: string;
 }
 
 /** Parses the configuration against this build's tools. A configuration that does not parse stops the start (19.2). */
@@ -358,5 +362,5 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
     await opened.workspace.terminate();
     throw cause;
   }
-  return { session: running, workspace: opened.workspace, config, manifestJson };
+  return { session: running, workspace: opened.workspace, config };
 }
