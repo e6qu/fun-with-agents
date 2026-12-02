@@ -67,7 +67,10 @@ export class TreeView {
     const had = focusedWithin(this.element)?.closest('[role="treeitem"]')?.getAttribute('data-key') ?? undefined;
     this.element.replaceChildren(...nodes.map((node) => this.item(node, 1, undefined)));
     const ids = this.visible().map((row) => row.id);
-    if (this.active === undefined || !ids.includes(this.active)) this.active = this.firstSelected(nodes) ?? ids[0];
+    // Away from the tree, its tab stop follows the selection, so that Tab comes back to the item shown (APG).
+    const selected = this.firstSelected(nodes);
+    if (had === undefined && selected !== undefined) this.active = selected;
+    if (this.active === undefined || !ids.includes(this.active)) this.active = selected ?? ids[0];
     for (const item of this.items()) item.tabIndex = item.getAttribute('data-key') === this.active ? 0 : -1;
     if (had !== undefined) this.focus(ids.includes(had) ? had : this.active);
   }

@@ -100,8 +100,8 @@ export class TurnsView implements LazyView {
             { key: 'actions', label: 'Actions' },
           ],
           turns.map((turn) => {
-            const actions: Child[] = [button('Show diff', { attributes: { 'data-key': `turn-diff:${turn.turn}`, 'aria-label': `Show the diff of turn ${turn.turn}` }, onClick: () => void this.showDiff(turn.turn) })];
-            if (turn.state === 'Kept' && turn.rewindable) actions.push(' ', button('Rewind to here…', { variant: 'danger', attributes: { 'data-key': `turn-rewind:${turn.turn}`, 'aria-label': `Rewind to the start of turn ${turn.turn}` }, onClick: () => void this.rewind(turn) }));
+            const actions: Child[] = [button('Show diff', { attributes: { 'data-key': `turn-diff:${turn.turn}`, 'aria-label': `Show diff of turn ${turn.turn}` }, onClick: () => void this.showDiff(turn.turn) })];
+            if (turn.state === 'Kept' && turn.rewindable) actions.push(' ', button('Rewind to here…', { variant: 'danger', attributes: { 'data-key': `turn-rewind:${turn.turn}`, 'aria-label': `Rewind to here… to the start of turn ${turn.turn}` }, onClick: () => void this.rewind(turn) }));
             return {
               key: String(turn.turn),
               cells: [

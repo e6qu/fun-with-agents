@@ -395,7 +395,7 @@ test('21.4, A4: the web client says what failed and recovers: an unreachable ser
     wire.drop();
     await until('a new connection', () => wire.connections.length > dropped && wire.last().calls.some((sent) => sent.kind === 'Hello'));
     const opening = wire.last();
-    await page.click('#conversations .apart button');
+    await page.click('#conversations .apart > .conversation');
     wire.releaseWelcomes();
     await until('the directory to be followed', () => opening.calls.some((sent) => sent.kind === 'Follow' && sent['conversation'] === info.directory));
     await page.waitForTimeout(500);

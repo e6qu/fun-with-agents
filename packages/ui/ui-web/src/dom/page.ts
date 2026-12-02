@@ -361,7 +361,7 @@ export class Page {
       onSelect: (id) => {
         // Each view has an address of its own: choosing a tab is a step Back returns from.
         const chosen = VIEWS.find((view) => TAB_IDS[view] === id);
-        if (chosen !== undefined && chosen !== this.showing) this.navigate(this.view.conversation, chosen, false);
+        if (chosen !== undefined && chosen !== this.showing) this.choose(chosen);
       },
     });
     this.panes = { Details: need('#details', HTMLElement), Turns: need('#turns', HTMLElement), Logs: need('#logs', HTMLElement), Traces: need('#traces', HTMLElement), Metrics: need('#metrics', HTMLElement) };
@@ -501,8 +501,16 @@ export class Page {
   private navigate(conversation: ActorId, view: Showing, focusTitle: boolean): void {
     const fragment = formatRoute({ conversation, view });
     if (location.hash !== fragment) history.pushState(null, '', `${location.pathname}${location.search}${fragment}`);
-    this.apply(conversation, view);
+    // A conversation chosen again is read afresh, as opening it always has been.
+    this.open(conversation, view);
     if (focusTitle) this.title.focus();
+  }
+
+  /** A tab chosen: another view of the same conversation, as a step of the history. */
+  private choose(view: Showing): void {
+    const fragment = formatRoute({ conversation: this.view.conversation, view });
+    if (location.hash !== fragment) history.pushState(null, '', `${location.pathname}${location.search}${fragment}`);
+    this.show(view);
   }
 
   private apply(conversation: ActorId, view: Showing): void {

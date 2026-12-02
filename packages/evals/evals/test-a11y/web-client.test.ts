@@ -17,7 +17,7 @@ import type { Browser, Page } from 'playwright';
 import { client } from '@fwa/codec';
 import { none } from '@fwa/core';
 import { describe, violations } from '@fwa/design/a11y-testing';
-import { call, reply, say, scriptedProviderByAgent } from '../src/index.ts';
+import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProviderByAgent } from '../src/index.ts';
 import { TOKEN, serve } from '../test/server-support.ts';
 import type { Served } from '../test/server-support.ts';
 import { settled } from '../test/support.ts';
@@ -84,7 +84,8 @@ before(async () => {
     'main.w1.plan': [reply(say('Write out/a.txt.'))],
     'main.w1.build': [reply(call('b1', 'write_file', { path: 'out/a.txt', content: 'built' })), reply(say('a.txt written'))],
   });
-  served = await serve('web-a11y', scripted.provider);
+  // A snapshot as each turn opens, so that the turns view offers a rewind.
+  served = await serve('web-a11y', scripted.provider, undefined, exampleConfig({ ...DEFAULT_EXAMPLE, turnSnapshots: { kind: 'EachTurn' } }));
   const sent = await fetch(`${served.base}/v3/messages`, {
     method: 'POST',
     headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
@@ -220,7 +221,7 @@ test('32.2, UI3, A3, A12: the keyboard reaches every control of the client, show
     forward.push(now.id !== '' ? `#${now.id}` : `${now.role}:${now.key || now.text.slice(0, 30)}`);
   }
   for (const control of ['#tab-conversation', '#input', '#attach', '#priority', '#stop', 'a:Skip to the main content']) assert.ok(forward.includes(control), `${control} is reached, in ${forward.join(' ')}`);
-  assert.ok(forward.some((stop) => stop.startsWith('treeitem:main')), 'an agent in the tree is reached');
+  assert.ok(forward.some((stop) => stop.startsWith('treeitem:main')), `an agent in the tree is reached, in ${forward.join(' ')}`);
   assert.ok(forward.some((stop) => /^#fwa-theme-\d+-(light|dark|system)$/.test(stop)), `the theme toggle is reached, in ${forward.join(' ')}`);
 
   // And back: Shift+Tab leaves the composer as Tab entered it.

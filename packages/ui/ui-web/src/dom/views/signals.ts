@@ -220,11 +220,11 @@ export class SignalsView implements LazyView {
       const text = `${correlation.name} ${correlation.value.length > 24 ? `${correlation.value.slice(0, 23)}…` : correlation.value}`;
       if (correlation.name === 'agent' && target.kind === 'Agent' && ActorIdBrand.is(target.agent)) {
         const agent = target.agent;
-        list.append(button(text, { variant: 'link', attributes: { 'data-key': `${key}:agent`, 'aria-label': `Open agent ${correlation.value}` }, onClick: () => this.context.open(agent, 'Details') }), ' ');
+        list.append(button(text, { variant: 'link', attributes: { 'data-key': `${key}:agent`, 'aria-label': `${text}: open this agent's details` }, onClick: () => this.context.open(agent, 'Details') }), ' ');
       } else if (correlation.name === 'session' && target.kind === 'Session') {
-        list.append(button(text, { variant: 'link', attributes: { 'data-key': `${key}:session`, 'aria-label': `Open the main agent of session ${correlation.value}` }, onClick: () => this.context.open(this.context.info.main, 'Conversation') }), ' ');
+        list.append(button(text, { variant: 'link', attributes: { 'data-key': `${key}:session`, 'aria-label': `${text}: open the session's main agent` }, onClick: () => this.context.open(this.context.info.main, 'Conversation') }), ' ');
       } else if (this.kind === 'Logs') {
-        list.append(button(text, { variant: 'link', attributes: { 'data-key': `${key}:${correlation.name}`, 'aria-label': `Show only the records with ${correlation.name} ${correlation.value}` }, onClick: () => this.filterTo(correlation.value) }), ' ');
+        list.append(button(text, { variant: 'link', attributes: { 'data-key': `${key}:${correlation.name}`, 'aria-label': `${text}: show only the records with this ${correlation.name}` }, onClick: () => this.filterTo(correlation.value) }), ' ');
       } else {
         list.append(el('code', {}, text), ' ');
       }
