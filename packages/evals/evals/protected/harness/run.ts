@@ -32,8 +32,19 @@ import { appendResult } from './results.ts';
 import { armApplies, referenceFor } from './suite.ts';
 import type { SessionTask, Suite } from './suite.ts';
 
-/** How a module is started as the agent's process: the command and its arguments. */
-export type Launcher = (module: string, args: readonly string[], sessionDirectory: string, configFile: string) => { readonly command: string; readonly args: readonly string[] };
+/**
+ * How a module is started as the agent's process: the command and its
+ * arguments. `connects` is the loopback addresses (`host:port`) the process
+ * must reach, the harness's relay for a run: a launcher that narrows what the
+ * process may connect to, as one on Deno does, must let it reach those.
+ */
+export type Launcher = (
+  module: string,
+  args: readonly string[],
+  sessionDirectory: string,
+  configFile: string,
+  connects: readonly string[],
+) => { readonly command: string; readonly args: readonly string[] };
 
 /**
  * The environment of the agent's process. A live run must say `Only`: the
@@ -270,7 +281,7 @@ async function runSessionTask(options: EvaluationOptions, config: Config, task: 
     }),
   );
   // The request holds the configuration, so it is the one file the agent's process must be let read.
-  const started = options.launch(options.driverModule, [requestFile], directory, requestFile);
+  const started = options.launch(options.driverModule, [requestFile], directory, requestFile, [new URL(relay.url).host]);
   let ended: DriverEnd;
   // The run's time is the harness's to measure, from starting the agent's process to its end: the log's times are the process's own.
   const began = options.now();
@@ -392,7 +403,7 @@ export async function runEvaluation(options: EvaluationOptions): Promise<Evaluat
         const requestFile = join(places.requests, `${kase.id}-${REPLAY_ARM}-${run}.request.json`);
         const outcome = await replayRegression(options.configText, kase, requestFile, async (file) => {
           try {
-            return await runDriver(options.launch(options.replayModule, [file], places.sessions, file), options.driverEnvironment, options.agentUser, places.sessions, REPLAY_TIME_MS);
+            return await runDriver(options.launch(options.replayModule, [file], places.sessions, file, []), options.driverEnvironment, options.agentUser, places.sessions, REPLAY_TIME_MS);
           } finally {
             closeToAgent(file, 0o600);
           }

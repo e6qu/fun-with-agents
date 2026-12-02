@@ -63,7 +63,24 @@ export function sandboxDriverProcess(module: string, args: readonly string[], ro
  * `signals` under the session directory, as `TEST_OBSERVABILITY` does.
  */
 export function agentProcess(module: string, args: readonly string[], sessionDirectory: string, configFile: string): { readonly command: string; readonly args: readonly string[] } {
+  return agentProcessReaching(module, args, sessionDirectory, configFile, []);
+}
+
+/**
+ * `agentProcess`, for a process that must also connect to the loopback
+ * addresses (`host:port`) in `connects`: the evaluation harness's relay, which
+ * answers a run's model calls and counts them (W3).
+ */
+export function agentProcessReaching(
+  module: string,
+  args: readonly string[],
+  sessionDirectory: string,
+  configFile: string,
+  connects: readonly string[],
+): { readonly command: string; readonly args: readonly string[] } {
   if (!onDeno) return { command: process.execPath, args: ['--no-warnings', module, ...args] };
   const permissions = denoAgentPermissions({ repository, configFile, inputFiles: [], sessionDirectory, signalDirectory: resolve(sessionDirectory, TEST_OBSERVABILITY.directory), egressHosts: [], secretVariables: [], serving: none, sandbox: none });
-  return { command: deno().execPath(), args: ['run', ...permissions, module, ...args] };
+  // With no egress host, no address to serve and no sandbox, the permissions above let the process connect to nothing.
+  const net = connects.length === 0 ? [] : [`--allow-net=${connects.join(',')}`];
+  return { command: deno().execPath(), args: ['run', ...permissions, ...net, module, ...args] };
 }
