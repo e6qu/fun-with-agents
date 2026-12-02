@@ -203,6 +203,27 @@ The proxy protects the keys and the budgets only: the other agent's own tools st
 on the host with its permissions. `examples/interop/` configures pi and Claude Code for
 both, and says what was verified.
 
+A program can drive a whole session too (section 29.5 of the design), on Node. `rpc`
+speaks the client protocol, or pi's RPC mode, one JSON message a line on standard
+input and output; `acp` is an agent for an editor that speaks the Agent Client
+Protocol, such as Zed; `run --events jsonl` writes each event of one turn as a line;
+`export --pi-session` writes the conversation as a pi session file. `--session <name>`
+works on a named session in a directory of sessions, which `sessions` lists and forks:
+
+```bash
+ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts rpc --dialect pi --config examples/config.claude.json --dir ./sessions --session work --follow-queue 10000
+ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts acp --config examples/config.claude.json --dir ./sessions --follow-queue 10000
+cat task.md | ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts run --events jsonl --config examples/config.claude.json --dir ./sessions --session review
+node packages/hosts/host-node/src/cli/cli.ts export --pi-session work.jsonl --config examples/config.claude.json --dir ./sessions --session work
+node packages/hosts/host-node/src/cli/cli.ts sessions list --dir ./sessions
+node packages/hosts/host-node/src/cli/cli.ts sessions fork work try-other --dir ./sessions
+```
+
+In `chat`, a line typed while a turn runs steers it; `/later <text>` waits for the
+turn to end, `/stop` stops it, `/model <name>` switches to another model the
+configuration names, and `/usage` gives the tokens and cost so far, which `chat` also
+writes after each turn.
+
 ## Reading what it did
 
 Every process (a session, a server, a named sandbox, a relay) writes logs, traces and
