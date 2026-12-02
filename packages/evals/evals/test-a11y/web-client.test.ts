@@ -218,7 +218,7 @@ test('32.2, UI3, A3, A12: the keyboard reaches every control of the client, show
     assert.equal(await focusShown(page), true, `the focus is shown on ${JSON.stringify(now)}`);
     forward.push(now.id !== '' ? `#${now.id}` : `${now.role}:${now.key || now.text.slice(0, 30)}`);
   }
-  for (const control of ['#tab-conversation', '#input', '#priority', '#stop', 'a:Skip to the main content']) assert.ok(forward.includes(control), `${control} is reached, in ${forward.join(' ')}`);
+  for (const control of ['#tab-conversation', '#input', '#attach', '#priority', '#stop', 'a:Skip to the main content']) assert.ok(forward.includes(control), `${control} is reached, in ${forward.join(' ')}`);
   assert.ok(forward.some((stop) => stop.startsWith('button:main')), 'a conversation in the list is reached');
   assert.ok(forward.some((stop) => /^#fwa-theme-\d+-(light|dark|system)$/.test(stop)), `the theme toggle is reached, in ${forward.join(' ')}`);
 
@@ -303,6 +303,40 @@ test('32.2, UI3, A3: the file tree follows the tree pattern: arrows, Home, type-
   assert.equal(await page.getAttribute('#tree [data-key="/workspace/out"]', 'aria-expanded'), 'false', 'Left on an open directory closes it');
   assert.deepEqual(problems, []);
   await page.close();
+});
+
+/** A PNG of one pixel, so that its thumbnail is drawn. */
+const DOT = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+test('32.2, UI2, UI3, PJ3: the composer with images attached and a file refused: axe finds no violation, light or dark, and the keyboard reaches each remove button and is never trapped', async () => {
+  for (const scheme of ['light', 'dark'] as const) {
+    const { page, problems } = await clientPage(scheme);
+    await page.setInputFiles('#attach-input', [
+      { name: 'dot.png', mimeType: 'image/png', buffer: DOT },
+      { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('not a picture') },
+    ]);
+    await page.locator('#attachments .attachment', { hasText: 'dot.png' }).waitFor({ timeout: WAIT_MS });
+    // The refusal is text beside the control, in an alert, so that it is read out when it appears (WCAG 3.3.1, 4.1.3).
+    await page.locator('#attach-problem[role="alert"]', { hasText: 'notes.txt was not attached' }).waitFor({ timeout: WAIT_MS });
+    await noViolations(page, 'the composer with an image attached and a file refused', scheme);
+
+    // From the message, Tab goes to the attach button, then to the image's remove button; each shows the focus.
+    await page.focus('#input');
+    await page.keyboard.press('Tab');
+    assert.equal((await focused(page)).id, 'attach');
+    assert.equal(await focusShown(page), true);
+    await page.keyboard.press('Tab');
+    assert.match((await focused(page)).text, /Remove dot\.png$/, 'the remove button is named for its image');
+    assert.equal(await focusShown(page), true);
+    // Enter removes it; the focus, with nothing left to remove, goes back to the attach button.
+    await page.keyboard.press('Enter');
+    assert.equal(await page.isHidden('#attachments'), true);
+    assert.equal((await focused(page)).id, 'attach');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal((await focused(page)).id, 'input', 'and back to the message');
+    assert.deepEqual(problems, []);
+    await page.close();
+  }
 });
 
 test('32.1, UI1: the theme chosen is kept, and applied before the first paint under the page\'s own policy', async () => {

@@ -91,6 +91,8 @@ test('A2, A4: a client follows a conversation live, detaches, and reattaches wit
     assert.equal(info.identity.host, hostUnderTest().name);
     // A session served without a named sandbox has one of its own, and the client is told so (section 28).
     assert.deepEqual(info.sandbox, { kind: 'Own' });
+    // PJ3: the client is told what images a message may carry, so that the web client refuses others before sending.
+    assert.deepEqual(info.images, { mediaTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], maxBytes: 5_000_000, maxPerMessage: 8 });
 
     // Attached before anything is said: the stored events, then CaughtUp, then live ones.
     let attached: () => void = () => undefined;

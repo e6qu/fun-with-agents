@@ -121,6 +121,10 @@ export function openSandboxRecords(file: string): SandboxRecords {
   // A sandbox made before its process wrote signals has no such settings, and none is assumed for it (principle 3).
   if (observability.kind === 'None') throw new Error('this sandbox was made before sandboxes wrote signals and has no observability settings: make it again with `fwa sandbox create`');
   const observed = parseJson(observabilityConfig, observability.value);
+  // One made before signal files were rotated has no rotation settings; none is assumed for it either.
+  if (!observed.ok && (observed.error.path === '$.maxFileBytes' || observed.error.path === '$.maxFiles') && observed.error.found === 'nothing') {
+    throw new Error('this sandbox was made before signal files were rotated and has no rotation settings: make it again with `fwa sandbox create`');
+  }
   if (!observed.ok) throw new Error(`the sandbox's records are corrupt: its observability settings do not parse at ${observed.error.path}`);
   const toMember = (row: Record<string, unknown>): Member => ({ id: text(row['id'], 'a member id'), directory: text(row['directory'], 'a directory'), session: text(row['session'], 'a session') });
 

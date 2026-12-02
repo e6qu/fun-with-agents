@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -93,6 +93,45 @@ test('after `fwa run`, `fwa logs`, `traces` and `metrics` read its signals, filt
   assert.match(metrics.stdout, /^gen_ai\.client\.token\.usage histogram count=1 sum=10 \{token\} .*gen_ai\.token\.type="input"/m);
   assert.match(metrics.stdout, /^process\.memory\.usage gauge last=\d+ By /m);
   assert.equal(metrics.stdout.includes(KEY), false);
+});
+
+test('with small signal files, `fwa run` rotates them and `fwa logs`, `traces` and `metrics` read every line across the rotated files, in order (31)', () => {
+  const base = tempDirectory('cli-signals-rotated');
+  const config = join(base, 'config.json');
+  const shipped: { observability: { maxFileBytes: number; maxFiles: number } } = JSON.parse(readFileSync(CONFIG, 'utf8'));
+  writeFileSync(config, JSON.stringify({ ...shipped, observability: { ...shipped.observability, maxFileBytes: 600, maxFiles: 10_000 } }));
+  const directory = join(base, 'session');
+  const ran = fwa(['run', '--config', config, '--dir', directory, 'Say done.']);
+  assert.equal(ran.status, 0, ran.stderr);
+  const signals = join(directory, 'signals');
+  const files = readdirSync(signals);
+  for (const [command, part] of [
+    ['logs', 'logs'],
+    ['traces', 'traces'],
+    ['metrics', 'metrics'],
+  ] as const) {
+    const rotated = files.filter((name) => new RegExp(`\\.${part}\\.\\d+\\.jsonl$`).test(name));
+    assert.ok(rotated.length > 0, `${part}: some files were rotated`);
+    // Every line, of the rotated files and the ones being written, as the files hold them.
+    const written = files
+      .filter((name) => name.endsWith(`.${part}.jsonl`) || rotated.includes(name))
+      .flatMap((name) => readFileSync(join(signals, name), 'utf8').trimEnd().split('\n'))
+      .flatMap((line) => {
+        const parsed = otlp.readOtlpLine(line);
+        if (!parsed.ok) throw new Error(`not a whole line: ${line}`);
+        return parsed.value.signals;
+      });
+    const shown = fwa([command, '--signals', signals, '--limit', '100000', '--json']);
+    assert.equal(shown.status, 0, shown.stderr);
+    const read = shown.stdout.trimEnd().split('\n');
+    assert.equal(read.length, written.length, `${command}: every line is read once`);
+    const times = read.map((line) => {
+      const parsed = otlp.signal.read(JSON.parse(line), '$');
+      if (!parsed.ok) throw new Error(`not a signal: ${line}`);
+      return parsed.value.kind === 'Span' ? parsed.value.endMs : parsed.value.timeMs;
+    });
+    assert.deepEqual(times, [...times].sort((a, b) => a - b), `${command}: in order`);
+  }
 });
 
 test('a command line `logs`, `traces` or `metrics` does not take is refused with exit 2 and the usage, and reads nothing (OB6)', () => {

@@ -15,7 +15,7 @@
 // browser, and its keys are with the relay or in the app origin's storage.
 
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import type { Option } from '@fwa/core';
@@ -24,7 +24,8 @@ import { inlineScriptHashes, readSelfSources, repoRoot, startHttpServer } from '
 import type { RunningServer } from '@fwa/host-node';
 import type { Config, Observer } from '@fwa/runtime';
 import { wasiToolPins } from '@fwa/wasm-tools';
-import { PATHS, SQLITE_WASM, bootInfo, selfBundle, wasiToolPath } from '../messages/messages.ts';
+import { TYPESCRIPT_LIBRARY_FILE } from '@fwa/workspace-host/typecheck';
+import { PATHS, SQLITE_WASM, bootInfo, selfBundle, typescriptLibrary, wasiToolPath } from '../messages/messages.ts';
 import { buildBrowserHost } from './build.ts';
 import type { BuildEntries } from './build.ts';
 
@@ -115,7 +116,8 @@ function appPolicy(config: Config, browser: BrowserConfig, inlineScripts: readon
     "default-src 'none'",
     ["script-src 'self' 'wasm-unsafe-eval'", ...inlineScripts].join(' '),
     "style-src 'self'",
-    "img-src 'self'",
+    // `blob:`: the thumbnails of images attached in the composer, made from their bytes in the page.
+    "img-src 'self' blob:",
     `connect-src ${["'self'", ...reach].join(' ')}`,
     `frame-src ${browser.sandboxOrigin}`,
     "worker-src 'self'",
@@ -187,6 +189,11 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
   const sqliteWasm = readFileSync(join(dirname(createRequire(join(repoRoot, 'packages/hosts/host-browser/package.json')).resolve('@sqlite.org/sqlite-wasm')), 'sqlite3.wasm'));
   if (createHash('sha256').update(sqliteWasm).digest('hex') !== SQLITE_WASM.sha256) throw new Error(`the installed sqlite3.wasm is not the pinned one (${SQLITE_WASM.version})`);
   const typescript = createRequire(join(repoRoot, 'package.json')).resolve('typescript/lib/typescript.js');
+  // The library files beside the compiler, which the type checker reads (30.3): the same ones a realm on Node is given.
+  const libraries = readdirSync(dirname(typescript))
+    .filter((name) => TYPESCRIPT_LIBRARY_FILE.test(name))
+    .sort()
+    .map((name) => ({ name, text: readFileSync(join(dirname(typescript), name), 'utf8') }));
   const self = readSelfSources('browser', options.commit);
 
   const pageHtml = pageDocument();
@@ -208,6 +215,7 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
     [PATHS.pyodideStdlib, served('application/zip', readFileSync(join(pyodide, 'python_stdlib.zip')))],
     [PATHS.pyodideLock, served(JSON_TYPE, readFileSync(join(pyodide, 'pyodide-lock.json')))],
     [PATHS.typescript, served(JS, readFileSync(typescript))],
+    [PATHS.typescriptLibrary, served(JSON_TYPE, TEXT.encode(typescriptLibrary.encode(libraries)))],
   ]);
   // The WASI tools `run_command` runs (D5), as this build pins them. The realm checks each again when it starts.
   for (const tool of wasiToolPins) {

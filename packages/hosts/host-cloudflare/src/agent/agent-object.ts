@@ -19,6 +19,7 @@ import { relayEgressProxy } from '@fwa/egress';
 import { selfBundle } from '@fwa/host-browser/messages';
 import { QUICKJS_STACK_BYTES, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import type { HostProfile } from '@fwa/host-node/assemble';
+import { CLOUDFLARE_NO_TYPECHECK } from './no-typecheck.ts';
 import { ClientService, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore, tokenDigest, tokenMatches } from '@fwa/runtime';
 import type { Observer, OpenedRealm, Session } from '@fwa/runtime';
 import type { ModelProvider } from '@fwa/ports';
@@ -30,6 +31,7 @@ import { alarmTimers } from './alarm-timers.ts';
 import { CLOSE_POLICY_VIOLATION, admit, attach, attachmentOf, closeSocket, serveSocket, socketHello } from './client-socket.ts';
 import { facetRealm } from './facet-realm.ts';
 import { ticketMatches } from './session-ticket.ts';
+import { imageLimitProblem } from './stored-values.ts';
 import { EGRESS_CALLER_ORIGIN, EGRESS_ORIGIN } from '../egress/egress-names.ts';
 import { deployment } from './fwa-deployment.js';
 
@@ -50,8 +52,15 @@ export interface AgentEnv {
   readonly CLIENT_TOKEN: string;
 }
 
-/** What this host runs of the build (P7): no WASI tools (7.1), and the compiled Python packages it was deployed with (7.2). */
-export const CLOUDFLARE_PROFILE: HostProfile = { wasiTools: 'NotOnThisHost', compiledPython: { kind: 'Bundled', wheels: deployment.pythonPackages } };
+/**
+ * What this host runs of the build (P7): no WASI tools (7.1), the compiled
+ * Python packages it was deployed with (7.2), and no type check (30.3).
+ */
+export const CLOUDFLARE_PROFILE: HostProfile = {
+  wasiTools: 'NotOnThisHost',
+  compiledPython: { kind: 'Bundled', wheels: deployment.pythonPackages },
+  typecheck: { kind: 'NotOnThisHost', reason: CLOUDFLARE_NO_TYPECHECK },
+};
 
 /**
  * How many signals an instance keeps in memory, for `self_traces` and
@@ -157,7 +166,9 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
       const env = this.env;
       const config = parseSessionConfig(env.CONFIG, CLOUDFLARE_PROFILE);
       if (config.browser.kind !== 'NoBrowser') throw new Error('this configuration is for the browser host (browser.kind is "Browser"); on Cloudflare it must be "NoBrowser"');
-      const self = parseJson(selfBundle, deployment.self);
+      const imageProblem = imageLimitProblem(config.images.maxBytes);
+      if (imageProblem !== undefined) throw new Error(imageProblem);
+      const self =parseJson(selfBundle, deployment.self);
       if (!self.ok) throw new Error(`what the build is made of does not parse at ${self.error.path}`);
       const telemetry = observed(consoleTelemetry(console, SIGNALS_KEPT), config.observability, NO_SECRETS_HERE);
       const log = observer(telemetry, 'host', Date.now).with([['fwa.session', name]]);

@@ -177,17 +177,19 @@ async function browserRedactor(config: Config, browser: BrowserConfig): Promise<
 /** The binaries a realm cannot fetch itself. They are handed over, so each realm needs its own. */
 type RealmFiles = Pick<RealmInit, (typeof REALM_INIT_BINARIES)[number] | 'wasiTools'>;
 
+/** Bytes outside this Worker's heap, handed over whole: the realm decodes the compiler and its library when first asked to. */
 async function fetchRealmFiles(): Promise<RealmFiles> {
-  const [sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, wasiTools] = await Promise.all([
+  const [sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, typescriptLibrary, wasiTools] = await Promise.all([
     ownBytes(PATHS.sqliteWasm),
     ownBytes(PATHS.quickjsWasm),
     ownBytes(PATHS.pyodideWasm),
     ownBytes(PATHS.pyodideStdlib),
     ownBytes(PATHS.pyodideLock),
     ownBytes(PATHS.typescript),
+    ownBytes(PATHS.typescriptLibrary),
     Promise.all(wasiToolPins.map(async (tool) => ({ name: tool.name, wasm: await ownBytes(wasiToolPath(tool.name)) }))),
   ]);
-  return { sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, wasiTools };
+  return { sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, typescriptLibrary, wasiTools };
 }
 
 /**
@@ -248,7 +250,7 @@ function realmStarter(control: Port, config: Config, log: Observer, early: Early
     // Taken before the first await, so that a second realm never gets the files handed to the first.
     const files = early.take();
     const start = async (): Promise<void> => {
-      const { sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, wasiTools } = await files;
+      const { sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, typescriptLibrary, wasiTools } = await files;
       const init: RealmInit = {
         pageCacheBytes: config.filesystem.pageCacheBytes,
         maxFileBytes: config.filesystem.maxFileBytes,
@@ -265,9 +267,20 @@ function realmStarter(control: Port, config: Config, log: Observer, early: Early
         pyodideStdlib,
         pyodideLock,
         typescript,
+        typescriptLibrary,
         wasiTools,
       };
-      control.postMessage({ kind: 'Start', generation: mine, init }, [channel.port2, sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, ...wasiTools.map((tool) => tool.wasm)]);
+      control.postMessage({ kind: 'Start', generation: mine, init }, [
+        channel.port2,
+        sqliteWasm,
+        quickjsWasm,
+        pyodideWasm,
+        pyodideStdlib,
+        pyodideLock,
+        typescript,
+        typescriptLibrary,
+        ...wasiTools.map((tool) => tool.wasm),
+      ]);
     };
     start().catch((cause: unknown) => end(cause instanceof Error ? cause.message : 'the realm could not be started'));
     // The frame ends the Worker and says so; `ended` follows from its report.

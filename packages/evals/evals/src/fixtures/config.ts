@@ -661,10 +661,13 @@ export function exampleConfig(options: ExampleOptions): string {
       instructionFiles: options.instructionFiles,
       promptTemplates: options.promptTemplates,
       // Signal files in a directory of their own beside each process's state, every kind written, logs from info up (31).
+      // A file is rotated past 16 MiB, and the newest eight rotated files of each kind are kept.
       observability: {
         directory: 'signals',
         levels: Object.fromEntries(['cli', 'session', 'provider', 'egress', 'relay', 'realm', 'sandbox', 'server', 'decisions', 'store', 'evals', 'host'].map((component) => [component, 'info'])),
         signals: { logs: 'on', traces: 'on', metrics: 'on' },
+        maxFileBytes: 16_777_216,
+        maxFiles: 8,
       },
     },
     null,
