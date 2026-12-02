@@ -15,7 +15,7 @@ import { decisionsReport, describeDecisionFailure, none, renderDecisionsReport, 
 import type { AgentEvent, DecisionRecord, Option, StopReason } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
-import { MAIN_AGENT } from '@fwa/runtime';
+import { MAIN_AGENT, expandUserCommand } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
 import { SANDBOX_USAGE, USAGE, parsedArguments } from './usage.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
@@ -111,6 +111,8 @@ function describe(event: AgentEvent): string | undefined {
       return event.reason.kind === 'Completed' ? undefined : `! stopped: ${describeStop(event.reason)}`;
     case 'sandbox_notice':
       return `# sandbox: ${event.text}`;
+    case 'skill_loaded':
+      return `# skill ${event.skill}${event.tools.kind === 'Only' ? `, allowed tools until the turn ends: ${event.tools.tools.join(', ') || 'none'}` : ''}`;
     default:
       return undefined;
   }
@@ -443,7 +445,15 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
       prompt();
       continue;
     }
-    if ((await waitForTurn(() => opened.session.send(said, 'Next'))) === 'Refused') {
+    // A line `/name args` is a prompt template (30.2): what it expands to is sent. An unknown one is refused with the list.
+    const expanded = await expandUserCommand(opened.session, said);
+    if (!expanded.ok && expanded.error.kind === 'Refused') {
+      process.stderr.write(`! ${expanded.error.detail}\n`);
+      prompt();
+      continue;
+    }
+    const text = expanded.ok ? expanded.value.text : said;
+    if ((await waitForTurn(() => opened.session.send(text, 'Next'))) === 'Refused') {
       lines.close();
       return finish(refused());
     }

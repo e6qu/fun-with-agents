@@ -17,6 +17,10 @@ export interface ExampleOptions {
   readonly modelTurnsPerUserTurn: number;
   /** Files read at the start of every epoch, so they survive compaction (C6). */
   readonly projectInstructions: readonly string[];
+  /** Instruction files found by name from the working directory up to `root` (30.2), as configuration JSON. */
+  readonly instructionFiles: { readonly kind: 'None' } | { readonly kind: 'WalkUp'; readonly names: readonly string[]; readonly root: string };
+  /** The directory of prompt templates, the user's `/name` commands (30.2), or none. */
+  readonly promptTemplates: { readonly kind: 'None' } | { readonly kind: 'Directory'; readonly path: string };
   /**
    * The self-improvement mode (18.2). `report` adds the record tools, a
    * destination and the role the session files as. `propose` adds the proposal
@@ -250,6 +254,8 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   injectedFacts: [],
   modelTurnsPerUserTurn: 60,
   projectInstructions: [],
+  instructionFiles: { kind: 'None' },
+  promptTemplates: { kind: 'None' },
   selfImprovement: 'off',
   evaluator: { kind: 'GitHubActions' },
   browser: { kind: 'NoBrowser' },
@@ -590,6 +596,8 @@ export function exampleConfig(options: ExampleOptions): string {
         skills: { roots: ['/workspace/skills', '/memory/skills'] },
         plugins: { wallMs: 10_000, memoryBytes: 67_108_864, outputBytes: 200_000 },
       },
+      instructionFiles: options.instructionFiles,
+      promptTemplates: options.promptTemplates,
     },
     null,
     2,

@@ -18,6 +18,7 @@ import type { NonEmptyArray } from '../base/result.ts';
 import type { AgentState, ChildRecord, Counters, Fingerprint, LoopState, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
 import type { FileChange } from '../domain/workspace.ts';
+import { UNSCOPED, narrowScope } from '../domain/project.ts';
 import type { Sha256 } from '../base/brand.ts';
 
 export function seqOf(value: number): EventSeq {
@@ -63,6 +64,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     lastReply: '',
     instructions: 'NotLoaded',
     unseen: { kind: 'None' },
+    skills: UNSCOPED,
   };
 }
 
@@ -490,8 +492,13 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         completion: 'Open',
         unseen: noneUnseen,
         children: takesChildren ? cancelling(state.children, () => true) : state.children,
+        // 30.2: what a skill narrowed lasts for the turn it was loaded in.
+        skills: UNSCOPED,
       };
     }
+
+    case 'skill_loaded':
+      return { ...next, skills: narrowScope(state.skills, event.skill, event.tools) };
 
     case 'mail_out':
       return event.body.kind === 'Cancel' ? { ...next, children: cancelling(state.children, (child) => child.id === event.to) } : next;

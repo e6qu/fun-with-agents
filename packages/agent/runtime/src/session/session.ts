@@ -620,7 +620,7 @@ export class Session {
   /** Any range of one conversation, parsed (G4). */
   read(actor: ActorId, from: number, through: number): readonly AgentEvent[] {
     return this.deps.store.readEvents(actor, from, through).map((stored) => {
-      const parsed = parseJson(wire.agentEvent, stored.body);
+      const parsed = parseJson(wire.agentEvent, wire.upgradedEventText(stored.body, stored.version));
       if (!parsed.ok) throw new Error(`log of ${actor}: event ${stored.seq} does not parse at ${parsed.error.path}`);
       return parsed.value;
     });
@@ -629,6 +629,11 @@ export class Session {
   /** Which program this session runs in (X4). */
   identity(): Identity {
     return this.deps.identity;
+  }
+
+  /** Where the user's prompt templates are kept (30.2): `project/templates.ts` reads them for chat and for clients. */
+  promptTemplates(): Config['promptTemplates'] {
+    return this.deps.config.promptTemplates;
   }
 
   /** The kind of the conversation `actor`, when this session has one by that name (21.4). */
@@ -650,7 +655,8 @@ export class Session {
     const kind = this.conversationKind(actor);
     if (kind.kind === 'None') throw new Error(`there is no conversation "${actor}" in this session`);
     const parse = <T>(codec: Codec<T>, stored: StoredEvent): T => {
-      const parsed = parseJson(codec, stored.body);
+      // X16: an event written by an earlier version is read as this version writes it.
+      const parsed = parseJson(codec, wire.upgradedEventText(stored.body, stored.version));
       if (!parsed.ok) throw new Error(`log of ${actor}: event ${stored.seq} does not parse at ${parsed.error.path}`);
       return parsed.value;
     };

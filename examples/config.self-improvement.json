@@ -1161,7 +1161,6 @@
   },
   "workingDirectory": "/workspace",
   "projectInstructions": [
-    "/workspace/AGENTS.md",
     "/memory/MEMORY.md"
   ],
   "memory": {
@@ -1279,5 +1278,16 @@
       "memoryBytes": 67108864,
       "outputBytes": 200000
     }
+  },
+  "instructionFiles": {
+    "kind": "WalkUp",
+    "names": [
+      "AGENTS.md"
+    ],
+    "root": "/workspace"
+  },
+  "promptTemplates": {
+    "kind": "Directory",
+    "path": "/workspace/prompts"
   }
 }

@@ -183,6 +183,12 @@ export async function clientChannelHandler(service: ClientService, token: string
           const piece = await service.file(request.conversation, request.path, request.offset, request.length);
           return piece.ok ? answer(id, { kind: 'File', piece: piece.value }) : refuse(id, piece.error);
         }
+        case 'Commands':
+          return answer(id, { kind: 'Commands', list: await service.commands() });
+        case 'Command': {
+          const sent = await service.command(request.request);
+          return sent.ok ? answer(id, { kind: 'CommandSent', sent: sent.value }) : refuse(id, sent.error);
+        }
       }
     };
 

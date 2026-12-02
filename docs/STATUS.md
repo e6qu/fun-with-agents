@@ -77,6 +77,13 @@ On Node 26, from source:
   `tool_search` for deferred tools. A skill or plugin whose declared needs exceed the
   loading agent's policy is denied by a typed denial. Skills and plugins written
   during a session load by the same check.
+- Working on a project (30.2, PJ2): instruction files such as AGENTS.md found by
+  walking up from the working directory (`instructionFiles`), read as labelled data
+  at the start of every epoch; skills that are only a `SKILL.md`, with `allowed-tools`
+  narrowing the tools for the rest of the turn; and prompt templates
+  (`promptTemplates`) run as `/name args` in `chat`, the web UI and the client
+  protocol. Tested end to end with the scripted model in
+  `packages/evals/evals/test/project.test.ts`.
 - The system graph (F8): conversation links, workflow graphs, the self-manifest and
   bug records are answered as read-only facts by the same query tools, computed from
   the logs each time they have changed and stored nowhere else. The project memory
@@ -1430,6 +1437,25 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     (`host-node/src/realm`, `host-node/src/hosts`, `deno-launch.ts`, the Cloudflare
     facet realm and the wasmtime agent, for `leave`).
 
+- **Instructions, skills and templates (30.2)**, decided where the design left it open:
+  - The walk is its own required setting, `instructionFiles`, beside
+    `projectInstructions`; walked files come after the listed ones, outermost first.
+    Files below the working directory are not read. Like the listed files they are
+    data items, not the system prompt. The shipped examples now walk for AGENTS.md
+    from `/workspace` and read `/memory/MEMORY.md` first.
+  - A skill's `allowed-tools` lasts until the turn ends, recorded by a `skill_loaded`
+    event; it is not inherited by child agents. Front-matter keys outside the Agent
+    Skills format, and entries such as `Bash(git:*)`, are refused.
+  - The event schema is now version 2: a checkpoint written before has no skill
+    scope, and is read as unscoped.
+  - The client protocol stays at version 2 with the new `commands` calls added: only
+    the server's own page speaks it, and a new version would move every `/v2/` route.
+  - A manifest problem in the skill index escapes control characters, so a value with
+    a line break cannot add a line to the index.
+  - Not verified: no test types a command at the `chat` prompt or in the web UI's
+    composer; the calls they make are tested over HTTP, the channel and the browser
+    host's messages.
+
 ## Not verified for named sandboxes
 
 - macOS and Windows. The socket path limit is Linux's (107 bytes); macOS allows 103,
@@ -1519,7 +1545,7 @@ Designed on 2026-12-02 and not built yet: running without asking stated as a rul
 matchers, argument rewriting, command hooks in the realm, the hooks file); packages in
 component directories (D53); the entry points of section 29 (`fwa rpc`, `run --events
 jsonl`, `fwa acp`, pi's RPC dialect, `fwa mcp serve`, `fwa egress serve`, export to pi);
-section 30 (import, diff and export, instructions, skills and templates, images,
+section 30 (import, diff and export, images,
 `apply_patch`, `typecheck`, read before write, rewind, goals, structured output and exit
 codes, chat parity, notifications); observability (31); the agents, workflows and
 navigation views (32.3); and the Pages site (32.4), which is to publish the Storybook

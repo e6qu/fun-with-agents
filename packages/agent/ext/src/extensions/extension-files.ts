@@ -51,6 +51,11 @@ export type ManifestProblem =
   | { readonly kind: 'OutsideDirectory'; readonly path: WorkspacePath; readonly file: string }
   | { readonly kind: 'Inconsistent'; readonly path: WorkspacePath; readonly detail: string };
 
+/** Control characters and line separators written as `\uXXXX`, so the text stays on one line. */
+function escapeControls(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
 export function describeManifestProblem(problem: ManifestProblem): string {
   switch (problem.kind) {
     case 'Missing':
@@ -60,7 +65,8 @@ export function describeManifestProblem(problem: ManifestProblem): string {
     case 'NotText':
       return `${problem.path} is not UTF-8 text`;
     case 'Malformed':
-      return `${problem.path} is malformed at ${problem.error.path}: expected ${problem.error.expected}, found ${problem.error.found}`;
+      // What was found is the file's own text; written as it is, a line break in it would start a line of the skills index.
+      return `${problem.path} is malformed at ${problem.error.path}: expected ${problem.error.expected}, found ${escapeControls(problem.error.found)}`;
     case 'OutsideDirectory':
       return `${problem.path} names the file "${problem.file}", which is not inside its own directory`;
     case 'Inconsistent':

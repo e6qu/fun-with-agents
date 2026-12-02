@@ -12,6 +12,7 @@ import type { Denial } from '../control/policy-types.ts';
 import type { CallRef } from './protocol.ts';
 import type { NonEmptyArray } from '../base/result.ts';
 import type { TodoItem, ToolInvocation } from '../domain/tools.ts';
+import type { SkillScope } from '../domain/project.ts';
 
 /** One hook being awaited, and those still to run after it. */
 export interface Gate {
@@ -163,4 +164,6 @@ export interface AgentState {
    * yet (A2). A turn does not end, and a summary does not cut, while this is set.
    */
   readonly unseen: { readonly kind: 'None' } | { readonly kind: 'Since'; readonly seq: EventSeq };
+  /** The narrowing the skills loaded this turn put on its calls (30.2). It ends with the turn. */
+  readonly skills: SkillScope;
 }

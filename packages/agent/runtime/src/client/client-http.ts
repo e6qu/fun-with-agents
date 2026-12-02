@@ -14,6 +14,8 @@
 //   POST /v2/stop
 //   GET  /v2/records
 //   POST /v2/records                                   a bug or an improvement candidate (18.1)
+//   GET  /v2/commands                                  the prompt templates the user may run (30.2)
+//   POST /v2/commands                                  { line, priority }: runs "/name args"
 //
 // Every request carries `Authorization: Bearer <token>`. There are no cookies
 // and no cross-origin headers: a page on another origin can neither read a
@@ -215,6 +217,16 @@ export async function clientHttpHandler(service: ClientService, token: string): 
         if (!parsed.ok) return refuse({ kind: 'BadRequest', detail: `the body does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` });
         const kept = service.record(parsed.value);
         return kept.ok ? reply(client.recordReceipt, kept.value) : refuse(kept.error);
+      }
+      case 'GET commands':
+        return reply(client.commandList, await service.commands());
+      case 'POST commands': {
+        const text = await bodyText(request);
+        if (text === undefined) return refuse({ kind: 'BadRequest', detail: `the body must be UTF-8 text of at most ${MAX_BODY_BYTES} bytes` });
+        const parsed = parseJson(client.commandRequest, text);
+        if (!parsed.ok) return refuse({ kind: 'BadRequest', detail: `the body does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` });
+        const sent = await service.command(parsed.value);
+        return sent.ok ? reply(client.commandSent, sent.value) : refuse(sent.error);
       }
       default:
         return refuse({ kind: 'NotFound', detail: `there is nothing at ${request.method} ${url.pathname}` });

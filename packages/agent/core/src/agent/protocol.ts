@@ -11,6 +11,7 @@ import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef } from './mo
 import type { Payload } from '../base/payload.ts';
 import type { Denial } from '../control/policy-types.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
+import type { SkillTools } from '../domain/project.ts';
 import type { Workflow, WorkflowResult } from '../delegation/workflow.ts';
 import type { ExecRequest, FileChange, FsReply, FsRequest, ProcessEnd } from '../domain/workspace.ts';
 
@@ -114,7 +115,9 @@ export type ToolRunOutcome =
   | { readonly kind: 'Succeeded'; readonly content: Payload }
   | { readonly kind: 'Failed'; readonly message: string }
   /** The tool found, while running, that policy does not allow what was asked (D21, E11). */
-  | { readonly kind: 'Denied'; readonly denial: Denial };
+  | { readonly kind: 'Denied'; readonly denial: Denial }
+  /** `skill_load` read a skill: its text for the model, and the tools it lets the agent use until the turn ends (30.2). */
+  | { readonly kind: 'SkillLoaded'; readonly content: Payload; readonly skill: string; readonly tools: SkillTools };
 
 export type EffectFailure =
   | { readonly kind: 'DeadlineExceeded' }

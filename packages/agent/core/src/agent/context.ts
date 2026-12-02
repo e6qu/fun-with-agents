@@ -22,6 +22,7 @@ import { describeDenial } from '../control/policy-types.ts';
 import { isNonEmpty } from '../base/result.ts';
 import type { TodoItem, ToolDescriptor } from '../domain/tools.ts';
 import type { ToolName } from '../base/brand.ts';
+import { instructionLabel } from '../domain/project.ts';
 
 /** The system prompt carries the agent's identity and a pointer to `/self`, not its self-knowledge (X4). */
 export function systemPrompt(parameters: AgentParameters): string {
@@ -214,7 +215,9 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
       }
       case 'tool_result':
         if (event.ref.kind === 'System' && event.ref.purpose === 'ProjectInstructions' && event.outcome.kind === 'Succeeded') {
-          items.push({ kind: 'Data', label: 'Project instructions', content: event.outcome.content });
+          // 30.2: untrusted project text, labelled with the file it came from and the directory it is for.
+          const path = parameters.projectInstructions[event.ref.index];
+          items.push({ kind: 'Data', label: path === undefined ? 'Project instructions' : instructionLabel(path), content: event.outcome.content });
         }
         if (event.ref.kind === 'System' && event.ref.purpose === 'MemoryIndex' && parameters.memory.kind === 'Directory') {
           const index = memoryIndexPath(parameters.memory.path);
@@ -272,6 +275,8 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
       case 'host_call':
       case 'tool_outcome_unknown':
       case 'policy_denied':
+      // The skill's text is in the result of the call that loaded it.
+      case 'skill_loaded':
       case 'egress_request':
       case 'limit_reached':
       case 'compaction':
