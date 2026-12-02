@@ -68,6 +68,9 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/agent/core/src/control/decisions.ts', covers: 'hooks', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/core/src/control/decision-state.ts', covers: 'hooks', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/runtime/src/decisions/**', covers: 'hooks', agent: 'NeedsOwner' },
+  // Command hooks and the hooks file (26.4): where a command may attach, and what is taken from the file.
+  { pattern: 'packages/agent/runtime/src/config/hooks-config.ts', covers: 'hooks', agent: 'NeedsOwner' },
+  { pattern: 'packages/hosts/host-node/src/session/node-config.ts', covers: 'hooks', agent: 'NeedsOwner' },
   // Egress.
   { pattern: 'packages/egress/**', covers: 'egress', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/core/src/domain/egress.ts', covers: 'egress', agent: 'NeedsOwner' },

@@ -49,7 +49,9 @@ export function egressHookGate(deps: EgressHookDeps): EgressGate {
     }
     const known = recordedEgressAnswer(recorded, index, ref, event);
     if (known.kind === 'Some') return known.value;
-    const answer = await deps.hooks.run(ref.hook, event, deps.deadlineMs);
+    const output = await deps.hooks.run(ref.hook, event, deps.deadlineMs);
+    // Only a hook at BeforeToolCall may rewrite (D51); here new arguments are a malformed answer.
+    const answer: HookAnswer = output.kind === 'Rewrite' ? { kind: 'Malformed', detail: `a hook at ${event.point} returned Rewrite; only a hook at BeforeToolCall may rewrite a call` } : output;
     // Durable before the request is sent, or its response handed on: a kill cannot leave a decision out of the log.
     deps.commit({ effect: deps.effect, index, hook: ref, event, answer });
     return answer;
@@ -64,7 +66,7 @@ export function egressHookGate(deps: EgressHookDeps): EgressGate {
       const judged = judgeHookAnswer(ref.point, await ask(index, ref, { point: 'BeforeEgress', ...about }));
       if (judged.kind === 'Deny') return { kind: 'Refused', hook: ref.hook, reason: judged.reason };
       // H4: before a request a failing hook counts as a denial. The core records the failure from the verdict.
-      if (judged.kind !== 'Pass') return { kind: 'Refused', hook: ref.hook, reason: judged.detail };
+      if (judged.kind !== 'Pass') return { kind: 'Refused', hook: ref.hook, reason: judged.kind === 'Rewrite' ? judged.reason : judged.detail };
     }
     return {
       kind: 'Passed',

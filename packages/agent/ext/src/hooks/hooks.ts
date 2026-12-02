@@ -3,7 +3,7 @@
 // give the same verdict: the instance has no clock, no randomness and no way
 // to reach anything.
 
-import type { HookAnswer, HookName } from '@fwa/core';
+import type { HookName, ProgramHookAnswer } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import type { Hooks } from '@fwa/ports';
 import { QuickJs } from '@fwa/wasm-tools';
@@ -30,7 +30,7 @@ export function createHookRunner(options: HookRunnerOptions): Hooks {
   const sources = new Map<string, string>();
   for (const hook of options.hooks) sources.set(hook.name, hook.source);
 
-  const run = (hook: HookName, eventJson: string, deadlineMs: number): HookAnswer => {
+  const run = (hook: HookName, eventJson: string, deadlineMs: number): ProgramHookAnswer => {
     const source = sources.get(hook);
     if (source === undefined) return { kind: 'Threw', message: `there is no hook named "${hook}"` };
     const deadline = options.now() + deadlineMs;
@@ -54,10 +54,9 @@ export function createHookRunner(options: HookRunnerOptions): Hooks {
       switch (outcome.kind) {
         case 'Returned': {
           if (outcome.value.kind === 'NoJson') return { kind: 'Malformed', detail: 'the hook returned nothing' };
-          const verdict = parseJson(wire.hookVerdict, outcome.value.json);
-          return verdict.ok
-            ? { kind: 'Verdict', verdict: verdict.value }
-            : { kind: 'Malformed', detail: `${verdict.error.path}: expected ${verdict.error.expected}, found ${verdict.error.found}` };
+          const output = parseJson(wire.hookOutput, outcome.value.json);
+          if (!output.ok) return { kind: 'Malformed', detail: `${output.error.path}: expected ${output.error.expected}, found ${output.error.found}` };
+          return output.value.kind === 'Rewrite' ? output.value : { kind: 'Verdict', verdict: output.value };
         }
         case 'Threw':
           return { kind: 'Threw', message: `${outcome.error.name}: ${outcome.error.message}` };

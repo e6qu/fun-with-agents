@@ -2646,6 +2646,54 @@ missing is added here; restrict-only hooks are unchanged.
 - **Not built.** Hooks that run on the host (they would run outside containment), and
   HTTP hooks (a request that bypasses the egress proxy).
 
+What this section left open was decided when it was built (2026-12-02):
+
+- **Hooks beside the main line.** The hooks of `UserPromptSubmit`, `SubagentStop`,
+  `AfterCompaction`, `SessionEnd` and `Notification` are not part of a round: the
+  core records them in the agent's state as asides and goes on, except that a user
+  message waits for its hooks before it reaches the agent. A turn is not over until
+  its asides have answered, so their context reaches the next model call. The state
+  gained a field for them, and the event version is now 2; a checkpoint from version
+  1 loads with none.
+- **When each point is reached.** `UserPromptSubmit` runs before the message is in the
+  log, and before the `SessionStart` hooks of the turn the message opens.
+  `SubagentStop` runs in the parent once the child's report is in its log, for a task
+  or a workflow. `AfterCompaction` runs once the new epoch has started. `Notification`
+  runs whenever the main agent stops, since 30.6's notice is sent then; there is no
+  other notification event yet. `SessionEnd` runs when the main agent stops in a way
+  that cannot be resumed.
+- **A refused message.** A message denied by a `UserPromptSubmit` hook while the agent
+  is at rest stops the agent as failed, with the hook's reason, so the sender is told;
+  one sent during a turn is left out of it. Either way the verdict is in the log and
+  the model never sees the message. A broken hook there refuses the message (H4).
+- **A broken hook beside the main line** at a point that cannot deny stops the agent
+  with `HookFailed`, as after a tool call (H4); an agent that has already stopped is
+  not stopped again, and the failure is an error in the log.
+- **Rewrites.** A rewrite is parsed by the tool's own parser before the core sees it.
+  The rewritten call must name the same tool. The hooks after the rewriter, at
+  `BeforeToolCall` and at the points after it, are those that match the rewritten
+  call. A rewrite at any other point is a malformed answer. The note the model is
+  given names the hook, the tool, the reason and the new arguments.
+- **Command hooks.** The event is given to the command as JSON in the variable
+  `FWA_HOOK_EVENT`, not on standard input: a program run of the agent's has empty
+  standard input. A command hook's `timeout` is the role's program limit or a number
+  of seconds, which can only lower that limit. Exit status 2 at a point that cannot
+  deny gives the standard error as context. A command hook is replayed after a crash,
+  as every program run is (D37). The command's text is a sandbox parameter and is not
+  shown in the public configuration.
+- **The hooks file.** `hooksFile` is `None` or an absolute path. The file's events are
+  mapped to the points above (`PreToolUse` to `BeforeToolCall`, `Stop` to
+  `BeforeStop`, `PreCompact` and `PostCompact` to the compaction points), and its
+  tool names to this harness's (`Bash` to `shell`, `Write` to `write_file`, `Edit` to
+  `edit_file`). Its matchers are read as names joined by `|`, with `*`, `?` and `.*`;
+  any other regular expression, a server's tool name, a matcher on an event that is
+  not about a tool, an event with no point here, a `prompt` or `agent` hook, and the
+  fields `async`, `once`, `shell` and `statusMessage` are refused, each with its
+  reason. Only the `hooks` key is read. Its hooks are named for their place in the
+  file and run after the configuration's own. The Node host reads the file; the
+  browser, Workers and Wasmtime hosts have no host files and refuse a configuration
+  that names one.
+
 ## 27. Decision models (DM1 to DM9)
 
 Added at the owner's request: decision models are to direct the agent and to save

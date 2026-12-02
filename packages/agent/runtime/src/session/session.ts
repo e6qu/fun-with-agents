@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   InjectedData,
   MailBody,
@@ -25,7 +25,9 @@ import type {
   EffectId,
   EgressOutcome,
   EgressRecord,
+  ExecRequest,
   FsReply,
+  HookAnswer,
   HookEvent,
   HookSubject,
   Identity,
@@ -814,8 +816,33 @@ export class Session {
           runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'Asked', record }, egress: records }, true);
           return;
         }
-        const answer = await this.deps.hooks.run(body.hook, body.event, effect.deadlineMs);
+        const output = await this.deps.hooks.run(body.hook, body.event, effect.deadlineMs);
+        // D51: new arguments are parsed here with the tool's own parser, so the log holds both calls and the core checks the parsed one.
+        const event = body.event;
+        const answer: HookAnswer =
+          output.kind !== 'Rewrite'
+            ? output
+            : event.point !== 'BeforeToolCall'
+              ? { kind: 'Malformed', detail: `a hook at ${event.point} returned Rewrite; only a hook at BeforeToolCall may rewrite a call` }
+              : { kind: 'Rewritten', reason: output.reason, arguments: output.arguments, original: event.invocation, rewritten: tools.parse(event.invocation.tool, output.arguments, parseContext) };
         this.span('hook', started, [['fwa.hook.name', body.hook], ['fwa.hook.point', body.event.point], ['fwa.outcome', answer.kind]]);
+        runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, egress: [] }, true);
+        return;
+      }
+
+      case 'RunHookCommand': {
+        // D52: a program run of the agent's own, in its layer, as its role, under the program limits; the shell is the realm's (T8).
+        const hook = this.deps.config.hooks.find((candidate) => candidate.name === body.hook);
+        if (hook === undefined || hook.kind !== 'Command') throw new Error(`there is no command hook named "${body.hook}"`);
+        const limits = hook.timeout.kind === 'Seconds' ? { ...body.request.limits, wallMs: count(Math.min(body.request.limits.wallMs, hook.timeout.seconds * 1000)) } : body.request.limits;
+        const quoted = wire.hookEvent.encode(body.event).replaceAll("'", "'\\''");
+        const request: ExecRequest = { ...body.request, limits, program: { kind: 'Shell', command: `FWA_HOOK_EVENT='${quoted}'\n${hook.command}` } };
+        const result = await workspace.exec(request, (call) => {
+          // The realm's shell calls no tools; a call that came anyway is refused, never run as the hook.
+          workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Failed', content: textPayload('a command hook cannot call tools') });
+        });
+        const answer: HookAnswer = { kind: 'Ran', end: result.end, stdout: octetPayload(result.stdout), stderr: octetPayload(result.stderr), changes: result.changes };
+        this.span('hook', started, [['fwa.hook.name', body.hook], ['fwa.hook.point', body.event.point], ['fwa.process.end', result.end.kind]]);
         runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, egress: [] }, true);
         return;
       }

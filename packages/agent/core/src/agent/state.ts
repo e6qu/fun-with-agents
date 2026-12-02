@@ -3,7 +3,7 @@
 
 import type { ActorId, EffectId, EventSeq, LayerId, Millis, Sha256, ToolName, WorkspacePath } from '../base/brand.ts';
 import type { BudgetShare } from '../delegation/brief.ts';
-import type { Continuation, ModelSwitch, StopReason } from './events.ts';
+import type { AsideThen, Continuation, ModelSwitch, StopReason } from './events.ts';
 import type { HookEvent, HookRef } from '../control/hooks.ts';
 import type { ModelRef } from './model.ts';
 import type { LoopPattern } from '../domain/params.ts';
@@ -64,6 +64,12 @@ export type Phase =
   | { readonly kind: 'Stopped'; readonly reason: StopReason };
 
 export type Hold = { readonly kind: 'NoHold' } | { readonly kind: 'Held'; readonly gate: Gate; readonly then: Continuation };
+
+/** Hooks awaited beside the main line (26.4). */
+export interface Aside {
+  readonly gate: Gate;
+  readonly then: AsideThen;
+}
 
 export interface Counters {
   readonly userTurns: number;
@@ -137,6 +143,8 @@ export interface AgentState {
   readonly seq: EventSeq;
   readonly phase: Phase;
   readonly hold: Hold;
+  /** Hooks awaited beside the main line, oldest first (26.4). They outlive a stop. */
+  readonly asides: readonly Aside[];
   readonly epoch: Epoch;
   readonly model: ModelRef;
   readonly layer: LayerId;

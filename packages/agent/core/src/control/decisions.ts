@@ -226,6 +226,12 @@ export function decisionEffectAt(point: HookPoint): 'Deny' | 'AddContext' | 'Not
     case 'AfterEgress':
     case 'BeforeCompaction':
     case 'OnLoopDetected':
+    // The points of 26.4 are not decision points: 27.4 puts a question only where it saves a model's work.
+    case 'UserPromptSubmit':
+    case 'SubagentStop':
+    case 'SessionEnd':
+    case 'AfterCompaction':
+    case 'Notification':
       return 'NotADecisionPoint';
   }
 }

@@ -60,6 +60,10 @@ import { checkDecisions, decideFirstCodec, decisionsCodec, hookConfigCodec } fro
 import type { DecideFirst, DecisionsConfig, HookConfig } from './decisions-config.ts';
 
 export type { DecideFirst, DecisionHookConfig, DecisionService, DecisionsConfig, HookConfig, ProgramHookConfig } from './decisions-config.ts';
+import { NO_HOOKS_FILE, checkCommandHook, hooksFileSetting, withHooksFile } from './hooks-config.ts';
+import type { HooksFileReader, HooksFileSetting } from './hooks-config.ts';
+export { NO_HOOKS_FILE, hooksFromFile } from './hooks-config.ts';
+export type { CommandHookConfig, CommandTimeout, HooksFileReader, HooksFileSetting } from './hooks-config.ts';
 export { SYSTEM_ONE_PATH, decideFirstThresholds, decisionEndpoint } from './decisions-config.ts';
 
 export interface SecretSource {
@@ -314,8 +318,10 @@ export interface PolicySettings {
   readonly pythonWheels: { readonly baseUrl: string };
   /** The limits and the commit identity of the tools that fetch and push git repositories (24.1). */
   readonly git: GitConfig;
-  /** Each a sealed function or a question to the decision service (26.3, 27.4). */
+  /** Each a sealed function, a question to the decision service or a command run in the realm (26.3, 26.4, 27.4). */
   readonly hooks: readonly HookConfig[];
+  /** A file of command hooks in another harness's form, read once at start and added after `hooks` (26.4). */
+  readonly hooksFile: HooksFileSetting;
   /** Whether there is a decision service, and where (section 27). */
   readonly decisions: DecisionsConfig;
 }
@@ -404,7 +410,7 @@ function scope<T>(item: Codec<T>): Codec<Scope<T>> {
 }
 
 const hookFilter: Codec<HookFilter> = fields<HookFilter>({
-  tools: scope(wire.toolName),
+  tools: scope(wire.toolPattern),
   roles: scope(wire.roleName),
   hosts: scope(wire.hostName),
 });
@@ -625,6 +631,7 @@ const policyFields: FieldCodecs<PolicySettings> = {
   pythonWheels: fields({ baseUrl: string }),
   git: fields<GitConfig>({ maxPackBytes: wire.count, fetchDepth: wire.count, maxDeltaDepth: wire.count, maxUnpackedBytes: wire.count, identity: identityCodec }),
   hooks: list(hookConfig),
+  hooksFile: hooksFileSetting,
   decisions: decisionsCodec(httpsUrlText),
 };
 
@@ -927,6 +934,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   for (const hook of config.hooks) {
     if (hookNames.has(hook.name)) problems.push(`hook "${hook.name}" is defined twice`);
     hookNames.add(hook.name);
+    if (hook.kind === 'Command') problems.push(...checkCommandHook(hook));
   }
   for (const [name, limits] of [
     ['identicalCall', config.loops.identicalCall],
@@ -1062,11 +1070,18 @@ function checkEvaluator(evaluator: EvaluatorSettings, repository: RepositorySett
 
 /** The one parser for configuration (19.2). */
 export function parseConfig(text: string, manifest: readonly ToolDescriptor[]): Result<Config, ConfigError> {
+  return parseConfigWith(text, manifest, NO_HOOKS_FILE);
+}
+
+/** As `parseConfig`, on a host that reads the hooks file the configuration names (26.4). */
+export function parseConfigWith(text: string, manifest: readonly ToolDescriptor[], readHooksFile: HooksFileReader): Result<Config, ConfigError> {
   const parsed = parseJson(configCodec, text);
   if (!parsed.ok) return err({ kind: 'Parse', error: parsed.error });
-  const [first, ...rest] = crossCheck(parsed.value, manifest);
+  const config = withHooksFile(parsed.value, readHooksFile);
+  if (!config.ok) return err({ kind: 'Invalid', problems: config.error });
+  const [first, ...rest] = crossCheck(config.value, manifest);
   if (first !== undefined) return err({ kind: 'Invalid', problems: [first, ...rest] });
-  return ok(parsed.value);
+  return ok(config.value);
 }
 
 /**
@@ -1118,9 +1133,16 @@ export function publicConfigJson(config: Config): string {
   const shown: Config = {
     ...config,
     // H1: a hook's function is not shown, and neither is a decision hook's question: an agent that could read it could write to it.
-    hooks: config.hooks.map((hook) =>
-      hook.kind === 'Program' ? { ...hook, source: '[not shown]' } : { ...hook, question: { instructions: '[not shown]', yes: '[not shown]', no: '[not shown]' } },
-    ),
+    hooks: config.hooks.map((hook) => {
+      switch (hook.kind) {
+        case 'Program':
+          return { ...hook, source: '[not shown]' };
+        case 'Decision':
+          return { ...hook, question: { instructions: '[not shown]', yes: '[not shown]', no: '[not shown]' } };
+        case 'Command':
+          return { ...hook, command: '[not shown]' };
+      }
+    }),
     secrets: { store: config.secrets.store, names: config.secrets.names.map((entry) => ({ id: entry.id, variable: '[not shown]' })) },
   };
   return configCodec.encode(shown);

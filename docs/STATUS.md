@@ -218,6 +218,18 @@ On Node 26, from source:
   tokens and cost counted against the agent's bounds; and `fwa decisions`, the report
   that thresholds are fitted from (`packages/evals/evals/test/decisions.test.ts`,
   `packages/agent/core/test/decisions.test.ts`).
+- The hooks of 26.4 (D51, D52), on Node with a scripted model: the points
+  `UserPromptSubmit`, `SubagentStop`, `AfterCompaction`, `SessionEnd` and
+  `Notification`; matchers by tool name or glob, role and host; a program hook that
+  rewrites a call before it runs, with the rewrite checked against the tool's parser
+  and the policy, and the same rewritten call after a kill; command hooks run in the
+  realm as the agent, in its layer and under its program limits, with exit 0, 2 and
+  other statuses, a limit exceeded and a file written; and the hooks file, read at
+  start from a realistic file (`packages/evals/evals/src/fixtures/hooks-file.json`)
+  with every refused field named (`packages/evals/evals/test/hook-points.test.ts`,
+  `packages/evals/evals/test/hook-config.test.ts`,
+  `packages/agent/core/test/hook-points.test.ts`). `examples/config.decisions.json`
+  has one hook of each new kind.
 - Conformance (13, 17.1: "every port and storage backend on every host"): a
   host-neutral suite for each of these ports, in `@fwa/runtime/conformance`: the Store, the fact
   graph's SQL store, Secrets, Timers, Telemetry, Hooks, Decisions, ModelProvider and
@@ -1436,6 +1448,32 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     The change also edits protected files: the realm client's hosts
     (`host-node/src/realm`, `host-node/src/hosts`, `deno-launch.ts`, the Cloudflare
     facet realm and the wasmtime agent, for `leave`).
+- **The hooks of 26.4 decided these** (each is also written in 26.4):
+  - `Notification` runs when the main agent stops, which is when 30.6's notice would
+    be sent; the notice itself is not built, so there is no other event to attach it
+    to.
+  - The hooks of the new points run beside the main line, as asides kept in the
+    agent's state. The state gained a field, so the event version is now 2 for every
+    actor's log; a version 1 checkpoint loads with no asides. A stopped agent can
+    have asides still out, so `fwa run` and `fwa chat` wait for them before they end
+    or read the next line, and the tests wait for them too.
+  - A message refused by a `UserPromptSubmit` hook at rest stops the agent as failed;
+    one refused during a turn is dropped. A broken hook beside the main line at a point
+    that cannot deny stops a running agent with `HookFailed` and is only an error
+    for an agent that has stopped.
+  - A command hook is given its event in `$FWA_HOOK_EVENT`, as JSON, because a program
+    run of the agent's has empty standard input. Commands written for another
+    harness that read the event on standard input have to be changed for that.
+  - A command hook has a `timeout` of its own (`RoleLimit` or `Seconds`), which can
+    only lower the role's wall-clock limit.
+  - Only the Node host reads a hooks file. The browser, Workers and Wasmtime hosts,
+    and every caller of `parseConfig` (the Deno launcher, the replay driver and the
+    evaluation harness's options), refuse a configuration whose `hooksFile` is a file.
+  - Decision hooks are unchanged: their `onYes` is `Deny` or `AddContext`, so none can
+    rewrite a call.
+  - `packages/agent/runtime/src/config/hooks-config.ts` and
+    `packages/hosts/host-node/src/session/node-config.ts` are added to the protected
+    paths (hooks).
 
 - **Instructions, skills and templates (30.2)**, decided where the design left it open:
   - The walk is its own required setting, `instructionFiles`, beside
@@ -1541,8 +1579,7 @@ programs on the wasmtime host; an evaluation run on a real model at the configur
 count (one spot check was made once per task).
 
 Designed on 2026-12-02 and not built yet: running without asking stated as a rule
-(3.17, D50) with `fwa policy` and `fwa sandbox verify`; the hooks of 26.4 (more points,
-matchers, argument rewriting, command hooks in the realm, the hooks file); packages in
+(3.17, D50) with `fwa policy` and `fwa sandbox verify`; packages in
 component directories (D53); the entry points of section 29 (`fwa rpc`, `run --events
 jsonl`, `fwa acp`, pi's RPC dialect, `fwa mcp serve`, `fwa egress serve`, export to pi);
 section 30 (import, diff and export, images,

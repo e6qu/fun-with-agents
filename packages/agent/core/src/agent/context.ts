@@ -19,6 +19,7 @@ import { memoryIndexPath, planFilePath } from '../domain/params.ts';
 import { utf8Decode } from '../base/bytes.ts';
 import { textPayload } from '../base/payload.ts';
 import { describeDenial } from '../control/policy-types.ts';
+import { judgeHookAnswer, verdictOf } from '../control/hooks.ts';
 import { isNonEmpty } from '../base/result.ts';
 import type { TodoItem, ToolDescriptor } from '../domain/tools.ts';
 import type { ToolName } from '../base/brand.ts';
@@ -232,18 +233,31 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
           items.push({ kind: 'Data', label: 'Skills', content: event.outcome.content });
         }
         break;
-      case 'hook_verdict':
-        if (event.answer.kind === 'Verdict') {
-          if (event.answer.verdict.kind === 'AddContext') {
-            items.push({ kind: 'Note', text: `[hook ${event.hook.hook}] ${event.answer.verdict.text}` });
-          } else if (event.answer.verdict.kind === 'Deny' && event.hook.point === 'BeforeStop') {
+      case 'hook_verdict': {
+        const answer = event.answer;
+        if (answer.kind === 'Rewritten') {
+          // D51: the model is told that the call it made is not the one that was checked and run, and why.
+          if (judgeHookAnswer(event.hook.point, answer).kind === 'Rewrite') {
+            const args = utf8Decode(answer.arguments.bytes);
             items.push({
               kind: 'Note',
-              text: `[hook ${event.hook.hook}] You may not finish yet: ${event.answer.verdict.reason}`,
+              text: `[hook ${event.hook.hook}] rewrote your call to ${answer.original.tool}: ${answer.reason}. The arguments it gave: ${args.kind === 'Text' ? args.text : '(not text)'}. The rewritten call is checked like your own, and its result is the one you are given.`,
             });
           }
+          break;
+        }
+        const verdict = verdictOf(event.hook.point, answer);
+        if (verdict.kind === 'None') break;
+        if (verdict.value.kind === 'AddContext') {
+          items.push({ kind: 'Note', text: `[hook ${event.hook.hook}] ${verdict.value.text}` });
+        } else if (verdict.value.kind === 'Deny' && event.hook.point === 'BeforeStop') {
+          items.push({
+            kind: 'Note',
+            text: `[hook ${event.hook.hook}] You may not finish yet: ${verdict.value.reason}`,
+          });
         }
         break;
+      }
       case 'sandbox_notice':
         items.push({ kind: 'Note', text: `[sandbox] ${event.text}` });
         break;

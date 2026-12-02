@@ -21,7 +21,7 @@ import { SANDBOX_USAGE, USAGE, parsedArguments } from './usage.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 import { configuredEvaluation } from '../evaluation/evaluators.ts';
 import type { HarnessLauncher } from '../evaluation/local.ts';
-import { parseSessionConfig } from '../session/assemble-session.ts';
+import { parseNodeSessionConfig } from '../session/node-config.ts';
 import { readSessionStore } from '../session/read-session.ts';
 import { openNodeSession, openNodeSessionInSandbox } from '../session/open-session.ts';
 import type { NodeSession, NodeSessionOptions } from '../session/open-session.ts';
@@ -141,7 +141,7 @@ export async function openForCommandLine(
     environment: process.env,
     fetch: globalThis.fetch,
     providers: [anthropicProvider(), openaiProvider()],
-    evaluation: configuredEvaluation(parseSessionConfig(configText), { harness, environment: process.env, now: () => Date.now() }),
+    evaluation: configuredEvaluation(parseNodeSessionConfig(configText), { harness, environment: process.env, now: () => Date.now() }),
     telemetry: trace ? lineTelemetry((line) => process.stderr.write(`${line}\n`)) : silentTelemetry,
     notify,
     diagnostics: (line) => process.stderr.write(line),
@@ -401,6 +401,9 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     turn = 'Running';
     send();
     const how = await ended;
+    // 26.4: the hooks told that the turn has ended run after it. They answer under their deadlines, and the process
+    // waits for them, so that their verdicts are in the log before it ends or takes the next line.
+    while (opened.session.stateOf(MAIN_AGENT).asides.length > 0) await new Promise((resolve) => setTimeout(resolve, 10));
     turnEnded = () => undefined;
     turn = 'None';
     return how;
