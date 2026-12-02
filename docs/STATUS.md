@@ -214,6 +214,32 @@ On Node 26, from source:
   realm through the frame, its hard kill included; and the BlockStore suite in the
   realm's Worker on the sandbox origin, under that origin's policy. The Egress port,
   Transport and the PackageInstaller have no suite of their own (see the departures).
+- Observability (31, OB1 to OB6). Every process writes logs, spans and metrics in the
+  OpenTelemetry data model as OTLP/JSON lines files, by an encoder of our own
+  (`@fwa/codec` `otlp`), one set per process in the configured directory
+  (`host-node/src/observability`); the required `observability` section sets the
+  directory, each component's log level and which kinds are written. Each signal
+  carries the session, agent, turn, tool call, egress request and realm run it
+  belongs to. A turn is a trace, with spans for model calls, tool effects, program
+  runs and egress requests; W3C trace context crosses the client protocol (v3, a body
+  field or a `traceparent` header), the workspace channel, the named-sandbox socket
+  (protocol 2), the relay (protocol 3) and spawns of children and workflow nodes. The
+  metrics are tokens, cost, latency, tool calls by outcome, realm runs, egress
+  requests and denials, budget use, mailbox depth and memory. Every signal passes the
+  egress redaction. `fwa logs`, `fwa traces` and `fwa metrics` read the files with
+  filters; `POST /v3/signals` and the channel's `Signals` call are the web UI's read
+  side; `self_traces` and `self_metrics` read the same data. The browser and
+  Cloudflare hosts and the wasmtime guest write each signal to the console as a line
+  of JSON with the same fields. Tests: `packages/evals/evals/test/observability.test.ts`
+  (a session's files and trace, a workflow's trace, a client's trace context over
+  HTTP and the channel, no secret in any component's signals, a relay's signals in
+  files and on a Worker's console), `packages/hosts/host-node/test/signal-files.test.ts`
+  (file modes, the reader's filters, a torn last line, no network request, no network
+  module imported), `packages/hosts/host-node/test-node/cli-signals.test.ts` (the
+  three commands after `fwa run`), `packages/agent/codec/test/otlp.test.ts` (the OTLP
+  JSON encoding and traceparent), and the `signals` scenario of
+  `packages/evals/evals/test/sandbox-shared.test.ts` (a named sandbox's run span in
+  the session's trace).
 
 In a browser (Chromium), served from Node:
 
@@ -1419,6 +1445,44 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     (`host-node/src/realm`, `host-node/src/hosts`, `deno-launch.ts`, the Cloudflare
     facet realm and the wasmtime agent, for `leave`).
 
+- **Observability (31), as built on 2026-12-02.** The decisions are in section 31 of
+  the design; these are the ones that change something that was there before.
+  - The ad hoc `diagnostics` callbacks are gone from the hosts' options
+    (`NodeSessionOptions`, the server's, `RelayStart`, the realm client's, the
+    browser and Cloudflare hosts' parts): each takes an observer, and what they wrote
+    is a log of the component it is about. A core fault is logged once, as an error;
+    the hosts' `notify` only publishes it. The command line's own output is unchanged.
+  - The `Telemetry` port is now `emit` and `read` of signals in place of `span`, and
+    its conformance suite was rewritten for that.
+  - Protocols, each additive and versioned: the client protocol is version 3 (every
+    path moved from `/v2/` to `/v3/`; a message gains `trace`, and `POST /v3/signals`
+    and the channel's `Signals` call are new); a realm request gains `trace`; the
+    sandbox protocol is 2 and a sandbox refuses a session that speaks 1; the relay
+    protocol is 3 and allows the `traceparent` header across origins.
+  - The realm writes no signals of its own: it passes a request's trace context on,
+    and a named sandbox's process writes the program run as a `Server` span in the
+    session's trace. A sandbox process and the Cloudflare agent object hold no
+    secret, so their signals pass through no redaction of their own; the egress
+    Worker and the wasmtime guest redact by the secrets they hold.
+  - The page's message protocol in the browser host has no `Signals` call: the web
+    UI's read side is the client protocol over HTTP and the WebSocket, which the
+    browser host does not serve. In a browser, signals are on the agent Worker's
+    console and in its memory, which `self_traces` and `self_metrics` read.
+  - On Deno, the launcher grants read and write of the signal directory to a session
+    and a sandbox, and read of it to `logs`, `traces` and `metrics`.
+  - The protected evaluation harness (`grade-session.ts`, `run.ts`) was edited to
+    drop the `diagnostics` options it passed; nothing it checks changed.
+
+## Not verified for observability
+
+- An OpenTelemetry Collector reading the files. The encoding follows the OTLP JSON
+  rules and a test checks the fields a Collector reads, but no Collector was run.
+- The console lines on the platforms: Workers Logs and `wrangler tail` were not
+  used, and a browser's console was read only through the test harness.
+- Volume: nothing rotates or removes signal files, and a long session's files were
+  not measured. A debug level writes a line for every step.
+- The cost of a synchronous append per signal on a slow disk.
+
 ## Not verified for named sandboxes
 
 - macOS and Windows. The socket path limit is Linux's (107 bytes); macOS allows 103,
@@ -1510,5 +1574,5 @@ component directories (D53); the entry points of section 29 (`fwa rpc`, `run --e
 jsonl`, `fwa acp`, pi's RPC dialect, `fwa mcp serve`, `fwa egress serve`, export to pi);
 section 30 (import, diff and export, instructions, skills and templates, images,
 `apply_patch`, `typecheck`, read before write, rewind, goals, structured output and exit
-codes, chat parity, notifications); observability (31); the design system, themes,
+codes, chat parity, notifications); the design system, themes,
 accessibility and agents UI (32); and the Pages site.
