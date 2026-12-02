@@ -237,8 +237,8 @@ export function childParameters(
   layer: LayerId,
   depth: number,
   /** Who the child reports to: its parent, or the workflow it is a node of. */
-  reportTo: ActorId = parent.self,
-  inputs: readonly TaskInput[] = [],
+  reportTo: ActorId,
+  inputs: readonly TaskInput[],
 ): Result<AgentParameters, ChildParametersError> {
   const role = findRole(parent.catalogue, brief.role.role);
   if (role.kind === 'None') return err({ kind: 'RoleNotInCatalogue', role: brief.role.role });

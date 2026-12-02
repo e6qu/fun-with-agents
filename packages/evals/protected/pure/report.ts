@@ -100,7 +100,7 @@ export function renderArmReport(report: ArmReport): string {
       lines.push(`${comparison.name} (${comparison.requirement}): no task was run under every arm of this comparison`);
       continue;
     }
-    lines.push(`${comparison.name} (${comparison.requirement}), over ${comparison.tasks.length} task(s): ${comparison.tasks.join(', ') || 'none'}`);
+    lines.push(`${comparison.name} (${comparison.requirement}), over ${comparison.tasks.length} task(s): ${comparison.tasks.join(', ')}`);
     for (const arm of comparison.arms) {
       lines.push(
         `  ${arm.arm}: solved ${arm.solved} of ${arm.runs}; micro-dollars per solved task ${shown(arm.costPerSolved)}; tokens per solved task ${shown(arm.tokensPerSolved)}; tool calls per solved task ${shown(arm.toolCallsPerSolved)}`,

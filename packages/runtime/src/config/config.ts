@@ -851,7 +851,7 @@ function checkSelfImprovement(config: Config): readonly string[] {
   // X6: a record leaves only to the destination named here, so a rule must let exactly that through. Without one every filing would be denied; say so now.
   const { url } = settings.destination;
   const reaches = config.egress.rules.some(
-    (rule) => rule.host === url.host && rule.roles.includes(settings.destination.role) && rule.methods.includes('POST') && (rule.path.kind === 'Exact' ? rule.path.path === url.path : url.path.startsWith(rule.path.prefix)),
+    (rule) => rule.host === url.host && rule.roles.includes(settings.destination.role) && rule.methods.includes('POST') && pathAllowed(url.path, rule.path),
   );
   if (!reaches) problems.push(`no egress rule lets role "${settings.destination.role}" POST to selfImprovement.destination.url (${url.host}${url.path})`);
   if (settings.records.maxAutomatic < 1) problems.push('selfImprovement.records.maxAutomatic must be at least 1');

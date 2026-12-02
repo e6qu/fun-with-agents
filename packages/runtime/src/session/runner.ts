@@ -30,8 +30,12 @@ export interface ActorBinding<S, M, E> {
   readonly priorityOf: (message: M) => Priority;
   readonly resumed: (at: Millis, unanswered: readonly EffectId[]) => M;
   readonly effectFailed: (at: Millis, effect: EffectId, failure: EffectFailure) => M;
-  /** The events to append when `step` throws (K6) or recovery keeps failing (K7). */
-  readonly halt: (state: S, at: Millis, reason: HaltReason) => readonly E[];
+  /**
+   * The events to append when `step` throws (K6) or recovery keeps failing (K7).
+   * `next` is the sequence number the first of them takes: the log's, since
+   * after K7 there may be no state to read it from.
+   */
+  readonly halt: (next: number, at: Millis, reason: HaltReason) => readonly E[];
 }
 
 export interface RunnerHost<E> {
@@ -50,6 +54,8 @@ export interface RunnerHost<E> {
 }
 
 const MAX_SEQ = Number.MAX_SAFE_INTEGER;
+/** Kept as the attempt count at a log position where K7 halted the actor. */
+const HALTED = 'halted';
 
 export class ActorRunner<S, M, E> {
   readonly id: ActorId;
@@ -83,21 +89,34 @@ export class ActorRunner<S, M, E> {
     const previous = store.getValue(key);
     let attempts = 1;
     if (previous.kind === 'Some') {
-      const [seenAt, seenAttempts] = previous.value.split(':');
-      if (Number(seenAt) === at) attempts = Number(seenAttempts) + 1;
+      const [seenAt, seen] = previous.value.split(':');
+      if (Number(seenAt) === at) {
+        if (seen === HALTED) {
+          // K7 halted it here before and said so; it stays halted, and is not reported again.
+          this.halted = true;
+          this.current = this.restoreIfPossible().state;
+          return;
+        }
+        attempts = Number(seen) + 1;
+      }
     }
     store.setValue(key, `${at}:${attempts}`);
 
     if (attempts > this.host.crashLoopLimit + 1) {
       // K7: recovery has failed here too often. Stop the actor and say so.
       this.halted = true;
-      const restored = this.safeRestore();
-      const events = this.binding.halt(restored, timers.now(), {
+      const restored = this.restoreIfPossible();
+      const events = this.binding.halt(at + 1, timers.now(), {
         kind: 'RecoveryFailed',
         detail: `recovery failed ${attempts - 1} times at event ${at}`,
       });
-      const after = this.folded(restored, events);
-      this.write(events);
+      // A state the log could not rebuild cannot have the halt folded onto it either; it stays as it is.
+      const after = restored.rebuilt ? this.folded(restored.state, events) : restored.state;
+      store.transaction(() => {
+        this.write(events);
+        // Where the log ends once they are written: a later start finds the actor halted there.
+        store.setValue(key, `${at + events.length}:${HALTED}`);
+      });
       this.current = after;
       this.host.committed(this.id, events);
       return;
@@ -197,11 +216,12 @@ export class ActorRunner<S, M, E> {
     return fold(this.binding.actor.apply, this.binding.actor.initial, events);
   }
 
-  private safeRestore(): S {
+  /** After K7: the state, when the log can still be folded; the initial state when it cannot, since there is no other. */
+  private restoreIfPossible(): { readonly state: S; readonly rebuilt: boolean } {
     try {
-      return this.restore();
+      return { state: this.restore(), rebuilt: true };
     } catch {
-      return this.binding.actor.initial;
+      return { state: this.binding.actor.initial, rebuilt: false };
     }
   }
 
@@ -244,7 +264,8 @@ export class ActorRunner<S, M, E> {
           // the message that reproduces it.
           const detail = cause instanceof Error ? `${cause.message}` : 'the core threw a non-error value';
           this.halted = true;
-          const events = this.binding.halt(this.current, timers.now(), { kind: 'CoreFault', detail });
+          const last = store.lastSeq(this.id);
+          const events = this.binding.halt(last.kind === 'Some' ? last.value + 1 : 0, timers.now(), { kind: 'CoreFault', detail });
           const halted = this.folded(this.current, events);
           store.transaction(() => {
             this.write(events);

@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, Count, ExecutionId, JUDGE_QUESTION, absurd, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, none, programAccess, some, stopExchange, textPayload, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   InjectedData,
   MailBody,
@@ -31,7 +31,6 @@ import type {
   JudgeFile,
   IndexedLanguage,
   LayerId,
-  Millis,
   ModelFailure,
   ModelRequest,
   Option,
@@ -234,12 +233,21 @@ export class Session {
     if (store.getActor(MAIN_AGENT).kind === 'None') {
       store.putActor({ id: MAIN_AGENT, kind: 'Agent', spec: actorSpec.encode({ kind: 'Root', layer: this.deps.initialLayer }), createdAt: this.deps.timers.now() });
     }
-    // Parents are created before their children, so every child finds its parent's parameters.
+    // A child's parameters are narrowed from its parent's, so a parent is adopted first. The order is
+    // taken from the specs, not from creation times, which a clock that stepped back would reorder.
+    const records = new Map(store.listActors().map((record) => [record.id, record]));
     const created: { start(): void }[] = [];
-    for (const record of store.listActors()) {
-      if (record.kind === 'Agent') created.push(this.adopt(record));
-      else if (record.kind === 'Workflow') created.push(this.adoptWorkflow(record));
-    }
+    const adopted = new Set<string>();
+    const adoptInOrder = (record: ActorRecord): void => {
+      if (adopted.has(record.id) || (record.kind !== 'Agent' && record.kind !== 'Workflow')) return;
+      adopted.add(record.id);
+      const spec = parseJson(actorSpec, record.spec);
+      if (!spec.ok) throw new Error(`actor "${record.id}": its stored spec does not parse at ${spec.error.path}`);
+      const parent = spec.value.kind === 'Child' ? records.get(spec.value.parent) : spec.value.kind === 'Workflow' ? records.get(spec.value.spawner) : undefined;
+      if (parent !== undefined) adoptInOrder(parent);
+      created.push(record.kind === 'Agent' ? this.adopt(record) : this.adoptWorkflow(record));
+    };
+    for (const record of records.values()) adoptInOrder(record);
     for (const runner of created) runner.start();
   }
 
@@ -689,7 +697,7 @@ export class Session {
     const zero = this.deps.timers.now();
     return {
       id: parameters.self,
-      actor: makeAgent(parameters, zeroMillis(zero)),
+      actor: makeAgent(parameters, zero),
       messages: wire.agentMessage,
       events: wire.agentEvent,
       eventVersion: wire.EVENT_SCHEMA_VERSION,
@@ -699,7 +707,7 @@ export class Session {
       priorityOf: priorityOfAgentMessage,
       resumed: (at, unanswered) => ({ kind: 'Resumed', at, unanswered }),
       effectFailed: (at, effect, failure) => ({ kind: 'EffectFailed', at, effect, failure }),
-      halt: (state, at, reason) => haltEvents(state, at, reason),
+      halt: (next, at, reason) => haltEvents(next, at, reason),
     };
   }
 
@@ -1097,12 +1105,28 @@ export class Session {
       this.span('chat', started, attributes);
       // Principle 2: the identical request may be repeated a bounded number of
       // times under the same idempotency key. Nothing else is tried.
+      const failure: Result<AssistantMessage, ModelFailure> = result.error.kind === 'ProviderError' ? { ok: false, error: { ...result.error, retried } } : result;
       if (signal.aborted || !retryable(result.error) || retried >= config.modelRetries) {
         this.aborts.delete(effect);
-        return result.error.kind === 'ProviderError' ? { ok: false, error: { ...result.error, retried } } : result;
+        return failure;
       }
       retried++;
-      await new Promise<void>((resolve) => timers.after(500 * 2 ** (retried - 1), resolve));
+      // Once nobody waits for the answer, the wait ends and the request is not repeated.
+      await new Promise<void>((resolve) => {
+        const cancel = timers.after(500 * 2 ** (retried - 1), resolve);
+        signal.addEventListener(
+          'abort',
+          () => {
+            cancel();
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      if (signal.aborted) {
+        this.aborts.delete(effect);
+        return failure;
+      }
     }
   }
 
@@ -1156,22 +1180,26 @@ export class Session {
         fs: (request) => this.deps.workspace.fs(request),
         index: (call, language, files) => this.runIndexer(call, language, files),
       },
+      // G7: an agent reads only its own conversation.
       searchHistory: (agent, query, limit) =>
         store
-          .search(query, limit * 4)
-          .filter((hit) => hit.actor === agent) // G7: an agent reads only its own conversation
-          .slice(0, limit)
+          .search(query, limit, agent)
           .map((hit) => ({ conversation: hit.actor, seq: hit.seq, kind: hit.kind, excerpt: hit.excerpt })),
       selfManifest: () => this.deps.manifest,
       selfConfig: () => publicConfigJson(config),
       selfState: (agent) => wire.agentState.encode(this.agent(agent).runner.state),
       selfEvents: (agent, fromSeq, limit, kind: Option<string>) => {
         const lines: string[] = [];
-        for (const stored of store.readEvents(agent, fromSeq, Number.MAX_SAFE_INTEGER)) {
-          if (kind.kind === 'Some' && stored.kind !== kind.value) continue;
-          // A checkpoint repeats the whole state; it is named, not shown.
-          lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : stored.body);
-          if (lines.length >= limit) break;
+        // Read a page at a time, so that the first few lines of a long log do not load all of it.
+        for (let from = fromSeq; lines.length < limit; from += EVENT_PAGE) {
+          const page = store.readEvents(agent, from, from + EVENT_PAGE - 1);
+          for (const stored of page) {
+            if (kind.kind === 'Some' && stored.kind !== kind.value) continue;
+            // A checkpoint repeats the whole state; it is named, not shown.
+            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : stored.body);
+            if (lines.length >= limit) break;
+          }
+          if (page.length < EVENT_PAGE) break;
         }
         return lines.join('\n');
       },
@@ -1193,11 +1221,8 @@ export class Session {
   }
 }
 
-function zeroMillis(now: Millis): Millis {
-  return now;
-}
-
-import { EventSeq, MicroUsd } from '@fwa/core';
+/** How many events `self_events` reads from the store at a time. */
+const EVENT_PAGE = 256;
 
 function microUsd(value: number): MicroUsd {
   if (MicroUsd.is(value)) return value;

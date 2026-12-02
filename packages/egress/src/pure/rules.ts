@@ -1,19 +1,10 @@
 // Rule matching (design 24.2, E2). Default deny: no matching rule, no request.
 
-import { none, some } from '@fwa/core';
+import { none, pathWithinPrefix, some } from '@fwa/core';
 import type { EgressRule, HttpMethod, HttpsUrl, Option, RoleName, RulePath } from '@fwa/core';
 
-/**
- * True when `path` is `prefix` itself or lies beneath it. `/repos/x` covers
- * `/repos/x` and `/repos/x/y` and does not cover `/repos/xy`. A prefix ending
- * in `/` covers only what lies beneath it. Both sides are in the normal form of
- * `normalisePath`; the comparison is exact and case-sensitive.
- */
-export function pathWithinPrefix(path: string, prefix: string): boolean {
-  if (!prefix.startsWith('/')) return false;
-  if (prefix.endsWith('/')) return path.startsWith(prefix);
-  return path === prefix || path.startsWith(`${prefix}/`);
-}
+// Defined in core, where an extension's declared needs are matched against the same rules (O1).
+export { pathWithinPrefix };
 
 /** True when a rule's path form allows `path`. An exact rule allows its one path and nothing beneath it. */
 export function pathAllowed(path: string, allowed: RulePath): boolean {

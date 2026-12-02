@@ -36,7 +36,7 @@ import { PLACEHOLDER_KEY as OPENAI_PLACEHOLDER, openaiProvider } from '@fwa/prov
 import { compileQuickJs } from '@fwa/wasm-tools';
 import type { WasmModule } from '@fwa/wasm-tools';
 import type { Database } from '@sqlite.org/sqlite-wasm';
-import { PATHS } from '../../src/messages.ts';
+import { PATHS } from '../../src/messages/messages.ts';
 import { browserTelemetry, browserTimers, startAgent } from '../../src/web/agent.ts';
 import { appOriginSecrets, writeSecret } from '../../src/web/secrets.ts';
 import { factStore, openSqlitePool, storeConnection } from '../../src/web/sqlite.ts';

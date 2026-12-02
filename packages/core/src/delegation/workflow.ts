@@ -9,8 +9,8 @@ import type { Brand, BrandError, Count, LayerId, Millis } from '../base/brand.ts
 import type { Brief, BudgetShare } from './brief.ts';
 import type { Payload } from '../base/payload.ts';
 import type { Effect, EffectFailure, Priority, Provenance, TaskResult } from '../agent/protocol.ts';
-import { err, isNonEmpty, ok } from '../base/result.ts';
-import type { NonEmptyArray, Result } from '../base/result.ts';
+import { err, isNonEmpty, none, ok, some } from '../base/result.ts';
+import type { NonEmptyArray, Option, Result } from '../base/result.ts';
 import type { FsReply } from '../domain/workspace.ts';
 
 export type NodeId = Brand<string, 'NodeId'>;
@@ -387,22 +387,22 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
     throw new Error(`cannot form an agent id from "${text}"`);
   }
 
-  function layerOf(state: WorkflowState, base: NodeBase): LayerId | undefined {
-    if (base.kind === 'Start') return parameters.start;
+  function layerOf(state: WorkflowState, base: NodeBase): Option<LayerId> {
+    if (base.kind === 'Start') return some(parameters.start);
     const node = state.nodes.find((candidate) => candidate.id === base.node);
-    return node !== undefined && node.state.kind === 'Succeeded' ? node.state.layer : undefined;
+    return node !== undefined && node.state.kind === 'Succeeded' ? some(node.state.layer) : none;
   }
 
   function fork(tx: Tx, node: NodeProgress): void {
     const base = layerOf(tx.state, specOf(node.id).base);
-    if (base === undefined) throw new Error(`node "${node.id}" is ready but its base layer is not`);
+    if (base.kind === 'None') throw new Error(`node "${node.id}" is ready but its base layer is not`);
     const id = effectId(tx.state.seq, 'fork');
     emit(tx, { kind: 'node_preparing', node: node.id, effect: id });
     tx.effects.push({
       id,
       mode: 'Awaited',
       deadlineMs: parameters.deadlines.workspaceOp,
-      body: { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Fork', base, label: `${self}.${node.id}`, key: id }, render: 'ForModel' } },
+      body: { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Fork', base: base.value, label: `${self}.${node.id}`, key: id }, render: 'ForModel' } },
     });
   }
 
@@ -487,8 +487,8 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
           const node = state.nodes.find((candidate) => candidate.state.kind === 'Preparing' && candidate.state.effect === id);
           if (node === undefined) continue;
           const base = layerOf(state, specOf(node.id).base);
-          if (base === undefined) continue;
-          tx.effects.push({ id, mode: 'Awaited', deadlineMs: parameters.deadlines.workspaceOp, body: { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Fork', base, label: `${self}.${node.id}`, key: id }, render: 'ForModel' } } });
+          if (base.kind === 'None') continue;
+          tx.effects.push({ id, mode: 'Awaited', deadlineMs: parameters.deadlines.workspaceOp, body: { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Fork', base: base.value, label: `${self}.${node.id}`, key: id }, render: 'ForModel' } } });
         }
         break;
       }
@@ -548,7 +548,8 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
             });
           break;
         }
-        const retry = node.attempts <= specOf(node.id).retries;
+        // Once the workflow has failed (MA10), a node finishing under finish_running is not run again.
+        const retry = node.attempts <= specOf(node.id).retries && !state.nodes.some((other) => other.state.kind === 'Failed');
         emit(tx, { kind: 'node_failed', node: node.id, reason: result.outcome.reason, final: !retry, tokens: result.tokens, spend: result.spend });
         // MA15: the retry repeats the identical node on the same model. After that it has failed.
         if (!retry) onFailure(tx, node.id);
@@ -578,8 +579,8 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
     skipDownstream(tx, failed);
     if (workflow.onFailure === 'cancel_running') cancelRunning(tx);
     else {
-      // Nodes not yet started will not start; those running finish.
-      for (const node of tx.state.nodes) if (node.state.kind === 'Ready' || node.state.kind === 'Blocked') emit(tx, { kind: 'node_cancelled', node: node.id });
+      // Nodes not yet started (one whose fork is still outstanding included) will not start; those running finish.
+      for (const node of tx.state.nodes) if (node.state.kind === 'Ready' || node.state.kind === 'Blocked' || node.state.kind === 'Preparing') emit(tx, { kind: 'node_cancelled', node: node.id });
     }
   }
 

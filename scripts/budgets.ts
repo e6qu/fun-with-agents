@@ -31,7 +31,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { cpus, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -42,6 +42,7 @@ import { fields, integer, list, number, parseJson, string } from '../packages/co
 import type { Codec } from '../packages/codec/src/index.ts';
 import { ENTRIES, buildBrowserHost } from '../packages/host-browser/src/node/build.ts';
 import { NO_REMOTE_CODE, nodeToolRegistry } from '../packages/host-node/src/index.ts';
+import { PYODIDE_PINS } from '../packages/python/src/install/install.ts';
 import { describeConfigError, parseConfig } from '../packages/runtime/src/index.ts';
 import { AGENT_BUNDLE, CORE_BUNDLE, measureBundle } from './measure-bundles.ts';
 import { measureCloudflareHost } from '../packages/host-cloudflare/src/bundle/measure.ts';
@@ -61,13 +62,16 @@ const RECOVERY_LIMIT_MS = 1000;
 const RECOVERY_EVENTS = 10_000;
 /** How many times recovery and the calibration are timed, in turn. The smallest of each is used. */
 const TIMED_RUNS = 9;
-const SHIPPED_CONFIGURATIONS: readonly string[] = [
-  'examples/config.claude.json',
-  'examples/config.openai.json',
-  'examples/config.self-improvement.json',
-  'examples/config.browser-relay.json',
-  'examples/config.browser-local-key.json',
-];
+
+/** Every configuration in `examples/`, read from the directory so that one added there is never left out. */
+function shippedConfigurations(): readonly string[] {
+  const files = readdirSync(join(repository, 'examples'))
+    .filter((name) => name.endsWith('.json'))
+    .sort()
+    .map((name) => `examples/${name}`);
+  if (files.length === 0) throw new Error('examples/ holds no configuration: the page cache budget has nothing to read');
+  return files;
+}
 
 // --- the baseline ------------------------------------------------------------------
 
@@ -197,6 +201,12 @@ function runProbeLater<T>(codec: Codec<T>, what: Command): Promise<T> {
   });
 }
 
+/** The value of a settled promise, or its failure thrown. */
+function fulfilled<T>(result: PromiseSettledResult<T>): T {
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
+}
+
 /** A port nothing listens on now. A browser's storage belongs to an origin, so a session is opened again at the same ports. */
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -297,7 +307,7 @@ function notMeasured(budget: string, limit: string, reason: string): Line {
 
 async function bundleLines(): Promise<Line[]> {
   const core = await measureBundle(CORE_BUNDLE);
-  const cloudflare = await measureCloudflareHost(process.env['FWA_PYODIDE_WHEEL_CACHE'] ?? '/opt/toolchains/pyodide-cache/v314.0.8');
+  const cloudflare = await measureCloudflareHost(process.env['FWA_PYODIDE_WHEEL_CACHE'] ?? `/opt/toolchains/pyodide-cache/v${PYODIDE_PINS.version}`);
   // The browser host's scripts are measured as its server builds and serves them: not minified.
   const browser = await buildBrowserHost(ENTRIES);
   const browserAgent = gzipSync(browser.agent, { level: 9 }).length;
@@ -325,7 +335,7 @@ function pageCacheLine(): Line {
   const descriptors = nodeToolRegistry().descriptors;
   let largest = 0;
   const seen: string[] = [];
-  for (const file of SHIPPED_CONFIGURATIONS) {
+  for (const file of shippedConfigurations()) {
     const parsed = parseConfig(readFileSync(join(repository, file), 'utf8'), descriptors);
     if (!parsed.ok) throw new Error(`${file}: ${describeConfigError(parsed.error)}`);
     const setting = parsed.value.filesystem.pageCacheBytes;
@@ -354,12 +364,15 @@ async function recoveryLines(recorded: Baseline['referenceMachine'], record: boo
     const [nodeDirectory, denoDirectory, profile] = ['node', 'deno', 'browser'].map((name) => join(scratch, name)) as [string, string, string];
     for (const directory of [nodeDirectory, denoDirectory]) mkdirSync(directory);
     const ports: [number, number] = [await freePort(), await freePort()];
-    // Writing the sessions is not timed, so the three hosts write theirs side by side.
-    const [nodeBuilt, denoBuilt, browserBuilt] = await Promise.all([
+    // Writing the sessions is not timed, so the three hosts write theirs side by side. All three are
+    // waited for before a failure is reported: the scratch directory is removed below, and must not
+    // be removed under a probe that is still writing to it.
+    const [nodeWrite, denoWrite, browserWrite] = await Promise.allSettled([
       runProbeLater(built, probeCommand('node', nodeDirectory, ['build', nodeDirectory, String(RECOVERY_EVENTS)], false)),
       runProbeLater(built, probeCommand('deno', denoDirectory, ['build', denoDirectory, String(RECOVERY_EVENTS)], false)),
       runProbeLater(built, browserCommand('build', profile, ports, RECOVERY_EVENTS)),
     ]);
+    const [nodeBuilt, denoBuilt, browserBuilt] = [fulfilled(nodeWrite), fulfilled(denoWrite), fulfilled(browserWrite)];
     const onRuntime = (runtime: Runtime, directory: string) => () => {
       const opened = runProbe(recovered, probeCommand(runtime, directory, ['recover', directory, String(RECOVERY_EVENTS)], false));
       return { sinceStartMs: opened.sinceProcessStartMs, readyMs: opened.readyMs, events: opened.events, seq: opened.seq };

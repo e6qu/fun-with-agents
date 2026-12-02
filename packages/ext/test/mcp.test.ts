@@ -270,16 +270,20 @@ test('E9: the requests that fetched a tool list are added to the usage a reopene
   const catalogue: StoredCatalogue = must(await loadCatalogue(TRACKER_SERVER, deps(tracker())));
   const bytes = catalogue.records.reduce((sum, record) => sum + record.requestBytes + record.responseBytes, 0);
   assert.ok(bytes > 0);
-  const failed = { ...catalogue.records[0], disposition: { kind: 'TransportFailed', detail: 'x' } } as StoredCatalogue['records'][number];
+  // A request that was sent and then failed was charged by the proxy, as the session counts it; one refused before sending was not.
+  const first = catalogue.records[0]!;
+  const failed = { ...first, disposition: { kind: 'TransportFailed', detail: 'x' } } as StoredCatalogue['records'][number];
+  const refused = { ...first, disposition: { kind: 'Denied', denial: { kind: 'BudgetExceeded', scope: 'Session', budget: 'Requests' } }, requestBytes: 0, responseBytes: 0 } as StoredCatalogue['records'][number];
+  const failedBytes = first.requestBytes + first.responseBytes;
   const usage = withCatalogueUsage(
     { session: { requests: 5, bytes: 100, spend: 7 }, perRole: [{ role: CODER, usage: { requests: 5, bytes: 100, spend: 7 } }] },
-    [{ role: LEAD, records: [...catalogue.records, failed] }],
+    [{ role: LEAD, records: [...catalogue.records, failed, refused] }],
   );
   assert.deepEqual(usage, {
-    session: { requests: 8, bytes: 100 + bytes, spend: 7 },
+    session: { requests: 9, bytes: 100 + bytes + failedBytes, spend: 7 },
     perRole: [
       { role: CODER, usage: { requests: 5, bytes: 100, spend: 7 } },
-      { role: LEAD, usage: { requests: 3, bytes, spend: 0 } },
+      { role: LEAD, usage: { requests: 4, bytes: bytes + failedBytes, spend: 0 } },
     ],
   });
   assert.deepEqual(withCatalogueUsage(NO_USAGE, []), NO_USAGE);

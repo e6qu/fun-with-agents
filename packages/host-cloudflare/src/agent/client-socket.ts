@@ -96,7 +96,7 @@ export function serveSocket(socket: PlatformWebSocket, service: ClientService, d
     } catch (cause) {
       diagnostics(`a client socket could not be written to: ${cause instanceof Error ? cause.message : String(cause)}`);
     }
-  });
+  }, diagnostics);
   return (message) => {
     const parsed = parseJson(socketCall, message);
     if (!parsed.ok) {

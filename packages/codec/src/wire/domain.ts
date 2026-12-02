@@ -156,9 +156,9 @@ import {
   refine,
   string,
   tagged,
-} from './codec.ts';
-import type { Codec } from './codec.ts';
-import { parseError } from './codec.ts';
+} from '../combinators/codec.ts';
+import type { Codec } from '../combinators/codec.ts';
+import { parseError } from '../combinators/codec.ts';
 
 // --- branded values -----------------------------------------------------------
 
@@ -186,7 +186,7 @@ export const count = brandedInt(Count);
 
 const fieldShape: Codec<FieldShape> = fields<FieldShape>({
   name: string,
-  shape: lazy(() => typeShape),
+  shape: lazy(() => typeShape, { kind: 'Unknown' }),
   presence: oneOf(['Required', 'Optional']),
   description: string,
 });
@@ -196,9 +196,9 @@ export const typeShape: Codec<TypeShape> = tagged<TypeShape, 'kind'>('kind', {
   Number: {},
   Boolean: {},
   Literal: { value: string },
-  List: { item: lazy(() => typeShape) },
+  List: { item: lazy(() => typeShape, { kind: 'Unknown' }) },
   Fields: { fields: list(fieldShape) },
-  Union: { options: nonEmptyList(lazy(() => typeShape)) },
+  Union: { options: nonEmptyList(lazy(() => typeShape, { kind: 'Unknown' })) },
   Unknown: {},
 });
 
@@ -467,7 +467,8 @@ export const workflow: Codec<Workflow> = {
     const spec = workflowSpec.read(input, path);
     if (!spec.ok) return spec;
     const checked = parseWorkflow(spec.value);
-    return checked.ok ? checked : { ok: false, error: parseError(path, 'a valid workflow graph', describeWorkflowError(checked.error)) };
+    // The reason is our own sentence, not input to quote, so it is given whole.
+    return checked.ok ? checked : { ok: false, error: { path, expected: 'a valid workflow graph', found: describeWorkflowError(checked.error) } };
   },
   encode: (value) => workflowSpec.encode(value),
 };
@@ -981,7 +982,7 @@ const slotStage: Codec<SlotStage> = tagged<SlotStage, 'kind'>('kind', {
   Queued: {},
   BeforeHooks: { gate },
   Cleared: {},
-  Running: { effect: effectId, startedAt: millis, nested: list(lazy(() => slot)), returns: list(integer) },
+  Running: { effect: effectId, startedAt: millis, nested: list(lazy(() => slot, { kind: 'Unknown' })), returns: list(integer) },
   AfterHooks: { gate, outcome: slotOutcome },
   Done: { outcome: slotOutcome },
 });

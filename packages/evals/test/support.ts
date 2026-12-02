@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +12,37 @@ import type { NodeSession } from '@fwa/host-node';
 
 /** The runtime these tests run on. */
 export const host = hostUnderTest();
+
+/**
+ * Runs a driver that prints each point it reaches on a line of its own and kills itself, with SIGKILL, at `dieAt`.
+ * Resolves with the points it printed. A driver that died anywhere else, or that the time limit ended, is refused:
+ * both also end by SIGKILL, and a test that took them for the kill it asked for would check recovery from the wrong point.
+ */
+export function untilKilled(started: { readonly command: string; readonly args: readonly string[] }, dieAt: string, limitMs: number): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(started.command, started.args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    let errors = '';
+    let timedOut = false;
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => (output += chunk));
+    child.stderr.on('data', (chunk: string) => (errors += chunk));
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, limitMs);
+    child.on('error', reject);
+    child.on('close', (_code, signal) => {
+      clearTimeout(timer);
+      const reached = output.split('\n').filter((line) => line !== '');
+      if (timedOut) reject(new Error(`the driver was still running after ${String(limitMs)} ms; it reached ${reached.slice(-3).join(', ')}; stderr: ${errors}`));
+      else if (signal !== 'SIGKILL' || reached.at(-1) !== dieAt) {
+        reject(new Error(`the driver should die by SIGKILL at ${dieAt}; it ended with ${String(signal)} after ${reached.slice(-3).join(', ')}; stderr: ${errors}`));
+      } else resolve(reached);
+    });
+  });
+}
 
 export function tempDirectory(name: string): string {
   return mkdtempSync(join(tmpdir(), `fwa-${name}-`));

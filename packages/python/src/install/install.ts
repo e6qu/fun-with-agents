@@ -17,8 +17,8 @@ export type {
   WheelTarget,
 } from './lock.ts';
 
-export { installWheel } from './wheel.ts';
-export type { WheelInstallation, WheelInstallError, WheelInstallOptions } from './wheel.ts';
+export { installWheel, wheelLeftovers, wheelPaths } from './wheel.ts';
+export type { WheelInstallation, WheelInstallError, WheelInstallOptions, WheelLeftovers, WheelPaths } from './wheel.ts';
 
 export { extractZipEntry, readZipDirectory } from './zip.ts';
 export type { ZipCompression, ZipEntry, ZipError } from './zip.ts';

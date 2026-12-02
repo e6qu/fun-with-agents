@@ -4,8 +4,9 @@
 
 import { err } from '@fwa/core';
 import type { Identity, Millis, Sha256, WorkspacePath } from '@fwa/core';
-import { fields, integer, literal, parseError, parseJson, string, tagged, wire } from '@fwa/codec';
+import { fields, integer, literal, parseError, parseJson, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
+import { buildIdentityCodec as identity } from './manifest.ts';
 
 /** One entry beneath a mount. A file is known by the hash a workspace gives its content. */
 export type MountEntry =
@@ -97,8 +98,6 @@ export interface SelfInstalled {
 }
 
 export const SELF_EVENT_VERSION = 1;
-
-const identity: Codec<Identity> = fields<Identity>({ name: string, version: string, commit: string, host: string });
 
 export const selfEventCodec: Codec<SelfInstalled> = fields<SelfInstalled>({
   kind: literal('self_installed'),

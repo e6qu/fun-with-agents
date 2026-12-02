@@ -326,6 +326,9 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
   const memory = createSlot<WasmMemory>();
   const mountFailure = createSlot<string>();
   const heap = createSlot<HeapAccess>();
+  // The memory grows in whole pages, so its room is the whole pages left
+  // under the ceiling once the loaded libraries are counted.
+  const roomPages = (): number => Math.floor((ceilingBytes - libraries.bytes()) / WASM_PAGE_BYTES);
   const libraries = createLibraries(
     (counted) => {
       const current = memory.get();
@@ -357,7 +360,9 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
     const resize = environment['emscripten_resize_heap'];
     if (!isHeapResize(resize)) throw new Error('the interpreter does not import emscripten_resize_heap');
     environment['emscripten_resize_heap'] = (requested: number): unknown => {
-      if (requested >>> 0 > ceilingBytes - libraries.bytes()) {
+      // Compared with whole pages: a request granted here that the clamp in
+      // part two then cut short would be a heap Emscripten believes it has.
+      if (requested >>> 0 > roomPages() * WASM_PAGE_BYTES) {
         watch.hit('Memory');
         return 0;
       }
@@ -387,7 +392,7 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
       // less what the loaded libraries take.
       const grow = exported.grow.bind(exported);
       exported.grow = (pages: number): number =>
-        grow(Math.min(pages, Math.floor((ceilingBytes - libraries.bytes()) / WASM_PAGE_BYTES) - exported.buffer.byteLength / WASM_PAGE_BYTES));
+        grow(Math.min(pages, roomPages() - exported.buffer.byteLength / WASM_PAGE_BYTES));
       receive(instance, assets.module);
     }, rejectInstantiation);
     return {};

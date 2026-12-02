@@ -3,7 +3,7 @@
 // against the hash from `pyodide-lock.json` before anything is written, and
 // each file is written piece by piece as it is inflated.
 
-import { err, hashBytes, ok, WorkspacePath } from '@fwa/core';
+import { bytesEqual, err, hashBytes, ok, WorkspacePath } from '@fwa/core';
 import type { FsError, Result, Sha256, SyncFs } from '@fwa/core';
 import { extractZipEntry, readZipDirectory } from './zip.ts';
 import type { ZipEntry, ZipError } from './zip.ts';
@@ -40,6 +40,111 @@ function entryPath(entry: ZipEntry): Result<WorkspacePath, WheelInstallError> {
   if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return unsafe;
   const resolved = WorkspacePath.resolve(WorkspacePath.root, name);
   return resolved.ok ? ok(resolved.value) : unsafe;
+}
+
+/** Every path an unpacking of a wheel may have made, relative to its target: what to clear after a failed one. */
+export interface WheelPaths {
+  readonly files: readonly WorkspacePath[];
+  /** Deepest first, so that each is emptied before its parent is tried. */
+  readonly directories: readonly WorkspacePath[];
+}
+
+/**
+ * The paths `installWheel` makes for `wheel`. An entry with an unsafe name is
+ * left out: the install stops there, before writing it.
+ */
+export function wheelPaths(wheel: Uint8Array): Result<WheelPaths, ZipError> {
+  const directory = readZipDirectory(wheel);
+  if (!directory.ok) return directory;
+  const files: WorkspacePath[] = [];
+  const directories = new Set<WorkspacePath>();
+  const addAncestors = (path: WorkspacePath): void => {
+    for (let at = path; at !== WorkspacePath.root; at = WorkspacePath.parent(at)) directories.add(at);
+  };
+  for (const entry of directory.value) {
+    const path = entryPath(entry);
+    if (!path.ok) continue;
+    if (entry.kind === 'Directory') {
+      addAncestors(path.value);
+    } else {
+      files.push(path.value);
+      addAncestors(WorkspacePath.parent(path.value));
+    }
+  }
+  const depth = (path: WorkspacePath): number => path.split('/').length;
+  return ok({ files, directories: [...directories].sort((a, b) => depth(b) - depth(a)) });
+}
+
+/** The files at a wheel's own paths that are already in its target, before an unpacking resumes. */
+export interface WheelLeftovers {
+  /** Files that hold the start of this wheel's own content: what an unpacking of it that was cut off left. */
+  readonly own: readonly WorkspacePath[];
+  /** Files that hold anything else, or a directory where the wheel has a file: another package's. */
+  readonly foreign: readonly WorkspacePath[];
+}
+
+type Comparison = { readonly kind: 'Differs' } | { readonly kind: 'Matched' } | WheelInstallError;
+
+/**
+ * Sorts the files already at `wheel`'s paths in `target` into its own and
+ * another package's. `installWheel` writes each file piece by piece, in order,
+ * and a commit can come between any two pieces, so what an interrupted one
+ * left in a file is the start of that file's content. Anything else there is
+ * not this wheel's, and resuming must not write over it.
+ */
+export async function wheelLeftovers(wheel: Uint8Array, target: SyncFs): Promise<Result<WheelLeftovers, WheelInstallError>> {
+  const directory = readZipDirectory(wheel);
+  if (!directory.ok) return err({ kind: 'Archive', error: directory.error });
+  const own: WorkspacePath[] = [];
+  const foreign: WorkspacePath[] = [];
+  for (const entry of directory.value) {
+    if (entry.kind === 'Directory') continue;
+    const path = entryPath(entry);
+    // `installWheel` stops before an entry with an unsafe name: nothing of it was written.
+    if (!path.ok) continue;
+    const info = target.stat(path.value);
+    if (!info.ok) {
+      if (info.error.kind === 'NotFound') continue;
+      return err({ kind: 'Filesystem', error: info.error });
+    }
+    const size = info.value.size;
+    if (info.value.kind !== 'File' || size > entry.size) {
+      foreign.push(path.value);
+      continue;
+    }
+    let offset = 0;
+    const compared = await extractZipEntry<Comparison>(wheel, entry, (piece) => {
+      const length = Math.min(piece.length, size - offset);
+      if (length > 0) {
+        const read = target.read(path.value, offset, length);
+        if (!read.ok) return err({ kind: 'Filesystem', error: read.error });
+        if (!bytesEqual(read.value, piece.subarray(0, length))) return err({ kind: 'Differs' });
+      }
+      offset += piece.length;
+      // Past the end of what is there, the rest of the entry need not be inflated.
+      return offset >= size ? err({ kind: 'Matched' }) : ok(true);
+    });
+    if (compared.ok) {
+      own.push(path.value);
+      continue;
+    }
+    const error = compared.error;
+    switch (error.kind) {
+      case 'Matched':
+        own.push(path.value);
+        break;
+      case 'Differs':
+        foreign.push(path.value);
+        break;
+      case 'NotAZip':
+      case 'Unsupported':
+      case 'Corrupt':
+        return err({ kind: 'Archive', error });
+      default:
+        return err(error);
+    }
+  }
+  return ok({ own, foreign });
 }
 
 /**

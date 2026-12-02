@@ -17,7 +17,7 @@ import {
   WorkspacePath,
 } from '@fwa/core';
 import type { EntryInfo, FileChange, FsError, FsReply, Payload, ReadRange, Sha256, SyncFsResult, WriteMode } from '@fwa/core';
-import { CHUNK_SIZE, contentHash } from '@fwa/workspace-core';
+import { CHUNK_SIZE, contentHash, subtreeFs } from '@fwa/workspace-core';
 
 import type { BlockStore } from './block-store.ts';
 import { WorkspaceFs } from './workspace-fs.ts';
@@ -1188,6 +1188,23 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     value(view.remove(p('/e')));
     equal(value(view.list(p('/'))), [], 'all removed');
     view.commit();
+  });
+
+  add('a subtree view names paths from its own root, and a missing parent above that root as its root (7.2)', () => {
+    const { fs, root } = start(makeStore, ROOMY);
+    const view = subtreeFs(fs.view(root), p('/a/b'));
+    // `/a` is missing: the error is about a path above the view, which it may not show.
+    const missing = view.makeDirectory(p('/'), 0o755);
+    if (missing.ok) fail('made a directory whose parent is missing');
+    equal(missing.error, { kind: 'NotFound', path: '/' }, 'the error about the parent above the root');
+    for (const directory of ['/a', '/a/b', '/a/b/c']) mkdir(fs, root, directory);
+    put(fs, root, '/a/b/c/d', 'inside');
+    equal(value(view.stat(p('/c/d'))).path, '/c/d', 'a stat');
+    equal(value(view.list(p('/c'))).map((entry) => entry.path), ['/c/d'], 'a listing');
+    equal(value(view.stat(p('/'))).path, '/', 'the root');
+    const absent = view.stat(p('/c/e'));
+    if (absent.ok) fail('found a missing file');
+    equal(absent.error, { kind: 'NotFound', path: '/c/e' }, 'an error beneath the root');
   });
 
   add('the typed requests and SyncFs see each other\'s writes', () => {

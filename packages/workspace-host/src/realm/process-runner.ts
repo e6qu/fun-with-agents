@@ -6,9 +6,10 @@
 // executors (22.7, D35). WASI tools (D5) are binaries of the host, run by name
 // from the shell or as a program of their own.
 
-import { Millis, WorkspacePath, describeDenial, jsonPayload, none, programMayWrite, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
-import type { EntryInfo, ExecRequest, ExecutionId, FileChange, HostCallResult, Option, Payload, ProcessEnd, ProgramAccess, Sha256, SyncFs, SyncFsResult } from '@fwa/core';
+import { APPLICATION_JSON, Millis, WorkspacePath, describeDenial, describeFsError, jsonPayload, none, programMayWrite, programSees, some, utf8Decode, utf8Encode } from '@fwa/core';
+import type { EntryInfo, ExecRequest, ExecutionId, FileChange, FsError, HostCallResult, Option, Payload, ProcessEnd, ProgramAccess, Sha256, SyncFs, SyncFsResult } from '@fwa/core';
 import { parseJson, string, list } from '@fwa/codec';
+import { encodeHostReturn } from '@fwa/codemode';
 import { testReportCodec, writeTestReport } from './test-report.ts';
 import { PYTHON_INDEXER_PROGRAM, TYPESCRIPT_INDEXER_PROGRAM } from '@fwa/facts/indexers';
 import { indexReportCodec } from '@fwa/facts/pure';
@@ -17,7 +18,7 @@ import { runPython } from '@fwa/python';
 import type { PythonAssets } from '@fwa/python';
 import { QuickJs, describePluginRefusal, describeWasiEnd, describeWasiRefusal, prepareWasi, runPlugin, runWasi } from '@fwa/wasm-tools';
 import type { HostCallSettlement, StreamAnswer, WasiProgram, WasmModule } from '@fwa/wasm-tools';
-import { subtreeFs } from '@fwa/workspace-core';
+import { beneath, subtreeFs } from '@fwa/workspace-core';
 import { LimitHit, put, runShell } from '../shell/shell.ts';
 import { TEST_RUNNER_PROGRAM } from './test-runner.ts';
 import type { ShellTool, Sink } from '../shell/shell.ts';
@@ -166,15 +167,23 @@ function textOf(payload: Payload): string {
   return decoded.kind === 'Text' ? decoded.text : `[${payload.bytes.length} bytes of binary data]`;
 }
 
+/** A result's media type says whether the program gets a JSON value or text; nothing is guessed from the bytes. */
+function returnedOf(content: Payload): HostCallSettlement {
+  if (content.mediaType !== APPLICATION_JSON) return { kind: 'Resolve', text: encodeHostReturn({ kind: 'Text', text: textOf(content) }) };
+  const decoded = utf8Decode(content.bytes);
+  if (decoded.kind === 'NotUtf8') return { kind: 'Reject', message: `the tool returned ${content.bytes.length} bytes labelled JSON that are not UTF-8 text` };
+  return { kind: 'Resolve', text: encodeHostReturn({ kind: 'Json', json: decoded.text }) };
+}
+
 function settlementOf(result: HostCallResult): HostCallSettlement {
   switch (result.kind) {
     case 'Returned':
-      return { kind: 'Resolve', json: textOf(result.content) };
+      return returnedOf(result.content);
     case 'Failed':
       return { kind: 'Reject', message: textOf(result.content) };
     case 'Denied':
       // A denial is a typed result the program can handle, not an exception (section 10).
-      return { kind: 'Resolve', json: JSON.stringify({ kind: 'Denied', reason: describeDenial(result.denial) }) };
+      return { kind: 'Resolve', text: encodeHostReturn({ kind: 'Json', json: JSON.stringify({ kind: 'Denied', reason: describeDenial(result.denial) }) }) };
     case 'OutcomeUnknown':
       return { kind: 'Reject', message: 'outcome unknown: the call was interrupted before its result was recorded; verify the current state' };
   }
@@ -327,12 +336,37 @@ function emptyTree(): SyncFs {
 /** One file as an indexer is given it: its text, and the hash of the content that text is. */
 type IndexerSource = { readonly kind: 'Source'; readonly hash: Sha256; readonly text: string } | Exclude<FileReading, { readonly kind: 'Read' | 'IndexerFailed' }>;
 
+/**
+ * A failed stat or read that is an answer for the program: the path is not
+ * there (or the program may not see it), is not a file, or the range is wrong.
+ * Anything else, such as the run's layer being gone, is the host's fault: it
+ * is thrown, and the run ends as a fault of the realm instead of telling the
+ * program the file is unreadable. Storage faults throw in the filesystem itself.
+ */
+function failOnHostFault(error: FsError): void {
+  switch (error.kind) {
+    case 'NotFound':
+    case 'NotAFile':
+    case 'NotADirectory':
+    case 'InvalidRange':
+      return;
+    default:
+      throw new Error(`the workspace could not serve a program's read: ${describeFsError(error)}`);
+  }
+}
+
 function sourceFor(fs: SyncFs, path: WorkspacePath): IndexerSource {
   const info = fs.stat(path);
-  if (!info.ok) return { kind: 'NotReadable' };
+  if (!info.ok) {
+    failOnHostFault(info.error);
+    return { kind: 'NotReadable' };
+  }
   if (info.value.content.kind !== 'FileContent') return { kind: 'NotAFile' };
   const bytes = fs.read(path, 0, info.value.size);
-  if (!bytes.ok) return { kind: 'NotReadable' };
+  if (!bytes.ok) {
+    failOnHostFault(bytes.error);
+    return { kind: 'NotReadable' };
+  }
   const decoded = utf8Decode(bytes.value);
   return decoded.kind === 'Text' ? { kind: 'Source', hash: info.value.content.hash, text: decoded.text } : { kind: 'NotText' };
 }
@@ -360,7 +394,16 @@ export class ProcessRunner {
       this.nested = settled(inside);
       return inside;
     }
-    const result = this.queue.then(() => this.nested).then(() => this.start(request, prelude));
+    return this.inTurn(() => this.start(request, prelude));
+  }
+
+  /**
+   * Does `work` in a turn of its own among the programs, so that none runs
+   * while it does: a wheel being unpacked into a layer, which a program would
+   * otherwise see half written (S10).
+   */
+  inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(() => this.nested).then(work);
     this.queue = settled(result);
     return result;
   }
@@ -676,9 +719,14 @@ export class ProcessRunner {
     const whole = (path: WorkspacePath): SyncFsResult<Uint8Array> => {
       if (programSees(request.access, path) !== 'Whole') return { ok: false, error: { kind: 'NotFound', path } };
       const info = fs.stat(path);
-      if (!info.ok) return info;
+      if (!info.ok) {
+        failOnHostFault(info.error);
+        return info;
+      }
       if (info.value.kind !== 'File') return { ok: false, error: { kind: 'NotAFile', path } };
-      return fs.read(path, 0, info.value.size);
+      const data = fs.read(path, 0, info.value.size);
+      if (!data.ok) failOnHostFault(data.error);
+      return data;
     };
     const binary = whole(modulePath);
     if (!binary.ok) return failed(`the plugin module ${modulePath} could not be read: ${binary.error.kind}`);
@@ -686,14 +734,18 @@ export class ProcessRunner {
       size: (text) => {
         const path = WorkspacePath.parse(text);
         if (!path.ok) return { ok: false, error: 'BadPath' };
-        const info = programSees(request.access, path.value) === 'Whole' ? fs.stat(path.value) : undefined;
-        return info !== undefined && info.ok && info.value.kind === 'File' ? { ok: true, value: info.value.size } : { ok: false, error: 'Unreadable' };
+        if (programSees(request.access, path.value) !== 'Whole') return { ok: false, error: 'Unreadable' };
+        const info = fs.stat(path.value);
+        if (!info.ok) failOnHostFault(info.error);
+        return info.ok && info.value.kind === 'File' ? { ok: true, value: info.value.size } : { ok: false, error: 'Unreadable' };
       },
       read: (text, offset, length) => {
         const path = WorkspacePath.parse(text);
         if (!path.ok) return { ok: false, error: 'BadPath' };
-        const data = programSees(request.access, path.value) === 'Whole' ? fs.read(path.value, offset, length) : undefined;
-        return data !== undefined && data.ok ? { ok: true, value: data.value } : { ok: false, error: 'Unreadable' };
+        if (programSees(request.access, path.value) !== 'Whole') return { ok: false, error: 'Unreadable' };
+        const data = fs.read(path.value, offset, length);
+        if (!data.ok) failOnHostFault(data.error);
+        return data.ok ? { ok: true, value: data.value } : { ok: false, error: 'Unreadable' };
       },
     });
     switch (run.kind) {
@@ -993,18 +1045,22 @@ export class ProcessRunner {
     if (options.python.kind === 'None') {
       return { end: { kind: 'Killed', detail: 'this host has no Python executor' }, stdout: empty, stderr: empty, value: none, changes: [] };
     }
+    // A program sees only the mount as `/workspace`; a working directory elsewhere is one it cannot be in.
+    const cwd = beneath(options.workspaceMount, request.cwd);
+    if (cwd.kind === 'None') {
+      return { end: { kind: 'Killed', detail: `the working directory ${request.cwd} is outside ${options.workspaceMount}, which a Python program sees as /workspace` }, stdout: empty, stderr: empty, value: none, changes: [] };
+    }
     const view = tracking(guarded(options.fs.view(request.layer), request.access, options.sitePackages));
     const sitePackages = subtreeFs(view.fs, options.sitePackages);
     // Shown to the interpreter only once a shared library is installed: a mount needs its directory to exist.
     const libraries = sitePackages.stat(SHARED_LIBRARIES);
-    const cwd = request.cwd === options.workspaceMount || !request.cwd.startsWith(`${options.workspaceMount}/`) ? WorkspacePath.root : WorkspacePath.parse(request.cwd.slice(options.workspaceMount.length));
     const run = await runPython({
       assets: options.python.value,
       workspace: subtreeFs(view.fs, options.workspaceMount),
       sitePackages,
       sharedLibraries: libraries.ok && libraries.value.kind === 'Directory' ? some(subtreeFs(sitePackages, SHARED_LIBRARIES)) : none,
       code,
-      cwd: typeof cwd === 'string' ? cwd : cwd.ok ? cwd.value : WorkspacePath.root,
+      cwd: cwd.value,
       limits: { wallMs: request.limits.wallMs, memoryBytes: request.limits.memoryBytes, outputBytes: request.limits.outputBytes },
       nowMs: options.now,
       hostCall: none,

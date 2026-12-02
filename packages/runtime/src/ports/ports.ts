@@ -108,8 +108,8 @@ export interface Store {
   readonly getValue: (key: string) => Option<string>;
   readonly setValue: (key: string, value: string) => void;
 
-  /** Full-text search over stored history (C2). */
-  readonly search: (query: string, limit: number) => readonly SearchHit[];
+  /** Full-text search over one actor's stored history (C2, G7): the limit applies to its hits alone. */
+  readonly search: (query: string, limit: number, actor: ActorId) => readonly SearchHit[];
   /** Removes an actor's conversation. Only an explicit user action leads here (G6). */
   readonly deleteActor: (id: ActorId) => void;
 }

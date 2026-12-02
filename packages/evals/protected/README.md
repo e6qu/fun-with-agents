@@ -20,7 +20,7 @@ those, and the summary of its failures on them that `summary` writes, and
 nothing else (X12).
 
 `/self/src` in a session is built from `packages/<name>/src` only
-(`readSources` in `packages/host-node/src/session/open-session.ts`), so nothing here is
+(`readSources` in `packages/host-node/src/session/self-sources.ts`), so nothing here is
 in it. `packages/evals/test/eval-self.test.ts` opens a session, reads every
 file of `/self` and proves it.
 

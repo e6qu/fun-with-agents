@@ -1,8 +1,9 @@
 // The parts of the WebAssembly JavaScript API this package uses, as small
 // hand-written types. The repository compiles without the DOM library, which
 // is where TypeScript keeps the `WebAssembly` declarations, so the global is
-// read once here and checked. The shapes match packages/python/src/runtime/wasm-api.ts
-// so that a module value is interchangeable between the two packages.
+// read once here, checked, and used by every file of the package. `WasmModule`
+// matches packages/python/src/runtime/wasm-api.ts so that a module value is
+// interchangeable between the two packages.
 
 /** A compiled WebAssembly module (`WebAssembly.Module`). */
 export interface WasmModule {
@@ -17,8 +18,15 @@ export interface WasmInstance {
   readonly exports: { readonly [name: string]: unknown };
 }
 
+/**
+ * A function the host gives a module. Its argument types are what the
+ * module's import declares (an i32 arrives as a number, an i64 as a bigint),
+ * which only the binary says, so any function is accepted here.
+ */
+export type WasmImportFunction = (...args: never[]) => unknown;
+
 export interface WasmImports {
-  readonly [module: string]: { readonly [name: string]: (...args: number[]) => number | void };
+  readonly [module: string]: { readonly [name: string]: WasmMemory | WasmImportFunction };
 }
 
 export interface WasmImportDescriptor {
@@ -39,9 +47,10 @@ interface WasmModuleStatics {
 
 export interface WasmApi {
   readonly compile: (bytes: Uint8Array) => Promise<WasmModule>;
-  readonly Module: WasmModuleStatics & (abstract new (...parameters: never[]) => WasmModule);
+  /** `new Module(bytes)` compiles on the calling thread. */
+  readonly Module: WasmModuleStatics & (new (bytes: Uint8Array) => WasmModule);
   readonly Instance: new (module: WasmModule, imports: WasmImports) => WasmInstance;
-  readonly Memory: abstract new (...parameters: never[]) => WasmMemory;
+  readonly Memory: new (limits: { readonly initial: number; readonly maximum: number }) => WasmMemory;
   readonly RuntimeError: abstract new (...parameters: never[]) => Error;
 }
 

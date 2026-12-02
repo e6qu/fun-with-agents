@@ -1495,7 +1495,8 @@ Decided here:
 - **Origins.** A field the agent states is `agent_observed`, unless the agent says the
   text came from content it read, when it is `from_untrusted_content`. Every field of
   a user's record is `user_reported`. In a record made from an evaluation failure the
-  grader's text is `from_untrusted_content`.
+  grader's text is `from_untrusted_content`, and so is the `actual` of an automatic
+  record that quotes what a provider, a hook, a port or the decision service wrote.
 - **Reproduction for the shell.** A range of the agent's own log, given by sequence
   numbers. The session reads the interactions from the log (sequence number, kind,
   and the name of the tool, provider or host); the agent does not write them, and
@@ -2750,6 +2751,9 @@ the directory `<sandboxes>/<name>`, mode 0700, with:
 - `socket`: the Unix-domain socket, mode 0600. Its path must fit the platform's limit
   (107 bytes on Linux); a sandbox whose socket would not is refused when it is made.
 - `sandbox.log`: what the process and its realm write to standard error.
+- `process.lock`: an SQLite file the process holds an exclusive lock on while it lives,
+  so a second process for the sandbox ends at once, even in the moment before the first
+  listens. The system releases the lock when the process ends, however it ends.
 
 The settings of the realm are fixed when the sandbox is made, from the configuration
 given then: the working directory, the largest file, the layer depth, the page cache, and
@@ -2762,7 +2766,7 @@ and each difference is named. Every other setting is the session's own (28.5).
 - `fwa sandbox create <name> --sandboxes <dir> --config <file>`: makes the directory and
   the records, starts the process, and waits until its realm is ready.
 - `fwa sandbox start <name> --sandboxes <dir>`: starts the process of a sandbox whose
-  process has gone. Refused while one answers on its socket.
+  process has gone. Refused while one answers on its socket or holds `process.lock`.
 - `fwa sandbox stop <name> --sandboxes <dir>`: the process kills its realm and ends.
   Stopping is killing (D36).
 - `fwa sandbox status <name> --sandboxes <dir>`: whether the process runs, the realm's

@@ -71,6 +71,8 @@ export async function startRelay(config: Config, access: LiveAccess): Promise<Re
   const proxy = proxyFor(config, access);
   const token = randomUUID();
   let requests = 0;
+  // A request still being made when its run ends, or when the agent's process stops waiting for it, is ended: it may be paid for.
+  const inFlight = new Set<AbortController>();
   // The headers the bindings attach secrets in: whatever the agent's process put there is dropped.
   const secretHeaders = config.egress.bindings.flatMap((binding) => attachedHeaderNames(binding.attach).map((name) => name.toLowerCase()));
 
@@ -84,16 +86,24 @@ export async function startRelay(config: Config, access: LiveAccess): Promise<Re
       return;
     }
     requests += 1;
+    // Named now: another request can arrive while this one's body is read.
+    const call = effect(`evaluation-relay-${requests}`);
+    const ended = new AbortController();
+    inFlight.add(ended);
+    outgoing.on('close', () => {
+      ended.abort(new Error('the agent\'s process no longer waits for the answer'));
+      inFlight.delete(ended);
+    });
     const headers = new Headers();
     for (const [name, value] of Object.entries(incoming.headers)) {
       if (typeof value === 'string' && !HOP_HEADERS.includes(name) && !secretHeaders.includes(name)) headers.set(name, value);
     }
     const sent = await body(incoming);
     const method = header(RELAY_METHOD);
-    const relayed = proxy.fetchFor(config.rootRole, { kind: 'Model', effect: effect(`evaluation-relay-${requests}`) }, () => undefined);
+    const relayed = proxy.fetchFor(config.rootRole, { kind: 'Model', effect: call }, () => undefined);
     let response: Response;
     try {
-      response = await relayed(header(RELAY_TARGET), { method, headers, ...(method === 'GET' || method === 'HEAD' ? {} : { body: sent }), redirect: 'manual' });
+      response = await relayed(header(RELAY_TARGET), { method, headers, ...(method === 'GET' || method === 'HEAD' ? {} : { body: sent }), redirect: 'manual', signal: ended.signal });
     } catch (cause) {
       // A refusal is an answer, and the agent's process sees it as one.
       outgoing.writeHead(cause instanceof EgressDeniedError ? 403 : 502).end(cause instanceof Error ? cause.message : 'the request failed');
@@ -110,8 +120,9 @@ export async function startRelay(config: Config, access: LiveAccess): Promise<Re
 
   const server = createServer((incoming, outgoing) => {
     handle(incoming, outgoing).catch((cause: unknown) => {
-      if (!outgoing.headersSent) outgoing.writeHead(502);
-      outgoing.end(cause instanceof Error ? cause.message : 'the relay failed');
+      // Once the answer has begun, text added to it would read as the vendor's: the connection is cut instead.
+      if (outgoing.headersSent) outgoing.destroy();
+      else outgoing.writeHead(502).end(cause instanceof Error ? cause.message : 'the relay failed');
     });
   });
   await new Promise<void>((resolve, reject) => {
@@ -127,6 +138,7 @@ export async function startRelay(config: Config, access: LiveAccess): Promise<Re
     requests: () => requests,
     close: () =>
       new Promise<void>((resolve) => {
+        for (const request of inFlight) request.abort(new Error('the run has ended'));
         server.closeAllConnections();
         server.close(() => resolve());
       }),

@@ -67,6 +67,13 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   // Egress.
   { pattern: 'packages/egress/**', covers: 'egress', agent: 'NeedsOwner' },
   { pattern: 'packages/core/src/domain/egress.ts', covers: 'egress', agent: 'NeedsOwner' },
+  // Where the session's proxy is built and what it is given: the secrets' source and the transport.
+  { pattern: 'packages/host-node/src/session/open-session.ts', covers: 'egress', agent: 'NeedsOwner' },
+  { pattern: 'packages/host-node/src/cli/cli-main.ts', covers: 'egress', agent: 'NeedsOwner' },
+  // Which environment variables the vendors' SDKs can read on Deno: the secrets live in the environment.
+  { pattern: 'packages/host-node/src/cli/deno-environment.ts', covers: 'egress', agent: 'NeedsOwner' },
+  // The egress usage a reopened session continues its budgets from (E9).
+  { pattern: 'packages/runtime/src/session/usage.ts', covers: 'egress', agent: 'NeedsOwner' },
   // Section 18's own rules: records, modes, the proposal flow, self-review, and this list.
   { pattern: 'packages/self/**', covers: 'self-improvement rules', agent: 'NeedsOwner' },
   { pattern: 'packages/runtime/src/improve/**', covers: 'self-improvement rules', agent: 'NeedsOwner' },

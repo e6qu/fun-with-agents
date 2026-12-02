@@ -9,6 +9,8 @@ export interface SandboxPaths {
   /** The sandbox process's own records: the sandbox's id and settings, its working tree, its members, its notices. */
   readonly records: string;
   readonly socket: string;
+  /** Held by the sandbox's process for as long as it lives, so that two cannot serve one sandbox. */
+  readonly lock: string;
   /** The realm's database. Its directory is the only one the realm may write. */
   readonly database: string;
   /** What the sandbox process and its realm write to standard error. */
@@ -21,6 +23,7 @@ export function sandboxPaths(sandboxes: string, name: string): SandboxPaths {
     directory,
     records: join(directory, 'sandbox.sqlite'),
     socket: join(directory, 'socket'),
+    lock: join(directory, 'process.lock'),
     database: join(directory, 'workspace', 'workspace.sqlite'),
     log: join(directory, 'sandbox.log'),
   };

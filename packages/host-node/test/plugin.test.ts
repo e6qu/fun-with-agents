@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { Count, EffectId, Millis, WorkspacePath, octetPayload, textPayload, utf8Decode } from '@fwa/core';
+import { Count, EffectId, LayerId, Millis, WorkspacePath, octetPayload, textPayload, utf8Decode } from '@fwa/core';
 import type { ExecRequest } from '@fwa/core';
 import { NodeWorkspace } from '../src/index.ts';
 import { repoRoot, tempDirectory, workspaceOptions } from './support.ts';
@@ -80,6 +80,17 @@ test('S7: output over the limit, a trap and a memory ceiling end the call with a
   assert.deepEqual(grown.value, { kind: 'Some', value: '{"pages":20}' });
   const small = await run(call('count_words', '{"text":"a"}', { memoryBytes: count(65536) }));
   assert.deepEqual(small.end, { kind: 'LimitExceeded', limit: 'Memory' });
+});
+
+test('A5: a host fault while a plugin call reads ends the run as a fault of the realm, not as a file the plugin cannot read', async () => {
+  // A layer that is not there is the host's inconsistency, not something the program asked for.
+  const missing = must(LayerId.parse('layer-that-is-not-there'));
+  const faulted = await run({ ...call('count_words', '{"text":"a"}'), layer: missing });
+  assert.equal(faulted.end.kind, 'Killed');
+  assert.match(faulted.end.kind === 'Killed' ? faulted.end.detail : '', /could not serve a program's read: .*layer-that-is-not-there/);
+  // A path that is not there is still the plugin's answer to handle, and the realm goes on.
+  const absent = await run(call('file_sum', '{"path":"/workspace/data/none.txt"}'));
+  assert.deepEqual(absent.value, { kind: 'Some', value: '{"size":-1,"sum":0}' });
 });
 
 test('7.1: a plugin that will not stop gets the realm killed, and the next call works', async () => {

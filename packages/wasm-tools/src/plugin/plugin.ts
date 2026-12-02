@@ -43,6 +43,9 @@
 
 import { err, none, ok, some, utf8Decode, utf8Encode } from '@fwa/core';
 import type { Option, Result } from '@fwa/core';
+import { hasWasmHeader, Reader, WASM_HEADER_LENGTH } from '../wasm-api/reader.ts';
+import { wasm } from '../wasm-api/wasm-api.ts';
+import type { WasmModule } from '../wasm-api/wasm-api.ts';
 
 export const PLUGIN_ABI = 'fwa-plugin-1';
 const IMPORT_MODULE = 'fwa';
@@ -83,73 +86,17 @@ export interface PluginImports {
   readonly functions: readonly string[];
 }
 
-class Reader {
-  private readonly bytes: Uint8Array;
-  private at: number;
-  private readonly end: number;
-
-  constructor(bytes: Uint8Array, at: number, end: number) {
-    this.bytes = bytes;
-    this.at = at;
-    this.end = end;
-  }
-
-  get done(): boolean {
-    return this.at >= this.end;
-  }
-
-  byte(): number {
-    const value = this.bytes[this.at];
-    if (value === undefined || this.at >= this.end) throw new RangeError('the binary ends early');
-    this.at += 1;
-    return value;
-  }
-
-  /** An unsigned LEB128 integer of at most 32 bits. */
-  u32(): number {
-    let result = 0;
-    for (let shift = 0; shift < 35; shift += 7) {
-      const byte = this.byte();
-      result += (byte & 0x7f) * 2 ** shift;
-      if ((byte & 0x80) === 0) {
-        if (result > 0xffffffff) throw new RangeError('a number is out of range');
-        return result;
-      }
-    }
-    throw new RangeError('a number is too long');
-  }
-
-  name(): string {
-    const length = this.u32();
-    if (this.at + length > this.end) throw new RangeError('the binary ends early');
-    const decoded = utf8Decode(this.bytes.subarray(this.at, this.at + length));
-    this.at += length;
-    if (decoded.kind !== 'Text') throw new RangeError('a name is not UTF-8');
-    return decoded.text;
-  }
-
-  section(length: number): Reader {
-    if (this.at + length > this.end) throw new RangeError('a section runs past the end');
-    const inner = new Reader(this.bytes, this.at, this.at + length);
-    this.at += length;
-    return inner;
-  }
-}
-
 /**
  * Reads what a module imports, from its binary. The JavaScript API does not
  * say how large an imported memory must be, and the host has to offer one that
  * fits and is capped, so the import section is read here.
  */
 export function readPluginImports(bytes: Uint8Array): Result<PluginImports, PluginRefusal> {
-  const header = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-  if (bytes.length < header.length || header.some((value, index) => bytes[index] !== value)) {
-    return err({ kind: 'NotWasm', detail: 'it does not start with the WebAssembly header' });
-  }
+  if (!hasWasmHeader(bytes)) return err({ kind: 'NotWasm', detail: 'it does not start with the WebAssembly header' });
   let memory: Option<MemoryLimits> = none;
   const functions: string[] = [];
   try {
-    const reader = new Reader(bytes, header.length, bytes.length);
+    const reader = new Reader(bytes, WASM_HEADER_LENGTH, bytes.length);
     while (!reader.done) {
       const id = reader.byte();
       const section = reader.section(reader.u32());
@@ -202,35 +149,20 @@ export type PluginRun =
   | { readonly kind: 'Failed'; readonly detail: string }
   | { readonly kind: 'OutputOverLimit' };
 
-// The WebAssembly API as this file needs it. The repository compiles without the DOM library (see wasm-api.ts).
-interface Memory {
-  readonly buffer: ArrayBuffer;
-}
-interface Api {
-  readonly compile: (bytes: Uint8Array) => Promise<object>;
-  readonly Memory: new (limits: { readonly initial: number; readonly maximum: number }) => Memory;
-  readonly Instance: new (module: object, imports: { readonly [module: string]: { readonly [name: string]: Memory | ((...args: number[]) => number) } }) => { readonly exports: { readonly [name: string]: unknown } };
-  readonly Module: { readonly exports: (module: object) => readonly { readonly name: string; readonly kind: string }[] };
-}
-
-function isApi(value: unknown): value is Api {
-  if (typeof value !== 'object' || value === null) return false;
-  return ['compile', 'Memory', 'Instance', 'Module'].every((name) => typeof Reflect.get(value, name) === 'function');
-}
-
-function api(): Api {
-  const candidate: unknown = Reflect.get(globalThis, 'WebAssembly');
-  if (isApi(candidate)) return candidate;
-  throw new Error('this host has no WebAssembly');
-}
-
 type Export = (...args: number[]) => unknown;
+
+/** What an import throws once the host has failed, so that a plugin which catches the first throw cannot go on. */
+const STOPPED = { stopped: true };
 
 function isExport(value: unknown): value is Export {
   return typeof value === 'function';
 }
 
-/** Runs one tool of a plugin once, in a fresh instance. Never throws for anything the plugin does. */
+/**
+ * Runs one tool of a plugin once, in a fresh instance. Never throws for
+ * anything the plugin does; a failure of the host while it answers the
+ * plugin (`files` throwing) is thrown to the caller once the plugin has stopped.
+ */
 export async function runPlugin(bytes: Uint8Array, tool: string, input: string, limits: PluginLimits, files: PluginFiles): Promise<PluginRun> {
   const imports = readPluginImports(bytes);
   if (!imports.ok) return { kind: 'Refused', refusal: imports.error };
@@ -241,8 +173,7 @@ export async function runPlugin(bytes: Uint8Array, tool: string, input: string, 
   }
   const maximum = declared.maximum.kind === 'Some' ? Math.min(declared.maximum.value, limitPages) : limitPages;
 
-  const wasm = api();
-  let module: object;
+  let module: WasmModule;
   try {
     module = await wasm.compile(bytes);
   } catch (cause) {
@@ -263,58 +194,76 @@ export async function runPlugin(bytes: Uint8Array, tool: string, input: string, 
     return decoded.kind === 'Text' ? some(decoded.text) : none;
   };
   const failure = (error: 'Unreadable' | 'BadPath'): number => (error === 'Unreadable' ? -1 : -2);
-
-  try {
-    const instance = new wasm.Instance(module, {
-      [IMPORT_MODULE]: {
-        memory,
-        size: (pathPtr = 0, pathLen = 0) => {
-          const path = pathAt(pathPtr >>> 0, pathLen >>> 0);
-          if (path.kind === 'None') return -2;
-          const size = files.size(path.value);
-          return size.ok ? size.value : failure(size.error);
-        },
-        read: (pathPtr = 0, pathLen = 0, offset = 0, dstPtr = 0, dstLen = 0) => {
-          const path = pathAt(pathPtr >>> 0, pathLen >>> 0);
-          const destination = dstPtr >>> 0;
-          const length = dstLen >>> 0;
-          if (path.kind === 'None' || !inMemory(destination, length)) return -2;
-          const data = files.read(path.value, offset >>> 0, length);
-          if (!data.ok) return failure(data.error);
-          view().set(data.value.subarray(0, length), destination);
-          return Math.min(data.value.length, length);
-        },
-      },
-    });
-    const alloc = instance.exports['fwa_alloc'];
-    const call = instance.exports['fwa_call'];
-    if (!isExport(alloc) || !isExport(call)) return { kind: 'Failed', detail: 'the module does not export its functions' };
-
-    const place = (data: Uint8Array): Option<number> => {
-      const address = Number(alloc(data.length)) >>> 0;
-      if (address === 0 || !inMemory(address, data.length)) return none;
-      view().set(data, address);
-      return some(address);
+  let fault: Option<unknown> = none;
+  // A throw from the host is not the plugin's doing: it is kept for the caller, and the plugin is stopped.
+  const hosted =
+    <A extends number[]>(answer: (...args: A) => number) =>
+    (...args: A): number => {
+      if (fault.kind === 'Some') throw STOPPED;
+      try {
+        return answer(...args);
+      } catch (cause) {
+        fault = some(cause);
+        throw STOPPED;
+      }
     };
-    const toolBytes = utf8Encode(tool);
-    const inputBytes = utf8Encode(input);
-    const toolAt = place(toolBytes);
-    const inputAt = place(inputBytes);
-    if (toolAt.kind === 'None' || inputAt.kind === 'None') return { kind: 'Failed', detail: 'the plugin had no room for the call' };
 
-    const result = Number(call(toolAt.value, toolBytes.length, inputAt.value, inputBytes.length)) >>> 0;
-    if (result === 0) return { kind: 'Failed', detail: 'the plugin reported a failure and gave no output' };
-    if (!inMemory(result, 8)) return { kind: 'Failed', detail: 'the plugin returned an address outside its memory' };
-    const header = new DataView(memory.buffer, result, 8);
-    const address = header.getUint32(0, true);
-    const length = header.getUint32(4, true);
-    if (length > limits.outputBytes) return { kind: 'OutputOverLimit' };
-    if (!inMemory(address, length)) return { kind: 'Failed', detail: 'the plugin returned output outside its memory' };
-    const decoded = utf8Decode(view().slice(address, address + length));
-    if (decoded.kind !== 'Text') return { kind: 'Failed', detail: 'the plugin returned output that is not UTF-8' };
-    return { kind: 'Returned', output: decoded.text };
-  } catch (cause) {
-    // A trap, a stack overflow, or a module the host could not link.
-    return { kind: 'Failed', detail: cause instanceof Error ? `${cause.name}: ${cause.message}` : 'the plugin trapped' };
-  }
+  const outcome = ((): PluginRun => {
+    try {
+      const instance = new wasm.Instance(module, {
+        [IMPORT_MODULE]: {
+          memory,
+          size: hosted((pathPtr = 0, pathLen = 0) => {
+            const path = pathAt(pathPtr >>> 0, pathLen >>> 0);
+            if (path.kind === 'None') return -2;
+            const size = files.size(path.value);
+            return size.ok ? size.value : failure(size.error);
+          }),
+          read: hosted((pathPtr = 0, pathLen = 0, offset = 0, dstPtr = 0, dstLen = 0) => {
+            const path = pathAt(pathPtr >>> 0, pathLen >>> 0);
+            const destination = dstPtr >>> 0;
+            const length = dstLen >>> 0;
+            if (path.kind === 'None' || !inMemory(destination, length)) return -2;
+            const data = files.read(path.value, offset >>> 0, length);
+            if (!data.ok) return failure(data.error);
+            view().set(data.value.subarray(0, length), destination);
+            return Math.min(data.value.length, length);
+          }),
+        },
+      });
+      const alloc = instance.exports['fwa_alloc'];
+      const call = instance.exports['fwa_call'];
+      if (!isExport(alloc) || !isExport(call)) return { kind: 'Failed', detail: 'the module does not export its functions' };
+
+      const place = (data: Uint8Array): Option<number> => {
+        const address = Number(alloc(data.length)) >>> 0;
+        if (address === 0 || !inMemory(address, data.length)) return none;
+        view().set(data, address);
+        return some(address);
+      };
+      const toolBytes = utf8Encode(tool);
+      const inputBytes = utf8Encode(input);
+      const toolAt = place(toolBytes);
+      const inputAt = place(inputBytes);
+      if (toolAt.kind === 'None' || inputAt.kind === 'None') return { kind: 'Failed', detail: 'the plugin had no room for the call' };
+
+      const result = Number(call(toolAt.value, toolBytes.length, inputAt.value, inputBytes.length)) >>> 0;
+      if (result === 0) return { kind: 'Failed', detail: 'the plugin reported a failure and gave no output' };
+      if (!inMemory(result, 8)) return { kind: 'Failed', detail: 'the plugin returned an address outside its memory' };
+      const header = new DataView(memory.buffer, result, 8);
+      const address = header.getUint32(0, true);
+      const length = header.getUint32(4, true);
+      if (length > limits.outputBytes) return { kind: 'OutputOverLimit' };
+      if (!inMemory(address, length)) return { kind: 'Failed', detail: 'the plugin returned output outside its memory' };
+      const decoded = utf8Decode(view().slice(address, address + length));
+      if (decoded.kind !== 'Text') return { kind: 'Failed', detail: 'the plugin returned output that is not UTF-8' };
+      return { kind: 'Returned', output: decoded.text };
+    } catch (cause) {
+      // A trap, a stack overflow, or a module the host could not link.
+      return { kind: 'Failed', detail: cause instanceof Error ? `${cause.name}: ${cause.message}` : 'the plugin trapped' };
+    }
+  })();
+  const ended: Option<unknown> = fault;
+  if (ended.kind === 'Some') throw ended.value;
+  return outcome;
 }

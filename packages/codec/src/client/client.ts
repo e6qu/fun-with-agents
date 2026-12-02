@@ -19,8 +19,8 @@ import type {
   WorkflowEvent,
   WorkspacePath,
 } from '@fwa/core';
-import { boolean, bytes, fields, integer, list, oneOf, optional, string, tagged } from './codec.ts';
-import type { Codec } from './codec.ts';
+import { boolean, bytes, fields, integer, list, oneOf, optional, string, tagged } from '../combinators/codec.ts';
+import type { Codec } from '../combinators/codec.ts';
 import {
   actorId,
   agentEvent,
@@ -30,7 +30,7 @@ import {
   priority,
   workflowEvent,
   workspacePath,
-} from './domain.ts';
+} from '../wire/domain.ts';
 
 /**
  * Raised when a frame or a body changes shape, or a request is added. A client

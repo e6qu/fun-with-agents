@@ -192,6 +192,17 @@ test('D5: files are read, created, appended to, cut, renamed and removed in the 
   assert.deepEqual(run(view, ['cat', '/dev/null'], at), { end: EXITED, out: '', err: '' });
 });
 
+test('D5: a rename that fails leaves the file or directory it would have replaced', () => {
+  const { view, put, text } = tree();
+  put('/work/d/f.txt', 'kept\n');
+  const at = { cwd: '/work' };
+  assert.deepEqual(run(view, ['mkdir', 'd/e'], at).end, EXITED);
+  // A directory cannot move inside itself, even onto an empty directory there.
+  assert.match(run(view, ['rename', 'd', 'd/e'], at).err, /rename d:/);
+  assert.equal(run(view, ['stat', 'd/e'], at).out, 'directory 0\n');
+  assert.equal(text('/work/d/f.txt'), 'kept\n');
+});
+
 test('D5: one large read or write by the program is served in pieces and loses nothing', () => {
   const { view, text } = tree();
   const ran = run(view, ['big', '/big.txt', '300000']);

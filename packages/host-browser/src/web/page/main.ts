@@ -9,8 +9,8 @@
 
 import { parseJson } from '@fwa/codec';
 import { Page, message, need } from '@fwa/ui-web/page';
-import { PATHS, fromAgent, toAgent } from '../../messages.ts';
-import type { ToAgent } from '../../messages.ts';
+import { PATHS, fromAgent, toAgent } from '../../messages/messages.ts';
+import type { ToAgent } from '../../messages/messages.ts';
 import { PortApi } from './client-port.ts';
 
 /** How long the sandbox frame is waited for. */

@@ -20,6 +20,7 @@ import {
   fitState,
   hookDecisionState,
   judgeStep,
+  none,
   outcomeOf,
   renderDecisionsReport,
   yesNoThresholdsProblem,
@@ -67,8 +68,9 @@ test('DM5: yes/no is decided only at or beyond its thresholds, and is undecided 
   assert.deepEqual(decideYesNo(p(0.05), T).kind === 'Decided' && decideYesNo(p(0.05), T), { kind: 'Decided', answer: 'No', probability: 0.95, margin: 0.9 });
   assert.equal(decideYesNo(p(0.1), T).kind, 'Decided');
   for (const value of [0.11, 0.5, 0.89]) assert.equal(decideYesNo(p(value), T).kind, 'Undecided', String(value));
-  assert.equal(yesNoThresholdsProblem(T), undefined);
-  assert.match(yesNoThresholdsProblem({ yesAtLeast: p(0.6), noAtMost: p(0.6) }) ?? '', /must be below/, 'no probability may be both yes and no');
+  assert.deepEqual(yesNoThresholdsProblem(T), none);
+  const problem = yesNoThresholdsProblem({ yesAtLeast: p(0.6), noAtMost: p(0.6) });
+  assert.match(problem.kind === 'Some' ? problem.value : '', /must be below/, 'no probability may be both yes and no');
 });
 
 test('DM5: a choice is decided by its top probability and its margin over the next, computed here and not taken from the service', () => {

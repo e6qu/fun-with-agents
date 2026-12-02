@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { Count, EffectId, Millis, ToolName, ToolSource, WorkspacePath, none, some, textPayload } from '@fwa/core';
+import { Count, EffectId, Millis, ToolName, ToolSource, WorkspacePath, jsonPayload, none, some, textPayload } from '@fwa/core';
 import type { ExecRequest, IndexedLanguage, LayerId, ProcessLimits, ToolDescriptor } from '@fwa/core';
 import { generatePrelude } from '@fwa/codemode';
 import { parseJson } from '@fwa/codec';
@@ -361,7 +361,7 @@ test('a program that asks for an index gets it while it waits; one that did not 
         inside = workspace.exec({ ...nested, program: { kind: 'Index', language: 'TypeScript', files: [path('/workspace/open/a.ts')], within: some(waiting) } }, () => undefined).then((result) => {
           order.push('index inside');
           assert.deepEqual(result.end, { kind: 'Exited', code: 0 });
-          workspace.hostReturn(waiting, call.index, 0, { kind: 'Returned', content: textPayload('"done"') });
+          workspace.hostReturn(waiting, call.index, 0, { kind: 'Returned', content: jsonPayload('"done"') });
         });
       },
     )

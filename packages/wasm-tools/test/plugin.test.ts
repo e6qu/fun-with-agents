@@ -87,3 +87,16 @@ test('output over the limit, a trap, an unknown tool and a missing export each f
   const empty = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x02, 0x0f, 0x01, 0x03, 0x66, 0x77, 0x61, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x01]);
   assert.deepEqual(await runPlugin(empty, 'x', '{}', LIMITS, NO_FILES), { kind: 'Refused', refusal: { kind: 'MissingExport', name: 'fwa_alloc' } });
 });
+
+test('a failure of the host while a plugin reads a file reaches the caller and is not the plugin failing (D21)', async () => {
+  const fault = new Error('the store failed');
+  const broken: PluginFiles = {
+    size: () => {
+      throw fault;
+    },
+    read: () => {
+      throw fault;
+    },
+  };
+  await assert.rejects(runPlugin(plugin, 'file_sum', '{"path":"/workspace/data.txt"}', LIMITS, broken), (cause) => cause === fault);
+});

@@ -21,44 +21,23 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isNonEmpty } from '@fwa/core';
 import type { NonEmptyArray } from '@fwa/core';
-import { nodeToolRegistry } from '@fwa/host-node';
-import { CANDIDATE_MANIFEST, candidateChangesCodec, describeConfigError, isProposablePath, parseConfig } from '@fwa/runtime';
+import { CANDIDATE_MANIFEST, candidateChangesCodec, isProposablePath } from '@fwa/runtime';
 import type { CandidateChanges, Config } from '@fwa/runtime';
 import { evaluationVerdictCodec } from '@fwa/self';
 import type { EvaluationVerdict } from '@fwa/self';
 import { parseJson } from '@fwa/codec';
-import { LAYERS, METRICS, decideAcceptance, verdictOf } from '../pure/index.ts';
+import { LAYERS, decideAcceptance, verdictOf } from '../pure/index.ts';
 import type { Layer, Metric, TaskSet } from '../pure/index.ts';
 import type { CommandHost } from './cli.ts';
+import { TASK_SETS, agentEnvironment, chosen, configFile, isolationOf, required, targetOf } from './options.ts';
 import { readResults } from './results.ts';
 import { allArms, runEvaluation } from './run.ts';
-import type { AgentUser, DriverEnvironment, Selection } from './run.ts';
+import type { AgentUser, EvaluationEnd, Selection } from './run.ts';
 import { loadSuite, repositorySuite } from './suite.ts';
 import type { Suite } from './suite.ts';
 
 /** How often a running `proposal` says it is alive, by touching its heartbeat file. */
 export const HEARTBEAT_MS = 5_000;
-
-type Values = { readonly [name: string]: string | boolean | undefined };
-
-function required(values: Values, name: string): string {
-  const value = values[name];
-  if (typeof value !== 'string' || value === '') throw new Error(`--${name} is required`);
-  return value;
-}
-
-function parsedConfig(file: string): { readonly text: string; readonly config: Config } {
-  const text = readFileSync(file, 'utf8');
-  const parsed = parseConfig(text, nodeToolRegistry().descriptors);
-  if (!parsed.ok) throw new Error(`${file}: ${describeConfigError(parsed.error)}`);
-  return { text, config: parsed.value };
-}
-
-function targetOf(text: string): Metric {
-  const target = METRICS.find((metric) => metric === text);
-  if (target === undefined) throw new Error(`--target is one of ${METRICS.join(', ')}`);
-  return target;
-}
 
 /**
  * Writes the verdict, once: a file that is there already is not replaced. A
@@ -80,7 +59,7 @@ export function verdictFromLogs(config: Config, baselineFile: string, candidateF
 /** `verdict --config <file> --baseline <log> --candidate <log> --target <metric> --out <file>` */
 export function verdictCommand(args: readonly string[], command: CommandHost): number {
   const { values } = parseArgs({ args: [...args], options: { config: { type: 'string' }, baseline: { type: 'string' }, candidate: { type: 'string' }, target: { type: 'string' }, out: { type: 'string' } } });
-  const { config } = parsedConfig(required(values, 'config'));
+  const { config } = configFile(required(values, 'config'));
   const baseline = required(values, 'baseline');
   const candidate = required(values, 'candidate');
   const out = required(values, 'out');
@@ -137,17 +116,6 @@ function install(checkout: string): void {
   run(`installing the dependencies of ${checkout}`, 'pnpm', ['install', '--offline', '--frozen-lockfile', '--ignore-scripts', '--ignore-pnpmfile', '--reporter=silent'], checkout);
 }
 
-/**
- * The environment the agent's processes are given in a proposal's evaluation,
- * scripted or live: `PATH` and nothing else. The `Local` evaluator starts this
- * harness with the environment of the session that asked, which on Node holds
- * every secret of the session (24.4), the repository's credential among them;
- * the candidate's driver is a file a proposal may change.
- */
-export function agentEnvironment(harness: { readonly [name: string]: string | undefined }): DriverEnvironment {
-  return { kind: 'Only', variables: { PATH: harness['PATH'] ?? '' } };
-}
-
 export interface ProposalEvaluation {
   readonly command: CommandHost;
   readonly configFile: string;
@@ -162,7 +130,6 @@ export interface ProposalEvaluation {
   readonly changes: string;
   /** An empty directory, this evaluation's own. */
   readonly work: string;
-  readonly verdict: string;
   readonly agentUser: AgentUser;
 }
 
@@ -173,7 +140,7 @@ export interface ProposalEvaluation {
  */
 export async function evaluateProposal(options: ProposalEvaluation): Promise<EvaluationVerdict> {
   const { command } = options;
-  const { text: configText, config } = parsedConfig(options.configFile);
+  const { text: configText, config } = configFile(options.configFile);
   const changes = readChanges(options.changes, options.base, options.commit);
   const suite: Suite = loadSuite(repositorySuite(command.repository));
   const armNames = options.arms === 'all' ? allArms(suite) : options.arms;
@@ -199,26 +166,34 @@ export async function evaluateProposal(options: ProposalEvaluation): Promise<Eva
   ] as const;
   for (const side of sides) {
     command.print(`evaluating the ${side.name}, ${side.commit}`);
-    const end = await runEvaluation({
-      host: command.host,
-      launch: command.launch,
-      driverEnvironment,
-      agentUser: options.agentUser,
-      driverModule: join(side.checkout, 'packages/evals/src/drivers/eval-driver.ts'),
-      replayModule: join(side.checkout, 'packages/evals/src/drivers/replay-driver.ts'),
-      commit: side.commit,
-      harnessCommit,
-      configText,
-      // The acceptance rule asks for the configured count, so nothing else is run.
-      runs: config.evaluation.runs,
-      suite,
-      selection,
-      resultsFile: side.log,
-      workDirectory: join(options.work, `work-${side.name}`),
-      provider: options.provider === 'scripted' ? { kind: 'Scripted' } : { kind: 'Live', access: { environment: command.environment, fetch: command.fetch, providers: command.providers } },
-      now: command.now,
-      progress: command.print,
-    });
+    let end: EvaluationEnd;
+    try {
+      end = await runEvaluation({
+        host: command.host,
+        launch: command.launch,
+        driverEnvironment,
+        agentUser: options.agentUser,
+        driverModule: join(side.checkout, 'packages/evals/src/drivers/eval-driver.ts'),
+        replayModule: join(side.checkout, 'packages/evals/src/drivers/replay-driver.ts'),
+        commit: side.commit,
+        harnessCommit,
+        configText,
+        // The acceptance rule asks for the configured count, so nothing else is run.
+        runs: config.evaluation.runs,
+        suite,
+        selection,
+        resultsFile: side.log,
+        workDirectory: join(options.work, `work-${side.name}`),
+        provider: options.provider === 'scripted' ? { kind: 'Scripted' } : { kind: 'Live', access: { environment: command.environment, fetch: command.fetch, providers: command.providers } },
+        now: command.now,
+        progress: command.print,
+      });
+    } catch (cause) {
+      // What stopped it may come of the candidate's own code, and may name a held-out task (a path, a request file): the
+      // reason goes to the harness's output, which people read, and not into the verdict, which the agent reads (X12).
+      command.print(`the evaluation of the ${side.name} stopped: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return { kind: 'Failed', message: `the evaluation of the ${side.name} stopped before it ended; why is in the harness's output, not here, as it may name a held-out task (X12)` };
+    }
     if (end.kind === 'BudgetExhausted') return { kind: 'Failed', message: `the evaluation of the ${side.name} spent its budget (${end.spent} of ${end.budget} micro-dollars) before it ended` };
   }
   if (!existsSync(logs.base) || readResults(logs.base).length === 0) return { kind: 'Failed', message: 'nothing of the suite was selected' };
@@ -235,18 +210,6 @@ function applyCandidate(changes: CandidateChanges, handed: string, base: string,
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, readFileSync(join(handed, 'files', file.path)));
   }
-}
-
-function chosen<T extends string>(text: string, all: NonEmptyArray<T>, what: string): NonEmptyArray<T> {
-  if (text === 'all') return all;
-  const picked: T[] = [];
-  for (const part of text.split(',')) {
-    const found = all.find((candidate) => candidate === part);
-    if (found === undefined) throw new Error(`${what} "${part}" is not one of ${all.join(', ')}, or "all"`);
-    picked.push(found);
-  }
-  if (!isNonEmpty(picked)) throw new Error(`no ${what} was named`);
-  return picked;
 }
 
 /**
@@ -274,9 +237,7 @@ export async function proposalCommand(args: readonly string[], command: CommandH
   try {
     const provider = required(values, 'provider');
     if (provider !== 'scripted' && provider !== 'live') throw new Error('--provider is "scripted" or "live"');
-    const isolation = required(values, 'isolation');
-    const user = /^user:([a-z_][a-z0-9_-]*)$/.exec(isolation)?.[1];
-    if (isolation !== 'none' && user === undefined) throw new Error('--isolation is "none" or "user:<name>"');
+    const agentUser = isolationOf(required(values, 'isolation'));
     const work = resolve(required(values, 'work'));
     if (existsSync(work)) throw new Error(`the work directory ${work} is there already: every evaluation starts in a new one`);
     const armText = required(values, 'arm');
@@ -286,7 +247,7 @@ export async function proposalCommand(args: readonly string[], command: CommandH
       command,
       configFile: resolve(command.repository, required(values, 'config')),
       provider,
-      sets: chosen<TaskSet>(required(values, 'set'), ['dev', 'held-out'], 'set'),
+      sets: chosen<TaskSet>(required(values, 'set'), TASK_SETS, 'set'),
       layers: chosen<Layer>(required(values, 'layer'), LAYERS, 'layer'),
       arms: armText === 'all' ? 'all' : arms,
       target: targetOf(required(values, 'target')),
@@ -294,8 +255,7 @@ export async function proposalCommand(args: readonly string[], command: CommandH
       commit: required(values, 'commit'),
       changes: resolve(required(values, 'changes')),
       work,
-      verdict: verdictFile,
-      agentUser: user === undefined ? { kind: 'SameUser' } : { kind: 'OtherUser', name: user },
+      agentUser,
     });
   } catch (cause) {
     verdict = { kind: 'Failed', message: cause instanceof Error ? cause.message : String(cause) };

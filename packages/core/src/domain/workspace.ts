@@ -240,6 +240,10 @@ export interface SyncFs {
   readonly makeDirectory: (path: WorkspacePath, mode: number) => SyncFsResult<EntryInfo>;
   /** Removes a file or an empty directory. */
   readonly remove: (path: WorkspacePath) => SyncFsResult<true>;
+  /**
+   * Moves a file or directory, replacing a file or an empty directory of the
+   * same kind at `to` in the same step: if it fails, both are as they were.
+   */
   readonly rename: (from: WorkspacePath, to: WorkspacePath) => SyncFsResult<true>;
   readonly setMode: (path: WorkspacePath, mode: number) => SyncFsResult<true>;
   /** Makes everything written so far durable. */

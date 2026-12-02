@@ -145,6 +145,8 @@ export interface FakeWorkspace {
   readonly kill: Workspace['kill'];
   /** Every program that was started, in order. */
   readonly started: ExecRequest[];
+  /** Resolves once `count` programs have started. */
+  readonly whenStarted: (count: number) => Promise<void>;
   readonly killed: string[];
   /** What the next program ends with. */
   result: ProcessResult | Promise<ProcessResult>;
@@ -155,10 +157,16 @@ export const returned = (json: string): ProcessResult => ({ end: { kind: 'Exited
 /** Reads and lists from a map; programs do not run, they end with `result`. */
 export function fakeWorkspace(initial: { readonly [path: string]: string | Uint8Array }): FakeWorkspace {
   const files = new Map<string, string | Uint8Array>(Object.entries(initial));
+  const waiting: { readonly count: number; readonly resolve: () => void }[] = [];
   const info = (entry: string, kind: EntryInfo['kind'], size: number): EntryInfo => ({ path: path(entry), kind, size, mode: 0o644, mtime: must(Millis.parse(0)), content: { kind: 'NoContent' } });
   const workspace: FakeWorkspace = {
     files,
     started: [],
+    whenStarted: (count) =>
+      new Promise<void>((resolve) => {
+        if (workspace.started.length >= count) resolve();
+        else waiting.push({ count, resolve });
+      }),
     killed: [],
     result: returned('{}'),
     fs: (request) => {
@@ -169,6 +177,7 @@ export function fakeWorkspace(initial: { readonly [path: string]: string | Uint8
         return Promise.resolve({ kind: 'ReadDone', info: info(request.path, 'File', bytes.length), content: octetPayload(bytes), coverage: { kind: 'Whole' } });
       }
       if (request.kind === 'List') {
+        if (files.has(request.path)) return Promise.resolve({ kind: 'FsFailed', error: { kind: 'NotADirectory', path: request.path } });
         const prefix = `${request.path}/`;
         const children = new Map<string, EntryInfo['kind']>();
         for (const file of files.keys()) {
@@ -184,6 +193,10 @@ export function fakeWorkspace(initial: { readonly [path: string]: string | Uint8
     },
     exec: (request) => {
       workspace.started.push(request);
+      for (const waiter of waiting.filter((entry) => entry.count <= workspace.started.length)) {
+        waiting.splice(waiting.indexOf(waiter), 1);
+        waiter.resolve();
+      }
       return Promise.resolve(workspace.result);
     },
     kill: (execution) => {

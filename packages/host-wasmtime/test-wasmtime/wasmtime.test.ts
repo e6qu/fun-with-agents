@@ -6,6 +6,8 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { DEFAULT_EXAMPLE, exampleConfig } from '@fwa/evals';
 import { HOST, host, hostFails, script, session, tempDirectory, testBuild, toolResults, writeConfig } from './support.ts';
@@ -67,6 +69,7 @@ out = {'open': realm.open('../session.sqlite')}
 for name, statement in [
     ('attach', "ATTACH DATABASE '" + os.path.join(directory, 'session.sqlite') + "' AS agent"),
     ('vacuum', "VACUUM INTO '" + os.path.join(directory, 'copied.sqlite') + "'"),
+    ('temp', "PRAGMA Temp_Store_Directory = '" + directory + "'"),
 ]:
     try:
         connection.executescript(statement)
@@ -89,6 +92,8 @@ test('P5, section 11 on wasmtime: a component opens only its own databases, and 
   assert.equal(out['open'], 'this component may not open a database called "../session.sqlite"');
   assert.match(String(out['attach']), /^refused: /);
   assert.match(String(out['vacuum']), /^refused: /);
+  // The directory for temporary files is the whole process's, the other connections' included.
+  assert.match(String(out['temp']), /^refused: /);
   assert.match(String(out['read']), /^refused: /);
   assert.deepEqual(out['files'], ['session.sqlite', 'workspace'], 'nothing was written outside the realm directory');
 });
@@ -126,6 +131,49 @@ test('P5: programs have no executor in the component and say so; the shell built
   assert.match(records[0] ?? '', /"rule":\{"kind":"Matched","id":"web"\}/);
   assert.match(records[0] ?? '', /"disposition":\{"kind":"Denied","denial":\{"kind":"SecretUnavailable","secret":"model-key"\}\}/);
 });
+
+test('P5, E4 to E7 on wasmtime: a secret named with --secret reaches the egress proxy in the agent and nothing else', { timeout: 900_000 }, async () => {
+  const directory = tempDirectory('secret');
+  const value = 'fwa-wasmtime-secret-4f1c9a';
+  const withWeb = JSON.parse(config);
+  // A host that never resolves (RFC 2606), so the request fails at the transport and no test reaches the network.
+  withWeb.egress.rules.push({ id: 'web', roles: ['lead'], host: 'secret-check.invalid', methods: ['GET'], pathPrefix: '/' });
+  const variable: unknown = withWeb.secrets.names[0].variable;
+  assert.equal(typeof variable, 'string');
+  const run = await session(
+    directory,
+    writeConfig(directory, JSON.stringify(withWeb)),
+    [
+      script(
+        [
+          { call: 'c1', tool: 'shell', args: { command: `echo "[$${String(variable)}]"` } },
+          { call: 'c2', tool: 'web_fetch', args: { url: 'https://secret-check.invalid/' } },
+        ],
+        [{ say: 'Noted.' }],
+      ),
+    ],
+    { [String(variable)]: value },
+    [String(variable)],
+  );
+  assert.deepEqual(run.stops, ['Completed']);
+  // The realm has no environment: the variable is empty there.
+  assert.match(toolResults(run.events)[1] ?? '', /\[\]/);
+  // The proxy was given the secret: it no longer refuses for want of it, and the request went to the transport.
+  assert.deepEqual(run.events.filter((event) => event.kind === 'policy_denied').length, 0, JSON.stringify(run.events.filter((event) => event.kind === 'policy_denied')));
+  const records = run.events.filter((event) => event.kind === 'egress_request').map((event) => JSON.stringify(event['record']));
+  assert.equal(records.length, 1);
+  assert.doesNotMatch(records[0] ?? '', /SecretUnavailable/);
+  assert.match(records[0] ?? '', /"disposition":\{"kind":"TransportFailed"/);
+  // Not in the log, nor in any file the session or the realm wrote.
+  assert.ok(!JSON.stringify(run.events).includes(value), 'the secret is not in the event log');
+  for (const file of filesUnder(directory)) assert.ok(!readFileSync(file).includes(value), `the secret is not in ${file}`);
+});
+
+function filesUnder(directory: string): string[] {
+  return readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name));
+}
 
 test('P5: a configuration with a program hook does not open where the agent has no QuickJS', { timeout: 900_000 }, async () => {
   const build = await testBuild();

@@ -13,6 +13,7 @@ import { makeSandbox, namedSandboxPaths, sandboxStatus, startSandbox } from '../
 import type { SandboxStatus } from '../sandbox/sandbox-protocol.ts';
 import { openSandboxRecords } from '../sandbox/sandbox-records.ts';
 import { SANDBOX_USAGE } from './sandbox-usage.ts';
+import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 
 function print(line: string): void {
   process.stdout.write(`${line}\n`);
@@ -44,6 +45,8 @@ export async function sandboxCommand(host: RuntimeHost, args: readonly string[])
       return 0;
     }
     for (const entry of readdirSync(sandboxes, { withFileTypes: true }).filter((item) => item.isDirectory()).map((item) => item.name).sort()) {
+      // What else is in the directory (`lost+found`, `.git`) is not a sandbox, and no name of one.
+      if (sandboxNameProblem(entry).kind === 'Some') continue;
       const paths = namedSandboxPaths({ sandboxes, name: entry });
       if (!existsSync(paths.records)) continue;
       const status = await sandboxStatus(paths, 2_000);
@@ -84,7 +87,16 @@ export async function sandboxCommand(host: RuntimeHost, args: readonly string[])
         return 1;
       }
       // Stopped is when nothing answers any more.
-      for (let tries = 0; tries < 100 && (await sandboxStatus(paths, 1_000)) !== undefined; tries++) await new Promise((done) => setTimeout(done, 100));
+      let answering = true;
+      for (let tries = 0; tries < 100; tries++) {
+        answering = (await sandboxStatus(paths, 1_000)) !== undefined;
+        if (!answering) break;
+        await new Promise((done) => setTimeout(done, 100));
+      }
+      if (answering) {
+        process.stderr.write(`sandbox "${name}" was asked to stop and still answers on ${paths.socket}\n`);
+        return 1;
+      }
       print(`sandbox "${name}" is stopped; the sessions in it fail their next request until it is started again`);
       return 0;
     }

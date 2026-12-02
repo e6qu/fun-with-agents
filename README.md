@@ -35,19 +35,21 @@ Inside a package, `src/` holds `index.ts` and one directory per concern:
 | Package | Directories of `src/` |
 |---|---|
 | `core` | `base` (brands, results, hashes, shapes), `agent` (events, state, `step`, `apply`, context), `control` (policy, bounds, loop checks, hooks), `delegation` (briefs, the judge, workflows, the directory), `domain` (types of the workspace, egress, tools, parameters) |
-| `runtime` | `session`, `client`, `realm`, `config`, `ports`, `store`, `improve`, `evaluation`, `conformance` (a suite per port, for every host) |
+| `codec` | `combinators` (the codec type and its combinators), `wire` (the codecs of the domain types, exported as `wire`), `client` (the client protocol), `json-schema` (writing and reading JSON Schema) |
+| `codemode` | `stubs` (the typed `.d.ts` stubs), `prelude` (the `tools` object a program is given) |
+| `runtime` | `session`, `client`, `realm`, `config`, `ports`, `store`, `improve`, `evaluation`, `decisions` (the decision service's adapter, section 27), `conformance` (a suite for each port that has one, for every host) |
 | `tools` | `registry`, `workspace`, `agents`, `facts`, `git` |
 | `workspace-core` | `paths`, `content`, `layers`, `shell` |
 | `workspace-host` | `fs`, `shell`, `realm` |
 | `host-node` | `cli`, `session`, `realm`, `hosts`, `sandbox` (named sandboxes and their process), `server`, `websocket`, `testing`, `evaluation` |
-| `host-browser` | `node` (the server and the build), `web` (what runs in the browser) |
+| `host-browser` | `node` (the server and the build), `web` (what runs in the browser), `messages` (what the page, the Workers and the frame say to each other) |
 | `host-cloudflare` | `agent` (the agent object), `workspace` (the facet), `egress` (the egress Worker), `store` (the journaled block store, the object's databases), `platform` (the platform's shapes), `bundle` (the build and local workerd) |
 | `host-wasmtime` | `guest` (what runs inside the components), `components` (the build); and `host/` beside `src/` for the Python host, `wit/` for the world |
 | `egress` | `pure`, `proxy`, `relay` |
 | `ext` | `extensions`, `hooks`, `mcp` |
 | `self` | `manifest`, `protected-paths`, `proposal`, `review` |
 | `python` | `runtime`, `install` |
-| `wasm-tools` | `quickjs`, `plugin`, `wasi` |
+| `wasm-tools` | `quickjs`, `plugin`, `wasi`, `wasm-api` (the WebAssembly API and the binary reader they share) |
 | `facts` | `pure`, `indexers`, `store` |
 | `evals` | `scripted`, `fixtures`, `drivers`; and `protected/` beside `src/` for the harness, graders and tasks |
 | `ui-web` | `pure`, `dom` |

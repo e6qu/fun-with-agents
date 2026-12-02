@@ -52,7 +52,8 @@ export function gatedEgress(inner: Pick<EgressProxy, 'request' | 'fetchFor'>, ga
     const entry = await gate({ caller: sent.caller, role: sent.role, method: sent.method, url: sent.url });
     if (entry.kind === 'Refused') return { kind: 'Denied', ...refusedByHook(sent, entry.hook, entry.reason) };
     const outcome = await inner.request(sent, signal);
-    // A request the proxy refused was not sent, and has no status to tell (as for `web_fetch`).
+    // A request the proxy refused has no `AfterEgress`, as for `web_fetch` (26.3), even when a hop of it was sent
+    // before the refusal (a redirect off the rules, a body over the limit): its records say what went out.
     if (outcome.kind === 'Responded') await entry.after(outcome.response.status);
     else if (outcome.kind === 'TransportFailed') await entry.after(0);
     return outcome;
@@ -79,6 +80,7 @@ export function gatedEgress(inner: Pick<EgressProxy, 'request' | 'fetchFor'>, ga
         if (cause instanceof EgressTransportError) await entry.after(0);
         throw cause;
       }
+      // A streamed body that later goes over the limit is refused after this: its status was handed on first.
       await entry.after(response.status);
       return response;
     };

@@ -139,7 +139,7 @@ function checkHook(hook: DecisionHookConfig): readonly string[] {
   }
   if ((hook.onYes.kind === 'Deny' ? hook.onYes.reason : hook.onYes.text).trim() === '') problems.push(`${at}: onYes has no text for the model`);
   const thresholds = yesNoThresholdsProblem(hook.thresholds);
-  if (thresholds !== undefined) problems.push(`${at}: thresholds: ${thresholds}`);
+  if (thresholds.kind === 'Some') problems.push(`${at}: thresholds: ${thresholds.value}`);
   return problems;
 }
 
@@ -210,7 +210,7 @@ export function checkDecisions(config: Config): readonly string[] {
   for (const hook of decisionHooks) problems.push(...checkHook(hook));
   if (decideFirst.kind === 'On') {
     const thresholds = yesNoThresholdsProblem(decideFirstThresholds(decideFirst));
-    if (thresholds !== undefined) problems.push(`acceptanceJudge.decideFirst: failAtMost (${decideFirst.failAtMost}) must be below passAtLeast (${decideFirst.passAtLeast})`);
+    if (thresholds.kind === 'Some') problems.push(`acceptanceJudge.decideFirst: failAtMost (${decideFirst.failAtMost}) must be below passAtLeast (${decideFirst.passAtLeast})`);
   }
   // 24.4: with "local-key" the request would leave from the page itself, to a service not known to accept one from a browser.
   if (config.browser.kind === 'Browser' && config.browser.modelAccess.kind === 'local-key') {

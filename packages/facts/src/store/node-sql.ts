@@ -78,11 +78,21 @@ class NodeStore implements NodeSqlStore {
  */
 export function openNodeSqlStore(filePath: string): Result<NodeSqlStore, SqlOpenError> {
   if (isInMemory(filePath)) return err({ kind: 'InMemoryNotAllowed', path: filePath });
+  const failed = (cause: unknown): Result<NodeSqlStore, SqlOpenError> =>
+    err({ kind: 'OpenFailed', path: filePath, message: cause instanceof Error ? cause.message : String(cause) });
+  let database: DatabaseSync;
   try {
-    const database = new DatabaseSync(filePath);
-    database.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
-    return ok(new NodeStore(database));
+    database = new DatabaseSync(filePath);
   } catch (cause) {
-    return err({ kind: 'OpenFailed', path: filePath, message: cause instanceof Error ? cause.message : 'the database could not be opened' });
+    return failed(cause);
   }
+  try {
+    database.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
+  } catch (cause) {
+    // SQLite opens a file lazily, so a file that is not a database is found
+    // here, after the handle exists: release it before reporting.
+    database.close();
+    return failed(cause);
+  }
+  return ok(new NodeStore(database));
 }

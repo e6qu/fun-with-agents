@@ -18,8 +18,8 @@ import { RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, parseSessionConfig } 
 import { ClientService, NoticeFanout, RealmClient, sqlStore } from '@fwa/runtime';
 import type { Config, ModelProvider, OpenedRealm, Session, StartRealm, Telemetry, Timers, Workspace } from '@fwa/runtime';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
-import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPath } from '../messages.ts';
-import type { FromAgent, RealmInit, ToAgent } from '../messages.ts';
+import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPath } from '../messages/messages.ts';
+import type { FromAgent, RealmInit, ToAgent } from '../messages/messages.ts';
 import { serveClient } from './client-serve.ts';
 import { RELAY_TOKEN_NAME, appOriginSecrets, readSecret, writeSecret } from './secrets.ts';
 import { factStore, openSqlitePool, storeConnection } from './sqlite.ts';
@@ -124,9 +124,12 @@ function browserTransport(): Transport {
   };
 }
 
-function egressFor(config: Config, browser: BrowserConfig, relayToken: string): (initialUsage: EgressUsageSnapshot) => EgressProxy {
+async function egressFor(config: Config, browser: BrowserConfig): Promise<(initialUsage: EgressUsageSnapshot) => EgressProxy> {
   if (browser.modelAccess.kind === 'relay') {
     const relay = browser.modelAccess.origin;
+    const relayToken = await readSecret(RELAY_TOKEN_NAME);
+    // It was asked for and kept before this is called: a token that is gone again is a fault, not an empty token.
+    if (relayToken === undefined) throw new Error('the relay token was given, and the app origin no longer holds it');
     return (initialUsage) => relayEgressProxy({ relay, token: () => relayToken, fetch: (input, init) => fetch(input, init), parameters: config.egress, initialUsage });
   }
   return (initialUsage) => createEgressProxy({ parameters: config.egress, secrets: appOriginSecrets(config.secrets.names), transport: browserTransport(), initialUsage });
@@ -143,9 +146,8 @@ function realmStarter(control: Port, config: Config, diagnostics: (text: string)
       diagnostics('the sandbox frame sent a message that does not parse');
       return;
     }
-    const end = ended.get(parsed.value.generation);
-    ended.delete(parsed.value.generation);
-    if (end !== undefined) end(parsed.value.detail);
+    // Each realm's `end` takes itself out of `ended`.
+    ended.get(parsed.value.generation)?.(parsed.value.detail);
   };
   return (events) => {
     generation += 1;
@@ -155,6 +157,7 @@ function realmStarter(control: Port, config: Config, diagnostics: (text: string)
     const end = (detail: string): void => {
       if (over) return;
       over = true;
+      ended.delete(mine);
       channel.port1.close();
       events.ended(detail);
     };
@@ -215,7 +218,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   // What a person has to give once: the relay's token, or the keys themselves.
   const needed = browser.modelAccess.kind === 'relay' ? [RELAY_TOKEN_NAME] : config.secrets.names.map((name) => name.variable);
   await ensureSecrets(needed, inbox);
-  const relayToken = browser.modelAccess.kind === 'relay' ? ((await readSecret(RELAY_TOKEN_NAME)) ?? '') : '';
+  const egress = await egressFor(config, browser);
 
   const pool = await openSqlitePool({ wasm: await ownBytes(PATHS.sqliteWasm), name: 'fwa-agent', files: 6, diagnostics });
   const store = sqlStore(storeConnection(pool.open('session.sqlite')), 'session.sqlite');
@@ -244,7 +247,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     self: { identity: self_.identity, packages: self_.packages, sources: self_.sources, design: self_.design },
     store,
     facts,
-    egress: egressFor(config, browser, relayToken),
+    egress,
     profile: RUN_TIME_PROFILE,
     quickjs: some(await compileQuickJs(quickjsWasm)),
     pyodideLock,
@@ -262,7 +265,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   });
 
   const service = new ClientService(opened.session, fanout, { followQueueLimit: boot.followQueue, sandbox: { kind: 'Own' } });
-  const call = serveClient(service, (id, reply) => post({ kind: 'Reply', id, reply }));
+  const call = serveClient(service, (id, reply) => post({ kind: 'Reply', id, reply }), diagnostics);
   options.opened(opened.session, opened.workspace);
   return (message) => {
     if (message.kind === 'Call') call(message.id, message.call);
@@ -273,6 +276,9 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
 export function startAgent(options: AgentOptions): void {
   const inbox = new Inbox();
   let serve: ((message: ToAgent) => void) | undefined;
+  // Calls that come before the session is open. After this Worker was started again, the page's views
+  // follow again on a timer of their own (A4), which can be before it is open: they are answered once it is.
+  let early: ToAgent[] | undefined = [];
   self.addEventListener('message', (event) => {
     const parsed = typeof event.data === 'string' ? parseJson(toAgent, event.data) : undefined;
     if (parsed === undefined || !parsed.ok) {
@@ -281,12 +287,20 @@ export function startAgent(options: AgentOptions): void {
     }
     if (inbox.deliver(parsed.value, event.ports)) return;
     if (serve !== undefined) serve(parsed.value);
+    else if (early !== undefined && parsed.value.kind === 'Call') early.push(parsed.value);
   });
   run(options, inbox).then(
     (serving) => {
       serve = serving;
+      const held = early ?? [];
+      early = undefined;
+      for (const message of held) serving(message);
       post({ kind: 'Ready' });
     },
-    (cause: unknown) => post({ kind: 'Refused', detail: cause instanceof Error ? cause.message : String(cause) }),
+    (cause: unknown) => {
+      // The page shows why in place of the views, and starts nothing again: what they asked is not answered.
+      early = undefined;
+      post({ kind: 'Refused', detail: cause instanceof Error ? cause.message : String(cause) });
+    },
   );
 }

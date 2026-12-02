@@ -8,9 +8,12 @@ name: protected paths
 # by changing any of them. Nothing from the pull request is checked out or run:
 # the script reads only the names of the files it changes, from the host's API.
 # That is also why this job may hold the permission to label.
+#
+# `edited` is among the triggers because moving a pull request to another base
+# branch is an edit: the verdict must then be that branch's, not the old one's.
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -21,8 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # With no `ref`, this is the base branch.
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26
       # No install step: the script uses nothing outside the repository and Node.

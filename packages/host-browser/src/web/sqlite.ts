@@ -17,7 +17,7 @@ import type { SqlStore } from '@fwa/facts';
 import { sqliteTransactions } from '@fwa/runtime';
 import type { SqlConnection } from '@fwa/runtime';
 import type { BlockStore, SqlRow, SqlValue, Statement, TransactionEnd } from '@fwa/workspace-host';
-import { SQLITE_WASM } from '../messages.ts';
+import { SQLITE_WASM } from '../messages/messages.ts';
 
 /** How long a new Worker waits for the files of the one it replaces, in all. */
 const HANDLE_WAIT_MS = 6000;
@@ -34,8 +34,6 @@ export interface SqlitePoolOptions {
 }
 
 export interface SqlitePool {
-  /** Whether a database of this name was there before this call. */
-  readonly exists: (name: string) => boolean;
   /** Opens, or creates, the database of this name. */
   readonly open: (name: string) => Database;
 }
@@ -69,7 +67,6 @@ export async function openSqlitePool(options: SqlitePoolOptions): Promise<Sqlite
       const pool = await sqlite3.installOpfsSAHPoolVfs(install);
       await pool.reserveMinimumCapacity(options.files);
       return {
-        exists: (name) => pool.getFileNames().includes(databasePath(name)),
         open: (name) => {
           const db = new pool.OpfsSAHPoolDb(databasePath(name));
           // The pool has no shared memory for a write-ahead log; the rollback journal is synchronised at each commit.

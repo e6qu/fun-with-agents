@@ -354,7 +354,6 @@ export class WorkspaceFs {
    * other request is not one of these and throws.
    */
   handleShared(request: FsRequest): SharedTreeReply {
-    let undone: SharedTreeReply['undone'] = { paths: [], total: 0 };
     const reply = this.once(request, () => {
       switch (request.kind) {
         case 'Snapshot':
@@ -362,13 +361,16 @@ export class WorkspaceFs {
         case 'Rewind': {
           const done = this.rewindShared(request.layer, request.to);
           if (!done.ok) return done;
-          undone = done.value.undone;
+          // Kept in the transaction that does the rewind, as its reply is.
+          this.rememberUndone(request.key, done.value.undone);
           return ok(done.value.reply);
         }
         default:
           throw new Error(`${request.kind} is not an operation on a shared working tree`);
       }
     });
+    // Read back whether the rewind was done now or asked again: either way it is what the rewind changed.
+    const undone = request.kind === 'Rewind' && reply.kind === 'Rewound' ? this.undoneBy(request.key) : { paths: [], total: 0 };
     return { reply, undone };
   }
 
@@ -655,6 +657,22 @@ export class WorkspaceFs {
       default:
         throw corrupt(`the stored reply to "${key}" has kind "${kind}"`);
     }
+  }
+
+  private rememberUndone(key: string, undone: SharedTreeReply['undone']): void {
+    this.sql('INSERT INTO shared_rewinds (key, total) VALUES (?, ?)').run([key, undone.total]);
+    const insert = this.sql('INSERT INTO shared_rewind_paths (key, seq, path) VALUES (?, ?, ?)');
+    undone.paths.forEach((path, seq) => insert.run([key, seq, path]));
+  }
+
+  private undoneBy(key: string): SharedTreeReply['undone'] {
+    const row = this.sql('SELECT total FROM shared_rewinds WHERE key = ?').get([key]);
+    if (row.kind === 'None') throw new Error(`the rewind under key "${key}" was not one of a shared working tree`);
+    const total = intAt(row.value, 0);
+    const paths = this.sql('SELECT path FROM shared_rewind_paths WHERE key = ? ORDER BY seq')
+      .all([key])
+      .map((path) => pathAt(path, 0));
+    return { paths, total };
   }
 
   private remember(key: string, reply: FsReply): void {

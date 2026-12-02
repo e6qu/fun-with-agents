@@ -4,8 +4,11 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Count, EffectId, Millis, WorkspacePath } from '@fwa/core';
+import type { ExecRequest, Result } from '@fwa/core';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
-import { open, settled, tempDirectory, toolResults } from './support.ts';
+import { mainState, open, settled, tempDirectory, toolResults } from './support.ts';
+import type { Opened } from './support.ts';
 
 const config = exampleConfig(DEFAULT_EXAMPLE);
 const file = (path: string) => ({ kind: 'File', path });
@@ -190,6 +193,27 @@ test('an indexer that runs into an executor limit is a typed failure and leaves 
   }
 });
 
+function must<T>(result: Result<T, unknown>): T {
+  if (!result.ok) throw new Error('a test value did not parse');
+  return result.value;
+}
+
+/** Runs a program of no consequence in the session's realm, with no deadline: it ends after every program started before it. */
+async function afterRunningPrograms(opened: Opened): Promise<void> {
+  const count = (value: number) => must(Count.parse(value));
+  const request: ExecRequest = {
+    execution: must(EffectId.parse('test-after-running-programs')),
+    layer: mainState(opened).layer,
+    cwd: must(WorkspacePath.parse('/workspace')),
+    program: { kind: 'JavaScript', code: 'return 1;' },
+    limits: { wallMs: count(60_000), memoryBytes: count(64 * 1024 * 1024), outputBytes: count(1024), hostCalls: count(0) },
+    seed: { time: must(Millis.parse(0)), random: 0 },
+    access: { readable: [must(WorkspacePath.parse('/workspace'))], writable: [] },
+  };
+  const ran = await opened.workspace.exec(request, () => undefined);
+  assert.equal(ran.end.kind, 'Exited', 'the program after the indexer ran');
+}
+
 test('an indexer still running when its call is given up on records nothing afterwards (K4)', async () => {
   const directory = tempDirectory('indexing-deadline');
   const hurried = JSON.parse(config);
@@ -211,8 +235,8 @@ test('an indexer still running when its call is given up on records nothing afte
     opened.session.send('Index a.ts.', 'Next');
     await settled(opened);
     assert.match(toolResults(script.requests[2]!.items).at(-1)!, /^Error: outcome unknown/);
-    // The run in the sandbox ends on its own a little later. What it found is not used.
-    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    // The run in the sandbox ends a little later. Programs run one at a time, so one started now ends after it.
+    await afterRunningPrograms(opened);
     opened.session.send('Was anything recorded?', 'Next');
     await settled(opened);
     assert.deepEqual(parsed(toolResults(script.requests[4]!.items).at(-1)), { kind: 'Complete', rows: [] });

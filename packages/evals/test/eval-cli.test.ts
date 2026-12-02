@@ -62,7 +62,7 @@ test('17.1 to 17.3: the commands run part of the starter suite with its scripted
   assert.deepEqual(summary.value.tasks, [{ task: 'cost-one-word', arm: 'baseline', runs: 1, solved: 1, failed: [] }]);
   const before = readFileSync(results, 'utf8');
   await assert.rejects(main(['summary', '--results', results, '--out', results], commands().command), /--out names the result log itself: a result log is only ever added to/);
-  await assert.rejects(main(['summary', '--results', results, '--out', join(directory, '.', 'results.jsonl')], commands().command), /a result log is only ever added to/);
+  await assert.rejects(main(['summary', '--results', results, '--out', `${directory}/./results.jsonl`], commands().command), /a result log is only ever added to/);
   assert.equal(readFileSync(results, 'utf8'), before);
 
   // Compare: one scripted run of each is too few, and nothing improved. Rejected, with every reason, and the note.
@@ -111,7 +111,7 @@ test('17.2, principle 3: every option of a run is required, and a live run witho
   const directory = tempDirectory('eval-usage');
   const results = join(directory, 'results.jsonl');
   const work = join(directory, 'work');
-  const refused = (changes: { readonly [name: string]: string }, environment: CommandHost['environment'] = {}): Promise<number> => main(['run', ...runOptions(results, work, changes)], commands(environment).command);
+  const refused = (changes: { readonly [name: string]: string }, environment: CommandHost['environment'] = { PATH: '/usr/bin:/bin' }): Promise<number> => main(['run', ...runOptions(results, work, changes)], commands(environment).command);
 
   await assert.rejects(main([], commands().command), /usage: <run \| compare \| report \| summary \| verdict \| proposal>/);
   await assert.rejects(main(['delete'], commands().command), /usage: /);
@@ -128,11 +128,13 @@ test('17.2, principle 3: every option of a run is required, and a live run witho
 
   // No key here: the live path is complete, and says what it is missing.
   await assert.rejects(refused({ provider: 'live' }), /a live evaluation needs the evaluation credential: ANTHROPIC_API_KEY is not set/);
-  await assert.rejects(refused({ provider: 'live', config: join(repository, 'examples/config.openai.json') }, { ANTHROPIC_API_KEY: 'x' }), /OPENAI_API_KEY is not set/);
+  await assert.rejects(refused({ provider: 'live', config: join(repository, 'examples/config.openai.json') }, { PATH: '/usr/bin:/bin', ANTHROPIC_API_KEY: 'x' }), /OPENAI_API_KEY is not set/);
+  // The agent's process is given the harness's PATH and nothing else: without one there is nothing to give, and nothing is made up.
+  await assert.rejects(refused({ provider: 'live' }, { ANTHROPIC_API_KEY: 'x' }), /PATH is not set/);
   assert.throws(() => readFileSync(results), /ENOENT/, 'nothing was recorded');
 });
 
-test('17.2: the result log is append-only by construction: one function of the harness writes it, and it only appends', () => {
+test('17.2: in the harness\'s source, only results.ts writes to the result log, and only by appending; nothing removes, shortens or replaces a file', () => {
   const harness = join(repository, 'packages/evals/protected/harness');
   const sources = readdirSync(harness).map((name) => ({ name, text: readFileSync(join(harness, name), 'utf8') }));
   assert.ok(sources.length >= 9);

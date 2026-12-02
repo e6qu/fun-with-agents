@@ -261,11 +261,38 @@ export class RealmClient implements Workspace {
   }
 
   hostReturn(execution: ExecRequest['execution'], index: number, order: number, result: HostCallResult): void {
-    void this.request({ kind: 'HostReturn', execution, index, order, result }, () => undefined).catch(() => undefined);
+    this.tellRunning({ kind: 'HostReturn', execution, index, order, result });
   }
 
   kill(execution: ExecRequest['execution']): void {
-    void this.request({ kind: 'Kill', execution }, () => undefined).catch(() => undefined);
+    this.tellRunning({ kind: 'Kill', execution });
+  }
+
+  /**
+   * Tells the realm about a program it runs. It never starts a realm: one that has ended, or never started,
+   * runs no program, so there is no one to tell. Anything but `Done` is reported, as nobody waits for the answer.
+   */
+  private tellRunning(body: Extract<RealmRequestBody, { kind: 'HostReturn' | 'Kill' }>): void {
+    const report = (detail: string): void => this.options.diagnostics(`workspace: ${body.kind} for ${body.execution}: ${detail}\n`);
+    this.realm
+      .then(
+        async (realm) => {
+          if (!realm.alive) return;
+          const id = this.nextId++;
+          try {
+            const reply = await new Promise<RealmMessageBody>((resolve, reject) => {
+              realm.waiting.set(id, { settle: resolve, fail: reject, hostCall: () => undefined, started: () => undefined });
+              realm.link.send(realmRequest.encode({ id, body }));
+            });
+            if (reply.kind !== 'Done') report(reply.kind === 'Fault' ? reply.detail : `unexpected reply ${reply.kind}`);
+          } catch (cause) {
+            // The realm ended before it answered: the program ended with it.
+            if (realm.alive) report(cause instanceof Error ? cause.message : 'the request failed');
+          }
+        },
+        () => undefined,
+      )
+      .catch((cause: unknown) => report(cause instanceof Error ? cause.message : 'the request failed'));
   }
 
   /**

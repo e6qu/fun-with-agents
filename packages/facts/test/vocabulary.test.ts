@@ -11,7 +11,6 @@ import {
   NODE_KINDS,
   nodeKey,
   parseSearchText,
-  parseTriple,
   PredicateName,
   QueryCursor,
   registerPredicate,
@@ -64,7 +63,6 @@ test('the seed vocabulary holds the predicates of design 22.3, in order, then th
 test('a triple that conforms to the vocabulary parses', () => {
   const triple = must(checkTriple(seedVocabulary, file('/src/a.ts'), pred('imports'), file('/src/b.ts')));
   assert.deepEqual(triple, { subject: file('/src/a.ts'), predicate: pred('imports'), object: file('/src/b.ts') });
-  assert.equal(parseTriple, checkTriple);
 });
 
 test('an unregistered predicate is a typed parse error', () => {

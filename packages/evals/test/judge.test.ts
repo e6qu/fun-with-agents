@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ActorId } from '@fwa/core';
-import type { ModelRequest } from '@fwa/core';
+import { join } from 'node:path';
+import { ActorId, usageCost } from '@fwa/core';
+import type { ModelRequest, ModelUsage } from '@fwa/core';
+import { openSqliteStore } from '@fwa/host-node';
+import { recordedUsage } from '@fwa/runtime';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProviderByAgent } from '../src/index.ts';
 import { open, settled, tempDirectory, text } from './support.ts';
 
@@ -90,6 +93,37 @@ test('M4, MA12: a judged check is put to the judging role with the files the tas
   } finally {
     await opened.workspace.terminate();
   }
+});
+
+test('E9, MA12: the usage a reopened session continues from counts the judge’s answer against the judging role, at its model’s rates', async () => {
+  const scripted = scripts(() => 'VERDICT: PASS\nThe docstring says what it returns.');
+  const directory = tempDirectory('judge-usage');
+  const opened = await open(directory, config, scripted.provider);
+  try {
+    opened.session.send('Add a documented greeting function, using a subagent.', 'Next');
+    await settled(opened, 90_000);
+  } finally {
+    await opened.workspace.terminate();
+  }
+  const roles = opened.config.roles;
+  const pricing = (name: string) => roles.find((role) => role.name === name)!.model.pricing;
+  const answers = (agent: string, kind: 'assistant_message' | 'judge_message') => {
+    const id = ActorId.parse(agent);
+    assert.ok(id.ok);
+    return opened.session.read(id.value, 0, Number.MAX_SAFE_INTEGER).flatMap((event) => (event.kind === kind ? [event.message.usage] : []));
+  };
+  const cost = (usages: readonly ModelUsage[], name: string) => usages.reduce((sum, usage) => sum + usageCost(usage, pricing(name)), 0);
+  const judged = answers('main.1', 'judge_message');
+  assert.equal(judged.length, 1);
+  const judgeRole = opened.config.acceptanceJudge.role;
+
+  const rebuilt = recordedUsage(openSqliteStore(join(directory, 'session.sqlite')), opened.config);
+  const spendOf = (name: string) => rebuilt.perRole.find((entry) => entry.role === name)?.usage.spend;
+  // The session charged the judge's answer to the judging role when it was given (MA12); so does the rebuilt usage.
+  assert.equal(spendOf(judgeRole), cost(judged, judgeRole));
+  assert.equal(spendOf('lead'), cost(answers('main', 'assistant_message'), 'lead'));
+  assert.equal(spendOf('implementer'), cost(answers('main.1', 'assistant_message'), 'implementer'));
+  assert.equal(rebuilt.session.spend, rebuilt.perRole.reduce((sum, entry) => sum + entry.usage.spend, 0));
 });
 
 test('M4, MA12: a failed verdict fails the task, and the judge’s reasons reach the parent', async () => {

@@ -16,6 +16,7 @@ import { chmodSync, existsSync, rmSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import type { Socket } from 'node:net';
 import process from 'node:process';
+import { DatabaseSync } from 'node:sqlite';
 import { EffectId, none, some } from '@fwa/core';
 import type { ExecRequest, FsRequest, LayerId, Option } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
@@ -38,7 +39,10 @@ import type { Member } from './sandbox-records.ts';
 interface Connection {
   readonly socket: Socket;
   member: Option<Member>;
+  /** Whether frames may still be sent to it. */
   open: boolean;
+  /** Whether what the session held has been let go: its programs stopped, its turn at the mounts given up. Once. */
+  left: boolean;
 }
 
 /** A request the realm has not answered yet, and whom the answer is for. */
@@ -75,6 +79,26 @@ type RealmState =
   | { readonly kind: 'Starting'; readonly ready: Promise<Realm> }
   | { readonly kind: 'Running'; readonly realm: Realm };
 
+/**
+ * Takes the sandbox's process lock, or throws when another process holds it.
+ * Taken before the socket is probed and replaced: with a probe alone, two
+ * processes started together could both find nothing there, and the second
+ * would unlink the first's socket and serve the same database beside it. The
+ * system lets go of the lock when the process ends, however it ends.
+ */
+function takeProcessLock(file: string, name: string): DatabaseSync {
+  const lock = new DatabaseSync(file);
+  try {
+    // In exclusive locking mode SQLite keeps the lock this transaction takes until the connection closes.
+    lock.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;');
+  } catch (cause) {
+    lock.close();
+    if (cause instanceof Error && cause.message.includes('database is locked')) throw new Error(`sandbox "${name}" already has a process: it holds ${file}`);
+    throw cause;
+  }
+  return lock;
+}
+
 function log(text: string): void {
   process.stderr.write(`${new Date().toISOString()} ${text}${text.endsWith('\n') ? '' : '\n'}`);
 }
@@ -85,6 +109,9 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   const settings = records.settings;
   const realmOptions = realmOptionsFor(paths.database, settings);
 
+  const lock = takeProcessLock(paths.lock, records.name);
+  // Held until the process ends; the reference keeps the connection, and with it the lock, from being collected.
+  process.once('exit', () => lock.close());
   if (await answers(paths.socket)) throw new Error(`sandbox "${records.name}" already has a process: its socket answers`);
   // A socket file with nothing behind it is what a killed process leaves; it is in the way of listening.
   rmSync(paths.socket, { force: true });
@@ -293,7 +320,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   // ------------------------------------------------------------- the sessions
 
   /** Puts a session's id in front of a program id or a key, so that no two sessions' can be the same. */
-  const own = (member: Member, id: string): Option<string> => {
+  const own = (member: Member, id: string): Option<EffectId> => {
     const text = `${member.id}-${id}`;
     return EffectId.is(text) ? some(text) : none;
   };
@@ -306,11 +333,11 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
 
   const ownedExec = (member: Member, request: ExecRequest): Option<ExecRequest> => {
     const execution = own(member, request.execution);
-    if (execution.kind === 'None' || !EffectId.is(execution.value)) return none;
+    if (execution.kind === 'None') return none;
     const program = request.program;
     if (program.kind === 'Index' && program.within.kind === 'Some') {
       const within = own(member, program.within.value);
-      if (within.kind === 'None' || !EffectId.is(within.value)) return none;
+      if (within.kind === 'None') return none;
       return some({ ...request, execution: execution.value, program: { ...program, within: some(within.value) } });
     }
     return some({ ...request, execution: execution.value });
@@ -366,7 +393,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       case 'HostReturn':
       case 'Kill': {
         const execution = own(member, body.execution);
-        if (execution.kind === 'None' || !EffectId.is(execution.value)) return refuse('the program id is too long');
+        if (execution.kind === 'None') return refuse('the program id is too long');
         forward(realm, { connection, member, id, body: { ...body, execution: execution.value } }, 'Other', plain);
         return;
       }
@@ -400,11 +427,14 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
     };
   };
 
+  // Called when the socket closes, whoever closed it: a connection the process closed itself (a request that
+  // does not parse, a second Join) still lets go of its programs and its turn at the mounts here.
   const leave = (connection: Connection): void => {
-    const wasOpen = connection.open;
+    if (connection.left) return;
+    connection.left = true;
     connection.open = false;
     connections.delete(connection);
-    if (connection.member.kind === 'None' || !wasOpen) return;
+    if (connection.member.kind === 'None') return;
     const member = connection.member.value;
     log(`${member.id} left`);
     // A program of a session that has gone is stopped; what it was waiting to run is dropped.
@@ -429,10 +459,6 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
     if (frame.protocol !== SANDBOX_PROTOCOL) return refuse(`this sandbox speaks version ${SANDBOX_PROTOCOL} of the sandbox protocol, not ${frame.protocol}`);
     const differences = settingsDifferences(settings, frame.settings);
     if (differences.length > 0) return refuse(`the configuration of this session does not fit sandbox "${records.name}": ${differences.join('; ')}`);
-    const { member, fresh } = records.member(frame.directory, frame.session);
-    if (joined().some((other) => other.member.kind === 'Some' && other.member.value.id === member.id)) {
-      return refuse(`session "${frame.session}" in ${frame.directory} is already connected to sandbox "${records.name}"`);
-    }
     let realm: Realm;
     try {
       realm = await realmNow();
@@ -440,6 +466,12 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       return refuse(cause instanceof Error ? cause.message : 'the realm could not be started');
     }
     if (!connection.open) return;
+    // Only now, with nothing awaited from here to the Joined frame: another connection of the same session may have
+    // joined while the realm started, and a member made before a realm that failed would never get its join notice.
+    const { member, fresh } = records.member(frame.directory, frame.session);
+    if (joined().some((other) => other.member.kind === 'Some' && other.member.value.id === member.id)) {
+      return refuse(`session "${frame.session}" in ${frame.directory} is already connected to sandbox "${records.name}"`);
+    }
     connection.member = some(member);
     log(`${member.id} joined: session "${member.session}" in ${member.directory}`);
     send(connection, { kind: 'Joined', sandbox: records.id, name: records.name, member: member.id, tree: tree(), database: realm.database });
@@ -448,7 +480,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   };
 
   const onConnection = (socket: Socket): void => {
-    const connection: Connection = { socket, member: none, open: true };
+    const connection: Connection = { socket, member: none, open: true, left: false };
     connections.add(connection);
     // Requests of one session are taken in the order they came, each once the one before it has been handed on.
     let queue: Promise<void> = Promise.resolve();

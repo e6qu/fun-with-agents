@@ -119,6 +119,36 @@ test('a brief missing any part does not parse (MA11)', () => {
   assert.equal(wire.brief.read({ ...complete, acceptance: [] }, '$').ok, false, 'every task has acceptance checks');
 });
 
+test('MA7: a workflow that is not a valid graph does not parse, and the error says why in full', () => {
+  const brief = {
+    role: { role: 'reader', withoutTools: [], extraInstructions: '' },
+    objective: 'Do the step',
+    context: [{ kind: 'Note', text: 'x' }],
+    boundaries: { kind: 'ReadOnly' },
+    output: { kind: 'String' },
+    acceptance: [{ kind: 'ModelJudged', name: 'ok', criterion: 'It is done' }],
+    stepCap: 5,
+    budget: { tokens: 1000, spend: 1000, wallMs: 60000 },
+  };
+  const node = (id: string, inputs: string[]) => ({ id, brief, inputs, base: { kind: 'Start' }, retries: 0 });
+  const spec = {
+    nodes: [node('first-step-of-the-plan', []), node('second-step-of-the-plan', ['the-plan-to-follow'])],
+    edges: [],
+    inputs: [],
+    results: ['second-step-of-the-plan'],
+    onFailure: 'cancel_running',
+    concurrency: 1,
+    budget: { tokens: 10000, spend: 10000, wallMs: 600000 },
+  };
+  const parsed = wire.workflow.read(spec, '$');
+  assert.ok(!parsed.ok);
+  assert.deepEqual(parsed.error, {
+    path: '$',
+    expected: 'a valid workflow graph',
+    found: 'input "the-plan-to-follow" of node "second-step-of-the-plan" is fed by no edge and no supplied input',
+  });
+});
+
 test('an indexer run is a program: its language, its files and the program it runs inside (22.7, D35)', () => {
   for (const within of ['', ',"within":"main:7:code"']) {
     const json = `{"kind":"Index","language":"Python","files":["/src/a.py","/src/b.py"]${within}}`;

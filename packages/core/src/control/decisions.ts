@@ -8,8 +8,8 @@
 // decide, leaves the agent exactly where it would be without the decision.
 
 import type { Brand, BrandError, HookName, MicroUsd, TokenCount } from '../base/brand.ts';
-import { err, ok } from '../base/result.ts';
-import type { NonEmptyArray, Result } from '../base/result.ts';
+import { err, none, ok, some } from '../base/result.ts';
+import type { NonEmptyArray, Option, Result } from '../base/result.ts';
 import type { HookAnswer, HookPoint } from './hooks.ts';
 
 /** A probability: a finite number from 0 to 1. Created only by its parser. */
@@ -139,8 +139,8 @@ export interface ChoiceThresholds {
 }
 
 /** What is wrong with a pair of thresholds, if anything: the two must leave no probability that is both "yes" and "no". */
-export function yesNoThresholdsProblem(thresholds: YesNoThresholds): string | undefined {
-  return thresholds.noAtMost < thresholds.yesAtLeast ? undefined : `noAtMost (${thresholds.noAtMost}) must be below yesAtLeast (${thresholds.yesAtLeast})`;
+export function yesNoThresholdsProblem(thresholds: YesNoThresholds): Option<string> {
+  return thresholds.noAtMost < thresholds.yesAtLeast ? none : some(`noAtMost (${thresholds.noAtMost}) must be below yesAtLeast (${thresholds.yesAtLeast})`);
 }
 
 export type YesNoDecision =

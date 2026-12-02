@@ -7,7 +7,7 @@ import type { Codec } from '@fwa/codec';
 import type { ActorId, DirectoryState, Priority } from '@fwa/core';
 import { ApiError } from '@fwa/ui-web/api';
 import type { ClientApi, FollowEnd } from '@fwa/ui-web/api';
-import type { ClientCall, ClientReply } from '../../messages.ts';
+import type { ClientCall, ClientReply } from '../../messages/messages.ts';
 
 /** How many frames of one followed conversation the agent may send before the page has handled any. */
 const FOLLOW_WINDOW = 256;

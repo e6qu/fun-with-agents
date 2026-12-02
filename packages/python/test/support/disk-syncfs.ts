@@ -2,9 +2,8 @@
 // `node:fs` calls. Nothing is kept in memory: every call goes to the disk, so a
 // test that passes here cannot be relying on a hidden in-memory copy.
 //
-// It is deliberately strict where the `SyncFs` contract is silent: `rename`
-// onto an existing path fails with `AlreadyExists`, and `write` to a missing
-// file fails with `NotFound`.
+// It is deliberately strict where the `SyncFs` contract is silent: `write` to a
+// missing file fails with `NotFound`.
 
 import { createHash } from 'node:crypto';
 import {
@@ -194,10 +193,11 @@ export function createDiskSyncFs(root: string): DiskSyncFs {
         return true;
       }),
     rename: (from, to) => {
-      const target = attempt(to, () => lstatSync(hostPath(root, to)));
-      if (target.ok) return { ok: false, error: { kind: 'AlreadyExists', path: to } };
-      if (target.error.kind !== 'NotFound') return target;
-      return attempt(from, (): true => {
+      // As the contract says, and as the disk does: a file or an empty
+      // directory of the same kind at `to` is replaced.
+      const source = attempt(from, () => lstatSync(hostPath(root, from)));
+      if (!source.ok) return source;
+      return attempt(to, (): true => {
         renameSync(hostPath(root, from), hostPath(root, to));
         return true;
       });

@@ -127,7 +127,8 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
         send(request.id, { kind: 'Done' });
         return;
       case 'InstallWheel':
-        unpackWheel(fs, sitePackages, { layer: body.layer, fileName: body.fileName, sha256: body.sha256, target: body.target, wheel: body.wheel.bytes }).then(
+        // In a turn of its own: unpacking waits on the inflater between files, and no program may run on the half-written layer then.
+        runner.inTurn(() => unpackWheel(fs, sitePackages, { layer: body.layer, fileName: body.fileName, sha256: body.sha256, target: body.target, wheel: body.wheel.bytes })).then(
           (reply) => send(request.id, { kind: 'WheelDone', reply }),
           (cause: unknown) => send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the wheel could not be unpacked' }),
         );

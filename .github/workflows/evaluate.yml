@@ -123,13 +123,13 @@ jobs:
           [[ ( "$BASE" == none ) == ( "$TARGET" == none ) ]] || { echo "a target is named exactly when a base is"; exit 1; }
 
       - name: Check out the default branch (harness, graders, held-out tasks, configuration)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: base
           persist-credentials: false
 
       - name: Check out the candidate, as files and nothing more
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.candidate }}
           path: candidate
@@ -137,13 +137,13 @@ jobs:
 
       - name: Check out the unchanged agent, as files and nothing more
         if: inputs.base != 'none'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.base }}
           path: unchanged
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26
 
@@ -269,7 +269,7 @@ jobs:
         working-directory: base
         run: node packages/evals/protected/harness/cli-node.ts report --results "$WORK/results/results.jsonl" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: evaluation-results-${{ inputs.candidate }}

@@ -8,21 +8,19 @@
 //   verdict  writes the verdict a proposal reads, from two result logs (18.3)
 //   proposal evaluates one proposed change against its base on this machine (18.3)
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isNonEmpty } from '@fwa/core';
-import type { NonEmptyArray } from '@fwa/core';
-import { nodeToolRegistry } from '@fwa/host-node';
 import type { RuntimeHost } from '@fwa/host-node';
-import { describeConfigError, parseConfig } from '@fwa/runtime';
 import type { ModelProvider } from '@fwa/runtime';
-import { LAYERS, METRICS, armReport, count, decideAcceptance, describeDecision, failureSummary, renderArmReport, renderTotals, summariseFailures } from '../pure/index.ts';
-import type { Layer, Metric, TaskSet } from '../pure/index.ts';
+import { LAYERS, armReport, count, decideAcceptance, describeDecision, failureSummary, renderArmReport, renderTotals, summariseFailures } from '../pure/index.ts';
+import type { Layer } from '../pure/index.ts';
+import { TASK_SETS, agentEnvironment, chosen, configFile, isolationOf, required, targetOf } from './options.ts';
 import { proposalCommand, verdictCommand } from './proposal.ts';
 import { readResults } from './results.ts';
 import { allArms, runEvaluation } from './run.ts';
-import type { AgentUser, DriverEnvironment, Launcher } from './run.ts';
+import type { DriverEnvironment, Launcher } from './run.ts';
 import { loadSuite, repositorySuite } from './suite.ts';
 
 /** What the entry point of a runtime gives the commands. */
@@ -51,26 +49,6 @@ export interface CommandHost {
 /** How a command ended, as its exit code. */
 export const EXIT = { ok: 0, failed: 1, rejected: 2 } as const;
 
-function required(values: { readonly [name: string]: string | boolean | undefined }, name: string): string {
-  const value = values[name];
-  if (typeof value !== 'string' || value === '') throw new Error(`--${name} is required`);
-  return value;
-}
-
-function chosen<T extends string>(text: string, all: NonEmptyArray<T>, what: string): NonEmptyArray<T> {
-  if (text === 'all') return all;
-  const picked: T[] = [];
-  for (const part of text.split(',')) {
-    const found = all.find((candidate) => candidate === part);
-    if (found === undefined) throw new Error(`${what} "${part}" is not one of ${all.join(', ')}, or "all"`);
-    picked.push(found);
-  }
-  if (!isNonEmpty(picked)) throw new Error(`no ${what} was named`);
-  return picked;
-}
-
-const SETS: NonEmptyArray<TaskSet> = ['dev', 'held-out'];
-
 async function run(args: readonly string[], command: CommandHost): Promise<number> {
   const { values } = parseArgs({
     args: [...args],
@@ -88,25 +66,18 @@ async function run(args: readonly string[], command: CommandHost): Promise<numbe
       isolation: { type: 'string' },
     },
   });
-  const configFile = required(values, 'config');
-  const configText = readFileSync(configFile, 'utf8');
-  const parsed = parseConfig(configText, nodeToolRegistry().descriptors);
-  if (!parsed.ok) throw new Error(`${configFile}: ${describeConfigError(parsed.error)}`);
+  const { text: configText, config } = configFile(required(values, 'config'));
   const suite = loadSuite(repositorySuite(command.repository));
 
   // `configured` is the configuration's run count. A number is for looking at the suite: the acceptance rule still asks for the configured count.
   const runsText = required(values, 'runs');
   if (runsText !== 'configured' && !/^[1-9][0-9]{0,5}$/.test(runsText)) throw new Error('--runs is "configured" or a whole number of at least 1');
-  const runs = runsText === 'configured' ? parsed.value.evaluation.runs : count(Number(runsText));
+  const runs = runsText === 'configured' ? config.evaluation.runs : count(Number(runsText));
 
   const provider = required(values, 'provider');
   if (provider !== 'scripted' && provider !== 'live') throw new Error('--provider is "scripted" or "live"');
-  // Who the agent's process runs as. `none`: this user. `user:<name>`: another user, through sudo.
-  const isolation = required(values, 'isolation');
-  const user = /^user:([a-z_][a-z0-9_-]*)$/.exec(isolation)?.[1];
-  if (isolation !== 'none' && user === undefined) throw new Error('--isolation is "none" or "user:<name>"');
-  const agentUser: AgentUser = user === undefined ? { kind: 'SameUser' } : { kind: 'OtherUser', name: user };
-  const driverEnvironment: DriverEnvironment = provider === 'live' ? { kind: 'Only', variables: { PATH: command.environment['PATH'] ?? '' } } : { kind: 'Inherit' };
+  const agentUser = isolationOf(required(values, 'isolation'));
+  const driverEnvironment: DriverEnvironment = provider === 'live' ? agentEnvironment(command.environment) : { kind: 'Inherit' };
 
   const candidate = resolve(required(values, 'candidate'));
   // `git`: ask the candidate's checkout, which is right only for a checkout this user made. Otherwise the commit id itself.
@@ -128,7 +99,7 @@ async function run(args: readonly string[], command: CommandHost): Promise<numbe
     configText,
     runs,
     suite,
-    selection: { sets: chosen(required(values, 'set'), SETS, 'set'), layers: chosen<Layer>(required(values, 'layer'), LAYERS, 'layer'), arms: armNames },
+    selection: { sets: chosen(required(values, 'set'), TASK_SETS, 'set'), layers: chosen<Layer>(required(values, 'layer'), LAYERS, 'layer'), arms: armNames },
     resultsFile,
     workDirectory: resolve(required(values, 'work')),
     provider: provider === 'scripted' ? { kind: 'Scripted' } : { kind: 'Live', access: { environment: command.environment, fetch: command.fetch, providers: command.providers } },
@@ -153,15 +124,11 @@ async function run(args: readonly string[], command: CommandHost): Promise<numbe
 
 function compare(args: readonly string[], command: CommandHost): number {
   const { values } = parseArgs({ args: [...args], options: { config: { type: 'string' }, baseline: { type: 'string' }, candidate: { type: 'string' }, target: { type: 'string' } } });
-  const configFile = required(values, 'config');
-  const parsed = parseConfig(readFileSync(configFile, 'utf8'), nodeToolRegistry().descriptors);
-  if (!parsed.ok) throw new Error(`${configFile}: ${describeConfigError(parsed.error)}`);
-  const targetText = required(values, 'target');
-  const target: Metric | undefined = METRICS.find((metric) => metric === targetText);
-  if (target === undefined) throw new Error(`--target is one of ${METRICS.join(', ')}`);
+  const { config } = configFile(required(values, 'config'));
+  const target = targetOf(required(values, 'target'));
   const baseline = readResults(required(values, 'baseline'));
   const candidate = readResults(required(values, 'candidate'));
-  const decision = decideAcceptance({ baseline, candidate, target, settings: parsed.value.evaluation });
+  const decision = decideAcceptance({ baseline, candidate, target, settings: config.evaluation });
   if ([...baseline, ...candidate].some((record) => record.provider === 'Scripted')) command.print('Note: these results include scripted runs. Their numbers are those of the scripts, not measurements of a model.');
   command.print(describeDecision(decision));
   return decision.kind === 'Accepted' ? EXIT.ok : EXIT.rejected;
