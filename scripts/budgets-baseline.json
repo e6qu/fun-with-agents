@@ -1,14 +1,14 @@
 {
   "startupHeap": {
     "node": "v26.13.1",
-    "loadedBytes": 17138176,
-    "readyBytes": 20678992,
+    "loadedBytes": 17871384,
+    "readyBytes": 21722280,
     "tolerancePercent": 5
   },
   "startupHeapDeno": {
     "deno": "deno 2.9.6",
-    "loadedBytes": 10588408,
-    "readyBytes": 14444168,
+    "loadedBytes": 10985312,
+    "readyBytes": 15073584,
     "tolerancePercent": 5
   },
   "startupHeapBrowser": [
@@ -19,7 +19,7 @@
     },
     {
       "browser": "HeadlessChrome/158.0.8127.36",
-      "readyBytes": 3797612,
+      "readyBytes": 3936492,
       "tolerancePercent": 5
     }
   ],
