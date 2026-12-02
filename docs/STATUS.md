@@ -1903,9 +1903,12 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     input (Node's `spawn` with `'pipe'` does) is not read, so `run` with a prompt is
     not held up waiting for it to close.
   - The new files (`host-node/src/interop/**`, `cli-rpc.ts`, `cli-acp.ts`,
-    `cli-sessions.ts`, `cli-stdio.ts`, `cost-line.ts`) are not added to the protected
-    paths: none applies policy, containment or egress, and each reaches the session
-    through the client protocol's service only.
+    `cli-sessions.ts`, `cli-stdio.ts`, `cost-line.ts`) are on neither the
+    protected-path list nor the agent-writable list, so they are protected until the
+    owner classifies them. None applies policy, containment or egress, and each
+    reaches the session through the client protocol's service only, so they could be
+    agent-writable; `cli-sessions.ts` copies session directories whole and is the one
+    to look at first.
 
 ## Not verified for the interfaces of 29.5
 
