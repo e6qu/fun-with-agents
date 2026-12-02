@@ -56,7 +56,8 @@ test('run, chat and log work on Deno with the agent\'s permissions, and a host t
   const ran = offline(directory, ['run', 'Say hello.'], '');
   // The session opened, the realm started and the turn got as far as the model call: the only thing missing is the network.
   // (Until 2026-12-01 the SDK failed earlier, on an environment variable Deno did not grant; now the request is made and refused.)
-  assert.match(ran.stderr, /! error: ModelFailed \(0 Connection error\.\)\n! stopped: Failed \(the model call failed: ProviderError\)/);
+  // The failure says why: the proxy's reason, not only the SDK's "Connection error.".
+  assert.match(ran.stderr, /! error: ModelFailed \(0 egress failed: Requires net access to "api\.anthropic\.com:443".*\)\n! stopped: Failed \(the model call failed: ProviderError\)/);
   assert.equal(ran.status, 1, ran.stderr);
   assert.ok(existsSync(join(directory, 'workspace', 'workspace.sqlite')), 'the realm created the workspace database');
 
