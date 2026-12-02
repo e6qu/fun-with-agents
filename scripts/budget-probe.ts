@@ -33,7 +33,6 @@ function open(host: RuntimeHost, directory: string, configText: string, provider
     providers: [provider],
     telemetry: silentTelemetry,
     notify: () => undefined,
-    diagnostics: (text) => process.stderr.write(text),
     evaluation: none,
   });
 }

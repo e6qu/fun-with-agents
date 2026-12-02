@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { WorkspacePath, textPayload } from '@fwa/core';
+import { WorkspacePath, none, textPayload } from '@fwa/core';
 import type { ContextItem, ModelRequest, Result } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import { describeConfigError, listUserCommands, parseConfig } from '@fwa/runtime';
@@ -219,7 +219,7 @@ test('30.2, PJ2, 21.4: prompt templates are listed, run as `/name args` over HTT
       ],
     });
 
-    const run = (line: string): Promise<Response> => fetch(`${prefix}/commands`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: client.commandRequest.encode({ line, priority: 'Next' }) });
+    const run = (line: string): Promise<Response> => fetch(`${prefix}/commands`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: client.commandRequest.encode({ line, priority: 'Next', trace: none }) });
     const unknown = await run('/deploy now');
     assert.equal(unknown.status, 400);
     const refusal = parseJson(client.clientError, await unknown.text());
@@ -251,10 +251,10 @@ test('30.2, PJ2, 21.4: prompt templates are listed, run as `/name args` over HTT
       const answer = await answerTo(channel, 1);
       assert.ok(answer.kind === 'Answer' && answer.answer.kind === 'Commands');
       assert.deepEqual(answer.answer.list, list.value);
-      channel.send({ kind: 'Command', id: 2, request: { line: '/nope', priority: 'Next' } });
+      channel.send({ kind: 'Command', id: 2, request: { line: '/nope', priority: 'Next', trace: none } });
       const nope = await answerTo(channel, 2);
       assert.ok(nope.kind === 'Refused' && nope.error.kind === 'BadRequest' && nope.error.detail.startsWith('there is no command /nope. The commands'));
-      channel.send({ kind: 'Command', id: 3, request: { line: '/explain the event log', priority: 'Next' } });
+      channel.send({ kind: 'Command', id: 3, request: { line: '/explain the event log', priority: 'Next', trace: none } });
       const ran = await answerTo(channel, 3);
       assert.ok(ran.kind === 'Answer' && ran.answer.kind === 'CommandSent');
       assert.deepEqual(ran.answer.sent, { name: 'explain', text: 'Explain the event log to a newcomer.\nKeep it short.' });
@@ -277,7 +277,7 @@ test('30.2: with no template directory configured there are no commands, and a c
   try {
     const list = await served.service.commands();
     assert.deepEqual(list, { directory: { kind: 'None' }, commands: [] });
-    const refused = await served.service.command({ line: '/fix a', priority: 'Next' });
+    const refused = await served.service.command({ line: '/fix a', priority: 'Next', trace: none });
     assert.ok(!refused.ok);
     assert.equal(refused.error.detail, 'there is no command /fix. No commands: no prompt template directory is configured (promptTemplates).');
     // A directory that is configured but not made yet holds none.

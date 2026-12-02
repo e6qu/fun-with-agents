@@ -28,7 +28,7 @@ async function getJson<T>(served: Served, path: string, codec: Parameters<typeof
 }
 
 async function listing(served: Served, conversation: string, path: string): Promise<client.WorkspaceListing> {
-  const got = await getJson(served, `/v2/conversations/${encodeURIComponent(conversation)}/files?path=${encodeURIComponent(path)}`, client.workspaceListing);
+  const got = await getJson(served, `/v3/conversations/${encodeURIComponent(conversation)}/files?path=${encodeURIComponent(path)}`, client.workspaceListing);
   assert.equal(got.status, 200, JSON.stringify(got.value));
   if ('kind' in got.value) throw new Error('refused');
   return got.value;
@@ -89,7 +89,7 @@ test('file tree (5.1, 21.4): each agent\'s own layer is listed and its files rea
     // The large file, piece by piece, is the file.
     const pieces: Uint8Array[] = [];
     for (let offset = 0; ; ) {
-      const got = await getJson(served, `/v2/conversations/main/file?path=${encodeURIComponent('/workspace/src/big.txt')}&offset=${offset}&length=${client.MAX_FILE_PIECE}`, client.filePiece);
+      const got = await getJson(served, `/v3/conversations/main/file?path=${encodeURIComponent('/workspace/src/big.txt')}&offset=${offset}&length=${client.MAX_FILE_PIECE}`, client.filePiece);
       assert.equal(got.status, 200);
       if ('kind' in got.value) throw new Error('refused');
       assert.equal(got.value.size, bytes.length);
@@ -118,15 +118,15 @@ test('file tree (5.1, 21.4): each agent\'s own layer is listed and its files rea
     await channel.closed;
 
     // What is refused, and how.
-    const files = (conversation: string, path: string): string => `/v2/conversations/${conversation}/files?path=${encodeURIComponent(path)}`;
-    const file = (path: string, offset: number, length: number): string => `/v2/conversations/main/file?path=${encodeURIComponent(path)}&offset=${offset}&length=${length}`;
+    const files = (conversation: string, path: string): string => `/v3/conversations/${conversation}/files?path=${encodeURIComponent(path)}`;
+    const file = (path: string, offset: number, length: number): string => `/v3/conversations/main/file?path=${encodeURIComponent(path)}&offset=${offset}&length=${length}`;
     assert.deepEqual(await refusal(served, files('main', 'workspace')), { status: 400, kind: 'BadRequest' });
     assert.deepEqual(await refusal(served, files('main', '/workspace/../etc')), { status: 400, kind: 'BadRequest' });
     assert.deepEqual(await refusal(served, files('main', '/workspace/missing')), { status: 404, kind: 'NotFound' });
     assert.deepEqual(await refusal(served, files('main', '/workspace/note.txt')), { status: 400, kind: 'BadRequest' });
     assert.deepEqual(await refusal(served, files('nobody', '/')), { status: 404, kind: 'NotFound' });
     assert.deepEqual(await refusal(served, files('directory', '/')), { status: 400, kind: 'BadRequest' });
-    assert.deepEqual(await refusal(served, '/v2/conversations/main/files'), { status: 400, kind: 'BadRequest' });
+    assert.deepEqual(await refusal(served, '/v3/conversations/main/files'), { status: 400, kind: 'BadRequest' });
     assert.deepEqual(await refusal(served, file('/workspace/src', 0, 10)), { status: 400, kind: 'BadRequest' });
     assert.deepEqual(await refusal(served, file('/workspace/note.txt', 0, 0)), { status: 400, kind: 'BadRequest' });
     assert.deepEqual(await refusal(served, file('/workspace/note.txt', 0, client.MAX_FILE_PIECE + 1)), { status: 400, kind: 'BadRequest' });

@@ -20,12 +20,14 @@ import type {
   Option,
   Result,
   Sha256,
+  SignalAttribute,
   TurnRecord,
   WorkspaceMove,
 } from '@fwa/core';
 import { fields, integer, list, oneOf, parseJson, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { Store, Timers, Workspace } from '@fwa/ports';
+import type { Observer } from '../observability/observer.ts';
 
 /** The store key of a move under way. Its value is `None` when no move is. */
 const MOVE_KEY = 'workspace-move';
@@ -73,6 +75,8 @@ export interface ProjectHost {
   readonly post: (message: AgentMessage) => void;
   readonly hold: () => void;
   readonly release: () => void;
+  /** Where an import or a rewind is written as a span (31), in the main agent's place. */
+  readonly observe: () => Observer;
 }
 
 /** A file an import copies in: what the host found, and how to read it now. */
@@ -143,7 +147,11 @@ export class Project {
    * (30.1). The files go under the working directory, and what was imported
    * is sealed: `fwa diff` and `fwa export` compare against that layer.
    */
-  async importFiles(source: ImportSource): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Imported' }>, ProjectError>> {
+  importFiles(source: ImportSource): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Imported' }>, ProjectError>> {
+    return this.traced('import', [['fwa.import.files', source.entries.length], ['fwa.import.bytes', source.bytes]], () => this.importing(source));
+  }
+
+  private async importing(source: ImportSource): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Imported' }>, ProjectError>> {
     const started = this.begin();
     if (!started.ok) return started;
     const id = `import-${this.nextSeq()}`;
@@ -176,7 +184,11 @@ export class Project {
   }
 
   /** Rewinds the session to the start of turn `turn` (30.4): its files as they were, and the conversation cut there. */
-  async rewind(turn: number): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Rewound' }>, ProjectError>> {
+  rewind(turn: number): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Rewound' }>, ProjectError>> {
+    return this.traced('rewind', [['fwa.rewind.turn', turn]], () => this.rewinding(turn));
+  }
+
+  private async rewinding(turn: number): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Rewound' }>, ProjectError>> {
     const target = this.turnRecords().find((record) => record.turn === turn);
     if (target === undefined) return err(`there is no turn ${turn}; \`fwa turns\` lists them`);
     if (target.state === 'Undone') return err(`turn ${turn} was undone by an earlier rewind`);
@@ -198,6 +210,22 @@ export class Project {
     const move = await this.finishRewind(intent);
     this.done();
     return ok(move);
+  }
+
+  /**
+   * A move as a span of the session (31). A refusal is an error with its reason, so a
+   * trace shows why the workspace did not move; one that throws ends the span before it goes on.
+   */
+  private async traced<T>(name: string, attributes: readonly SignalAttribute[], move: () => Promise<Result<T, ProjectError>>): Promise<Result<T, ProjectError>> {
+    const span = this.host.observe().start(name, 'Internal', attributes);
+    try {
+      const result = await move();
+      span.end(result.ok ? { kind: 'Ok' } : { kind: 'Error', message: result.error });
+      return result;
+    } catch (cause) {
+      span.end({ kind: 'Error', message: cause instanceof Error ? cause.message : String(cause) });
+      throw cause;
+    }
   }
 
   // --- reading ---------------------------------------------------------------------------

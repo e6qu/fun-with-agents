@@ -15,13 +15,13 @@
 // README.md, say) is not a template and is not listed.
 
 import { WorkspacePath, err, expandTemplate, isTemplateName, none, ok, parseUserCommand, some, utf8Decode } from '@fwa/core';
-import type { FsReply, Priority, Result } from '@fwa/core';
+import type { FsReply, Option, Priority, Result, TraceContext } from '@fwa/core';
 import { client, frontMatterValue, parseFrontMatter } from '@fwa/codec';
 import { MAIN_AGENT } from '../session/session.ts';
 import type { Session } from '../session/session.ts';
 
 /** What reading templates needs of a session. */
-export type TemplateSession = Pick<Session, 'promptTemplates' | 'viewWorkspace' | 'send'>;
+export type TemplateSession = Pick<Session, 'promptTemplates' | 'viewWorkspace' | 'sendIn'>;
 
 /** The keys a template's front matter may have. */
 const TEMPLATE_KEYS: readonly string[] = ['description', 'argument-hint'];
@@ -139,9 +139,9 @@ export async function expandUserCommand(session: TemplateSession, line: string):
   return ok({ name: command.value.name, text: text.value });
 }
 
-/** Runs a command: what it expands to is sent as a user message. */
-export async function runUserCommand(session: TemplateSession, line: string, priority: Priority): Promise<Result<client.CommandSent, UserCommandRefusal>> {
+/** Runs a command: what it expands to is sent as a user message, whose turn continues `trace` (OB2). */
+export async function runUserCommand(session: TemplateSession, line: string, priority: Priority, trace: Option<TraceContext>): Promise<Result<client.CommandSent, UserCommandRefusal>> {
   const expanded = await expandUserCommand(session, line);
-  if (expanded.ok) session.send(expanded.value.text, priority);
+  if (expanded.ok) session.sendIn(trace, expanded.value.text, priority);
   return expanded;
 }

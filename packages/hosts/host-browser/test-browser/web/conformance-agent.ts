@@ -72,7 +72,7 @@ function onPool(suite: readonly ConformanceCase[]): readonly ConformanceCase[] {
   return suite.map((one) => ({
     name: one.name,
     run: async () => {
-      pool ??= await openSqlitePool({ wasm: await bytes(PATHS.sqliteWasm), name: 'fwa-conformance-agent', files: 96, diagnostics: (text) => console.warn(`[sqlite] ${text}`) });
+      pool ??= await openSqlitePool({ wasm: await bytes(PATHS.sqliteWasm), name: 'fwa-conformance-agent', files: 96, log: { info: (text) => console.log(`[sqlite] ${text}`), warn: (text) => console.warn(`[sqlite] ${text}`) } });
       await one.run();
     },
   }));
@@ -122,7 +122,7 @@ register(
   ),
 );
 register('browserTimers', timersConformanceCases(browserTimers));
-register('browserTelemetry', telemetryConformanceCases(() => ({ telemetry: browserTelemetry, recorded: none })));
+register('browserTelemetry', telemetryConformanceCases(() => ({ telemetry: browserTelemetry(), keeps: true })));
 register('appOriginSecrets', secretsConformanceCases(() => ({ hold: writeSecret, secrets: appOriginSecrets }), 'FWA_CONFORMANCE'));
 register(
   'createHookRunner',

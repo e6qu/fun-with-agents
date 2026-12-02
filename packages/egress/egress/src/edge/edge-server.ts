@@ -19,6 +19,10 @@
 //     knows, with an output limit, so that what the call may cost is bounded;
 //   - the hooks, then the proxy's own rules, bindings, scanning and budgets.
 //
+// Every call is also told to `EdgeObserver` (31): a refusal before the call
+// is read, and for a call that is read, each hop's record and what it cost. A
+// caller's `traceparent` header puts them in its trace.
+//
 // What it does not do is contain the other agent. Its own tools (a shell, a
 // file editor, a fetch) run with whatever access that agent has; this protects
 // the keys and the budgets, nothing more.
@@ -78,6 +82,26 @@ export interface EdgeLedger {
   readonly spent: (call: EffectId, amount: MicroUsd, source: EdgeSpendSource) => void;
 }
 
+/**
+ * Where the host's signals for the calls come from (31). `traceparent` is the
+ * caller's header as it was given, unparsed.
+ */
+export interface EdgeObserver {
+  /** The host's clock, which times each hop for its span. */
+  readonly now: () => number;
+  /** A call refused before it was decided: the status it was answered with, and why. */
+  readonly refused: (status: number, why: string, traceparent: Option<string>) => void;
+  /** A call about to be decided: what follows of it is told to what this returns. */
+  readonly call: (call: EffectId, provider: EdgeProvider, model: string, traceparent: Option<string>) => EdgeCallObserver;
+}
+
+export interface EdgeCallObserver {
+  /** A hop is done; it began at `startMs`, by the observer's clock. */
+  readonly record: (record: EgressRecord, startMs: number) => void;
+  /** The call has ended, at this cost. Told once. */
+  readonly spent: (amount: MicroUsd, source: EdgeSpendSource) => void;
+}
+
 /** Every option is required; nothing has a default (principle 3). */
 export interface EdgeOptions {
   /** The proxy, made with the usage the ledger already holds. */
@@ -98,6 +122,7 @@ export interface EdgeOptions {
   readonly maxRequestBytes: number;
   /** How many calls may be open at once. */
   readonly maxConcurrent: number;
+  readonly observe: EdgeObserver;
 }
 
 async function digest(text: string): Promise<Uint8Array> {
@@ -205,16 +230,23 @@ export async function edgeHandler(options: EdgeOptions): Promise<(request: Reque
 
   return async (request) => {
     const url = new URL(request.url);
+    const header = request.headers.get('traceparent');
+    const traceparent: Option<string> = header === null ? none : some(header);
     const route = EDGE_ROUTES[url.pathname];
-    if (route === undefined) return failure(undefined, 'NotFound', `there is nothing at ${url.pathname}; the routes are ${Object.keys(EDGE_ROUTES).join(' and ')}`);
+    /** A call refused before it is decided, which the host is told of. */
+    const refuse = (kind: ErrorKind, message: string): Response => {
+      options.observe.refused(STATUS[kind], message, traceparent);
+      return failure(route?.provider, kind, message);
+    };
+    if (route === undefined) return refuse('NotFound', `there is nothing at ${url.pathname}; the routes are ${Object.keys(EDGE_ROUTES).join(' and ')}`);
     const { provider } = route;
-    if (request.method !== 'POST') return failure(provider, 'NotFound', 'a call is a POST');
-    if (request.headers.has('origin')) return failure(provider, 'Permission', 'this proxy serves programs on this machine, not web pages');
+    if (request.method !== 'POST') return refuse('NotFound', 'a call is a POST');
+    if (request.headers.has('origin')) return refuse('Permission', 'this proxy serves programs on this machine, not web pages');
     const presented = presentedToken(request.headers);
-    if (presented === undefined || !sameBytes(await digest(presented), expected)) return failure(provider, 'Authentication', 'the token is missing or wrong (give it where the API key would go)');
+    if (presented === undefined || !sameBytes(await digest(presented), expected)) return refuse('Authentication', 'the token is missing or wrong (give it where the API key would go)');
     const stopped = options.stopped();
-    if (stopped.kind === 'Some') return failure(provider, 'Permission', stopped.value);
-    if (open >= options.maxConcurrent) return failure(provider, 'Busy', 'as many calls are open as this proxy allows');
+    if (stopped.kind === 'Some') return refuse('Permission', stopped.value);
+    if (open >= options.maxConcurrent) return refuse('Busy', 'as many calls are open as this proxy allows');
 
     open += 1;
     let released = false;
@@ -227,27 +259,35 @@ export async function edgeHandler(options: EdgeOptions): Promise<(request: Reque
       const bytes = await bodyBytes(request, options.maxRequestBytes);
       if (bytes === undefined) {
         release();
-        return failure(provider, 'TooLarge', `a call is at most ${options.maxRequestBytes} bytes`);
+        return refuse('TooLarge', `a call is at most ${options.maxRequestBytes} bytes`);
       }
       const call = callOf(route, bytes);
       if (!call.ok) {
         release();
-        return failure(provider, 'Invalid', call.reason);
+        return refuse('Invalid', call.reason);
       }
       const pricing = options.prices(provider, call.model);
       if (pricing.kind === 'None') {
         release();
-        return failure(provider, 'Invalid', `the configuration names no ${provider} model "${call.model}", so what a call to it costs is not known`);
+        return refuse('Invalid', `the configuration names no ${provider} model "${call.model}", so what a call to it costs is not known`);
       }
       const target = parseHttpsUrl(`${route.upstream}${url.search}`);
       if (!target.ok) {
         release();
-        return failure(provider, 'Invalid', describeDenial(target.error));
+        return refuse('Invalid', describeDenial(target.error));
       }
 
       const id = options.nextCall();
       const bound = edgeSpendBound(bytes.length, call.outputLimit, pricing.value);
       ledger.call(id, call.model, bound);
+      const signals = options.observe.call(id, provider, call.model, traceparent);
+      let hopStart = options.observe.now();
+      /** A hop's record, kept in the ledger and told to the host; the next hop's span starts when this one ends. */
+      const recorded = (record: EgressRecord): void => {
+        ledger.record(id, record);
+        signals.record(record, hopStart);
+        hopStart = options.observe.now();
+      };
       const caller: EgressCaller = { kind: 'Model', effect: id };
       let spent = false;
       const spend = (amount: MicroUsd, source: EdgeSpendSource): void => {
@@ -255,6 +295,7 @@ export async function edgeHandler(options: EdgeOptions): Promise<(request: Reque
         spent = true;
         proxy.recordSpend(role, amount);
         ledger.spent(id, amount, source);
+        signals.spent(amount, source);
       };
       const refused = (denial: EgressDenial): Response => {
         spend(NO_SPEND, { kind: 'NotBilled', status: 0 });
@@ -265,7 +306,7 @@ export async function edgeHandler(options: EdgeOptions): Promise<(request: Reque
       const entry = await options.gate({ caller, role, method: 'POST', url: target.value });
       if (entry.kind === 'Refused') {
         const byHook = refusedByHook({ caller, role, method: 'POST', url: target.value }, entry.hook, entry.reason);
-        for (const record of byHook.records) ledger.record(id, record);
+        for (const record of byHook.records) recorded(record);
         return refused(byHook.denial);
       }
 
@@ -278,7 +319,7 @@ export async function edgeHandler(options: EdgeOptions): Promise<(request: Reque
         stream = await proxy.open(
           { caller, role, method: 'POST', url: target.value, headers, body: { kind: 'Body', payload: { mediaType: APPLICATION_JSON, bytes } } },
           request.signal,
-          (record) => ledger.record(id, record),
+          recorded,
           (record) => ledger.sending(id, record),
         );
       } catch (cause) {

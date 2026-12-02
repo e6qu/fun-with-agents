@@ -35,7 +35,7 @@ test('21.4: a client that sends pings and reads nothing does not make the server
   const client = connect(address.port, '127.0.0.1');
   try {
     await new Promise<void>((resolve) => client.once('connect', resolve));
-    client.write(`GET /v2/channel HTTP/1.1\r\nHost: 127.0.0.1:${address.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+    client.write(`GET /v3/channel HTTP/1.1\r\nHost: 127.0.0.1:${address.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`);
     await new Promise<void>((resolve) => client.once('data', () => resolve()));
     // From here on the client reads nothing: every pong the server writes stays with the server once the kernel's buffers are full.
     client.pause();

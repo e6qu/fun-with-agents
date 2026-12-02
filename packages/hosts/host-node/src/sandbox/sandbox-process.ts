@@ -16,11 +16,14 @@ import { chmodSync, existsSync, rmSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import type { Socket } from 'node:net';
 import process from 'node:process';
-import { EffectId, none, some } from '@fwa/core';
-import type { ExecRequest, FsRequest, LayerId, Option } from '@fwa/core';
+import { EffectId, formatTraceparent, none, parseTraceparent, some } from '@fwa/core';
+import type { ExecRequest, FsRequest, LayerId, Option, Signal } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { realmMessage, realmRequest } from '@fwa/ports';
-import type { RealmMessageBody, RealmRequestBody } from '@fwa/ports';
+import type { RealmMessageBody, RealmRequestBody, Telemetry } from '@fwa/ports';
+import { correlation, discardTelemetry } from '@fwa/runtime';
+import type { OpenSpan } from '@fwa/runtime';
+import { buildVersion, openProcessSignals, sampleMemoryEvery } from '../observability/process-signals.ts';
 import { onLines } from '../realm/lines.ts';
 import { realmOptionsFor } from '../realm/realm-files.ts';
 import { startRealmProcess } from '../realm/node-workspace.ts';
@@ -58,6 +61,8 @@ interface Pending {
   readonly execution: Option<string>;
   /** For a rewind of the shared tree: the snapshot it went back to. */
   readonly to: Option<LayerId>;
+  /** A program's span in this process (OB2), ended when the realm has answered it. */
+  readonly span: Option<OpenSpan>;
   timer: ReturnType<typeof setTimeout> | undefined;
 }
 
@@ -67,6 +72,8 @@ interface Held {
   readonly member: Member;
   readonly id: number;
   readonly body: RealmRequestBody;
+  /** The traceparent the session sent with the request, if any. */
+  readonly trace: Option<string>;
 }
 
 interface Realm {
@@ -80,8 +87,18 @@ type RealmState =
   | { readonly kind: 'Starting'; readonly ready: Promise<Realm> }
   | { readonly kind: 'Running'; readonly realm: Realm };
 
-function log(text: string): void {
-  process.stderr.write(`${new Date().toISOString()} ${text}${text.endsWith('\n') ? '' : '\n'}`);
+/**
+ * What the process's log file (`sandbox.log`) shows of its signals: each log
+ * line, as it was shown before signals were written. A start that fails shows
+ * the end of that file.
+ */
+function logFile(write: (text: string) => void): Telemetry {
+  return {
+    emit: (signal: Signal) => {
+      if (signal.kind === 'Log') write(`${new Date(signal.timeMs).toISOString()} ${signal.level} ${signal.message}\n`);
+    },
+    read: (query) => discardTelemetry.read(query),
+  };
 }
 
 /** Runs a named sandbox's process. `paths` is where the sandbox is; its records were written when it was made. */
@@ -92,6 +109,22 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   const records = openSandboxRecords(paths.records);
   const settings = records.settings;
   const realmOptions = realmOptionsFor(paths.database, settings);
+  // The signals are under the sandbox's directory, beside its records, outside the one directory the realm may
+  // write. The sandbox holds no secret (every request out goes through each session's egress proxy), so there is
+  // nothing for a redaction to take out: a test checks a session's bound secret never appears here (OB5).
+  const signals = openProcessSignals({
+    settings: records.observability,
+    base: paths.directory,
+    role: 'sandbox',
+    redact: (text) => text,
+    also: logFile((text) => process.stderr.write(text)),
+    version: buildVersion(host),
+    attributes: [['fwa.sandbox', records.name]],
+    now: Date.now,
+  });
+  const observe = signals.observer('sandbox');
+  const log = (text: string): void => observe.info(text);
+  sampleMemoryEvery(signals.observer('host'));
 
   // Taken before the socket is probed and replaced: with a probe alone, two processes started together could
   // both find nothing there, and the second would unlink the first's socket and serve the same database beside it.
@@ -136,8 +169,21 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
 
   const forward = (realm: Realm, held: Held, kind: Pending['kind'], extra: { readonly wallMs: number; readonly execution: Option<string>; readonly to: Option<LayerId> }): number => {
     const realmId = nextRealmId++;
-    realm.pending.set(realmId, { connection: held.connection, member: held.member, id: held.id, kind, ...extra, timer: undefined });
-    realm.process.send(realmRequest.encode({ id: realmId, body: held.body }));
+    // A program is a span here, in the trace of the session's span that ran it (OB2): the time it waited for its turn
+    // and ran, in the realm the sessions share.
+    const parent = held.trace.kind === 'Some' ? parseTraceparent(held.trace.value) : none;
+    const span =
+      held.body.kind === 'Exec'
+        ? some(
+            observe
+              .within(parent)
+              .with([...correlation({ session: held.member.session, realmRun: held.body.request.execution }), ['fwa.sandbox.member', held.member.id]])
+              .start(`execute_code ${held.body.request.program.kind}`, 'Server'),
+          )
+        : none;
+    realm.pending.set(realmId, { connection: held.connection, member: held.member, id: held.id, kind, ...extra, span, timer: undefined });
+    const trace = span.kind === 'Some' ? some(formatTraceparent(span.value.context)) : held.trace;
+    realm.process.send(realmRequest.encode({ id: realmId, body: held.body, trace }));
     return realmId;
   };
 
@@ -203,12 +249,12 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   const onRealmMessage = (realm: Realm, line: string): void => {
     const message = parseJson(realmMessage, line);
     if (!message.ok) {
-      log(`the realm sent something that does not parse at ${message.error.path}`);
+      observe.warn(`the realm sent something that does not parse at ${message.error.path}`);
       return;
     }
     const { id, body } = message.value;
     if (id === 0) {
-      if (body.kind === 'Fault') log(`realm fault: ${body.detail}`);
+      if (body.kind === 'Fault') observe.error(`realm fault: ${body.detail}`);
       return;
     }
     const pending = realm.pending.get(id);
@@ -225,6 +271,12 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
     }
     realm.pending.delete(id);
     clearTimeout(pending.timer);
+    if (pending.span.kind === 'Some') {
+      const end = body.kind === 'ProcessDone' ? body.end : undefined;
+      pending.span.value.end(
+        end !== undefined && end.kind === 'Exited' && end.code === 0 ? { kind: 'Ok' } : { kind: 'Error', message: end === undefined ? body.kind : end.kind === 'Exited' ? `exit code ${end.code}` : end.kind },
+      );
+    }
     if (body.kind === 'SharedTreeDone') {
       if (pending.kind === 'SharedRewind' && body.reply.kind === 'Rewound') tellOfRewind(pending, body.undone);
       reply(pending.connection, pending.id, { kind: 'FsDone', reply: body.reply });
@@ -239,8 +291,13 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   };
 
   const onRealmEnded = (detail: string): void => {
-    log(`the realm ended (${detail})`);
-    if (state.kind === 'Running') for (const pending of state.realm.pending.values()) clearTimeout(pending.timer);
+    observe.warn(`the realm ended (${detail})`);
+    if (state.kind === 'Running') {
+      for (const pending of state.realm.pending.values()) {
+        clearTimeout(pending.timer);
+        if (pending.span.kind === 'Some') pending.span.value.end({ kind: 'Error', message: `the realm ended (${detail})` });
+      }
+    }
     state = { kind: 'Stopped' };
     programs = [];
     running = none;
@@ -283,7 +340,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
             else onRealmEnded(detail);
           },
         },
-        (text) => process.stderr.write(text),
+        observe.as('realm'),
       );
     });
 
@@ -333,11 +390,11 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   const onRequest = async (connection: Connection, member: Member, line: string): Promise<void> => {
     const parsed = parseJson(realmRequest, line);
     if (!parsed.ok) {
-      log(`${member.id} sent a request that does not parse at ${parsed.error.path}; its connection is closed`);
+      observe.warn(`${member.id} sent a request that does not parse at ${parsed.error.path}; its connection is closed`);
       close(connection);
       return;
     }
-    const { id, body } = parsed.value;
+    const { id, body, trace } = parsed.value;
     const refuse = (detail: string): void => reply(connection, id, { kind: 'Fault', detail });
     let realm: Realm;
     try {
@@ -355,19 +412,19 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
         const shared = tree();
         if (value.kind === 'Seal' && value.layer === shared) return refuse('the working tree a sandbox\'s sessions share is never sealed');
         if ((value.kind === 'Snapshot' || value.kind === 'Rewind') && value.layer === shared) {
-          forward(realm, { connection, member, id, body: { kind: 'SharedTree', request: value } }, value.kind === 'Rewind' ? 'SharedRewind' : 'SharedSnapshot', {
+          forward(realm, { connection, member, id, body: { kind: 'SharedTree', request: value }, trace }, value.kind === 'Rewind' ? 'SharedRewind' : 'SharedSnapshot', {
             ...plain,
             to: value.kind === 'Rewind' ? some(value.to) : none,
           });
           return;
         }
-        forward(realm, { connection, member, id, body: { kind: 'Fs', request: value } }, 'Other', plain);
+        forward(realm, { connection, member, id, body: { kind: 'Fs', request: value }, trace }, 'Other', plain);
         return;
       }
       case 'Exec': {
         const request = ownedExec(member, body.request);
         if (request.kind === 'None') return refuse('the program id is too long');
-        const held: Held = { connection, member, id, body: { ...body, request: request.value } };
+        const held: Held = { connection, member, id, body: { ...body, request: request.value }, trace };
         // An indexer asked for by a running program goes straight in: that program waits for it (22.7).
         if (request.value.program.kind === 'Index' && request.value.program.within.kind === 'Some') {
           forward(realm, held, 'Nested', { wallMs: request.value.limits.wallMs, execution: some(request.value.execution), to: none });
@@ -381,20 +438,20 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       case 'Kill': {
         const execution = own(member, body.execution);
         if (execution.kind === 'None') return refuse('the program id is too long');
-        forward(realm, { connection, member, id, body: { ...body, execution: execution.value } }, 'Other', plain);
+        forward(realm, { connection, member, id, body: { ...body, execution: execution.value }, trace }, 'Other', plain);
         return;
       }
       case 'StageMounts':
       case 'StageFiles':
       case 'CommitMounts':
         // One session at a time replaces the build's mounts (16): from its first step to its commit, the others wait.
-        mountWaiting = [...mountWaiting, { connection, member, id, body }];
+        mountWaiting = [...mountWaiting, { connection, member, id, body, trace }];
         takeMounts();
         return;
       case 'InstallWheel':
       case 'Git':
       case 'MountOverlays':
-        forward(realm, { connection, member, id, body }, 'Other', plain);
+        forward(realm, { connection, member, id, body, trace }, 'Other', plain);
         return;
       case 'SharedTree':
         return refuse('a session does not send that request; the sandbox process does');
@@ -430,7 +487,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       const realm = state.realm;
       for (const pending of realm.pending.values()) {
         if (pending.connection === connection && (pending.kind === 'Program' || pending.kind === 'Nested') && pending.execution.kind === 'Some' && EffectId.is(pending.execution.value)) {
-          realm.process.send(realmRequest.encode({ id: nextRealmId++, body: { kind: 'Kill', execution: pending.execution.value } }));
+          realm.process.send(realmRequest.encode({ id: nextRealmId++, body: { kind: 'Kill', execution: pending.execution.value }, trace: none }));
         }
       }
     }
@@ -472,7 +529,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
     // Requests of one session are taken in the order they came, each once the one before it has been handed on.
     let queue: Promise<void> = Promise.resolve();
     const later = (work: () => Promise<void>): void => {
-      queue = queue.then(work).catch((cause: unknown) => log(`a request failed: ${cause instanceof Error ? cause.message : String(cause)}`));
+      queue = queue.then(work).catch((cause: unknown) => observe.error(`a request failed: ${cause instanceof Error ? cause.message : String(cause)}`));
     };
     socket.on('error', () => undefined);
     socket.on('close', () => leave(connection));
@@ -488,7 +545,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
         }
         const frame = line.startsWith(SANDBOX_LINE) ? parseJson(toSandbox, line.slice(SANDBOX_LINE.length)) : undefined;
         if (frame === undefined || !frame.ok) {
-          log('a connection sent what is not a frame of the sandbox protocol; it is closed');
+          observe.warn('a connection sent what is not a frame of the sandbox protocol; it is closed');
           close(connection);
           return;
         }
@@ -542,7 +599,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   try {
     await realmNow();
   } catch (cause) {
-    log(cause instanceof Error ? cause.message : 'the realm could not be started');
+    observe.error(cause instanceof Error ? cause.message : 'the realm could not be started');
   }
 }
 

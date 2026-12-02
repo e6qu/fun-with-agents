@@ -15,7 +15,7 @@ import { hashBytes, none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import type { SqlStore } from '@fwa/facts';
 import { sqliteTransactions } from '@fwa/runtime';
-import type { SqlConnection } from '@fwa/runtime';
+import type { Observer, SqlConnection } from '@fwa/runtime';
 import type { BlockStore, SqlRow, SqlValue, Statement, TransactionEnd } from '@fwa/workspace-host';
 import { SQLITE_WASM } from '../messages/messages.ts';
 
@@ -30,7 +30,8 @@ export interface SqlitePoolOptions {
   readonly name: string;
   /** How many files the pool holds: each database is one, and its journal another. */
   readonly files: number;
-  readonly diagnostics: (text: string) => void;
+  /** Where what SQLite prints is logged: the agent's logger, or the realm Worker's console (the realm writes no signals). */
+  readonly log: Pick<Observer, 'info' | 'warn'>;
 }
 
 export interface SqlitePool {
@@ -56,7 +57,7 @@ export async function openSqlitePool(options: SqlitePoolOptions): Promise<Sqlite
   if (hashBytes(new Uint8Array(options.wasm)) !== SQLITE_WASM.sha256) throw new Error(`the SQLite binary is not the pinned one (${SQLITE_WASM.version})`);
   // The module's own declaration leaves out the options every Emscripten module takes.
   const init = sqlite3InitModule as unknown as InitModule;
-  const sqlite3 = await init({ wasmBinary: options.wasm, print: options.diagnostics, printErr: options.diagnostics });
+  const sqlite3 = await init({ wasmBinary: options.wasm, print: (text) => options.log.info(text), printErr: (text) => options.log.warn(text) });
   const started = Date.now();
   // Both of the last two matter. Without the first, a failure to open deletes the pool's files: a Worker
   // that started a moment too early would erase the session. Without the second, a failure is remembered

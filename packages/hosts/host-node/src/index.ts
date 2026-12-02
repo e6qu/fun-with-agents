@@ -12,5 +12,7 @@ export * from './session/self-sources.ts';
 export * from './session/self-mount.ts';
 export * from './server/server.ts';
 export * from './server/ui-assets.ts';
+export * from './observability/signal-files.ts';
+export * from './observability/process-signals.ts';
 export * from './project/scan.ts';
 export * from './project/export.ts';
