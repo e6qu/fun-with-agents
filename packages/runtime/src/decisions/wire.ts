@@ -6,13 +6,8 @@
 
 import { err, ok } from '@fwa/core';
 import { fields, integer, number, oneOf, parseError, string } from '@fwa/codec';
-import type { Codec, FieldCodecs } from '@fwa/codec';
-
-type Structure = { readonly [key: string]: unknown };
-
-function isStructure(input: unknown): input is Structure {
-  return typeof input === 'object' && input !== null && !Array.isArray(input);
-}
+import type { Codec } from '@fwa/codec';
+import { among, isStructure } from '../improve/codecs.ts';
 
 /** A JSON object used as a map: each name with its value, in the order written. */
 export type Entries<T> = readonly (readonly [string, T])[];
@@ -31,26 +26,6 @@ export function entries<T>(item: Codec<T>): Codec<Entries<T>> {
       return ok(out);
     },
     encode: (value) => `{${value.map(([key, entry]) => `${JSON.stringify(key)}:${item.encode(entry)}`).join(',')}}`,
-  };
-}
-
-/**
- * A structure of which only the named fields are read. A service adds fields
- * to its answers over time; they are ignored, where `fields` would refuse them.
- */
-function among<T>(codecs: FieldCodecs<T>): Codec<T> {
-  const strict = fields<T>(codecs);
-  return {
-    shape: strict.shape,
-    read: (input, path) => {
-      if (!isStructure(input)) return err(parseError(path, 'a structure', input));
-      const known: { [key: string]: unknown } = {};
-      for (const key of Object.keys(codecs)) {
-        if (key in input) known[key] = input[key];
-      }
-      return strict.read(known, path);
-    },
-    encode: strict.encode,
   };
 }
 

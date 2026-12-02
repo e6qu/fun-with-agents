@@ -74,6 +74,28 @@ test('M1: the agent answers questions about its own build and state from /self',
   }
 });
 
+test('self_traces returns at most the spans asked for and refuses a limit outside 1 to 200 (X3)', async () => {
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('c1', 'self_state', {}), call('c2', 'self_metrics', {})),
+    reply(call('c3', 'self_traces', { limit: 1 }), call('c4', 'self_traces', { limit: 0 }), call('c5', 'self_traces', { limit: -1 }), call('c6', 'self_traces', { limit: 201 })),
+    reply(say('Done.')),
+  ]);
+  const opened = await open(tempDirectory('traces'), config, scripted.provider);
+  try {
+    opened.session.send('Show your traces.', 'Next');
+    await settled(opened);
+    const results = toolResults(scripted.requests[2]!.items).slice(2);
+    const spans = JSON.parse(results[0]!.slice('Ok: '.length));
+    assert.equal(spans.length, 1);
+    // A limit of zero once read as slice(-0) and returned every span.
+    assert.equal(results[1], 'Error: limit must be between 1 and 200');
+    assert.equal(results[2], 'Error: limit must be between 1 and 200');
+    assert.equal(results[3], 'Error: limit must be between 1 and 200');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
 test('policy holds end to end: /self is read-only and nothing outside the rules is reachable', async () => {
   const scripted = scriptedProvider('anthropic', [
     reply(call('c1', 'write_file', { path: '/self/src/core/src/control/policy.ts', content: 'export const authorize = () => true;' }), call('c2', 'read_file', { path: '/.agent/site-packages/x' }), call('c3', 'nope', {}), call('c4', 'read_file', { path: 7 })),

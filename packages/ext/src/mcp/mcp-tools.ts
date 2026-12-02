@@ -28,7 +28,7 @@ import type { CallResult, ClientIdentity, McpFault, RemoteTool } from './mcp-pro
 
 // --- the stored tool list --------------------------------------------------------------
 
-/** What a server listed when the session was created, and the requests that fetched it (E8). */
+/** What a server listed when the session was created, and every request made to fetch it, a failed fetch's too (E8, E9). */
 export interface StoredCatalogue {
   readonly url: HttpsUrl;
   readonly tools: readonly RemoteTool[];
@@ -161,17 +161,23 @@ function catalogueEffect(server: McpServerConfig): EffectId {
   throw new Error(`tool source "${server.source}" does not make an effect id`);
 }
 
-async function fetchCatalogue(server: McpServerConfig, deps: CatalogueDeps): Promise<Result<StoredCatalogue, CatalogueError>> {
+/** What one fetch of a server's list found, and the requests it made whether it succeeded or not. */
+interface Fetched {
+  readonly listed: Result<readonly RemoteTool[], CatalogueError>;
+  readonly records: readonly EgressRecord[];
+}
+
+async function fetchCatalogue(server: McpServerConfig, deps: CatalogueDeps): Promise<Fetched> {
   const records: EgressRecord[] = [];
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), deps.deadlineMs);
   const via: McpVia = { egress: deps.egress, role: server.listAs, caller: { kind: 'Tool', effect: catalogueEffect(server) }, signal: abort.signal, record: (record) => records.push(record) };
   try {
     const connection = await connect(server, via, deps.client);
-    if (!connection.ok) return err({ kind: 'ServerFailed', server: server.name, fault: connection.error });
+    if (!connection.ok) return { listed: err({ kind: 'ServerFailed', server: server.name, fault: connection.error }), records };
     const listed = await listTools(server, via, connection.value, deps.maxPages);
-    if (!listed.ok) return err({ kind: 'ServerFailed', server: server.name, fault: listed.error });
-    return ok({ url: server.url, tools: listed.value, records });
+    if (!listed.ok) return { listed: err({ kind: 'ServerFailed', server: server.name, fault: listed.error }), records };
+    return { listed: ok(listed.value), records };
   } finally {
     clearTimeout(timer);
   }
@@ -194,18 +200,24 @@ export function storedRecords(server: McpServerConfig, store: Pick<Store, 'getVa
 export async function loadCatalogue(server: McpServerConfig, deps: CatalogueDeps): Promise<Result<StoredCatalogue, CatalogueError>> {
   const key = catalogueKey(server);
   const stored = deps.store.getValue(key);
-  let earlier: readonly EgressRecord[] = [];
+  // Before any fetch nothing is listed; every server has a configured tool, so an empty list makes the next open fetch.
+  let previous: StoredCatalogue = { url: server.url, tools: [], records: [] };
   if (stored.kind === 'Some') {
     const parsed = parseJson(storedCatalogueCodec, stored.value);
     if (!parsed.ok) return err({ kind: 'StoredUnreadable', server: server.name, error: parsed.error });
     const complete = server.tools.every((tool) => parsed.value.tools.some((listed) => listed.name === tool.remote));
     if (sameUrl(parsed.value.url, server.url) && complete) return ok(parsed.value);
-    earlier = parsed.value.records;
+    previous = parsed.value;
   }
   const fetched = await fetchCatalogue(server, deps);
-  if (!fetched.ok) return fetched;
-  // The records of an earlier fetch are kept: its requests were made and count against the budgets (E9).
-  const catalogue: StoredCatalogue = { ...fetched.value, records: [...earlier, ...fetched.value.records] };
+  // The records of every fetch are kept, a failed one's too: its requests were made and count against the budgets (E9).
+  const records = [...previous.records, ...fetched.records];
+  if (!fetched.listed.ok) {
+    // The list stays what it was, so the next open fetches again; only the requests are added.
+    if (fetched.records.length > 0) deps.store.setValue(key, storedCatalogueCodec.encode({ ...previous, records }));
+    return fetched.listed;
+  }
+  const catalogue: StoredCatalogue = { url: server.url, tools: fetched.listed.value, records };
   deps.store.setValue(key, storedCatalogueCodec.encode(catalogue));
   return ok(catalogue);
 }

@@ -32,8 +32,8 @@ export interface EvaluationPort {
   /**
    * Asks for the full evaluation, in CI, of `commit` against `base`. The
    * answer is a ticket to read the outcome with, or why none could be given.
-   * Asking again for the same commit must give the same ticket and start
-   * nothing new: a session killed after asking asks again.
+   * Asking again for the same commit must start nothing new, and its ticket
+   * reads the same evaluation: a session killed after asking asks again.
    */
   readonly request: (input: EvaluationRequest, caller: EvaluationCaller) => Promise<Result<string, string>>;
   /** How the evaluation behind `ticket` stands. `Pending` until it has ended; this never waits for it. */

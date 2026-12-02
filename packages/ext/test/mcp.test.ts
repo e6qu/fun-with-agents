@@ -75,6 +75,11 @@ test('an event stream is read as its data lines: comments, other fields and line
   assert.deepEqual(eventStreamData(''), []);
 });
 
+test('A5: an event with empty data before the answer, as a server sends to let a client resume, is skipped', () => {
+  const body = `id: prime-1\ndata:\n\nid: prime-2\ndata: \n\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: 3, result: { tools: [] } })}\n\n`;
+  assert.deepEqual(must(readToolsPage(answer(body, 200, 'text/event-stream'), 3)), { tools: [], next: none });
+});
+
 test('A5: the handshake, the tool list and a call are read from one JSON message and from an event stream alike', async () => {
   for (const stream of [false, true]) {
     const server = tracker({ stream });
@@ -233,7 +238,7 @@ test('a reopened session fetches again only when the configuration names a tool 
   assert.ok(!elsewhere.ok && elsewhere.error.kind === 'ServerFailed' && elsewhere.error.fault.kind === 'HttpStatus', 'the fake serves one URL only');
 });
 
-test('a server that is unreachable, misbehaves or is not allowed when the list is fetched is a typed failure, and nothing is stored', async () => {
+test('a server that is unreachable, misbehaves or is not allowed when the list is fetched is a typed failure, and no list is stored', async () => {
   const down = tracker();
   down.down = true;
   const store = memoryValues();
@@ -241,7 +246,10 @@ test('a server that is unreachable, misbehaves or is not allowed when the list i
   assert.ok(!unreachable.ok && unreachable.error.kind === 'ServerFailed');
   assert.equal(unreachable.error.fault.kind, 'Transport');
   assert.match(describeCatalogueError(unreachable.error), /^MCP server "tracker": its tool list could not be fetched: the server could not be reached: /);
-  assert.equal(store.values.size, 0);
+  const stored = parseJson(storedCatalogueCodec, store.values.get('mcp-catalogue:tracker') ?? '');
+  assert.ok(stored.ok);
+  assert.deepEqual(stored.value.tools, [], 'no list is stored, only the request that failed');
+  assert.deepEqual(stored.value.records.map((record) => record.disposition.kind), ['TransportFailed']);
 
   const odd = tracker();
   odd.override((rpc) => (rpc === 'tools/list' ? new Response('{"jsonrpc":"2.0","id":2,"result":{"tools":"none"}}', { status: 200, headers: { 'content-type': 'application/json' } }) : undefined));
@@ -262,8 +270,32 @@ test('a server that is unreachable, misbehaves or is not allowed when the list i
 
   const unreadable = memoryValues();
   unreadable.setValue('mcp-catalogue:tracker', '{"url":4}');
-  const stored = await loadCatalogue(TRACKER_SERVER, deps(tracker(), unreadable));
-  assert.ok(!stored.ok && stored.error.kind === 'StoredUnreadable');
+  const broken = await loadCatalogue(TRACKER_SERVER, deps(tracker(), unreadable));
+  assert.ok(!broken.ok && broken.error.kind === 'StoredUnreadable');
+});
+
+test('E9: the requests of a fetch that failed part way are stored, and a reopened session counts them and fetches again', async () => {
+  // The server answers the handshake and then fails the list, on every open.
+  const failing = tracker();
+  failing.override((rpc) => (rpc === 'tools/list' ? new Response('no', { status: 500 }) : undefined));
+  const store = memoryValues();
+  const first = await loadCatalogue(TRACKER_SERVER, deps(failing, store));
+  assert.ok(!first.ok && first.error.kind === 'ServerFailed');
+  const afterFirst = must(storedRecords(TRACKER_SERVER, store));
+  assert.equal(afterFirst.length, 3, 'initialize, the notification and the failed page were sent');
+  const second = await loadCatalogue(TRACKER_SERVER, deps(failing, store));
+  assert.ok(!second.ok);
+  assert.equal(failing.count('tools/list'), 2, 'the stored list is incomplete, so the next open fetched again');
+  const afterSecond = must(storedRecords(TRACKER_SERVER, store));
+  assert.equal(afterSecond.length, 6, 'both attempts are counted against the budgets');
+  assert.equal(withCatalogueUsage(NO_USAGE, [{ role: LEAD, records: afterSecond }]).session.requests, 6);
+
+  // Once the server answers, the list is stored and the failed attempts' requests stay with it.
+  failing.override(undefined);
+  const fetched = must(await loadCatalogue(TRACKER_SERVER, deps(failing, store)));
+  assert.equal(fetched.tools.length > 0, true);
+  assert.equal(fetched.records.length, 9);
+  assert.deepEqual(fetched.records.slice(0, 6), afterSecond);
 });
 
 test('E9: the requests that fetched a tool list are added to the usage a reopened session continues from', async () => {

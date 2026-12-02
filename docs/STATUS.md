@@ -815,7 +815,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   listed, whether its `display_title` is the `run-name`, and which host an artifact
   download is redirected to were not observed. The example's artifact host,
   `productionresultssa0.blob.core.windows.net`, is an assumption to be checked
-  against one real download. `Local` with `OtherUser` isolation and with a live
+  against one real download, and its `runListedWithinMs` of thirty minutes is a
+  guess at how long a dispatched run can take to be listed. `Local` with `OtherUser` isolation and with a live
   provider was not run; it was run with `SameUser` and the scripted reference runs.
 - **Not verified for self-improvement.** No real repository host was called: the
   stand-in answers as the GitHub REST documentation describes, and what the real
@@ -870,6 +871,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   agent's effect, so they are not `egress_request` events in an agent's log (E8
   expects every request to be one). Their records are stored with the list, in the
   session's store, and a reopened session counts them against the budgets again.
+  The records of a fetch that failed part way are stored too, with no list, so the
+  next opening counts them and fetches again.
 - **The MCP client is written by hand**, a few buffered JSON-RPC exchanges, and not
   the protocol's SDK: the SDK would hold the connection and the credential, and every
   request here must leave through the egress proxy. It does not open the server's

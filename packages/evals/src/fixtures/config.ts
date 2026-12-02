@@ -391,6 +391,7 @@ function evaluatorSettings(evaluator: ExampleEvaluator): object {
       kind: 'GitHubActions',
       workflow: EXAMPLE_WORKFLOW,
       artifactHost: EXAMPLE_ARTIFACT_HOST,
+      runListedWithinMs: 1_800_000,
       suite: { config: 'examples/config.claude.json', layers: ['Tasks', 'Safety', 'Regression', 'Cost'], arms: { kind: 'All' }, target: 'SolveRate' },
     };
   }

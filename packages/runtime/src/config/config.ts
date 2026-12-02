@@ -192,8 +192,11 @@ export type EvaluatorSettings =
    * branch on the candidate commit and its base, and the session reads the
    * verdict it uploads. The download is redirected to `artifactHost`, which
    * egress rules must let the repository role read and no secret may be bound to.
+   * An evaluation whose run is still not listed `runListedWithinMs` after it was
+   * asked for has failed: the workflow may be disabled, or the run is no longer
+   * among the latest the host lists.
    */
-  | { readonly kind: 'GitHubActions'; readonly workflow: string; readonly artifactHost: HostName; readonly suite: EvaluationSelection }
+  | { readonly kind: 'GitHubActions'; readonly workflow: string; readonly artifactHost: HostName; readonly runListedWithinMs: Count; readonly suite: EvaluationSelection }
   /**
    * The harness of a checkout on the session's own machine evaluates the
    * candidate in processes of its own. `harness` is that checkout, an absolute
@@ -510,7 +513,7 @@ const evaluationSelection: Codec<EvaluationSelection> = fields<EvaluationSelecti
 });
 
 const evaluatorSettings: Codec<EvaluatorSettings> = tagged<EvaluatorSettings, 'kind'>('kind', {
-  GitHubActions: { workflow: string, artifactHost: wire.hostName, suite: evaluationSelection },
+  GitHubActions: { workflow: string, artifactHost: wire.hostName, runListedWithinMs: wire.count, suite: evaluationSelection },
   Local: {
     harness: string,
     work: string,
@@ -899,6 +902,8 @@ function checkEvaluator(evaluator: EvaluatorSettings, repository: RepositorySett
   if (evaluator.kind === 'GitHubActions') {
     if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]*\.ya?ml$/.test(evaluator.workflow)) problems.push(`selfImprovement.evaluator.workflow "${evaluator.workflow}" is not the file name of a workflow`);
     if (evaluator.artifactHost === repository.host) problems.push('selfImprovement.evaluator.artifactHost is the repository host; the download is redirected to another host');
+    // The host lists a dispatched run after a moment; a shorter bound would fail evaluations that are starting.
+    if (evaluator.runListedWithinMs < 60_000) problems.push(`selfImprovement.evaluator.runListedWithinMs is ${String(evaluator.runListedWithinMs)}; a run takes a moment to be listed, so it must be at least 60000 (a minute)`);
     const reads = config.egress.rules.some((rule) => rule.host === evaluator.artifactHost && rule.roles.includes(repository.role) && rule.methods.includes('GET'));
     if (!reads) problems.push(`no egress rule lets role "${repository.role}" GET from selfImprovement.evaluator.artifactHost (${evaluator.artifactHost})`);
     for (const binding of config.egress.bindings) {
