@@ -231,6 +231,20 @@ test('T8: uniq writes to its output operand', async () => {
   assert.equal((await sh('test -e never-made.txt')).code, 1, 'a missing input leaves the output untouched');
 });
 
+test('principle 1: an operand a command does not take is refused, not dropped', async () => {
+  for (const command of ['cd subshell fp', 'echo x | tr a b c', 'basename /a/b.ts .ts extra', 'dirname /a/b /c/d']) {
+    const ran = await sh(command);
+    assert.equal(ran.code, 2, command);
+    assert.match(ran.err, /extra operand/, command);
+  }
+  assert.equal((await sh('cd subshell fp; pwd')).out, '/workspace\n', 'a refused cd stays where it was');
+  const words = await sh('exit 1 2; echo survives');
+  assert.equal(words.out, 'survives\n');
+  const notANumber = await sh('exit soon; echo not reached');
+  assert.deepEqual([notANumber.code, notANumber.out], [2, '']);
+  assert.match(notANumber.err, /soon: not a whole number/);
+});
+
 test('principle 1: a command or option that does not exist is an error that says so', async () => {
   const missing = await sh('git status');
   assert.equal(missing.code, 127);

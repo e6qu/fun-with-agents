@@ -78,6 +78,13 @@ function options(context: CommandContext, flags: string, valued: string, repeata
   return { flags: found, values, lists, operands };
 }
 
+/** True, having complained, when a command that takes at most `most` operands was given more: one is never silently dropped. */
+function tooMany(context: CommandContext, operands: readonly string[], most: number): boolean {
+  if (operands.length <= most) return false;
+  complain(context, `extra operand ${operands[most] ?? ''}`);
+  return true;
+}
+
 function count(context: CommandContext, text: string, what: string): number | undefined {
   if (!/^[0-9]+$/.test(text)) {
     complain(context, `${what}: not a whole number: ${text}`);
@@ -359,6 +366,7 @@ const pwd: CommandRun = (context) => {
 };
 
 const cd: CommandRun = (context) => {
+  if (tooMany(context, context.args, 1)) return 2;
   const target = context.args[0] ?? context.shell.env.get('HOME') ?? '/';
   const path = pathOf(context, target);
   if (path === undefined) return 1;
@@ -943,10 +951,7 @@ const sort: CommandRun = (context) => {
 const uniq: CommandRun = (context) => {
   const parsed = options(context, 'cd', '', '');
   if (parsed === undefined) return 2;
-  if (parsed.operands.length > 2) {
-    complain(context, `extra operand ${parsed.operands[2] ?? ''}; uniq takes an input and an output`);
-    return 2;
-  }
+  if (tooMany(context, parsed.operands, 2)) return 2;
   const from = sources(context, parsed.operands.slice(0, 1));
   if (from === undefined) return 1;
   // `uniq in out` writes to `out`, as in POSIX.
@@ -1085,6 +1090,7 @@ function characterSet(context: CommandContext, text: string): string[] | undefin
 const tr: CommandRun = (context) => {
   const parsed = options(context, 'ds', '', '');
   if (parsed === undefined) return 2;
+  if (tooMany(context, parsed.operands, 2)) return 2;
   const first = parsed.operands[0];
   const second = parsed.operands[1];
   if (first === undefined || (second === undefined) !== parsed.flags.has('d') || parsed.flags.has('s')) {
@@ -1414,6 +1420,7 @@ const env: CommandRun = (context) => {
 };
 
 const basename: CommandRun = (context) => {
+  if (tooMany(context, context.args, 2)) return 2;
   const name = context.args[0];
   if (name === undefined) {
     complain(context, 'a path is needed');
@@ -1428,6 +1435,7 @@ const basename: CommandRun = (context) => {
 };
 
 const dirname: CommandRun = (context) => {
+  if (tooMany(context, context.args, 1)) return 2;
   const name = context.args[0];
   if (name === undefined) {
     complain(context, 'a path is needed');
@@ -1505,9 +1513,14 @@ const seq: CommandRun = (context) => {
 };
 
 const exit: CommandRun = (context) => {
+  // Too many operands is an error the shell survives, as in bash; a status that is not a number ends it with 2.
+  if (tooMany(context, context.args, 1)) return 2;
   const given = context.args[0];
-  const code = given === undefined ? context.shell.status : /^[0-9]+$/.test(given) ? Number(given) & 0xff : 2;
-  throw new ExitRequested(code);
+  if (given !== undefined && !/^[0-9]+$/.test(given)) {
+    complain(context, `${given}: not a whole number`);
+    throw new ExitRequested(2);
+  }
+  throw new ExitRequested(given === undefined ? context.shell.status : Number(given) & 0xff);
 };
 
 const help: CommandRun = (context) => {
