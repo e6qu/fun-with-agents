@@ -345,6 +345,51 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-terminal-end--warning { color: var(--color-term-warning); }
 .fwa-terminal-empty { margin: 0; color: var(--color-term-muted); }
 
+/* --- the breadcrumb, the combobox, the waterfall, the metric table and the meter (32.3) ------------------- */
+
+.fwa-breadcrumb-list { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; padding: 0; list-style: none; font-size: var(--font-size-sm); }
+.fwa-breadcrumb-item { display: inline-flex; align-items: center; gap: var(--space-2); }
+.fwa-breadcrumb-separator { color: var(--color-text-muted); }
+.fwa-breadcrumb-link { display: inline-flex; align-items: center; min-height: var(--target-min); color: var(--color-accent); overflow-wrap: anywhere; }
+.fwa-breadcrumb-link[aria-current="page"] { color: var(--color-text); font-weight: var(--font-weight-strong); text-decoration: none; }
+
+.fwa-combobox { display: grid; gap: var(--space-2); }
+.fwa-combobox-popup-anchor { position: relative; }
+.fwa-combobox-input { inline-size: 100%; }
+.fwa-combobox-list {
+  position: absolute;
+  inset-inline: 0;
+  top: calc(100% + var(--space-2));
+  z-index: 20;
+  margin: 0;
+  padding: var(--space-2) 0;
+  max-height: 18rem;
+  overflow: auto;
+  list-style: none;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--elevation-2);
+}
+.fwa-combobox-option { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: baseline; min-height: var(--target-min); padding: var(--space-2) var(--space-4); cursor: pointer; border-inline-start: 3px solid transparent; }
+.fwa-combobox-option:hover { background: var(--color-hover); }
+.fwa-combobox-option[aria-selected="true"] { background: var(--color-selected); border-inline-start-color: var(--color-accent); }
+.fwa-combobox-label { overflow-wrap: anywhere; }
+.fwa-combobox-detail { color: var(--color-text-muted); font-size: var(--font-size-sm); }
+
+.fwa-waterfall-name { display: inline-block; }
+.fwa-waterfall-track, .fwa-metric-track { display: block; min-inline-size: 6rem; block-size: 0.75rem; margin-top: var(--space-2); background: var(--color-surface-sunken); border-radius: var(--radius-sm); }
+.fwa-waterfall-bar, .fwa-metric-bar { display: block; block-size: 100%; border-radius: var(--radius-sm); background: var(--color-accent); transition: inline-size var(--motion-normal) var(--motion-ease); }
+.fwa-waterfall-bar.fwa-tone-success { background: var(--color-success); }
+.fwa-waterfall-bar.fwa-tone-danger { background: var(--color-danger); }
+.fwa-waterfall-bar.fwa-tone-neutral { background: var(--color-border-strong); }
+@media (prefers-reduced-motion: reduce) { .fwa-waterfall-bar, .fwa-metric-bar { transition: none; } }
+
+.fwa-usage { display: grid; grid-template-columns: minmax(5rem, auto) minmax(6rem, 1fr); gap: var(--space-2) var(--space-3); align-items: center; }
+.fwa-usage-label { font-weight: var(--font-weight-strong); font-size: var(--font-size-sm); }
+.fwa-meter { inline-size: 100%; block-size: 1rem; }
+.fwa-usage-text { grid-column: 1 / -1; color: var(--color-text-muted); font-size: var(--font-size-sm); }
+
 /* --- forced colours (Windows high contrast) -------------------------------------------------------------- */
 
 @media (forced-colors: active) {
@@ -356,4 +401,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   .fwa-graph-box { stroke: CanvasText; }
   .fwa-graph-node:focus-visible .fwa-graph-focus { stroke: Highlight; }
   .fwa-split-separator { background: CanvasText; }
+  .fwa-combobox-option[aria-selected="true"] { border-inline-start-color: Highlight; outline: 2px solid Highlight; }
+  .fwa-waterfall-bar, .fwa-metric-bar { forced-color-adjust: none; background: CanvasText; }
+  .fwa-waterfall-track, .fwa-metric-track { border: 1px solid CanvasText; }
 }

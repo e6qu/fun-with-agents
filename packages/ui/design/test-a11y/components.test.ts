@@ -20,7 +20,7 @@ import { describe, violations } from './support/axe.ts';
 const PACKAGE = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** One story per component (DESIGN 32.1), by the name of its export. */
-const EXPECTED = ['Badges', 'Buttons', 'Code', 'Colours', 'Dialog', 'Diff', 'Fields', 'Graph', 'SkipLink', 'SplitPanes', 'Table', 'Tabs', 'Terminal', 'ThemeToggle', 'Toasts', 'Toolbar', 'Tree'];
+const EXPECTED = ['Badges', 'Breadcrumbs', 'Buttons', 'Code', 'Colours', 'Combobox', 'Dialog', 'Diff', 'Fields', 'Graph', 'Meters', 'MetricTable', 'SkipLink', 'SplitPanes', 'Table', 'Tabs', 'Terminal', 'ThemeToggle', 'Toasts', 'Toolbar', 'Tree', 'Waterfall'];
 
 interface StoryModule {
   readonly default: { readonly title: string };
@@ -351,5 +351,68 @@ test('32.2: the checker is live: it finds an unnamed button and grey text on gre
   });
   const rules = (await violations(page)).map((violation) => violation.rule).sort();
   assert.deepEqual(rules, ['button-name', 'color-contrast']);
+  await page.close();
+});
+
+test('32.3 UI6: the breadcrumb is a landmark of links, the last marked as the page, each opened by Enter without a reload', async () => {
+  const page = await storyPage();
+  await show(page, 'Breadcrumbs');
+  assert.equal(await page.locator('nav[aria-label="Breadcrumb"] ol > li').count(), 3);
+  assert.equal(await page.getAttribute('nav[aria-label="Breadcrumb"] li:last-child a', 'aria-current'), 'page');
+  assert.equal(await page.locator('nav[aria-label="Breadcrumb"] [aria-current]').count(), 1, 'only the page shown is current');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).text, 'main');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).text, 'main.w1');
+  assert.ok(await focusShown(page));
+  await page.keyboard.press('Enter');
+  await statusIs(page, 'Opened main.w1.');
+  assert.equal(await page.evaluate(() => location.hash), '', 'the page handled the link itself');
+  await page.close();
+});
+
+test('32.3 UI6: the combobox keeps the focus in its field, moves through matches with the arrows, chooses with Enter and closes with Escape', async () => {
+  const page = await storyPage();
+  await show(page, 'Combobox');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).role, 'combobox');
+  const expanded = (): Promise<string | null> => page.getAttribute('[role="combobox"]', 'aria-expanded');
+  const active = (): Promise<string> => page.evaluate(() => {
+    const id = document.querySelector('[role="combobox"]')?.getAttribute('aria-activedescendant') ?? '';
+    return id === '' ? '' : (document.getElementById(id)?.querySelector('.fwa-combobox-label')?.textContent ?? '');
+  });
+  assert.equal(await expanded(), 'false');
+  await page.keyboard.type('node');
+  assert.equal(await expanded(), 'true', 'typing opens the matches');
+  assert.equal(await active(), '', 'no match is chosen for the reader');
+  assert.equal(await page.locator('[role="option"]').count(), 2);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await active(), 'plan in main.w1');
+  assert.equal((await focused(page)).role, 'combobox', 'the focus stays in the field');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await active(), 'build in main.w1');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await active(), 'plan in main.w1', 'the arrows wrap');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await active(), 'build in main.w1');
+  await page.keyboard.press('Escape');
+  assert.equal(await expanded(), 'false', 'Escape closes the list');
+  assert.equal(await page.inputValue('[role="combobox"]'), 'node');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('[role="combobox"]'), '', 'a second Escape empties the field');
+  await page.keyboard.press('Alt+ArrowDown');
+  assert.equal(await expanded(), 'true', 'Alt+Down opens the list');
+  assert.equal(await active(), '');
+  await page.keyboard.press('Alt+ArrowUp');
+  assert.equal(await expanded(), 'false', 'Alt+Up closes it');
+  await page.keyboard.type('notes');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await statusIs(page, 'Opened file:/workspace/notes.txt.');
+  assert.equal(await expanded(), 'false');
+  await page.keyboard.type('main');
+  await page.click('[role="option"] .fwa-combobox-label:text-is("main.w1")');
+  await statusIs(page, 'Opened workflow:main.w1.');
+  assert.equal((await focused(page)).role, 'combobox', 'a click keeps the focus in the field');
   await page.close();
 });
