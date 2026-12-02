@@ -14,7 +14,8 @@ import type { CallRef, EffectFailure, MailBody, MessageKind, Priority } from './
 import type { AgentState } from './state.ts';
 import type { NonEmptyArray } from '../base/result.ts';
 import type { TodoItem, ToolInvocation } from '../domain/tools.ts';
-import type { FileChange, WorkspaceMove } from '../domain/workspace.ts';
+import type { FileChange, FileSeen, WorkspaceMove } from '../domain/workspace.ts';
+import type { ImageRef } from '../domain/images.ts';
 import type { SkillTools } from '../domain/project.ts';
 
 export type StopReason =
@@ -48,7 +49,7 @@ export type GateSite =
 /** What a passed aside leads to. */
 export type AsideThen =
   /** The user message the hooks were told of reaches the agent. */
-  | { readonly kind: 'Deliver'; readonly text: string; readonly priority: Priority }
+  | { readonly kind: 'Deliver'; readonly text: string; readonly images: readonly ImageRef[]; readonly priority: Priority }
   /** Nothing more: what the hooks add is in the log. */
   | { readonly kind: 'Note' };
 
@@ -86,6 +87,10 @@ export type ToolOutcome =
         | { readonly kind: 'Inline' }
         | { readonly kind: 'Offloaded'; readonly path: WorkspacePath; readonly bytes: number; readonly hash: Sha256 };
       readonly changes: readonly FileChange[];
+      /** Files whose content the call showed the agent, or its own write left: what read before write checks against (PJ5). */
+      readonly seen: readonly FileSeen[];
+      /** Images the result shows the model, by hash (PJ3). */
+      readonly images: readonly ImageRef[];
     }
   | { readonly kind: 'Failed'; readonly content: Payload };
 
@@ -95,7 +100,7 @@ interface EventBase {
 }
 
 export type AgentEventBody =
-  | { readonly kind: 'user_message'; readonly text: string; readonly priority: Priority }
+  | { readonly kind: 'user_message'; readonly text: string; readonly images: readonly ImageRef[]; readonly priority: Priority }
   /** The user gave the root session a goal (30.4); the user message that follows opens its turn. */
   | { readonly kind: 'goal_set'; readonly goal: Goal }
   /** The goal's checks ran at the end of a round and some failed: the turn goes on, and the model is told which (30.4). */

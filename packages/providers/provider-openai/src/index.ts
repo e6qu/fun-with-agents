@@ -8,9 +8,9 @@
 // and reasoning items are carried as opaque encrypted content (9.3).
 
 import OpenAI from 'openai';
-import type { ResponseInputItem, FunctionTool, Response as ApiResponse } from 'openai/resources/responses/responses';
-import { CallId, TokenCount, err, jsonPayload, ok, utf8Decode } from '@fwa/core';
-import type { AssistantMessage, AssistantPart, ContextItem, ModelFailure, ModelRequest, Payload, Result, StopCause } from '@fwa/core';
+import type { ResponseInputItem, ResponseInputImage, FunctionTool, Response as ApiResponse } from 'openai/resources/responses/responses';
+import { CallId, TokenCount, err, jsonPayload, ok, toBase64, utf8Decode } from '@fwa/core';
+import type { AssistantMessage, AssistantPart, ContextItem, ImageRef, ModelFailure, ModelRequest, Payload, Result, StopCause } from '@fwa/core';
 import { toJsonSchema } from '@fwa/codec';
 import { providerFailureOf } from '@fwa/core';
 import type { ModelCallContext, ModelProvider } from '@fwa/ports';
@@ -45,12 +45,18 @@ function reasoningItem(content: Payload): ResponseInputItem | undefined {
   return { type: 'reasoning', id: raw['id'], summary: [], encrypted_content: encrypted };
 }
 
-function inputOf(items: readonly ContextItem[]): ResponseInputItem[] {
+/** An image the log names by hash, as the Responses API takes it: a data URL holding its bytes (PJ3). */
+function imageParts(images: readonly ImageRef[], bytesOf: (image: ImageRef) => Uint8Array): ResponseInputImage[] {
+  return images.map((image) => ({ type: 'input_image', detail: 'auto', image_url: `data:${image.mediaType};base64,${toBase64(bytesOf(image))}` }));
+}
+
+function inputOf(items: readonly ContextItem[], bytesOf: (image: ImageRef) => Uint8Array): ResponseInputItem[] {
   const input: ResponseInputItem[] = [];
   for (const item of items) {
     switch (item.kind) {
       case 'User':
-        input.push({ role: 'user', content: item.text });
+        if (item.images.length === 0) input.push({ role: 'user', content: item.text });
+        else input.push({ role: 'user', content: [...imageParts(item.images, bytesOf), { type: 'input_text', text: item.text }] });
         break;
       case 'Note':
         input.push({ role: 'developer', content: item.text });
@@ -80,7 +86,13 @@ function inputOf(items: readonly ContextItem[]): ResponseInputItem[] {
       case 'ToolResults':
         for (const result of item.results) {
           const text = textOf(result.content);
-          input.push({ type: 'function_call_output', call_id: result.call, output: result.status === 'Error' ? `Error: ${text}` : text });
+          const output = result.status === 'Error' ? `Error: ${text}` : text;
+          // A result that showed an image (a `read_file` of one) carries it in the output itself.
+          input.push({
+            type: 'function_call_output',
+            call_id: result.call,
+            output: result.images.length === 0 ? output : [{ type: 'input_text', text: output }, ...imageParts(result.images, bytesOf)],
+          });
         }
         break;
     }
@@ -217,7 +229,7 @@ export function openaiProvider(): ModelProvider {
             instructions: request.system,
             // Configured query results follow the conversation (F7), so the prefix the provider caches stays the conversation.
             input: [
-              ...inputOf(request.items),
+              ...inputOf(request.items, context.image),
               ...request.injected.map((entry): ResponseInputItem => ({
                 role: 'user',
                 content: `<data label=${JSON.stringify(`Facts: ${entry.name}`)}>\n${textOf(entry.content)}\n</data>`,

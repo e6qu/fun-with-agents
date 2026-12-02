@@ -83,12 +83,12 @@ export function workspaceConformanceCases(open: () => Promise<WorkspaceUnderTest
   add('Workspace: file operations reach the realm and come back typed (section 6)', async () => {
     const { dir, fs } = await subject();
     const file = path(`${dir}/notes.txt`);
-    equal(expectReply(await fs({ kind: 'Write', path: file, content: textPayload('one\ntwo\n'), mode: 'Create' }), 'Written').change.kind, 'Added', 'a new file');
-    expectError(await fs({ kind: 'Write', path: file, content: textPayload('again'), mode: 'Create' }), 'AlreadyExists');
+    equal(expectReply(await fs({ kind: 'Write', path: file, content: textPayload('one\ntwo\n'), mode: 'Create', guard: { kind: 'Unguarded' } }), 'Written').change.kind, 'Added', 'a new file');
+    expectError(await fs({ kind: 'Write', path: file, content: textPayload('again'), mode: 'Create', guard: { kind: 'Unguarded' } }), 'AlreadyExists');
     const read = expectReply(await fs({ kind: 'Read', path: file, range: { kind: 'Whole' } }), 'ReadDone');
     equal(text(read.content.bytes), 'one\ntwo\n', 'its content');
     equal(read.info.size, 8, 'its size');
-    equal(expectReply(await fs({ kind: 'Edit', path: file, find: 'two', replace: 'three', occurrence: 'ExactlyOne' }), 'Edited').replacements, 1, 'an edit');
+    equal(expectReply(await fs({ kind: 'Edit', path: file, find: 'two', replace: 'three', occurrence: 'ExactlyOne', guard: { kind: 'Unguarded' } }), 'Edited').replacements, 1, 'an edit');
     equal(text(expectReply(await fs({ kind: 'Read', path: file, range: { kind: 'Lines', from: 2, count: 1 } }), 'ReadDone').content.bytes), 'three\n', 'a line range');
     expectReply(await fs({ kind: 'MakeDirectory', path: path(`${dir}/sub`) }), 'DirectoryMade');
     expectReply(await fs({ kind: 'Move', from: file, to: path(`${dir}/sub/moved.txt`) }), 'Moved');
@@ -161,7 +161,7 @@ return { file: typeof file, fileText: file, number: typeof number, structured: t
 
   add('Workspace: Python runs against the same files, and the run reports what it changed (7.2)', async () => {
     const { dir, fs, run } = await subject();
-    expectReply(await fs({ kind: 'Write', path: path(`${dir}/in.txt`), content: textPayload('from the agent'), mode: 'Create' }), 'Written');
+    expectReply(await fs({ kind: 'Write', path: path(`${dir}/in.txt`), content: textPayload('from the agent'), mode: 'Create', guard: { kind: 'Unguarded' } }), 'Written');
     const result = await run({ kind: 'Python', code: 'import os\nprint(open("in.txt").read())\nopen("out.txt", "w").write("from python")\nprint(sorted(os.listdir(".")))' }).result;
     exited(result, 'the program');
     equal(text(result.stdout), "from the agent\n['in.txt', 'out.txt']\n", 'its output');
@@ -185,8 +185,8 @@ return { file: typeof file, fileText: file, number: typeof number, structured: t
   add('Workspace: a program sees and writes only the paths its caller may (L1, O1)', async () => {
     const { dir, fs, run } = await subject();
     for (const sub of ['pub', 'pub/out', 'private']) expectReply(await fs({ kind: 'MakeDirectory', path: path(`${dir}/${sub}`) }), 'DirectoryMade');
-    expectReply(await fs({ kind: 'Write', path: path(`${dir}/pub/readme`), content: textPayload('public'), mode: 'Create' }), 'Written');
-    expectReply(await fs({ kind: 'Write', path: path(`${dir}/private/key`), content: textPayload('secret'), mode: 'Create' }), 'Written');
+    expectReply(await fs({ kind: 'Write', path: path(`${dir}/pub/readme`), content: textPayload('public'), mode: 'Create', guard: { kind: 'Unguarded' } }), 'Written');
+    expectReply(await fs({ kind: 'Write', path: path(`${dir}/private/key`), content: textPayload('secret'), mode: 'Create', guard: { kind: 'Unguarded' } }), 'Written');
     const access: ProgramAccess = { readable: [path(`${dir}/pub`)], writable: [path(`${dir}/pub/out`)] };
     const code = [
       'import os',
@@ -245,7 +245,7 @@ return { file: typeof file, fileText: file, number: typeof number, structured: t
 
   add('Workspace: a program that will not stop is ended by the hard kill; what was committed is there and the next request is served (7.1, S4)', async () => {
     const { dir, fs, run } = await subject();
-    expectReply(await fs({ kind: 'Write', path: path(`${dir}/kept.txt`), content: textPayload('written before the kill'), mode: 'Create' }), 'Written');
+    expectReply(await fs({ kind: 'Write', path: path(`${dir}/kept.txt`), content: textPayload('written before the kill'), mode: 'Create', guard: { kind: 'Unguarded' } }), 'Written');
     // A Python sleep cannot be interrupted from inside the realm: only the hard kill ends it.
     const stuck = await run({ kind: 'Python', code: 'import time\ntime.sleep(120)' }, { limits: { wallMs: count(8_000) } }).result;
     equal(stuck.end.kind, 'Killed', 'the end');

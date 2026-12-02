@@ -8,6 +8,7 @@
         "read_file",
         "write_file",
         "edit_file",
+        "apply_patch",
         "list_dir",
         "glob",
         "grep",
@@ -23,6 +24,7 @@
         "shell",
         "run_command",
         "run_tests",
+        "typecheck",
         "install",
         "git_fetch",
         "git_push",
@@ -141,6 +143,7 @@
         "facts_vocabulary",
         "write_file",
         "edit_file",
+        "apply_patch",
         "make_dir",
         "remove",
         "move",
@@ -149,6 +152,7 @@
         "shell",
         "run_command",
         "run_tests",
+        "typecheck",
         "install",
         "todo"
       ],
@@ -379,7 +383,8 @@
         "run_python",
         "shell",
         "run_command",
-        "run_tests"
+        "run_tests",
+        "typecheck"
       ],
       "paths": [
         {
@@ -1281,6 +1286,25 @@
       "memoryBytes": 67108864,
       "outputBytes": 200000
     }
+  },
+  "images": {
+    "mediaTypes": [
+      "image/png",
+      "image/jpeg",
+      "image/gif",
+      "image/webp"
+    ],
+    "maxBytes": 5000000,
+    "maxPerMessage": 8
+  },
+  "typecheck": {
+    "maxFiles": 400,
+    "maxDiagnostics": 100,
+    "wallMs": 50000,
+    "memoryBytes": 536870912
+  },
+  "turnEndNotice": {
+    "kind": "Bell"
   },
   "project": {
     "turnSnapshots": "Off",

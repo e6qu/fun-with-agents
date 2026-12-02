@@ -18,6 +18,7 @@ import { describeProgram, renderBrief } from '../agent/render.ts';
 import type { JudgeFile } from '../delegation/judge.ts';
 import type { Task } from '../domain/params.ts';
 import type { FileOp, ToolInvocation } from '../domain/tools.ts';
+import { patchPaths } from '../domain/patch.ts';
 import type { HookEvent } from './hooks.ts';
 
 /** What the log holds about a hook's event, beyond the event itself. */
@@ -72,6 +73,8 @@ function describeFileOp(op: FileOp): string {
       return `write ${op.path} (${op.mode}):\n${shown(op.content)}`;
     case 'Edit':
       return `edit ${op.path} (${op.occurrence}), replacing:\n${op.find}\nwith:\n${op.replace}`;
+    case 'Patch':
+      return `apply a patch to ${op.files.map((file) => `${file.kind.toLowerCase()} ${patchPaths(file).join(' to ')}`).join(', ')}`;
     case 'List':
       return `list ${op.path}`;
     case 'Glob':

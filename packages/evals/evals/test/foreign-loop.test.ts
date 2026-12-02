@@ -66,7 +66,7 @@ test('I6: a loop of its own drives makeAgent through a user turn: model calls fr
   const workspace = new MemoryWorkspace(foreignLoopParameters('L1').layer);
   const model = writeThenRead();
   const loop = start(store, model, workspace);
-  loop.post({ kind: 'UserMessage', at: loop.now(), text: 'Write a greeting to hello.txt and read it back.', priority: 'Next' });
+  loop.post({ kind: 'UserMessage', at: loop.now(), text: 'Write a greeting to hello.txt and read it back.', images: [], priority: 'Next' });
   loop.run();
 
   assert.equal(workspace.text('/workspace/hello.txt'), 'hello from the script');
@@ -90,7 +90,7 @@ test('8.5: a restart after a write was committed and never performed tells the c
     (request) => [{ kind: 'Text', text: `after the restart: ${lastResult(request)}` }],
   ]);
   const first = start(store, model, workspace);
-  first.post({ kind: 'UserMessage', at: first.now(), text: 'Write a.txt.', priority: 'Next' });
+  first.post({ kind: 'UserMessage', at: first.now(), text: 'Write a.txt.', images: [], priority: 'Next' });
   // Cycles run until the write is committed; the process then stops before performing it.
   first.perform();
   for (let guard = 0; guard < 20; guard++) {
@@ -118,7 +118,7 @@ test('8.5: a model call committed and never answered is asked again under its ow
   const workspace = new MemoryWorkspace(foreignLoopParameters('L1').layer);
   const model = new ScriptedModel([() => [{ kind: 'Text', text: 'one answer' }]]);
   const first = start(store, model, workspace);
-  first.post({ kind: 'UserMessage', at: first.now(), text: 'Say something.', priority: 'Next' });
+  first.post({ kind: 'UserMessage', at: first.now(), text: 'Say something.', images: [], priority: 'Next' });
   while (!store.outbox.some((effect) => effect.body.kind === 'CallModel')) assert.ok(first.take(), 'a model call is committed');
   const asked = store.outbox.find((effect) => effect.body.kind === 'CallModel');
   assert.ok(asked !== undefined);

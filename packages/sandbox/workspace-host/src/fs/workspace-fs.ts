@@ -11,8 +11,10 @@
 
 import {
   absurd,
+  applyHunks,
   concatBytes,
   err,
+  patchExistingPaths,
   hashBytes,
   none,
   OCTET_STREAM,
@@ -25,10 +27,14 @@ import {
 import type {
   EntryInfo,
   FileChange,
+  FilePatch,
   FsError,
   FsReply,
   FsRequest,
   GrepMatch,
+  Hunk,
+  PathGuard,
+  WriteGuard,
   Millis,
   Option,
   ReadRange,
@@ -701,6 +707,8 @@ export class WorkspaceFs {
         if (!chain.ok) return chain;
         const { path, mode } = request;
         const bytes = request.content.bytes;
+        const guarded = this.guarded(chain.value, path, request.guard);
+        if (!guarded.ok) return guarded;
         const found = this.find(chain.value, path);
         let previous: Option<PreviousFile> = none;
         if (found.kind === 'Present') {
@@ -724,6 +732,8 @@ export class WorkspaceFs {
         const { path } = request;
         const file = this.fileAt(chain.value, path);
         if (!file.ok) return file;
+        const guarded = this.guarded(chain.value, path, request.guard);
+        if (!guarded.ok) return guarded;
         const { layer, node } = file.value;
         const text = decodeText(this.readBytes(layer, path, node.size, 0, node.size));
         if (text.kind === 'None') return err({ kind: 'NotText', path });
@@ -748,6 +758,8 @@ export class WorkspaceFs {
             return absurd(outcome);
         }
       }
+      case 'Patch':
+        return this.patch(request.layer, request.files, request.guards);
       case 'List': {
         const chain = this.chainOf(request.layer);
         if (!chain.ok) return chain;
@@ -854,6 +866,136 @@ export class WorkspaceFs {
       default:
         return absurd(request);
     }
+  }
+
+  /**
+   * Read before write (PJ5): an existing file is changed only if the agent's last sight of it, which the core
+   * decided from its log, is the file as it is now. Checked in the transaction that writes, so nothing comes between.
+   */
+  private guarded(chain: Chain, path: WorkspacePath, guard: WriteGuard): FsResult<true> {
+    if (guard.kind === 'Unguarded') return ok(true);
+    const found = this.find(chain, path);
+    // A path with no file is created, not changed; a directory is refused by the write itself.
+    if (found.kind === 'Absent' || found.node.kind === 'Directory') return ok(true);
+    const current = this.knownHash(found.layer, path, found.node.hash);
+    if (guard.kind === 'Unread') return err({ kind: 'NotReadBeforeWrite', path });
+    return guard.hash === current ? ok(true) : err({ kind: 'ChangedSinceRead', path, read: guard.hash, current });
+  }
+
+  /**
+   * `apply_patch` (PJ4): every file of the patch, or none. The transaction `once` runs this in is rolled back
+   * when any file fails, so a hunk that does not apply leaves the layer as it was.
+   */
+  private patch(layer: LayerId, files: readonly FilePatch[], guards: readonly PathGuard[]): FsResult<FsReply> {
+    const chain = this.writableChain(layer);
+    if (!chain.ok) return chain;
+    for (const path of files.flatMap(patchExistingPaths)) {
+      const given = guards.find((entry) => entry.path === path);
+      const guarded = this.guarded(chain.value, path, given === undefined ? { kind: 'Unread' } : given.guard);
+      if (!guarded.ok) return guarded;
+    }
+    const changes: FileChange[] = [];
+    for (const file of files) {
+      const applied = this.patchFile(chain.value, file);
+      if (!applied.ok) return applied;
+      changes.push(...applied.value);
+    }
+    return ok({ kind: 'Patched', changes });
+  }
+
+  private patchFile(chain: Chain, file: FilePatch): FsResult<readonly FileChange[]> {
+    switch (file.kind) {
+      case 'Create': {
+        if (this.find(chain, file.path).kind === 'Present') return err({ kind: 'AlreadyExists', path: file.path });
+        const bytes = this.patchedBytes(file.path, '', file.hunks);
+        if (!bytes.ok) return bytes;
+        const parents = this.makeParents(chain, file.path);
+        if (!parents.ok) return parents;
+        return ok([...parents.value, this.replaceContent(chain, file.path, none, bytes.value)]);
+      }
+      case 'Modify': {
+        const current = this.textFile(chain, file.path);
+        if (!current.ok) return current;
+        const bytes = this.patchedBytes(file.path, current.value.text, file.hunks);
+        if (!bytes.ok) return bytes;
+        const { layer, node } = current.value;
+        return ok([this.replaceContent(chain, file.path, some({ layer, mode: node.mode, hash: node.hash }), bytes.value)]);
+      }
+      case 'Delete': {
+        const current = this.textFile(chain, file.path);
+        if (!current.ok) return current;
+        const bytes = this.patchedBytes(file.path, current.value.text, file.hunks);
+        if (!bytes.ok) return bytes;
+        if (bytes.value.length > 0) {
+          const detail = 'the file still has lines once the patch removes its own, so the patch does not match it';
+          return err({ kind: 'PatchFailed', path: file.path, hunk: file.hunks.length, detail });
+        }
+        return this.remove(chain, file.path, false);
+      }
+      case 'Rename': {
+        if (this.find(chain, file.to).kind === 'Present') return err({ kind: 'AlreadyExists', path: file.to });
+        const parents = this.makeParents(chain, file.to);
+        if (!parents.ok) return parents;
+        if (file.hunks.length === 0) {
+          const moved = this.move(chain, file.from, file.to, 'Refuse');
+          return moved.ok ? ok([...parents.value, ...moved.value]) : moved;
+        }
+        const current = this.textFile(chain, file.from);
+        if (!current.ok) return current;
+        const bytes = this.patchedBytes(file.from, current.value.text, file.hunks);
+        if (!bytes.ok) return bytes;
+        const moved = this.move(chain, file.from, file.to, 'Refuse');
+        if (!moved.ok) return moved;
+        const { node } = current.value;
+        const change = this.replaceContent(chain, file.to, some({ layer: chain.top, mode: node.mode, hash: node.hash }), bytes.value);
+        const after = change.kind === 'Modified' ? change.after : node.hash;
+        // One change per path: the file at the new path is reported with the content the patch left in it.
+        const renamed = moved.value.map((each): FileChange => (each.kind === 'Added' && each.path === file.to ? { ...each, hash: after } : each));
+        return ok([...parents.value, ...renamed]);
+      }
+      default:
+        return absurd(file);
+    }
+  }
+
+  private textFile(
+    chain: Chain,
+    path: WorkspacePath,
+  ): FsResult<{ readonly layer: LayerKey; readonly node: FileNode<Sha256>; readonly text: string }> {
+    const file = this.fileAt(chain, path);
+    if (!file.ok) return file;
+    const { layer, node } = file.value;
+    const text = decodeText(this.readBytes(layer, path, node.size, 0, node.size));
+    if (text.kind === 'None') return err({ kind: 'NotText', path });
+    return ok({ layer, node, text: text.value });
+  }
+
+  private patchedBytes(path: WorkspacePath, text: string, hunks: readonly Hunk[]): FsResult<Uint8Array> {
+    const applied = applyHunks(text, hunks);
+    if (!applied.ok) return err({ kind: 'PatchFailed', path, hunk: applied.error.hunk, detail: applied.error.detail });
+    const bytes = new TextEncoder().encode(applied.value);
+    if (bytes.length > this.maxFileBytes) return err({ kind: 'TooLarge', path, size: bytes.length, limit: this.maxFileBytes });
+    return ok(bytes);
+  }
+
+  /** The directories a created file needs. A patch has no way to say "make this directory", so applying it makes them. */
+  private makeParents(chain: Chain, path: WorkspacePath): FsResult<readonly FileChange[]> {
+    const missing: WorkspacePath[] = [];
+    for (let parent = WorkspacePath.parent(path); parent !== '/'; parent = WorkspacePath.parent(parent)) {
+      const found = this.find(chain, parent);
+      if (found.kind === 'Present') {
+        if (found.node.kind === 'File') return err({ kind: 'NotADirectory', path: parent });
+        break;
+      }
+      missing.unshift(parent);
+    }
+    const changes: FileChange[] = [];
+    for (const directory of missing) {
+      const made = this.makeDirectory(chain, directory, DIRECTORY_MODE);
+      if (!made.ok) return made;
+      changes.push({ kind: 'DirectoryAdded', path: directory });
+    }
+    return ok(changes);
   }
 
   private read(layerId: LayerId, path: WorkspacePath, range: ReadRange): FsResult<FsReply> {

@@ -50,6 +50,13 @@ test('the agent on Deno is given only its files, its secrets\' variables, its eg
     '--allow-env=ANTHROPIC_API_KEY,NODE_V8_COVERAGE',
     '--allow-net=api.anthropic.com:443,cdn.jsdelivr.net:443',
   ]);
+  // The images a command line names are read; a configured turn-end notifier is started (PJ3, 30.3).
+  const config = parseConfig(readFileSync(configFile, 'utf8'), nodeToolRegistry().descriptors);
+  assert.ok(config.ok);
+  const notifying = { ...config.value, turnEndNotice: { kind: 'Command' as const, argv: ['notify-send', '--app-name=fwa'] as const } };
+  const flags = denoAgentPermissions(denoAgentAccess(notifying, configFile, ['shot.png'], directory, none, none));
+  assert.ok(flags.includes(`--allow-read=${repoRoot},${configFile},${resolve('shot.png')},${directory},${join(directory, 'signals')}`), flags.join(' '));
+  assert.ok(flags.includes(`--allow-run=${host.binary},git,notify-send`), flags.join(' '));
 });
 
 test('30.4, 30.5: `run`\'s goal and schema files are read as well, and nothing else is added', () => {

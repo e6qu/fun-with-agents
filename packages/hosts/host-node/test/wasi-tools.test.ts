@@ -87,7 +87,7 @@ async function out(command: string, asked: Asked = {}): Promise<string> {
 }
 
 async function write(name: string, content: string): Promise<void> {
-  const reply = await workspace.fs({ kind: 'Write', layer: root, path: path(name), content: textPayload(content), mode: 'CreateOrOverwrite' });
+  const reply = await workspace.fs({ kind: 'Write', layer: root, path: path(name), content: textPayload(content), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } });
   assert.equal(reply.kind, 'Written', `${name} was not written`);
 }
 

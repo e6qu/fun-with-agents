@@ -100,7 +100,7 @@ export class Api implements ClientApi {
   }
 
   async send(text: string, priority: Priority): Promise<void> {
-    await this.request(`${PREFIX}messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: client.sendRequest.encode({ text, priority, trace: none }) });
+    await this.request(`${PREFIX}messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: client.sendRequest.encode({ text, images: [], priority, trace: none }) });
   }
 
   async stop(): Promise<void> {

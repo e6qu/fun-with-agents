@@ -10,6 +10,7 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { basename } from 'node:path';
 import process from 'node:process';
 import { LayerId, Millis, none, sha256Hex, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
@@ -130,6 +131,15 @@ async function main(runtime: RealmRuntime): Promise<void> {
           compilerSource = some(source);
           return source;
         });
+  // The checker asks for library files by name; only the ones the realm was given are answered.
+  const libraryFiles = new Map(typescript.kind === 'Compiler' ? typescript.libraries.map((path) => [basename(path), path] as const) : []);
+  const typescriptLibrary: Option<(fileName: string) => Option<string>> =
+    typescript.kind === 'NoTypeScript'
+      ? none
+      : some((fileName) => {
+          const path = libraryFiles.get(fileName);
+          return path === undefined ? none : some(readFileSync(path, 'utf8'));
+        });
 
   const receive = serveRealm({
     fs,
@@ -138,6 +148,7 @@ async function main(runtime: RealmRuntime): Promise<void> {
     sitePackages: sitePackages.value,
     workspaceMount: workspaceMount.value,
     typescriptCompiler,
+    typescriptLibrary,
     wasiTools,
     stripTypes: programStripper(stripTypeScriptTypes),
     stackBytes: options.stackBytes,

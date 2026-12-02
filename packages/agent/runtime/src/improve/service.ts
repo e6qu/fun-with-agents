@@ -451,7 +451,7 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
       base.push(`${reply.info.content.hash} packages/${source.path}`);
       const target = `${root}/packages/${source.path}`;
       await ensure(parent(target));
-      const written = await workspace.fs({ kind: 'Write', layer, path: workspacePath(target), content: reply.content, mode: 'CreateOrOverwrite' });
+      const written = await workspace.fs({ kind: 'Write', layer, path: workspacePath(target), content: reply.content, mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } });
       if (written.kind === 'FsFailed') return err(`${target} could not be written: ${describeFsError(written.error)}`);
     }
     // Where a regression case goes, in each package: there, so that writing one is one step.

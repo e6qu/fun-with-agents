@@ -23,7 +23,7 @@ const request: ModelRequest = {
   tools: [],
   system: 'You are a test.',
   injected: [],
-  items: [{ kind: 'User', text: 'hello' }],
+  items: [{ kind: 'User', text: 'hello', images: [] }],
 };
 const events = [
   { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 0 } } },
@@ -42,5 +42,8 @@ const result = await anthropicProvider().call(request, {
     throw new Error('no tool was offered');
   },
   onDelta: () => undefined,
+  image: (): Uint8Array => {
+    throw new Error('no image was sent');
+  },
 });
 console.log(result.ok ? `answered: ${JSON.stringify(result.value.parts)}` : `failed: ${JSON.stringify(result.error)}`);

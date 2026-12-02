@@ -146,7 +146,7 @@ export class ForeignLoop {
         if (body.op.kind !== 'Fs') return failed(`this loop runs no programs (${body.op.kind})`);
         const performed = this.performers.workspace.perform(body.op.request, this.now());
         if (performed.kind === 'NotSupported') return failed(`this workspace does not perform ${performed.request}`);
-        return this.settle(effect, { kind: 'WorkspaceResult', at: this.now(), effect: effect.id, body: { kind: 'Fs', reply: performed.reply, content: renderReply(performed.reply) } });
+        return this.settle(effect, { kind: 'WorkspaceResult', at: this.now(), effect: effect.id, body: { kind: 'Fs', reply: performed.reply, content: renderReply(performed.reply), images: [] } });
       }
       case 'RecordLink':
         // There is no session directory here. A detached effect is complete once delivered, and this is its delivery.

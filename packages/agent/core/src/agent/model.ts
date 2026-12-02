@@ -6,6 +6,7 @@ import type { Payload } from '../base/payload.ts';
 import type { NonEmptyArray } from '../base/result.ts';
 import type { TypeShape } from '../base/shape.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
+import type { ImageRef } from '../domain/images.ts';
 
 export type ProviderName = 'anthropic' | 'openai';
 
@@ -62,10 +63,12 @@ export interface ToolResultItem {
   readonly call: CallId;
   readonly status: 'Ok' | 'Error';
   readonly content: Payload;
+  /** Images the result shows, by hash: the adapter attaches their bytes (PJ3). */
+  readonly images: readonly ImageRef[];
 }
 
 export type ContextItem =
-  | { readonly kind: 'User'; readonly text: string }
+  | { readonly kind: 'User'; readonly text: string; readonly images: readonly ImageRef[] }
   /** Something the system tells the model mid-session; appended as a message, never edited in (C1, 9.2). */
   | { readonly kind: 'Note'; readonly text: string }
   /** Data shown to the model under a label. It is content, never instructions (O2). */

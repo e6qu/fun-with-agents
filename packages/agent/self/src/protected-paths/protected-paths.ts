@@ -52,6 +52,8 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/hosts/host-node/src/realm/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/hosts/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/cli/deno-launch.ts', covers: 'containment', agent: 'NeedsOwner' },
+  // The turn-end notice starts a program of the host's, outside every sandbox (30.3).
+  { pattern: 'packages/hosts/host-node/src/cli/turn-end.ts', covers: 'containment', agent: 'NeedsOwner' },
   // A named sandbox's process starts the shared realm confined, and its socket is the boundary between sessions (section 28).
   { pattern: 'packages/hosts/host-node/src/sandbox/**', covers: 'containment', agent: 'NeedsOwner' },
   // A local checkout (30.1, 30.4): the only code that reads or writes the user's own directories, and the moves of the workspace under the agent.

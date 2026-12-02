@@ -251,7 +251,7 @@ export class SessionClient {
   }
 
   async send(text: string): Promise<void> {
-    await this.ok({ kind: 'Send', body: JSON.stringify({ text, priority: 'Next' }) });
+    await this.ok({ kind: 'Send', body: JSON.stringify({ text, images: [], priority: 'Next' }) });
   }
 
   /** Every event of the main conversation so far. */

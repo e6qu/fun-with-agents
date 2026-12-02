@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   InjectedData,
   MailBody,
@@ -27,7 +27,11 @@ import type {
   EgressRecord,
   ExecRequest,
   FsReply,
+  FsRequest,
   HookAnswer,
+  ImageMediaType,
+  ImageRef,
+  Payload,
   HookEvent,
   HookSubject,
   Identity,
@@ -51,6 +55,7 @@ import type {
   ToolDefinition,
   ToolInvocation,
   ToolRunOutcome,
+  TypecheckTarget,
   TraceContext,
   WorkspacePath,
 } from '@fwa/core';
@@ -61,7 +66,7 @@ import type { EgressProxy } from '@fwa/egress';
 import { coreFaultRecord, evaluationFailureRecord, reportedBug, reportedImprovement, selfRecordCodec } from '@fwa/self';
 import type { AutomaticLimit, EvaluationFailureSummary, Reproduction, SelfRecord, SourceEntry } from '@fwa/self';
 import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
-import type { CallContext, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry } from '@fwa/tools';
+import type { CallContext, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry, TypecheckHost } from '@fwa/tools';
 import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
 import { agentParameters, decideFirstThresholds, publicConfigJson } from '../config/config.ts';
@@ -99,6 +104,7 @@ export type SessionNotice =
  */
 export type SessionToolHost = ToolHost &
   IndexHost &
+  TypecheckHost &
   InstallHost &
   GitHost &
   ImproveHost & {
@@ -693,8 +699,12 @@ export class Session {
 
   /** `trace` is the span of the client request that sent the message: the turn it starts continues it (OB2). */
   sendIn(trace: Option<TraceContext>, text: string, priority: Priority): void {
+    this.deliverUserMessage(trace, text, [], priority);
+  }
+
+  private deliverUserMessage(trace: Option<TraceContext>, text: string, images: readonly ImageRef[], priority: Priority): void {
     this.observe.beginIn(MAIN_AGENT, trace);
-    this.agent(MAIN_AGENT).runner.deliver({ kind: 'UserMessage', at: this.deps.timers.now(), text, priority });
+    this.agent(MAIN_AGENT).runner.deliver({ kind: 'UserMessage', at: this.deps.timers.now(), text, images, priority });
     this.observe.mailbox(MAIN_AGENT, this.deps.store.mailboxDepth(MAIN_AGENT));
   }
 
@@ -702,6 +712,59 @@ export class Session {
   private userTurn(): number {
     const main = this.agents.get(MAIN_AGENT);
     return main === undefined ? 0 : main.runner.state.counters.userTurns;
+  }
+
+  /**
+   * A user message with images (PJ3). Each is checked by its bytes against the
+   * configured limits, and nothing is sent when one fails; the error says
+   * which and why. The log records each by hash; the bytes are kept once.
+   * `trace` is as for `sendIn`.
+   */
+  sendWithImages(trace: Option<TraceContext>, text: string, images: readonly Uint8Array[], priority: Priority): Result<null, string> {
+    const limits = this.deps.config.images;
+    if (images.length > limits.maxPerMessage) return err(`a message may carry at most ${limits.maxPerMessage} images; this one has ${images.length}`);
+    const accepted: { readonly mediaType: ImageMediaType; readonly bytes: Uint8Array }[] = [];
+    for (const [index, bytes] of images.entries()) {
+      const checked = checkImage(bytes, limits);
+      if (!checked.ok) return err(`image ${index + 1}: ${describeImageRefusal(checked.error)}`);
+      accepted.push({ mediaType: checked.value, bytes });
+    }
+    const refs = accepted.map((image) => this.keepImage(MAIN_AGENT, image.mediaType, image.bytes));
+    this.deliverUserMessage(trace, text, refs, priority);
+    return ok(null);
+  }
+
+  private keepImage(actor: ActorId, mediaType: ImageMediaType, bytes: Uint8Array): ImageRef {
+    const hash = hashBytes(bytes);
+    this.deps.store.putBlob(actor, hash, bytes);
+    const kept = this.observe.forActor(actor);
+    kept.count('fwa.images.kept', '{image}', 1, [['fwa.image.media_type', mediaType]]);
+    kept.count('fwa.images.bytes', 'By', bytes.length, [['fwa.image.media_type', mediaType]]);
+    return { mediaType, hash, size: bytes.length };
+  }
+
+  /** The bytes of an image a request names. They were kept when it was first shown, so a missing one is a broken store. */
+  private imageBytes(image: ImageRef): Uint8Array {
+    const kept = this.deps.store.getBlob(image.hash);
+    if (kept.kind === 'None') {
+      const detail = `the store has no bytes for the image ${image.hash} that a request names`;
+      this.observe.root.error(detail, [['fwa.image.hash', image.hash]]);
+      throw new Error(detail);
+    }
+    return kept.value;
+  }
+
+  /**
+   * `read_file` of a whole image file shows the model the image (PJ3): its
+   * bytes are kept like a user's, and the text result says what was shown. An
+   * image the limits refuse is read as any other binary file.
+   */
+  private shownImage(actor: ActorId, request: FsRequest, reply: FsReply): Option<{ readonly content: Payload; readonly image: ImageRef }> {
+    if (request.kind !== 'Read' || request.range.kind !== 'Whole' || reply.kind !== 'ReadDone') return none;
+    const checked = checkImage(reply.content.bytes, this.deps.config.images);
+    if (!checked.ok) return none;
+    const image = this.keepImage(actor, checked.value, reply.content.bytes);
+    return some({ content: textPayload(`${request.path}: an image (${checked.value}) of ${image.size} bytes, shown to you with this result.`), image });
   }
 
   stop(): void {
@@ -1006,8 +1069,10 @@ export class Session {
               if (reply.kind === 'FsFailed') throw new Error(`workspace write failed: ${reply.error.kind}`);
               return;
             }
-            const content = op.render === 'ForCode' ? renderFsReplyForCode(reply) : renderFsReplyForModel(reply);
-            runner.answer(effect.id, { kind: 'WorkspaceResult', at: timers.now(), effect: effect.id, body: { kind: 'Fs', reply, content } }, true);
+            const shown = op.render === 'ForModel' ? this.shownImage(actor, op.request, reply) : none;
+            const content = shown.kind === 'Some' ? shown.value.content : op.render === 'ForCode' ? renderFsReplyForCode(reply) : renderFsReplyForModel(reply);
+            const images = shown.kind === 'Some' ? [shown.value.image] : [];
+            runner.answer(effect.id, { kind: 'WorkspaceResult', at: timers.now(), effect: effect.id, body: { kind: 'Fs', reply, content, images } }, true);
             return;
           }
           case 'Exec': {
@@ -1269,6 +1334,7 @@ export class Session {
           fetch: proxied,
           parseToolCall: (name, args) => tools.parse(name, args, parseContext),
           onDelta,
+          image: (image) => this.imageBytes(image),
         });
         if (result.ok) {
           const cost = microUsd(usageCost(result.value.usage, body.model.pricing));
@@ -1339,6 +1405,45 @@ export class Session {
     return { kind: 'Ended', end: result.end, value: result.value, stderr: result.stderr };
   }
 
+  /**
+   * Runs the type checker in the sandbox for a `typecheck` call (30.3): a
+   * program like any other, with the caller's own path rules, and the time and
+   * memory of the configuration's `typecheck` section in place of a program's.
+   * It runs in the call's span (OB2); a checker that ends without its answer is
+   * logged there as a warning, for an operator, besides what the model is told.
+   */
+  private async runTypecheck(call: CallContext, target: TypecheckTarget): Promise<IndexerRun> {
+    const { workspace, config } = this.deps;
+    const { parameters } = this.agent(call.agent);
+    const execution = `${call.effect}.typecheck`;
+    if (!ExecutionId.is(execution)) throw new Error(`cannot form an execution id from "${execution}"`);
+    const signal = call.signal;
+    if (signal.aborted) return { kind: 'Abandoned' };
+    signal.addEventListener('abort', () => workspace.kill(execution), { once: true });
+    const limits = config.typecheck;
+    const trace = this.deps.traces.get(call.effect);
+    const result = await workspace.exec(
+      {
+        execution,
+        layer: call.layer,
+        cwd: parameters.workingDirectory,
+        program: { kind: 'Typecheck', target, maxFiles: limits.maxFiles, maxDiagnostics: limits.maxDiagnostics },
+        limits: { ...parameters.processLimits, wallMs: limits.wallMs, memoryBytes: limits.memoryBytes },
+        seed: { time: call.at, random: 0 },
+        access: programAccess(parameters),
+      },
+      // The checker has no tools. One that asks for a tool is not the checker.
+      () => workspace.kill(execution),
+      ...traceArgument(trace),
+    );
+    if (signal.aborted) return { kind: 'Abandoned' };
+    if (result.end.kind !== 'Exited' || result.end.code !== 0 || result.value.kind === 'None') {
+      const ended = result.end.kind === 'Exited' ? `exit code ${result.end.code}` : result.end.kind;
+      this.observe.forActor(call.agent).within(trace).warn(`the type checker ended without its answer: ${ended}`, [...correlation({ realmRun: execution }), ['fwa.process.end', result.end.kind]]);
+    }
+    return { kind: 'Ended', end: result.end, value: result.value, stderr: result.stderr };
+  }
+
   private makeToolHost(): SessionToolHost {
     const { store, config } = this.deps;
     return {
@@ -1356,6 +1461,7 @@ export class Session {
         fs: (request) => this.deps.workspace.fs(request),
         index: (call, language, files) => this.runIndexer(call, language, files),
       },
+      typecheck: (call, target) => this.runTypecheck(call, target),
       // G7: an agent reads only its own conversation.
       searchHistory: (agent, query, limit) =>
         store
@@ -1372,7 +1478,7 @@ export class Session {
           for (const stored of page) {
             if (kind.kind === 'Some' && stored.kind !== kind.value) continue;
             // A checkpoint repeats the whole state; it is named, not shown.
-            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : stored.body);
+            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : wire.upgradedEventText(stored.body, stored.version));
             if (lines.length >= limit) break;
           }
           if (page.length < EVENT_PAGE) break;

@@ -99,6 +99,8 @@ test('24.1: the agent fetches a repository, edits a file and pushes a branch tha
     reply(call('c1', 'git_fetch', { remote: REMOTE, ref: MAIN, directory: 'project' })),
     reply(
       call('c2', 'read_file', { path: 'project/src/main.txt' }),
+      // PJ5: a file is read before it is changed.
+      call('c2r', 'read_file', { path: 'project/README.md' }),
       call('c3', 'edit_file', { path: 'project/README.md', old_text: 'A fixture.', new_text: 'A fixture, edited by the agent.' }),
       call('c4a', 'make_dir', { path: 'project/docs' }),
       call('c4', 'write_file', { path: 'project/docs/notes.md', content: '# Notes\n' }),
@@ -116,7 +118,7 @@ test('24.1: the agent fetches a repository, edits a file and pushes a branch tha
     const [, afterFetch, afterEdits, afterPush] = scripted.requests;
     assert.ok(afterFetch !== undefined && afterEdits !== undefined && afterPush !== undefined);
     assert.match(toolResults(afterFetch.items)[0] ?? '', new RegExp(`^Ok: Fetched branch main of ${REMOTE} into /workspace/project: commit ${tip}, 3 files\\.`));
-    const edits = toolResults(afterEdits.items).slice(-4);
+    const edits = toolResults(afterEdits.items).slice(-5);
     assert.equal(edits[0], 'Ok: main\nmore\n');
     for (const edit of edits) assert.match(edit, /^Ok: /);
     const pushed = /^Ok: Pushed commit ([0-9a-f]{40}) to branch agent\/readme of /.exec(toolResults(afterPush.items).at(-1) ?? '');
@@ -202,7 +204,7 @@ test('24.2: a host or a repository the rules do not name is never asked, a rule 
       call('c6', 'git_fetch', { remote: REMOTE, ref: { kind: 'Branch', name: 'main..evil' }, directory: 'e' }),
       call('c7', 'git_fetch', { remote: REMOTE, ref: MAIN, directory: 'project' }),
     ),
-    reply(call('c8', 'write_file', { path: 'project/README.md', content: 'changed\n' })),
+    reply(call('c8r', 'read_file', { path: 'project/README.md' }), call('c8', 'write_file', { path: 'project/README.md', content: 'changed\n' })),
     reply(call('c9', 'git_push', { directory: 'project', branch: 'agent/denied', message: 'Not allowed' })),
     reply(say('Could not push.')),
   ]);
@@ -248,7 +250,7 @@ test('24.1: a branch that moved since the fetch is not pushed over, and the agen
   });
   const scripted = scriptedProvider('anthropic', [
     reply(call('c1', 'git_fetch', { remote: REMOTE, ref: MAIN, directory: 'project' })),
-    reply(call('c2', 'write_file', { path: 'project/README.md', content: 'mine\n' })),
+    reply(call('c2r', 'read_file', { path: 'project/README.md' }), call('c2', 'write_file', { path: 'project/README.md', content: 'mine\n' })),
     reply(call('c3', 'git_push', { directory: 'project', branch: 'main', message: 'Mine' })),
     // Asking for force is not an input the tool has.
     reply(call('c4', 'git_push', { directory: 'project', branch: 'main', message: 'Mine', force: true })),
@@ -285,7 +287,7 @@ test('L1: the branch that was fetched, unmoved since, is not moved by git_push; 
   const server = serve(repo);
   const scripted = scriptedProvider('anthropic', [
     reply(call('c1', 'git_fetch', { remote: REMOTE, ref: MAIN, directory: 'project' })),
-    reply(call('c2', 'write_file', { path: 'project/README.md', content: 'mine\n' })),
+    reply(call('c2r', 'read_file', { path: 'project/README.md' }), call('c2', 'write_file', { path: 'project/README.md', content: 'mine\n' })),
     reply(call('c3', 'git_push', { directory: 'project', branch: 'main', message: 'Mine' })),
     reply(call('c4', 'git_push', { directory: 'project', branch: 'agent/mine', message: 'Mine' })),
     reply(call('c5', 'write_file', { path: 'project/README.md', content: 'mine, twice\n' })),
@@ -326,7 +328,7 @@ test('24.1 and K1: a push whose answer is lost is found when it is tried again, 
   });
   const scripted = scriptedProvider('anthropic', [
     reply(call('c1', 'git_fetch', { remote: REMOTE, ref: MAIN, directory: 'project' })),
-    reply(call('c2', 'write_file', { path: 'project/README.md', content: 'changed once\n' })),
+    reply(call('c2r', 'read_file', { path: 'project/README.md' }), call('c2', 'write_file', { path: 'project/README.md', content: 'changed once\n' })),
     reply(call('c3', 'git_push', { directory: 'project', branch: 'agent/once', message: 'Change it once' })),
     reply(call('c4', 'git_push', { directory: 'project', branch: 'agent/once', message: 'Change it once' })),
     reply(call('c5', 'git_push', { directory: 'project', branch: 'agent/once', message: 'Change it once' })),
