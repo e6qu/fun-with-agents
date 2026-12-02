@@ -8,7 +8,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import { isNonEmpty } from '@fwa/core';
 import type { Count, MicroUsd, NonEmptyArray } from '@fwa/core';
 import type { RuntimeHost } from '@fwa/host-node';
@@ -138,6 +138,8 @@ function copyForGrading(from: string, into: string): SessionCopy {
   // Asked of every entry, the top one included, before it is copied; a link is never followed to ask.
   const plain = (source: string): boolean => {
     const entry = lstatSync(source);
+    // A realm's runtime directory on Deno (its DENO_DIR, which holds a link Deno makes to itself) is a cache grading never reads: it is left out.
+    if (entry.isDirectory() && source !== from && basename(source).endsWith('.runtime')) return false;
     if (entry.isDirectory() || (entry.isFile() && entry.nlink === 1)) return true;
     refused.push(`${relative(from, source) || '.'} is ${entry.isSymbolicLink() ? 'a symbolic link' : entry.isFile() ? 'a file with more than one name' : 'not a file or a directory'}`);
     return false;
