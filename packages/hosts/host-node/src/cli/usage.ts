@@ -23,6 +23,21 @@ export const NONCONFORMING_ANSWER = 11;
 /** The exit code of a run the user ended with a second Ctrl-C. */
 export const INTERRUPTED = 130;
 
+export const SIGNALS_USAGE = `signals (logs, traces and metrics, design 31):
+  fwa logs    --signals <directory> --limit <count> [filters] [--json]
+  fwa traces  --signals <directory> --limit <count> [filters] [--json]
+  fwa metrics --signals <directory> --limit <count> [filters] [--json]
+  filters: --session <id> --agent <id> --component <component>
+           --level <debug|info|warn|error> (logs only)
+           --since <time> --until <time> (ISO 8601 with its zone, or ms since 1970)
+
+They read the signal files every process writes to the directory the
+configuration's \`observability.directory\` names (a relative one is under the
+session's, the sandbox's or the relay configuration's directory), and start
+nothing. \`logs\` and \`traces\` print the last <count> picked, oldest first;
+\`metrics\` sums the last <count> points picked by name and attributes.
+--json prints each signal as the client protocol carries it.`;
+
 export const USAGE = `usage:
   fwa run  --config <file> --dir <session directory> [--goal <file>]
            [--json-schema <file>] "<prompt>"
@@ -42,9 +57,10 @@ export const USAGE = `usage:
 Each takes --sandbox <name> --sandboxes <directory> (both, or neither) for a
 session whose programs run in a named sandbox, shared with the other sessions
 allocated to it; without them a session has a sandbox of its own. A session
-stays in the sandbox it was made in. Each also takes --trace, which writes a
-line of JSON to standard error for each span the session records (a model
-call, a tool call), with its start, its duration and its attributes.
+stays in the sandbox it was made in. Each also takes --trace, which writes
+each signal the session keeps (a log, a span, a metric) to standard error as a
+line of JSON, as well as to its signal files; without it, only warnings and
+errors are shown there.
 
 A session is open in one process at a time: \`run\`, \`chat\`, \`record\` and
 \`serve\` refuse a session directory another process has open. Ctrl-C stops the
@@ -103,7 +119,9 @@ naming the nearest turns that have one, for a compacted turn, and while a
 turn, a subagent or a workflow of the session is running.
 
 Every option is required, apart from those in brackets and --trace. Secrets are read from the environment variables the
-configuration names, by the egress proxy alone.`;
+configuration names, by the egress proxy alone.
+
+${SIGNALS_USAGE}`;
 
 export const SERVE_USAGE = `also:
   fwa serve --config <file> --dir <session directory> --listen <host>:<port>
@@ -111,7 +129,7 @@ export const SERVE_USAGE = `also:
             [--sandbox <name> --sandboxes <directory>]
 
 \`serve\` runs the session behind the client protocol, over HTTP and over a
-WebSocket at /v2/channel, and the web client: the token every client must
+WebSocket at /v3/channel, and the web client: the token every client must
 present is read from the environment variable named, and --follow-queue is
 how many frames may wait for one slow client before it is made to reattach.`;
 

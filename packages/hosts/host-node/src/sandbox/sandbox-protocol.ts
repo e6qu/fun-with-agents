@@ -9,8 +9,11 @@ import type { Codec } from '@fwa/codec';
 import type { LayerId } from '@fwa/core';
 import type { SandboxSettings } from './pure/sandbox-rules.ts';
 
-/** The version of these frames. A sandbox process refuses a session that speaks another. */
-export const SANDBOX_PROTOCOL = 1;
+/**
+ * The version of these frames. A sandbox process refuses a session that speaks another.
+ * 2: realm requests carry the traceparent of the span they are made in (31, OB2).
+ */
+export const SANDBOX_PROTOCOL = 2;
 
 export const REALM_LINE = 'R';
 export const SANDBOX_LINE = 'S';

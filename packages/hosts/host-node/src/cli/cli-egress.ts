@@ -4,7 +4,8 @@
 // environment, read by the egress proxy alone (E4).
 //
 // It runs no session. What it keeps is the ledger in --dir, which carries the
-// budgets across a restart (`edge-ledger.ts`). It listens on a loopback
+// budgets across a restart (`edge-ledger.ts`), and its signals (31), in the
+// configuration's signal directory under --dir, redacted as a session's are. It listens on a loopback
 // address only: the token is the only thing between a caller and the key's
 // budget, and it is not meant to cross a network.
 
@@ -15,15 +16,17 @@ import process from 'node:process';
 import { parseArgs } from 'node:util';
 import { EffectId, none, RoleName, some } from '@fwa/core';
 import type { HookDefinition, ModelPricing, Option } from '@fwa/core';
-import { createEgressProxy, edgeHandler, environmentSecrets, fetchTransport } from '@fwa/egress';
+import { createEgressProxy, edgeHandler, environmentSecrets, fetchTransport, signalRedactor } from '@fwa/egress';
 import type { EdgeProvider } from '@fwa/egress';
 import { createHookRunner } from '@fwa/ext';
-import type { Hooks } from '@fwa/ports';
-import { hookDefinitions } from '@fwa/runtime';
+import type { Hooks, Telemetry } from '@fwa/ports';
+import { edgeObserver, hookDefinitions } from '@fwa/runtime';
 import type { Config } from '@fwa/runtime';
 import { compileQuickJs } from '@fwa/wasm-tools';
 import { edgeHookGate } from '../egress/edge-hooks.ts';
 import { openLedger } from '../egress/edge-ledger.ts';
+import { nodeHost } from '../hosts/node-host.ts';
+import { buildVersion, openProcessSignals, sampleMemoryEvery, stderrTelemetry } from '../observability/process-signals.ts';
 import { startHttpServer } from '../server/server.ts';
 import type { RunningServer } from '../server/server.ts';
 import { parseSessionConfig, QUICKJS_STACK_BYTES } from '../session/assemble-session.ts';
@@ -48,7 +51,11 @@ export interface EgressServeStart {
   readonly token: string;
   readonly maxRequestBytes: number;
   readonly maxConcurrent: number;
-  readonly diagnostics: (line: string) => void;
+  /** Where the proxy's signals also go, after redaction: standard error, or nowhere. */
+  readonly also: Telemetry;
+  readonly now: () => number;
+  /** The build, as each signal's scope names it. */
+  readonly version: string;
 }
 
 /** Whether `host` is an address of this machine alone: 127.0.0.0/8, ::1, or the name localhost. */
@@ -84,13 +91,27 @@ export async function startEgressServe(options: EgressServeStart): Promise<Runni
   if (role === undefined) throw new Error(`--role: the configuration has no role "${options.role}"; it has ${config.roles.map((candidate) => `"${candidate.name}"`).join(', ')}`);
   if (config.secrets.store !== 'Environment') throw new Error('secrets.store must be "Environment": fwa egress serve reads the keys from its own environment');
 
-  const opened = openLedger(options.directory, role, () => Date.now());
+  const opened = openLedger(options.directory, role, options.now);
   if (opened.stopped.kind === 'Some') throw new Error(`the ledger in ${options.directory} says this proxy was stopped: ${opened.stopped.value}`);
+  const secrets = environmentSecrets(config.secrets.names, options.environment);
+  // The proxy holds the keys: its signals pass the same redaction as a session's (OB5).
+  const signals = openProcessSignals({
+    settings: config.observability,
+    base: options.directory,
+    role: 'egress-serve',
+    redact: await signalRedactor(config.secrets.names.map((source) => source.id), secrets),
+    also: options.also,
+    version: options.version,
+    attributes: [['fwa.role', role]],
+    now: options.now,
+  });
+  const log = signals.observer('egress');
+  const observe = edgeObserver(log);
   let stopped: Option<string> = none;
   const { hooks, definitions } = await egressHooks(config);
-  const proxy = createEgressProxy({ parameters: config.egress, secrets: environmentSecrets(config.secrets.names, options.environment), transport: fetchTransport(options.fetch), initialUsage: opened.usage });
+  const proxy = createEgressProxy({ parameters: config.egress, secrets, transport: fetchTransport(options.fetch), initialUsage: opened.usage });
   // Unique in the ledger across restarts: the start time, then the order of the call.
-  const started = Date.now();
+  const started = options.now();
   let made = 0;
   const handler = await edgeHandler({
     proxy,
@@ -103,8 +124,9 @@ export async function startEgressServe(options: EgressServeStart): Promise<Runni
       stop: (reason) => {
         stopped = some(reason);
         opened.append({ kind: 'Stopped', reason });
-        options.diagnostics(`fwa egress serve: ${reason}\n`);
+        log.error(`the proxy stopped and refuses every call from now on: ${reason}`);
       },
+      observe: observe.within,
     }),
     prices: priceList(config, role),
     ledger: opened.ledger,
@@ -118,8 +140,18 @@ export async function startEgressServe(options: EgressServeStart): Promise<Runni
     token: options.token,
     maxRequestBytes: options.maxRequestBytes,
     maxConcurrent: options.maxConcurrent,
+    observe,
   });
-  return startHttpServer({ host: options.host, port: options.port, handler, diagnostics: options.diagnostics });
+  const server = await startHttpServer({ host: options.host, port: options.port, handler, log: signals.observer('server') });
+  // The proxy runs for long: its memory is sampled while it does (OB3).
+  const stopSampling = sampleMemoryEvery(signals.observer('host'));
+  return {
+    ...server,
+    close: () => {
+      stopSampling();
+      return server.close();
+    },
+  };
 }
 
 /** Runs `fwa egress` with the arguments after its name, until the process is told to end. Returns the exit code. */
@@ -181,7 +213,9 @@ export async function egressCommand(args: readonly string[]): Promise<number> {
     token,
     maxRequestBytes: Number(maxRequestBytes),
     maxConcurrent: Number(maxConcurrent),
-    diagnostics: (text) => process.stderr.write(text),
+    also: stderrTelemetry((text) => process.stderr.write(text), false),
+    now: Date.now,
+    version: buildVersion(nodeHost()),
   });
   const base = `http://${host.includes(':') ? `[${host}]` : host}:${server.port}`;
   process.stderr.write(`fwa egress serve: role "${role.value}" at ${base}/anthropic and ${base}/openai (the token is in ${tokenEnv})\n`);

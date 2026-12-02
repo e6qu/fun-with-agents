@@ -25,8 +25,10 @@ export interface ToolHost {
   readonly selfState: (agent: ActorId) => string;
   /** Events of the agent's own conversation as JSON text, one per line (G7). */
   readonly selfEvents: (agent: ActorId, fromSeq: number, limit: number, kind: Option<string>) => string;
-  readonly selfMetrics: () => string;
-  readonly selfTraces: (limit: number) => string;
+  /** The session's counters and its metrics as written (design 31), as JSON text. */
+  readonly selfMetrics: () => Promise<string>;
+  /** The session's last `limit` spans as written (design 31), as JSON text. */
+  readonly selfTraces: (limit: number) => Promise<string>;
 }
 
 const succeeded = (json: string): ToolRunOutcome => ({ kind: 'Succeeded', content: jsonPayload(json) });
@@ -97,10 +99,10 @@ const selfEvents = agentTool<EventsInput, ToolHost>(
 const selfMetrics = agentTool<NoInput, ToolHost>(
   describe('self_metrics', 'ReadOnly', 'Token, cost and timing counters for this session.'),
   noInput,
-  async (_input, host) => succeeded(host.selfMetrics()),
+  async (_input, host) => succeeded(await host.selfMetrics()),
 );
 
-/** How many recent spans the session keeps for `self_traces`, and so the largest limit it accepts. */
+/** The largest number of spans `self_traces` returns at once. */
 export const TRACE_LIMIT = 200;
 
 interface TracesInput {
@@ -114,7 +116,7 @@ const selfTraces = agentTool<TracesInput, ToolHost>(
     const limit = input.limit.kind === 'Some' ? input.limit.value : 50;
     // The host takes the last `limit` spans, so zero or a negative number would not mean "none".
     if (limit < 1 || limit > TRACE_LIMIT) return { kind: 'Failed', message: `limit must be between 1 and ${TRACE_LIMIT}` };
-    return succeeded(host.selfTraces(limit));
+    return succeeded(await host.selfTraces(limit));
   },
 );
 

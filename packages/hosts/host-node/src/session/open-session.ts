@@ -13,10 +13,10 @@ import { dirname, join, resolve } from 'node:path';
 import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import type { client } from '@fwa/codec';
-import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
+import { createEgressProxy, environmentSecrets, fetchTransport, signalRedactor } from '@fwa/egress';
 import { openNodeSqlStore } from '@fwa/facts/node';
 import { MAIN_AGENT, RealmClient } from '@fwa/runtime';
-import type { Config, EvaluationPort, OpenedRealm, Session, SessionNotice, SessionToolHost } from '@fwa/runtime';
+import type { Config, EvaluationPort, Observer, OpenedRealm, Session, SessionNotice, SessionToolHost } from '@fwa/runtime';
 import type { ModelProvider, Store, Telemetry } from '@fwa/ports';
 import type { ToolRegistry } from '@fwa/tools';
 import { compileQuickJs } from '@fwa/wasm-tools';
@@ -29,6 +29,8 @@ import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import type { Joined, NamedSandbox } from '../sandbox/sandbox-client.ts';
 import { readSelfSources, repoRoot } from './self-sources.ts';
 import { holdSessionDirectory } from './session-lock.ts';
+import { buildVersion, openProcessSignals, sampleMemory, sessionAttributes } from '../observability/process-signals.ts';
+import type { ProcessSignals } from '../observability/process-signals.ts';
 import { openSqliteStore } from './sqlite-store.ts';
 
 /** The Node host's manifest (P7): every tool this build can run by itself. */
@@ -49,9 +51,13 @@ export interface NodeSessionOptions {
   /** The network transport under the egress proxy. Nothing else in the agent opens a connection (E1). */
   readonly fetch: typeof fetch;
   readonly providers: readonly ModelProvider[];
+  /**
+   * Where the session's signals also go, besides its signal files (design
+   * 31): standard error for the command line, or nowhere (`silentTelemetry`).
+   * They reach it filtered by the configuration and redacted (OB5).
+   */
   readonly telemetry: Telemetry;
   readonly notify: (notice: SessionNotice) => void;
-  readonly diagnostics: (text: string) => void;
   /**
    * Where a proposal's evaluation evidence comes from (17.3, X13). A session
    * whose `selfImprovement.mode` is `propose` does not open without one.
@@ -65,6 +71,8 @@ export interface NodeSession {
   readonly config: Config;
   /** Which sandbox the session's programs run in. */
   readonly sandbox: client.SandboxPlacement;
+  /** The session's signals: its telemetry, the directory they are written to, and observers for its parts. */
+  readonly signals: ProcessSignals;
 }
 
 /**
@@ -127,13 +135,27 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   const factStore = openNodeSqlStore(join(options.directory, 'facts.sqlite'));
   if (!factStore.ok) throw new Error(`the project memory could not be opened: ${factStore.error.kind}`);
 
+  // The same secrets the proxy holds: their values are redacted from every signal before it is written (OB5).
+  const secrets = environmentSecrets(config.secrets.names, options.environment);
+  const signals = openProcessSignals({
+    settings: config.observability,
+    base: options.directory,
+    role: 'session',
+    redact: await signalRedactor(config.secrets.names.map((source) => source.id), secrets),
+    also: options.telemetry,
+    version: buildVersion(options.host),
+    attributes: sessionAttributes(options.session),
+    now: nodeTimers.now,
+  });
+  sampleMemory(signals.observer('host'));
+
   const pyodide = dirname(createRequire(join(repoRoot, 'packages/sandbox/python/package.json')).resolve('pyodide/package.json'));
   const quickjsPath = join(repoRoot, 'packages/sandbox/wasm-tools/dist/quickjs.wasm');
   // Loaded only for a session in a named sandbox: one with a sandbox of its own starts as it did (3.8).
   const named = placement.kind === 'Named' ? some(await import('../sandbox/sandbox-client.ts')) : none;
   const notices = named.kind === 'Some' ? some(new named.value.SandboxNotices()) : none;
 
-  const openWorkspace = (prelude: () => string): Promise<OpenedRealm> => {
+  const openWorkspace = (prelude: () => string, log: Observer): Promise<OpenedRealm> => {
     if (placement.kind === 'Own') {
       return NodeWorkspace.open({
         host: options.host,
@@ -146,7 +168,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
         }),
         prelude,
         hardKillGraceMs: config.processKillGraceMs,
-        diagnostics: options.diagnostics,
+        log,
       });
     }
     const sandbox = placement.sandbox;
@@ -162,7 +184,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
       }),
       prelude,
       hardKillGraceMs: config.processKillGraceMs,
-      diagnostics: options.diagnostics,
+      log,
     });
   };
 
@@ -175,7 +197,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
     egress: (initialUsage) =>
       createEgressProxy({
         parameters: config.egress,
-        secrets: environmentSecrets(config.secrets.names, options.environment),
+        secrets,
         transport: fetchTransport(options.fetch),
         initialUsage,
       }),
@@ -185,12 +207,11 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
     openWorkspace,
     timers: nodeTimers,
     providers: options.providers,
-    telemetry: options.telemetry,
+    telemetry: signals.telemetry,
     notify: options.notify,
-    diagnostics: options.diagnostics,
     evaluation: options.evaluation,
   });
   // What the sandbox had for this session waited for its main agent; from now on each goes to its log as it comes.
   if (notices.kind === 'Some') notices.value.attach((text) => assembled.session.noteSandbox(text));
-  return { ...assembled, sandbox: placement.kind === 'Own' ? { kind: 'Own' } : { kind: 'Named', name: placement.sandbox.name } };
+  return { ...assembled, sandbox: placement.kind === 'Own' ? { kind: 'Own' } : { kind: 'Named', name: placement.sandbox.name }, signals };
 }

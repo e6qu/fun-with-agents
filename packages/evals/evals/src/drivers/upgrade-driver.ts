@@ -36,12 +36,16 @@ await openNodeSession({
     throw new Error('offline');
   },
   providers: [scriptedProvider('anthropic', []).provider],
-  telemetry: silentTelemetry,
-  notify: () => undefined,
-  diagnostics: (text) => {
-    process.stderr.write(text);
-    if (pointOf(text) === dieAt) process.kill(process.pid, 'SIGKILL');
+  // The points are the warnings the open logs as it replaces the mounts; the process dies at the one asked for.
+  telemetry: {
+    emit: (signal) => {
+      if (signal.kind !== 'Log') return;
+      process.stderr.write(`${signal.message}\n`);
+      if (pointOf(signal.message) === dieAt) process.kill(process.pid, 'SIGKILL');
+    },
+    read: (query) => silentTelemetry.read(query),
   },
+  notify: () => undefined,
   evaluation: none,
 });
 // The session opened without reaching the point: say so, and leave no process behind.

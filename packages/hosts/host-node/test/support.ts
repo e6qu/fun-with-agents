@@ -4,7 +4,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { wasiToolPins } from '@fwa/wasm-tools';
+import process from 'node:process';
+import { observer } from '@fwa/runtime';
 import type { NodeWorkspaceOptions } from '../src/index.ts';
+import { stderrTelemetry } from '../src/observability/process-signals.ts';
 import { hostUnderTest } from '../src/testing/testing.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -38,7 +41,8 @@ export function workspaceOptions(directory: string, prelude: string, overrides: 
     },
     prelude: () => prelude,
     hardKillGraceMs: 2_000,
-    diagnostics: (text) => process.stderr.write(text),
+    // What the realm writes to standard error is a warning: shown, as a test's diagnostics are.
+    log: observer(stderrTelemetry((text) => process.stderr.write(text), false), 'realm', Date.now),
     ...overrides,
   };
 }

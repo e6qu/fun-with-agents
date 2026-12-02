@@ -5,6 +5,7 @@
 import { client, parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { ActorId, DirectoryState, Priority } from '@fwa/core';
+import { none } from '@fwa/core';
 import { ApiError } from '@fwa/ui-web/api';
 import type { ClientApi, FollowEnd } from '@fwa/ui-web/api';
 import type { ClientCall, ClientReply } from '../../messages/messages.ts';
@@ -79,7 +80,7 @@ export class PortApi implements ClientApi {
     this.read({ kind: 'File', conversation, path, offset, length }, client.filePiece);
 
   readonly send = async (text: string, priority: Priority): Promise<void> => {
-    await this.ask({ kind: 'Send', body: client.sendRequest.encode({ text, priority }) });
+    await this.ask({ kind: 'Send', body: client.sendRequest.encode({ text, priority, trace: none }) });
   };
 
   readonly stop = async (): Promise<void> => {
@@ -89,7 +90,7 @@ export class PortApi implements ClientApi {
   readonly commands = (): Promise<client.CommandList> => this.read({ kind: 'Commands' }, client.commandList);
 
   readonly command = (line: string, priority: Priority): Promise<client.CommandSent> =>
-    this.read({ kind: 'Command', body: client.commandRequest.encode({ line, priority }) }, client.commandSent);
+    this.read({ kind: 'Command', body: client.commandRequest.encode({ line, priority, trace: none }) }, client.commandSent);
 
   readonly follow = (conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> => {
     if (signal.aborted) return Promise.resolve({ kind: 'Aborted' });

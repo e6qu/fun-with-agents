@@ -624,6 +624,12 @@ export function exampleConfig(options: ExampleOptions): string {
       },
       instructionFiles: options.instructionFiles,
       promptTemplates: options.promptTemplates,
+      // Signal files in a directory of their own beside each process's state, every kind written, logs from info up (31).
+      observability: {
+        directory: 'signals',
+        levels: Object.fromEntries(['cli', 'session', 'provider', 'egress', 'relay', 'realm', 'sandbox', 'server', 'decisions', 'store', 'evals', 'host'].map((component) => [component, 'info'])),
+        signals: { logs: 'on', traces: 'on', metrics: 'on' },
+      },
     },
     null,
     2,

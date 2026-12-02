@@ -7,6 +7,7 @@ import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import type { ObservabilityConfig } from '@fwa/runtime';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import { SOCKET_PATH_LIMIT, sandboxNameProblem } from './pure/sandbox-rules.ts';
 import type { SandboxSettings } from './pure/sandbox-rules.ts';
@@ -15,7 +16,8 @@ import { askSandbox, createAdvice } from './sandbox-client.ts';
 import type { NamedSandbox } from './sandbox-client.ts';
 import { sandboxPaths } from './sandbox-protocol.ts';
 import type { SandboxPaths, SandboxStatus } from './sandbox-protocol.ts';
-import { createSandboxRecords } from './sandbox-records.ts';
+import { createSandboxRecords, openSandboxRecords } from './sandbox-records.ts';
+import { signalDirectory } from '../observability/process-signals.ts';
 import { sandboxPlaceProblem, sandboxesProblem } from './sandbox-ownership.ts';
 
 /** How long a process that was started has to answer before starting it is said to have failed. */
@@ -29,7 +31,7 @@ export function namedSandboxPaths(sandbox: NamedSandbox): SandboxPaths {
 }
 
 /** Makes a named sandbox's directory and records. Its process is not started. */
-export function makeSandbox(sandbox: NamedSandbox, settings: SandboxSettings): SandboxPaths {
+export function makeSandbox(sandbox: NamedSandbox, settings: SandboxSettings, observability: ObservabilityConfig): SandboxPaths {
   const paths = namedSandboxPaths(sandbox);
   const socketBytes = new TextEncoder().encode(paths.socket).length;
   if (socketBytes > SOCKET_PATH_LIMIT) {
@@ -43,7 +45,7 @@ export function makeSandbox(sandbox: NamedSandbox, settings: SandboxSettings): S
   if (unsafe.kind === 'Some') throw new Error(unsafe.value);
   mkdirSync(paths.directory, { mode: 0o700 });
   mkdirSync(resolve(paths.database, '..'), { mode: 0o700 });
-  createSandboxRecords(paths.records, { id: randomUUID(), name: sandbox.name, settings });
+  createSandboxRecords(paths.records, { id: randomUUID(), name: sandbox.name, settings, observability });
   return paths;
 }
 
@@ -64,7 +66,10 @@ export async function startSandbox(host: RuntimeHost, sandbox: NamedSandbox, how
   if (unsafe.kind === 'Some') throw new Error(unsafe.value);
   if (!existsSync(paths.records)) throw new Error(createAdvice(sandbox));
   if ((await sandboxStatus(paths, 2_000)) !== undefined) throw new Error(`sandbox "${sandbox.name}" is already running`);
-  const program = host.sandboxProcess(resolve(sandbox.sandboxes), sandbox.name);
+  const records = openSandboxRecords(paths.records);
+  const signals = signalDirectory(records.observability, paths.directory);
+  records.close();
+  const program = host.sandboxProcess(resolve(sandbox.sandboxes), sandbox.name, signals);
   const log = openSync(paths.log, 'a', 0o600);
   const child = spawn(program.command, [...program.args], { detached: how === 'Detached', stdio: ['ignore', log, log], env: { ...program.env } });
   closeSync(log);

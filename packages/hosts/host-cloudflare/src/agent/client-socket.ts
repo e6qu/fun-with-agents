@@ -24,7 +24,7 @@ import type { Codec } from '@fwa/codec';
 import { clientCall, clientReply } from '@fwa/host-browser/messages';
 import type { ClientCall, ClientReply } from '@fwa/host-browser/messages';
 import { serveClient } from '@fwa/host-browser/client-serve';
-import type { ClientService } from '@fwa/runtime';
+import type { ClientService, Observer } from '@fwa/runtime';
 import type { PlatformWebSocket } from '../platform/platform.ts';
 
 export interface SocketCall {
@@ -78,7 +78,7 @@ export function attachmentOf(socket: PlatformWebSocket): Attachment | undefined 
 }
 
 /** Serves one socket. What is returned takes each message the socket sends. */
-export function serveSocket(socket: PlatformWebSocket, service: ClientService, diagnostics: (text: string) => void): (message: string) => void {
+export function serveSocket(socket: PlatformWebSocket, service: ClientService, log: Observer): (message: string) => void {
   const session = attachmentOf(socket)?.session ?? '';
   const acceptedAt = attachmentOf(socket)?.acceptedAt ?? 0;
   const send = (id: number, reply: ClientReply): void => socket.send(socketReply.encode({ id, reply }));
@@ -101,14 +101,14 @@ export function serveSocket(socket: PlatformWebSocket, service: ClientService, d
     try {
       send(id, reply);
     } catch (cause) {
-      diagnostics(`a client socket could not be written to: ${cause instanceof Error ? cause.message : String(cause)}`);
+      log.warn(`a client socket could not be written to: ${cause instanceof Error ? cause.message : String(cause)}`);
     }
-  }, diagnostics);
+  }, log);
   return (message) => {
     const parsed = parseJson(socketCall, message);
     if (!parsed.ok) {
       // A client that broke the protocol is told so by the close, as on Node, rather than left waiting for an answer.
-      diagnostics(`a client sent a message that does not parse at ${parsed.error.path}`);
+      log.warn(`a client sent a message that does not parse at ${parsed.error.path}`);
       socket.close(CLOSE_POLICY_VIOLATION, `a call does not parse at ${parsed.error.path}`);
       return;
     }

@@ -29,7 +29,11 @@ import type {
   ProviderName,
   Result,
   Sha256,
+  Signal,
+  SignalQuery,
+  SignalValue,
   ToolInvocation,
+  TraceContext,
   WheelTarget,
   WheelUnpackReply,
 } from '@fwa/core';
@@ -95,6 +99,8 @@ export interface Store {
   /** The next message by priority, then arrival. `Later` messages are offered only when `includeLater`. */
   readonly peek: (actor: ActorId, includeLater: boolean) => Option<StoredMessage>;
   readonly dequeue: (id: number) => void;
+  /** How many messages wait in an actor's mailbox, of every priority (OB3). */
+  readonly mailboxDepth: (actor: ActorId) => number;
 
   /** Records an effect to perform. An effect with an id already present is replaced and is pending again. */
   readonly putEffect: (actor: ActorId, effect: StoredEffect) => void;
@@ -155,7 +161,8 @@ export interface HostCallRequest {
 /** The workspace realm, reached over one message channel. Everything it says is untrusted input. */
 export interface Workspace {
   readonly fs: (request: FsRequest) => Promise<FsReply>;
-  readonly exec: (request: ExecRequest, onHostCall: (call: HostCallRequest) => void) => Promise<ProcessResult>;
+  /** `trace` is the span the run is asked for in, carried to the realm with the request (OB2). */
+  readonly exec: (request: ExecRequest, onHostCall: (call: HostCallRequest) => void, trace?: TraceContext) => Promise<ProcessResult>;
   /** `order` is the result's place among those returned to this run (T6). */
   readonly hostReturn: (execution: ExecutionId, index: number, order: number, result: HostCallResult) => void;
   readonly kill: (execution: ExecutionId) => void;
@@ -226,9 +233,17 @@ export interface Timers {
   readonly after: (delayMs: number, fire: () => void) => () => void;
 }
 
-export type TelemetryValue = string | number | boolean;
+export type TelemetryValue = SignalValue;
 
+/**
+ * Where signals go (5.2, design 31): logs, spans and metrics in the
+ * OpenTelemetry data model. `emit` takes one and returns at once: the agent
+ * never waits for its own telemetry, and telemetry never decides anything.
+ * `read` gives back the signals kept that a query matches, the last
+ * `query.limit` of them, oldest first. An implementation that keeps nothing
+ * reads nothing.
+ */
 export interface Telemetry {
-  /** Records a finished span with OpenTelemetry GenAI attribute names (O5). */
-  readonly span: (name: string, startMs: number, endMs: number, attributes: readonly (readonly [string, TelemetryValue])[]) => void;
+  readonly emit: (signal: Signal) => void;
+  readonly read: (query: SignalQuery) => Promise<readonly Signal[]>;
 }

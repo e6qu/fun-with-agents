@@ -2,10 +2,10 @@
 // 5). Everything the realm says is untrusted input and is parsed with these
 // codecs before anything looks at it (19.2).
 
-import type { ExecRequest, ExecutionId, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256, WheelTarget, WheelUnpackReply, WorkspacePath } from '@fwa/core';
+import type { ExecRequest, ExecutionId, Option, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256, WheelTarget, WheelUnpackReply, WorkspacePath } from '@fwa/core';
 import { gitReplyCodec, gitRequestCodec } from '@fwa/git';
 import type { GitReply, GitRequest } from '@fwa/git';
-import { fields, integer, list, oneOf, payload, string, tagged, wire } from '@fwa/codec';
+import { fields, integer, list, oneOf, optional, payload, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 
 /** One read-only mount that is to be replaced (design 16). */
@@ -61,6 +61,12 @@ export type RealmRequestBody =
 export interface RealmRequest {
   readonly id: number;
   readonly body: RealmRequestBody;
+  /**
+   * The W3C traceparent of the span the request is made in (OB2), when it is
+   * made in one. The named sandbox's process continues it; the realm, which
+   * writes no signals of its own, passes it over.
+   */
+  readonly trace: Option<string>;
 }
 
 export type ProcessValue = { readonly kind: 'NoValue' } | { readonly kind: 'Returned'; readonly json: string };
@@ -111,6 +117,7 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
     CommitMounts: {},
     MountOverlays: { mounts: list(wire.workspacePath), limit: integer },
   }),
+  trace: optional(string),
 });
 
 export const realmMessage: Codec<RealmMessage> = fields<RealmMessage>({

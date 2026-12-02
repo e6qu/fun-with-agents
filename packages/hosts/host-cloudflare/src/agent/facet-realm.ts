@@ -9,7 +9,7 @@
 // The hard kill (7.1) is aborting the facet. Its next instance opens the same
 // database, and the store undoes what was not committed (S4).
 
-import type { StartRealm } from '@fwa/runtime';
+import type { Observer, StartRealm } from '@fwa/runtime';
 import { responseSocket } from '../platform/platform.ts';
 import type { ObjectState, PlatformWebSocket, WorkerLoader } from '../platform/platform.ts';
 import { REALM_CHANNEL_URL, WORKSPACE_FACET, realmInit } from '../workspace/realm-init.ts';
@@ -21,7 +21,7 @@ export interface FacetRealmOptions {
   readonly loader: WorkerLoader;
   readonly worker: WorkspaceWorker;
   readonly init: RealmInit;
-  readonly diagnostics: (text: string) => void;
+  readonly log: Observer;
 }
 
 export function facetRealm(options: FacetRealmOptions): StartRealm {
@@ -54,7 +54,7 @@ export function facetRealm(options: FacetRealmOptions): StartRealm {
         channel.accept();
         channel.addEventListener('message', (event) => {
           if (typeof event.data === 'string') events.line(event.data);
-          else options.diagnostics('the workspace sent a message that is not text');
+          else options.log.warn('the workspace sent a message that is not text');
         });
         channel.addEventListener('close', (event) => end(`the channel to the workspace closed (${event.code ?? 'no code'} ${event.reason ?? ''})`));
         channel.addEventListener('error', () => end('the channel to the workspace failed'));
@@ -69,7 +69,7 @@ export function facetRealm(options: FacetRealmOptions): StartRealm {
       try {
         ctx.facets.abort(WORKSPACE_FACET, new Error('the hard time limit of a program passed'));
       } catch (cause) {
-        options.diagnostics(`aborting the workspace facet: ${cause instanceof Error ? cause.message : String(cause)}`);
+        options.log.warn(`aborting the workspace facet: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
       end('killed');
     };

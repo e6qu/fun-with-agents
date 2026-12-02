@@ -45,12 +45,14 @@ async function openAs(build: RuntimeHost, directory: string, provider: ModelProv
     environment: {},
     fetch: offline,
     providers: [provider],
-    telemetry: silentTelemetry,
-    notify: () => undefined,
-    diagnostics: (text) => {
-      if (text.startsWith('self: ')) told.push(text);
-      else process.stderr.write(text);
+    // What the open tells the operator about /self is what it logs of it.
+    telemetry: {
+      emit: (signal) => {
+        if (signal.kind === 'Log' && signal.message.startsWith('self: ')) told.push(signal.message);
+      },
+      read: (query) => silentTelemetry.read(query),
     },
+    notify: () => undefined,
     evaluation: none,
   });
   return { opened, told };
@@ -363,7 +365,7 @@ test("X2: another build's /self and /tools are replaced with the running build's
   const source = was.source.hash.slice(0, 12);
   assert.match(
     now.told[0]!,
-    new RegExp(`^self: replacing /self and /tools of build .* at commit ${EARLIER_COMMIT.slice(0, 12)} with source ${source} on ${host.name} with those of build .* at commit ${now.manifest.identity.commit.slice(0, 12)} with source ${source} on ${host.name}\n$`),
+    new RegExp(`^self: replacing /self and /tools of build .* at commit ${EARLIER_COMMIT.slice(0, 12)} with source ${source} on ${host.name} with those of build .* at commit ${now.manifest.identity.commit.slice(0, 12)} with source ${source} on ${host.name}$`),
   );
   assert.match(now.told[1]!, /^self: \/self and \/tools now hold build /);
   const after = selfLog(directory);

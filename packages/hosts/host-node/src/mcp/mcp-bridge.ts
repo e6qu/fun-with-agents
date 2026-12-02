@@ -14,8 +14,8 @@
 // Calls run one at a time, in the order they came, because a turn is the
 // unit the agent works in.
 
-import { CallId, TokenCount, err, jsonPayload, ok, utf8Decode } from '@fwa/core';
-import type { AgentEvent, AssistantMessage, ContextItem, ModelFailure, ModelRequest, ProviderName, Result, StopReason, ToolResultItem } from '@fwa/core';
+import { CallId, TokenCount, err, jsonPayload, ok, some, utf8Decode } from '@fwa/core';
+import type { AgentEvent, AssistantMessage, ContextItem, ModelFailure, ModelRequest, ProviderName, Result, StopReason, ToolResultItem, TraceContext } from '@fwa/core';
 import { toJsonSchema } from '@fwa/codec';
 import type { ModelCallContext, ModelProvider } from '@fwa/ports';
 import { MAIN_AGENT } from '@fwa/runtime';
@@ -39,6 +39,8 @@ interface Pending {
   readonly key: string;
   readonly name: string;
   readonly argumentsJson: string;
+  /** The span of the client's request: the turn the call runs in continues it (31, OB2). */
+  readonly trace: TraceContext;
   readonly answer: (result: ServedResult) => void;
   /** The call id the agent's log knows it by, once the agent has been told to make it. */
   call: CallId | undefined;
@@ -97,9 +99,9 @@ export class McpBridge implements ServedTools {
     return this.session.toolsOffered(MAIN_AGENT).map((tool) => ({ name: tool.name, description: tool.description, inputSchema: toJsonSchema(tool.input) }));
   }
 
-  call(name: string, argumentsJson: string, key: string): Promise<ServedResult> {
+  call(name: string, argumentsJson: string, key: string, trace: TraceContext): Promise<ServedResult> {
     return new Promise((answer) => {
-      this.queue.push({ key, name, argumentsJson, answer, call: undefined });
+      this.queue.push({ key, name, argumentsJson, trace, answer, call: undefined });
       this.next();
     });
   }
@@ -132,7 +134,7 @@ export class McpBridge implements ServedTools {
     if (pending === undefined) return;
     this.current = pending;
     // The text is for the log's reader: what the agent does is decided by the stand-in model.
-    session.send(`The MCP client calls the tool "${pending.name}".`, 'Next');
+    session.sendIn(some(pending.trace), `The MCP client calls the tool "${pending.name}".`, 'Next');
   }
 
   private finish(result: ServedResult): void {

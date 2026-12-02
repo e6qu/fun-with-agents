@@ -724,5 +724,27 @@
   "promptTemplates": {
     "kind": "Directory",
     "path": "/workspace/prompts"
+  },
+  "observability": {
+    "directory": "signals",
+    "levels": {
+      "cli": "info",
+      "session": "info",
+      "provider": "info",
+      "egress": "info",
+      "relay": "info",
+      "realm": "info",
+      "sandbox": "info",
+      "server": "info",
+      "decisions": "info",
+      "store": "info",
+      "evals": "info",
+      "host": "info"
+    },
+    "signals": {
+      "logs": "on",
+      "traces": "on",
+      "metrics": "on"
+    }
   }
 }

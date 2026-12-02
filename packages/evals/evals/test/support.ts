@@ -83,7 +83,6 @@ export async function openEvaluated(
     evaluation,
     telemetry: silentTelemetry,
     notify: (notice) => notices.push(notice),
-    diagnostics: (text) => process.stderr.write(text),
   });
   return { ...opened, notices, directory };
 }

@@ -14,6 +14,8 @@
 // process must also be allowed to read the directory of sandboxes, to find their
 // sockets. `sandbox verify` is given the same as the others, with the
 // configuration it reads, and starts Deno for the realm it checks.
+// sockets. `fwa logs`, `traces` and `metrics` (31) read the directory they are
+// given and nothing else.
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -25,7 +27,9 @@ import { describeConfigError, parseConfig } from '@fwa/runtime';
 import { inputFilesOf, parseCommandLine } from './cli-main.ts';
 import { parsedArguments } from './usage.ts';
 import { deno } from '../hosts/deno-api.ts';
-import { denoAgentAccess, denoAgentPermissions, denoPolicyPermissions, denoSandboxCommandPermissions, withHostPaths } from '../hosts/deno-host.ts';
+import { denoAgentAccess, denoAgentPermissions, denoPolicyPermissions, denoSandboxCommandPermissions, denoSignalsPermissions, withHostPaths } from '../hosts/deno-host.ts';
+import { parseSignalsLine } from './cli-signals.ts';
+import type { SignalsCommand } from './cli-signals.ts';
 import { sandboxPaths } from '../sandbox/sandbox-paths.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 import { nodeToolRegistry } from '../session/open-session.ts';
@@ -54,6 +58,14 @@ function sandboxPermissions(): readonly string[] {
   // Only names of sandboxes: anything else in the directory, or a name that would reach out of it, is granted nothing.
   const sockets = names.filter((entry) => sandboxNameProblem(entry).kind === 'None').map((entry) => sandboxPaths(sandboxes, entry).socket);
   return denoSandboxCommandPermissions(resolve(here, '../../../../..'), sandboxes, values.config === undefined ? none : some(resolve(values.config)), sockets);
+}
+
+/** The permissions of `fwa logs`, `traces` or `metrics`: reading the directory of signal files given. */
+function signalsPermissions(command: SignalsCommand): readonly string[] {
+  const parsed = parseSignalsLine(command, process.argv.slice(3));
+  // The command line says what is wrong with its arguments, and needs nothing to do so.
+  if (!parsed.ok) return NOTHING;
+  return denoSignalsPermissions(resolve(here, '../../../../..'), resolve(parsed.line.directory));
 }
 
 /** The permissions of `fwa policy` (30.7): it reads the configuration and nothing else. */
@@ -93,7 +105,15 @@ function sessionPermissions(): readonly string[] {
 }
 
 async function launch(): Promise<number> {
-  const permissions = process.argv[2] === 'sandbox' ? sandboxPermissions() : process.argv[2] === 'policy' ? policyPermissions() : sessionPermissions();
+  const command = process.argv[2];
+  const permissions =
+    command === 'sandbox'
+      ? sandboxPermissions()
+      : command === 'policy'
+        ? policyPermissions()
+        : command === 'logs' || command === 'traces' || command === 'metrics'
+          ? signalsPermissions(command)
+          : sessionPermissions();
   const args = ['run', ...permissions, resolve(here, 'cli-deno.ts'), ...process.argv.slice(2)];
   const child = new (deno().Command)(deno().execPath(), { args, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' }).spawn();
   // A signal sent to this process alone, as a service manager sends one to stop `serve`, is the command line's to handle.

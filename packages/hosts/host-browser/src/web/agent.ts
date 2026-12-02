@@ -12,11 +12,11 @@
 import { Millis, none, some } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
-import { createEgressProxy, fetchTransport, relayEgressProxy } from '@fwa/egress';
+import { createEgressProxy, fetchTransport, relayEgressProxy, signalRedactor } from '@fwa/egress';
 import type { EgressProxy, EgressUsageSnapshot, Transport } from '@fwa/egress';
 import { QUICKJS_STACK_BYTES, RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
-import { ClientService, NoticeFanout, RealmClient, sqlStore } from '@fwa/runtime';
-import type { Config, OpenedRealm, Session, StartRealm } from '@fwa/runtime';
+import { ClientService, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore } from '@fwa/runtime';
+import type { Config, Observer, OpenedRealm, Redact, Session, StartRealm, TraceBook } from '@fwa/runtime';
 import type { ModelProvider, Telemetry, Timers, Workspace } from '@fwa/ports';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
 import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPath } from '../messages/messages.ts';
@@ -51,8 +51,21 @@ export const browserTimers: Timers = {
   },
 };
 
-/** Spans are not kept in a browser: there is nowhere to send them that is not the network. */
-export const browserTelemetry: Telemetry = { span: () => undefined };
+/**
+ * How many signals the agent's Worker keeps in memory, for `self_traces` and
+ * `self_metrics` to read: a browser has no files to write them to.
+ */
+export const SIGNALS_KEPT = 10_000;
+
+/**
+ * Signals in a browser (31): each one is written to the Worker's console as a
+ * line of JSON, with the fields the files of the other hosts have, and the
+ * last ones are kept in memory. Nothing is sent anywhere: there is nowhere to
+ * send them that is not the network.
+ */
+export function browserTelemetry(): Telemetry {
+  return consoleTelemetry(console, SIGNALS_KEPT);
+}
 
 function post(message: FromAgent, transfer: readonly unknown[] = []): void {
   self.postMessage(fromAgent.encode(message), transfer);
@@ -125,26 +138,50 @@ function browserTransport(): Transport {
   };
 }
 
-async function egressFor(config: Config, browser: BrowserConfig): Promise<(initialUsage: EgressUsageSnapshot) => EgressProxy> {
+async function egressFor(config: Config, browser: BrowserConfig): Promise<(initialUsage: EgressUsageSnapshot, traces: TraceBook) => EgressProxy> {
   if (browser.modelAccess.kind === 'relay') {
     const relay = browser.modelAccess.origin;
     const relayToken = await readSecret(RELAY_TOKEN_NAME);
     // It was asked for and kept before this is called: a token that is gone again is a fault, not an empty token.
     if (relayToken === undefined) throw new Error('the relay token was given, and the app origin no longer holds it');
-    return (initialUsage) => relayEgressProxy({ relay, token: () => relayToken, fetch: (input, init) => fetch(input, init), parameters: config.egress, initialUsage });
+    return (initialUsage, traces) =>
+      relayEgressProxy({
+        relay,
+        token: () => relayToken,
+        fetch: (input, init) => fetch(input, init),
+        parameters: config.egress,
+        initialUsage,
+        // The relay continues the trace of the span each request is made in (OB2).
+        traceparent: (request) => traces.traceparentOf(request.caller),
+      });
   }
   return (initialUsage) => createEgressProxy({ parameters: config.egress, secrets: appOriginSecrets(config.secrets.names), transport: browserTransport(), initialUsage });
 }
 
+/**
+ * The redaction every signal passes (OB5): the values of the secrets this
+ * origin holds, the keys themselves (`local-key`) or the relay's token.
+ */
+async function browserRedactor(config: Config, browser: BrowserConfig): Promise<Redact> {
+  const keys = await signalRedactor(
+    config.secrets.names.map((name) => name.id),
+    appOriginSecrets(config.secrets.names),
+  );
+  if (browser.modelAccess.kind !== 'relay') return keys;
+  const relayToken = await readSecret(RELAY_TOKEN_NAME);
+  if (relayToken === undefined) throw new Error('the relay token was given, and the app origin no longer holds it');
+  return (text) => keys(text).split(relayToken).join('[REDACTED:relay-token]');
+}
+
 /** Starts realms through the sandbox frame. Each start fetches the binaries the realm cannot fetch itself and hands them over. */
-function realmStarter(control: Port, config: Config, diagnostics: (text: string) => void): StartRealm {
+function realmStarter(control: Port, config: Config, log: Observer): StartRealm {
   let generation = 0;
   const ended = new Map<number, (detail: string) => void>();
   control.onmessage = (event: PortMessage) => {
     // The frame is on the sandbox origin: what it says is parsed as untrusted input.
     const parsed = typeof event.data === 'string' ? parseJson(fromFrame, event.data) : undefined;
     if (parsed === undefined || !parsed.ok) {
-      diagnostics('the sandbox frame sent a message that does not parse');
+      log.warn('the sandbox frame sent a message that does not parse');
       return;
     }
     // Each realm's `end` takes itself out of `ended`.
@@ -165,7 +202,7 @@ function realmStarter(control: Port, config: Config, diagnostics: (text: string)
     ended.set(mine, end);
     channel.port1.onmessage = (event: PortMessage) => {
       if (typeof event.data === 'string') events.line(event.data);
-      else diagnostics('the realm sent a message that is not text');
+      else log.warn('the realm sent a message that is not text');
     };
     const start = async (): Promise<void> => {
       const [sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript] = await Promise.all([
@@ -210,7 +247,6 @@ function realmStarter(control: Port, config: Config, diagnostics: (text: string)
 }
 
 async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAgent) => void> {
-  const diagnostics = (text: string): void => post({ kind: 'Diagnostic', text });
   const boot = await ownJson(PATHS.boot, bootInfo);
   const config = parseSessionConfig(boot.config);
   const browser = config.browser;
@@ -223,8 +259,10 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   const needed = browser.modelAccess.kind === 'relay' ? [RELAY_TOKEN_NAME] : config.secrets.names.map((name) => name.variable);
   await ensureSecrets(needed, inbox);
   const egress = await egressFor(config, browser);
+  const telemetry = observed(browserTelemetry(), config.observability, await browserRedactor(config, browser));
+  const log = observer(telemetry, 'host', browserTimers.now).with([['fwa.session', boot.session]]);
 
-  const pool = await openSqlitePool({ wasm: await ownBytes(PATHS.sqliteWasm), name: 'fwa-agent', files: 6, diagnostics });
+  const pool = await openSqlitePool({ wasm: await ownBytes(PATHS.sqliteWasm), name: 'fwa-agent', files: 6, log: log.as('store') });
   const store = sqlStore(storeConnection(pool.open('session.sqlite')), 'session.sqlite');
   // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
   const facts = factStore(pool.open('facts.sqlite'));
@@ -242,7 +280,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   if ('failed' in control) throw new Error(`the sandbox frame could not be opened: ${control.failed}`);
   const port = control.port;
   if (port === undefined) throw new Error('the page said the sandbox frame is open and sent no port to it');
-  const start = realmStarter(port, config, diagnostics);
+  const start = realmStarter(port, config, log.as('realm'));
 
   const fanout = new NoticeFanout();
   const opened = await assembleSession({
@@ -255,21 +293,18 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     profile: RUN_TIME_PROFILE,
     quickjs: some(await compileQuickJs(quickjsWasm)),
     pyodideLock,
-    openWorkspace: (prelude): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, diagnostics }),
+    openWorkspace: (prelude, realmLog): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog }),
     timers: browserTimers,
     providers: options.providers,
-    telemetry: browserTelemetry,
-    notify: (notice) => {
-      if (notice.kind === 'Fault') diagnostics(`core fault in ${notice.actor}: ${notice.detail}`);
-      fanout.publish(notice);
-    },
-    diagnostics,
+    telemetry,
+    // A fault is logged as an error, on the Worker's console (31).
+    notify: (notice) => fanout.publish(notice),
     // Nothing in a page can ask for an evaluation, so a configuration in the `propose` mode does not open here.
     evaluation: none,
   });
 
   const service = new ClientService(opened.session, fanout, { followQueueLimit: boot.followQueue, sandbox: { kind: 'Own' } });
-  const call = serveClient(service, (id, reply) => post({ kind: 'Reply', id, reply }), diagnostics);
+  const call = serveClient(service, (id, reply) => post({ kind: 'Reply', id, reply }), log.as('server'));
   options.opened(opened.session, opened.workspace);
   return (message) => {
     if (message.kind === 'Call') call(message.id, message.call);

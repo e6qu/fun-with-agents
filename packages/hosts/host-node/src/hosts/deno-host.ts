@@ -9,6 +9,7 @@ import type { Config } from '@fwa/runtime';
 import { deno } from './deno-api.ts';
 import type { RuntimeHost } from './runtime-host.ts';
 import { sandboxPaths } from '../sandbox/sandbox-paths.ts';
+import { signalDirectory } from '../observability/process-signals.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -84,16 +85,25 @@ export function denoSandboxCommandPermissions(repository: string, sandboxes: str
 }
 
 /**
+ * What `fwa logs`, `fwa traces` and `fwa metrics` may do on Deno (31): read
+ * this checkout and the one directory of signal files they were given.
+ */
+export function denoSignalsPermissions(repository: string, signals: string): readonly string[] {
+  return ['--no-prompt', ...NO_REMOTE_CODE, `--allow-read=${listed([repository, signals])}`];
+}
+
+/**
  * What a named sandbox's process may do on Deno (section 28): read this
  * checkout and its sandbox's directory, write that directory, start Deno for
  * its realm, and listen on its socket, which is its only network.
  */
-export function denoSandboxPermissions(repository: string, sandboxDirectory: string, socket: string): readonly string[] {
+export function denoSandboxPermissions(repository: string, sandboxDirectory: string, socket: string, signals: string): readonly string[] {
   return [
     '--no-prompt',
     ...NO_REMOTE_CODE,
-    `--allow-read=${listed([repository, sandboxDirectory])}`,
-    `--allow-write=${listed([sandboxDirectory])}`,
+    // Its signal directory (31) is under its directory unless it was configured elsewhere; it reads it for `self_traces`.
+    `--allow-read=${listed([repository, sandboxDirectory, signals])}`,
+    `--allow-write=${listed([sandboxDirectory, signals])}`,
     `--allow-run=${listed([deno().execPath()])}`,
     `--allow-net=${listed([`unix:${socket}`])}`,
     // Read by Deno's own code each time a child process is started.
@@ -152,11 +162,11 @@ export function denoHost(): RuntimeHost {
         throw cause;
       }
     },
-    sandboxProcess: (sandboxes, name) => {
+    sandboxProcess: (sandboxes, name, signals) => {
       const paths = sandboxPaths(sandboxes, name);
       return {
         command: deno().execPath(),
-        args: ['run', ...denoSandboxPermissions(resolve(here, '../../../../..'), paths.directory, paths.socket), resolve(here, '../sandbox/sandbox-deno.ts'), sandboxes, name],
+        args: ['run', ...denoSandboxPermissions(resolve(here, '../../../../..'), paths.directory, paths.socket, signals), resolve(here, '../sandbox/sandbox-deno.ts'), sandboxes, name],
         env: { DENO_DIR: join(paths.directory, 'process.runtime'), DENO_NO_UPDATE_CHECK: '1' },
       };
     },
@@ -172,6 +182,8 @@ export interface DenoAgentAccess {
   readonly inputFiles: readonly string[];
   /** The session directory: the event store, the project memory and the workspace database. */
   readonly sessionDirectory: string;
+  /** Where the session writes its signals (31): under the session directory unless configured elsewhere. */
+  readonly signalDirectory: string;
   /** The hosts the egress rules name. The proxy's transport is the only code that connects (E1), and only over HTTPS. */
   readonly egressHosts: readonly string[];
   /** The environment variables the configuration names as holding secrets (24.4). */
@@ -222,6 +234,7 @@ export function denoAgentAccess(
     configFile: resolve(configFile),
     inputFiles: inputFiles.map((file) => resolve(file)),
     sessionDirectory: resolve(sessionDirectory),
+    signalDirectory: signalDirectory(config.observability, resolve(sessionDirectory)),
     egressHosts: [...new Set(config.egress.rules.map((rule) => String(rule.host)))],
     secretVariables: [...new Set(config.secrets.names.map((entry) => entry.variable))],
   };
@@ -245,8 +258,8 @@ export function denoAgentPermissions(access: DenoAgentAccess): readonly string[]
   return [
     '--no-prompt',
     ...NO_REMOTE_CODE,
-    `--allow-read=${listed([access.repository, access.configFile, ...access.inputFiles, access.sessionDirectory, ...sandbox.map((place) => place.directory)])}`,
-    `--allow-write=${listed([access.sessionDirectory, ...sandbox.map((place) => place.socket)])}`,
+    `--allow-read=${listed([access.repository, access.configFile, ...access.inputFiles, access.sessionDirectory, access.signalDirectory, ...sandbox.map((place) => place.directory)])}`,
+    `--allow-write=${listed([access.sessionDirectory, access.signalDirectory, ...sandbox.map((place) => place.socket)])}`,
     // The realm is this same binary; `git` gives the commit in the agent's identity (section 16).
     `--allow-run=${listed([deno().execPath(), 'git'])}`,
     // `NODE_V8_COVERAGE` is read by Deno's own code each time a child process is started.
