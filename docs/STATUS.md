@@ -226,6 +226,24 @@ On Node 26, from source:
   realm's Worker on the sandbox origin, under that origin's policy. The Egress port,
   Transport and the PackageInstaller have no suite of their own (see the departures).
 
+- The model-facing tools of 30.3, on Node, with the scripted model
+  (`packages/evals/evals/test/project-tools.test.ts`,
+  `packages/hosts/host-node/test-node/cli-images.test.ts`):
+  - Images (PJ3) with a user message (`run` and `chat --image`, a client `send`) and
+    from `read_file` of an image file. They are logged by hash, their bytes stored
+    once, and sent as each SDK's own content blocks through the egress proxy; the
+    adapter tests check both vendors' request bodies. Type, size and count are
+    limited by the configuration's `images` section.
+  - `apply_patch` (PJ4): a multi-file unified diff applied in one transaction, or not
+    at all, with the file and hunk that failed named.
+  - `typecheck`: the TypeScript compiler run in the realm over named files or a
+    tsconfig, with structured diagnostics. A check of one small file took about 4
+    seconds and 56 MB here, most of it loading the compiler.
+  - Read before write (PJ5), decided in core from the log, for `write_file`,
+    `edit_file` and `apply_patch`.
+  - The notice at the end of a `chat` turn: none, the bell, or a command of the
+    user's.
+
 In a browser (Chromium), served from Node:
 
 - The same agent in a Worker on the app origin, with the workspace realm in a Worker
@@ -1429,6 +1447,46 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     The change also edits protected files: the realm client's hosts
     (`host-node/src/realm`, `host-node/src/hosts`, `deno-launch.ts`, the Cloudflare
     facet realm and the wasmtime agent, for `leave`).
+
+- **The tools of 30.3: decisions the design left open, and limits.**
+  - Images:
+    - The event wire version is now 2. Logs and agent messages at version 1 are
+      upgraded when read (`codec/src/wire/upgrades.ts`).
+    - Outbox effects stored before the upgrade are not upgraded, and do not parse.
+    - `grade-session.ts`, a protected file, reads logs without the upgrade.
+    - The store's layout version was not raised: the two blob tables are made with
+      `IF NOT EXISTS` when a store opens.
+    - A client's request body and a channel message are limited to 1 MiB, so an
+      image sent through the client protocol is limited below `images.maxBytes`.
+    - `live.ts`, a protected file of the evaluation harness, has an `image` that throws.
+    - The web client sends no images yet (`images: []`).
+    - `chat` sends `--image` files with its first message only.
+    - The Deno launcher grants read access to each `--image` file.
+    - The Cloudflare host's blob storage is not covered by a test.
+  - Read before write:
+    - A partial read counts as a read, and so does a read the system made for the
+      agent.
+    - A file a command made is unread.
+    - A rewind clears the agent's records.
+    - Removing and moving a file are not guarded.
+    - A write guarded by what the agent read goes through if the file was deleted
+      since.
+  - `apply_patch` makes the directories a new file needs.
+  - `typecheck`:
+    - It runs on the Node and Deno hosts only. The browser, Cloudflare and Wasmtime
+      realms are given no library files, so the check fails there.
+    - The compiler reads its library files under a name that is no workspace path,
+      `/__fwa_typescript_lib__`.
+    - With `files`, the compiler options are fixed (strict, ES2022, bundler
+      resolution, no ambient types). Only `project` takes options from the workspace.
+    - It is marked `ReadOnly`.
+    - Its time must fit under `deadlines.runTool`. The examples give it 50 seconds and
+      512 MiB.
+  - The notice at the end of a turn:
+    - Only `chat` gives it.
+    - The Deno launcher grants running the command's program.
+    - `host-node/src/cli/turn-end.ts`, which starts the command, is a new protected
+      path (containment).
 
 ## Not verified for named sandboxes
 
