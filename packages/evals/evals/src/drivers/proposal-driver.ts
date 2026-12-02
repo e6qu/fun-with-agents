@@ -53,7 +53,6 @@ const opened = await openNodeSession({
   providers: [scriptedProviderByAgent('anthropic', script).provider],
   evaluation: some(evaluation.port),
   telemetry: silentTelemetry,
-  diagnostics: (text) => process.stderr.write(text),
   notify: (notice) => {
     if (notice.kind !== 'Event' || notice.actor !== MAIN_AGENT) return;
     const event = notice.event;

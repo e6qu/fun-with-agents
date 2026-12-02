@@ -30,8 +30,10 @@ export interface RuntimeHost {
    * How a named sandbox's process is started on this runtime (section 28):
    * the program, its arguments and its whole environment, which holds no
    * secret. It starts the sandbox's realm confined as `confinement` says.
+   * `signals` is the directory the process writes its signals to (31), which
+   * a runtime with permissions must let it write.
    */
-  readonly sandboxProcess: (sandboxes: string, name: string) => StartedProgram;
+  readonly sandboxProcess: (sandboxes: string, name: string, signals: string) => StartedProgram;
 }
 
 export interface StartedProgram {

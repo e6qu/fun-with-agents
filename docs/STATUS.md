@@ -280,6 +280,39 @@ On Node 26, from source:
   realm through the frame, its hard kill included; and the BlockStore suite in the
   realm's Worker on the sandbox origin, under that origin's policy. The Egress port,
   Transport and the PackageInstaller have no suite of their own (see the departures).
+- Observability (31, OB1 to OB6). Every process writes logs, spans and metrics in the
+  OpenTelemetry data model as OTLP/JSON lines files, by an encoder of our own
+  (`@fwa/codec` `otlp`), one set per process in the configured directory
+  (`host-node/src/observability`); the required `observability` section sets the
+  directory, each component's log level and which kinds are written. Each signal
+  carries the session, agent, turn, tool call, egress request and realm run it
+  belongs to. A turn is a trace, with spans for model calls, tool effects, program
+  runs and egress requests; W3C trace context crosses the client protocol (v3, a body
+  field or a `traceparent` header), the workspace channel, the named-sandbox socket
+  (protocol 2), the relay (protocol 3) and spawns of children and workflow nodes. The
+  metrics are tokens, cost, latency, tool calls by outcome, realm runs, egress
+  requests and denials, budget use, mailbox depth and memory. Every signal passes the
+  egress redaction. `fwa logs`, `fwa traces` and `fwa metrics` read the files with
+  filters; `POST /v3/signals` and the channel's `Signals` call are the web UI's read
+  side; `self_traces` and `self_metrics` read the same data. The browser and
+  Cloudflare hosts and the wasmtime guest write each signal to the console as a line
+  of JSON with the same fields. Tests: `packages/evals/evals/test/observability.test.ts`
+  (a session's files and trace, a workflow's trace, a client's trace context over
+  HTTP and the channel, no secret in any component's signals, a relay's signals in
+  files and on a Worker's console), `packages/hosts/host-node/test/signal-files.test.ts`
+  (file modes, the reader's filters, a torn last line, no network request, no network
+  module imported), `packages/hosts/host-node/test-node/cli-signals.test.ts` (the
+  three commands after `fwa run`), `packages/agent/codec/test/otlp.test.ts` (the OTLP
+  JSON encoding and traceparent), and the `signals` scenario of
+  `packages/evals/evals/test/sandbox-shared.test.ts` (a named sandbox's run span in
+  the session's trace). The entry points of section 29 write theirs too: `fwa mcp
+  serve` a server span per MCP request, continuing a `traceparent` in `_meta`, with
+  the call's turn inside it (`host-node/test/mcp-stdio-server.test.ts`,
+  `host-node/test-node/cli-mcp.test.ts`); `fwa egress serve` its own redacted files
+  under `--dir`, a span per call with its hops, hooks, tokens and cost, and each
+  refusal a denial (`egress/test/edge.test.ts`, `host-node/test-node/cli-egress.test.ts`,
+  which also checks no key or token is in them). A prompt template command carries a
+  trace as a message does, and a command hook's run is a span with its realm run.
 - What replaces approval, made visible (30.7, Y2): `fwa policy --config <file>` prints
   each role's tools, path rules, what a child it starts is given, egress
   destinations, which secret goes where by id, and bounds, as a pure function of the
@@ -1654,6 +1687,63 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
     composer; the calls they make are tested over HTTP, the channel and the browser
     host's messages.
 
+- **Observability (31), as built on 2026-12-02.** The decisions are in section 31 of
+  the design; these are the ones that change something that was there before.
+  - The ad hoc `diagnostics` callbacks are gone from the hosts' options
+    (`NodeSessionOptions`, the server's, `RelayStart`, the realm client's, the
+    browser and Cloudflare hosts' parts): each takes an observer, and what they wrote
+    is a log of the component it is about. A core fault is logged once, as an error;
+    the hosts' `notify` only publishes it. The command line's own output is unchanged.
+  - The `Telemetry` port is now `emit` and `read` of signals in place of `span`, and
+    its conformance suite was rewritten for that.
+  - Protocols, each additive and versioned: the client protocol is version 3 (every
+    path moved from `/v2/` to `/v3/`; a message gains `trace`, and `POST /v3/signals`
+    and the channel's `Signals` call are new); a realm request gains `trace`; the
+    sandbox protocol is 2 and a sandbox refuses a session that speaks 1; the relay
+    protocol is 3 and allows the `traceparent` header across origins.
+  - The realm writes no signals of its own: it passes a request's trace context on,
+    and a named sandbox's process writes the program run as a `Server` span in the
+    session's trace. A sandbox process and the Cloudflare agent object hold no
+    secret, so their signals pass through no redaction of their own; the egress
+    Worker and the wasmtime guest redact by the secrets they hold.
+  - The page's message protocol in the browser host has no `Signals` call: the web
+    UI's read side is the client protocol over HTTP and the WebSocket, which the
+    browser host does not serve. In a browser, signals are on the agent Worker's
+    console and in its memory, which `self_traces` and `self_metrics` read.
+  - On Deno, the launcher grants read and write of the signal directory to a session
+    and a sandbox, and read of it to `logs`, `traces` and `metrics`.
+  - Merged with the work of 26.4, 29 and 30 (2026-12-02): the commands routes moved to
+    `/v3/commands` with the rest of the client protocol, and `CommandRequest` gained
+    `trace`. `fwa mcp serve` and `fwa egress serve` took observers in place of their
+    `diagnostics` callbacks; no component was added for them: the MCP server is
+    `server` (with `fwa.server.protocol` set to `mcp`) and egress serve is `egress`.
+    `fwa policy` and `fwa sandbox verify` print reports and refusals, which are the
+    command line's own output and stay as they were.
+  - Merged with checkout and rewind (30.1, 30.4): its channel calls `Turns`,
+    `TurnDiff` and `Rewind` are part of client protocol version 3. An import and a
+    rewind are each a span of the session (`import`, `rewind`), an error with its
+    reason when refused; what `import`, `diff`, `export`, `turns` and `rewind` print
+    is command output, like `policy`'s. The evaluation's project driver dropped its
+    `diagnostics` option as the other drivers did.
+  - The protected evaluation harness (`grade-session.ts`, `run.ts`) was edited to
+    drop the `diagnostics` options it passed; nothing it checks changed.
+  - The startup heaps, merged with implement-design at e91cfa1 (2026-12-02): Node
+    19.62 MiB (90% of 21.75) and Deno 13.30 MiB (88% of 15.09) are within their
+    limits; the browser's agent Worker is 4.04 MiB, over its limit of 3.94 (102%), so
+    the budget check fails. implement-design alone measured 3.85 MiB there, so about
+    0.2 MiB of the Worker's heap is this branch's: the signal code, the OTLP codec and
+    the larger client protocol. The baselines were not recorded again.
+
+## Not verified for observability
+
+- An OpenTelemetry Collector reading the files. The encoding follows the OTLP JSON
+  rules and a test checks the fields a Collector reads, but no Collector was run.
+- The console lines on the platforms: Workers Logs and `wrangler tail` were not
+  used, and a browser's console was read only through the test harness.
+- Volume: nothing rotates or removes signal files, and a long session's files were
+  not measured. A debug level writes a line for every step.
+- The cost of a synchronous append per signal on a slow disk.
+
 ## Not verified for `fwa mcp serve` and `fwa egress serve`
 
 - A real vendor behind `fwa egress serve`: every test and the runs of
@@ -1787,6 +1877,6 @@ count (one spot check was made once per task).
 
 Designed on 2026-12-02 and not built yet: the entry points of section 29 (`fwa rpc`,
 `run --events jsonl`, `fwa acp`, pi's RPC dialect, export to pi); section 30 (images,
-`apply_patch`, `typecheck`, read before write, chat parity, notifications);
-observability (31); the agents, workflows and navigation views (32.3); and the Pages
-site (32.4), which is to publish the Storybook build.
+`apply_patch`, `typecheck`, read before write, chat parity, notifications); the
+agents, workflows and navigation views (32.3); and the Pages site (32.4), which is
+to publish the Storybook build.

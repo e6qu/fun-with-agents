@@ -42,7 +42,7 @@ const cases: readonly ConformanceCase[] = conformanceCases(newStore).map((one) =
   run: async () => {
     const wasm = sqliteWasm;
     if (wasm === undefined) throw new Error('the realm was not started with the SQLite binary');
-    pool ??= await openSqlitePool({ wasm, name: 'fwa-conformance-realm', files: 128, diagnostics: (text) => console.warn(`[sqlite] ${text}`) });
+    pool ??= await openSqlitePool({ wasm, name: 'fwa-conformance-realm', files: 128, log: { info: (text) => console.log(`[sqlite] ${text}`), warn: (text) => console.warn(`[sqlite] ${text}`) } });
     one.run();
   },
 }));

@@ -15,6 +15,7 @@ import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import { client } from '@fwa/codec';
+import { none } from '@fwa/core';
 import { describe, violations } from '@fwa/design/a11y-testing';
 import { call, reply, say, scriptedProviderByAgent } from '../src/index.ts';
 import { TOKEN, serve } from '../test/server-support.ts';
@@ -83,10 +84,10 @@ before(async () => {
     'main.w1.build': [reply(call('b1', 'write_file', { path: 'out/a.txt', content: 'built' })), reply(say('a.txt written'))],
   });
   served = await serve('web-a11y', scripted.provider);
-  const sent = await fetch(`${served.base}/v2/messages`, {
+  const sent = await fetch(`${served.base}/v3/messages`, {
     method: 'POST',
     headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
-    body: client.sendRequest.encode({ text: 'Run the build as a workflow.', priority: 'Next' }),
+    body: client.sendRequest.encode({ text: 'Run the build as a workflow.', priority: 'Next', trace: none }),
   });
   assert.equal(sent.status, 204);
   assert.deepEqual((await settled(served.opened, 120_000)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });

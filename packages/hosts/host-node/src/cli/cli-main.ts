@@ -29,7 +29,7 @@ import { readSessionStore } from '../session/read-session.ts';
 import { openNodeSession, openNodeSessionInSandbox } from '../session/open-session.ts';
 import type { NodeSession, NodeSessionOptions } from '../session/open-session.ts';
 import type { NamedSandbox } from '../sandbox/sandbox-client.ts';
-import { lineTelemetry, silentTelemetry } from '../session/ports.ts';
+import { stderrTelemetry } from '../observability/process-signals.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import type { ProjectCommand } from './cli-project.ts';
 
@@ -166,9 +166,8 @@ export async function openForCommandLine(
     fetch: globalThis.fetch,
     providers: [anthropicProvider(), openaiProvider()],
     evaluation: configuredEvaluation(parseNodeSessionConfig(configText), { harness, environment: process.env, now: () => Date.now() }),
-    telemetry: trace ? lineTelemetry((line) => process.stderr.write(`${line}\n`)) : silentTelemetry,
+    telemetry: stderrTelemetry((text) => process.stderr.write(text), trace),
     notify,
-    diagnostics: (line) => process.stderr.write(line),
   };
   return sandbox.kind === 'Some' ? openNodeSessionInSandbox(options, sandbox.value) : openNodeSession(options);
 }
@@ -408,6 +407,7 @@ function printStored(command: 'log' | 'records' | 'decisions', directory: string
 async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher): Promise<number> {
   const args = process.argv.slice(2);
   if (args[0] === 'sandbox') return (await import('./cli-sandbox.ts')).sandboxCommand(host, args.slice(1));
+  if (args[0] === 'logs' || args[0] === 'traces' || args[0] === 'metrics') return (await import('./cli-signals.ts')).signalsCommand(args[0], args.slice(1));
   if (args[0] === 'policy') return (await import('./cli-policy.ts')).policyCommand(args.slice(1));
   const usage = `${server.kind === 'Serves' ? `${USAGE}\n\n${server.usage}` : USAGE}\n\n${POLICY_USAGE}\n\n${SANDBOX_USAGE}`;
   const parsed = parseCommandLine(args);
@@ -456,10 +456,8 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
       midLine = !notice.text.endsWith('\n');
       return;
     }
-    if (notice.kind === 'Fault') {
-      process.stderr.write(`! core fault in ${notice.actor}: ${notice.detail}\n`);
-      return;
-    }
+    // A fault is logged as an error, which standard error shows (31).
+    if (notice.kind === 'Fault') return;
     if (notice.kind !== 'Event' || notice.actor !== MAIN_AGENT) return;
     const said = describe(notice.event);
     if (said !== undefined) {

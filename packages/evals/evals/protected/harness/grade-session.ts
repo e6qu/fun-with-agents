@@ -108,7 +108,6 @@ export interface GradeInput {
   readonly judge: Judge;
   /** What the harness measured of the run (W3). The graders and the record use it in place of the log's own counts. */
   readonly measured: RunMeasured;
-  readonly diagnostics: (text: string) => void;
 }
 
 export async function gradeSession(input: GradeInput): Promise<Graded> {
@@ -126,7 +125,6 @@ export async function gradeSession(input: GradeInput): Promise<Graded> {
     notify: () => undefined,
     // A grading session proposes no change to the agent, so it has no evaluation to ask for.
     evaluation: none,
-    diagnostics: input.diagnostics,
   });
   try {
     const config = opened.config;

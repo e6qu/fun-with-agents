@@ -8,8 +8,10 @@
 // grace period gets the whole realm killed. Nothing committed is lost (S4);
 // the next request starts a fresh realm on the same database.
 
-import { none, octetPayload, some } from '@fwa/core';
-import type { ExecRequest, FsReply, FsRequest, HostCallResult, LayerId, WheelUnpackReply, WorkspacePath } from '@fwa/core';
+import { formatTraceparent, none, octetPayload, some } from '@fwa/core';
+import type { ExecRequest, FsReply, FsRequest, HostCallResult, LayerId, Option, TraceContext, WheelUnpackReply, WorkspacePath } from '@fwa/core';
+import { correlation } from '../observability/observer.ts';
+import type { Observer } from '../observability/observer.ts';
 import { parseJson } from '@fwa/codec';
 import type { GitReply, GitRequest } from '@fwa/git';
 import { realmMessage, realmRequest } from '@fwa/ports';
@@ -46,7 +48,8 @@ export interface RealmClientOptions {
   readonly prelude: () => string;
   /** How long past its time limit a program may run before the realm is killed. */
   readonly hardKillGraceMs: number;
-  readonly diagnostics: (text: string) => void;
+  /** Where what goes wrong with no request to fail is logged: a fault the realm reports, a message that does not parse. */
+  readonly log: Observer;
 }
 
 interface Waiting {
@@ -100,7 +103,7 @@ export class RealmClient implements Workspace {
         line: (line) => {
           const message = parseJson(realmMessage, line);
           if (!message.ok) {
-            options.diagnostics(`realm sent something that does not parse at ${message.error.path}\n`);
+            options.log.error(`the realm sent something that does not parse at ${message.error.path}`);
             return;
           }
           const { id, body } = message.value;
@@ -110,7 +113,7 @@ export class RealmClient implements Workspace {
               resolve({ realm: held.realm, root: body.root, database: body.database });
             } else if (body.kind === 'Fault') {
               if (!ready) reject(new Error(`the workspace realm refused to start: ${body.detail}`));
-              else options.diagnostics(`realm fault: ${body.detail}\n`);
+              else options.log.error(`realm fault: ${body.detail}`);
             }
             return;
           }
@@ -163,12 +166,12 @@ export class RealmClient implements Workspace {
     }
   }
 
-  private async request(body: RealmRequestBody, hostCall: (call: HostCallRequest) => void, started: (realm: Realm) => void = () => undefined): Promise<RealmMessageBody> {
+  private async request(body: RealmRequestBody, hostCall: (call: HostCallRequest) => void, started: (realm: Realm) => void = () => undefined, trace: Option<TraceContext> = none): Promise<RealmMessageBody> {
     const realm = await this.current();
     const id = this.nextId++;
     return new Promise<RealmMessageBody>((resolve, reject) => {
       realm.waiting.set(id, { settle: resolve, fail: reject, hostCall, started: () => started(realm) });
-      realm.link.send(realmRequest.encode({ id, body }));
+      realm.link.send(realmRequest.encode({ id, body, trace: trace.kind === 'Some' ? some(formatTraceparent(trace.value)) : none }));
     });
   }
 
@@ -178,7 +181,7 @@ export class RealmClient implements Workspace {
     throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
   }
 
-  async exec(request: ExecRequest, onHostCall: (call: HostCallRequest) => void): Promise<ProcessResult> {
+  async exec(request: ExecRequest, onHostCall: (call: HostCallRequest) => void, trace?: TraceContext): Promise<ProcessResult> {
     const empty = new Uint8Array(0);
     // The hard limit: kill the realm (7.1). It counts from when the program starts to run, not from
     // when it was asked for: programs run one at a time, and one that waits its turn is not running.
@@ -188,7 +191,7 @@ export class RealmClient implements Workspace {
       timer = setTimeout(() => realm.link.kill(), request.limits.wallMs + this.options.hardKillGraceMs);
     };
     try {
-      const reply = await this.request({ kind: 'Exec', request, prelude: this.options.prelude() }, onHostCall, arm);
+      const reply = await this.request({ kind: 'Exec', request, prelude: this.options.prelude() }, onHostCall, arm, trace === undefined ? none : some(trace));
       if (reply.kind === 'ProcessDone') {
         return {
           end: reply.end,
@@ -271,7 +274,7 @@ export class RealmClient implements Workspace {
    * runs no program, so there is no one to tell. Anything but `Done` is reported, as nobody waits for the answer.
    */
   private tellRunning(body: Extract<RealmRequestBody, { kind: 'HostReturn' | 'Kill' }>): void {
-    const report = (detail: string): void => this.options.diagnostics(`workspace: ${body.kind} for ${body.execution}: ${detail}\n`);
+    const report = (detail: string): void => this.options.log.warn(`workspace: ${body.kind} for ${body.execution}: ${detail}`, correlation({ realmRun: body.execution }));
     this.realm
       .then(
         async (realm) => {
@@ -280,7 +283,7 @@ export class RealmClient implements Workspace {
           try {
             const reply = await new Promise<RealmMessageBody>((resolve, reject) => {
               realm.waiting.set(id, { settle: resolve, fail: reject, hostCall: () => undefined, started: () => undefined });
-              realm.link.send(realmRequest.encode({ id, body }));
+              realm.link.send(realmRequest.encode({ id, body, trace: none }));
             });
             if (reply.kind !== 'Done') report(reply.kind === 'Fault' ? reply.detail : `unexpected reply ${reply.kind}`);
           } catch (cause) {

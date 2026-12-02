@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { none } from '@fwa/core';
 import type { ActorId, DirectoryState } from '@fwa/core';
 import { client, parseJson, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
@@ -43,7 +44,7 @@ async function post(served: Served, path: string, body: string): Promise<number>
 /** Follows a conversation, handing over frames until `until` says to detach. */
 async function follow(served: Served, conversation: ActorId, from: number, until: (frame: client.Frame, all: readonly client.Frame[]) => boolean): Promise<client.Frame[]> {
   const abort = new AbortController();
-  const response = await fetch(`${served.base}/v2/conversations/${encodeURIComponent(conversation)}/follow?from=${from}`, { headers: auth, signal: abort.signal });
+  const response = await fetch(`${served.base}/v3/conversations/${encodeURIComponent(conversation)}/follow?from=${from}`, { headers: auth, signal: abort.signal });
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type') ?? '', /^text\/event-stream/);
   if (response.body === null) throw new Error('no body');
@@ -83,7 +84,7 @@ test('A2, A4: a client follows a conversation live, detaches, and reattaches wit
   const scripted = scriptedProvider('anthropic', [reply(call('c1', 'write_file', { path: 'note.txt', content: 'one\n' })), reply(say('Done.')), reply(say('Again.'))]);
   const served = await serve('server-follow', scripted.provider);
   try {
-    const info = await get(served, '/v2/session', client.sessionInfo);
+    const info = await get(served, '/v3/session', client.sessionInfo);
     assert.equal(info.protocol, client.CLIENT_PROTOCOL_VERSION);
     assert.equal(info.main, MAIN_AGENT);
     assert.equal(info.directory, DIRECTORY);
@@ -101,7 +102,7 @@ test('A2, A4: a client follows a conversation live, detaches, and reattaches wit
       return isAgentEvent(frame, 'tool_call');
     });
     await caughtUpSeen;
-    assert.equal(await post(served, '/v2/messages', client.sendRequest.encode({ text: 'Write the note.', priority: 'Next' })), 204);
+    assert.equal(await post(served, '/v3/messages', client.sendRequest.encode({ text: 'Write the note.', priority: 'Next', trace: none })), 204);
     const before = await first;
     const caughtUp = before.findIndex((frame) => frame.kind === 'CaughtUp');
     assert.notEqual(caughtUp, -1);
@@ -122,7 +123,7 @@ test('A2, A4: a client follows a conversation live, detaches, and reattaches wit
     // The same log through pages.
     const paged: client.ConversationEvent[] = [];
     for (;;) {
-      const page = await get(served, `/v2/conversations/main/events?from=${paged.length}&limit=7`, client.eventPage);
+      const page = await get(served, `/v3/conversations/main/events?from=${paged.length}&limit=7`, client.eventPage);
       assert.equal(page.end, stored.length);
       assert.ok(page.events.length <= 7);
       paged.push(...page.events);
@@ -133,7 +134,7 @@ test('A2, A4: a client follows a conversation live, detaches, and reattaches wit
 
     // A second turn, followed live: streamed text arrives before the message that holds it, and is not stored.
     const live = follow(served, MAIN_AGENT, stored.length, (frame, frames) => isAgentEvent(frame, 'stopped') && frames.some((earlier) => earlier.kind === 'CaughtUp'));
-    assert.equal(await post(served, '/v2/messages', client.sendRequest.encode({ text: 'And again.', priority: 'Next' })), 204);
+    assert.equal(await post(served, '/v3/messages', client.sendRequest.encode({ text: 'And again.', priority: 'Next', trace: none })), 204);
     const second = await live;
     const delta = second.findIndex((frame) => frame.kind === 'Delta' && frame.text === 'Again.');
     const messageAt = second.findIndex((frame) => isAgentEvent(frame, 'assistant_message'));
@@ -156,26 +157,26 @@ test('A2, A4: a client follows a conversation live, detaches, and reattaches wit
 test('the server refuses what it should, and serves the web client without a token', async () => {
   const served = await serve('server-refusals', scriptedProvider('anthropic', [reply(say('Hello.'))]).provider);
   try {
-    assert.deepEqual((await refusal(served, '/v2/session')).status, 401);
-    assert.equal((await refusal(served, '/v2/session', { headers: { authorization: 'Bearer not-the-token-not-the-token-not-the-token' } })).error.kind, 'Unauthorized');
-    assert.equal((await refusal(served, '/v2/session', { headers: { authorization: `Basic ${TOKEN}` } })).status, 401);
+    assert.deepEqual((await refusal(served, '/v3/session')).status, 401);
+    assert.equal((await refusal(served, '/v3/session', { headers: { authorization: 'Bearer not-the-token-not-the-token-not-the-token' } })).error.kind, 'Unauthorized');
+    assert.equal((await refusal(served, '/v3/session', { headers: { authorization: `Basic ${TOKEN}` } })).status, 401);
     // Without the token a request changes nothing.
-    assert.equal((await refusal(served, '/v2/messages', { method: 'POST', body: client.sendRequest.encode({ text: 'hi', priority: 'Next' }) })).status, 401);
+    assert.equal((await refusal(served, '/v3/messages', { method: 'POST', body: client.sendRequest.encode({ text: 'hi', priority: 'Next', trace: none }) })).status, 401);
     assert.equal(served.opened.session.logEnd(MAIN_AGENT), 0);
 
     const withAuth = (path: string, init: RequestInit = {}) => refusal(served, path, { ...init, headers: auth });
-    assert.deepEqual(await withAuth('/v2/conversations/nobody/events?from=0&limit=5'), { status: 404, error: { kind: 'NotFound', detail: 'this session has no conversation "nobody"' } });
-    assert.equal((await withAuth('/v2/conversations/main/events?from=0&limit=0')).status, 400);
-    assert.equal((await withAuth(`/v2/conversations/main/events?from=0&limit=${client.MAX_PAGE_EVENTS + 1}`)).status, 400);
-    assert.equal((await withAuth('/v2/conversations/main/events?from=0')).status, 400);
-    assert.equal((await withAuth('/v2/conversations/main/events?from=-1&limit=5')).status, 400);
-    assert.equal((await withAuth('/v2/conversations/main/follow?from=99')).status, 400);
-    assert.equal((await withAuth('/v2/conversations/main/follow')).status, 400);
-    assert.equal((await withAuth('/v2/nothing')).status, 404);
-    assert.equal((await withAuth('/v2/session', { method: 'POST' })).status, 404);
-    assert.equal((await withAuth('/v2/messages', { method: 'POST', body: '{"text":"hi"}' })).status, 400);
-    assert.equal((await withAuth('/v2/messages', { method: 'POST', body: 'not json' })).status, 400);
-    assert.equal((await withAuth('/v2/messages', { method: 'POST', body: client.sendRequest.encode({ text: '  ', priority: 'Next' }) })).error.kind, 'BadRequest');
+    assert.deepEqual(await withAuth('/v3/conversations/nobody/events?from=0&limit=5'), { status: 404, error: { kind: 'NotFound', detail: 'this session has no conversation "nobody"' } });
+    assert.equal((await withAuth('/v3/conversations/main/events?from=0&limit=0')).status, 400);
+    assert.equal((await withAuth(`/v3/conversations/main/events?from=0&limit=${client.MAX_PAGE_EVENTS + 1}`)).status, 400);
+    assert.equal((await withAuth('/v3/conversations/main/events?from=0')).status, 400);
+    assert.equal((await withAuth('/v3/conversations/main/events?from=-1&limit=5')).status, 400);
+    assert.equal((await withAuth('/v3/conversations/main/follow?from=99')).status, 400);
+    assert.equal((await withAuth('/v3/conversations/main/follow')).status, 400);
+    assert.equal((await withAuth('/v3/nothing')).status, 404);
+    assert.equal((await withAuth('/v3/session', { method: 'POST' })).status, 404);
+    assert.equal((await withAuth('/v3/messages', { method: 'POST', body: '{"text":"hi"}' })).status, 400);
+    assert.equal((await withAuth('/v3/messages', { method: 'POST', body: 'not json' })).status, 400);
+    assert.equal((await withAuth('/v3/messages', { method: 'POST', body: client.sendRequest.encode({ text: '  ', priority: 'Next', trace: none }) })).error.kind, 'BadRequest');
     assert.equal(served.opened.session.logEnd(MAIN_AGENT), 0);
 
     const page = await fetch(`${served.base}/`);
@@ -226,7 +227,7 @@ test('18.1, X5: a user records a bug and an improvement candidate through the cl
       reproduction: 'open two conversations and switch between them',
     });
     const send = async (body: string): Promise<{ readonly status: number; readonly text: string }> => {
-      const response = await fetch(`${served.base}/v2/records`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body });
+      const response = await fetch(`${served.base}/v3/records`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body });
       return { status: response.status, text: await response.text() };
     };
     const first = await send(bug);
@@ -239,7 +240,7 @@ test('18.1, X5: a user records a bug and an improvement candidate through the cl
     const improvement = await send(client.recordRequest.encode({ kind: 'Improvement', summary: 'show the cost of a turn', rationale: 'a user plans by it', component: 'ui-web', evidence: '' }));
     assert.equal(improvement.status, 200, improvement.text);
 
-    const listed = await get(served, '/v2/records', client.recordList);
+    const listed = await get(served, '/v3/records', client.recordList);
     assert.equal(listed.records.length, 2);
     const [stored, candidate] = listed.records;
     assert.match(stored ?? '', /^\{"seen":2,"filed":false,"record":\{/);
@@ -252,11 +253,11 @@ test('18.1, X5: a user records a bug and an improvement candidate through the cl
     // A record changes nothing in a conversation: the agent was sent nothing.
     assert.equal(served.opened.session.logEnd(MAIN_AGENT), 0);
 
-    assert.equal((await refusal(served, '/v2/records', { method: 'POST', body: bug })).status, 401);
-    const withAuth = (body: string) => refusal(served, '/v2/records', { method: 'POST', headers: auth, body });
+    assert.equal((await refusal(served, '/v3/records', { method: 'POST', body: bug })).status, 401);
+    const withAuth = (body: string) => refusal(served, '/v3/records', { method: 'POST', headers: auth, body });
     assert.equal((await withAuth('{"kind":"Bug"}')).status, 400);
     assert.equal((await withAuth(client.recordRequest.encode({ kind: 'Improvement', summary: ' ', rationale: 'r', component: 'c', evidence: '' }))).error.kind, 'BadRequest');
-    assert.equal((await get(served, '/v2/records', client.recordList)).records.length, 2);
+    assert.equal((await get(served, '/v3/records', client.recordList)).records.length, 2);
   } finally {
     await served.close();
   }
@@ -315,13 +316,13 @@ test('M5: after a workflow run every conversation and every link is viewable, an
   });
   const served = await serve('server-graph', scripted.provider);
   try {
-    assert.equal(await post(served, '/v2/messages', client.sendRequest.encode({ text: 'Run the build as a workflow.', priority: 'Next' })), 204);
+    assert.equal(await post(served, '/v3/messages', client.sendRequest.encode({ text: 'Run the build as a workflow.', priority: 'Next', trace: none })), 204);
     assert.deepEqual((await settled(served.opened, 120_000)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
 
     // The graph a client reads is the directory's state.
-    const graph: DirectoryState = await get(served, '/v2/graph', client.graph);
+    const graph: DirectoryState = await get(served, '/v3/graph', client.graph);
     assert.equal(wire.directoryState.encode(graph), wire.directoryState.encode(served.opened.session.directoryState()));
-    const listed = await get(served, '/v2/conversations', client.conversationList);
+    const listed = await get(served, '/v3/conversations', client.conversationList);
     assert.deepEqual(listed.conversations.map((entry) => entry.id).sort(), ['main', 'main.w1', 'main.w1.build', 'main.w1.plan']);
     assert.deepEqual(listed, { conversations: graph.conversations });
 
@@ -338,7 +339,7 @@ test('M5: after a workflow run every conversation and every link is viewable, an
     for (const entry of [...graph.conversations.map((conversation) => conversation.id), DIRECTORY]) {
       const events: client.ConversationEvent[] = [];
       for (;;) {
-        const page = await get(served, `/v2/conversations/${encodeURIComponent(entry)}/events?from=${events.length}&limit=${client.MAX_PAGE_EVENTS}`, client.eventPage);
+        const page = await get(served, `/v3/conversations/${encodeURIComponent(entry)}/events?from=${events.length}&limit=${client.MAX_PAGE_EVENTS}`, client.eventPage);
         events.push(...page.events);
         if (events.length === page.end) break;
       }
@@ -353,7 +354,7 @@ test('M5: after a workflow run every conversation and every link is viewable, an
     const made: { readonly [link: string]: readonly string[] } = { spawned: ['spawn'], node_of: ['node_started'], workspace_base: ['spawn', 'node_started'], data: ['node_succeeded'], mail: ['mail_out'] };
     assert.deepEqual(graph.links.map((link) => `${link.source} ${link.link} ${link.target}`).sort(), ['main spawned main.w1', 'main.w1.build node_of main.w1', 'main.w1.plan data main.w1.build', 'main.w1.plan node_of main.w1']);
     for (const link of graph.links) {
-      const page = await get(served, `/v2/conversations/${encodeURIComponent(link.event.actor)}/events?from=${link.event.seq}&limit=1`, client.eventPage);
+      const page = await get(served, `/v3/conversations/${encodeURIComponent(link.event.actor)}/events?from=${link.event.seq}&limit=1`, client.eventPage);
       assert.equal(page.events.length, 1);
       assert.equal(page.events[0]?.event.seq, link.event.seq);
       assert.ok((made[link.link] ?? []).includes(page.events[0]?.event.kind ?? ''), `${link.link} was made by a ${page.events[0]?.event.kind}`);

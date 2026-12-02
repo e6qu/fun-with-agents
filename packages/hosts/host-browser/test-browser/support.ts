@@ -3,13 +3,16 @@
 // Playwright. Everything is real except the model and the network beyond the
 // relay, which the test supplies.
 
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import type { Browser, BrowserContext, Page, Worker } from 'playwright';
 import { DEFAULT_EXAMPLE, exampleConfig, sectionsOf } from '@fwa/evals';
-import { RELAY_SECTIONS } from '@fwa/runtime';
-import { nodeHost } from '@fwa/host-node';
+import { RELAY_SECTIONS, observer } from '@fwa/runtime';
+import { nodeHost, stderrTelemetry } from '@fwa/host-node';
 import type { RunningServer } from '@fwa/host-node';
 import { startRelay } from '@fwa/host-node/relay';
 import { ENTRIES, startBrowserHost } from '../src/node/index.ts';
@@ -99,9 +102,7 @@ export async function startHost(options: HostOptions): Promise<Host> {
   const sandbox = `http://127.0.0.1:${sandboxPort}`;
   const relay = options.access === 'relay' ? `http://127.0.0.1:${relayPort}` : '';
   const configText = browserConfig(options, { app, sandbox, relay });
-  const diagnostics = (line: string): void => {
-    process.stderr.write(line);
-  };
+  const log = observer(stderrTelemetry((line) => process.stderr.write(line), false), 'server', Date.now);
 
   const closing: (() => Promise<void>)[] = [];
   const close = async (): Promise<void> => {
@@ -116,10 +117,13 @@ export async function startHost(options: HostOptions): Promise<Host> {
       sandbox: { host: '127.0.0.1', port: sandboxPort },
       entries: entriesFor(options.agent),
       commit: nodeHost().commit,
-      diagnostics,
+      log,
     });
     closing.push(() => served.close());
     if (options.access === 'relay') {
+      // The relay's signal files, removed when the host is.
+      const relaySignals = mkdtempSync(join(tmpdir(), 'fwa-relay-signals-'));
+      closing.push(() => Promise.resolve(rmSync(relaySignals, { recursive: true, force: true })));
       const relaying: RunningServer = await startRelay({
         // The relay's own file: the egress and browser settings of the configuration the host is served with (29.2).
         configText: sectionsOf(configText, RELAY_SECTIONS),
@@ -130,7 +134,10 @@ export async function startHost(options: HostOptions): Promise<Host> {
         token: RELAY_TOKEN,
         maxRequestBytes: 4_000_000,
         maxConcurrent: 8,
-        diagnostics,
+        base: relaySignals,
+        also: stderrTelemetry((line) => process.stderr.write(line), false),
+        now: Date.now,
+        version: 'test',
       });
       closing.push(() => relaying.close());
     }

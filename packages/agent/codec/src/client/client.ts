@@ -2,7 +2,9 @@
 // reads and sends, on whatever transport the host offers. A client is given
 // the list of conversations, the graph of links between them, any range of
 // one conversation, one conversation live, the graph live, and the files of
-// an agent's workspace to read; it sends user messages and a stop request.
+// an agent's workspace to read; it sends user messages and a stop request,
+// and reads the session's signals (design 31): what a web view of logs,
+// traces and metrics shows.
 // Nothing here names a transport: the calls and replies of a message channel
 // (a WebSocket) are shapes like the rest, and HTTP maps them onto paths.
 
@@ -16,11 +18,14 @@ import type {
   Identity,
   Option,
   Priority,
+  Signal,
+  SignalQuery,
   WorkflowEvent,
   WorkspacePath,
 } from '@fwa/core';
 import { boolean, bytes, fields, integer, list, oneOf, optional, string, tagged } from '../combinators/codec.ts';
 import type { Codec } from '../combinators/codec.ts';
+import { signal, signalQuery } from '../otlp/otlp.ts';
 import {
   actorId,
   agentEvent,
@@ -43,8 +48,12 @@ import {
  *      later, without a new version, the sandbox in `SessionInfo` and the
  *      prompt template commands (`CommandList`, `CommandRequest`). Only the
  *      page a server sends asks for them, and it is always that server's own.
+ *   3  adds the session's signals (`Signals`), and a message may carry the
+ *      W3C traceparent of the request that sent it (`SendRequest.trace`), as may a
+ *      command (`CommandRequest.trace`); the channel's turns and rewind
+ *      (`Turns`, `TurnDiff`, `Rewind`), added within 2 and merged here, are part of it
  */
-export const CLIENT_PROTOCOL_VERSION = 2;
+export const CLIENT_PROTOCOL_VERSION = 3;
 
 /** The most events one page holds. A client asks for no more. */
 export const MAX_PAGE_EVENTS = 500;
@@ -139,9 +148,24 @@ export const frame: Codec<Frame> = tagged<Frame, 'kind'>('kind', {
 export interface SendRequest {
   readonly text: string;
   readonly priority: Priority;
+  /** The W3C traceparent the turn the message starts continues (OB2). Without one, the turn starts a trace. */
+  readonly trace: Option<string>;
 }
 
-export const sendRequest: Codec<SendRequest> = fields<SendRequest>({ text: string, priority });
+export const sendRequest: Codec<SendRequest> = fields<SendRequest>({ text: string, priority, trace: optional(string) });
+
+/** Signals of the session, as a query picked them, oldest first (design 31). */
+export interface SignalList {
+  readonly signals: readonly Signal[];
+}
+
+export const signalList: Codec<SignalList> = fields<SignalList>({ signals: list(signal) });
+
+/** The most signals one answer holds. A client asks for no more. */
+export const MAX_SIGNALS = 10_000;
+
+export { signalQuery };
+export type { SignalQuery };
 
 /**
  * A record a user asks the session to keep about the agent itself (18.1): a
@@ -339,9 +363,11 @@ export const commandList: Codec<CommandList> = fields<CommandList>({
 export interface CommandRequest {
   readonly line: string;
   readonly priority: Priority;
+  /** The W3C traceparent the turn the command's message starts continues, as for `SendRequest` (OB2). */
+  readonly trace: Option<string>;
 }
 
-export const commandRequest: Codec<CommandRequest> = fields<CommandRequest>({ line: string, priority });
+export const commandRequest: Codec<CommandRequest> = fields<CommandRequest>({ line: string, priority, trace: optional(string) });
 
 /** A command that was run: its name, and the message it was sent as. */
 export interface CommandSent {
@@ -379,7 +405,8 @@ export type ChannelCall =
   /** Rewinds the session to the start of `turn` (30.4). Refused, with the reason, while the session is not at rest. */
   | { readonly kind: 'Rewind'; readonly id: number; readonly turn: number }
   | { readonly kind: 'Commands'; readonly id: number }
-  | { readonly kind: 'Command'; readonly id: number; readonly request: CommandRequest };
+  | { readonly kind: 'Command'; readonly id: number; readonly request: CommandRequest }
+  | { readonly kind: 'Signals'; readonly id: number; readonly query: SignalQuery };
 
 export const channelCall: Codec<ChannelCall> = tagged<ChannelCall, 'kind'>('kind', {
   Hello: { token: string },
@@ -395,6 +422,7 @@ export const channelCall: Codec<ChannelCall> = tagged<ChannelCall, 'kind'>('kind
   Record: { id: integer, request: recordRequest },
   Files: { id: integer, conversation: string, path: string },
   File: { id: integer, conversation: string, path: string, offset: integer, length: integer },
+  Signals: { id: integer, query: signalQuery },
   Turns: { id: integer },
   TurnDiff: { id: integer, turn: integer },
   Rewind: { id: integer, turn: integer },
@@ -421,7 +449,8 @@ export type ChannelAnswer =
   /** The rewind is done: the files are as they were at the start of `turn`, and the agent has been told. */
   | { readonly kind: 'Rewound'; readonly turn: number }
   | { readonly kind: 'Commands'; readonly list: CommandList }
-  | { readonly kind: 'CommandSent'; readonly sent: CommandSent };
+  | { readonly kind: 'CommandSent'; readonly sent: CommandSent }
+  | { readonly kind: 'Signals'; readonly list: SignalList };
 
 const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>('kind', {
   Session: { info: sessionInfo },
@@ -435,6 +464,7 @@ const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>('kind'
   Recorded: { receipt: recordReceipt },
   Files: { listing: workspaceListing },
   File: { piece: filePiece },
+  Signals: { list: signalList },
   Turns: { list: turnList },
   TurnDiff: { diff: turnDiff },
   Rewound: { turn: integer },

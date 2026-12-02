@@ -127,7 +127,7 @@ export async function sandboxCommand(host: RuntimeHost, args: readonly string[])
       const realm = parseRealmSettings(readFileSync(values.config, 'utf8'));
       if (!realm.ok) throw new Error(describeConfigError(realm.error));
       const settings = sandboxSettingsOf(realm.value);
-      makeSandbox(sandbox, settings, realm.value.sandboxIdleStopMs);
+      makeSandbox(sandbox, settings, realm.value.sandboxIdleStopMs, realm.value.observability);
       await startSandbox(host, sandbox, 'Detached');
       print(`sandbox "${name}" is made and running in ${paths.directory}`);
       return 0;

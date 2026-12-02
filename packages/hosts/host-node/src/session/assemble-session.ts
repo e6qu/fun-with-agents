@@ -14,8 +14,8 @@ import type { McpToolEntry } from '@fwa/ext';
 import { PositiveInt, ProjectMemory } from '@fwa/facts';
 import type { SqlStore } from '@fwa/facts';
 import { PYODIDE_PINS, parsePyodideLock } from '@fwa/python/install';
-import { DIRECTORY, Session, configCodec, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedUsage, systemGraphs, systemOneDecisions } from '@fwa/runtime';
-import type { CompiledPackages, Config, EvaluationPort, OpenedRealm, RealmClient, SessionNotice, SessionToolHost } from '@fwa/runtime';
+import { DIRECTORY, Session, TraceBook, configCodec, correlation, observer, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedUsage, systemGraphs, systemOneDecisions } from '@fwa/runtime';
+import type { CompiledPackages, Config, EvaluationPort, Observer, OpenedRealm, RealmClient, SessionNotice, SessionToolHost } from '@fwa/runtime';
 import type { Hooks, ModelProvider, Store, Telemetry, Timers } from '@fwa/ports';
 import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { DocumentFile, SourceFile } from '@fwa/self';
@@ -119,8 +119,12 @@ export interface AssembleOptions {
   readonly store: Store;
   /** The project memory's own database (D31): on the agent side, never in the sandbox. */
   readonly facts: SqlStore;
-  /** Makes the egress proxy, given what the session had already used of its budgets (E9). */
-  readonly egress: (initialUsage: EgressUsageSnapshot) => EgressProxy;
+  /**
+   * Makes the egress proxy, given what the session had already used of its
+   * budgets (E9), and the trace book that says which span each request is
+   * made in, for a proxy that carries the trace on (OB2).
+   */
+  readonly egress: (initialUsage: EgressUsageSnapshot, traces: TraceBook) => EgressProxy;
   /** What this host runs of the build (P7). */
   readonly profile: HostProfile;
   /**
@@ -131,14 +135,17 @@ export interface AssembleOptions {
   readonly quickjs: Option<WasmModule>;
   /** The interpreter's lock file, the same one the realm loads. */
   readonly pyodideLock: string;
-  /** Starts the confined workspace realm. `prelude` returns the script that defines a program's `tools` object. */
-  readonly openWorkspace: (prelude: () => string) => Promise<OpenedRealm>;
+  /**
+   * Starts the confined workspace realm. `prelude` returns the script that
+   * defines a program's `tools` object; `log` is where the realm's client
+   * logs what goes wrong with no request to fail.
+   */
+  readonly openWorkspace: (prelude: () => string, log: Observer) => Promise<OpenedRealm>;
   readonly timers: Timers;
   readonly providers: readonly ModelProvider[];
+  /** Where the session's signals go: the host's, already behind the configuration and the egress redaction (OB5). */
   readonly telemetry: Telemetry;
   readonly notify: (notice: SessionNotice) => void;
-  /** Told what an operator should see and no agent does: here, that a session's mounts changed builds. */
-  readonly diagnostics: (text: string) => void;
   /**
    * Where a proposal's evaluation evidence comes from (17.3, X13). A session
    * whose `selfImprovement.mode` is `propose` does not open without one.
@@ -230,6 +237,9 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
     throw new Error(`this host cannot run program hooks (it has no QuickJS beside the agent), and the configuration has ${programHooks.map((hook) => hook.name).join(', ')}`);
   }
   const identity = options.self.identity;
+  // What an operator should see and no agent does, such as a session's mounts changing builds.
+  const log = observer(options.telemetry, 'session', timers.now).with(correlation({ session: session.value }));
+  const traces = new TraceBook();
 
   // The requests that fetched the MCP tool lists were made before any agent existed, so they are
   // in no agent's log: they are stored with the lists and counted here (E9).
@@ -239,7 +249,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
     return { role: server.listAs, records: records.value };
   });
   // A reopened session continues against the budgets it had already used (E9).
-  const egress = options.egress(withCatalogueUsage(recordedUsage(store, config), listed));
+  const egress = options.egress(withCatalogueUsage(recordedUsage(store, config), listed), traces);
   const tools = sessionRegistry(mcpTools(await remoteTools(config, store, egress, identity), { name: identity.name, version: identity.version }), selfImprovementToolNames(config.selfImprovement.mode), options.profile);
 
   const documents: DocumentFile[] = [{ name: 'DESIGN.md', text: options.self.design }];
@@ -264,11 +274,11 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
   const callable = tools.descriptors.filter((descriptor) => !EXEC_TOOLS.includes(descriptor.name));
   const prelude = generatePrelude(callable);
 
-  const opened = await options.openWorkspace(() => prelude);
+  const opened = await options.openWorkspace(() => prelude, log.as('realm'));
   try {
     // Before any agent runs, on every host: `/self` is the running build's, or the session is not opened (X2).
     await settleBuildMounts(
-      { workspace: opened.workspace, root: opened.root, store, now: timers.now, diagnostics: options.diagnostics },
+      { workspace: opened.workspace, root: opened.root, store, now: timers.now, log },
       { manifest, manifestJson, documents, sources: options.self.sources, stubs: generateStubs(callable) },
       () => makeDirectories(opened.workspace, opened.root, config),
     );
@@ -328,6 +338,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
     store,
     timers,
     telemetry: options.telemetry,
+    traces,
     workspace: opened.workspace,
     hooks,
     // 27.2: the decision service is asked through the same proxy as everything else, as its own role.

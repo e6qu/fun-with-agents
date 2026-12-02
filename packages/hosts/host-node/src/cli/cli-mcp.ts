@@ -25,7 +25,7 @@ import type { NamedSandbox } from '../sandbox/sandbox-client.ts';
 import { parseSessionConfig } from '../session/assemble-session.ts';
 import { openNodeSession, openNodeSessionInSandbox } from '../session/open-session.ts';
 import type { NodeSessionOptions } from '../session/open-session.ts';
-import { silentTelemetry } from '../session/ports.ts';
+import { stderrTelemetry } from '../observability/process-signals.ts';
 import { describeStop } from './cli-main.ts';
 import { INTEROP_USAGE, parsedArguments } from './usage.ts';
 
@@ -135,9 +135,9 @@ export async function mcpCommand(host: RuntimeHost, harness: HarnessLauncher, ar
     fetch: globalThis.fetch,
     providers: bridge.providers(),
     evaluation: configuredEvaluation(parseSessionConfig(configText), { harness, environment: process.env, now: () => Date.now() }),
-    telemetry: silentTelemetry,
+    // Standard output is the protocol's: warnings and errors go to standard error, and every signal to the signal files (31).
+    telemetry: stderrTelemetry((text) => process.stderr.write(text), false),
     notify: bridge.notify,
-    diagnostics: (text) => process.stderr.write(text),
   };
   const opened = line.sandbox.kind === 'Some' ? await openNodeSessionInSandbox(options, line.sandbox.value) : await openNodeSession(options);
   recordRole(line.directory, line.role);
@@ -145,7 +145,7 @@ export async function mcpCommand(host: RuntimeHost, harness: HarnessLauncher, ar
 
   const identity = { name: 'fwa', version: '0.1.0' };
   const instructions = `The tools of role "${line.role}" of an fwa session. Each call is checked against that role's policy and recorded in the session's log; a call the policy refuses comes back as an error that says why.`;
-  const server = new McpStdioServer(bridge, identity, instructions, (text) => process.stdout.write(text));
+  const server = new McpStdioServer(bridge, identity, instructions, (text) => process.stdout.write(text), opened.signals.observer('server').with([['fwa.server.protocol', 'mcp']]));
   process.stderr.write(`fwa mcp serve: role "${line.role}", session in ${line.directory}\n`);
 
   const lines = createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY });

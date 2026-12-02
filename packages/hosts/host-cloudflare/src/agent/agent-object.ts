@@ -19,9 +19,9 @@ import { relayEgressProxy } from '@fwa/egress';
 import { selfBundle } from '@fwa/host-browser/messages';
 import { QUICKJS_STACK_BYTES, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import type { HostProfile } from '@fwa/host-node/assemble';
-import { ClientService, NoticeFanout, RealmClient, sqlStore, tokenDigest, tokenMatches } from '@fwa/runtime';
-import type { OpenedRealm, Session } from '@fwa/runtime';
-import type { ModelProvider, Telemetry } from '@fwa/ports';
+import { ClientService, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore, tokenDigest, tokenMatches } from '@fwa/runtime';
+import type { Observer, OpenedRealm, Session } from '@fwa/runtime';
+import type { ModelProvider } from '@fwa/ports';
 import { wasmModuleFrom } from '@fwa/wasm-tools';
 import { upgraded, webSocketPair } from '../platform/platform.ts';
 import type { Fetcher, ObjectNamespace, PlatformWebSocket, WorkerLoader } from '../platform/platform.ts';
@@ -53,7 +53,21 @@ export interface AgentEnv {
 /** What this host runs of the build (P7): no WASI tools (7.1), and the compiled Python packages it was deployed with (7.2). */
 export const CLOUDFLARE_PROFILE: HostProfile = { wasiTools: 'NotOnThisHost', compiledPython: { kind: 'Bundled', wheels: deployment.pythonPackages } };
 
-const noTelemetry: Telemetry = { span: () => undefined };
+/**
+ * How many signals an instance keeps in memory, for `self_traces` and
+ * `self_metrics` to read. Every signal is also written to the console, where
+ * the platform's logs (Workers Logs, `wrangler tail`) have it; an instance
+ * the platform evicts loses only what it kept.
+ */
+const SIGNALS_KEPT = 10_000;
+
+/**
+ * The agent object holds no secret: they are the egress Worker's bindings
+ * (24.4), and what comes back from it was redacted there (E7). There is no
+ * value here for a redaction to take out of a signal; the egress Worker's own
+ * signals pass the redaction of its secrets.
+ */
+const NO_SECRETS_HERE = (text: string): string => text;
 
 /** Where a session's object is asked for: `/sessions/<name>/connect`. */
 const SESSION_PATH = /^\/sessions\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/connect$/;
@@ -85,6 +99,7 @@ function crossOrigin(request: Request): boolean {
 interface Opened {
   readonly session: Session;
   readonly service: ClientService;
+  readonly log: Observer;
 }
 
 function bytes(value: unknown, name: string): Uint8Array {
@@ -101,9 +116,8 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
     private readonly admissions = new Map<PlatformWebSocket, Promise<boolean>>();
     private expected: Promise<Uint8Array> | undefined;
 
-    private diagnostics(text: string): void {
-      console.log(`[agent] ${text}`);
-    }
+    /** What happens before a session's configuration is read: written to the console, as every signal here is. */
+    private readonly hostLog: Observer = observer(consoleTelemetry(console, 1), 'host', Date.now);
 
     /**
      * The session this object is. It is recorded when the session is first
@@ -146,13 +160,14 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
       const self = parseJson(selfBundle, deployment.self);
       if (!self.ok) throw new Error(`what the build is made of does not parse at ${self.error.path}`);
       const lock = new TextDecoder('utf-8', { fatal: true }).decode(bytes(deployment.pyodideLock, 'the lock file'));
-      const diagnostics = (text: string): void => this.diagnostics(text);
+      const telemetry = observed(consoleTelemetry(console, SIGNALS_KEPT), config.observability, NO_SECRETS_HERE);
+      const log = observer(telemetry, 'host', Date.now).with([['fwa.session', name]]);
       // The event log first: its layout check counts the database's tables, and the project memory adds its own.
       const store = sqlStore(objectStoreConnection(this.ctx.storage), `the agent object of ${name}`);
       this.recordSessionName(name);
       const facts = projectMemoryStore(this.ctx.storage);
       const fanout = new NoticeFanout();
-      const timers = alarmTimers(this.ctx.storage, diagnostics);
+      const timers = alarmTimers(this.ctx.storage, log);
       const start = facetRealm({
         ctx: this.ctx,
         loader: env.LOADER,
@@ -165,7 +180,7 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
           sitePackages: SITE_PACKAGES,
           workspaceMount: config.workingDirectory,
         },
-        diagnostics,
+        log: log.as('realm'),
       });
       const egressFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
         // The relay client asks that a redirect be an error. This platform has no such mode, so a redirect is
@@ -184,23 +199,29 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
         self: self.value,
         store,
         facts,
-        egress: (initialUsage) => relayEgressProxy({ relay: EGRESS_ORIGIN, token: () => env.EGRESS_TOKEN, fetch: egressFetch, parameters: config.egress, initialUsage }),
+        egress: (initialUsage, traces) =>
+          relayEgressProxy({
+            relay: EGRESS_ORIGIN,
+            token: () => env.EGRESS_TOKEN,
+            fetch: egressFetch,
+            parameters: config.egress,
+            initialUsage,
+            // The egress Worker continues the trace of the span each request is made in (OB2).
+            traceparent: (request) => traces.traceparentOf(request.caller),
+          }),
         profile: CLOUDFLARE_PROFILE,
         quickjs: some(wasmModuleFrom(deployment.quickjs)),
         pyodideLock: lock,
-        openWorkspace: (prelude): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, diagnostics }),
+        openWorkspace: (prelude, realmLog): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog }),
         timers,
         providers: providers(),
-        telemetry: noTelemetry,
-        notify: (notice) => {
-          if (notice.kind === 'Fault') diagnostics(`core fault in ${notice.actor}: ${notice.detail}`);
-          fanout.publish(notice);
-        },
-        diagnostics,
+        telemetry,
+        // A fault is logged as an error, on the console (31).
+        notify: (notice) => fanout.publish(notice),
         // Nothing reaches an evaluation from here, so a configuration in the `propose` mode does not open on this host.
         evaluation: none,
       });
-      return { session: assembled.session, service: new ClientService(assembled.session, fanout, { followQueueLimit: deployment.followQueue, sandbox: { kind: 'Own' } }) };
+      return { session: assembled.session, service: new ClientService(assembled.session, fanout, { followQueueLimit: deployment.followQueue, sandbox: { kind: 'Own' } }), log };
     }
 
     async fetch(request: Request): Promise<Response> {
@@ -287,11 +308,11 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
         try {
           opened = await this.open(attached.session);
         } catch (cause) {
-          this.diagnostics(`the session ${attached.session} could not be opened: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}`);
-          socket.close(CLOSE_SERVER_ERROR, 'the session could not be opened; see the diagnostics');
+          this.hostLog.error(`the session ${attached.session} could not be opened: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}`, [['fwa.session', attached.session]]);
+          socket.close(CLOSE_SERVER_ERROR, 'the session could not be opened; see the logs');
           return;
         }
-        serve = this.clients.get(socket) ?? serveSocket(socket, opened.service, (text) => this.diagnostics(text));
+        serve = this.clients.get(socket) ?? serveSocket(socket, opened.service, opened.log.as('server'));
         this.clients.set(socket, serve);
       }
       serve(message);

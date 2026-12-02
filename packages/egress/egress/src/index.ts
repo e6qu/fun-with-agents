@@ -2,6 +2,7 @@
 
 export * from './pure/index.ts';
 export * from './proxy/secrets.ts';
+export * from './proxy/signal-redaction.ts';
 export * from './proxy/transport.ts';
 export * from './proxy/proxy.ts';
 export * from './proxy/gated.ts';

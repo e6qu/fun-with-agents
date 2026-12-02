@@ -14,6 +14,8 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
+import { none } from '@fwa/core';
+import { readSignalDirectory } from '../src/observability/signal-files.ts';
 import { tempDirectory } from '../test/support.ts';
 
 const root = resolve(import.meta.dirname, '../../../..');
@@ -137,6 +139,10 @@ function serve(configFile: string, directory: string, role: string, extra: reado
   };
 }
 
+/** A trace and span of the MCP client's, made up. */
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const PARENT_SPAN = '00f067aa0ba902b7';
+
 function modern(params: Bag = {}): Bag {
   return { ...params, _meta: MODERN };
 }
@@ -178,7 +184,9 @@ test('29.3, I3: a client of revision 2026-07-28 lists the role\'s tools and call
   assert.ok(!names.includes('spawn') && !names.includes('web_fetch') && !names.includes('self_config'), names.join(', '));
   assert.equal(listed.result?.['cacheScope'], 'private');
 
-  assert.deepEqual(said(await client.ask('tools/call', call('write_file', { path: 'notes.txt', content: 'from the other agent' }))), { text: 'added /workspace/notes.txt', isError: false });
+  // The client's trace context, as the MCP conventions of OpenTelemetry carry it in `_meta`.
+  const traced = { name: 'write_file', arguments: { path: 'notes.txt', content: 'from the other agent' }, _meta: { ...MODERN, traceparent: `00-${TRACE_ID}-${PARENT_SPAN}-01` } };
+  assert.deepEqual(said(await client.ask('tools/call', traced)), { text: 'added /workspace/notes.txt', isError: false });
   assert.deepEqual(said(await client.ask('tools/call', call('read_file', { path: 'notes.txt' }))), { text: 'from the other agent', isError: false });
 
   // A hook decides, as it would for this agent's own model.
@@ -205,6 +213,17 @@ test('29.3, I3: a client of revision 2026-07-28 lists the role\'s tools and call
   assert.match(written, /tool_result\t {2}ok: from the other agent/);
   assert.match(written, /policy_denied\t {2}denied by hook "no-secret-file": secret\.txt is not read over MCP/);
   assert.match(written, /policy_denied\t {2}denied: no policy rule allows tool "[a-z_]+" for role "[^"]+"/);
+
+  // 31, OB2: the call is a server span in the client's trace, and the turn it ran in is inside it.
+  const spans = readSignalDirectory(join(sessionDir, 'signals'), { kinds: ['Span'], session: none, agent: none, component: none, level: none, since: none, until: none, limit: 10_000 }).flatMap((signal) => (signal.kind === 'Span' ? [signal] : []));
+  const request = spans.find((span) => span.name === 'tools/call write_file' && span.context.traceId === TRACE_ID);
+  assert.ok(request !== undefined, spans.map((span) => span.name).join(', '));
+  assert.equal(request.spanKind, 'Server');
+  assert.deepEqual(request.parent, { kind: 'Some', value: PARENT_SPAN });
+  const turn = spans.find((span) => span.name === 'invoke_agent' && span.parent.kind === 'Some' && span.parent.value === request.context.spanId);
+  assert.ok(turn !== undefined, 'the turn the call ran in is in the request\'s span');
+  // The stand-in model's calls are in the same trace.
+  assert.ok(spans.some((span) => span.name.startsWith('chat ') && span.context.traceId === TRACE_ID));
 });
 
 test('29.3: a client that starts with initialize is served by that handshake, and a session keeps the role it was made with', async () => {

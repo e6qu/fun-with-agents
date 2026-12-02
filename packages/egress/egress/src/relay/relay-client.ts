@@ -12,7 +12,7 @@
 // the relay ended: it was sent, and is counted as sent (E8, E9).
 
 import { parseJson } from '@fwa/codec';
-import type { EgressDisposition, EgressParameters, EgressRecord, EgressRequest, EgressUsage, RoleName } from '@fwa/core';
+import type { EgressDisposition, EgressParameters, EgressRecord, EgressRequest, EgressUsage, Option, RoleName } from '@fwa/core';
 import { addUsage, compileSecretPatterns, matchRule, recordHop, usageOfRecord, ZERO_USAGE } from '../pure/index.ts';
 import { egressOver } from '../proxy/proxy.ts';
 import type { EgressBodyEvent, EgressProxy, EgressStream, EgressUsageSnapshot, OpenEgress } from '../proxy/proxy.ts';
@@ -35,6 +35,11 @@ export interface RelayClientOptions {
   readonly parameters: EgressParameters;
   /** The counters to continue from: zero for a new session, the logged totals after a recovery. */
   readonly initialUsage: EgressUsageSnapshot;
+  /**
+   * The W3C `traceparent` of the span a request is made in, if it is in one:
+   * sent with the call, so the relay's signals join the agent's trace (OB2).
+   */
+  readonly traceparent: (request: EgressRequest) => Option<string>;
 }
 
 /** The longest refusal text of the relay that is kept. */
@@ -69,6 +74,10 @@ function frameReader(body: ReadableStream<Uint8Array>): { readonly next: () => P
     }
   };
   return { next, cancel: () => reader.cancel().catch(() => undefined) };
+}
+
+function traceHeader(traceparent: Option<string>): { readonly traceparent?: string } {
+  return traceparent.kind === 'Some' ? { traceparent: traceparent.value } : {};
 }
 
 export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
@@ -112,7 +121,7 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
     try {
       response = await options.fetch(endpoint, {
         method: 'POST',
-        headers: { authorization: `Bearer ${options.token()}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${options.token()}`, 'content-type': 'application/json', ...traceHeader(options.traceparent(request)) },
         body: relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: usage(), request }),
         signal,
         // The relay is another origin; nothing of this origin's is sent to it but the token above.

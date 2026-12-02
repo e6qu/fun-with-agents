@@ -7,10 +7,12 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
+import { none, some } from '@fwa/core';
+import { readSignalDirectory } from '../src/observability/signal-files.ts';
 import { tempDirectory } from '../test/support.ts';
 
 const root = resolve(import.meta.dirname, '../../../..');
@@ -164,6 +166,25 @@ test('29.4, I5: the other agent\'s calls to both vendors, streamed and not, go o
   // The ledger holds neither key nor token.
   const text = readFileSync(join(usage, 'egress-ledger.jsonl'), 'utf8');
   for (const secret of [ANTHROPIC_KEY, OPENAI_KEY, TOKEN]) assert.ok(!text.includes(secret));
+
+  // 31, OB5: each call is a span with its hop inside, the refused one a denial, in the signal files under --dir; no key or token is in them.
+  const signals = join(usage, 'signals');
+  const files = readdirSync(signals);
+  assert.ok(files.length > 0 && files.every((file) => file.startsWith('egress-serve-')), files.join(', '));
+  for (const file of files) {
+    const written = readFileSync(join(signals, file), 'utf8');
+    for (const secret of [ANTHROPIC_KEY, OPENAI_KEY, TOKEN]) assert.ok(!written.includes(secret), `${file} holds a secret`);
+  }
+  const read = readSignalDirectory(signals, { kinds: ['Span', 'Log', 'Metric'], session: none, agent: none, component: some('egress'), level: none, since: none, until: none, limit: 10_000 });
+  const spans = read.flatMap((signal) => (signal.kind === 'Span' ? [signal] : []));
+  const calls = spans.filter((span) => span.name.startsWith('chat '));
+  assert.deepEqual(calls.map((span) => span.name), ['chat claude-opus-5-5', 'chat claude-opus-5-5', 'chat gpt-test']);
+  for (const call of calls) {
+    const hops = spans.filter((span) => span.name === 'POST' && span.parent.kind === 'Some' && span.parent.value === call.context.spanId);
+    assert.equal(hops.length, 1, `one hop inside ${call.name}`);
+    assert.ok(call.attributes.some(([key]) => key === 'fwa.egress.request.id'));
+  }
+  assert.ok(read.some((signal) => signal.kind === 'Log' && signal.level === 'warn' && signal.message.startsWith('egress serve refused a call (401)')));
 });
 
 test('29.4, E9: a role\'s spend budget holds across a restart of the proxy: the ledger carries what was spent', async () => {
