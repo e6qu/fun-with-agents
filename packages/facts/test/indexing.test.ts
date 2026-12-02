@@ -2,7 +2,9 @@
 // parsed, turned into facts, and remembered by the content it was said about.
 
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { after, test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { WorkspacePath } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import {
@@ -18,6 +20,7 @@ import {
   readingsFor,
   SymbolName,
 } from '../src/index.ts';
+import { TYPESCRIPT_INDEXER_PROGRAM } from '../src/indexers/index.ts';
 import type { GraphNode, IndexerItem, TripleDraft } from '../src/index.ts';
 import { caller, concept, contentHash, draft, file, limits, must, mustFail, openMemory, tempDatabase } from './support.ts';
 import type { TempDatabase } from './support.ts';
@@ -39,9 +42,9 @@ const lines = (triples: readonly TripleDraft[]): string[] => triples.map((triple
 
 test('each indexer has a name, a version that names its parser, and the files it reads', () => {
   assert.equal(typescript.name, 'typescript');
-  assert.equal(typescript.version, '1+ts6.0.3');
+  assert.equal(typescript.version, '2+ts6.0.3');
   assert.equal(python.name, 'python');
-  assert.equal(python.version, '1+py3.14.2');
+  assert.equal(python.version, '2+py3.14.2');
   assert.ok(indexerReads(typescript, path('/src/a.ts')));
   assert.ok(indexerReads(typescript, path('/src/a.test.tsx')));
   assert.ok(indexerReads(typescript, path('/src/a.mjs')));
@@ -110,7 +113,7 @@ test('the facts of a file: the marker, its directory, and one fact for each thin
   assert.equal(facts.contentHash, hash);
   const h = hash.slice(0, 4);
   assert.deepEqual(lines(facts.triples), [
-    '/src/app/a.ts indexed_by "typescript indexer 1+ts6.0.3"',
+    '/src/app/a.ts indexed_by "typescript indexer 2+ts6.0.3"',
     '/src/app/a.ts part_of /src/app',
     '/src/app/a.ts imports /src/app/b.ts',
     '/src/app/a.ts imports /src/lib/c.ts',
@@ -130,7 +133,7 @@ test('the facts of a file: the marker, its directory, and one fact for each thin
 
 test('a file with nothing in it still has its marker, and a file at the root is part of the root', () => {
   const facts = must(factsOfFile(python, path('/setup.py'), contentHash(''), []));
-  assert.deepEqual(lines(facts.triples), ['/setup.py indexed_by "python indexer 1+py3.14.2"', '/setup.py part_of /']);
+  assert.deepEqual(lines(facts.triples), ['/setup.py indexed_by "python indexer 2+py3.14.2"', '/setup.py part_of /']);
 });
 
 test('a test file tests the files it imports, other tests aside', () => {
@@ -205,7 +208,7 @@ test('what an agent asserts by hand does not make a file indexed', () => {
   const database = tempDatabase();
   databases.push(database);
   const memory = openMemory(database.open(), limits(8, 6, 100));
-  must(memory.assert({ facts: [{ ...draft(file('/src/a.ts'), 'indexed_by', concept('typescript indexer 1+ts6.0.3')) }] }, caller(1, 100)));
+  must(memory.assert({ facts: [{ ...draft(file('/src/a.ts'), 'indexed_by', concept('typescript indexer 2+ts6.0.3')) }] }, caller(1, 100)));
   assert.equal(memory.indexed(typescript, path('/src/a.ts'), contentHash('first')), false);
   assert.equal(alreadyIndexed(arrayFactIndex([]), typescript, path('/src/a.ts'), contentHash('first')), false);
 });
@@ -222,4 +225,32 @@ test('facts.index takes absolute paths or a glob under a base', () => {
   mustFail(parseJson(indexInputCodec, '{"indexer":"Ruby","files":{"kind":"Paths","paths":["/src/a.rb"]}}'));
   mustFail(parseJson(indexInputCodec, '{"indexer":"TypeScript","files":{"kind":"Paths","paths":[]}}'));
   mustFail(parseJson(indexInputCodec, '{"indexer":"TypeScript","files":{"kind":"Paths","paths":["src/a.ts"]}}'));
+});
+
+test('the TypeScript indexer keeps the imports of a declaration that is not a symbol: an ambient module, a name too long (22.7)', () => {
+  // The program as the sandbox runs it, here on the compiler Node has, which is the pinned one.
+  const ts: unknown = createRequire(import.meta.url)('typescript');
+  const context: { ts: unknown; __fwaIndex?: (path: string, text: string) => unknown } = { ts };
+  assert.equal(runInNewContext(TYPESCRIPT_INDEXER_PROGRAM, context), typescript.version);
+  const index = context.__fwaIndex;
+  assert.ok(index !== undefined);
+  const long = 'x'.repeat(300);
+  const source = [
+    "declare module 'augmented' {",
+    "  import { Base } from 'base-types';",
+    "  export * from './re-exported';",
+    '  export interface Extra extends Base {}',
+    '}',
+    `interface ${long} { field: typeof import('type-only') }`,
+    `export const ${long}2 = require('by-require');`,
+    'namespace Space {',
+    "  import thing = require('inside-namespace');",
+    '  export const used = thing;',
+    '}',
+  ].join('\n');
+  const output = must(parseJson(indexerOutputCodec, JSON.stringify(index('/src/a.d.ts', source))));
+  assert.ok(output.kind === 'Parsed');
+  const imported = output.items.flatMap((item) => (item.kind === 'Imports' ? [item.target.kind === 'Module' ? item.target.name : item.target.path] : []));
+  assert.deepEqual(imported.sort(), ['./re-exported', 'base-types', 'by-require', 'inside-namespace']);
+  assert.ok(output.items.some((item) => item.kind === 'Uses' && item.from === 'Space'), 'the namespace uses what it imports');
 });

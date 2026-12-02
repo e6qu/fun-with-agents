@@ -169,7 +169,8 @@ function textColumn(row: SqlRow, column: string): string {
 function intColumn(row: SqlRow, column: string): number {
   const value = row[column];
   if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
-  if (typeof value === 'bigint') return Number(value);
+  // A store may hand back a bigint for a value outside the safe range (the wasmtime host does); Number would round it.
+  if (typeof value === 'bigint' && Number.isSafeInteger(Number(value))) return Number(value);
   throw new Error(`fact store: column ${column} does not hold an integer`);
 }
 

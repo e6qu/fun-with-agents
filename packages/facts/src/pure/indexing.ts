@@ -41,8 +41,8 @@ function indexer(language: IndexedLanguage, name: string, version: string, exten
 }
 
 /** The revision of each indexer program. The program texts carry the same number. */
-export const TYPESCRIPT_INDEXER_REVISION = '1';
-export const PYTHON_INDEXER_REVISION = '1';
+export const TYPESCRIPT_INDEXER_REVISION = '2';
+export const PYTHON_INDEXER_REVISION = '2';
 
 /**
  * The parser versions are pins, like the interpreter's (S8): the program
