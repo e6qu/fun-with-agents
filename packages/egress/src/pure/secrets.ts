@@ -11,7 +11,7 @@ import type {
   SecretBinding,
   SecretId,
 } from '@fwa/core';
-import { withoutHeaders } from './headers.ts';
+import { isHeaderValue, withoutHeaders } from './headers.ts';
 import { compileSecretPatterns, findSecretInBytes, findSecretInText } from './patterns.ts';
 import type { SecretPatterns, SecretValue } from './patterns.ts';
 import { formatHttpsUrl } from './url.ts';
@@ -41,6 +41,18 @@ export function attachmentHeader(attachment: SecretAttachment): string {
 /** Every header an attachment writes: the secret's, and the fixed ones sent with it. */
 export function attachedHeaderNames(attachment: SecretAttachment): readonly string[] {
   return attachment.kind === 'HeaderAndFixed' ? [attachment.header, ...attachment.fixed.map((header) => header.name)] : [attachmentHeader(attachment)];
+}
+
+/**
+ * True when `value` can be attached by every binding of its secret. A line
+ * break or a NUL never can: a value read from a file, or from a `.env` file
+ * with CRLF line ends, often ends with one, and it is refused rather than
+ * trimmed, since nothing here guesses what the owner meant. A character above
+ * 0xFF cannot be a header value as it is; inside `Basic` it is UTF-8 in base64.
+ */
+export function isAttachableSecret(bindings: readonly SecretBinding[], secret: SecretId, value: string): boolean {
+  if (/[\0\r\n]/.test(value)) return false;
+  return bindings.every((binding) => binding.secret !== secret || binding.attach.kind === 'Basic' || isHeaderValue(value));
 }
 
 /**

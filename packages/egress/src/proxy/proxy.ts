@@ -39,6 +39,7 @@ import {
   forwardableHeaders,
   headersSize,
   headerValue,
+  isAttachableSecret,
   malformedHeader,
   matchRule,
   parseHttpsUrl,
@@ -121,7 +122,7 @@ export class EgressTransportError extends Error {
 interface Loaded {
   readonly values: readonly SecretValue[];
   readonly patterns: SecretPatterns;
-  /** Why the proxy cannot work: a secret named by a binding could not be read. */
+  /** Why the proxy cannot work: a secret named by a binding could not be read, or cannot be attached as it is. */
   readonly unavailable: Option<SecretId>;
 }
 
@@ -370,7 +371,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
     const values: SecretValue[] = [];
     let unavailable: Option<SecretId> = none;
     for (const { id, read } of reads) {
-      if (read.ok && read.value !== '') {
+      if (read.ok && read.value !== '' && isAttachableSecret(parameters.bindings, id, read.value)) {
         values.push({ id, value: read.value });
       } else if (unavailable.kind === 'None') {
         unavailable = some(id);
@@ -588,7 +589,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
     redactor: async () => {
       const loaded = await loadSecrets();
       // Without every secret's value nothing can be shown to be free of them.
-      if (loaded.unavailable.kind === 'Some') throw new Error(`egress: secret ${loaded.unavailable.value} could not be read, so nothing can be redacted`);
+      if (loaded.unavailable.kind === 'Some') throw new Error(`egress: secret ${loaded.unavailable.value} could not be read or cannot be attached as it is, so nothing can be redacted`);
       return (text) => {
         const redacted = redactTextWith(loaded.patterns, text);
         return { text: redacted.text, redactions: redacted.redactions };

@@ -79,7 +79,7 @@ export function describeEgressDenial(denial: EgressDenial): string {
     case 'SecretInRequest':
       return `the request carries secret "${denial.secret}", which is not bound to ${denial.host}`;
     case 'SecretUnavailable':
-      return `secret "${denial.secret}" is bound in configuration but could not be read from the secret store`;
+      return `secret "${denial.secret}" is bound in configuration but could not be read from the secret store, or its value is empty or holds a line break, a NUL or a character a header cannot carry`;
     case 'BudgetExceeded':
       return `the ${denial.scope === 'Session' ? 'session' : 'role'} egress budget for ${denial.budget.toLowerCase()} is exhausted`;
     case 'TooManyRedirects':
