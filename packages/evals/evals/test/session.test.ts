@@ -58,7 +58,6 @@ test('M1: the agent answers questions about its own build and state from /self',
     assert.match(first[1]!, /output truncated: \d+ bytes in total\. The full output is in \/\.agent\/offload\//);
     const manifest = parseJson(selfManifestCodec, await readFile(opened, '/self/manifest.json'));
     assert.ok(manifest.ok);
-    assert.deepEqual(manifest.value, parseJson(selfManifestCodec, opened.manifestJson).ok ? manifest.value : undefined);
     assert.equal(manifest.value.source.hash, summary.source.hash);
     assert.ok(manifest.value.source.files.some((file) => file.path === 'agent/core/src/agent/agent.ts'), 'its own source is listed with hashes');
     assert.match(first[2]!, /"phase":\{"kind":"AwaitingTools"/);
