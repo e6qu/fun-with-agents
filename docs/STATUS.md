@@ -870,6 +870,8 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   agent's effect, so they are not `egress_request` events in an agent's log (E8
   expects every request to be one). Their records are stored with the list, in the
   session's store, and a reopened session counts them against the budgets again.
+  The records of a fetch that failed part way are stored too, with no list, so the
+  next opening counts them and fetches again.
 - **The MCP client is written by hand**, a few buffered JSON-RPC exchanges, and not
   the protocol's SDK: the SDK would hold the connection and the credential, and every
   request here must leave through the egress proxy. It does not open the server's
