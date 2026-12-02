@@ -31,8 +31,9 @@ test('serve on Deno is granted the one address it listens on and its token\'s va
     '--no-remote',
     '--node-modules-dir=manual',
     `--deny-import=${DENO_IMPORT_HOSTS.join(',')}`,
-    `--allow-read=${repoRoot},${configFile},${directory}`,
-    `--allow-write=${directory}`,
+    // The session's signal files (31) are under it, in the configured `signals` directory.
+    `--allow-read=${repoRoot},${configFile},${directory},${join(directory, 'signals')}`,
+    `--allow-write=${directory},${join(directory, 'signals')}`,
     `--allow-run=${host.binary},git`,
     '--allow-env=ANTHROPIC_API_KEY,FWA_TOKEN,NODE_V8_COVERAGE',
     '--allow-net=api.anthropic.com:443,cdn.jsdelivr.net:443,127.0.0.1:8787',
