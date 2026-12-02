@@ -63,6 +63,8 @@ test('malformed input yields a typed error naming the path', () => {
     ['{"kind":"Circle","radius":1,"extra":true}', '$.extra'],
     ['{"kind":"Group","owner":"bad id!","members":[],"data":{"mediaType":"text/plain","text":""}}', '$.owner'],
     ['{"kind":"Group","owner":"a","members":[{"kind":"Circle","radius":1.5}],"data":{"mediaType":"text/plain","text":""}}', '$.members[0].radius'],
+    // A payload, like any structure, has no field it does not declare.
+    ['{"kind":"Group","owner":"a","members":[],"data":{"mediaType":"text/plain","text":"","note":1}}', '$.data.note'],
     ['not json', '$'],
   ];
   for (const [text, path] of cases) {

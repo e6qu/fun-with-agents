@@ -368,6 +368,10 @@ export const payload: Codec<Payload> = {
   },
   read: (input, path) => {
     if (!isRecord(input)) return err(parseError(path, 'a payload', input));
+    // As in `fields`, a field it does not have is a parse error.
+    for (const key of Object.keys(input)) {
+      if (key !== 'mediaType' && key !== 'text' && key !== 'base64') return err(parseError(`${path}.${key}`, 'no such field', input[key]));
+    }
     const media = input['mediaType'];
     if (typeof media !== 'string') return err(parseError(`${path}.mediaType`, 'a media type', media));
     const mediaType = MediaType.parse(media);
