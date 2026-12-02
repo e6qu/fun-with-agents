@@ -6,6 +6,7 @@ import type { EventSeq, LayerId, Millis } from '../base/brand.ts';
 import type { Option } from '../base/result.ts';
 import { none, some } from '../base/result.ts';
 import type { AgentEvent } from '../agent/events.ts';
+import type { CallRef } from '../agent/protocol.ts';
 
 /** Where a turn's changes end: a sealed layer, or the layer the agent writes now. */
 export type TurnEnd = { readonly kind: 'Sealed'; readonly layer: LayerId } | { readonly kind: 'Current' } | { readonly kind: 'Unknown'; readonly reason: string };
@@ -174,6 +175,60 @@ export function nearestRewindable(turns: readonly TurnRecord[], turn: number, us
     if (record.turn > turn && after.kind === 'None') after = some(record.turn);
   }
   return { before, after };
+}
+
+/** A snapshot an agent took with its `snapshot` tool: the label it gave and the layer that was sealed. */
+export interface AgentSnapshot {
+  readonly label: string;
+  readonly layer: LayerId;
+  /** The event that recorded it. */
+  readonly seq: EventSeq;
+}
+
+function sameRef(a: CallRef, b: CallRef): boolean {
+  switch (a.kind) {
+    case 'Model':
+      return b.kind === 'Model' && a.call === b.call;
+    case 'Code':
+      return b.kind === 'Code' && a.execution === b.execution && a.index === b.index;
+    case 'System':
+      return b.kind === 'System' && a.purpose === b.purpose && a.index === b.index;
+  }
+}
+
+/**
+ * The snapshots an agent took with its own `snapshot` tool, oldest first. The
+ * answer to such a call records the sealed layer (`layer_changed`) just before
+ * the call's result; a turn's snapshot, or the one a spawn takes, is not the
+ * agent's own and is left out.
+ */
+export function agentSnapshots(events: readonly AgentEvent[]): readonly AgentSnapshot[] {
+  const asked: { readonly ref: CallRef; readonly label: string }[] = [];
+  const found: AgentSnapshot[] = [];
+  let sealed: { readonly layer: LayerId; readonly seq: EventSeq } | undefined;
+  for (const event of events) {
+    const justSealed = sealed;
+    sealed = undefined;
+    switch (event.kind) {
+      case 'tool_call':
+        if (event.ref.kind !== 'System' && event.invocation.kind === 'File' && event.invocation.op.kind === 'Snapshot') asked.push({ ref: event.ref, label: event.invocation.op.label });
+        break;
+      case 'layer_changed':
+        if (event.cause === 'Snapshot') sealed = { layer: event.sealed, seq: event.seq };
+        break;
+      case 'tool_result': {
+        const index = asked.findIndex((entry) => sameRef(entry.ref, event.ref));
+        if (index < 0) break;
+        const entry = asked[index];
+        asked.splice(index, 1);
+        if (entry !== undefined && justSealed !== undefined && event.outcome.kind === 'Succeeded') found.push({ label: entry.label, layer: justSealed.layer, seq: justSealed.seq });
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return found;
 }
 
 /** The latest import the log records (30.1): what `fwa diff` and `fwa export` compare against. */

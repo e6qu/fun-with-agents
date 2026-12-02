@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   InjectedData,
   MailBody,
@@ -67,7 +67,7 @@ import type { EgressProxy } from '@fwa/egress';
 import { coreFaultRecord, evaluationFailureRecord, reportedBug, reportedImprovement, selfRecordCodec } from '@fwa/self';
 import type { AutomaticLimit, EvaluationFailureSummary, Reproduction, SelfRecord, SourceEntry } from '@fwa/self';
 import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
-import type { CallContext, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry, TypecheckHost } from '@fwa/tools';
+import type { CallContext, DiffHost, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry, TypecheckHost } from '@fwa/tools';
 import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
 import { chooseModel, modelChoicesOf } from './model-choice.ts';
@@ -89,6 +89,7 @@ import type { Improvement } from '../improve/service.ts';
 import type { ImproveHost } from '../improve/tools.ts';
 import type { ActorBinding } from './runner.ts';
 import { Project } from '../project/project.ts';
+import { ownChanges } from '../project/own-diff.ts';
 
 export type SessionNotice =
   | { readonly kind: 'Event'; readonly actor: ActorId; readonly event: AgentEvent }
@@ -109,7 +110,8 @@ export type SessionToolHost = ToolHost &
   TypecheckHost &
   InstallHost &
   GitHost &
-  ImproveHost & {
+  ImproveHost &
+  DiffHost & {
     readonly workspace: Workspace;
     readonly config: Config;
   };
@@ -1672,6 +1674,10 @@ export class Session {
         index: (call, language, files) => this.runIndexer(call, language, files),
       },
       typecheck: (call, target) => this.runTypecheck(call, target),
+      diffSettings: { bounds: config.diff, hidden: hiddenPatterns(config.project.protectedPaths) },
+      // `this.project` is made after this host, so it is read when a call comes.
+      ownChanges: (call, against, visit) =>
+        ownChanges({ project: this.project, events: (actor) => this.read(actor, 0, this.logEnd(actor) - 1), forkBase: (actor) => this.agentBase(actor) }, call, against, visit),
       // G7: an agent reads only its own conversation.
       searchHistory: (agent, query, limit) =>
         store

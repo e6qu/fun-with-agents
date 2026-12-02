@@ -418,7 +418,7 @@ export interface ExtensionSettings {
 /** How `chat` tells the user a turn has ended (30.3): not at all, with the terminal's bell, or by running a command of the host's. */
 export type TurnEndNotice = { readonly kind: 'None' } | { readonly kind: 'Bell' } | { readonly kind: 'Command'; readonly argv: NonEmptyArray<string> };
 
-/** The model-facing tools of 30.3: images, the type checker, and the notice at the end of a turn. */
+/** The model-facing tools of 30.3: images, the type checker, the agent's own diff, and the notice at the end of a turn. */
 export interface ToolSettings {
   /**
    * Images in user messages and from `read_file` (PJ3). A type left out is
@@ -428,6 +428,8 @@ export interface ToolSettings {
   readonly images: { readonly mediaTypes: NonEmptyArray<ImageMediaType>; readonly maxBytes: Count; readonly maxPerMessage: Count };
   /** `typecheck`: how many files one check may load, how many diagnostics it returns, and the program's limits. */
   readonly typecheck: { readonly maxFiles: Count; readonly maxDiagnostics: Count; readonly wallMs: Count; readonly memoryBytes: Count };
+  /** `diff`: how many changed files, and how many bytes of them, one answer shows; past either, the rest are named, not shown. */
+  readonly diff: { readonly maxFiles: Count; readonly maxBytes: Count };
   readonly turnEndNotice: TurnEndNotice;
 }
 
@@ -764,6 +766,7 @@ const extensionFields: FieldCodecs<ExtensionSettings> = { extensions };
 const toolFields: FieldCodecs<ToolSettings> = {
   images: fields({ mediaTypes: nonEmptyList(oneOf(IMAGE_MEDIA_TYPES)), maxBytes: wire.count, maxPerMessage: wire.count }),
   typecheck: fields({ maxFiles: wire.count, maxDiagnostics: wire.count, wallMs: wire.count, memoryBytes: wire.count }),
+  diff: fields({ maxFiles: wire.count, maxBytes: wire.count }),
   turnEndNotice: tagged<TurnEndNotice, 'kind'>('kind', { None: {}, Bell: {}, Command: { argv: nonEmptyList(string) } }),
 };
 
@@ -1109,6 +1112,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   // A type check is a program run for a tool call: it ends by its own limit, then by the host, before the call is given up on.
   const { typecheck } = config;
   if (typecheck.maxFiles < 1 || typecheck.maxDiagnostics < 1 || typecheck.wallMs < 1 || typecheck.memoryBytes < 1) problems.push('typecheck: every limit must be at least 1');
+  if (config.diff.maxFiles < 1 || config.diff.maxBytes < 1) problems.push('diff: maxFiles and maxBytes must each be at least 1');
   const longestCheck = typecheck.wallMs + config.processKillGraceMs;
   if (config.deadlines.runTool <= longestCheck) problems.push(`deadlines.runTool (${config.deadlines.runTool} ms) must be greater than typecheck.wallMs + processKillGraceMs (${longestCheck} ms)`);
   if (config.deadlines.workspaceOp <= longestCheck) {

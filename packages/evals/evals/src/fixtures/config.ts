@@ -234,6 +234,7 @@ export const ALL_TOOLS = [
   'move',
   'snapshot',
   'rewind',
+  'diff',
   'todo',
   'run_code',
   'run_python',
@@ -304,7 +305,7 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   protectedPaths: SHIPPED_PROTECTED_PATHS,
 };
 
-const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat', 'facts_query', 'facts_neighbours', 'facts_path', 'facts_map', 'facts_search', 'facts_vocabulary'];
+const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat', 'diff', 'facts_query', 'facts_neighbours', 'facts_path', 'facts_map', 'facts_search', 'facts_vocabulary'];
 
 /**
  * The price and effort of each model an example names, in micro-dollars per million
@@ -649,6 +650,8 @@ export function exampleConfig(options: ExampleOptions): string {
       },
       images: { mediaTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], maxBytes: 5_000_000, maxPerMessage: 8 },
       typecheck: { maxFiles: 400, maxDiagnostics: 100, wallMs: 50_000, memoryBytes: 536_870_912 },
+      // 30.3: one answer of `diff` shows up to 200 files and 100 kB of them; a larger answer is offloaded like any other.
+      diff: { maxFiles: 200, maxBytes: 100_000 },
       turnEndNotice: { kind: 'Bell' },
       // 30.1: an import of up to ten thousand files, none over 16 MiB, 256 MiB in all.
       // 6.3: the newest eight snapshots kept, older ones one an hour, all of them within 1 GiB.
