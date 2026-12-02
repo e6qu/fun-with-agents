@@ -153,7 +153,8 @@ test('30.3: typecheck runs the compiler in the sandbox over named files or a tsc
   const opened = await open(tempDirectory('typecheck'), config, scripted.provider);
   try {
     opened.session.send('Check the types.', 'Next');
-    await settled(opened);
+    // Each check loads the compiler into a fresh engine, which takes seconds; on a busy machine, more.
+    await settled(opened, 240_000);
     const results = toolResults(scripted.requests[5]!.items);
     const answer = (result: string | undefined): unknown => JSON.parse((result ?? '').replace(/^Ok: /, ''));
     assert.deepEqual(answer(results[5]), {
