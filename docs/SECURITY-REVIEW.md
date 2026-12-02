@@ -222,7 +222,7 @@ hooks, as for `web_fetch`. Tests: `packages/evals/evals/test/egress-hooks.test.t
 a kill at the verdict followed by recovery that does not ask the hook again),
 `packages/egress/egress/test/gated.test.ts`, and two in `packages/agent/core/test/agent.test.ts`.
 
-### L1. `git_push` moves any branch that is where it was fetched (low, open)
+### L1. `git_push` moves any branch that is where it was fetched (low, fixed)
 
 The tool updates a branch that does not exist or is exactly at the fetched commit,
 so fetching `main` and pushing to `main` is a fast-forward of the default branch,
@@ -233,12 +233,25 @@ own repository because that repository is reached through the REST checks of
 18.3 (now also M4). For other repositories this is the operator's grant; a
 narrower tool would refuse to move a branch it did not create.
 
+**Since fixed (2026-12-02).** The tool now refuses to move a branch it did not
+create. A fetched directory's record lists the branches that pushes from it
+created, and an existing branch is moved only when it is on that list; the branch
+that was fetched, or any other someone else made, is refused with
+`BranchNotCreatedHere`. A record written before the change has no list and is
+refused as unreadable rather than read as empty. Tests: `git/test/git-pure.test.ts`,
+`workspace-host/test/git.test.ts`, `evals/test/git.test.ts`. Commit `832acca`.
+
 ### L2. The outbound secret scan matches three encodings (low, open)
 
 E6 looks for a secret as it is, percent-encoded and inside base64. Hex, a value
 split across two headers, or a compressed body pass. The scan only matters once a
 caller knows a secret, and no path reviewed here gives the model, the log or the
 realm one. Noted so that the scan is not read as a boundary.
+
+**Documented (2026-12-02).** It stays open as a finding and is now described as what
+it is in `docs/CONTAINMENT.md` and in DESIGN section 11: a last check that catches a
+mistake, such as a secret pasted into a prompt, and not a boundary. What keeps a
+secret in is that no path gives one to the model, the log or the realm.
 
 ### L3. A relay caller chooses the role and states its usage (low, by design)
 
@@ -721,3 +734,108 @@ release in a comment, so a moved tag cannot change what `evaluate.yml` (which is
 the evaluation keys) or the labelling job (which may label) runs; and the
 protected-path check also runs when a pull request is edited, since moving one to
 another base branch is an edit and kept the old branch's verdict.
+
+## Third pass (C1, 2026-12-02)
+
+### What was reviewed
+
+The three areas the paragraph above names: named sandboxes (the sandbox's
+process, its socket, its directory and the shared realm), the Deno launcher's
+environment guard, and W1's limit on channels waiting for their token. As before,
+each claim was attacked with a program or a test against the real components, on
+Node and on Deno.
+
+### Findings
+
+#### C1.1. A named sandbox's directory was not checked to be its user's (medium, fixed)
+
+**The attack.** A session joins a sandbox by connecting to the socket in
+`<sandboxes>/<name>/` and then sends it every program it runs, with the files they
+read, and believes what it answers. Nothing checked who made that directory. In a
+directory of sandboxes that other users may write (a shared `/tmp/sandboxes`, say),
+another user could make `<name>/` first, with their own process on the socket and
+the socket open to everyone; the session joined it. A directory that already
+existed was also kept with whatever mode it had, so a sandbox made in a directory
+left at 0755 by hand was open to others to list.
+
+**Done.** Before a session joins, before `fwa sandbox` asks a sandbox anything, and
+before the sandbox's process serves, the sandbox's directory is checked: not a
+symbolic link, owned by this user, and closed to everyone else (no group or other
+bits). `fwa sandbox create` and `start` also check the directory of sandboxes: owned
+by this user or by root, and not writable by others unless it is sticky, as `/tmp`
+is. `list` shows such a sandbox as `not asked` with the reason
+(`host-node/src/sandbox/sandbox-ownership.ts`). On Deno, reading the process's own
+user id needs `--allow-sys=uid`, which the launcher now grants to every process
+that uses a named sandbox, and to nothing else. Tests:
+`host-node/test-node/sandbox-socket.test.ts` (a loose mode, a directory of sandboxes
+that others may write, and, run as root, a sandbox directory made by another user);
+the Deno sandbox tests pass with the new grant.
+
+**Not done.** The check and the connection are two steps, so in a directory of
+sandboxes that others may write and that is not sticky, a user could swap the
+directory between them; `fwa sandbox` refuses to make sandboxes there, but a session
+on Deno cannot read the outer directory to see that it is one, and checks only the
+sandbox's own. The directories above the directory of sandboxes are not checked.
+Both are the operator's to avoid by keeping sandboxes under their own home.
+
+#### C1.2. The calls sent before the token were limited only in number (low, fixed)
+
+**The attack.** W1 left each waiting channel 64 early calls of up to 1 MiB each. A
+closer reading changed the estimate: the calls are held only while the token is
+checked (one digest), not for the ten seconds a channel may wait for its `Hello`,
+since the first message must be `Hello` and anything else ends the channel. The bound
+was still 64 MiB a channel for that moment.
+
+**Done.** The early calls together may come to at most one message's worth (1 MiB of
+characters); one more closes the channel with a policy violation
+(`runtime/src/client/client-channel.ts`). Test: `evals/test/server-channel.test.ts`.
+
+**Not done, for the owner.** The HTTP routes still have no limit on connections.
+
+#### C1.3. The vendors' SDKs read variables of their own (low, open)
+
+Both SDKs read variables when a client is made: custom headers
+(`ANTHROPIC_CUSTOM_HEADERS`, `OPENAI_CUSTOM_HEADERS`), organisation and project ids
+(`OPENAI_ORG_ID`, `OPENAI_PROJECT_ID`), a log level, and others. The adapters pass
+the key placeholder and the proxy's address explicitly, so neither a key nor a base
+address is taken from the environment. On Node the SDKs read the whole environment
+of the process, so a header set in the operator's shell is added to every model
+request, outside the configuration's egress bindings, and `fwa policy` does not show
+it. On Deno the environment guard makes every variable the launcher did not grant
+read as unset. A fix is to clear these variables before the SDK is made, or to pass
+each such option explicitly; it is open because it changes `open-session.ts`, which
+other work is changing at the same time.
+
+#### C1.4. The sandbox's socket buffers a line without limit (low, open)
+
+The sandbox's process and the session read the socket a line at a time, and a line
+is gathered until its newline, with no limit. Only the sandbox's user can connect, so
+this is that user's own processes filling one of their own; noted, not fixed.
+
+### Claims tried and not broken
+
+- **The Deno environment guard only narrows.** It replaces `Deno.env.get` with a
+  function that returns a variable only when reading it was granted, and asks the
+  permission model each time. It adds no grant. `Deno.env.toObject` is not patched,
+  and fails loudly without a grant to read every variable, as it should.
+- **The shared realm is one trust domain, by design (D15).** Sessions in one sandbox
+  share a realm and its workspace; one session's programs can read what another's
+  wrote. The `directory` a session states when it joins is not proven, but only the
+  sandbox's user can connect, and that user can open any session directory anyway.
+- **The Node sandbox process runs without the permission model.** It is the user's
+  own process, like the session; the realm it starts is confined as a session's
+  realm is, and refuses to start otherwise (S6). `fwa sandbox verify` checks this on
+  the host where it is deployed.
+- **The realm's confinement, as deployed.** `fwa sandbox verify` (30.7) starts a realm
+  from a configuration's own realm settings and tries, from inside it, the network
+  (HTTPS, a connection, listening, a name lookup, a worker's request), a process, the
+  configuration file, the repository beyond the realm's code, the filesystem's root,
+  a file outside its directory, the environment, the secret variables and code from
+  text. Each was refused by the permission model on Node and on Deno. With the
+  confinement weakened in a test, the checks it no longer held failed.
+
+### Checks run (third pass)
+
+Listed with the work's own checks in the report of the branch; each fix above has
+its regression test, and the full suites were run after them.
+

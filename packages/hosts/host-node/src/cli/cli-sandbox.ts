@@ -3,7 +3,8 @@
 // --sandboxes <directory>` on `run`, `chat` and `serve`; without them it has a
 // sandbox of its own, as it always had.
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
@@ -15,6 +16,9 @@ import type { SandboxStatus } from '../sandbox/sandbox-protocol.ts';
 import { openSandboxRecords } from '../sandbox/sandbox-records.ts';
 import { SANDBOX_USAGE, parsedArguments } from './usage.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
+import { sandboxPlaceProblem } from '../sandbox/sandbox-ownership.ts';
+import { renderChecks, verifyContainment } from '../sandbox/sandbox-verify.ts';
+import { readPolicyConfig } from './cli-policy.ts';
 
 function print(line: string): void {
   process.stdout.write(`${line}\n`);
@@ -46,10 +50,30 @@ export async function sandboxCommand(host: RuntimeHost, args: readonly string[])
   const [command, name, ...extra] = positionals;
   const sandboxes = values.sandboxes;
   if (command === undefined) return refuse('no command was given');
-  if (!['create', 'start', 'stop', 'status', 'list'].includes(command)) return refuse(`there is no command "${command}"`);
+  if (!['create', 'start', 'stop', 'status', 'list', 'verify'].includes(command)) return refuse(`there is no command "${command}"`);
   if (sandboxes === undefined) return refuse(`\`${command}\` needs --sandboxes <directory>`);
   if (extra.length > 0) return refuse(`\`${command}\` takes one sandbox's name; it was given "${[name, ...extra].join(' ')}"`);
-  if (values.config !== undefined && command !== 'create') return refuse('--config is an option of `create` only');
+  if (values.config !== undefined && command !== 'create' && command !== 'verify') return refuse('--config is an option of `create` and `verify` only');
+
+  if (command === 'verify') {
+    if (name !== undefined) return refuse(`\`verify\` takes no name; it was given "${name}"`);
+    if (values.config === undefined) return refuse('`verify` needs --config <file>, the configuration sessions are opened with');
+    const configFile = resolve(values.config);
+    const config = readPolicyConfig(configFile);
+    // Its realm is made in the directory of sandboxes, under a name no sandbox can have, and removed after.
+    mkdirSync(resolve(sandboxes), { recursive: true, mode: 0o700 });
+    const scratch = mkdtempSync(join(resolve(sandboxes), '.verify-'));
+    try {
+      const checks = verifyContainment(host, config, configFile, scratch);
+      print(`# containment of a realm on ${host.name}, started with the realm settings of ${values.config}`);
+      for (const line of renderChecks(checks)) print(line);
+      const failed = checks.filter((check) => !check.passed).length;
+      print(failed === 0 ? `# every check passed (${checks.length})` : `# ${failed} of ${checks.length} checks failed`);
+      return failed === 0 ? 0 : 1;
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
 
   if (command === 'list') {
     if (name !== undefined) return refuse(`\`list\` takes no name; it was given "${name}"`);
@@ -62,6 +86,12 @@ export async function sandboxCommand(host: RuntimeHost, args: readonly string[])
       if (sandboxNameProblem(entry).kind === 'Some') continue;
       const paths = namedSandboxPaths({ sandboxes, name: entry });
       if (!existsSync(paths.records)) continue;
+      // Its socket is not asked: what answers there is another user's, or could be (C1).
+      const unsafe = sandboxPlaceProblem(sandboxes, paths.directory);
+      if (unsafe.kind === 'Some') {
+        print(`${entry}\tnot asked: ${unsafe.value}`);
+        continue;
+      }
       const status = await sandboxStatus(paths, 2_000);
       if (status === undefined) {
         const records = openSandboxRecords(paths.records);
@@ -79,6 +109,12 @@ export async function sandboxCommand(host: RuntimeHost, args: readonly string[])
   if (problem.kind === 'Some') return refuse(problem.value);
   const sandbox = { sandboxes, name };
   const paths = namedSandboxPaths(sandbox);
+  // C1: nothing in a sandbox's directory is believed, and nothing is sent to its socket, unless the directory is this user's alone.
+  const unsafe = sandboxPlaceProblem(sandboxes, paths.directory);
+  if (unsafe.kind === 'Some') {
+    process.stderr.write(`fwa sandbox: ${unsafe.value}\n`);
+    return 1;
+  }
   // A process that holds the sandbox's lock and does not answer on its socket: neither running as it should, nor gone.
   const notAnswering = (): number => {
     process.stderr.write(`sandbox "${name}" has a process that does not answer on ${paths.socket}: it holds ${paths.lock}. Look in ${paths.log}; ending that process lets the sandbox be started again\n`);

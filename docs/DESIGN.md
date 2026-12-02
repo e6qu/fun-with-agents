@@ -1156,6 +1156,25 @@ stripping types). The code runs in QuickJS inside the workspace and sees a gener
   (its directory is mode 0700 and the socket 0600). Its realm is started and
   confined exactly as a session's own. Inside the sandbox its sessions are one trust
   domain (D15).
+- Who made a named sandbox is checked, not assumed: before a session joins, a command
+  asks or the process serves, the sandbox's directory must be a directory (not a
+  link), owned by this user and closed to every other; the directory of sandboxes
+  must be this user's or root's, and not writable by others unless it is sticky.
+  Otherwise another user could make the directory first and answer on its socket
+  (C1 of the security review).
+- `fwa sandbox verify` (30.7) runs the realm's confinement as it is deployed: a realm
+  started from a configuration's own settings tries what it must not do, and each
+  check passes only when the permission model refused it.
+- `git_push` moves only a branch that a push from the same fetched directory created.
+  The egress rules cannot tell creating a branch from moving the default one, since
+  git sends every ref update in one request, so the tool keeps the list (L1).
+- The scan of outbound requests for secret values (E6) is a last check against a
+  mistake, not a boundary: it knows three encodings, and a value split or encoded
+  otherwise passes it. What keeps a secret in is that no path gives one to the model,
+  the log or the realm (L2).
+- `docs/CONTAINMENT.md` says, for an operator, what runs in the realm, what cannot
+  leave it, where the secrets are, what a configuration must say, and what is not
+  protected.
 
 The browser, as built:
 
@@ -2001,6 +2020,8 @@ the submission gate.
     against the task, at the judging model's prices, and its reply is in the task's
     log as `judge_message`. After a restart an unanswered judge call is made again
     under the same idempotency key.
+- The same checks, written the same way, are a root goal's (30.4): they run when the
+  root's turn ends, and a failure is told to the root's model instead of to a parent.
 - **Provenance (MA13).** A result is `Verified` (naming the checks that passed) or
   `Unverified`. Economy-tier results with no executable check are `Unverified`, even
   when a judge passed them. The lead's context shows which is which, and facts
@@ -2457,7 +2478,8 @@ in its reply. It never needs an answer in order to be allowed to act.
 
 There is no permission mode, approval mode or "auto" mode, and none will be added
 (Y1, D50): the agent always runs without asking. The grants above are what the user
-controls, and `fwa policy` prints them (30.7).
+controls, and `fwa policy` prints them (30.7). `fwa sandbox verify` checks, on the
+host where it runs, that the realm is contained as section 11 says.
 
 ### 25.2 Sandbox parameters (L1 to L6)
 
@@ -3275,11 +3297,36 @@ pi as a model provider is not built: models come only from the Claude and OpenAI
   ends with checks failing, the session starts another turn with the failures, within
   its bounds; it stops when the checks and the judge pass or a bound is reached.
 
+As built:
+
+- A goal is an objective and one or more acceptance checks, written as a brief's are
+  (20.7), and is sent as a `UserGoal` message in place of a prompt. It is recorded as
+  `goal_set` and lasts for that one turn.
+- When the model gives its final answer, the executable checks run read-only against
+  the session's layer, then the judged ones, as for a task (MA12); the judge is shown
+  the goal's objective. While one fails, `goal_unmet` records the failures, the model
+  is told them, and the same turn goes on. It ends when every check passes or a run
+  bound stops it.
+- Only the root has a goal. A goal whose executable check needs a tool the root's
+  role may not use is refused before any turn opens, as a brief would be at spawn.
+- `fwa run --goal <file>` reads the checks from the file and makes the prompt the
+  objective.
+
 ### 30.5 Unattended runs
 
 - `run --json-schema <file>` asks for a final answer that conforms to the schema; an
   answer that does not is a failed run.
 - Each stop reason has its own exit code, documented in the usage.
+
+As built: the schema is read and parsed before the session opens, and the model is
+asked for one JSON value conforming to it. The final answer goes to standard output
+and what the agent says before it to standard error. An answer that is not JSON, or
+does not conform, exits 11. The stop reasons exit 0 (completed), 3 (failed), 4 (a
+bound reached), 5 (a loop), 6 (a hook failed), 7 (stopped), 8 (cancelled), 9 (a core
+fault) and 10 (recovery failed); 1 is kept for a refused prompt or goal or a session
+that could not open, 2 for a usage error, and 130 for a second Ctrl-C. The table is
+`RUN_EXIT_CODES`, typed against the closed set of stop reasons, so a new reason
+cannot be added without a code.
 
 ### 30.6 Chat
 
@@ -3296,6 +3343,27 @@ notification) when a turn ends.
   a pure function of the configuration, and its summary heads `chat` and `serve`.
 - Every denial names the rule or the missing grant (`describeDenial`).
 - `fwa sandbox verify` runs the containment checks against the deployed configuration.
+
+As built:
+
+- `fwa sandbox verify --sandboxes <directory> --config <file>` starts a realm in a
+  scratch directory inside the directory of sandboxes, with the configuration's
+  realm settings and the flags a session uses, and runs a probe in it in place of the
+  realm's code. The probe must be able to read and write its own directory, and must
+  not: make an HTTPS request, open a connection, listen, look up a name, have a
+  worker reach the network, start a process, read the configuration or the
+  repository beyond its code, list the filesystem, write outside its directory, see
+  any environment variable or a secret's, or make code from text. A check passes only
+  when the permission model refused: a failure for another reason (no network here, no
+  such file) is reported as a failed check. Then the realm itself is started as a
+  session starts it and must be ready, and started without its confinement and must
+  refuse (S6). The scratch directory is removed; the command exits 1 if any check
+  failed.
+- It takes `--sandboxes` as well as the configuration because on Deno the launcher
+  must grant the scratch directory, and the directory of sandboxes is already one it
+  grants.
+- The command line and the web view name, for each denial, the rule or the missing
+  grant, egress denials included.
 
 ## 31. Observability (OB1 to OB6, D55)
 

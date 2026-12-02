@@ -1,5 +1,6 @@
 export * from './session/runner.ts';
 export * from './config/config.ts';
+export * from './config/policy-report.ts';
 export * from './decisions/systemone.ts';
 export * from './decisions/ask.ts';
 export * from './session/session.ts';

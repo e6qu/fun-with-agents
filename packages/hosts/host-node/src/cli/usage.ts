@@ -3,10 +3,29 @@
 // that code.
 
 import { err, ok } from '@fwa/core';
-import type { Result } from '@fwa/core';
+import type { Result, StopReason } from '@fwa/core';
+
+/** The exit code of \`fwa run\` for each reason a session stops (30.5). */
+export const RUN_EXIT_CODES = {
+  Completed: 0,
+  Failed: 3,
+  LimitReached: 4,
+  LoopDetected: 5,
+  HookFailed: 6,
+  UserStopped: 7,
+  Cancelled: 8,
+  CoreFault: 9,
+  RecoveryFailed: 10,
+} as const satisfies Record<StopReason['kind'], number>;
+
+/** The exit code of a run whose final answer does not conform to its --json-schema. */
+export const NONCONFORMING_ANSWER = 11;
+/** The exit code of a run the user ended with a second Ctrl-C. */
+export const INTERRUPTED = 130;
 
 export const USAGE = `usage:
-  fwa run  --config <file> --dir <session directory> "<prompt>"
+  fwa run  --config <file> --dir <session directory> [--goal <file>]
+           [--json-schema <file>] "<prompt>"
   fwa chat --config <file> --dir <session directory>
   fwa log  --config <file> --dir <session directory>
   fwa record  --config <file> --dir <session directory> '<record as JSON>'
@@ -27,6 +46,24 @@ turn that is running; a second one ends the process (the session resumes where
 it was when it is opened again). In \`chat\`, Ctrl-C at the prompt ends the chat,
 and a line \`/name args\` sends the prompt template \`name\` (promptTemplates); \`//\` at the start sends one \`/\` as text.
 
+\`run --goal <file>\` makes the prompt a goal (section 30.4 of the design): when
+the agent finishes, the acceptance checks in the file run against the
+workspace, and while one fails the agent is told which and keeps working, until
+every check passes or a bound stops it. The file holds the checks, written as a
+brief's are:
+  {"acceptance":[{"kind":"Executable","name":"","language":"Python|JavaScript","code":""},
+                 {"kind":"ModelJudged","name":"","criterion":""}]}
+\`run --json-schema <file>\` asks for a final answer that is one JSON value
+conforming to the schema in the file; the answer goes to standard output, and
+what the agent says before it goes to standard error.
+
+\`run\` exits with ${RUN_EXIT_CODES.Completed} when the turn completed, ${RUN_EXIT_CODES.Failed} when it failed, ${RUN_EXIT_CODES.LimitReached} when a bound
+was reached, ${RUN_EXIT_CODES.LoopDetected} when a loop was detected, ${RUN_EXIT_CODES.HookFailed} when a hook failed, ${RUN_EXIT_CODES.UserStopped} when it was stopped,
+${RUN_EXIT_CODES.Cancelled} when it was cancelled, ${RUN_EXIT_CODES.CoreFault} when the core faulted, ${RUN_EXIT_CODES.RecoveryFailed} when the session could not be
+recovered, ${NONCONFORMING_ANSWER} when the final answer does not conform to --json-schema,
+1 when the session refused the prompt or the goal or could not be opened, 2 on
+a usage error, and ${INTERRUPTED} when a second Ctrl-C ended it.
+
 \`log\`, \`records\` and \`decisions\` only read the session's store: they start
 nothing, resume nothing, join no sandbox, and can be run while another process
 has the session open. A directory that holds no session is refused.
@@ -41,7 +78,7 @@ the agent is never instructed by one.
 (section 27 of the design): how often each decision point was asked, what was
 decided, what it cost, and how shadow answers compare with the judge's.
 
-Every option is required. Secrets are read from the environment variables the
+Every option is required, apart from those in brackets and --trace. Secrets are read from the environment variables the
 configuration names, by the egress proxy alone.`;
 
 export const SERVE_USAGE = `also:
@@ -65,6 +102,16 @@ the app origin the file names and no other, and every call must present the
 token read from the environment variable named. The egress rules and the
 secrets are this process's own; a caller cannot send any.`;
 
+// The usage of `fwa policy` (30.7).
+export const POLICY_USAGE = `what a configuration allows:
+  fwa policy --config <file>
+
+\`policy\` prints, for each role of the configuration, its tools, its path rules,
+what a role it may start is given, where its requests may go, which secret the
+egress proxy attaches to which host (by id), and the bounds. The agent never
+asks before it acts, so these grants are the whole of what it may do outside
+its sandbox. It reads the file and nothing else.`;
+
 // The usage of `fwa sandbox` (section 28).
 export const SANDBOX_USAGE = `named sandboxes (sessions allocated to one share its working tree):
   fwa sandbox create <name> --sandboxes <directory> --config <file>
@@ -72,6 +119,7 @@ export const SANDBOX_USAGE = `named sandboxes (sessions allocated to one share i
   fwa sandbox stop   <name> --sandboxes <directory>
   fwa sandbox status <name> --sandboxes <directory>
   fwa sandbox list          --sandboxes <directory>
+  fwa sandbox verify        --sandboxes <directory> --config <file>
   fwa sandbox help
 
 \`create\` makes the sandbox with the realm settings in the file (processKillGraceMs,
@@ -79,6 +127,14 @@ filesystem, workingDirectory, and no other section) and starts its process; \`st
 \`stop\` kills its realm and ends its process. Give \`run\`, \`chat\`, \`serve\`
 and \`record\` --sandbox <name> --sandboxes <directory> to put a session in it;
 without them a session has a sandbox of its own.
+\`verify\` starts a realm on this host exactly as a session opened with the
+configuration file starts its own, with a probe in place of the realm's code,
+and reports each containment check: no network, no process, no file outside its
+directory (the configuration and this repository included), no environment and
+no secret, no code made from text, and a refusal to start when not confined. A
+check passes only when the permission model refused the attempt. It exits 0
+when every check passed and 1 otherwise. Its realm is made in the directory of
+sandboxes and removed.
 A sandbox's name is 1 to 64 letters, digits, ".", "_" or "-", starting with a
 letter or digit.`;
 

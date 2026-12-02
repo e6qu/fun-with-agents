@@ -2,7 +2,7 @@
 // record a fetched directory keeps. Both are read back from places a sandbox
 // can write to, so they are parsed like any other input (19.2).
 
-import { brandedText, bytes, fields, integer, list, oneOf, optional, string, tagged, wire } from '@fwa/codec';
+import { boolean, brandedText, bytes, fields, integer, list, oneOf, optional, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { ObjectId } from '../objects/objects.ts';
 import type { Identity, ObjectType } from '../objects/objects.ts';
@@ -26,7 +26,7 @@ const treeFile: Codec<TreeFile> = tagged<TreeFile, 'kind'>('kind', {
 
 const snapshot: Codec<Snapshot> = fields<Snapshot>({ commit: objectIdCodec, tree: objectIdCodec, files: list(treeFile), trees: list(objectIdCodec) });
 
-const pendingPush: Codec<PendingPush> = fields<PendingPush>({ branch: string, message: string, author: identityCodec, seconds: integer, snapshot });
+const pendingPush: Codec<PendingPush> = fields<PendingPush>({ branch: string, message: string, author: identityCodec, seconds: integer, snapshot, creates: boolean });
 
 export const originRecordCodec: Codec<OriginRecord> = fields<OriginRecord>({
   directory: wire.workspacePath,
@@ -34,6 +34,7 @@ export const originRecordCodec: Codec<OriginRecord> = fields<OriginRecord>({
   ref: gitRefCodec,
   base: snapshot,
   pending: optional(pendingPush),
+  created: list(string),
 });
 
 const packLimits: Codec<PackLimits> = fields<PackLimits>({ maxObjectBytes: integer, maxUnpackedBytes: integer, maxDeltaDepth: integer });
@@ -76,6 +77,7 @@ const realmFailure: Codec<RealmFailure> = tagged<RealmFailure, 'kind'>('kind', {
   NotFetched: { directory: wire.workspacePath },
   RecordUnreadable: { detail: string },
   NonFastForward: { branch: string, remoteAt: objectIdCodec, base: objectIdCodec },
+  BranchNotCreatedHere: { branch: string, remoteAt: objectIdCodec },
   NothingToCommit: {},
   SubmoduleChanged: { path: string },
   UnsafePath: { path: string, reason: string },

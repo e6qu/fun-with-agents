@@ -2,7 +2,7 @@
 // state is the fold of `apply` over it (D6).
 
 import type { ActorId, EffectId, EventSeq, ExecutionId, HookName, LayerId, Millis, RoleName, Sha256, WorkspacePath } from '../base/brand.ts';
-import type { BudgetShare } from '../delegation/brief.ts';
+import type { BudgetShare, Goal } from '../delegation/brief.ts';
 import type { EgressRecord } from '../domain/egress.ts';
 import type { DecisionFailure, DecisionRecord } from '../control/decisions.ts';
 import type { EgressHookEvent, HookAnswer, HookEvent, HookRef, StopKind } from '../control/hooks.ts';
@@ -12,6 +12,7 @@ import type { Payload } from '../base/payload.ts';
 import type { Denial } from '../control/policy-types.ts';
 import type { CallRef, EffectFailure, MailBody, MessageKind, Priority } from './protocol.ts';
 import type { AgentState } from './state.ts';
+import type { NonEmptyArray } from '../base/result.ts';
 import type { TodoItem, ToolInvocation } from '../domain/tools.ts';
 import type { FileChange } from '../domain/workspace.ts';
 import type { SkillTools } from '../domain/project.ts';
@@ -95,6 +96,10 @@ interface EventBase {
 
 export type AgentEventBody =
   | { readonly kind: 'user_message'; readonly text: string; readonly priority: Priority }
+  /** The user gave the root session a goal (30.4); the user message that follows opens its turn. */
+  | { readonly kind: 'goal_set'; readonly goal: Goal }
+  /** The goal's checks ran at the end of a round and some failed: the turn goes on, and the model is told which (30.4). */
+  | { readonly kind: 'goal_unmet'; readonly failed: NonEmptyArray<string> }
   | {
       readonly kind: 'model_call';
       readonly effect: EffectId;

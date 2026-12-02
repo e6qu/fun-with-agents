@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { none } from '@fwa/core';
@@ -27,7 +27,7 @@ const environment = { ANTHROPIC_API_KEY: 'sk-test-not-a-key', NO_COLOR: '1' };
 function access(sessionDirectory: string): ReturnType<typeof denoAgentAccess> {
   const config = parseConfig(readFileSync(configFile, 'utf8'), nodeToolRegistry().descriptors);
   assert.ok(config.ok);
-  return denoAgentAccess(config.value, configFile, sessionDirectory, none, none);
+  return denoAgentAccess(config.value, configFile, [], sessionDirectory, none, none);
 }
 
 /** Starts the command line as the launcher does, but with no host to connect to. */
@@ -51,6 +51,20 @@ test('the agent on Deno is given only its files, its secrets\' variables, its eg
   ]);
 });
 
+test('30.4, 30.5: `run`\'s goal and schema files are read as well, and nothing else is added', () => {
+  const directory = join(tempDirectory('flags-files'), 'session');
+  const config = parseConfig(readFileSync(configFile, 'utf8'), nodeToolRegistry().descriptors);
+  assert.ok(config.ok);
+  const files = ['goal.json', 'schema.json'];
+  const granted = denoAgentPermissions(denoAgentAccess(config.value, configFile, files, directory, none, none));
+  const plain = denoAgentPermissions(access(directory));
+  assert.deepEqual(
+    granted.filter((flag) => !flag.startsWith('--allow-read=')),
+    plain.filter((flag) => !flag.startsWith('--allow-read=')),
+  );
+  assert.ok(granted.includes(`--allow-read=${repoRoot},${configFile},${files.map((file) => resolve(file)).join(',')},${directory}`), granted.join(' '));
+});
+
 test('run, chat and log work on Deno with the agent\'s permissions, and a host that was not granted cannot be reached', () => {
   const directory = join(tempDirectory('cli'), 'session');
   const ran = offline(directory, ['run', 'Say hello.'], '');
@@ -58,7 +72,7 @@ test('run, chat and log work on Deno with the agent\'s permissions, and a host t
   // (Until 2026-12-01 the SDK failed earlier, on an environment variable Deno did not grant; now the request is made and refused.)
   // The failure says why: the proxy's reason, not only the SDK's "Connection error.".
   assert.match(ran.stderr, /! error: ModelFailed \(0 egress failed: Requires net access to "api\.anthropic\.com:443".*\)\n! stopped: Failed \(the model call failed: ProviderError\)/);
-  assert.equal(ran.status, 1, ran.stderr);
+  assert.equal(ran.status, 3, `30.5: a run that stopped Failed exits 3: ${ran.stderr}`);
   assert.ok(existsSync(join(directory, 'workspace', 'workspace.sqlite')), 'the realm created the workspace database');
 
   const logged = offline(directory, ['log'], '');

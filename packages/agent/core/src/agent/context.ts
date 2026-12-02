@@ -15,6 +15,7 @@ import type {
   ToolResultItem,
 } from './model.ts';
 import type { AgentParameters } from '../domain/params.ts';
+import type { Goal } from '../delegation/brief.ts';
 import { memoryIndexPath, planFilePath } from '../domain/params.ts';
 import { utf8Decode } from '../base/bytes.ts';
 import { textPayload } from '../base/payload.ts';
@@ -261,6 +262,12 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
       case 'sandbox_notice':
         items.push({ kind: 'Note', text: `[sandbox] ${event.text}` });
         break;
+      case 'goal_set':
+        items.push({ kind: 'Note', text: renderGoal(event.goal) });
+        break;
+      case 'goal_unmet':
+        items.push({ kind: 'Note', text: `[goal] Not met yet. These acceptance checks failed: ${event.failed.join('; ')}. Keep working: the turn ends when every check passes, or when a bound stops it.` });
+        break;
       case 'egress_hook':
         // H2: what an egress hook adds after a request is placed in the agent's next turn; a denial reaches it through the tool's result.
         if (event.answer.kind === 'Verdict' && event.answer.verdict.kind === 'AddContext') {
@@ -338,4 +345,10 @@ export function assistantText(message: AssistantMessage): string {
     .map((part) => (part.kind === 'Text' ? part.text : ''))
     .filter((text) => text !== '')
     .join('\n');
+}
+
+/** What the model is told of a goal (30.4): the turn it opens ends only when these checks pass. */
+function renderGoal(goal: Goal): string {
+  const checks = goal.acceptance.map((check) => (check.kind === 'Executable' ? `- "${check.name}": a program run with ${check.tool}, which must succeed` : `- "${check.name}": judged by another model: ${check.criterion}`));
+  return ['[goal] This turn has a goal. When you finish, these acceptance checks run against the workspace; if any fails you are told why and the turn goes on.', ...checks].join('\n');
 }

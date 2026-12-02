@@ -66,6 +66,8 @@ export interface PendingPush {
   /** The commit's time, in seconds since the Unix epoch: with the rest, it gives the same commit again. */
   readonly seconds: number;
   readonly snapshot: Snapshot;
+  /** The branch did not exist when the push was prepared: if it arrives, this directory created the branch. */
+  readonly creates: boolean;
 }
 
 /** What is recorded for a fetched directory: where it came from and what the remote has. */
@@ -77,6 +79,8 @@ export interface OriginRecord {
   /** The commit the directory was fetched at, or the last one pushed from it. */
   readonly base: Snapshot;
   readonly pending: Option<PendingPush>;
+  /** The branches a push from this directory created. Only these are ever moved (SECURITY-REVIEW L1). */
+  readonly created: readonly string[];
 }
 
 // --- requests to the realm ------------------------------------------------------------
@@ -155,6 +159,8 @@ export type RealmFailure =
   | { readonly kind: 'RecordUnreadable'; readonly detail: string }
   /** The branch is somewhere other than the commit the directory is based on. Nothing is ever forced. */
   | { readonly kind: 'NonFastForward'; readonly branch: string; readonly remoteAt: ObjectId; readonly base: ObjectId }
+  /** The branch exists and no push from this directory created it. A branch someone else made is never moved. */
+  | { readonly kind: 'BranchNotCreatedHere'; readonly branch: string; readonly remoteAt: ObjectId }
   | { readonly kind: 'NothingToCommit' }
   | { readonly kind: 'SubmoduleChanged'; readonly path: string }
   | { readonly kind: 'UnsafePath'; readonly path: string; readonly reason: string }
@@ -202,6 +208,8 @@ export function describeRealmFailure(failure: RealmFailure): string {
       return `the record of where the directory came from cannot be read: ${failure.detail}`;
     case 'NonFastForward':
       return `the branch ${failure.branch} is at ${failure.remoteAt} on the remote, and this directory is based on ${failure.base}; pushing would not be a fast-forward, and nothing is ever forced`;
+    case 'BranchNotCreatedHere':
+      return `the branch ${failure.branch} exists on the remote (at ${failure.remoteAt}) and no push from this directory created it; git_push moves only a branch it created, so push to a new branch name`;
     case 'NothingToCommit':
       return 'the directory holds exactly what the commit it is based on holds';
     case 'SubmoduleChanged':
@@ -221,9 +229,19 @@ export function describeRealmFailure(failure: RealmFailure): string {
 
 export type PushPlan =
   /** The remote already has what the directory holds: the pending push is now known to have arrived, and `base` is its commit. */
-  | { readonly kind: 'AlreadyPushed'; readonly base: Snapshot }
-  /** Make a commit on `parent`; `expected` is the old value to send for the branch. `reuse` is the commit made for this same push before. */
-  | { readonly kind: 'Commit'; readonly parent: Snapshot; readonly expected: Option<ObjectId>; readonly reuse: Option<PendingPush> };
+  | { readonly kind: 'AlreadyPushed'; readonly base: Snapshot; readonly created: readonly string[] }
+  /**
+   * Make a commit on `parent`; `expected` is the old value to send for the
+   * branch, none when the push creates it. `reuse` is the commit made for this
+   * same push before. `created` counts a pending push that is now known to have
+   * arrived.
+   */
+  | { readonly kind: 'Commit'; readonly parent: Snapshot; readonly expected: Option<ObjectId>; readonly reuse: Option<PendingPush>; readonly created: readonly string[] };
+
+/** The branches a directory has created once `pending` is known to have arrived. */
+export function createdAfter(record: OriginRecord, pending: PendingPush): readonly string[] {
+  return pending.creates && !record.created.includes(pending.branch) ? [...record.created, pending.branch] : record.created;
+}
 
 function sameIdentity(a: Identity, b: Identity): boolean {
   return a.name === b.name && a.email === b.email;
@@ -233,7 +251,11 @@ function sameIdentity(a: Identity, b: Identity): boolean {
  * Decides what a push does, from where the remote's branch is and what the
  * directory holds now. The update it allows is a fast-forward by construction:
  * the branch is absent, or it is exactly at the commit the new one is made on.
- * There is no way to ask for anything else.
+ * There is no way to ask for anything else. A branch that exists is moved only
+ * if a push from this directory created it (SECURITY-REVIEW L1): git's HTTP
+ * protocol sends every ref update in one request, so the egress rules cannot
+ * tell creating a branch from moving `main`, and this is where they are told
+ * apart.
  *
  * A push whose answer was lost left a pending commit. If the branch is now at
  * that commit, the push arrived, and the commit becomes the base. If it is
@@ -247,11 +269,15 @@ export function planPush(
   const pending = record.pending;
   const arrived = pending.kind === 'Some' && pending.value.branch === push.branch && push.remoteBranch.kind === 'Some' && push.remoteBranch.value === pending.value.snapshot.commit;
   const base = arrived ? pending.value.snapshot : record.base;
+  const created = arrived ? createdAfter(record, pending.value) : record.created;
+  if (push.remoteBranch.kind === 'Some' && !created.includes(push.branch)) {
+    return err({ kind: 'BranchNotCreatedHere', branch: push.branch, remoteAt: push.remoteBranch.value });
+  }
   if (push.remoteBranch.kind === 'Some' && push.remoteBranch.value !== base.commit) {
     return err({ kind: 'NonFastForward', branch: push.branch, remoteAt: push.remoteBranch.value, base: base.commit });
   }
   if (push.tree === base.tree) {
-    return arrived ? ok({ kind: 'AlreadyPushed', base }) : err({ kind: 'NothingToCommit' });
+    return arrived ? ok({ kind: 'AlreadyPushed', base, created }) : err({ kind: 'NothingToCommit' });
   }
   const same =
     !arrived &&
@@ -260,5 +286,5 @@ export function planPush(
     pending.value.message === push.message &&
     sameIdentity(pending.value.author, push.author) &&
     pending.value.snapshot.tree === push.tree;
-  return ok({ kind: 'Commit', parent: base, expected: push.remoteBranch, reuse: same ? pending : none });
+  return ok({ kind: 'Commit', parent: base, expected: push.remoteBranch, reuse: same ? pending : none, created });
 }

@@ -20,6 +20,7 @@ import type { EntryInfo, FsError, LayerId, Sha256, SyncFs } from '@fwa/core';
 import { encodeJsonBytes, parseJsonBytes } from '@fwa/codec';
 import {
   commitMessage,
+  createdAfter,
   encodeCommit,
   encodeTree,
   identityProblem,
@@ -248,7 +249,7 @@ function checkout(fs: GitFs, request: Extract<GitRequest, { kind: 'Checkout' }>)
   }
   for (const submodule of submodules) recorded.push({ kind: 'Submodule', path: submodule.relative, id: submodule.id });
   const base: Snapshot = { commit: request.commit, tree: planned.value.tree, files: recorded, trees: planned.value.trees };
-  const written = writeRecord(view, { directory, remote: request.remote, ref: request.ref, base, pending: none });
+  const written = writeRecord(view, { directory, remote: request.remote, ref: request.ref, base, pending: none, created: [] });
   if (!written.ok) return undo(written.failure);
   fs.commit();
   return {
@@ -378,7 +379,7 @@ function prepare(fs: GitFs, request: Extract<GitRequest, { kind: 'Prepare' }>): 
   if (!planned.ok) return failed(planned.error);
 
   if (planned.value.kind === 'AlreadyPushed') {
-    const settled = writeRecord(view, { ...record.value, base: planned.value.base, pending: none });
+    const settled = writeRecord(view, { ...record.value, base: planned.value.base, pending: none, created: planned.value.created });
     if (!settled.ok) return failed(settled.failure);
     fs.commit();
     return { kind: 'AlreadyPushed', commit: planned.value.base.commit };
@@ -413,7 +414,8 @@ function prepare(fs: GitFs, request: Extract<GitRequest, { kind: 'Prepare' }>): 
 
   const snapshot: Snapshot = { commit, tree: built.value.tree, files: built.value.files, trees: [...built.value.trees.keys()] };
   // Durable before anything is sent: if the answer to the push is lost, this is how the next try knows the commit.
-  const noted = writeRecord(view, { ...record.value, base: parent, pending: some({ branch: request.branch, message: message.value, author: request.author, seconds, snapshot }) });
+  const creates = planned.value.expected.kind === 'None';
+  const noted = writeRecord(view, { ...record.value, base: parent, created: planned.value.created, pending: some({ branch: request.branch, message: message.value, author: request.author, seconds, snapshot, creates }) });
   if (!noted.ok) return failed(noted.failure);
   fs.commit();
   return { kind: 'Prepared', commit, expected: planned.value.expected, pack: pack.finish(), objects };
@@ -425,7 +427,7 @@ function settle(fs: GitFs, request: Extract<GitRequest, { kind: 'Settle' }>): Gi
   if (!record.ok) return failed(record.failure);
   const pending = record.value.pending;
   if (pending.kind === 'Some' && pending.value.snapshot.commit === request.commit) {
-    const written = writeRecord(view, { ...record.value, base: pending.value.snapshot, pending: none });
+    const written = writeRecord(view, { ...record.value, base: pending.value.snapshot, pending: none, created: createdAfter(record.value, pending.value) });
     if (!written.ok) return failed(written.failure);
     fs.commit();
     return { kind: 'Settled' };

@@ -37,6 +37,9 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/agent/core/src/control/policy.ts', covers: 'policy', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/core/src/control/policy-types.ts', covers: 'policy', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/core/src/domain/extensions.ts', covers: 'policy', agent: 'NeedsOwner' },
+  // What `fwa policy` shows the owner a configuration grants (Y2, 30.7): a change that hid a grant would hide it from the one person who decides.
+  { pattern: 'packages/agent/runtime/src/config/policy-report.ts', covers: 'policy', agent: 'NeedsOwner' },
+  { pattern: 'packages/hosts/host-node/src/cli/cli-policy.ts', covers: 'policy', agent: 'NeedsOwner' },
   // Containment: the sandbox and everything that runs untrusted code.
   { pattern: 'packages/sandbox/workspace-core/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/sandbox/workspace-host/**', covers: 'containment', agent: 'NeedsOwner' },
