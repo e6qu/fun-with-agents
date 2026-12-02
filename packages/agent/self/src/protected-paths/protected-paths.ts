@@ -33,10 +33,16 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/hosts/host-node/src/session/assemble-session.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/runtime/src/realm/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/cli/cli-relay.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  // `fwa mcp serve` (29.4): which role's tools another agent is given, and the bridge that puts each of its calls through that role's policy.
+  { pattern: 'packages/hosts/host-node/src/cli/cli-mcp.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  { pattern: 'packages/hosts/host-node/src/mcp/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
   // Policy.
   { pattern: 'packages/agent/core/src/control/policy.ts', covers: 'policy', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/core/src/control/policy-types.ts', covers: 'policy', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/core/src/domain/extensions.ts', covers: 'policy', agent: 'NeedsOwner' },
+  // What `fwa policy` shows the owner a configuration grants (Y2, 30.7): a change that hid a grant would hide it from the one person who decides.
+  { pattern: 'packages/agent/runtime/src/config/policy-report.ts', covers: 'policy', agent: 'NeedsOwner' },
+  { pattern: 'packages/hosts/host-node/src/cli/cli-policy.ts', covers: 'policy', agent: 'NeedsOwner' },
   // Containment: the sandbox and everything that runs untrusted code.
   { pattern: 'packages/sandbox/workspace-core/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/sandbox/workspace-host/**', covers: 'containment', agent: 'NeedsOwner' },
@@ -72,6 +78,9 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/agent/core/src/control/decisions.ts', covers: 'hooks', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/core/src/control/decision-state.ts', covers: 'hooks', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/runtime/src/decisions/**', covers: 'hooks', agent: 'NeedsOwner' },
+  // Command hooks and the hooks file (26.4): where a command may attach, and what is taken from the file.
+  { pattern: 'packages/agent/runtime/src/config/hooks-config.ts', covers: 'hooks', agent: 'NeedsOwner' },
+  { pattern: 'packages/hosts/host-node/src/session/node-config.ts', covers: 'hooks', agent: 'NeedsOwner' },
   // Egress.
   { pattern: 'packages/egress/**', covers: 'egress', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/core/src/domain/egress.ts', covers: 'egress', agent: 'NeedsOwner' },
@@ -80,6 +89,9 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/hosts/host-node/src/cli/cli-main.ts', covers: 'egress', agent: 'NeedsOwner' },
   // Which environment variables the vendors' SDKs can read on Deno: the secrets live in the environment.
   { pattern: 'packages/hosts/host-node/src/cli/deno-environment.ts', covers: 'egress', agent: 'NeedsOwner' },
+  // `fwa egress serve` (29.4): where it may listen, the token, the keys from the environment, its ledger and its hooks.
+  { pattern: 'packages/hosts/host-node/src/cli/cli-egress.ts', covers: 'egress', agent: 'NeedsOwner' },
+  { pattern: 'packages/hosts/host-node/src/egress/**', covers: 'egress', agent: 'NeedsOwner' },
   // The egress usage a reopened session continues its budgets from (E9).
   { pattern: 'packages/agent/runtime/src/session/usage.ts', covers: 'egress', agent: 'NeedsOwner' },
   // Section 18's own rules: records, modes, the proposal flow, self-review, and this list.

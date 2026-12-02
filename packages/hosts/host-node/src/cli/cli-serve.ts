@@ -5,6 +5,7 @@
 import process from 'node:process';
 import { ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler } from '@fwa/runtime';
 import { openForCommandLine } from './cli-main.ts';
+import { policyHeader } from './cli-policy.ts';
 import type { ServeLine } from './cli-main.ts';
 import type { HarnessLauncher } from '../evaluation/local.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
@@ -48,6 +49,8 @@ export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line
     assets: webClientAssets(),
     diagnostics: (text) => process.stderr.write(text),
   });
+  // Y2: whoever starts the server sees first what the agent may do without asking.
+  process.stderr.write(policyHeader(line.config));
   process.stderr.write(`serving the session in ${line.directory} at http://${host.includes(':') ? `[${host}]` : host}:${server.port}/ (the token is in ${tokenEnv})\n`);
 
   await new Promise<void>((resolve) => {

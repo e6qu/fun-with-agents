@@ -1,5 +1,6 @@
 export * from './session/runner.ts';
 export * from './config/config.ts';
+export * from './config/policy-report.ts';
 export * from './decisions/systemone.ts';
 export * from './decisions/ask.ts';
 export * from './session/session.ts';
@@ -20,3 +21,4 @@ export * from './store/sql-store.ts';
 export * from './realm/realm-client.ts';
 export * from './client/client-channel.ts';
 export * from './project/project.ts';
+export * from './project/templates.ts';

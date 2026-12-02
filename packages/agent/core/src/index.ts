@@ -34,3 +34,4 @@ export * from './delegation/workflow.ts';
 export * from './project/turns.ts';
 export * from './project/patch.ts';
 export * from './project/ignore.ts';
+export * from './domain/project.ts';

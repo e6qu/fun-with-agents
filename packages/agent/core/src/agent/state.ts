@@ -2,16 +2,17 @@
 // unions, one variant per legal state, each carrying exactly its data (19.1).
 
 import type { ActorId, EffectId, EventSeq, LayerId, Millis, Sha256, ToolName, WorkspacePath } from '../base/brand.ts';
-import type { BudgetShare } from '../delegation/brief.ts';
-import type { Continuation, ModelSwitch, StopReason } from './events.ts';
+import type { BudgetShare, Goal } from '../delegation/brief.ts';
+import type { AsideThen, Continuation, ModelSwitch, StopReason } from './events.ts';
 import type { HookEvent, HookRef } from '../control/hooks.ts';
 import type { ModelRef } from './model.ts';
 import type { LoopPattern } from '../domain/params.ts';
 import type { Payload } from '../base/payload.ts';
 import type { Denial } from '../control/policy-types.ts';
 import type { CallRef } from './protocol.ts';
-import type { NonEmptyArray } from '../base/result.ts';
+import type { NonEmptyArray, Option } from '../base/result.ts';
 import type { TodoItem, ToolInvocation } from '../domain/tools.ts';
+import type { SkillScope } from '../domain/project.ts';
 
 /** One hook being awaited, and those still to run after it. */
 export interface Gate {
@@ -63,6 +64,12 @@ export type Phase =
   | { readonly kind: 'Stopped'; readonly reason: StopReason };
 
 export type Hold = { readonly kind: 'NoHold' } | { readonly kind: 'Held'; readonly gate: Gate; readonly then: Continuation };
+
+/** Hooks awaited beside the main line (26.4). */
+export interface Aside {
+  readonly gate: Gate;
+  readonly then: AsideThen;
+}
 
 export interface Counters {
   readonly userTurns: number;
@@ -136,6 +143,8 @@ export interface AgentState {
   readonly seq: EventSeq;
   readonly phase: Phase;
   readonly hold: Hold;
+  /** Hooks awaited beside the main line, oldest first (26.4). They outlive a stop. */
+  readonly asides: readonly Aside[];
   readonly epoch: Epoch;
   readonly model: ModelRef;
   readonly layer: LayerId;
@@ -152,8 +161,10 @@ export interface AgentState {
   readonly steering: 'None' | 'Interrupted';
   /** The layer most recently sealed by a snapshot; a child is forked from it. */
   readonly lastSealed: LayerId;
-  /** `Verifying` while a delegated task's executable acceptance checks run (MA12). */
+  /** `Verifying` while a delegated task's acceptance checks, or a goal's, run (MA12, 30.4). */
   readonly completion: 'Open' | 'Verifying';
+  /** The goal of the root session's current turn (30.4); none once the turn has stopped. */
+  readonly goal: Option<Goal>;
   /** The text of the latest assistant message; a delegated agent's result is taken from it. */
   readonly lastReply: string;
   /** Whether this epoch's project instructions have been requested (C6). */
@@ -165,4 +176,6 @@ export interface AgentState {
   readonly unseen: { readonly kind: 'None' } | { readonly kind: 'Since'; readonly seq: EventSeq };
   /** The user turn whose opening layer was last sealed (30.4): a root agent seals each turn's once. */
   readonly snapshotTurn: number;
+  /** The narrowing the skills loaded this turn put on its calls (30.2). It ends with the turn. */
+  readonly skills: SkillScope;
 }

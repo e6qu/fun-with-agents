@@ -5,9 +5,12 @@
 //
 // What decides which repositories can be reached is the egress rules, and
 // nothing in this file: a rule sees the host, the method and the path of each
-// request. The tools add two refusals of their own, which no rule could make:
-// a remote that carries a credential, and any update of a branch that is not
-// a fast-forward from the commit the directory came from.
+// request. The tools add refusals of their own, which no rule could make: a
+// remote that carries a credential, any update of a branch that is not a
+// fast-forward from the commit the directory came from, and any update of a
+// branch that a push from the directory did not create (SECURITY-REVIEW L1):
+// every ref update goes in one request, so a rule cannot tell creating
+// `agent/x` from moving `main`.
 
 import { WorkspacePath, err, mayWrite, ok, programAccess, programSees, textPayload } from '@fwa/core';
 import type { Result, ToolRunOutcome } from '@fwa/core';
@@ -177,7 +180,7 @@ const gitPush = agentTool<PushInput, GitHost>(
     'Mutating',
     [
       'Commit what a directory fetched with git_fetch holds now, as one commit on top of the commit it was fetched at (or last pushed), and push it to a branch of the same repository.',
-      'The branch is updated only if it does not exist yet or is exactly at that commit. Anything else is refused: this tool never forces a push, and has no option to.',
+      'A branch that does not exist yet is created. A branch that exists is updated only if an earlier git_push from this same directory created it and it is exactly at the commit last pushed; the branch that was fetched, or any other made by someone else, is never moved, so push to a new branch name. Anything else is refused: this tool never forces a push, and has no option to.',
       'Files under the directory are committed as they are; empty directories are not part of a commit. The author is set by the operator.',
       'If a push ends without an answer, calling it again with the same branch and message is safe: it sends the same commit, or finds that it arrived.',
     ].join(' '),

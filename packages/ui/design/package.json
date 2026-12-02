@@ -1,0 +1,22 @@
+{
+  "name": "@fwa/design",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./pure": "./src/pure/index.ts",
+    "./a11y-testing": "./test-a11y/support/axe.ts"
+  },
+  "scripts": {
+    "storybook": "storybook dev --port 6006 --disable-telemetry --no-open",
+    "storybook:build": "storybook build --disable-telemetry --quiet --output-dir ../../../build/storybook"
+  },
+  "devDependencies": {
+    "@storybook/html-vite": "10.6.10",
+    "axe-core": "4.14.1",
+    "playwright": "1.63.0",
+    "storybook": "10.6.10",
+    "vite": "7.3.8"
+  }
+}

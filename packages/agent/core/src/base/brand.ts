@@ -67,6 +67,10 @@ export const LayerId = stringBrand('LayerId', /^[A-Za-z0-9][A-Za-z0-9_.:#-]{0,25
 export type ToolName = Brand<string, 'ToolName'>;
 export const ToolName = stringBrand('ToolName', /^[a-z][a-z0-9_]{0,63}$/, 'lower-case letters, digits and underscores');
 
+/** A hook filter's tool: an exact tool name, or a glob over names where `*` is any run of characters and `?` one (26.4). */
+export type ToolPattern = Brand<string, 'ToolPattern'>;
+export const ToolPattern = stringBrand('ToolPattern', /^[a-z0-9_*?]{1,64}$/, 'a tool name, or a glob of lower-case letters, digits, underscores, * and ?');
+
 export type ToolSource = Brand<string, 'ToolSource'>;
 export const ToolSource = stringBrand('ToolSource', /^[a-z][a-z0-9_-]{0,63}$/, 'a tool source name');
 

@@ -1,0 +1,126 @@
+/*
+ * The tokens of the design system (DESIGN 32.1, D57).
+ *
+ * Every colour is `light-dark(light, dark)`: the browser picks one by the
+ * element's `color-scheme`. The root's is `light dark`, so the default follows
+ * `prefers-color-scheme` and changes live with it; `data-theme` on the root
+ * fixes one. Colours are six-digit hexadecimal or a `var()` of another colour
+ * token, so that `test/tokens.test.ts` can compute the contrast of every pair
+ * declared in `src/pure/pairs.ts`, in both themes.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces */
+  --color-bg: light-dark(#f7f7f5, #15171b);
+  --color-surface: light-dark(#ffffff, #1d2026);
+  --color-surface-sunken: light-dark(#f0f0ec, #262a31);
+  --color-surface-raised: light-dark(#ffffff, #23272e);
+  --color-selected: light-dark(#e6edfb, #1e2a45);
+  --color-hover: light-dark(#eceef1, #2a2e35);
+
+  /* Text */
+  --color-text: light-dark(#1d1f23, #e7e7e3);
+  --color-text-muted: light-dark(#5a5f67, #a3a9b2);
+  --color-text-on-accent: light-dark(#ffffff, #10131a);
+
+  /* Lines: `border` only separates areas; `border-strong` bounds a control and meets 3:1. */
+  --color-border: light-dark(#dcdcd6, #30343c);
+  --color-border-strong: light-dark(#7a7f88, #767d89);
+
+  /* Accent and focus */
+  --color-accent: light-dark(#2f5fd0, #8fb0ff);
+  --color-focus: light-dark(#2f5fd0, #8fb0ff);
+
+  /* Tones: text and marks, and the backgrounds of badges and notices */
+  --color-success: light-dark(#1f7a43, #6fce92);
+  --color-warning: light-dark(#875600, #e2b155);
+  --color-danger: light-dark(#b3261e, #ff8a80);
+  --color-info: var(--color-accent);
+  --color-success-bg: light-dark(#e3f4e6, #17341f);
+  --color-warning-bg: light-dark(#fbf0d9, #3a2d12);
+  --color-danger-bg: light-dark(#fbe6e4, #3d1c1a);
+  --color-info-bg: light-dark(#e6edfb, #1e2a45);
+  --color-neutral-bg: light-dark(#ececea, #2a2e35);
+
+  /* Diffs */
+  --color-diff-added: light-dark(#e3f4e6, #17341f);
+  --color-diff-removed: light-dark(#fbe6e4, #3d1c1a);
+
+  /* The terminal is dark in both themes; its colours are tokens like the rest. */
+  --color-term-bg: light-dark(#16181d, #0d0f12);
+  --color-term-text: light-dark(#e6e6e1, #e6e6e1);
+  --color-term-muted: light-dark(#a0a6af, #a0a6af);
+  --color-term-prompt: light-dark(#8fd18f, #8fd18f);
+  --color-term-success: light-dark(#6fce92, #6fce92);
+  --color-term-danger: light-dark(#ff8a80, #ff8a80);
+  --color-term-warning: light-dark(#e2b155, #e2b155);
+  --color-term-border: light-dark(#3a3f48, #30343c);
+  --color-term-focus: light-dark(#8fb0ff, #8fb0ff);
+
+  /* Graphs: a node's box, and the edges by kind */
+  --color-graph-node: var(--color-surface);
+  --color-graph-node-border: var(--color-border-strong);
+  --color-edge-structural: light-dark(#6b7079, #8a909a);
+  --color-edge-data: var(--color-accent);
+  --color-edge-mail: var(--color-warning);
+  --color-edge-workspace: var(--color-success);
+  --color-edge-review: var(--color-danger);
+  --color-edge-lineage: var(--color-text);
+
+  /* Type */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-size-xs: 0.75rem;
+  --font-size-sm: 0.85rem;
+  --font-size-md: 0.9375rem;
+  --font-size-lg: 1.0625rem;
+  --font-size-xl: 1.25rem;
+  --line-height-tight: 1.25;
+  --line-height: 1.5;
+  --line-height-code: 1.45;
+  --font-weight-regular: 400;
+  --font-weight-strong: 600;
+
+  /* Space */
+  --space-1: 0.125rem;
+  --space-2: 0.25rem;
+  --space-3: 0.5rem;
+  --space-4: 0.75rem;
+  --space-5: 1rem;
+  --space-6: 1.5rem;
+  --space-7: 2rem;
+
+  /* Radius */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-pill: 999px;
+
+  /* Elevation */
+  --elevation-1: 0 1px 2px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.4));
+  --elevation-2: 0 4px 12px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.5));
+  --elevation-3: 0 12px 32px light-dark(rgb(0 0 0 / 0.18), rgb(0 0 0 / 0.6));
+  --scrim: light-dark(rgb(20 22 26 / 0.45), rgb(0 0 0 / 0.6));
+
+  /* Motion: none at all when the reader asks for less (below). */
+  --motion-fast: 120ms;
+  --motion-normal: 200ms;
+  --motion-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Focus and targets (WCAG 2.4.7, 2.4.13, 2.5.8) */
+  --focus-width: 2px;
+  --focus-offset: 2px;
+  --target-min: 24px;
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-normal: 0ms;
+  }
+}

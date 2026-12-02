@@ -422,6 +422,9 @@
     }
   },
   "hooks": [],
+  "hooksFile": {
+    "kind": "None"
+  },
   "egress": {
     "rules": [
       {
@@ -621,7 +624,6 @@
   },
   "workingDirectory": "/workspace",
   "projectInstructions": [
-    "/workspace/AGENTS.md",
     "/memory/MEMORY.md"
   ],
   "memory": {
@@ -699,5 +701,16 @@
       "maxFileBytes": 16777216,
       "maxTotalBytes": 268435456
     }
+  },
+  "instructionFiles": {
+    "kind": "WalkUp",
+    "names": [
+      "AGENTS.md"
+    ],
+    "root": "/workspace"
+  },
+  "promptTemplates": {
+    "kind": "Directory",
+    "path": "/workspace/prompts"
   }
 }

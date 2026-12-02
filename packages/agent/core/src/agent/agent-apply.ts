@@ -10,14 +10,18 @@ import { usageCost, usageTotal } from './model.ts';
 import type { AgentParameters } from '../domain/params.ts';
 import { hashText, payloadHash } from '../base/payload.ts';
 import { describeDenial } from '../control/policy-types.ts';
+import { authorize } from '../control/policy.ts';
+import { judgeHookAnswer } from '../control/hooks.ts';
+import type { HookAnswer, HookJudgement, HookRef } from '../control/hooks.ts';
 import { callKey } from './protocol.ts';
 import type { CallRef } from './protocol.ts';
 import { invocationHash } from './render.ts';
-import { isNonEmpty } from '../base/result.ts';
+import { isNonEmpty, none, some } from '../base/result.ts';
 import type { NonEmptyArray } from '../base/result.ts';
 import type { AgentState, ChildRecord, Counters, Fingerprint, LoopState, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
 import type { FileChange } from '../domain/workspace.ts';
+import { UNSCOPED, narrowScope } from '../domain/project.ts';
 import type { Sha256 } from '../base/brand.ts';
 
 export function seqOf(value: number): EventSeq {
@@ -30,6 +34,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     seq: seqOf(0),
     phase: { kind: 'Idle' },
     hold: { kind: 'NoHold' },
+    asides: [],
     epoch: { index: 0, fromSeq: seqOf(0), summary: { kind: 'NoSummary' } },
     model: parameters.role.model,
     layer: parameters.layer,
@@ -60,10 +65,12 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     steering: 'None',
     lastSealed: parameters.layer,
     completion: 'Open',
+    goal: none,
     lastReply: '',
     instructions: 'NotLoaded',
     unseen: { kind: 'None' },
     snapshotTurn: 0,
+    skills: UNSCOPED,
   };
 }
 
@@ -131,6 +138,19 @@ function recordChanges(parameters: AgentParameters, loop: LoopState, changes: re
     else if (change.kind === 'Modified') next = recordEdit(next, parameters.loops, change.path, change.after);
   }
   return next;
+}
+
+/**
+ * What a hook's answer at a call's gate means (H4, D51). A rewrite stands
+ * only when the rewritten call passes the policy as the model's own call would;
+ * otherwise it counts as a denial. `step` acts on this and `apply` folds it, so
+ * both read the same answer the same way.
+ */
+export function slotGateJudgement(parameters: AgentParameters, hook: HookRef, ref: CallRef, answer: HookAnswer): HookJudgement {
+  const judged = judgeHookAnswer(hook.point, answer);
+  if (judged.kind !== 'Rewrite') return judged;
+  const allowed = authorize(parameters, judged.invocation, ref);
+  return allowed.ok ? judged : { kind: 'Deny', reason: `the rewritten call is not allowed: ${describeDenial(allowed.error)}` };
 }
 
 function startUserTurn(counters: Counters, at: Millis): Counters {
@@ -328,6 +348,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     case 'hook_call': {
       const gate = { effect: event.effect, current: event.hook, rest: event.rest, event: event.event };
       if (event.site.kind === 'Hold') return { ...next, hold: { kind: 'Held', gate, then: event.site.then } };
+      if (event.site.kind === 'Aside') return { ...next, asides: [...state.asides, { gate, then: event.site.then }] };
       const { ref, when } = event.site;
       return {
         ...next,
@@ -339,22 +360,30 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     }
 
     case 'hook_verdict': {
-      const denied =
-        event.answer.kind !== 'Verdict' || event.answer.verdict.kind === 'Deny' ? event.hook.point === 'BeforeStop' : false;
-      const counters: Counters = denied
-        ? { ...next.counters, stopDenialsThisUserTurn: next.counters.stopDenialsThisUserTurn + 1 }
-        : next.counters;
+      const denied = event.hook.point === 'BeforeStop' && judgeHookAnswer(event.hook.point, event.answer).kind !== 'Pass';
+      // D52: what a command hook changed in the agent's layer is the agent's change.
+      const changed = event.answer.kind === 'Ran' ? event.answer.changes.length : 0;
+      const counters: Counters = {
+        ...next.counters,
+        stopDenialsThisUserTurn: next.counters.stopDenialsThisUserTurn + (denied ? 1 : 0),
+        filesChangedThisUserTurn: next.counters.filesChangedThisUserTurn + changed,
+      };
       if (state.hold.kind === 'Held' && state.hold.gate.effect === event.effect) {
         return { ...next, counters, hold: { kind: 'NoHold' } };
+      }
+      if (state.asides.some((aside) => aside.gate.effect === event.effect)) {
+        return { ...next, counters, asides: state.asides.filter((aside) => aside.gate.effect !== event.effect) };
       }
       const waiting = allSlots(state).find(
         (slot) =>
           (slot.stage.kind === 'BeforeHooks' || slot.stage.kind === 'AfterHooks') && slot.stage.gate.effect === event.effect,
       );
       if (waiting === undefined) return { ...next, counters };
-      const stage: SlotStage =
-        waiting.stage.kind === 'AfterHooks' ? { kind: 'Done', outcome: waiting.stage.outcome } : { kind: 'Cleared' };
-      return { ...next, counters, phase: setStage(state.phase, waiting.ref, stage) };
+      if (waiting.stage.kind === 'AfterHooks') return { ...next, counters, phase: setStage(state.phase, waiting.ref, { kind: 'Done', outcome: waiting.stage.outcome }) };
+      // D51: a rewrite that stands replaces the call: the hooks still to run, and the run, see the rewritten one.
+      const judged = slotGateJudgement(parameters, event.hook, waiting.ref, event.answer);
+      const invocation = judged.kind === 'Rewrite' ? judged.invocation : waiting.invocation;
+      return { ...next, counters, phase: withSlot(state.phase, waiting.ref, (slot) => ({ ...slot, invocation, stage: { kind: 'Cleared' } })) };
     }
 
     case 'host_call': {
@@ -498,10 +527,16 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         hold: { kind: 'NoHold' },
         steering: 'None',
         completion: 'Open',
+        goal: none,
         unseen: noneUnseen,
         children: takesChildren ? cancelling(state.children, () => true) : state.children,
+        // 30.2: what a skill narrowed lasts for the turn it was loaded in.
+        skills: UNSCOPED,
       };
     }
+
+    case 'skill_loaded':
+      return { ...next, skills: narrowScope(state.skills, event.skill, event.tools) };
 
     case 'mail_out':
       return event.body.kind === 'Cancel' ? { ...next, children: cancelling(state.children, (child) => child.id === event.to) } : next;
@@ -550,6 +585,10 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       };
     }
 
+    case 'goal_set':
+      return { ...next, goal: some(event.goal) };
+
+    case 'goal_unmet':
     case 'egress_request':
     case 'egress_hook':
     case 'limit_reached':

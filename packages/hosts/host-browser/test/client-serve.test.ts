@@ -126,3 +126,38 @@ test('21.4: a workspace the realm fails to read is refused as a failure of the s
     await close();
   }
 });
+
+test('30.2, 21.4: the commands are listed and run over messages as over HTTP, and an unknown one is refused with the list', { timeout: 60_000 }, async () => {
+  const fanout = new NoticeFanout();
+  const { opened, close } = await openSession(fanout);
+  try {
+    const replies = new Map<number, ClientReply>();
+    const call = serveClient(
+      new ClientService(opened.session, fanout, { followQueueLimit: 1000, sandbox: { kind: 'Own' } }),
+      (id, answer) => replies.set(id, answer),
+      () => undefined,
+    );
+    const answer = async (id: number): Promise<ClientReply> => {
+      const waited = Date.now();
+      for (;;) {
+        const found = replies.get(id);
+        if (found !== undefined) return found;
+        if (Date.now() - waited > 5_000) throw new Error(`call ${id} was never answered`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    call(1, { kind: 'Commands' });
+    assert.deepEqual(await answer(1), { kind: 'Ok', body: client.commandList.encode({ directory: none, commands: [] }) });
+    call(2, { kind: 'Command', body: client.commandRequest.encode({ line: '/review now', priority: 'Next' }) });
+    assert.deepEqual(await answer(2), {
+      kind: 'Refused',
+      error: client.clientError.encode({ kind: 'BadRequest', detail: 'there is no command /review. No commands: no prompt template directory is configured (promptTemplates).' }),
+    });
+    call(3, { kind: 'Command', body: '{"line":3}' });
+    const malformed = await answer(3);
+    assert.ok(malformed.kind === 'Refused' && malformed.error.includes('BadRequest'));
+    assert.equal(opened.session.logEnd(MAIN_AGENT), 0, 'nothing was sent');
+  } finally {
+    await close();
+  }
+});

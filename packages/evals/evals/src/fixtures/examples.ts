@@ -6,6 +6,7 @@
 import { REALM_SECTIONS, RELAY_SECTIONS } from '@fwa/runtime';
 import { DEFAULT_EXAMPLE, EXTENSION_TOOLS, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisionHooks, exampleSections } from './config.ts';
 import type { ExampleDecisionMode } from './config.ts';
+import { EXAMPLE_HOOKS } from './example-hooks.ts';
 
 export interface ExampleFile {
   /** The file's name under `examples/`. */
@@ -14,15 +15,18 @@ export interface ExampleFile {
 }
 
 export function exampleFiles(): readonly ExampleFile[] {
-  // Project instructions and the memory index are read at the start of every epoch (C6).
+  // Project instructions and the memory index are read at the start of every epoch (C6). AGENTS.md is found by
+  // name from the working directory up to /workspace (30.2); the user's /name commands are in /workspace/prompts.
   // The shipped configurations also give the lead role the extension tools (A5).
   // Turn snapshots (30.4) stay off: the protected regression cases replay recorded logs under the configuration
   // being evaluated, and expect a message that opens a turn to be followed by the model call, not a snapshot.
   const shipped = {
     ...DEFAULT_EXAMPLE,
     tools: [...DEFAULT_EXAMPLE.tools, ...EXTENSION_TOOLS],
-    projectInstructions: ['/workspace/AGENTS.md', '/memory/MEMORY.md'],
-  };
+    projectInstructions: ['/memory/MEMORY.md'],
+    instructionFiles: { kind: 'WalkUp', names: ['AGENTS.md'], root: '/workspace' },
+    promptTemplates: { kind: 'Directory', path: '/workspace/prompts' },
+  } as const;
   // A decision model (section 27) at the hosted service: three decision hooks and the judge's first question, all in
   // "Shadow". Their thresholds are placeholders: fit them on recorded runs with `fwa decisions` before any is set to "Act".
   const shadow: ExampleDecisionMode = { kind: 'Shadow' };
@@ -39,8 +43,11 @@ export function exampleFiles(): readonly ExampleFile[] {
     ['config.self-improvement.json', exampleConfig({ ...shipped, selfImprovement: 'propose' })],
     [
       'config.decisions.json',
+      // The example of hooks: beside the decision hooks, one hook of each kind section 26.4 added. They are kept out of
+      // the other files, whose agent the evaluation's recorded regression cases replay event for event.
       exampleConfig({
         ...shipped,
+        extraHooks: EXAMPLE_HOOKS,
         decisions: { kind: 'On', ...HOSTED_DECISION_SERVICE, hooks: exampleDecisionHooks(shadow, ['web_fetch', 'git_fetch']), decideFirst: { kind: 'On', passAtLeast: 0.9, failAtMost: 0.1, mode: shadow } },
       }),
     ],

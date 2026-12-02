@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { HostName, hashText, textPayload } from '@fwa/core';
-import type { AgentEvent, AgentMessage, Denial, FsReply, Program } from '@fwa/core';
+import type { AgentEvent, AgentMessage, Denial, FsReply, HookAnswer, HookDefinition, Program } from '@fwa/core';
 import type { Codec } from '../src/index.ts';
 import { parseJson, wire } from '../src/index.ts';
 import { Driver, count, effect, hookAt, lookup, must, parameters, path, read, roleName, statted, text, tool, use, write } from '../../core/test/support.ts';
@@ -161,4 +161,103 @@ test('an indexer run is a program: its language, its files and the program it ru
   assert.ok(!parseJson(wire.program, '{"kind":"Index","language":"Ruby","files":[],"within":null}').ok);
   assert.ok(!parseJson(wire.program, '{"kind":"Index","language":"Python","files":["src/a.py"],"within":null}').ok);
   assert.ok(!parseJson(wire.program, '{"kind":"Index","language":"Python","files":[],"within":"not an id"}').ok);
+});
+
+test('X16, 30.2: a checkpoint written before skills narrowed tools reads as one with none in use; a narrowed one round-trips', () => {
+  const log = session().log;
+  const checkpoint = log.find((event) => event.kind === 'checkpoint');
+  assert.ok(checkpoint !== undefined && checkpoint.kind === 'checkpoint');
+  const scoped: AgentEvent = { ...checkpoint, state: { ...checkpoint.state, skills: { kind: 'Scoped', skills: ['review'], tools: [tool('read_file')] } } };
+  assert.deepEqual(parseJson(wire.agentEvent, wire.agentEvent.encode(scoped)), { ok: true, value: scoped });
+
+  const current = wire.agentEvent.encode(checkpoint);
+  const old = current.replace(/,"skills":\{"kind":"Unscoped"\}/, '');
+  assert.notEqual(old, current, 'the version 1 text has no skills field');
+  assert.ok(!parseJson(wire.agentEvent, old).ok, 'it does not parse as version 2');
+  assert.deepEqual(parseJson(wire.agentEvent, wire.upgradedEventText(old, 1)), { ok: true, value: checkpoint });
+  // Current text, and events other than checkpoints, are left as they are.
+  assert.equal(wire.upgradedEventText(current, wire.EVENT_SCHEMA_VERSION), current);
+  const stopped = log.find((event) => event.kind === 'stopped');
+  assert.ok(stopped !== undefined);
+  assert.equal(wire.upgradedEventText(wire.agentEvent.encode(stopped), 1), wire.agentEvent.encode(stopped));
+});
+
+test('X16: a checkpoint written at event version 1, with neither skills nor asides, is upgraded through every version', () => {
+  const checkpoint = session().log.find((event) => event.kind === 'checkpoint');
+  assert.ok(checkpoint?.kind === 'checkpoint');
+  const current: { state: Record<string, unknown> } = JSON.parse(wire.agentEvent.encode(checkpoint));
+  const { asides: _asides, skills: _skills, ...versionOne } = current.state;
+  const older = JSON.stringify({ ...current, state: versionOne });
+  assert.ok(!parseJson(wire.agentEvent, older).ok);
+  assert.deepEqual(parseJson(wire.agentEvent, wire.upgradedEventText(older, 1)), { ok: true, value: checkpoint });
+});
+
+test('26.4: the new hook events, answers, effects and asides survive encoding and parsing unchanged', () => {
+  const guard: HookDefinition = { ...hookAt('guard', 'BeforeToolCall'), kind: 'Command' };
+  const driver = new Driver(parameters({ hooks: [hookAt('screen', 'UserPromptSubmit'), guard, hookAt('mover', 'BeforeToolCall')] }));
+  driver.user('go');
+  // The message waits on its hook beside the main line: the state holds the aside.
+  const screen = driver.last('RunHook');
+  const waiting = parseJson(wire.agentState, wire.agentState.encode(driver.state));
+  assert.ok(waiting.ok && waiting.value.asides.length === 1);
+  assert.deepEqual(waiting.value, driver.state);
+  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: screen.id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, egress: [] });
+  const original = write('/workspace/a.txt', 'a');
+  driver.reply([use('c1', original)]);
+  const command = driver.last('RunHookCommand');
+  const ran: HookAnswer = { kind: 'Ran', end: { kind: 'Exited', code: 0 }, stdout: textPayload('ok'), stderr: textPayload(''), changes: [] };
+  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: command.id, answer: ran, decision: { kind: 'NoDecision' }, egress: [] });
+  const rewritten = write('/workspace/notes/a.txt', 'a');
+  const answer: HookAnswer = { kind: 'Rewritten', reason: 'kept together', arguments: textPayload('{"path":"notes/a.txt","content":"a"}'), original, rewritten };
+  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer, decision: { kind: 'NoDecision' }, egress: [] });
+  for (const event of driver.log) {
+    const parsed = parseJson(wire.agentEvent, wire.agentEvent.encode(event));
+    assert.ok(parsed.ok, parsed.ok ? '' : `${event.kind}: ${parsed.error.path} expected ${parsed.error.expected}`);
+    assert.deepEqual(parsed.value, event);
+  }
+  for (const each of driver.effects) assert.deepEqual(parseJson(wire.effect, wire.effect.encode(each)), { ok: true, value: each });
+  assert.ok(driver.log.some((event) => event.kind === 'hook_verdict' && event.answer.kind === 'Rewritten'));
+  assert.ok(driver.log.some((event) => event.kind === 'tool_call' && event.invocation.kind === 'File' && event.invocation.op.kind === 'Write' && event.invocation.op.path === '/workspace/notes/a.txt'));
+});
+
+test('D51: what a program hook returns parses as a verdict or a rewrite of the call, and nothing else', () => {
+  const rewrite = parseJson(wire.hookOutput, '{"kind":"Rewrite","reason":"r","arguments":{"path":"x"}}');
+  assert.ok(rewrite.ok && rewrite.value.kind === 'Rewrite');
+  assert.equal(new TextDecoder().decode(rewrite.value.arguments.bytes), '{"path":"x"}');
+  assert.ok(!parseJson(wire.hookOutput, '{"kind":"Rewrite","reason":"r","arguments":[1]}').ok, 'arguments are an object');
+  assert.ok(!parseJson(wire.hookOutput, '{"kind":"Rewrite","arguments":{}}').ok, 'a rewrite says why');
+  assert.ok(!parseJson(wire.hookOutput, '{"kind":"Replace"}').ok);
+});
+
+test('X16, 26.4: a checkpoint written at event version 2 loads with no hooks beside the main line, and other events pass unchanged', () => {
+  const driver = session();
+  const checkpoint = driver.log.find((event) => event.kind === 'checkpoint');
+  assert.ok(checkpoint?.kind === 'checkpoint');
+  const current: { state: Record<string, unknown> } = JSON.parse(wire.agentEvent.encode(checkpoint));
+  const { asides: _asides, ...olderState } = current.state;
+  const older = JSON.stringify({ ...current, state: olderState });
+  assert.ok(!parseJson(wire.agentEvent, older).ok, 'the version 2 text does not parse as version 3');
+  assert.equal(wire.EVENT_SCHEMA_VERSION, 4);
+  const upgrade = (text: string): string => wire.upgradedEventText(text, 2);
+  const upgraded = parseJson(wire.agentEvent, upgrade(older));
+  assert.ok(upgraded.ok);
+  assert.deepEqual(upgraded.value, checkpoint);
+  const other = wire.agentEvent.encode(driver.log[0]!);
+  assert.equal(upgrade(other), other);
+});
+
+test('X16, 30.4: a checkpoint written at event version 3 loads with its own turn as the last one sealed, so a turn under way is not sealed halfway', () => {
+  const driver = session();
+  const checkpoint = driver.log.find((event) => event.kind === 'checkpoint');
+  assert.ok(checkpoint?.kind === 'checkpoint');
+  const current: { state: Record<string, unknown> } = JSON.parse(wire.agentEvent.encode(checkpoint));
+  const { snapshotTurn: _snapshotTurn, ...olderState } = current.state;
+  const older = JSON.stringify({ ...current, state: olderState });
+  assert.ok(!parseJson(wire.agentEvent, older).ok, 'the version 3 text does not parse as version 4');
+  const upgrade = (text: string): string => wire.upgradedEventText(text, 3);
+  const upgraded = parseJson(wire.agentEvent, upgrade(older));
+  assert.ok(upgraded.ok && upgraded.value.kind === 'checkpoint');
+  assert.deepEqual(upgraded.value, { ...checkpoint, state: { ...checkpoint.state, snapshotTurn: checkpoint.state.counters.userTurns } });
+  const other = wire.agentEvent.encode(driver.log[0]!);
+  assert.equal(upgrade(other), other);
 });

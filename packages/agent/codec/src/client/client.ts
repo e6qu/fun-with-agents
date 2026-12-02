@@ -39,7 +39,10 @@ import {
  *
  *   1  sessions, conversations, the graph, pages, follows, messages, stop, records
  *   2  adds the workspace's files (`WorkspaceListing`, `FilePiece`) and the
- *      calls and replies of a message channel (`ChannelCall`, `ChannelReply`)
+ *      calls and replies of a message channel (`ChannelCall`, `ChannelReply`);
+ *      later, without a new version, the sandbox in `SessionInfo` and the
+ *      prompt template commands (`CommandList`, `CommandRequest`). Only the
+ *      page a server sends asks for them, and it is always that server's own.
  */
 export const CLIENT_PROTOCOL_VERSION = 2;
 
@@ -299,6 +302,55 @@ export const turnList: Codec<TurnList> = fields<TurnList>({
 
 export const turnDiff: Codec<TurnDiff> = fields<TurnDiff>({ turn: integer, diff: string, complete: boolean });
 
+// --- prompt templates as user commands (30.2) ------------------------------------------------------
+
+/**
+ * A prompt template, as the user may run it: `/name` and its arguments. One
+ * that cannot be run is listed with the reason, never left out.
+ */
+export type CommandEntry =
+  | {
+      readonly kind: 'Usable';
+      readonly name: string;
+      /** From its front matter, or its first line. */
+      readonly description: string;
+      /** What arguments it takes, as its front matter says; empty when it says nothing. */
+      readonly argumentHint: string;
+    }
+  | { readonly kind: 'Unusable'; readonly name: string; readonly problem: string };
+
+/** The commands of a session, in name order, and the directory they are read from, if one is configured. */
+export interface CommandList {
+  readonly directory: Option<WorkspacePath>;
+  readonly commands: readonly CommandEntry[];
+}
+
+export const commandList: Codec<CommandList> = fields<CommandList>({
+  directory: optional(workspacePath),
+  commands: list(
+    tagged<CommandEntry, 'kind'>('kind', {
+      Usable: { name: string, description: string, argumentHint: string },
+      Unusable: { name: string, problem: string },
+    }),
+  ),
+});
+
+/** A line the user typed that is a command, `/name args`. Its expansion is sent as a user message. */
+export interface CommandRequest {
+  readonly line: string;
+  readonly priority: Priority;
+}
+
+export const commandRequest: Codec<CommandRequest> = fields<CommandRequest>({ line: string, priority });
+
+/** A command that was run: its name, and the message it was sent as. */
+export interface CommandSent {
+  readonly name: string;
+  readonly text: string;
+}
+
+export const commandSent: Codec<CommandSent> = fields<CommandSent>({ name: string, text: string });
+
 // --- a message channel (version 2) -----------------------------------------------------------------
 
 /**
@@ -325,7 +377,9 @@ export type ChannelCall =
   | { readonly kind: 'Turns'; readonly id: number }
   | { readonly kind: 'TurnDiff'; readonly id: number; readonly turn: number }
   /** Rewinds the session to the start of `turn` (30.4). Refused, with the reason, while the session is not at rest. */
-  | { readonly kind: 'Rewind'; readonly id: number; readonly turn: number };
+  | { readonly kind: 'Rewind'; readonly id: number; readonly turn: number }
+  | { readonly kind: 'Commands'; readonly id: number }
+  | { readonly kind: 'Command'; readonly id: number; readonly request: CommandRequest };
 
 export const channelCall: Codec<ChannelCall> = tagged<ChannelCall, 'kind'>('kind', {
   Hello: { token: string },
@@ -344,6 +398,8 @@ export const channelCall: Codec<ChannelCall> = tagged<ChannelCall, 'kind'>('kind
   Turns: { id: integer },
   TurnDiff: { id: integer, turn: integer },
   Rewind: { id: integer, turn: integer },
+  Commands: { id: integer },
+  Command: { id: integer, request: commandRequest },
 });
 
 /** The answer to one call, of the kind the call asked for. */
@@ -363,7 +419,9 @@ export type ChannelAnswer =
   | { readonly kind: 'Turns'; readonly list: TurnList }
   | { readonly kind: 'TurnDiff'; readonly diff: TurnDiff }
   /** The rewind is done: the files are as they were at the start of `turn`, and the agent has been told. */
-  | { readonly kind: 'Rewound'; readonly turn: number };
+  | { readonly kind: 'Rewound'; readonly turn: number }
+  | { readonly kind: 'Commands'; readonly list: CommandList }
+  | { readonly kind: 'CommandSent'; readonly sent: CommandSent };
 
 const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>('kind', {
   Session: { info: sessionInfo },
@@ -380,6 +438,8 @@ const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>('kind'
   Turns: { list: turnList },
   TurnDiff: { diff: turnDiff },
   Rewound: { turn: integer },
+  Commands: { list: commandList },
+  CommandSent: { sent: commandSent },
 });
 
 /**

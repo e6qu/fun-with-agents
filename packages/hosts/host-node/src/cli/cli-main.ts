@@ -11,17 +11,20 @@ import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { client, parseJson } from '@fwa/codec';
-import { decisionsReport, describeDecisionFailure, err, none, ok, renderDecisionsReport, some, utf8Decode } from '@fwa/core';
+import { decisionsReport, describeDecisionFailure, describeDenial, err, none, ok, renderDecisionsReport, some, userLine, utf8Decode } from '@fwa/core';
 import type { AgentEvent, DecisionRecord, Option, Result, StopReason, WorkspaceMove } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
-import { MAIN_AGENT } from '@fwa/runtime';
+import { MAIN_AGENT, expandUserCommand } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
-import { SANDBOX_USAGE, USAGE, parsedArguments } from './usage.ts';
+import { INTERRUPTED, NONCONFORMING_ANSWER, POLICY_USAGE, SANDBOX_USAGE, USAGE, parsedArguments } from './usage.ts';
+import { answerProblem, exitCodeOf, promptWithSchema, readAnswerSchema, readGoal } from './run-outcome.ts';
+import type { AnswerSchema } from './run-outcome.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
+import { policyHeader } from './cli-policy.ts';
 import { configuredEvaluation } from '../evaluation/evaluators.ts';
 import type { HarnessLauncher } from '../evaluation/local.ts';
-import { parseSessionConfig } from '../session/assemble-session.ts';
+import { parseNodeSessionConfig } from '../session/node-config.ts';
 import { readSessionStore } from '../session/read-session.ts';
 import { openNodeSession, openNodeSessionInSandbox } from '../session/open-session.ts';
 import type { NodeSession, NodeSessionOptions } from '../session/open-session.ts';
@@ -62,7 +65,7 @@ function describeDecision(record: DecisionRecord): string {
   return `? decision, ${what}, ${record.mode.kind === 'Shadow' ? 'shadow' : 'acting'}: ${came}`;
 }
 
-function describeStop(reason: StopReason): string {
+export function describeStop(reason: StopReason): string {
   switch (reason.kind) {
     case 'LimitReached':
       return `LimitReached (${reason.bound})`;
@@ -102,7 +105,10 @@ function describe(event: AgentEvent): string | undefined {
     case 'tool_result':
       return event.ref.kind === 'System' ? undefined : `  ${event.outcome.kind === 'Succeeded' ? 'ok' : 'failed'}: ${oneLine(text(event.outcome.content.bytes), 160)}`;
     case 'policy_denied':
-      return `  denied: ${event.denial.kind}`;
+      // Y2: with no one asked, a denial is all the user hears of a grant that is missing; it names the rule or grant.
+      return `  ${describeDenial(event.denial)}`;
+    case 'egress_request':
+      return event.record.disposition.kind === 'Denied' ? `  ${describeDenial({ kind: 'Egress', denial: event.record.disposition.denial })}` : undefined;
     case 'tool_outcome_unknown':
       return '  outcome unknown';
     case 'limit_reached':
@@ -125,6 +131,12 @@ function describe(event: AgentEvent): string | undefined {
       return `# sandbox: ${event.text}`;
     case 'workspace_moved':
       return `# workspace: ${describeMove(event.move)}`;
+    case 'skill_loaded':
+      return `# skill ${event.skill}${event.tools.kind === 'Only' ? `, allowed tools until the turn ends: ${event.tools.tools.join(', ') || 'none'}` : ''}`;
+    case 'goal_set':
+      return `# goal: the turn ends when ${event.goal.acceptance.length === 1 ? 'its acceptance check passes' : `its ${event.goal.acceptance.length} acceptance checks pass`} (${event.goal.acceptance.map((check) => check.name).join(', ')})`;
+    case 'goal_unmet':
+      return `! goal not met yet, the agent goes on: ${event.failed.join('; ')}`;
     default:
       return undefined;
   }
@@ -153,7 +165,7 @@ export async function openForCommandLine(
     environment: process.env,
     fetch: globalThis.fetch,
     providers: [anthropicProvider(), openaiProvider()],
-    evaluation: configuredEvaluation(parseSessionConfig(configText), { harness, environment: process.env, now: () => Date.now() }),
+    evaluation: configuredEvaluation(parseNodeSessionConfig(configText), { harness, environment: process.env, now: () => Date.now() }),
     telemetry: trace ? lineTelemetry((line) => process.stderr.write(`${line}\n`)) : silentTelemetry,
     notify,
     diagnostics: (line) => process.stderr.write(line),
@@ -190,8 +202,21 @@ type ProjectWord = 'import' | 'diff' | 'export' | 'turns' | 'rewind';
 /** `import`, `diff`, `export`, `turns` and `rewind` (30.1, 30.4): what each was asked, in `project`. */
 export type ProjectLine = LineBase & { readonly command: ProjectWord; readonly project: ProjectCommand };
 
+/** The files `run` may be given (30.4, 30.5); every other command is given neither. */
+export interface RunFiles {
+  readonly goal: Option<string>;
+  readonly jsonSchema: Option<string>;
+}
+
 /** A command line in one of the forms of the usage text. `rest` is what follows the options: `run`'s prompt, `record`'s record. */
-export type CommandLine = ServeLine | ProjectLine | (LineBase & { readonly command: SessionCommand; readonly rest: readonly string[] });
+export type CommandLine = ServeLine | ProjectLine | (LineBase & { readonly command: SessionCommand; readonly rest: readonly string[]; readonly files: RunFiles });
+
+/** The files a command line names for the session process to read, besides the configuration: the Deno launcher grants these. */
+export function inputFilesOf(line: CommandLine): readonly string[] {
+  // A project command's host paths are granted by the launcher from what it was asked (30.1).
+  if (line.command === 'serve' || 'project' in line) return [];
+  return [line.files.goal, line.files.jsonSchema].flatMap((file) => (file.kind === 'Some' ? [file.value] : []));
+}
 
 /** What this process's command line asks for: one of the commands, the usage, or nothing it takes, and why. */
 export type CommandLineParse = { readonly kind: 'Help' } | { readonly kind: 'Wrong'; readonly reason: string } | { readonly kind: 'Line'; readonly line: CommandLine };
@@ -275,6 +300,8 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
         stat: { type: 'boolean' },
         patch: { type: 'string' },
         to: { type: 'string' },
+        goal: { type: 'string' },
+        'json-schema': { type: 'string' },
       },
     }),
   );
@@ -320,12 +347,15 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
 
   const serving = (['listen', 'token-env', 'follow-queue'] as const).filter((option) => values[option] !== undefined);
   if (serving.length > 0) return wrong(`--${serving.join(', --')} ${serving.length === 1 ? 'is an option' : 'are options'} of \`serve\` only`);
+  const running = (['goal', 'json-schema'] as const).filter((option) => values[option] !== undefined);
+  if (command !== 'run' && running.length > 0) return wrong(`--${running.join(', --')} ${running.length === 1 ? 'is an option' : 'are options'} of \`run\` only`);
   if (command === 'import' || command === 'diff' || command === 'export' || command === 'turns' || command === 'rewind') {
     const asked = projectCommandOf(command, rest, { stat: values.stat === true, patch: values.patch, to: values.to });
     return asked.ok ? { kind: 'Line', line: { ...base, command, project: asked.value } } : wrong(asked.error);
   }
   const exporting = (['stat', 'patch', 'to'] as const).filter((option) => values[option] !== undefined);
   if (exporting.length > 0) return wrong(`--${exporting.join(', --')} ${exporting.length === 1 ? 'is an option' : 'are options'} of \`diff\` and \`export\` only`);
+  const files: RunFiles = { goal: values.goal === undefined ? none : some(values.goal), jsonSchema: values['json-schema'] === undefined ? none : some(values['json-schema']) };
   switch (command) {
     case 'run':
       if (rest.join(' ').trim() === '') return wrong('`run` needs the prompt, after the options');
@@ -341,7 +371,7 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
       if (rest.length > 0) return wrong(`\`${command}\` takes no arguments; it was given "${rest.join(' ')}"`);
       break;
   }
-  return { kind: 'Line', line: { ...base, command, rest } };
+  return { kind: 'Line', line: { ...base, command, rest, files } };
 }
 
 /** How a turn this command line waits for ended. */
@@ -349,7 +379,9 @@ type TurnEnd =
   /** The main agent stopped: the turn is over, for whatever reason its stop says. */
   | 'Stopped'
   /** The session has ended, cannot be resumed, and refused the message. */
-  | 'Refused';
+  | 'Refused'
+  /** The session refused the goal, and said why (30.4): no turn started. */
+  | 'GoalRefused';
 
 /**
  * Two interrupts this close together are one press of Ctrl-C. Under the Deno
@@ -357,9 +389,6 @@ type TurnEnd =
  * terminal, and passed on by the launcher, which is in the same process group.
  */
 const SAME_PRESS_MS = 500;
-
-/** The exit code of a process ended by SIGINT, as a shell reports it. */
-const INTERRUPTED = 130;
 
 /** Prints what the session holds without opening it: no recovery, no realm, no sandbox (see `read-session.ts`). */
 function printStored(command: 'log' | 'records' | 'decisions', directory: string): number {
@@ -379,7 +408,8 @@ function printStored(command: 'log' | 'records' | 'decisions', directory: string
 async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher): Promise<number> {
   const args = process.argv.slice(2);
   if (args[0] === 'sandbox') return (await import('./cli-sandbox.ts')).sandboxCommand(host, args.slice(1));
-  const usage = `${server.kind === 'Serves' ? `${USAGE}\n\n${server.usage}` : USAGE}\n\n${SANDBOX_USAGE}`;
+  if (args[0] === 'policy') return (await import('./cli-policy.ts')).policyCommand(args.slice(1));
+  const usage = `${server.kind === 'Serves' ? `${USAGE}\n\n${server.usage}` : USAGE}\n\n${POLICY_USAGE}\n\n${SANDBOX_USAGE}`;
   const parsed = parseCommandLine(args);
   if (parsed.kind === 'Help') {
     process.stdout.write(`${usage}\n`);
@@ -398,15 +428,31 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
   }
   if (line.command === 'log' || line.command === 'records' || line.command === 'decisions') return printStored(line.command, line.directory);
 
+  // `run`'s files are read before anything is opened: a goal or a schema that does not parse is a usage error.
+  // A project command (30.1, 30.4) takes neither.
+  const runFiles: RunFiles = 'project' in line ? { goal: none, jsonSchema: none } : line.files;
+  const request = 'project' in line ? '' : line.rest.join(' ');
+  const goal = runFiles.goal.kind === 'Some' ? readGoal(runFiles.goal.value, request) : undefined;
+  const schema = runFiles.jsonSchema.kind === 'Some' ? readAnswerSchema(runFiles.jsonSchema.value) : undefined;
+  for (const read of [goal, schema]) {
+    if (read !== undefined && !read.ok) {
+      process.stderr.write(`fwa: ${read.error}\n`);
+      return 2;
+    }
+  }
+  const answerSchema: Option<AnswerSchema> = schema?.ok === true ? some(schema.value) : none;
+  // With a schema, standard output carries the answer alone: what the agent says on the way goes to standard error.
+  const talk = answerSchema.kind === 'Some' ? process.stderr : process.stdout;
+
   let turnEnded: (how: TurnEnd) => void = () => undefined;
   let midLine = false;
   const endLine = (): void => {
-    if (midLine) process.stdout.write('\n');
+    if (midLine) talk.write('\n');
     midLine = false;
   };
   const notify = (notice: SessionNotice): void => {
     if (notice.kind === 'Delta') {
-      process.stdout.write(notice.text);
+      talk.write(notice.text);
       midLine = !notice.text.endsWith('\n');
       return;
     }
@@ -426,7 +472,10 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     }
     // An agent that has stopped and cannot be resumed answers a message with this error alone: no turn starts,
     // so no stop follows, and waiting for one would be waiting for ever.
-    if (notice.event.kind === 'error' && notice.event.error.kind === 'UnexpectedMessage' && notice.event.error.message === 'UserMessage') turnEnded('Refused');
+    // A goal it does not take is refused the same way.
+    if (notice.event.kind === 'error' && notice.event.error.kind === 'UnexpectedMessage' && (notice.event.error.message === 'UserMessage' || notice.event.error.message === 'UserGoal')) {
+      turnEnded(notice.event.error.message === 'UserGoal' ? 'GoalRefused' : 'Refused');
+    }
   };
 
   const opened = await openForCommandLine(host, harness, line.config, line.directory, line.sandbox, notify, line.trace);
@@ -474,6 +523,9 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     turn = 'Running';
     send();
     const how = await ended;
+    // 26.4: the hooks told that the turn has ended run after it. They answer under their deadlines, and the process
+    // waits for them, so that their verdicts are in the log before it ends or takes the next line.
+    while (opened.session.stateOf(MAIN_AGENT).asides.length > 0) await new Promise((resolve) => setTimeout(resolve, 10));
     turnEnded = () => undefined;
     turn = 'None';
     return how;
@@ -499,11 +551,28 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
   }
   const { command, rest } = line;
   if (command === 'run') {
-    if ((await waitForTurn(() => opened.session.send(rest.join(' '), 'Next'))) === 'Refused') return finish(refused());
+    const asked = answerSchema.kind === 'Some' ? promptWithSchema(request, answerSchema.value) : request;
+    const send = goal?.ok === true ? () => opened.session.sendGoal({ ...goal.value, objective: asked }, 'Next') : () => opened.session.send(asked, 'Next');
+    const how = await waitForTurn(send);
+    if (how === 'Refused') return finish(refused());
+    // Why is on standard error already: the error the session answered with names the check and the grant.
+    if (how === 'GoalRefused') return finish(1);
     const ended = opened.session.stateOf(MAIN_AGENT).phase;
-    return finish(ended.kind === 'Stopped' && ended.reason.kind === 'Completed' ? 0 : 1);
+    // Stopped is how a turn ends; anything else here is a fault in this loop, not a stop reason.
+    if (ended.kind !== 'Stopped') throw new Error(`the turn ended with the session ${ended.kind}`);
+    if (ended.reason.kind !== 'Completed' || answerSchema.kind === 'None') return finish(exitCodeOf(ended.reason));
+    const answer = opened.session.stateOf(MAIN_AGENT).lastReply.trim();
+    const problem = answerProblem(answerSchema.value, answer);
+    if (problem.kind === 'Some') {
+      process.stderr.write(`! the final answer does not conform to ${line.files.jsonSchema.kind === 'Some' ? line.files.jsonSchema.value : 'the schema'}: ${problem.value}\n`);
+      return finish(NONCONFORMING_ANSWER);
+    }
+    process.stdout.write(`${answer}\n`);
+    return finish(exitCodeOf(ended.reason));
   }
 
+  // Y2: whoever chats sees first what the agent may do without asking.
+  process.stderr.write(policyHeader(line.config));
   const lines = createInterface({ input: process.stdin, output: process.stderr, prompt: '> ' });
   // On a terminal, readline reads Ctrl-C as a key and says so here; the process gets no signal.
   lines.on('SIGINT', interrupt);
@@ -523,7 +592,17 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
       prompt();
       continue;
     }
-    if ((await waitForTurn(() => opened.session.send(said, 'Next'))) === 'Refused') {
+    // A line `/name args` is a prompt template (30.2): what it expands to is sent. An unknown one is refused with the list.
+    // A line starting `//` is text with one `/` removed.
+    const line = userLine(said);
+    const expanded = line.kind === 'Command' ? await expandUserCommand(opened.session, said) : undefined;
+    if (expanded !== undefined && !expanded.ok && expanded.error.kind === 'Refused') {
+      process.stderr.write(`! ${expanded.error.detail}\n`);
+      prompt();
+      continue;
+    }
+    const text = expanded !== undefined && expanded.ok ? expanded.value.text : line.kind === 'Text' ? line.text : said;
+    if ((await waitForTurn(() => opened.session.send(text, 'Next'))) === 'Refused') {
       lines.close();
       return finish(refused());
     }

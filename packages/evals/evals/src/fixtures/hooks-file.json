@@ -1,0 +1,59 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "grep -q 'rm -rf /' <<< \"$FWA_HOOK_EVENT\" && echo 'Refusing to remove the root of the workspace' >&2 && exit 2; exit 0",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "grep -q '\"path\":\"/workspace/.env' <<< \"$FWA_HOOK_EVENT\" && echo 'The .env file is not edited by the agent' >&2 && exit 2; exit 0"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'Remember to run the tests for the file you changed.'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat NOTES.md"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "grep -rl '^<<<<<<< ' . >&2 && echo 'Resolve the conflict markers first' >&2 && exit 2; exit 0",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
