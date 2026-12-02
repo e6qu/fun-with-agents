@@ -13,7 +13,7 @@ import { describeDenial } from '../control/policy-types.ts';
 import { callKey } from './protocol.ts';
 import type { CallRef } from './protocol.ts';
 import { invocationHash } from './render.ts';
-import { isNonEmpty } from '../base/result.ts';
+import { isNonEmpty, none, some } from '../base/result.ts';
 import type { NonEmptyArray } from '../base/result.ts';
 import type { AgentState, ChildRecord, Counters, Fingerprint, LoopState, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
@@ -60,6 +60,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     steering: 'None',
     lastSealed: parameters.layer,
     completion: 'Open',
+    goal: none,
     lastReply: '',
     instructions: 'NotLoaded',
     unseen: { kind: 'None' },
@@ -488,6 +489,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         hold: { kind: 'NoHold' },
         steering: 'None',
         completion: 'Open',
+        goal: none,
         unseen: noneUnseen,
         children: takesChildren ? cancelling(state.children, () => true) : state.children,
       };
@@ -540,6 +542,10 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       };
     }
 
+    case 'goal_set':
+      return { ...next, goal: some(event.goal) };
+
+    case 'goal_unmet':
     case 'egress_request':
     case 'egress_hook':
     case 'limit_reached':

@@ -3,7 +3,7 @@
 // says whether an answer is awaited.
 
 import type { ActorId, CallId, Count, EffectId, EventSeq, ExecutionId, HookName, LayerId, Millis, RoleName, Sha256, ToolName } from '../base/brand.ts';
-import type { Brief } from '../delegation/brief.ts';
+import type { Brief, Goal } from '../delegation/brief.ts';
 import type { EgressOutcome, EgressRecord, EgressRequest } from '../domain/egress.ts';
 import type { DecisionReport } from '../control/decisions.ts';
 import type { EgressHookEvent, HookAnswer, HookEvent, HookRef } from '../control/hooks.ts';
@@ -134,6 +134,8 @@ export type WorkspaceResultBody =
 
 export type AgentMessage =
   | { readonly kind: 'UserMessage'; readonly at: Millis; readonly text: string; readonly priority: Priority }
+  /** A user message that is a goal for a root session (30.4): its turn ends when the goal's checks pass, or at a bound. */
+  | { readonly kind: 'UserGoal'; readonly at: Millis; readonly goal: Goal; readonly priority: Priority }
   | { readonly kind: 'StopRequested'; readonly at: Millis }
   | { readonly kind: 'CancelRequested'; readonly at: Millis; readonly by: ActorId }
   | { readonly kind: 'ModelChanged'; readonly at: Millis; readonly model: ModelRef }
@@ -252,6 +254,8 @@ export type EffectBody =
       readonly kind: 'Judge';
       readonly model: ModelRef;
       readonly role: RoleName;
+      /** What the work was for: a delegated task's objective, or a root session's goal (30.4). */
+      readonly objective: string;
       readonly name: string;
       readonly criterion: string;
       readonly answer: string;

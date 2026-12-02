@@ -56,6 +56,7 @@ import type {
   Brief,
   BriefContext,
   BudgetShare,
+  Goal,
   CallRef,
   ChildRecord,
   Continuation,
@@ -420,6 +421,9 @@ const acceptanceCheck: Codec<AcceptanceCheck> = tagged<AcceptanceCheck, 'kind'>(
   Executable: { name: string, tool: toolName, program },
   ModelJudged: { name: string, criterion: string },
 });
+
+/** 30.4: a goal with no check does not parse. */
+export const goal: Codec<Goal> = fields<Goal>({ objective: string, acceptance: nonEmptyList(acceptanceCheck) });
 
 const budgetShare: Codec<BudgetShare> = fields<BudgetShare>({ tokens: tokenCount, spend: microUsd, wallMs: count });
 const roleUse: Codec<RoleUse> = fields<RoleUse>({ role: roleName, withoutTools: list(toolName), extraInstructions: string });
@@ -822,6 +826,7 @@ const judgeResult = tagged<Extract<AgentMessage, { kind: 'JudgeResult' }>['resul
 
 export const agentMessage: Codec<AgentMessage> = tagged<AgentMessage, 'kind'>('kind', {
   UserMessage: { at: millis, text: string, priority },
+  UserGoal: { at: millis, goal, priority },
   StopRequested: { at: millis },
   CancelRequested: { at: millis, by: actorId },
   ModelChanged: { at: millis, model: modelRef },
@@ -858,7 +863,7 @@ const callPurpose = oneOf(['Turn', 'Summary', 'Judge']);
 
 const effectBody: Codec<EffectBody> = tagged<EffectBody, 'kind'>('kind', {
   CallModel: { purpose: callPurpose, model: modelRef, fromSeq: eventSeq, throughSeq: eventSeq },
-  Judge: { model: modelRef, role: roleName, name: string, criterion: string, answer: string, layer: layerId, throughSeq: eventSeq },
+  Judge: { model: modelRef, role: roleName, objective: string, name: string, criterion: string, answer: string, layer: layerId, throughSeq: eventSeq },
   RunTool: { tool: toolName, args: payload, caller: callRef, layer: layerId },
   RunHook: { hook: hookName, event: hookEvent },
   Egress: { request: egressRequest },
@@ -929,6 +934,7 @@ const modelSwitch: Codec<ModelSwitch> = tagged<ModelSwitch, 'kind'>('kind', { No
 
 const messageKind = oneOf([
   'UserMessage',
+  'UserGoal',
   'StopRequested',
   'CancelRequested',
   'ModelChanged',
@@ -1064,6 +1070,7 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   steering: oneOf(['None', 'Interrupted']),
   lastSealed: layerId,
   completion: oneOf(['Open', 'Verifying']),
+  goal: optional(goal),
   lastReply: string,
   instructions: oneOf(['NotLoaded', 'Loaded']),
   unseen: tagged<AgentState['unseen'], 'kind'>('kind', { None: {}, Since: { seq: eventSeq } }),
@@ -1073,6 +1080,8 @@ const base = { seq: eventSeq, at: millis };
 
 export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', {
   user_message: { ...base, text: string, priority },
+  goal_set: { ...base, goal },
+  goal_unmet: { ...base, failed: nonEmptyList(string) },
   model_call: { ...base, effect: effectId, purpose: callPurpose, model: modelRef, fromSeq: eventSeq, switchTo: modelSwitch },
   assistant_message: { ...base, effect: effectId, message: assistantMessage },
   judge_message: { ...base, effect: effectId, message: assistantMessage },

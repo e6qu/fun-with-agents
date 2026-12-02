@@ -3,7 +3,7 @@
 
 import { ActorId, Count, EffectId, ToolName, WorkspacePath } from '../base/brand.ts';
 import type { Millis } from '../base/brand.ts';
-import type { Brief } from '../delegation/brief.ts';
+import type { AcceptanceCheck, Brief, Goal } from '../delegation/brief.ts';
 import type { Actor, Decision } from './actor.ts';
 import { allSlots, applyEvent, execSlot, initialState, mailOpensTurn, seqOf, topSlots } from './agent-apply.ts';
 import { boundBeforeModelCall, boundOnPolls, boundOnStopDenials, boundOnToolCalls, remaining } from '../control/bounds.ts';
@@ -23,14 +23,15 @@ import { hashText, jsonPayload, payloadHash, payloadSize, textPayload } from '..
 import type { Payload } from '../base/payload.ts';
 import { childParameters, findRole } from '../domain/params.ts';
 import { authorize, invocationAccess, mayWrite, programAccess } from '../control/policy.ts';
+import { describeDenial } from '../control/policy-types.ts';
 import type { Denial } from '../control/policy-types.ts';
 import { callKey } from './protocol.ts';
 import type { AgentMessage, CallRef, Effect, EffectBody, EffectMode, HostCallResult, MailBody, Priority, Provenance, TaskOutcome } from './protocol.ts';
 import { briefHash, describeFsError, invocationHash, renderBrief, renderLoadedTools } from './render.ts';
 import { RoleName } from '../base/brand.ts';
 import type { Workflow } from '../delegation/workflow.ts';
-import { absurd, err, none, ok, some } from '../base/result.ts';
-import type { Option, Result } from '../base/result.ts';
+import { absurd, err, nonEmpty, none, ok, some } from '../base/result.ts';
+import type { NonEmptyArray, Option, Result } from '../base/result.ts';
 import type { AgentState, Gate, Slot } from './state.ts';
 import type { FileOp, ToolInvocation, WaitTarget } from '../domain/tools.ts';
 import type { ExecRequest, FileChange, FsReply, FsRequest, Program, ProgramAccess } from '../domain/workspace.ts';
@@ -216,9 +217,14 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     halt(tx, { kind: 'LimitReached', bound: hit.bound });
   }
 
-  /** Completion: the stopping hooks may deny it (H6); otherwise the turn ends. */
+  /** Completion: the acceptance checks run first, if there are any (MA12, 30.4); then the stopping hooks may deny it (H6). */
   function finishTurn(tx: Tx): void {
     if (beginChecks(tx)) return;
+    gateStop(tx, []);
+  }
+
+  /** The turn would end as completed: the stopping hooks may deny it (H6); otherwise it ends. */
+  function gateStop(tx: Tx, passed: readonly string[]): void {
     const reason: StopReason = { kind: 'Completed' };
     const chain = hooksAt(parameters.hooks, 'BeforeStop', subject(undefined));
     const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'Stop', reason } }, () => ({
@@ -227,7 +233,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       role: role.name,
       reason: 'Completed',
       filesChanged: tx.state.counters.filesChangedThisUserTurn,
-      acceptance: [],
+      acceptance: passed.map((name) => ({ name, passed: true })),
     }));
     if (!started) halt(tx, reason);
   }
@@ -914,9 +920,15 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
   }
 
-  /** MA12: a delegated task's executable acceptance checks run in the sandbox, against its layer, when it ends. */
+  /** What the work is for and the checks that say it is done: a delegated task's (MA12), or the goal of a root session's turn (30.4). */
+  function acceptanceOf(state: AgentState): Option<Goal> {
+    if (parameters.task.kind === 'Delegated') return some({ objective: parameters.task.brief.objective, acceptance: parameters.task.brief.acceptance });
+    return state.goal;
+  }
+
+  /** MA12, 30.4: the acceptance checks run in the sandbox, against the agent's layer, when its work would end. */
   function beginChecks(tx: Tx): boolean {
-    if (parameters.task.kind !== 'Delegated' || tx.state.completion === 'Verifying') return false;
+    if (tx.state.completion === 'Verifying' || acceptanceOf(tx.state).kind === 'None') return false;
     return runNextCheck(tx);
   }
 
@@ -928,10 +940,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
    * that has already failed is not judged at a cost.
    */
   function runNextCheck(tx: Tx): boolean {
-    if (parameters.task.kind !== 'Delegated') return false;
+    const goal = acceptanceOf(tx.state);
+    if (goal.kind === 'None') return false;
     const checks = topSlots(tx.state).filter((slot) => slot.ref.kind === 'System' && slot.ref.purpose === 'AcceptanceCheck');
     const ran = new Set(checks.flatMap((slot) => (slot.ref.kind === 'System' ? [slot.ref.index] : [])));
-    const acceptance = parameters.task.brief.acceptance;
+    const acceptance = goal.value.acceptance;
     for (let index = 0; index < acceptance.length; index++) {
       const check = acceptance[index];
       if (check === undefined || check.kind !== 'Executable' || ran.has(index)) continue;
@@ -949,18 +962,19 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       const ref: CallRef = { kind: 'System', purpose: 'AcceptanceCheck', index };
       const invocation: JudgeInvocation = { kind: 'Judge', tool: SYSTEM_JUDGE, name: check.name, criterion: check.criterion };
       emit(tx, { kind: 'tool_call', effect: id, ref, invocation });
-      push(tx, id, 'Awaited', judgeEffect(tx.state, invocation, id));
+      push(tx, id, 'Awaited', judgeEffect(tx.state, goal.value.objective, invocation, id));
       return true;
     }
     return false;
   }
 
   /** The same effect whenever it is asked for: after a restart it is issued again under its id (8.5). */
-  function judgeEffect(state: AgentState, invocation: JudgeInvocation, id: EffectId): EffectBody {
+  function judgeEffect(state: AgentState, objective: string, invocation: JudgeInvocation, id: EffectId): EffectBody {
     return {
       kind: 'Judge',
       model: parameters.judge.model,
       role: parameters.judge.name,
+      objective,
       name: invocation.name,
       criterion: invocation.criterion,
       answer: state.lastReply,
@@ -973,16 +987,21 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     return { readable: programAccess(parameters).readable, writable: [] };
   }
 
-  /** The checks have all ended: a failed check fails the task; passed ones make its result verified (MA13). */
+  /**
+   * The checks have all ended. For a delegated task, a failed check fails the
+   * task and passed ones make its result verified (MA13). For a goal, a failed
+   * check sends the model back to work with the failures, within the turn's
+   * bounds, and passed ones let the turn end, if the stopping hooks agree (30.4).
+   */
   function concludeChecks(tx: Tx): void {
-    if (parameters.task.kind !== 'Delegated') return;
-    const brief = parameters.task.brief;
+    const goal = acceptanceOf(tx.state);
+    if (goal.kind === 'None') return;
     const passed: string[] = [];
     const failed: string[] = [];
     let executed = false;
     for (const slot of topSlots(tx.state)) {
       if (slot.ref.kind !== 'System' || slot.ref.purpose !== 'AcceptanceCheck' || slot.stage.kind !== 'Done') continue;
-      const check = brief.acceptance[slot.ref.index];
+      const check: AcceptanceCheck | undefined = goal.value.acceptance[slot.ref.index];
       const name = check === undefined ? `check ${slot.ref.index}` : check.name;
       if (slot.stage.outcome.kind === 'Succeeded') {
         passed.push(name);
@@ -992,13 +1011,24 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       else if (slot.invocation.kind === 'Judge' && slot.stage.outcome.kind === 'Failed') failed.push(`${name} (${payloadText(slot.stage.outcome.content)})`);
       else failed.push(name);
     }
-    if (failed.length > 0) {
+    const failures: Option<NonEmptyArray<string>> = nonEmpty(failed);
+    if (failures.kind === 'Some' && parameters.task.kind === 'Root') {
+      // The goal is not met: the model is told why and works on, until the checks pass or a bound stops it.
+      emit(tx, { kind: 'goal_unmet', failed: failures.value });
+      nextRound(tx, { compaction: 'Check' });
+      return;
+    }
+    if (failures.kind === 'Some') {
       halt(tx, { kind: 'Failed', detail: `acceptance check failed: ${failed.join(', ')}` });
       return;
     }
     if (tx.state.unseen.kind === 'Since') {
       // Input arrived while the checks ran. The task is not over until the model has seen it; the checks run again then.
       nextRound(tx, { compaction: 'Check' });
+      return;
+    }
+    if (parameters.task.kind === 'Root') {
+      gateStop(tx, passed);
       return;
     }
     // MA13: an economy-tier result that no executable check passed stays unverified, whatever a judge said of it.
@@ -1396,6 +1426,24 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     startGate(tx, chain, { kind: 'Hold', then: { kind: 'StartTurn' } }, () => ({ point: 'SessionStart', agent: self, role: role.name }));
   }
 
+  /**
+   * Why a goal cannot be taken now, if it cannot (30.4). Only a root session
+   * takes one, and only between turns: a goal decides when a turn ends, so it
+   * cannot be added to a turn already running. Its executable checks run with
+   * no grant the root role lacks.
+   */
+  function goalRefusal(state: AgentState, goal: Goal): Option<string> {
+    if (parameters.task.kind !== 'Root') return some('only a root session takes a goal; a delegated task has its brief');
+    if (!resumable(state)) return some('this session has ended and cannot take another message');
+    if (state.phase.kind !== 'Idle' && state.phase.kind !== 'Stopped') return some('a goal opens a turn, and a turn is running');
+    for (const [index, check] of goal.acceptance.entries()) {
+      if (check.kind !== 'Executable') continue;
+      const allowed = authorize(parameters, { kind: 'Exec', tool: check.tool, program: check.program }, { kind: 'System', purpose: 'AcceptanceCheck', index });
+      if (!allowed.ok) return some(`the goal's check "${check.name}" runs with ${check.tool}, and role "${role.name}" may not use it: ${describeDenial(allowed.error)}`);
+    }
+    return none;
+  }
+
   function resumable(state: AgentState): boolean {
     if (state.phase.kind === 'Idle') return true;
     if (state.phase.kind !== 'Stopped') return false;
@@ -1604,7 +1652,10 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       }
       if (slot.invocation.kind === 'Judge') {
         // Asked again under its original idempotency key, like a model call (8.5).
-        push(tx, id, 'Awaited', judgeEffect(state, slot.invocation, id));
+        const goal = acceptanceOf(state);
+        // A judged check is started only for a task or a goal, and the state that holds it holds that too.
+        if (goal.kind === 'None') throw new Error(`judged check ${id} is in flight with nothing to judge it against`);
+        push(tx, id, 'Awaited', judgeEffect(state, goal.value.objective, slot.invocation, id));
         continue;
       }
       // The operations that move the agent between layers are idempotent under their key (O4): the same
@@ -1657,6 +1708,19 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         openConversation(tx);
         emit(tx, { kind: 'user_message', text: message.text, priority: message.priority });
         if (opening) startTurn(tx, first);
+        break;
+      }
+      case 'UserGoal': {
+        const refused = goalRefusal(state, message.goal);
+        if (refused.kind === 'Some') {
+          unexpected(tx, message, refused.value);
+          break;
+        }
+        const first = state.counters.userTurns === 0 && state.phase.kind === 'Idle';
+        openConversation(tx);
+        emit(tx, { kind: 'goal_set', goal: message.goal });
+        emit(tx, { kind: 'user_message', text: message.goal.objective, priority: message.priority });
+        startTurn(tx, first);
         break;
       }
       case 'Mail': {

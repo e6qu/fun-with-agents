@@ -35,6 +35,7 @@ import type {
   ModelFailure,
   ModelRequest,
   Option,
+  Goal,
   Priority,
   Result,
   RoleName,
@@ -167,6 +168,7 @@ const TRACE_BUFFER = TRACE_LIMIT;
 function priorityOfAgentMessage(message: AgentMessage): Priority {
   switch (message.kind) {
     case 'UserMessage':
+    case 'UserGoal':
       return message.priority;
     case 'StopRequested':
     case 'CancelRequested':
@@ -589,6 +591,11 @@ export class Session {
 
   // --- the client side (A2, G4) ---------------------------------------------------
 
+  /** A goal for the main agent (30.4): its turn ends when the goal's checks pass, or at a bound. */
+  sendGoal(goal: Goal, priority: Priority): void {
+    this.agent(MAIN_AGENT).runner.deliver({ kind: 'UserGoal', at: this.deps.timers.now(), goal, priority });
+  }
+
   send(text: string, priority: Priority): void {
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'UserMessage', at: this.deps.timers.now(), text, priority });
   }
@@ -927,7 +934,6 @@ export class Session {
     parameters: AgentParameters,
     records: EgressRecord[],
   ): Promise<{ readonly decision: DecisionReport; readonly result: Extract<AgentMessage, { kind: 'JudgeResult' }>['result'] }> {
-    if (parameters.task.kind !== 'Delegated') throw new Error(`${actor} asked for a judge, and it is not a delegated task`);
     const files: JudgeFile[] = [];
     let left: number = this.deps.config.acceptanceJudge.evidenceBytes;
     for (const path of changedFiles(this.read(actor, 0, body.throughSeq))) {
@@ -949,7 +955,7 @@ export class Session {
       files.push({ kind: 'Shown', path, content: text.value, totalBytes: reply.info.size });
       left -= text.value.bytes.length;
     }
-    const material = { objective: parameters.task.brief.objective, name: body.name, criterion: body.criterion, answer: body.answer, files };
+    const material = { objective: body.objective, name: body.name, criterion: body.criterion, answer: body.answer, files };
     const first = this.deps.config.acceptanceJudge.decideFirst;
     let decision: DecisionReport = { kind: 'NoDecision' };
     if (first.kind === 'On') {
