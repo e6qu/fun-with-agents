@@ -25,8 +25,8 @@ import { CLIENT_API_PREFIX, tokenDigest, tokenMatches } from './client-http.ts';
 /** Where a host serves the channel, beside the HTTP routes: under the same versioned prefix. */
 export const CLIENT_CHANNEL_PATH = `${CLIENT_API_PREFIX}channel`;
 
-/** The largest message a client may send, as the largest body over HTTP. */
-export const MAX_CHANNEL_MESSAGE_BYTES = 1024 * 1024;
+/** The largest message a client may send, as the largest body over HTTP. The protocol says it, so that a client can refuse a larger one itself. */
+export const MAX_CHANNEL_MESSAGE_BYTES = client.MAX_CHANNEL_MESSAGE_BYTES;
 
 /** How many calls may arrive behind `Hello` before the token is accepted. */
 const MAX_EARLY_CALLS = 64;

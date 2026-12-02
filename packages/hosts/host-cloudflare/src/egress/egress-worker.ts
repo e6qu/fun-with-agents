@@ -14,6 +14,7 @@ import { parseSessionConfig } from '@fwa/host-node/assemble';
 import { environmentSecrets, fetchTransport, relayHandler, signalRedactor } from '@fwa/egress';
 import { consoleTelemetry, observed, observer, relayObserver } from '@fwa/runtime';
 import { EGRESS_CALLER_ORIGIN } from './egress-names.ts';
+import { CLOUDFLARE_NO_TYPECHECK } from '../agent/no-typecheck.ts';
 
 /** The bindings of the egress Worker. The secrets are bindings too, by the names in the configuration. */
 interface EgressEnv {
@@ -40,7 +41,7 @@ const SIGNALS_KEPT = 1;
 
 async function makeHandler(env: EgressEnv): Promise<(request: Request) => Promise<Response>> {
   // Parsed as the agent object parses it, against the tools of this host; this Worker reads the egress settings of it.
-  const config = parseSessionConfig(env.CONFIG, { wasiTools: 'NotOnThisHost', compiledPython: { kind: 'Bundled', wheels: [] } });
+  const config = parseSessionConfig(env.CONFIG, { wasiTools: 'NotOnThisHost', compiledPython: { kind: 'Bundled', wheels: [] }, typecheck: { kind: 'NotOnThisHost', reason: CLOUDFLARE_NO_TYPECHECK } });
   const environment: { [name: string]: string | undefined } = {};
   for (const binding of config.secrets.names) {
     const value: unknown = env[binding.variable];

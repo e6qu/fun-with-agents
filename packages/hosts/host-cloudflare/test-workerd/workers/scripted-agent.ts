@@ -4,11 +4,14 @@
 // A script is the text of a user message, as JSON, and it is followed until
 // the next user message that is one, as in the browser tests. The script is
 // in the event log, so a session that comes back after a kill continues it.
+// Before it answers, the model reads the bytes of each image the request names
+// from the store, and fails the call if they are not the bytes the log names.
 
 import { scriptedProvider } from '@fwa/evals';
 import type { ScriptedReply } from '@fwa/evals';
+import { err, hashBytes } from '@fwa/core';
 import type { ModelRequest } from '@fwa/core';
-import type { ModelProvider } from '@fwa/ports';
+import type { ModelCallContext, ModelProvider } from '@fwa/ports';
 import { agentObject, routeToSession } from '../../src/agent/agent-object.ts';
 import type { AgentEnv } from '../../src/agent/agent-object.ts';
 import type { ObjectNamespace } from '../../src/platform/platform.ts';
@@ -23,10 +26,28 @@ function sinceScript(request: ModelRequest): { readonly script: readonly Scripte
   throw new Error('the request holds no user message that is a script');
 }
 
+/**
+ * Reads the bytes of every image the request names, as a vendor's adapter
+ * does to put them in its request (PJ3), and says why when a stored image is
+ * not the one the log names: the call then fails, and the test sees it.
+ */
+function imagesNotIntact(request: ModelRequest, context: ModelCallContext): string | undefined {
+  for (const item of request.items) {
+    if (item.kind !== 'User') continue;
+    for (const image of item.images) {
+      const bytes = context.image(image);
+      if (bytes.length !== image.size || hashBytes(bytes) !== image.hash) return `the image ${image.hash} came back as ${bytes.length} bytes hashing to ${hashBytes(bytes)}, not ${image.size}`;
+    }
+  }
+  return undefined;
+}
+
 const provider: ModelProvider = {
   name: 'anthropic',
-  call: (request, context) => {
+  call: async (request, context) => {
     const scripted = sinceScript(request);
+    const broken = imagesNotIntact(scripted.request, context);
+    if (broken !== undefined) return err({ kind: 'ProviderError', status: 500, detail: broken, retried: 0 });
     return scriptedProvider('anthropic', scripted.script).provider.call(scripted.request, context);
   },
 };

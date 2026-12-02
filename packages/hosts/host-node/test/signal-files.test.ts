@@ -102,6 +102,8 @@ test('the configuration keeps a component at its level and a kind of signal off;
       directory: 'signals',
       levels: { ...TEST_OBSERVABILITY.levels, session: 'warn' },
       signals: { logs: 'on', traces: 'on', metrics: 'off' },
+      maxFileBytes: TEST_OBSERVABILITY.maxFileBytes,
+      maxFiles: TEST_OBSERVABILITY.maxFiles,
     };
     const signals = openProcessSignals({ settings, base, role: 'cli', redact, also: discardTelemetry, version: 'test', attributes: [], now: () => 5 });
     const log = signals.observer('session');
@@ -126,7 +128,7 @@ test('the configuration keeps a component at its level and a kind of signal off;
 test('a last line still being written is not read; any other line that is not a signal is an error naming its file and line (OB4)', () => {
   const directory = tempDirectory('signal-torn');
   try {
-    const files = signalFiles({ directory, role: 'relay', startedMs: 7, version: 'test' });
+    const files = signalFiles({ directory, role: 'relay', startedMs: 7, version: 'test', maxFileBytes: 1_000_000, maxFiles: 2 });
     const log = observer(files, 'relay', () => 9);
     log.info('whole');
     const path = `${files.prefix}${SIGNAL_FILE_SUFFIX.Log}`;
@@ -139,6 +141,123 @@ test('a last line still being written is not read; any other line that is not a 
     assert.throws(() => readSignalDirectory(directory, ALL), new RegExp(`${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:2: not an OTLP/JSON export request`));
     // A directory nothing has written to yet holds no signals.
     assert.deepEqual(readSignalDirectory(join(directory, 'absent'), ALL), []);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+/** The size in bytes of one line of a log written at `timeMs` saying `message`, as `signalFiles` writes it. */
+function lineBytes(message: string, timeMs: number): number {
+  const directory = tempDirectory('signal-line');
+  try {
+    const files = signalFiles({ directory, role: 'relay', startedMs: 7, version: 'test', maxFileBytes: 1_000_000, maxFiles: 1 });
+    observer(files, 'relay', () => timeMs).info(message);
+    return statSync(`${files.prefix}${SIGNAL_FILE_SUFFIX.Log}`).size;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** The messages of the logs in one file, as written. */
+function messagesIn(path: string): readonly string[] {
+  const text = readFileSync(path, 'utf8');
+  assert.ok(text.endsWith('\n'), `${path} ends with a whole line`);
+  return text
+    .trimEnd()
+    .split('\n')
+    .flatMap((line) => {
+      const parsed = otlp.readOtlpLine(line);
+      assert.ok(parsed.ok, line);
+      return parsed.value.signals.map((signal) => (signal.kind === 'Log' ? signal.message : signal.kind));
+    });
+}
+
+test('a file is rotated when an append takes it past maxFileBytes, and not before: whole lines move to the next numbered file (31)', () => {
+  const directory = tempDirectory('signal-rotate');
+  try {
+    // Every line the same size, so the boundary is known: two lines fill a file exactly.
+    const line = lineBytes('line 1', 9);
+    const files = signalFiles({ directory, role: 'relay', startedMs: 7, version: 'test', maxFileBytes: 2 * line, maxFiles: 10 });
+    const log = observer(files, 'relay', () => 9);
+    const active = `${files.prefix}${SIGNAL_FILE_SUFFIX.Log}`;
+    const listed = (): readonly string[] => readdirSync(directory).sort();
+    const name = (suffix: string): string => `relay-${process.pid}-7${suffix}`;
+
+    log.info('line 1');
+    log.info('line 2');
+    // At the limit exactly, the file has not passed it.
+    assert.equal(statSync(active).size, 2 * line);
+    assert.deepEqual(listed(), [name('.logs.jsonl')]);
+    log.info('line 3');
+    // Past it: the file, with the line that took it past, is the first rotated file. The next line begins a new one.
+    assert.deepEqual(listed(), [name('.logs.1.jsonl')]);
+    assert.deepEqual(messagesIn(join(directory, name('.logs.1.jsonl'))), ['line 1', 'line 2', 'line 3']);
+    for (const message of ['line 4', 'line 5', 'line 6', 'line 7']) log.info(message);
+    assert.deepEqual(listed(), [name('.logs.1.jsonl'), name('.logs.2.jsonl'), name('.logs.jsonl')]);
+    assert.deepEqual(messagesIn(join(directory, name('.logs.2.jsonl'))), ['line 4', 'line 5', 'line 6']);
+    assert.deepEqual(messagesIn(active), ['line 7']);
+    // Each kind rotates on its own: a span file of the same process is not touched.
+    log.span('a span', 'Internal', 1, { kind: 'Ok' });
+    assert.ok(listed().includes(name('.traces.jsonl')));
+    // Rotated files still match a Collector's `*.jsonl`.
+    assert.ok(listed().every((entry) => entry.endsWith('.jsonl')));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('past maxFiles rotated files of a kind, the oldest are deleted, and a reader reads what is kept (31)', () => {
+  const directory = tempDirectory('signal-delete');
+  try {
+    // Every line takes its file past one byte: each is rotated as it is written.
+    const files = signalFiles({ directory, role: 'relay', startedMs: 7, version: 'test', maxFileBytes: 1, maxFiles: 2 });
+    let clock = 100;
+    const log = observer(files, 'relay', () => clock++);
+    for (const message of ['one', 'two', 'three', 'four', 'five']) log.info(message);
+    assert.deepEqual(readdirSync(directory).sort(), [`relay-${process.pid}-7.logs.4.jsonl`, `relay-${process.pid}-7.logs.5.jsonl`]);
+    assert.deepEqual(
+      readSignalDirectory(directory, ALL).map((signal) => signal.kind === 'Log' && signal.message),
+      ['four', 'five'],
+    );
+    // A process that starts again under the same name goes on from the numbers it finds, and keeps deleting the oldest.
+    const again = signalFiles({ directory, role: 'relay', startedMs: 7, version: 'test', maxFileBytes: 1, maxFiles: 2 });
+    observer(again, 'relay', () => clock++).info('six');
+    assert.deepEqual(readdirSync(directory).sort(), [`relay-${process.pid}-7.logs.5.jsonl`, `relay-${process.pid}-7.logs.6.jsonl`]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('a reader reads a process\'s rotated files in their order and then the one being written, across processes and kinds (31, OB6)', () => {
+  const directory = tempDirectory('signal-read-rotated');
+  try {
+    const line = lineBytes('first 1', 5);
+    // Two processes, at one time: only the order of the files says which line came first.
+    const first = signalFiles({ directory, role: 'session', startedMs: 1, version: 'test', maxFileBytes: line, maxFiles: 100 });
+    const second = signalFiles({ directory, role: 'sandbox', startedMs: 2, version: 'test', maxFileBytes: 2 * line, maxFiles: 100 });
+    const one = observer(first, 'session', () => 5);
+    const two = observer(second, 'sandbox', () => 5);
+    for (let index = 1; index <= 9; index++) {
+      one.info(`first ${index}`);
+      two.info(`other ${index}`);
+    }
+    // Rotated past ten, so a name order would put 10 before 2.
+    for (let index = 10; index <= 12; index++) one.info(`first ${index}`);
+    const read = readSignalDirectory(directory, { ...ALL, kinds: ['Log'] }).map((signal) => (signal.kind === 'Log' ? signal.message : ''));
+    assert.deepEqual(
+      read.filter((message) => message.startsWith('first')),
+      Array.from({ length: 12 }, (_, index) => `first ${index + 1}`),
+    );
+    assert.deepEqual(
+      read.filter((message) => message.startsWith('other')),
+      Array.from({ length: 9 }, (_, index) => `other ${index + 1}`),
+    );
+    assert.ok(readdirSync(directory).includes(`session-${process.pid}-1.logs.11.jsonl`));
+    // The limit takes the last ones, across the files.
+    assert.deepEqual(
+      readSignalDirectory(directory, { ...ALL, kinds: ['Log'], session: none, limit: 2 }).map((signal) => signal.kind === 'Log' && signal.message),
+      read.slice(-2),
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

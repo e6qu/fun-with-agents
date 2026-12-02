@@ -47,7 +47,8 @@ export interface ToolCard {
 }
 
 export type ChatItem =
-  | { readonly kind: 'User'; readonly seq: number; readonly text: string; readonly priority: string }
+  /** `images`: how many images the message carried (PJ3). */
+  | { readonly kind: 'User'; readonly seq: number; readonly text: string; readonly priority: string; readonly images: number }
   | { readonly kind: 'Assistant'; readonly seq: number; readonly text: string }
   | ToolCard
   | { readonly kind: 'Notice'; readonly seq: number; readonly tone: 'Info' | 'Warning' | 'Error'; readonly text: string }
@@ -363,7 +364,7 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
   };
   switch (event.kind) {
     case 'user_message':
-      draft.items.push({ kind: 'User', seq, text: event.text, priority: event.priority });
+      draft.items.push({ kind: 'User', seq, text: event.text, priority: event.priority, images: event.images.length });
       draft.activity = 'Working';
       return;
     case 'model_call':

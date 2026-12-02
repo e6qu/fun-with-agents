@@ -86,6 +86,13 @@
     <form id="composer" aria-label="Message to the agent" hidden>
       <label for="input" class="fwa-visually-hidden">Message to the agent</label>
       <textarea id="input" class="fwa-input" rows="3" aria-describedby="input-help"></textarea>
+      <div class="composer-attach">
+        <button id="attach" type="button" class="fwa-button fwa-button--secondary" aria-describedby="attach-help">Attach images</button>
+        <input id="attach-input" type="file" multiple hidden aria-label="Images to attach">
+        <p id="attach-help" class="fwa-field-help"></p>
+      </div>
+      <p id="attach-problem" role="alert"></p>
+      <ul id="attachments" class="attachments" aria-label="Images to send with the message" hidden></ul>
       <div class="composer-row">
         <p id="input-help" class="fwa-field-help">Ctrl+Enter sends.</p>
         <label for="priority">Deliver</label>

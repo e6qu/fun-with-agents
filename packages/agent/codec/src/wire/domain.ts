@@ -3,7 +3,7 @@
 // These are the wire shapes of the event log, the durable mailbox and outbox,
 // and the workspace channel.
 
-import { addImagesAndReads, addMessageImages } from './upgrades.ts';
+import { addImagesAndReads, addMessageImages, addWriteGuards } from './upgrades.ts';
 import {
   ActorId,
   IMAGE_MEDIA_TYPES,
@@ -1372,14 +1372,12 @@ export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [
 ];
 
 /**
- * The text of an effect waiting in an outbox, as this version writes it (X16).
- * An outbox entry carries no version, and the only change to an effect that is
- * upgraded is version 7's zones, which are added where missing; so the upgrade
- * is safe to apply to an effect of any version.
+ * The same for effects waiting in an outbox, which share the version number.
+ * Version 5 gave a write or an edit its read guard, and version 7 gave a
+ * program's access, a write, a move and a removal their read-only zones; the
+ * other steps leave an effect as it is.
  */
-export function upgradedEffectText(text: string): string {
-  return addProtectedZones(text);
-}
+export const EFFECT_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addWriteGuards, unchanged, addProtectedZones];
 
 /**
  * The same for agent messages, which share the version number. Only version 5
@@ -1415,6 +1413,15 @@ export function upgradedEventText(text: string, version: number): string {
  */
 export function upgradedMessageText(text: string, version: number): string {
   return upgradeText(MESSAGE_UPGRADES, text, version);
+}
+
+/**
+ * An effect's text at the current version. An outbox entry records no version:
+ * it is read as the oldest, which the upgrades allow (each adds only what is
+ * missing), and runs through every step, as a stored event does.
+ */
+export function upgradedEffectText(text: string, version: number): string {
+  return upgradeText(EFFECT_UPGRADES, text, version);
 }
 
 /** The oldest wire version: what text that records none is taken to be. */

@@ -109,6 +109,7 @@ test('P5: programs have no executor in the component and say so; the shell built
         { call: 'c2', tool: 'run_python', args: { code: 'print(1)' } },
         { call: 'c3', tool: 'shell', args: { command: 'echo made > made.txt && cat made.txt' } },
         { call: 'c4', tool: 'run_command', args: { command: 'awk', args: ['BEGIN { print 1 }'] } },
+        { call: 'c6', tool: 'typecheck', args: { files: ['made.ts'] } },
         { call: 'c5', tool: 'web_fetch', args: { url: 'https://example.com/' } },
       ],
       [{ say: 'Noted.' }],
@@ -116,12 +117,14 @@ test('P5: programs have no executor in the component and say so; the shell built
   ]);
   assert.deepEqual(run.stops, ['Completed']);
   const results = toolResults(run.events).slice(1);
-  assert.equal(results.length, 4, results.join('\n'));
+  assert.equal(results.length, 5, results.join('\n'));
   assert.match(results[0] ?? '', /this host has no JavaScript executor/);
   assert.match(results[1] ?? '', /this host has no Python executor/);
   assert.match(results[2] ?? '', /made/);
   // The host's profile has no WASI tools, so `run_command` is not one of its tools at all (P7), as on Cloudflare.
   assert.match(results[3] ?? '', /there is no tool named "run_command"/);
+  // P7, 30.3: `typecheck` stays one of the tools here, and every call says why it does not run.
+  assert.equal(results[4], 'Failed: typecheck does not run on this host: the sandbox of the wasmtime host runs no JavaScript engine, and the TypeScript compiler is JavaScript.');
   // The proxy in the agent component asks the host for the secrets it scans responses for. None was passed
   // to this run (no --secret), so it refuses the request before anything reaches wasi:http, and says so (E6, E8).
   const denied = run.events.filter((event) => event.kind === 'policy_denied').map((event) => JSON.stringify(event['denial']));

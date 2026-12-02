@@ -4,11 +4,12 @@
 // The page a server sends uses the WebSocket (`channel-api.ts`); this is the
 // same protocol for a client that cannot open one.
 
-import { none } from '@fwa/core';
-import type { ActorId, DirectoryState, Priority } from '@fwa/core';
+import { err, none, ok } from '@fwa/core';
+import type { ActorId, DirectoryState, Priority, Result } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { sseFeed } from '../pure/sse.ts';
+import { describeSize } from '../pure/files.ts';
 
 /** The HTTP routes are under the protocol's version. */
 const PREFIX = `/v${client.CLIENT_PROTOCOL_VERSION}/`;
@@ -34,7 +35,13 @@ export interface ClientApi {
   readonly session: () => Promise<client.SessionInfo>;
   readonly graph: () => Promise<DirectoryState>;
   readonly page: (conversation: ActorId, from: number, limit: number) => Promise<client.EventPage>;
-  readonly send: (text: string, priority: Priority) => Promise<void>;
+  /** Sends a user message with the images attached to it (PJ3), as their bytes. */
+  readonly send: (text: string, images: readonly Uint8Array[], priority: Priority) => Promise<void>;
+  /**
+   * Whether a message of this text and these images is small enough for what
+   * carries it, and why not when it is not. `send` refuses one that is not.
+   */
+  readonly fits: (text: string, images: readonly Uint8Array[]) => Result<null, string>;
   readonly stop: () => Promise<void>;
   /**
    * Follows `conversation` from sequence number `from`, handing each frame to
@@ -68,6 +75,13 @@ export interface ClientApi {
   readonly signals: (query: client.SignalQuery) => Promise<client.SignalList>;
   /** Where the signals are kept (31). */
   readonly signalSource: () => Promise<client.SignalSource>;
+}
+
+/** Whether a call encoded as `encoded` is at most `limit` bytes, said for a message with images when it is not. */
+export function withinLimit(encoded: string, limit: number, carrier: string): Result<null, string> {
+  const size = new TextEncoder().encode(encoded).length;
+  if (size <= limit) return ok(null);
+  return err(`the message with its images would be ${describeSize(size)} as sent, and ${carrier} carries ${describeSize(limit)} at most; attach fewer or smaller images`);
 }
 
 /** The client protocol over HTTP. */
@@ -117,8 +131,15 @@ export class Api implements ClientApi {
     return this.read(`${PREFIX}conversations/${encodeURIComponent(conversation)}/file?path=${encodeURIComponent(path)}&offset=${offset}&length=${length}`, client.filePiece);
   }
 
-  async send(text: string, priority: Priority): Promise<void> {
-    await this.request(`${PREFIX}messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: client.sendRequest.encode({ text, images: [], priority, trace: none }) });
+  fits(text: string, images: readonly Uint8Array[]): Result<null, string> {
+    return withinLimit(client.sendRequest.encode({ text, images, priority: 'Interrupt', trace: none }), client.MAX_HTTP_BODY_BYTES, 'a request to the server');
+  }
+
+  async send(text: string, images: readonly Uint8Array[], priority: Priority): Promise<void> {
+    const body = client.sendRequest.encode({ text, images, priority, trace: none });
+    const fits = withinLimit(body, client.MAX_HTTP_BODY_BYTES, 'a request to the server');
+    if (!fits.ok) throw new ApiError('BadRequest', fits.error);
+    await this.request(`${PREFIX}messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
   }
 
   async stop(): Promise<void> {

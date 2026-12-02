@@ -8,9 +8,9 @@
 // (A4). Nothing is sent to keep a connection open.
 
 import { none } from '@fwa/core';
-import type { ActorId, DirectoryState, Priority } from '@fwa/core';
+import type { ActorId, DirectoryState, Priority, Result } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
-import { ApiError } from './api.ts';
+import { ApiError, withinLimit } from './api.ts';
 import type { ClientApi, FollowEnd } from './api.ts';
 
 type Delivery = { readonly kind: 'Reply'; readonly reply: client.ChannelReply } | { readonly kind: 'Lost'; readonly detail: string };
@@ -135,8 +135,15 @@ export class ChannelApi implements ClientApi {
   readonly page = async (conversation: ActorId, from: number, limit: number): Promise<client.EventPage> =>
     (await this.ask('Page', (id) => ({ kind: 'Page', id, conversation, from, limit }))).page;
 
-  readonly send = async (text: string, priority: Priority): Promise<void> => {
-    await this.ask('Sent', (id) => ({ kind: 'Send', id, request: { text, images: [], priority, trace: none } }));
+  /** The call as the channel carries it, with the largest id a page reaches, so that the size is never under what is sent. */
+  readonly fits = (text: string, images: readonly Uint8Array[]): Result<null, string> =>
+    withinLimit(client.channelCall.encode({ kind: 'Send', id: Number.MAX_SAFE_INTEGER, request: { text, images, priority: 'Interrupt', trace: none } }), client.MAX_CHANNEL_MESSAGE_BYTES, 'the connection to the server');
+
+  readonly send = async (text: string, images: readonly Uint8Array[], priority: Priority): Promise<void> => {
+    // A larger message would close the connection: it is refused here, with the reason.
+    const fits = this.fits(text, images);
+    if (!fits.ok) throw new ApiError('BadRequest', fits.error);
+    await this.ask('Sent', (id) => ({ kind: 'Send', id, request: { text, images, priority, trace: none } }));
   };
 
   readonly stop = async (): Promise<void> => {

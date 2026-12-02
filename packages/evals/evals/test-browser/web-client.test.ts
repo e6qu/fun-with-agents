@@ -10,8 +10,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import type { Page, WebSocketRoute } from 'playwright';
-import { none } from '@fwa/core';
+import { hashBytes, none } from '@fwa/core';
+import type { ImageRef } from '@fwa/core';
 import { client } from '@fwa/codec';
+import type { ModelProvider } from '@fwa/ports';
 import { MAIN_AGENT } from '@fwa/runtime';
 import { call, reply, say, scriptedProvider } from '../src/index.ts';
 import { TOKEN, serve } from '../test/server-support.ts';
@@ -126,6 +128,90 @@ test('5.1, 21.4: the web client shows the terminal and the file tree over the We
     assert.deepEqual(problems, []);
     // Viewing wrote nothing: the log holds the two turns and nothing else.
     assert.equal(served.opened.session.readConversation(MAIN_AGENT, 0, Number.MAX_SAFE_INTEGER).filter((entry) => entry.event.kind === 'user_message').length, 2);
+  } finally {
+    await browser.close();
+    await served.close();
+  }
+});
+
+// --- images attached in the composer (PJ3) -------------------------------------------------------------
+
+/** A PNG of one pixel: a real image, so that its thumbnail is drawn. */
+const DOT = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+/** A JPEG's signature and a few bytes: what the session takes as a JPEG. */
+const JPEG = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0, 4, 5, 6);
+
+interface InPagePaste {
+  readonly document: { querySelector(selector: string): { dispatchEvent(event: unknown): boolean } | null };
+  readonly DataTransfer: new () => { readonly items: { add(file: unknown): void } };
+  readonly File: new (parts: readonly unknown[], name: string, options: { readonly type: string }) => unknown;
+  readonly ClipboardEvent: new (type: string, init: { readonly clipboardData: unknown; readonly bubbles: boolean; readonly cancelable: boolean }) => unknown;
+}
+
+test('PJ3, 21.4: the web client attaches images by the file picker and by paste, refuses what the limits do not take, and sends the rest with the message to the session', async () => {
+  const scripted = scriptedProvider('anthropic', [reply(say('One dot.'))]);
+  // The adapter's part: it asks the session for the bytes of each image a request names.
+  const fetched: Uint8Array[] = [];
+  const provider: ModelProvider = {
+    name: scripted.provider.name,
+    call: (request, context) => {
+      for (const item of request.items) if (item.kind === 'User') for (const image of item.images) fetched.push(context.image(image));
+      return scripted.provider.call(request, context);
+    },
+  };
+  const served = await serve('web-client-images', provider);
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const problems: string[] = [];
+    page.on('console', (entry) => {
+      if (entry.type() === 'error' || entry.type() === 'warning') problems.push(`${entry.type()}: ${entry.text()}`);
+    });
+    page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
+    await page.goto(`${served.base}/#token=${TOKEN}`);
+    await page.waitForSelector('#app:not([hidden])', { timeout: WAIT_MS });
+    assert.equal(await page.getAttribute('#attach-input', 'accept'), 'image/png,image/jpeg,image/gif,image/webp');
+    assert.equal(await text(page, '#attach-help'), 'Up to 8 images a message: PNG, JPEG, GIF or WebP, 4.8 MiB or less each. Images can also be pasted into the message.');
+
+    // A file that is not an image is refused by name, and the reason is shown beside the control and read out.
+    await page.setInputFiles('#attach-input', [{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('not a picture') }]);
+    await page.locator('#attach-problem', { hasText: 'notes.txt was not attached: not a PNG, JPEG, GIF or WebP image.' }).waitFor({ timeout: WAIT_MS });
+    assert.equal(await page.getAttribute('#attach-problem', 'role'), 'alert');
+    assert.equal(await page.isHidden('#attachments'), true);
+
+    // One by the file picker, one pasted into the message.
+    await page.setInputFiles('#attach-input', [{ name: 'dot.png', mimeType: 'image/png', buffer: Buffer.from(DOT) }]);
+    await page.locator('#attachments .attachment', { hasText: `dot.png, PNG, ${DOT.length} B` }).waitFor({ timeout: WAIT_MS });
+    assert.equal(await text(page, '#attach-problem'), '', 'an image taken clears the refusal before it');
+    await page.evaluate((bytes) => {
+      const window = globalThis as unknown as InPagePaste;
+      const data = new window.DataTransfer();
+      data.items.add(new window.File([Uint8Array.from(bytes)], 'pasted.jpg', { type: 'image/jpeg' }));
+      window.document.querySelector('#input')?.dispatchEvent(new window.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    }, [...JPEG]);
+    await page.locator('#attachments .attachment', { hasText: `pasted.jpg, JPEG, ${JPEG.length} B` }).waitFor({ timeout: WAIT_MS });
+    // The thumbnail is drawn from the image's own bytes, under the page's policy.
+    assert.equal(await page.$eval('#attachments .attachment:first-child img', (image) => (image as unknown as { naturalWidth: number }).naturalWidth), 1);
+
+    // Removed before sending: the focus goes to the remove button that takes its place.
+    await page.click('#attachments button:has-text("Remove pasted.jpg")');
+    assert.equal(await page.locator('#attachments .attachment').count(), 1);
+    assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent), '×Remove dot.png');
+
+    await page.fill('#input', 'What is in this picture?');
+    await page.click('#composer button[type="submit"]');
+    await page.locator('#items .item.user', { hasText: 'With 1 image.' }).waitFor({ timeout: WAIT_MS });
+    await page.locator('#items .item.assistant', { hasText: 'One dot.' }).waitFor({ timeout: WAIT_MS });
+    assert.equal(await page.isHidden('#attachments'), true, 'what was sent is no longer waiting');
+    await settled(served.opened);
+
+    // The session logged the image by hash, and the request to the model carried its bytes as they were chosen.
+    const dot: ImageRef = { mediaType: 'image/png', hash: hashBytes(DOT), size: DOT.length };
+    const user = served.opened.session.readConversation(MAIN_AGENT, 0, Number.MAX_SAFE_INTEGER).find((entry) => entry.event.kind === 'user_message');
+    assert.deepEqual(user?.kind === 'Agent' && user.event.kind === 'user_message' ? user.event.images : undefined, [dot]);
+    assert.deepEqual(scripted.requests[0]?.items[0], { kind: 'User', text: 'What is in this picture?', images: [dot] });
+    assert.deepEqual(fetched, [DOT]);
+    assert.deepEqual(problems, []);
   } finally {
     await browser.close();
     await served.close();

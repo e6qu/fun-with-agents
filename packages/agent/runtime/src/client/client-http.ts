@@ -54,7 +54,7 @@ export async function tokenDigest(token: string): Promise<Uint8Array> {
 }
 
 /** The largest request body read. */
-const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_BODY_BYTES = client.MAX_HTTP_BODY_BYTES;
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
 

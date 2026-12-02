@@ -131,8 +131,9 @@ export class ActorRunner<S, M, E> {
     const redeliver: Effect[] = [];
     store.transaction(() => {
       for (const stored of pending) {
-        // X16: an effect an earlier version left waiting is read as this version writes it.
-        const parsed = parseJson(wire.effect, wire.upgradedEffectText(stored.body));
+        // X16: an effect an earlier version left waiting is read as this version writes it. The outbox records
+        // no version, so the whole chain runs; each step adds only what is missing.
+        const parsed = parseJson(wire.effect, wire.upgradedEffectText(stored.body, wire.OLDEST_WIRE_VERSION));
         if (!parsed.ok) throw new Error(`outbox of ${this.id}: effect ${stored.id} does not parse at ${parsed.error.path}`);
         if (parsed.value.mode === 'Awaited') {
           // The core is told, and re-issues what it still wants (8.5).
