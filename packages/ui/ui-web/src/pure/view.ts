@@ -3,7 +3,7 @@
 // later, and events arriving live: the view is a fold over the log, so a
 // reloaded tab shows what the tab before it showed (A3).
 
-import { callKey, describeCommandLine, describeDecisionFailure, describeDenial, err, ok, utf8Decode } from '@fwa/core';
+import { callKey, describeCommandLine, describeDecisionFailure, describeDenial, err, ok, patchPaths, utf8Decode } from '@fwa/core';
 import type {
   ActorId,
   AgentError,
@@ -123,6 +123,8 @@ export function describeInvocation(invocation: ToolInvocation): { readonly title
           return { title: `Make directory ${op.path}`, detail: plain('') };
         case 'Remove':
           return { title: `Remove ${op.path}`, detail: plain(op.recursive ? 'with everything under it' : '') };
+        case 'Patch':
+          return { title: `Apply a patch to ${op.files.length} file${op.files.length === 1 ? '' : 's'}`, detail: plain(op.files.flatMap(patchPaths).join('\n')) };
       }
       break;
     }

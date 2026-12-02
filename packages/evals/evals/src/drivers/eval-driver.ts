@@ -92,7 +92,7 @@ for (const file of request.files) {
     const made = await opened.workspace.fs({ kind: 'MakeDirectory', layer, path: directory.value });
     if (made.kind === 'FsFailed' && made.error.kind !== 'AlreadyExists') throw new Error(`starting file ${file.path}: could not make ${directory.value}: ${made.error.kind}`);
   }
-  const written = await opened.workspace.fs({ kind: 'Write', layer, path: file.path, content: textPayload(file.content), mode: 'CreateOrOverwrite' });
+  const written = await opened.workspace.fs({ kind: 'Write', layer, path: file.path, content: textPayload(file.content), mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } });
   if (written.kind !== 'Written') throw new Error(`starting file ${file.path}: could not be written: ${written.kind === 'FsFailed' ? written.error.kind : written.kind}`);
 }
 

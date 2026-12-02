@@ -3,6 +3,7 @@
 // These are the wire shapes of the event log, the durable mailbox and outbox,
 // and the workspace channel.
 
+import { upgradeEventFrom1, upgradeMessageFrom1 } from './upgrades.ts';
 import {
   ActorId,
   NodeId,
@@ -96,6 +97,14 @@ import type {
   FsError,
   FsReply,
   FsRequest,
+  FilePatch,
+  Hunk,
+  HunkLine,
+  PathGuard,
+  WriteGuard,
+  FileSeen,
+  FileRecord,
+  ImageRef,
   Gate,
   GateSite,
   GrepLimits,
@@ -219,10 +228,23 @@ const grepGlob = tagged<Extract<FsRequest, { kind: 'Grep' }>['glob'], 'kind'>('k
   Matching: { pattern: string },
 });
 
+const writeGuard: Codec<WriteGuard> = tagged<WriteGuard, 'kind'>('kind', { Unguarded: {}, Unread: {}, ReadAs: { hash: sha256 } });
+const pathGuard: Codec<PathGuard> = fields<PathGuard>({ path: workspacePath, guard: writeGuard });
+
+const hunkLine: Codec<HunkLine> = fields<HunkLine>({ kind: oneOf(['Context', 'Remove', 'Add']), text: string, newline: boolean });
+const hunk: Codec<Hunk> = fields<Hunk>({ oldStart: integer, oldCount: integer, newStart: integer, newCount: integer, lines: nonEmptyList(hunkLine) });
+const filePatch: Codec<FilePatch> = tagged<FilePatch, 'kind'>('kind', {
+  Create: { path: workspacePath, hunks: list(hunk) },
+  Delete: { path: workspacePath, hunks: list(hunk) },
+  Modify: { path: workspacePath, hunks: nonEmptyList(hunk) },
+  Rename: { from: workspacePath, to: workspacePath, hunks: list(hunk) },
+});
+
 export const fsRequest: Codec<FsRequest> = tagged<FsRequest, 'kind'>('kind', {
   Read: { layer: layerId, path: workspacePath, range: readRange },
-  Write: { layer: layerId, path: workspacePath, content: payload, mode: writeMode },
-  Edit: { layer: layerId, path: workspacePath, find: string, replace: string, occurrence: editOccurrence },
+  Write: { layer: layerId, path: workspacePath, content: payload, mode: writeMode, guard: writeGuard },
+  Edit: { layer: layerId, path: workspacePath, find: string, replace: string, occurrence: editOccurrence, guard: writeGuard },
+  Patch: { layer: layerId, files: nonEmptyList(filePatch), guards: list(pathGuard) },
   List: { layer: layerId, path: workspacePath, depth: count },
   Glob: { layer: layerId, base: workspacePath, pattern: string },
   Grep: { layer: layerId, base: workspacePath, pattern: string, caseSensitive: boolean, glob: grepGlob, limits: grepLimits },
@@ -246,6 +268,14 @@ export const fileChange: Codec<FileChange> = tagged<FileChange, 'kind'>('kind', 
   DirectoryRemoved: { path: workspacePath },
 });
 
+const fileSeen: Codec<FileSeen> = fields<FileSeen>({ path: workspacePath, hash: sha256 });
+
+export const imageRef: Codec<ImageRef> = fields<ImageRef>({
+  mediaType: oneOf(['image/png', 'image/jpeg', 'image/gif', 'image/webp']),
+  hash: sha256,
+  size: integer,
+});
+
 export const fsError: Codec<FsError> = tagged<FsError, 'kind'>('kind', {
   NotFound: { path: workspacePath },
   NotAFile: { path: workspacePath },
@@ -265,6 +295,9 @@ export const fsError: Codec<FsError> = tagged<FsError, 'kind'>('kind', {
   InvalidRange: { detail: string },
   MergeConflict: { paths: nonEmptyList(workspacePath) },
   ReadOnlyMount: { path: workspacePath },
+  NotReadBeforeWrite: { path: workspacePath },
+  ChangedSinceRead: { path: workspacePath, read: sha256, current: sha256 },
+  PatchFailed: { path: workspacePath, hunk: integer, detail: string },
 });
 
 export const entryInfo: Codec<EntryInfo> = fields<EntryInfo>({
@@ -287,6 +320,7 @@ export const fsReply: Codec<FsReply> = tagged<FsReply, 'kind'>('kind', {
   },
   Written: { change: fileChange },
   Edited: { change: fileChange, replacements: integer },
+  Patched: { changes: list(fileChange) },
   Listed: { entries: list(entryInfo) },
   Globbed: { paths: list(workspacePath) },
   Grepped: {
@@ -482,6 +516,7 @@ const fileOp: Codec<FileOp> = tagged<FileOp, 'kind'>('kind', {
   Read: { path: workspacePath, range: readRange },
   Write: { path: workspacePath, content: payload, mode: writeMode },
   Edit: { path: workspacePath, find: string, replace: string, occurrence: editOccurrence },
+  Patch: { files: nonEmptyList(filePatch) },
   List: { path: workspacePath, depth: count },
   Glob: { base: workspacePath, pattern: string },
   Grep: { base: workspacePath, pattern: string, caseSensitive: boolean, glob: grepGlob, limits: grepLimits },
@@ -804,7 +839,7 @@ const effectFailure: Codec<EffectFailure> = tagged<EffectFailure, 'kind'>('kind'
 });
 
 export const workspaceResultBody: Codec<WorkspaceResultBody> = tagged<WorkspaceResultBody, 'kind'>('kind', {
-  Fs: { reply: fsReply, content: payload },
+  Fs: { reply: fsReply, content: payload, images: list(imageRef) },
   HostCall: { index: integer, invocation: toolInvocation, argHash: sha256 },
   ProcessEnded: { end: processEnd, content: payload, changes: list(fileChange) },
 });
@@ -821,7 +856,7 @@ const judgeResult = tagged<Extract<AgentMessage, { kind: 'JudgeResult' }>['resul
 });
 
 export const agentMessage: Codec<AgentMessage> = tagged<AgentMessage, 'kind'>('kind', {
-  UserMessage: { at: millis, text: string, priority },
+  UserMessage: { at: millis, text: string, images: list(imageRef), priority },
   StopRequested: { at: millis },
   CancelRequested: { at: millis, by: actorId },
   ModelChanged: { at: millis, model: modelRef },
@@ -966,6 +1001,8 @@ const toolOutcome: Codec<ToolOutcome> = tagged<ToolOutcome, 'kind'>('kind', {
       Offloaded: { path: workspacePath, bytes: integer, hash: sha256 },
     }),
     changes: list(fileChange),
+    seen: list(fileSeen),
+    images: list(imageRef),
   },
   Failed: { content: payload },
 });
@@ -1047,6 +1084,12 @@ const epoch: Codec<Epoch> = fields<Epoch>({
   summary: tagged<Epoch['summary'], 'kind'>('kind', { NoSummary: {}, Summary: { text: string } }),
 });
 
+const fileRecord: Codec<FileRecord> = fields<FileRecord>({
+  path: workspacePath,
+  hash: sha256,
+  changed: tagged<FileRecord['changed'], 'kind'>('kind', { NotChanged: {}, ChangedBy: { tool: string, seq: eventSeq } }),
+});
+
 export const agentState: Codec<AgentState> = fields<AgentState>({
   seq: eventSeq,
   phase,
@@ -1067,12 +1110,13 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   lastReply: string,
   instructions: oneOf(['NotLoaded', 'Loaded']),
   unseen: tagged<AgentState['unseen'], 'kind'>('kind', { None: {}, Since: { seq: eventSeq } }),
+  files: list(fileRecord),
 });
 
 const base = { seq: eventSeq, at: millis };
 
 export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', {
-  user_message: { ...base, text: string, priority },
+  user_message: { ...base, text: string, images: list(imageRef), priority },
   model_call: { ...base, effect: effectId, purpose: callPurpose, model: modelRef, fromSeq: eventSeq, switchTo: modelSwitch },
   assistant_message: { ...base, effect: effectId, message: assistantMessage },
   judge_message: { ...base, effect: effectId, message: assistantMessage },
@@ -1110,14 +1154,44 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
 });
 
 /** The version of the event wire shape (X16). Older logs load through `EVENT_UPGRADES`. */
-export const EVENT_SCHEMA_VERSION = 1;
+export const EVENT_SCHEMA_VERSION = 2;
 
 /**
  * Pure upgrade functions, one per past version: each turns the JSON text of an
- * event at version N into the text at version N + 1. Empty while there is only
- * one version.
+ * event at version N into the text at version N + 1.
  */
-export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [];
+export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [upgradeEventFrom1];
+
+/** The same for agent messages, which share the version number. */
+export const MESSAGE_UPGRADES: readonly ((text: string) => string)[] = [upgradeMessageFrom1];
+
+function upgradeText(upgrades: readonly ((text: string) => string)[], version: number, text: string): string {
+  if (version > EVENT_SCHEMA_VERSION) throw new Error(`text at wire version ${version} is newer than this build, which reads up to ${EVENT_SCHEMA_VERSION}`);
+  let upgraded = text;
+  for (let at = version; at < EVENT_SCHEMA_VERSION; at++) {
+    const upgrade = upgrades[at - 1];
+    if (upgrade === undefined) throw new Error(`no upgrade from wire version ${at}`);
+    upgraded = upgrade(upgraded);
+  }
+  return upgraded;
+}
+
+/** A stored event's text at the current version, whichever version it was written at. */
+export function currentEventText(version: number, text: string): string {
+  return upgradeText(EVENT_UPGRADES, version, text);
+}
+
+/**
+ * An agent message's text at the current version. A mailbox entry and a
+ * regression case record no version: they are read as the oldest, which the
+ * upgrades allow (each adds only what is missing).
+ */
+export function currentMessageText(version: number, text: string): string {
+  return upgradeText(MESSAGE_UPGRADES, version, text);
+}
+
+/** The oldest wire version: what text that records none is taken to be. */
+export const OLDEST_WIRE_VERSION = 1;
 
 // --- the session directory actor ---------------------------------------------------------------------
 

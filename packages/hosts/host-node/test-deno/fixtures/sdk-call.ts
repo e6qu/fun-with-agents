@@ -23,7 +23,7 @@ const request: ModelRequest = {
   tools: [],
   system: 'You are a test.',
   injected: [],
-  items: [{ kind: 'User', text: 'hello' }],
+  items: [{ kind: 'User', text: 'hello', images: [] }],
 };
 const events = [
   { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 0 } } },

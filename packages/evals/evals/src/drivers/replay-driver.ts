@@ -29,12 +29,13 @@ function replayed(request: ReplayRequest): ReplayReply {
   if (role === undefined || !session.ok) return unreplayable('the configuration has no root role');
 
   const events: AgentEvent[] = [];
+  // A case records no wire version: its text is taken as the oldest and upgraded (X16).
   for (const [index, body] of request.events.entries()) {
-    const event = parseJson(wire.agentEvent, body);
+    const event = parseJson(wire.agentEvent, wire.currentEventText(wire.OLDEST_WIRE_VERSION, body));
     if (!event.ok) return unreplayable(`recorded event ${index} does not parse at ${event.error.path}`);
     events.push(event.value);
   }
-  const message = parseJson(wire.agentMessage, request.message);
+  const message = parseJson(wire.agentMessage, wire.currentMessageText(wire.OLDEST_WIRE_VERSION, request.message));
   if (!message.ok) return unreplayable(`the reproducing message does not parse at ${message.error.path}`);
   const zero = Millis.parse(events[0]?.at ?? 0);
   if (!zero.ok) return unreplayable('the recorded log does not start at a time');

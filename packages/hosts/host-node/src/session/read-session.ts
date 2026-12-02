@@ -30,7 +30,7 @@ export function readSessionStore(directory: string): SessionReading {
     agents: () => store.listActors().flatMap((record) => (record.kind === 'Agent' ? [record.id] : [])),
     events: (agent) =>
       store.readEvents(agent, 0, Number.MAX_SAFE_INTEGER).map((stored) => {
-        const parsed = parseJson(wire.agentEvent, stored.body);
+        const parsed = parseJson(wire.agentEvent, wire.currentEventText(stored.version, stored.body));
         if (!parsed.ok) throw new Error(`log of ${agent}: event ${stored.seq} does not parse at ${parsed.error.path}`);
         return parsed.value;
       }),

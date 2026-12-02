@@ -33,7 +33,10 @@ import { absurd, err, none, ok, some } from '../base/result.ts';
 import type { Option, Result } from '../base/result.ts';
 import type { AgentState, Gate, Slot } from './state.ts';
 import type { FileOp, ToolInvocation, WaitTarget } from '../domain/tools.ts';
-import type { ExecRequest, FileChange, FsReply, FsRequest, Program, ProgramAccess } from '../domain/workspace.ts';
+import type { ExecRequest, FileChange, FileSeen, FsReply, FsRequest, Program, ProgramAccess } from '../domain/workspace.ts';
+import type { ImageRef } from '../domain/images.ts';
+import { patchExistingPaths } from '../domain/patch.ts';
+import { describeStaleRecord, guardFor, guardsFor } from '../control/read-before-write.ts';
 
 /** The directory every agent may be given read access to for offloaded tool output (C4). */
 export const OFFLOAD_DIRECTORY = '/.agent/offload';
@@ -322,7 +325,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       emit(tx, { kind: 'tool_call', effect: id, ref: { kind: 'System', purpose: 'PlanFile', index: 0 }, invocation: { kind: 'File', tool: SYSTEM_WRITE, op } });
       push(tx, id, 'Awaited', {
         kind: 'WorkspaceOp',
-        op: { kind: 'Fs', request: { kind: 'Write', layer: tx.state.layer, path: plan, content, mode: 'CreateOrOverwrite' }, render: 'ForModel' },
+        op: {
+          kind: 'Fs',
+          request: { kind: 'Write', layer: tx.state.layer, path: plan, content, mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } },
+          render: 'ForModel',
+        },
       });
     }
     if (indexed) {
@@ -453,8 +460,24 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     return { mediaType: content.mediaType, bytes: content.bytes.slice(0, end) };
   }
 
-  /** Records a call's result, offloading large output (C4), then runs the after hooks. */
   function completeSlot(tx: Tx, slot: Slot, content: Payload, ok: boolean, changes: readonly FileChange[], status: number): void {
+    finishSlot(tx, slot, content, ok, changes, status, [], []);
+  }
+
+  /**
+   * Records a call's result, offloading large output (C4), then runs the after hooks. `seen` is the file
+   * content the call showed the agent or its own write left (PJ5); `images`, the images it showed (PJ3).
+   */
+  function finishSlot(
+    tx: Tx,
+    slot: Slot,
+    content: Payload,
+    ok: boolean,
+    changes: readonly FileChange[],
+    status: number,
+    seen: readonly FileSeen[],
+    images: readonly ImageRef[],
+  ): void {
     const seq = tx.state.seq;
     let outcome: ToolOutcome;
     if (!ok) {
@@ -469,7 +492,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         kind: 'WorkspaceOp',
         op: {
           kind: 'Fs',
-          request: { kind: 'Write', layer: tx.state.layer, path: path.value, content, mode: 'CreateOrOverwrite' },
+          request: { kind: 'Write', layer: tx.state.layer, path: path.value, content, mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' } },
           render: 'ForModel',
         },
       });
@@ -483,9 +506,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         content: shown,
         offload: { kind: 'Offloaded', path: path.value, bytes: payloadSize(content), hash: payloadHash(content) },
         changes,
+        seen,
+        images,
       };
     } else {
-      outcome = { kind: 'Succeeded', content, offload: { kind: 'Inline' }, changes };
+      outcome = { kind: 'Succeeded', content, offload: { kind: 'Inline' }, changes, seen, images };
     }
     emit(tx, { kind: 'tool_result', ref: slot.ref, outcome });
     hostReturn(tx, slot.ref, seq, ok ? { kind: 'Returned', content } : { kind: 'Failed', content });
@@ -511,9 +536,19 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'Read':
         return ok({ kind: 'Read', layer, path: op.path, range: op.range });
       case 'Write':
-        return ok({ kind: 'Write', layer, path: op.path, content: op.content, mode: op.mode });
+        return ok({ kind: 'Write', layer, path: op.path, content: op.content, mode: op.mode, guard: guardFor(state.files, op.path) });
       case 'Edit':
-        return ok({ kind: 'Edit', layer, path: op.path, find: op.find, replace: op.replace, occurrence: op.occurrence });
+        return ok({
+          kind: 'Edit',
+          layer,
+          path: op.path,
+          find: op.find,
+          replace: op.replace,
+          occurrence: op.occurrence,
+          guard: guardFor(state.files, op.path),
+        });
+      case 'Patch':
+        return ok({ kind: 'Patch', layer, files: op.files, guards: guardsFor(state.files, op.files.flatMap(patchExistingPaths)) });
       case 'List':
         return ok({ kind: 'List', layer, path: op.path, depth: op.depth });
       case 'Glob':
@@ -1088,6 +1123,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         return [reply.change];
       case 'Removed':
       case 'Moved':
+      case 'Patched':
         return reply.changes;
       case 'Merged':
         // A child's offloaded output is the core's own record of its results, never a change a tool made: the
@@ -1108,6 +1144,24 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
   }
 
+  /** What a reply showed the agent of a file, or left there by its own hand (PJ5). */
+  function seenOf(reply: FsReply, changes: readonly FileChange[]): readonly FileSeen[] {
+    switch (reply.kind) {
+      case 'ReadDone':
+        return reply.info.content.kind === 'FileContent' ? [{ path: reply.info.path, hash: reply.info.content.hash }] : [];
+      case 'Written':
+      case 'Edited':
+      case 'Patched':
+        return changes.flatMap((change): FileSeen[] => {
+          if (change.kind === 'Added') return [{ path: change.path, hash: change.hash }];
+          if (change.kind === 'Modified') return [{ path: change.path, hash: change.after }];
+          return [];
+        });
+      default:
+        return [];
+    }
+  }
+
   function onSlotAnswer(tx: Tx, slot: Slot, message: AgentMessage): void {
     switch (message.kind) {
       case 'WorkspaceResult': {
@@ -1115,7 +1169,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         switch (body.kind) {
           case 'Fs': {
             if (body.reply.kind === 'FsFailed') {
-              completeSlot(tx, slot, textPayload(describeFsError(body.reply.error)), false, [], 0);
+              const error = body.reply.error;
+              const stale = error.kind === 'ChangedSinceRead' ? ` (${describeStaleRecord(tx.state.files, error.path)})` : '';
+              completeSlot(tx, slot, textPayload(`${describeFsError(error)}${stale}`), false, [], 0);
               return;
             }
             if (slot.invocation.kind === 'Spawn') {
@@ -1132,7 +1188,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
             if (body.reply.kind === 'Rewound' && slot.invocation.kind === 'File' && slot.invocation.op.kind === 'Rewind') {
               emit(tx, { kind: 'layer_changed', layer: body.reply.opened, sealed: slot.invocation.op.to, cause: 'Rewind' });
             }
-            completeSlot(tx, slot, body.content, true, changesOf(body.reply), 0);
+            const changes = changesOf(body.reply);
+            finishSlot(tx, slot, body.content, true, changes, 0, seenOf(body.reply, changes), body.images);
             return;
           }
           case 'HostCall':
@@ -1619,7 +1676,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     if (parameters.task.kind === 'Delegated' && tx.state.phase.kind === 'Idle') {
       // A delegated agent's first input is its brief.
       openConversation(tx);
-      emit(tx, { kind: 'user_message', text: renderBrief(parameters.task.brief), priority: 'Next' });
+      emit(tx, { kind: 'user_message', text: renderBrief(parameters.task.brief), images: [], priority: 'Next' });
       // Its named inputs arrive with the brief, before its first step (20.4).
       for (const input of parameters.task.inputs) emit(tx, { kind: 'mail_in', from: parameters.task.parent, body: { kind: 'Input', input } });
       startTurn(tx, true);
@@ -1655,7 +1712,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         const first = state.counters.userTurns === 0 && state.phase.kind === 'Idle';
         const opening = state.phase.kind === 'Idle' || state.phase.kind === 'Stopped';
         openConversation(tx);
-        emit(tx, { kind: 'user_message', text: message.text, priority: message.priority });
+        emit(tx, { kind: 'user_message', text: message.text, images: message.images, priority: message.priority });
         if (opening) startTurn(tx, first);
         break;
       }

@@ -59,12 +59,12 @@ const read = (path: string): string => `{"kind":"File","tool":"read_file","op":{
 
 test('a conversation view pairs each call with its result, whatever order they finish in', () => {
   const events = agentEvents([
-    '"kind":"user_message","text":"Read both.","priority":"Next"',
+    '"kind":"user_message","text":"Read both.","images":[],"priority":"Next"',
     `"kind":"assistant_message","effect":"e1","message":{"parts":[{"kind":"Text","text":"Reading."},{"kind":"ToolUse","call":"c1","name":"read_file","args":${payload('{}')},"invocation":${read('/workspace/a')}},{"kind":"ToolUse","call":"c2","name":"read_file","args":${payload('{}')},"invocation":${read('/workspace/b')}}],"stop":{"kind":"ToolUse"},${usage}}`,
     `"kind":"tool_call","effect":"e2","ref":{"kind":"Model","call":"c1"},"invocation":${read('/workspace/a')}`,
     `"kind":"tool_call","effect":"e3","ref":{"kind":"Model","call":"c2"},"invocation":${read('/workspace/b')}`,
     `"kind":"tool_result","ref":{"kind":"Model","call":"c2"},"outcome":{"kind":"Failed","content":${payload('no such file')}}`,
-    `"kind":"tool_result","ref":{"kind":"Model","call":"c1"},"outcome":{"kind":"Succeeded","content":${payload('alpha')},"offload":{"kind":"Inline"},"changes":[]}`,
+    `"kind":"tool_result","ref":{"kind":"Model","call":"c1"},"outcome":{"kind":"Succeeded","content":${payload('alpha')},"offload":{"kind":"Inline"},"changes":[],"seen":[],"images":[]}`,
     '"kind":"stopped","reason":{"kind":"UserStopped"}',
   ]);
   const summary = (view: ReturnType<typeof emptyView>): string[] =>
@@ -148,7 +148,7 @@ test('the graph folds by the directory actor\'s rule and is laid out as a tree o
 test('21.4, A4: the frames of a follow fold in order; a catch-up clears the status, a fault says it, and an event out of sequence refuses them all (third review, B6)', () => {
   const main = actor('main');
   const other = actor('main.c1');
-  const events = agentEvents(['"kind":"user_message","text":"One.","priority":"Next"', '"kind":"user_message","text":"Two.","priority":"Next"', '"kind":"stopped","reason":{"kind":"UserStopped"}']);
+  const events = agentEvents(['"kind":"user_message","text":"One.","images":[],"priority":"Next"', '"kind":"user_message","text":"Two.","images":[],"priority":"Next"', '"kind":"stopped","reason":{"kind":"UserStopped"}']);
   const event = (index: number): client.Frame => ({ kind: 'Event', conversation: main, event: events[index]! });
   const folded = foldFrames(emptyView(main), [
     event(0),

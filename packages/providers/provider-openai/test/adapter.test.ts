@@ -28,7 +28,7 @@ const request: ModelRequest = {
   system: 'You are a test.',
   injected: [],
   items: [
-    { kind: 'User', text: 'read a.txt' },
+    { kind: 'User', text: 'read a.txt', images: [] },
     {
       kind: 'Assistant',
       message: {
@@ -41,7 +41,7 @@ const request: ModelRequest = {
         usage: { input: count(1), output: count(1), cacheRead: count(0), cacheWrite: count(0) },
       },
     },
-    { kind: 'ToolResults', results: [{ call, status: 'Ok', content: textPayload('hello') }] },
+    { kind: 'ToolResults', results: [{ call, status: 'Ok', content: textPayload('hello'), images: [] }] },
     { kind: 'Note', text: 'be brief' },
   ],
 };

@@ -162,3 +162,25 @@ test('an indexer run is a program: its language, its files and the program it ru
   assert.ok(!parseJson(wire.program, '{"kind":"Index","language":"Python","files":["src/a.py"],"within":null}').ok);
   assert.ok(!parseJson(wire.program, '{"kind":"Index","language":"Python","files":[],"within":"not an id"}').ok);
 });
+
+test('X16: events and messages written before images and read records are upgraded to the current version', () => {
+  const driver = session();
+  const strip = (text: string): string =>
+    JSON.stringify(JSON.parse(text), (key, value: unknown) => (key === 'images' || key === 'seen' || key === 'files' ? undefined : value));
+  let changed = 0;
+  for (const event of driver.log) {
+    const current = wire.agentEvent.encode(event);
+    // Text already at the current version passes through the upgrades unchanged, so text with no version may be read as the oldest.
+    assert.deepEqual(parseJson(wire.agentEvent, wire.currentEventText(wire.OLDEST_WIRE_VERSION, current)), { ok: true, value: event });
+    const old = strip(current);
+    if (old !== current) changed++;
+    assert.equal(parseJson(wire.agentEvent, old).ok, old === current, `${event.kind} at version 1 parses only after the upgrade`);
+    const upgraded = parseJson(wire.agentEvent, wire.currentEventText(1, old));
+    assert.ok(upgraded.ok, `${event.kind}: ${upgraded.ok ? '' : upgraded.error.path}`);
+  }
+  assert.ok(changed > 3, 'the session has events that version 1 wrote differently');
+  const message: AgentMessage = { kind: 'UserMessage', at: driver.at(), text: 'hi', images: [], priority: 'Next' };
+  const old = strip(wire.agentMessage.encode(message));
+  assert.deepEqual(parseJson(wire.agentMessage, wire.currentMessageText(wire.OLDEST_WIRE_VERSION, old)), { ok: true, value: message });
+  assert.throws(() => wire.currentEventText(wire.EVENT_SCHEMA_VERSION + 1, old), /newer than this build/);
+});

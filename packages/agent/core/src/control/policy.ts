@@ -10,6 +10,7 @@ import { err, ok } from '../base/result.ts';
 import type { Result } from '../base/result.ts';
 import type { FileOp, ToolAccess, ToolInvocation } from '../domain/tools.ts';
 import type { ProgramAccess } from '../domain/workspace.ts';
+import { patchPaths } from '../domain/patch.ts';
 
 /**
  * Paths no role may write to, whatever its rules say (X2, section 10). `/.agent`
@@ -45,6 +46,8 @@ export function pathsOf(op: FileOp): readonly PathUse[] {
         { path: op.from, access: 'Write' },
         { path: op.to, access: 'Write' },
       ];
+    case 'Patch':
+      return op.files.flatMap((file) => patchPaths(file).map((path): PathUse => ({ path, access: 'Write' })));
     case 'Snapshot':
     case 'Rewind':
     case 'DiffChild':
@@ -64,6 +67,7 @@ export function fileOpAccess(op: FileOp): ToolAccess {
       return 'ReadOnly';
     case 'Write':
     case 'Edit':
+    case 'Patch':
     case 'MakeDirectory':
     case 'Remove':
     case 'Move':

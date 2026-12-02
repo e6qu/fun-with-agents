@@ -13,7 +13,8 @@ import type { Denial } from '../control/policy-types.ts';
 import type { CallRef, EffectFailure, MailBody, MessageKind, Priority } from './protocol.ts';
 import type { AgentState } from './state.ts';
 import type { TodoItem, ToolInvocation } from '../domain/tools.ts';
-import type { FileChange } from '../domain/workspace.ts';
+import type { FileChange, FileSeen } from '../domain/workspace.ts';
+import type { ImageRef } from '../domain/images.ts';
 
 export type StopReason =
   | { readonly kind: 'Completed' }
@@ -70,6 +71,10 @@ export type ToolOutcome =
         | { readonly kind: 'Inline' }
         | { readonly kind: 'Offloaded'; readonly path: WorkspacePath; readonly bytes: number; readonly hash: Sha256 };
       readonly changes: readonly FileChange[];
+      /** Files whose content the call showed the agent, or its own write left: what read before write checks against (PJ5). */
+      readonly seen: readonly FileSeen[];
+      /** Images the result shows the model, by hash (PJ3). */
+      readonly images: readonly ImageRef[];
     }
   | { readonly kind: 'Failed'; readonly content: Payload };
 
@@ -79,7 +84,7 @@ interface EventBase {
 }
 
 export type AgentEventBody =
-  | { readonly kind: 'user_message'; readonly text: string; readonly priority: Priority }
+  | { readonly kind: 'user_message'; readonly text: string; readonly images: readonly ImageRef[]; readonly priority: Priority }
   | {
       readonly kind: 'model_call';
       readonly effect: EffectId;

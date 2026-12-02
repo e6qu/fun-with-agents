@@ -67,8 +67,8 @@ const UNKNOWN_OUTCOME =
   'outcome unknown: this call was interrupted before its result was recorded. It may or may not have taken effect. Verify the current state before continuing.';
 
 function resultItem(call: CallId, outcome: ToolOutcome): ToolResultItem {
-  if (outcome.kind === 'Failed') return { call, status: 'Error', content: outcome.content };
-  return { call, status: 'Ok', content: outcome.content };
+  if (outcome.kind === 'Failed') return { call, status: 'Error', content: outcome.content, images: [] };
+  return { call, status: 'Ok', content: outcome.content, images: outcome.images };
 }
 
 function renderTodo(items: readonly TodoItem[]): string {
@@ -140,12 +140,13 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
             call: event.ref.call,
             status: 'Error',
             content: textPayload(describeDenial(event.denial)),
+            images: [],
           });
         }
         break;
       case 'tool_outcome_unknown':
         if (event.ref.kind === 'Model') {
-          results.set(event.ref.call, { call: event.ref.call, status: 'Error', content: textPayload(UNKNOWN_OUTCOME) });
+          results.set(event.ref.call, { call: event.ref.call, status: 'Error', content: textPayload(UNKNOWN_OUTCOME), images: [] });
         }
         break;
       case 'epoch_start': {
@@ -164,7 +165,7 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
   for (const event of input.events) {
     switch (event.kind) {
       case 'user_message':
-        items.push({ kind: 'User', text: event.text });
+        items.push({ kind: 'User', text: event.text, images: event.images });
         break;
       case 'mail_in':
         switch (event.body.kind) {

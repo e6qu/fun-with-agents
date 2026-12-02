@@ -590,7 +590,7 @@ export class Session {
   // --- the client side (A2, G4) ---------------------------------------------------
 
   send(text: string, priority: Priority): void {
-    this.agent(MAIN_AGENT).runner.deliver({ kind: 'UserMessage', at: this.deps.timers.now(), text, priority });
+    this.agent(MAIN_AGENT).runner.deliver({ kind: 'UserMessage', at: this.deps.timers.now(), text, images: [], priority });
   }
 
   stop(): void {
@@ -620,7 +620,7 @@ export class Session {
   /** Any range of one conversation, parsed (G4). */
   read(actor: ActorId, from: number, through: number): readonly AgentEvent[] {
     return this.deps.store.readEvents(actor, from, through).map((stored) => {
-      const parsed = parseJson(wire.agentEvent, stored.body);
+      const parsed = parseJson(wire.agentEvent, wire.currentEventText(stored.version, stored.body));
       if (!parsed.ok) throw new Error(`log of ${actor}: event ${stored.seq} does not parse at ${parsed.error.path}`);
       return parsed.value;
     });
@@ -650,7 +650,7 @@ export class Session {
     const kind = this.conversationKind(actor);
     if (kind.kind === 'None') throw new Error(`there is no conversation "${actor}" in this session`);
     const parse = <T>(codec: Codec<T>, stored: StoredEvent): T => {
-      const parsed = parseJson(codec, stored.body);
+      const parsed = parseJson(codec, wire.currentEventText(stored.version, stored.body));
       if (!parsed.ok) throw new Error(`log of ${actor}: event ${stored.seq} does not parse at ${parsed.error.path}`);
       return parsed.value;
     };
@@ -843,7 +843,7 @@ export class Session {
               return;
             }
             const content = op.render === 'ForCode' ? renderFsReplyForCode(reply) : renderFsReplyForModel(reply);
-            runner.answer(effect.id, { kind: 'WorkspaceResult', at: timers.now(), effect: effect.id, body: { kind: 'Fs', reply, content } }, true);
+            runner.answer(effect.id, { kind: 'WorkspaceResult', at: timers.now(), effect: effect.id, body: { kind: 'Fs', reply, content, images: [] } }, true);
             return;
           }
           case 'Exec': {
@@ -1207,7 +1207,7 @@ export class Session {
           for (const stored of page) {
             if (kind.kind === 'Some' && stored.kind !== kind.value) continue;
             // A checkpoint repeats the whole state; it is named, not shown.
-            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : stored.body);
+            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : wire.currentEventText(stored.version, stored.body));
             if (lines.length >= limit) break;
           }
           if (page.length < EVENT_PAGE) break;

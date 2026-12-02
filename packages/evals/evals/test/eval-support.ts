@@ -155,7 +155,7 @@ const MODEL = '{"provider":"anthropic","model":"claude-opus-5-5","maxOutputToken
 
 /** Events as the store holds them, for building a log by hand. */
 export const EVENT = {
-  user: (seq: number, at: number) => `{"kind":"user_message","seq":${seq},"at":${at},"text":"go","priority":"Next"}`,
+  user: (seq: number, at: number) => `{"kind":"user_message","seq":${seq},"at":${at},"text":"go","images":[],"priority":"Next"}`,
   modelCall: (seq: number, at: number) => `{"kind":"model_call","seq":${seq},"at":${at},"effect":"main#${seq}:model","purpose":"Turn","model":${MODEL},"fromSeq":0,"switchTo":{"kind":"NoSwitch"}}`,
   assistant: (seq: number, at: number, usage: { input: number; output: number; cacheRead: number; cacheWrite: number }, calls: number) =>
     `{"kind":"assistant_message","seq":${seq},"at":${at},"effect":"main#${seq - 1}:model","message":{"parts":[${
