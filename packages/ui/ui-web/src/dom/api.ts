@@ -4,6 +4,7 @@
 // The page a server sends uses the WebSocket (`channel-api.ts`); this is the
 // same protocol for a client that cannot open one.
 
+import { none } from '@fwa/core';
 import type { ActorId, DirectoryState, Priority } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
@@ -95,7 +96,7 @@ export class Api implements ClientApi {
   }
 
   async send(text: string, priority: Priority): Promise<void> {
-    await this.request(`${PREFIX}messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: client.sendRequest.encode({ text, priority }) });
+    await this.request(`${PREFIX}messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: client.sendRequest.encode({ text, priority, trace: none }) });
   }
 
   async stop(): Promise<void> {

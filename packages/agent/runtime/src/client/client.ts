@@ -7,7 +7,7 @@
 // notice only says how far the log now reaches. Whatever order notices arrive
 // in, a follower sees every event once, in sequence.
 
-import { ActorId, WorkspacePath, describeFsError, err, ok } from '@fwa/core';
+import { ActorId, WorkspacePath, describeFsError, err, none, ok, parseTraceparent } from '@fwa/core';
 import type { DirectoryState, FsReply, Result } from '@fwa/core';
 import { client } from '@fwa/codec';
 import { DIRECTORY, MAIN_AGENT } from '../session/session.ts';
@@ -266,8 +266,18 @@ export class ClientService {
 
   send(request: client.SendRequest): Result<null, client.ClientError> {
     if (request.text.trim() === '') return err({ kind: 'BadRequest', detail: 'the message has no text' });
-    this.session.send(request.text, request.priority);
+    const trace = request.trace.kind === 'Some' ? parseTraceparent(request.trace.value) : none;
+    if (request.trace.kind === 'Some' && trace.kind === 'None') return err({ kind: 'BadRequest', detail: `"${request.trace.value}" is not a W3C traceparent of version 00` });
+    this.session.sendIn(trace, request.text, request.priority);
     return ok(null);
+  }
+
+  /** The signals a query picks (design 31): what a web view of the session's logs, traces and metrics reads. */
+  async signals(query: client.SignalQuery): Promise<Result<client.SignalList, client.ClientError>> {
+    if (!Number.isSafeInteger(query.limit) || query.limit < 1 || query.limit > client.MAX_SIGNALS) {
+      return err({ kind: 'BadRequest', detail: `"limit" must be a whole number from 1 to ${client.MAX_SIGNALS}` });
+    }
+    return ok({ signals: await this.session.signals(query) });
   }
 
   stop(): void {

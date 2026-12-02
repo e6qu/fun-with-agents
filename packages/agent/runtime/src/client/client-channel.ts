@@ -18,6 +18,7 @@
 import { none, some } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import type { ClientService, Following } from './client.ts';
+import type { Observer } from '../observability/observer.ts';
 import { CLIENT_API_PREFIX, tokenDigest, tokenMatches } from './client-http.ts';
 
 /** Where a host serves the channel, beside the HTTP routes: under the same versioned prefix. */
@@ -33,7 +34,7 @@ const MAX_EARLY_CALLS = 64;
 export type ChannelClose =
   /** The client broke the protocol: no `Hello`, the wrong token, or a message that does not parse. */
   | { readonly kind: 'PolicyViolation'; readonly reason: string }
-  /** The server failed while answering; the diagnostics say how. */
+  /** The server failed while answering; its logs say how. */
   | { readonly kind: 'ServerError'; readonly reason: string }
   /** Too many channels are waiting for their token: this one is ended at once, and may try again. */
   | { readonly kind: 'TryAgainLater'; readonly reason: string };
@@ -67,7 +68,8 @@ export interface ClientChannelOptions {
    * bounds how many such a server keeps. Admitted channels are not counted.
    */
   readonly maxWaiting: number;
-  readonly diagnostics: (line: string) => void;
+  /** Where a channel that failed while answering is logged. */
+  readonly log: Observer;
 }
 
 /**
@@ -116,8 +118,8 @@ export async function clientChannelHandler(service: ClientService, token: string
     const answer = (id: number, value: client.ChannelAnswer): Promise<void> => send({ kind: 'Answer', id, answer: value });
     const refuse = (id: number, error: client.ClientError): Promise<void> => send({ kind: 'Refused', id, error });
     const failed = (cause: unknown): void => {
-      options.diagnostics(`! a client channel failed: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}\n`);
-      end({ kind: 'ServerError', reason: 'the server failed while answering; see its diagnostics' });
+      options.log.error(`a client channel failed: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}`);
+      end({ kind: 'ServerError', reason: 'the server failed while answering; see its logs' });
     };
 
     const pump = async (id: number, following: Following): Promise<void> => {
@@ -182,6 +184,10 @@ export async function clientChannelHandler(service: ClientService, token: string
         case 'File': {
           const piece = await service.file(request.conversation, request.path, request.offset, request.length);
           return piece.ok ? answer(id, { kind: 'File', piece: piece.value }) : refuse(id, piece.error);
+        }
+        case 'Signals': {
+          const read = await service.signals(request.query);
+          return read.ok ? answer(id, { kind: 'Signals', list: read.value }) : refuse(id, read.error);
         }
       }
     };

@@ -6,7 +6,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { nodeHost } from '@fwa/host-node';
+import { observer } from '@fwa/runtime';
+import { nodeHost, stderrTelemetry } from '@fwa/host-node';
 import { ENTRIES, startBrowserHost } from '../src/node/index.ts';
 import { browserConfig, freePort } from './support.ts';
 
@@ -23,7 +24,7 @@ test('section 11 on the browser: served from an origin other than the one the co
     sandbox: { host: '127.0.0.1', port: sandbox },
     entries: ENTRIES,
     commit: nodeHost().commit,
-    diagnostics: (line) => process.stderr.write(line),
+    log: observer(stderrTelemetry((line) => process.stderr.write(line), false), 'server', Date.now),
   });
   const browser = await chromium.launch();
   try {

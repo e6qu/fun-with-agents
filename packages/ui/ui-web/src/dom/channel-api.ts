@@ -7,6 +7,7 @@
 // ends as lost, and the views follow again from the last event they hold
 // (A4). Nothing is sent to keep a connection open.
 
+import { none } from '@fwa/core';
 import type { ActorId, DirectoryState, Priority } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import { ApiError } from './api.ts';
@@ -135,7 +136,7 @@ export class ChannelApi implements ClientApi {
     (await this.ask('Page', (id) => ({ kind: 'Page', id, conversation, from, limit }))).page;
 
   readonly send = async (text: string, priority: Priority): Promise<void> => {
-    await this.ask('Sent', (id) => ({ kind: 'Send', id, request: { text, priority } }));
+    await this.ask('Sent', (id) => ({ kind: 'Send', id, request: { text, priority, trace: none } }));
   };
 
   readonly stop = async (): Promise<void> => {

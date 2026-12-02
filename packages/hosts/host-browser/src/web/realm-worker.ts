@@ -90,7 +90,8 @@ async function main(init: RealmInit, appOrigin: string, send: (id: number, body:
     wasm: init.sqliteWasm,
     name: 'fwa-workspace',
     files: 4,
-    diagnostics: (text) => console.warn(`[sqlite] ${text}`),
+    // The realm writes no signals (31): what SQLite prints goes to this Worker's console, as it did.
+    log: { info: (text) => console.log(`[sqlite] ${text}`), warn: (text) => console.warn(`[sqlite] ${text}`) },
   });
   const db = pool.open('workspace.sqlite');
   // A database that was created and never committed to has no tables, and is created again.

@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { nodeHost } from '../src/index.ts';
+import { TEST_OBSERVABILITY } from '../src/testing/testing.ts';
 import { makeSandbox, sandboxPaths, sandboxStatus, startSandbox } from '../src/sandbox/sandbox.ts';
 
 const SETTINGS = { workingDirectory: '/workspace', maxFileBytes: 64 * 1024 * 1024, maxLayerDepth: 16, pageCacheBytes: 8 * 1024 * 1024, processKillGraceMs: 2_000 };
@@ -31,7 +32,7 @@ test('only the user who made a sandbox can connect to it: its directories are 07
   let child: ChildProcess | undefined;
   try {
     // Inside the try, so that the directory is removed even when making or starting the sandbox fails.
-    makeSandbox(sandbox, SETTINGS);
+    makeSandbox(sandbox, SETTINGS, TEST_OBSERVABILITY);
     child = await startSandbox(nodeHost(), sandbox, 'Attached');
     assert.equal(statSync(sandbox.sandboxes).mode & 0o777, 0o700);
     assert.equal(statSync(paths.directory).mode & 0o777, 0o700);

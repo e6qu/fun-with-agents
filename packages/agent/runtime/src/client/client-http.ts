@@ -3,22 +3,26 @@
 // Followed conversations are server-sent events. The path names the
 // protocol's version.
 //
-//   GET  /v2/session
-//   GET  /v2/conversations
-//   GET  /v2/graph
-//   GET  /v2/conversations/<id>/events?from=<seq>&limit=<count>
-//   GET  /v2/conversations/<id>/follow?from=<seq>      text/event-stream
-//   GET  /v2/conversations/<id>/files?path=<path>      one directory of the agent's workspace
-//   GET  /v2/conversations/<id>/file?path=<path>&offset=<byte>&length=<bytes>
-//   POST /v2/messages                                  { text, priority }
-//   POST /v2/stop
-//   GET  /v2/records
-//   POST /v2/records                                   a bug or an improvement candidate (18.1)
+//   GET  /v3/session
+//   GET  /v3/conversations
+//   GET  /v3/graph
+//   GET  /v3/conversations/<id>/events?from=<seq>&limit=<count>
+//   GET  /v3/conversations/<id>/follow?from=<seq>      text/event-stream
+//   GET  /v3/conversations/<id>/files?path=<path>      one directory of the agent's workspace
+//   GET  /v3/conversations/<id>/file?path=<path>&offset=<byte>&length=<bytes>
+//   POST /v3/messages                                  { text, priority, trace? }
+//   POST /v3/stop
+//   GET  /v3/records
+//   POST /v3/records                                   a bug or an improvement candidate (18.1)
+//   POST /v3/signals                                   a signal query; the signals it picks (design 31)
 //
+// A message's trace may also come as a W3C `traceparent` header, as an
+// instrumented HTTP client sends it; the body's, when it has one, is used.
 // Every request carries `Authorization: Bearer <token>`. There are no cookies
 // and no cross-origin headers: a page on another origin can neither read a
 // response nor make the server act.
 
+import { some } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { ClientService, Following } from './client.ts';
@@ -200,7 +204,8 @@ export async function clientHttpHandler(service: ClientService, token: string): 
         if (text === undefined) return refuse({ kind: 'BadRequest', detail: `the body must be UTF-8 text of at most ${MAX_BODY_BYTES} bytes` });
         const parsed = parseJson(client.sendRequest, text);
         if (!parsed.ok) return refuse({ kind: 'BadRequest', detail: `the body does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` });
-        const sent = service.send(parsed.value);
+        const traceparent = request.headers.get('traceparent');
+        const sent = service.send(parsed.value.trace.kind === 'None' && traceparent !== null ? { ...parsed.value, trace: some(traceparent) } : parsed.value);
         return sent.ok ? new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } }) : refuse(sent.error);
       }
       case 'POST stop':
@@ -215,6 +220,14 @@ export async function clientHttpHandler(service: ClientService, token: string): 
         if (!parsed.ok) return refuse({ kind: 'BadRequest', detail: `the body does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` });
         const kept = service.record(parsed.value);
         return kept.ok ? reply(client.recordReceipt, kept.value) : refuse(kept.error);
+      }
+      case 'POST signals': {
+        const text = await bodyText(request);
+        if (text === undefined) return refuse({ kind: 'BadRequest', detail: `the body must be UTF-8 text of at most ${MAX_BODY_BYTES} bytes` });
+        const parsed = parseJson(client.signalQuery, text);
+        if (!parsed.ok) return refuse({ kind: 'BadRequest', detail: `the body does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` });
+        const read = await service.signals(parsed.value);
+        return read.ok ? reply(client.signalList, read.value) : refuse(read.error);
       }
       default:
         return refuse({ kind: 'NotFound', detail: `there is nothing at ${request.method} ${url.pathname}` });

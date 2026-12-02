@@ -21,7 +21,8 @@
 // keeps no session between calls, so a relay that is restarted loses nothing.
 
 import { parseJson } from '@fwa/codec';
-import type { EgressParameters } from '@fwa/core';
+import { none, some } from '@fwa/core';
+import type { EgressParameters, EgressRecord, Option } from '@fwa/core';
 import { createEgressProxy } from '../proxy/proxy.ts';
 import type { StreamingEgressProxy } from '../proxy/proxy.ts';
 import { RELAY_PATH, RELAY_PROTOCOL_VERSION, relayCall, relayFrame } from './relay-protocol.ts';
@@ -44,6 +45,20 @@ export interface RelayOptions {
   readonly maxRequestBytes: number;
   /** How many calls may be open at once. */
   readonly maxConcurrent: number;
+  /**
+   * What the host is told of each call, for its signals (31): a call refused
+   * before it was read, and each hop's record. `traceparent` is the caller's,
+   * as its header gave it, unparsed.
+   */
+  readonly observe: RelayObserver;
+}
+
+export interface RelayObserver {
+  /** The host's clock, which times each hop for its span. */
+  readonly now: () => number;
+  readonly refused: (status: number, why: string, traceparent: Option<string>) => void;
+  /** A hop is done; it began at `startMs`, by `now`. */
+  readonly record: (record: EgressRecord, traceparent: Option<string>, startMs: number) => void;
 }
 
 async function digest(text: string): Promise<Uint8Array> {
@@ -93,21 +108,28 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
 
   const cors = { 'access-control-allow-origin': options.appOrigin, vary: 'origin' };
   const plain = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
-  const refuse = (status: number, why: string, headers: { readonly [name: string]: string }): Response => new Response(`${why}\n`, { status, headers: { ...plain, ...headers } });
   let open = 0;
 
   return async (request) => {
+    // A hop begins when the call arrives, or when the hop before it ended, or when it is sent.
+    let hopStart = options.observe.now();
+    const header = request.headers.get('traceparent');
+    const traceparent: Option<string> = header === null ? none : some(header);
+    const refuse = (status: number, why: string, headers: { readonly [name: string]: string }): Response => {
+      options.observe.refused(status, why, traceparent);
+      return new Response(`${why}\n`, { status, headers: { ...plain, ...headers } });
+    };
     const url = new URL(request.url);
     if (url.pathname !== RELAY_PATH) return refuse(404, `there is nothing at ${url.pathname}`, {});
     // A caller from anywhere else is told nothing it could read, and is given no cross-origin headers.
     if (request.headers.get('origin') !== options.appOrigin) return refuse(403, 'this relay does not serve that origin', {});
     if (request.method === 'OPTIONS') {
       // The preflight a browser sends before a call with the token header. It carries no token itself.
-      return new Response(null, { status: 204, headers: { ...cors, 'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'authorization, content-type', 'access-control-max-age': '600' } });
+      return new Response(null, { status: 204, headers: { ...cors, 'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'authorization, content-type, traceparent', 'access-control-max-age': '600' } });
     }
     if (request.method !== 'POST') return refuse(405, 'a call is a POST', cors);
-    const header = request.headers.get('authorization');
-    const presented = header !== null && header.startsWith('Bearer ') ? header.slice('Bearer '.length) : undefined;
+    const authorization = request.headers.get('authorization');
+    const presented = authorization !== null && authorization.startsWith('Bearer ') ? authorization.slice('Bearer '.length) : undefined;
     if (presented === undefined || !sameBytes(await digest(presented), expected)) return refuse(401, 'the relay token is missing or wrong', { ...cors, 'www-authenticate': 'Bearer' });
     if (open >= options.maxConcurrent) return refuse(429, 'the relay has as many calls open as it allows', cors);
 
@@ -156,8 +178,15 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
       const opening = proxy.open(
         call.value.request,
         request.signal,
-        (record) => send([{ kind: 'Record', record }]),
-        (record) => send([{ kind: 'Sending', record }]),
+        (record) => {
+          options.observe.record(record, traceparent, hopStart);
+          hopStart = options.observe.now();
+          send([{ kind: 'Record', record }]);
+        },
+        (record) => {
+          hopStart = options.observe.now();
+          send([{ kind: 'Sending', record }]);
+        },
       );
       let stream: Awaited<typeof opening> | undefined = undefined;
       let headSent = false;

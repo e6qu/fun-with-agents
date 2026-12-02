@@ -22,7 +22,7 @@ import type { Option } from '@fwa/core';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
 import { readSelfSources, repoRoot, startHttpServer } from '@fwa/host-node';
 import type { RunningServer } from '@fwa/host-node';
-import type { Config } from '@fwa/runtime';
+import type { Config, Observer } from '@fwa/runtime';
 import { wasiToolPins } from '@fwa/wasm-tools';
 import { PATHS, SQLITE_WASM, bootInfo, selfBundle, wasiToolPath } from '../messages/messages.ts';
 import { buildBrowserHost } from './build.ts';
@@ -48,7 +48,8 @@ export interface BrowserHostOptions {
   readonly entries: BuildEntries;
   /** Reads the commit checked out at a directory, for the agent's identity (section 16). */
   readonly commit: (repository: string) => Option<string>;
-  readonly diagnostics: (line: string) => void;
+  /** Where a request that failed is logged. The servers hold no secret, so there is nothing to redact. */
+  readonly log: Observer;
 }
 
 export interface RunningBrowserHost {
@@ -217,7 +218,7 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
   ]);
 
   const appHeaders = { 'content-security-policy': appPolicy(config, browser) };
-  const appServer = await startHttpServer({ host: options.app.host, port: options.app.port, handler: handler(app, () => appHeaders), diagnostics: options.diagnostics });
+  const appServer = await startHttpServer({ host: options.app.host, port: options.app.port, handler: handler(app, () => appHeaders), log: options.log });
   let sandboxServer: RunningServer;
   try {
     sandboxServer = await startHttpServer({
@@ -225,7 +226,7 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
       port: options.sandbox.port,
       // A Worker is governed by the policy its own script came with, so the realm's script carries the stricter one.
       handler: handler(sandbox, (path) => ({ 'content-security-policy': path === PATHS.realmWorker ? policies.realm : policies.frame })),
-      diagnostics: options.diagnostics,
+      log: options.log,
     });
   } catch (cause) {
     await appServer.close();

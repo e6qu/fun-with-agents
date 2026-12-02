@@ -63,7 +63,6 @@ const opened = await openNodeSession({
   providers: [provider],
   evaluation: none,
   telemetry: silentTelemetry,
-  diagnostics: (text) => process.stderr.write(text),
   notify: (notice) => {
     if (notice.kind === 'WorkflowEvent') {
       reached(`workflow:${notice.event.kind}${'node' in notice.event ? `:${notice.event.node}` : ''}`);

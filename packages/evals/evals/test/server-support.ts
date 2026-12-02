@@ -5,13 +5,14 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { connect } from 'node:net';
+import process from 'node:process';
 import type { Socket } from 'node:net';
 import { none } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import { ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler } from '@fwa/runtime';
 import type { ModelProvider } from '@fwa/ports';
 import { hostUnderTest } from '@fwa/host-node/testing';
-import { openNodeSession, silentTelemetry, startServer, webClientAssets } from '@fwa/host-node';
+import { openNodeSession, startServer, stderrTelemetry, webClientAssets } from '@fwa/host-node';
 import type { NodeSession, RunningServer } from '@fwa/host-node';
 import { DEFAULT_EXAMPLE, exampleConfig } from '../src/index.ts';
 import { offline, tempDirectory } from './support.ts';
@@ -45,22 +46,19 @@ export async function serve(name: string, provider: ModelProvider, options: Serv
     environment: {},
     fetch: offline,
     providers: [provider],
-    telemetry: silentTelemetry,
+    // Warnings and errors, such as a request that failed with a 500, are shown as the diagnostics before them were.
+    telemetry: stderrTelemetry((text) => process.stderr.write(text), false),
     evaluation: none,
     notify: fanout.publish,
-    diagnostics: (text) => process.stderr.write(text),
   });
   const service = new ClientService(opened.session, fanout, { followQueueLimit: options.followQueueLimit, sandbox: { kind: 'Own' } });
-  const diagnostics = (text: string): void => {
-    process.stderr.write(text);
-  };
   const server = await startServer({
     host: '127.0.0.1',
     port: 0,
     api: await clientHttpHandler(service, TOKEN),
-    channel: await clientChannelHandler(service, TOKEN, { helloDeadlineMs: options.helloDeadlineMs, maxWaiting: options.maxWaiting, diagnostics }),
+    channel: await clientChannelHandler(service, TOKEN, { helloDeadlineMs: options.helloDeadlineMs, maxWaiting: options.maxWaiting, log: opened.signals.observer('server') }),
     assets: webClientAssets(),
-    diagnostics,
+    log: opened.signals.observer('server'),
   });
   return {
     opened,

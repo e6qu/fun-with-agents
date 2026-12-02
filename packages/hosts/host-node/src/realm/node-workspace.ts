@@ -8,7 +8,7 @@
 
 import { spawn } from 'node:child_process';
 import { RealmClient } from '@fwa/runtime';
-import type { OpenedRealm, RealmLinkEvents } from '@fwa/runtime';
+import type { Observer, OpenedRealm, RealmLinkEvents } from '@fwa/runtime';
 import { onLines } from './lines.ts';
 import { realmOptions } from './realm-options.ts';
 import type { RealmOptions } from './realm-options.ts';
@@ -22,8 +22,8 @@ export interface NodeWorkspaceOptions {
   readonly prelude: () => string;
   /** How long past its time limit a program may run before the realm is killed. */
   readonly hardKillGraceMs: number;
-  /** Diagnostics the realm writes to its standard error. */
-  readonly diagnostics: (text: string) => void;
+  /** Where what the realm writes to its standard error is logged, and what its client finds wrong. */
+  readonly log: Observer;
 }
 
 /** The workspace on Node and Deno: the realm client every host uses, over a child process. */
@@ -41,11 +41,12 @@ export interface RealmProcess {
  * session starts its own this way, and so does a named sandbox's process
  * (section 28): the realm and its confinement are the same in both.
  */
-export function startRealmProcess(host: RuntimeHost, realm: RealmOptions, events: RealmLinkEvents, diagnostics: (text: string) => void): RealmProcess {
+export function startRealmProcess(host: RuntimeHost, realm: RealmOptions, events: RealmLinkEvents, log: Observer): RealmProcess {
   const args = [...host.confinement(realm), host.realmModule, realmOptions.encode(realm)];
   // The realm inherits nothing from its starter's environment: no secret can reach it that way (section 11).
   const child = spawn(host.binary, args, { env: host.environment(realm), stdio: ['pipe', 'pipe', 'pipe'] });
-  child.stderr?.on('data', (chunk: Buffer) => diagnostics(chunk.toString('utf8')));
+  // The realm writes nothing there of its own accord: what comes is a runtime's complaint, worth a warning.
+  child.stderr?.on('data', (chunk: Buffer) => log.warn(`the realm wrote to its standard error: ${chunk.toString('utf8').trimEnd()}`));
   if (child.stdout === null) throw new Error('the realm has no output channel');
   onLines(child.stdout, events.line, () => undefined);
   let ended = false;
@@ -77,9 +78,9 @@ export const NodeWorkspace = {
     return RealmClient.open({
       prelude: options.prelude,
       hardKillGraceMs: options.hardKillGraceMs,
-      diagnostics: options.diagnostics,
+      log: options.log,
       start: (events) => {
-        const realm = startRealmProcess(options.host, options.realm, events, options.diagnostics);
+        const realm = startRealmProcess(options.host, options.realm, events, options.log);
         // The realm is this session's own sandbox: leaving it is ending it.
         return { send: realm.send, kill: realm.kill, leave: realm.kill };
       },

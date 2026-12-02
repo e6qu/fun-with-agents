@@ -67,17 +67,17 @@ test('21.4: the launcher starts serve on Deno, which answers the client protocol
     });
     const base = `http://127.0.0.1:${port}`;
 
-    const info = await fetch(`${base}/v2/session`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    const info = await fetch(`${base}/v3/session`, { headers: { authorization: `Bearer ${TOKEN}` } });
     const parsed = parseJson(client.sessionInfo, await info.text());
     assert.ok(parsed.ok);
     assert.equal(parsed.value.identity.host, 'deno');
-    assert.equal((await fetch(`${base}/v2/session`)).status, 401);
+    assert.equal((await fetch(`${base}/v3/session`)).status, 401);
     const page = await fetch(`${base}/`);
     assert.equal(page.status, 200);
     assert.match(await page.text(), /<script type="importmap">/);
 
     // The WebSocket: the token first, then a listing of the agent's workspace.
-    const socket = new WebSocket(`ws://127.0.0.1:${port}/v2/channel`);
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/v3/channel`);
     const replies: client.ChannelReply[] = [];
     const twoReplies = new Promise<void>((resolve, reject) => {
       socket.addEventListener('message', (event) => {

@@ -5,6 +5,7 @@
 import { client, parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { ActorId, DirectoryState, Priority } from '@fwa/core';
+import { none } from '@fwa/core';
 import { ApiError } from '@fwa/ui-web/api';
 import type { ClientApi, FollowEnd } from '@fwa/ui-web/api';
 import type { ClientCall, ClientReply } from '../../messages/messages.ts';
@@ -79,7 +80,7 @@ export class PortApi implements ClientApi {
     this.read({ kind: 'File', conversation, path, offset, length }, client.filePiece);
 
   readonly send = async (text: string, priority: Priority): Promise<void> => {
-    await this.ask({ kind: 'Send', body: client.sendRequest.encode({ text, priority }) });
+    await this.ask({ kind: 'Send', body: client.sendRequest.encode({ text, priority, trace: none }) });
   };
 
   readonly stop = async (): Promise<void> => {

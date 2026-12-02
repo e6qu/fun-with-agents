@@ -11,7 +11,8 @@
 // gives (`secrets.names`). The agent's Worker has none of them.
 
 import { parseSessionConfig } from '@fwa/host-node/assemble';
-import { environmentSecrets, fetchTransport, relayHandler } from '@fwa/egress';
+import { environmentSecrets, fetchTransport, relayHandler, signalRedactor } from '@fwa/egress';
+import { consoleTelemetry, observed, observer, relayObserver } from '@fwa/runtime';
 import { EGRESS_CALLER_ORIGIN } from './egress-names.ts';
 
 /** The bindings of the egress Worker. The secrets are bindings too, by the names in the configuration. */
@@ -31,7 +32,13 @@ function count(text: string, name: string): number {
   return Number(text);
 }
 
-function makeHandler(env: EgressEnv): Promise<(request: Request) => Promise<Response>> {
+/**
+ * How many signals the Worker keeps in memory. Nothing reads them here: the
+ * console, where the platform's logs have them, is where they are read.
+ */
+const SIGNALS_KEPT = 1;
+
+async function makeHandler(env: EgressEnv): Promise<(request: Request) => Promise<Response>> {
   // Parsed as the agent object parses it, against the tools of this host; this Worker reads the egress settings of it.
   const config = parseSessionConfig(env.CONFIG, { wasiTools: 'NotOnThisHost', compiledPython: { kind: 'Bundled', wheels: [] } });
   const environment: { [name: string]: string | undefined } = {};
@@ -39,15 +46,23 @@ function makeHandler(env: EgressEnv): Promise<(request: Request) => Promise<Resp
     const value: unknown = env[binding.variable];
     environment[binding.variable] = typeof value === 'string' ? value : undefined;
   }
+  const secrets = environmentSecrets(config.secrets.names, environment);
+  // This Worker holds the secrets: its signals pass the redaction of their values before the console has them (OB5).
+  const redact = await signalRedactor(
+    config.secrets.names.map((name) => name.id),
+    secrets,
+  );
+  const telemetry = observed(consoleTelemetry(console, SIGNALS_KEPT), config.observability, redact);
   return relayHandler({
     parameters: config.egress,
-    secrets: environmentSecrets(config.secrets.names, environment),
+    secrets,
     // The platform's own network: only this Worker has it.
     transport: fetchTransport((input, init) => fetch(input, init)),
     appOrigin: EGRESS_CALLER_ORIGIN,
     token: env.EGRESS_TOKEN,
     maxRequestBytes: count(env.MAX_REQUEST_BYTES, 'MAX_REQUEST_BYTES'),
     maxConcurrent: count(env.MAX_CONCURRENT, 'MAX_CONCURRENT'),
+    observe: relayObserver(observer(telemetry, 'relay', Date.now)),
   });
 }
 

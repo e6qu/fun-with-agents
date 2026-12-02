@@ -11,7 +11,8 @@
 //
 // `fwa sandbox ...` (section 28) is launched the same way; for `sandbox list` this
 // process must also be allowed to read the directory of sandboxes, to find their
-// sockets.
+// sockets. `fwa logs`, `traces` and `metrics` (31) read the directory they are
+// given and nothing else.
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -23,7 +24,9 @@ import { describeConfigError, parseConfig } from '@fwa/runtime';
 import { parseCommandLine } from './cli-main.ts';
 import { parsedArguments } from './usage.ts';
 import { deno } from '../hosts/deno-api.ts';
-import { denoAgentAccess, denoAgentPermissions, denoSandboxCommandPermissions } from '../hosts/deno-host.ts';
+import { denoAgentAccess, denoAgentPermissions, denoSandboxCommandPermissions, denoSignalsPermissions } from '../hosts/deno-host.ts';
+import { parseSignalsLine } from './cli-signals.ts';
+import type { SignalsCommand } from './cli-signals.ts';
 import { sandboxPaths } from '../sandbox/sandbox-paths.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 import { nodeToolRegistry } from '../session/open-session.ts';
@@ -54,6 +57,14 @@ function sandboxPermissions(): readonly string[] {
   return denoSandboxCommandPermissions(resolve(here, '../../../../..'), sandboxes, values.config === undefined ? none : some(resolve(values.config)), sockets);
 }
 
+/** The permissions of `fwa logs`, `traces` or `metrics`: reading the directory of signal files given. */
+function signalsPermissions(command: SignalsCommand): readonly string[] {
+  const parsed = parseSignalsLine(command, process.argv.slice(3));
+  // The command line says what is wrong with its arguments, and needs nothing to do so.
+  if (!parsed.ok) return NOTHING;
+  return denoSignalsPermissions(resolve(here, '../../../../..'), resolve(parsed.line.directory));
+}
+
 function sessionPermissions(): readonly string[] {
   const parsed = parseCommandLine(process.argv.slice(2));
   // Asked for the usage, or given a command line it does not take: the command line prints the usage, with the
@@ -69,7 +80,9 @@ function sessionPermissions(): readonly string[] {
 }
 
 async function launch(): Promise<number> {
-  const permissions = process.argv[2] === 'sandbox' ? sandboxPermissions() : sessionPermissions();
+  const command = process.argv[2];
+  const permissions =
+    command === 'sandbox' ? sandboxPermissions() : command === 'logs' || command === 'traces' || command === 'metrics' ? signalsPermissions(command) : sessionPermissions();
   const args = ['run', ...permissions, resolve(here, 'cli-deno.ts'), ...process.argv.slice(2)];
   const child = new (deno().Command)(deno().execPath(), { args, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' }).spawn();
   // A signal sent to this process alone, as a service manager sends one to stop `serve`, is the command line's to handle.
