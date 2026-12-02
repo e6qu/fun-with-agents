@@ -147,6 +147,8 @@ export type EgressStream =
       readonly read: () => Promise<EgressBodyEvent>;
       /** Abandons the body. The hop is recorded with what had been received. */
       readonly cancel: () => Promise<void>;
+      /** The hop's response bytes so far, headers included, as its record will count them. */
+      readonly received: () => number;
     };
 
 type BodyState =
@@ -191,8 +193,22 @@ function mediaTypeOf(headers: readonly HttpHeader[]): MediaType {
   return parsed.ok ? parsed.value : OCTET_STREAM;
 }
 
-/** Opens one logical request: every hop decided, sent or refused, and recorded through `onRecord`. */
-export type OpenEgress = (request: EgressRequest, signal: AbortSignal, onRecord: (record: EgressRecord) => void) => Promise<EgressStream>;
+/**
+ * Opens one logical request: every hop decided, sent or refused, and recorded
+ * through `onRecord`. Just before a hop reaches the transport, `onSending` is
+ * given the record that hop has if nothing more is heard of it (its end is
+ * recorded through `onRecord` as usual). A relay passes that on, so that its
+ * client can record a hop whose end it never hears of (E8, E9).
+ */
+export type OpenEgress = (
+  request: EgressRequest,
+  signal: AbortSignal,
+  onRecord: (record: EgressRecord) => void,
+  onSending: (record: EgressRecord) => void,
+) => Promise<EgressStream>;
+
+/** For a caller that has every hop's end in hand: a hop that is being sent needs no notice. */
+const unnoticed = (): void => undefined;
 
 /**
  * The two forms a caller uses, the buffered request and the fetch for a vendor
@@ -203,9 +219,14 @@ export type OpenEgress = (request: EgressRequest, signal: AbortSignal, onRecord:
 export function egressOver(open: OpenEgress, unroutable: (hop: Extract<Hop, { readonly kind: 'Unroutable' }>) => Promise<EgressRecord>): Pick<EgressProxy, 'request' | 'fetchFor'> {
   const request = async (first: EgressRequest, signal: AbortSignal): Promise<EgressOutcome> => {
     const records: EgressRecord[] = [];
-    const opened = await open(first, signal, (record) => {
-      records.push(record);
-    });
+    const opened = await open(
+      first,
+      signal,
+      (record) => {
+        records.push(record);
+      },
+      unnoticed,
+    );
     if (opened.kind === 'Denied') return { kind: 'Denied', denial: opened.denial, records: recorded(records) };
     if (opened.kind === 'TransportFailed') return { kind: 'TransportFailed', detail: opened.detail, records: recorded(records) };
     const parts: Uint8Array[] = [];
@@ -276,7 +297,7 @@ export function egressOver(open: OpenEgress, unroutable: (hop: Extract<Hop, { re
       const { signal } = prepared;
       const failure = (detail: string): unknown => (signal.aborted ? signal.reason : new EgressTransportError(detail));
 
-      const opened = await open(egressRequest, signal, onRecord);
+      const opened = await open(egressRequest, signal, onRecord, unnoticed);
       if (opened.kind === 'Denied') throw new EgressDeniedError(opened.denial);
       if (opened.kind === 'TransportFailed') throw failure(opened.detail);
 
@@ -370,6 +391,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
     redirectsFollowed: number,
     signal: AbortSignal,
     emit: (record: EgressRecord) => void,
+    sending: (record: EgressRecord) => void,
   ): Promise<EgressStream> => {
     const { patterns } = loaded;
     const refuse = (refused: Hop): Closed => {
@@ -427,6 +449,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
       charge(request.role, { requests: 0, bytes, spend: 0 });
     };
 
+    sending(recordHop(patterns, sent({ kind: 'TransportFailed', detail: 'the hop was sent and its end was not recorded' })));
     let response: TransportResponse;
     try {
       response = await transport({
@@ -462,7 +485,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
           refusal: { kind: 'Denied', denial: redirect.denial },
         });
       }
-      return hop(loaded, redirect.request, redirectsFollowed + 1, signal, emit);
+      return hop(loaded, redirect.request, redirectsFollowed + 1, signal, emit, sending);
     }
 
     // A header whose name holds a secret is removed whole; a value is redacted in place.
@@ -548,10 +571,10 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
       finish({ kind: 'Sent', status });
       await reader.cancel();
     };
-    return { kind: 'Open', status, headers: responseHeaders, read, cancel };
+    return { kind: 'Open', status, headers: responseHeaders, read, cancel, received: () => responseBytes };
   };
 
-  const open: OpenEgress = async (first, signal, onRecord) => hop(await loadSecrets(), first, 0, signal, onRecord);
+  const open: OpenEgress = async (first, signal, onRecord, onSending) => hop(await loadSecrets(), first, 0, signal, onRecord, onSending);
   const { request, fetchFor } = egressOver(open, async (unroutableHop) => recordHop((await loadSecrets()).patterns, unroutableHop));
 
   return {

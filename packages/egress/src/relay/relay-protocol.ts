@@ -8,8 +8,16 @@
 //   POST /relay/v1/egress        Authorization: Bearer <relay token>
 //   body: a RelayCall as JSON
 //   response: RelayFrames, one JSON object per line, in order:
-//     Record*  Head  Chunk*  Record  End        a response
-//     Record+  Refused | Failed                 no response, or one cut short
+//     Hop*  Sending  Head  Chunk*  Record  End      a response
+//     Hop+  Refused | Failed                        no response, or one cut short
+//   where a Hop is `Record` (refused before it was sent) or `Sending Record`.
+//
+// `Sending` comes just before a hop goes upstream, with the record that hop
+// has if nothing more is heard of it; its `Record` follows once it has ended.
+// `Head` and every `Chunk` carry the hop's response bytes so far. A hop whose
+// `Record` never reaches the agent, because the agent abandoned the body or
+// the connection to the relay ended, was still sent: the agent records it
+// from these, so that it is logged and counted against the budgets (E8, E9).
 //
 // A call carries no rule, binding, budget or secret: those are the relay's own
 // configuration. It carries what the session has used so far, which only the
@@ -20,7 +28,7 @@ import type { Codec } from '@fwa/codec';
 import type { EgressDenial, EgressRecord, EgressRequest, EgressUsage, HttpHeader } from '@fwa/core';
 import type { EgressUsageSnapshot } from '../proxy/proxy.ts';
 
-export const RELAY_PROTOCOL_VERSION = 1;
+export const RELAY_PROTOCOL_VERSION = 2;
 export const RELAY_PATH = '/relay/v1/egress';
 
 export interface RelayCall {
@@ -42,16 +50,20 @@ export const relayCall: Codec<RelayCall> = fields<RelayCall>({ version: integer,
 export type RelayFrame =
   /** One hop was decided, and sent or refused. Every hop has one (E8). */
   | { readonly kind: 'Record'; readonly record: EgressRecord }
-  | { readonly kind: 'Head'; readonly status: number; readonly headers: readonly HttpHeader[] }
-  | { readonly kind: 'Chunk'; readonly bytes: Uint8Array }
+  /** A hop is about to be sent upstream; its record if nothing more is heard of it. */
+  | { readonly kind: 'Sending'; readonly record: EgressRecord }
+  /** `received` is the hop's response bytes so far, as its record counts them. */
+  | { readonly kind: 'Head'; readonly status: number; readonly headers: readonly HttpHeader[]; readonly received: number }
+  | { readonly kind: 'Chunk'; readonly bytes: Uint8Array; readonly received: number }
   | { readonly kind: 'End' }
   | { readonly kind: 'Refused'; readonly denial: EgressDenial }
   | { readonly kind: 'Failed'; readonly detail: string };
 
 export const relayFrame: Codec<RelayFrame> = tagged<RelayFrame, 'kind'>('kind', {
   Record: { record: wire.egressRecord },
-  Head: { status: integer, headers: list(wire.httpHeader) },
-  Chunk: { bytes },
+  Sending: { record: wire.egressRecord },
+  Head: { status: integer, headers: list(wire.httpHeader), received: integer },
+  Chunk: { bytes, received: integer },
   End: {},
   Refused: { denial: wire.egressDenial },
   Failed: { detail: string },
