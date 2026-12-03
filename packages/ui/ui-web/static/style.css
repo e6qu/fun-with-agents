@@ -119,12 +119,14 @@ html, body { height: 100%; }
 
 /* --- the composer ------------------------------------------------------------------------------------------ */
 
-#composer { border-top: 1px solid var(--color-border); background: var(--color-surface); padding: var(--space-3) var(--space-5); display: grid; gap: var(--space-2); }
+/* One column no wider than the composer: a row too wide for it wraps, and never widens the page (WCAG 1.4.10). */
+#composer { border-top: 1px solid var(--color-border); background: var(--color-surface); padding: var(--space-3) var(--space-5); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 #input { width: 100%; resize: vertical; }
 .composer-row { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; justify-content: flex-end; }
 .composer-row label { color: var(--color-text-muted); font-size: var(--font-size-sm); }
-/* The label stays beside its select when the row wraps. */
-.composer-deliver { display: inline-flex; align-items: center; gap: var(--space-2); }
+/* The label stays beside its select when the row wraps, and goes above it only when the two do not fit on one line. */
+.composer-deliver { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); max-width: 100%; }
+#priority { max-width: 100%; }
 #input-help { margin-right: auto; }
 .composer-attach { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; }
 #attach-problem { margin: 0; color: var(--color-danger); font-size: var(--font-size-sm); }
