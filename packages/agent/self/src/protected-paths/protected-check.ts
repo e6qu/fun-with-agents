@@ -30,8 +30,23 @@ export interface PullRequestFacts {
   /** The account that opened the pull request, and the account that owns the repository. */
   readonly author: string;
   readonly owner: string;
-  /** The account the agent opens its pull requests as. A pull request it opened is the agent's, whatever it says. */
-  readonly agentAccount: string;
+  /** The account the agent opens its pull requests as, if it has one. A pull request it opened is the agent's, whatever it says. */
+  readonly agentAccount: AgentAccount;
+}
+
+/**
+ * Whether the agent opens pull requests, and as whom. `None` is a choice made
+ * where the check is run, never what an unset value turns into: with it, every
+ * pull request is a person's, and one touching a protected path needs the owner.
+ */
+export type AgentAccount = { readonly kind: 'None' } | { readonly kind: 'Account'; readonly login: string };
+
+/** Why `account` cannot be the agent's, or nothing when it can. The agent's account is never the owner's (18.4). */
+export function agentAccountProblem(account: AgentAccount, owner: string): string | undefined {
+  if (account.kind === 'None') return undefined;
+  if (account.login === '') return 'the agent account is empty: name the account the agent opens pull requests as, or say it has none';
+  if (sameAccount(account.login, owner)) return `the agent account ${account.login} is the owner's: the agent's pull requests must come from another account`;
+  return undefined;
 }
 
 export type OwnerVerdict =
@@ -54,7 +69,7 @@ function sameAccount(a: string, b: string): boolean {
 export function ownerVerdict(lists: ProtectionLists, facts: PullRequestFacts): OwnerVerdict {
   // Checked first: a list known to be short proves nothing about the paths missing from it.
   if (facts.listedFiles !== facts.expectedFiles) return { kind: 'Incomplete', listed: facts.listedFiles, expected: facts.expectedFiles };
-  if (sameAccount(facts.author, facts.agentAccount)) {
+  if (facts.agentAccount.kind === 'Account' && sameAccount(facts.author, facts.agentAccount.login)) {
     const outside = notAgentWritable(lists.writable, lists.protectedPaths, facts.changed);
     return outside.length === 0 ? { kind: 'Clear' } : { kind: 'AgentOutsideWritable', paths: outside };
   }

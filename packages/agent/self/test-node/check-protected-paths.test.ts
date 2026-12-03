@@ -166,11 +166,22 @@ test('18.4: a host that cannot be asked, a wrong token or a missing option is ne
   assert.equal(missing.code, 2);
   assert.match(missing.stderr, /^every option is required/);
 
-  const anonymous = pullRequest('1', 2, 'the-owner');
-  anonymous[anonymous.indexOf('--agent-account') + 1] = '';
-  const unnamed = await check(anonymous, env);
-  assert.equal(unnamed.code, 2);
-  assert.equal(unnamed.stderr, '--agent-account is empty: set the repository variable FWA_AGENT_ACCOUNT to the account the agent opens pull requests as\n');
+  // Whether the agent has an account is said, exactly once, and never the owner's or an empty one.
+  const named = pullRequest('1', 2, 'the-owner');
+  const at = named.indexOf('--agent-account');
+  const neither = [...named.slice(0, at), ...named.slice(at + 2)];
+  for (const args of [neither, [...named, '--no-agent-account']]) {
+    const ran = await check(args, env);
+    assert.equal(ran.code, 2, ran.stdout);
+    assert.equal(ran.stderr, 'give exactly one of --agent-account <account the agent opens pull requests as> and --no-agent-account\n');
+  }
+  for (const [login, problem] of [['', /is empty/], ['The-Owner', /is the owner's/]] as const) {
+    const args = pullRequest('1', 2, 'the-owner');
+    args[at + 1] = login;
+    const ran = await check(args, env);
+    assert.equal(ran.code, 2, ran.stdout);
+    assert.match(ran.stderr, problem);
+  }
 
   for (const [option, value] of [['--repository', 'acme/app/../other'], ['--pull-request', '1/merge'], ['--changed-files', '1.5'], ['--api', `${api}/?x=1`]] as const) {
     const args = pullRequest('1', 2, 'the-owner');
@@ -199,6 +210,14 @@ test('18.4, X12: the agent\u2019s own pull request passes when it changes only a
   const person = await check(pullRequest('5', 3, 'someone'), env);
   assert.equal(person.code, 1);
   assert.match(person.stdout, /^This pull request touches 1 protected path\(s\) and needs the owner/);
+});
+
+test('18.4: with --no-agent-account, a pull request from the would-be agent account is a person\u2019s', async () => {
+  const named = pullRequest('5', 3, AGENT_ACCOUNT);
+  const at = named.indexOf('--agent-account');
+  const ran = await check([...named.slice(0, at), '--no-agent-account', ...named.slice(at + 2)], env);
+  assert.equal(ran.code, 1, ran.stdout + ran.stderr);
+  assert.match(ran.stdout, /^This pull request touches 1 protected path\(s\) and needs the owner/);
 });
 
 test('18.4, X12: the agent\u2019s own pull request may add tests, and fails when it changes, renames or removes one that is there', async () => {

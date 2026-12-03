@@ -1,8 +1,11 @@
 name: protected paths
 
 # Design 18.4: a pull request touching a protected path is labelled and needs
-# the owner. A pull request the agent's account opened (the repository variable
-# FWA_AGENT_ACCOUNT) fails when it changes anything the agent may not write.
+# the owner. A pull request the agent's account opened fails when it changes
+# anything the agent may not write. The agent opens no pull requests in this
+# repository, so the step says `--no-agent-account`; were it given an account of
+# its own, other than the owner's, the step would name it with
+# `--agent-account <login>` instead. No repository variable or secret is read.
 #
 # This runs on `pull_request_target`, so the workflow, the script and the list of
 # protected paths are the ones on the base branch. A pull request cannot pass
@@ -34,7 +37,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
-          AGENT_ACCOUNT: ${{ vars.FWA_AGENT_ACCOUNT }}
         run: >
           node scripts/check-protected-paths.ts
           --api "${{ github.api_url }}"
@@ -43,5 +45,5 @@ jobs:
           --changed-files "${{ github.event.pull_request.changed_files }}"
           --author "$AUTHOR"
           --owner "${{ github.repository_owner }}"
-          --agent-account "$AGENT_ACCOUNT"
+          --no-agent-account
           --token-env GITHUB_TOKEN
