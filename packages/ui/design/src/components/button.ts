@@ -12,6 +12,8 @@ export type ButtonVariant = 'primary' | 'secondary' | 'quiet' | 'danger' | 'link
 
 export interface ButtonOptions {
   readonly variant?: ButtonVariant;
+  /** Large for the one main action of a page, such as a form's only button. */
+  readonly size?: 'regular' | 'large';
   readonly type?: 'button' | 'submit';
   /** Further attributes: an id, `aria-describedby`, `aria-pressed`. */
   readonly attributes?: Attributes;
@@ -21,7 +23,7 @@ export interface ButtonOptions {
 /** A button. Every variant is at least 24 by 24 pixels and shows its focus. */
 export function button(content: Child | readonly Child[], options: ButtonOptions = {}): HTMLButtonElement {
   const children = typeof content === 'string' || content instanceof Node ? [content] : content;
-  const made = el('button', { type: options.type ?? 'button', class: `fwa-button fwa-button--${options.variant ?? 'secondary'}`, ...options.attributes }, ...children);
+  const made = el('button', { type: options.type ?? 'button', class: `fwa-button fwa-button--${options.variant ?? 'secondary'}${options.size === 'large' ? ' fwa-button--large' : ''}`, ...options.attributes }, ...children);
   if (options.onClick !== undefined) made.addEventListener('click', options.onClick);
   return made;
 }

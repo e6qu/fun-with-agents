@@ -31,6 +31,8 @@
 
   /* Accent and focus */
   --color-accent: light-dark(#2f5fd0, #8fb0ff);
+  /* The accent one step further from the page: a primary button under the pointer. */
+  --color-accent-strong: light-dark(#234aa8, #b4caff);
   --color-focus: light-dark(#2f5fd0, #8fb0ff);
 
   /* Tones: text and marks, and the backgrounds of badges and notices */
@@ -68,19 +70,26 @@
   --color-graph-node-border: var(--color-border-strong);
   --color-edge-structural: light-dark(#6b7079, #8a909a);
   --color-edge-data: var(--color-accent);
-  --color-edge-mail: var(--color-warning);
-  --color-edge-workspace: var(--color-success);
-  --color-edge-review: var(--color-danger);
+  /* Their own hues, outside the status tones, so that an edge never reads as a state. Mail is dashed and
+     the workspace dotted, which tells those apart where the hues come close for some readers. */
+  --color-edge-mail: light-dark(#553aa2, #9884f3);
+  --color-edge-workspace: light-dark(#209993, #3baca6);
+  --color-edge-review: light-dark(#a53e88, #bc549e);
   --color-edge-lineage: var(--color-text);
 
   /* Type */
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --font-size-xs: 0.75rem;
-  --font-size-sm: 0.85rem;
+  --font-size-sm: 0.875rem;
   --font-size-md: 0.9375rem;
   --font-size-lg: 1.0625rem;
   --font-size-xl: 1.25rem;
+  /* Section and page headings, on the site and in Storybook. */
+  --font-size-2xl: 1.5rem;
+  --font-size-3xl: 2rem;
+  /* The labels inside a graph, which sit in a small box. */
+  --font-size-graph: var(--font-size-xs);
   --line-height-tight: 1.25;
   --line-height: 1.5;
   --line-height-code: 1.45;
@@ -119,7 +128,18 @@
   --target-min: 24px;
   /* The size of a target on a touch screen (WCAG 2.5.5), used under `pointer: coarse`. */
   --target-touch: 44px;
+  /* The bar under the chosen tab. */
+  --tab-indicator: 3px;
 }
+
+/*
+ * Breakpoints cannot be custom properties, since media queries do not read
+ * them, so they are written out where they are used; change each everywhere
+ * at once. A phone, or a page at 200%: 40rem, in components.css, ui-web's
+ * style.css and the demo's demo.css. The web client also stacks its side
+ * panels under 56rem and narrows its sidebar under 64rem. The site folds its
+ * navigation under 800px, in site.css.
+ */
 
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }

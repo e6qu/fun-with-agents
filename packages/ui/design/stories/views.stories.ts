@@ -45,26 +45,26 @@ export const Combobox: StoryObj = {
 export const Waterfall: StoryObj = {
   render: () =>
     spanWaterfall('One turn of main, as spans', [
-      { key: 'a', name: 'turn 1', depth: 0, start: '0 ms', duration: '1.5 s', status: 'ok', tone: 'success', offset: 0, width: 1 },
-      { key: 'b', name: 'model call', depth: 1, start: '20 ms', duration: '900 ms', status: 'ok', tone: 'success', offset: 0.013, width: 0.6 },
+      { key: 'a', name: 'turn 1', depth: 0, start: '0 ms', duration: '1.5 s', status: 'ok', tone: 'neutral', offset: 0, width: 1 },
+      { key: 'b', name: 'model call', depth: 1, start: '20 ms', duration: '900 ms', status: 'ok', tone: 'neutral', offset: 0.013, width: 0.6 },
       { key: 'c', name: button('tool call c7', { variant: 'link' }), depth: 1, start: '950 ms', duration: '30 ms', status: 'error: boom', tone: 'danger', offset: 0.633, width: 0.02 },
       { key: 'd', name: 'egress request', depth: 2, start: '955 ms', duration: '20 ms', status: 'unset', tone: 'neutral', offset: 0.637, width: 0.013 },
-    ]),
+    ], ['0 ms', '750 ms', '1.5 s']),
 };
 
 export const MetricTable: StoryObj = {
   render: () =>
     metricTable(
       'Metrics of this session',
-      [{ label: 'Kind' }, { label: 'Value' }],
+      [{ label: 'Kind' }, { label: 'Attributes' }, { label: 'Value', numeric: true }],
       [
-        { key: 'a', name: 'gen_ai.client.token.usage (input)', cells: ['counter', '1200 {token} in all'], value: 1200, group: '{token}' },
-        { key: 'b', name: 'gen_ai.client.token.usage (output)', cells: ['counter', '300 {token} in all'], value: 300, group: '{token}' },
-        { key: 'c', name: 'fwa.tool.duration', cells: ['histogram', '4 observations, mean 0.2 s'], value: 0.2, group: 's' },
+        { key: 'a', name: 'gen_ai.client.token.usage', cells: ['counter', 'kind=input', '1,200 tokens in all'], value: 1200, group: 'gen_ai.client.token.usage' },
+        { key: 'b', name: 'gen_ai.client.token.usage', cells: ['counter', 'kind=output', '300 tokens in all'], value: 300, group: 'gen_ai.client.token.usage' },
+        { key: 'c', name: 'fwa.tool.duration', cells: ['histogram', 'none', '4 observations, mean 0.2 s, sum 0.8 s'], value: 0.2, group: 'fwa.tool.duration' },
       ],
     ),
 };
 
 export const Meters: StoryObj = {
-  render: () => el('div', { class: 'story-form' }, usageMeter('Tokens', 1200, 10_000, '1200 of 10000 tokens'), usageMeter('Spend', 950_000, 1_000_000, '$0.95 of $1.00')),
+  render: () => el('div', { class: 'story-form' }, usageMeter('Tokens', 1200, 10_000, '1,200 of 10,000 tokens (12%)'), usageMeter('Spend', 950_000, 1_000_000, '$0.95 of $1.00')),
 };

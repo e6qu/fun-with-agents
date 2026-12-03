@@ -21,3 +21,5 @@ export * from './components/combobox.ts';
 export * from './components/waterfall.ts';
 export * from './components/metric-table.ts';
 export * from './components/meter.ts';
+export * from './components/notice.ts';
+export * from './components/conversation.ts';

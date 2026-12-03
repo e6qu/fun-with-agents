@@ -20,7 +20,7 @@ import { describe, violations } from './support/axe.ts';
 const PACKAGE = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** One story per component (DESIGN 32.1), by the name of its export. */
-const EXPECTED = ['Badges', 'Breadcrumbs', 'Buttons', 'Code', 'Colours', 'Combobox', 'Dialog', 'Diff', 'Fields', 'Graph', 'Icons', 'Meters', 'MetricTable', 'SkipLink', 'SplitPanes', 'Table', 'Tabs', 'Terminal', 'ThemeButton', 'Toasts', 'Toolbar', 'Tooltip', 'Tree', 'UserTerminal', 'Waterfall'];
+const EXPECTED = ['Badges', 'Breadcrumbs', 'Buttons', 'ChatItems', 'Code', 'Colours', 'Combobox', 'Dialog', 'Diff', 'EmptyState', 'Fields', 'Graph', 'Icons', 'Meters', 'MetricTable', 'Notice', 'SkipLink', 'SplitPanes', 'Table', 'Tabs', 'Terminal', 'ThemeButton', 'Toasts', 'Tokens', 'ToolCard', 'Toolbar', 'Tooltip', 'Tree', 'UserTerminal', 'Waterfall'];
 
 interface StoryModule {
   readonly default: { readonly title: string };
@@ -316,6 +316,35 @@ test('UI2: a toast is read out, a failure stays until it is closed, and its clos
   await page.focus('.fwa-toast button');
   await page.keyboard.press('Enter');
   assert.equal(await page.locator('.fwa-toast').count(), 0);
+  await page.close();
+});
+
+test('32.1, UI3: a notice says its tone in words, opens its details and runs its action from the keyboard', async () => {
+  const page = await storyPage();
+  await show(page, 'Notice');
+  assert.deepEqual(await page.$$eval('.fwa-notice', (notices) => notices.map((made) => [...made.classList].find((name) => name.startsWith('fwa-notice--')))), ['fwa-notice--info', 'fwa-notice--warning', 'fwa-notice--error']);
+  assert.equal(await page.locator('.fwa-notice svg[aria-hidden="true"]').count(), 3, 'the icons are hidden; the words carry the tone');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).text, 'Details');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('.fwa-notice-more[open]').count(), 1, 'Enter opens the details');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).text, 'Send again');
+  await page.keyboard.press('Enter');
+  await statusIs(page, 'The message is back in the composer.');
+  await page.close();
+});
+
+test('32.1, UI3: an empty state says what would be there and offers one action, reached with Tab', async () => {
+  const page = await storyPage();
+  await show(page, 'EmptyState');
+  assert.equal(await page.locator('.fwa-empty').first().locator('.fwa-empty-title').textContent(), 'No messages yet.');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).text, 'Show me what you can do');
+  await page.keyboard.press('Space');
+  await statusIs(page, 'Sent: Show me what you can do.');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).role, 'body', 'the empty state without an action has no stop');
   await page.close();
 });
 

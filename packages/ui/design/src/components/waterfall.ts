@@ -3,6 +3,9 @@
 // text. A bar drawn beside them shows the same timing for the eye and is
 // hidden from screen readers, which have the numbers. Sizes are set through
 // the style object: the pages allow no style in markup.
+//
+// Only a span that failed is drawn in a status colour, with a badge; the rest
+// are neutral, so that one red row among twenty is the one that is seen.
 
 import { el, visuallyHidden } from '../dom/dom.ts';
 import type { Child } from '../dom/dom.ts';
@@ -24,11 +27,14 @@ export interface WaterfallRow {
   readonly width: number;
 }
 
+/** The times written above the timeline: its start, its middle and its end. */
+export type WaterfallAxis = readonly [string, string, string];
+
 function fraction(value: number): number {
   return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
 }
 
-export function spanWaterfall(caption: string, rows: readonly WaterfallRow[]): HTMLElement {
+export function spanWaterfall(caption: string, rows: readonly WaterfallRow[], axis: WaterfallAxis): HTMLElement {
   const table = dataTable(
     caption,
     [
@@ -46,10 +52,12 @@ export function spanWaterfall(caption: string, rows: readonly WaterfallRow[]): H
       bar.style.inlineSize = `max(2px, ${fraction(row.width) * 100}%)`;
       return {
         key: row.key,
-        cells: [name, row.start, row.duration, statusBadge(row.status, row.tone), el('span', { class: 'fwa-waterfall-track', 'aria-hidden': 'true' }, bar)],
+        cells: [name, row.start, row.duration, row.tone === 'danger' ? statusBadge(row.status, row.tone) : row.status, el('span', { class: 'fwa-waterfall-track', 'aria-hidden': 'true' }, bar)],
       };
     }),
   );
   table.classList.add('fwa-waterfall');
+  // The axis is for the eye, like the bars: the times are in the table's own columns.
+  table.tHead?.rows[0]?.cells[4]?.append(el('span', { class: 'fwa-waterfall-axis', 'aria-hidden': 'true' }, ...axis.map((tick) => el('span', {}, tick))));
   return table;
 }

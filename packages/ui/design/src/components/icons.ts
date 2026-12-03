@@ -28,6 +28,16 @@ const ICONS = {
   refresh: [{ d: 'M19.5 12a7.5 7.5 0 1 1-2.2-5.3' }, { d: 'M19.5 4v4.5H15' }],
   /** A panel at the left of a window: the list of agents. */
   panel: [{ d: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16' }],
+  /** An arrowhead pointing right: something folded that opens. It turns down when open. */
+  chevron: [{ d: 'M9.5 6.5 15 12l-5.5 5.5' }],
+  /** A circle with a letter i: something to know. */
+  info: [{ d: 'M12 3.5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 0 1 0-17zM12 11v5.5' }, { d: 'M12 7a1.2 1.2 0 1 1 0 2.4A1.2 1.2 0 0 1 12 7z', fill: true }],
+  /** A triangle with a bar: something to watch. */
+  warning: [{ d: 'M12 3.8 21.5 20h-19zM12 9.5v5' }, { d: 'M12 16.3a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4z', fill: true }],
+  /** A circle with a cross: something failed. */
+  error: [{ d: 'M12 3.5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 0 1 0-17zM9 9l6 6M15 9l-6 6' }],
+  /** Two sheets, one over the other: copy. */
+  copy: [{ d: 'M9 9h10.5v11.5H9zM15 9V4H4.5v11.5H9' }],
   /** A sun: the light theme. */
   sun: [{ d: 'M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4' }],
   /** A crescent moon: the dark theme. */
@@ -46,7 +56,7 @@ const ICONS = {
 
 export type IconName = keyof typeof ICONS;
 
-export const ICON_NAMES: readonly IconName[] = ['attach', 'send', 'stop', 'close', 'trash', 'refresh', 'panel', 'sun', 'moon', 'apple'];
+export const ICON_NAMES: readonly IconName[] = ['attach', 'send', 'stop', 'close', 'trash', 'refresh', 'panel', 'chevron', 'info', 'warning', 'error', 'copy', 'sun', 'moon', 'apple'];
 
 /** An icon, hidden from assistive technology: what it means is said by the control it is in. */
 export function icon(name: IconName): SVGSVGElement {
