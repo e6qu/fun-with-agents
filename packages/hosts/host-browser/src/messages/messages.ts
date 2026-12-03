@@ -16,29 +16,33 @@
 // Nothing here uses a browser type, so the server that builds the pages can
 // read the same definitions.
 
-import { deferred, fields, integer, list, string, tagged } from '@fwa/codec';
+import { deferred, fields, integer, list, oneOf, string, tagged } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { Identity } from '@fwa/core';
 import type { SourceFile } from '@fwa/self';
 
 // --- what the app origin serves to its own Worker ---------------------------------------------------
 
-/** Where the app origin serves what the agent's Worker reads when it starts. */
+/**
+ * Where the app origin serves what the agent's Worker reads when it starts,
+ * relative to the page: each is read from where the reader's own script came
+ * from, so the host works under a base path, as a static site does.
+ */
 export const PATHS = {
-  boot: '/host/boot.json',
-  self: '/host/self.json',
-  sqliteWasm: '/host/sqlite3.wasm',
-  quickjsWasm: '/host/quickjs.wasm',
-  pyodideWasm: '/host/pyodide.asm.wasm',
-  pyodideStdlib: '/host/python_stdlib.zip',
-  pyodideLock: '/host/pyodide-lock.json',
-  typescript: '/host/typescript.js',
-  typescriptLibrary: '/host/typescript-lib.json',
-  agentWorker: '/agent.js',
-  page: '/page.js',
-  frame: '/frame.html',
-  frameScript: '/frame.js',
-  realmWorker: '/realm.js',
+  boot: 'host/boot.json',
+  self: 'host/self.json',
+  sqliteWasm: 'host/sqlite3.wasm',
+  quickjsWasm: 'host/quickjs.wasm',
+  pyodideWasm: 'host/pyodide.asm.wasm',
+  pyodideStdlib: 'host/python_stdlib.zip',
+  pyodideLock: 'host/pyodide-lock.json',
+  typescript: 'host/typescript.js',
+  typescriptLibrary: 'host/typescript-lib.json',
+  agentWorker: 'agent.js',
+  page: 'page.js',
+  frame: 'frame.html',
+  frameScript: 'frame.js',
+  realmWorker: 'realm.js',
 } as const;
 
 /** One of the compiler's library files (`lib.es2023.d.ts` and the rest), which the type checker reads (30.3). */
@@ -59,7 +63,7 @@ export const SECRETS_DIRECTORY = 'fwa-secrets';
  * with: the tool named `sqlite3` is the command an agent runs on a file.
  */
 export function wasiToolPath(name: string): string {
-  return `/host/tools/${name}.wasm`;
+  return `host/tools/${name}.wasm`;
 }
 
 /**
@@ -142,17 +146,24 @@ export const clientCall: Codec<ClientCall> = tagged<ClientCall, 'kind'>('kind', 
   Ask: { body: string },
 });
 
+/** Where the agent keeps the secrets a person gives it. */
+export type SecretKeeping = 'Device' | 'Memory';
+
 export type ToAgent =
   | { readonly kind: 'Call'; readonly id: number; readonly call: ClientCall }
-  /** Values for the secrets the agent asked for, by the name each is stored under. */
-  | { readonly kind: 'Secrets'; readonly values: readonly { readonly name: string; readonly value: string }[] }
+  /**
+   * Values for the secrets the agent asked for, by the name each is stored
+   * under. `Device`: kept in the app origin's storage, and read from there
+   * after a reload. `Memory`: held by this Worker alone, and gone with it.
+   */
+  | { readonly kind: 'Secrets'; readonly values: readonly { readonly name: string; readonly value: string }[]; readonly keep: SecretKeeping }
   /** The sandbox frame is up; the message carries the port to it. */
   | { readonly kind: 'SandboxOpened' }
   | { readonly kind: 'SandboxFailed'; readonly detail: string };
 
 export const toAgent: Codec<ToAgent> = tagged<ToAgent, 'kind'>('kind', {
   Call: { id: integer, call: clientCall },
-  Secrets: { values: list(fields<{ readonly name: string; readonly value: string }>({ name: string, value: string })) },
+  Secrets: { values: list(fields<{ readonly name: string; readonly value: string }>({ name: string, value: string })), keep: oneOf(['Device', 'Memory']) },
   SandboxOpened: {},
   SandboxFailed: { detail: string },
 });

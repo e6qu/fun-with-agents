@@ -6,8 +6,10 @@
 // The SQLite binary is handed in as bytes: the workspace realm may fetch
 // nothing (section 11), and the agent's Worker is given it the same way.
 //
-// There is no in-memory mode (S3): a database is a file in the pool, and
-// opening fails if the pool cannot be had.
+// A database is a file in the pool, and opening fails if the pool cannot be
+// had (S3). The one exception is a realm in an opaque origin, which has no
+// storage at all (`openSqliteInMemory`): only a configuration that names the
+// sandbox origin "null" makes one.
 
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import type { Database, PreparedStatement, Sqlite3Static } from '@sqlite.org/sqlite-wasm';
@@ -39,7 +41,12 @@ export interface SqlitePool {
   readonly open: (name: string) => Database;
 }
 
-type InitModule = (options: { readonly wasmBinary: ArrayBuffer; readonly print: (text: string) => void; readonly printErr: (text: string) => void }) => Promise<Sqlite3Static>;
+type InitModule = (options: {
+  readonly wasmBinary: ArrayBuffer;
+  readonly print: (text: string) => void;
+  readonly printErr: (text: string) => void;
+  readonly locateFile?: (file: string) => string;
+}) => Promise<Sqlite3Static>;
 
 function databasePath(name: string): string {
   if (!/^[a-z][a-z0-9-]*\.sqlite$/.test(name)) throw new Error(`a database name is lower-case letters, digits and "-" ending in .sqlite, not "${name}": there is no in-memory mode`);
@@ -82,6 +89,20 @@ export async function openSqlitePool(options: SqlitePoolOptions): Promise<Sqlite
       await new Promise((resolve) => setTimeout(resolve, HANDLE_RETRY_MS));
     }
   }
+}
+
+/**
+ * One database in this Worker's memory, for a workspace realm in an opaque
+ * origin (`browser.sandboxOrigin` "null"), where there is no storage to open.
+ * It is gone when the Worker is.
+ */
+export async function openSqliteInMemory(options: Pick<SqlitePoolOptions, 'wasm' | 'log'>): Promise<Database> {
+  if (hashBytes(new Uint8Array(options.wasm)) !== SQLITE_WASM.sha256) throw new Error(`the SQLite binary is not the pinned one (${SQLITE_WASM.version})`);
+  const init = sqlite3InitModule as unknown as InitModule;
+  // The module names its binary relative to its own script, and a script started from a blob has no address to be
+  // relative to. The binary is given as bytes, so the name is never fetched; this only keeps it from being worked out.
+  const sqlite3 = await init({ wasmBinary: options.wasm, print: (text) => options.log.info(text), printErr: (text) => options.log.warn(text), locateFile: (file) => file });
+  return new sqlite3.oo1.DB(':memory:', 'c');
 }
 
 type Bound = string | number | bigint | Uint8Array | null;

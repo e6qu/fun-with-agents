@@ -107,7 +107,12 @@ export type BrowserSetting =
       readonly kind: 'Browser';
       /** The origin of the page and the agent. Keys, when the browser holds any, live here. */
       readonly appOrigin: string;
-      /** The origin of the workspace realm (section 11). It must be another origin than `appOrigin`. */
+      /**
+       * The origin of the workspace realm (section 11). It must be another
+       * origin than `appOrigin`, or "null" on a static host with one origin:
+       * the realm then runs in an opaque origin with no storage, and its
+       * workspace is held in its memory, a stated departure from S3.
+       */
       readonly sandboxOrigin: string;
       readonly modelAccess: ModelAccess;
     };
@@ -839,11 +844,9 @@ function checkBrowserSettings(config: BrowserSettings & EgressSettings): readonl
     if (config.secrets.store !== 'Environment') problems.push(`secrets.store "${config.secrets.store}" exists only in a browser; without one the store is "Environment"`);
     return problems;
   }
-  for (const [name, origin] of [
-    ['browser.appOrigin', browser.appOrigin],
-    ['browser.sandboxOrigin', browser.sandboxOrigin],
-  ] as const) {
-    if (!isWebOrigin(origin)) problems.push(`${name} must be an origin: https://host[:port], or http:// on localhost, with nothing after it`);
+  if (!isWebOrigin(browser.appOrigin)) problems.push('browser.appOrigin must be an origin: https://host[:port], or http:// on localhost, with nothing after it');
+  if (!isWebOrigin(browser.sandboxOrigin) && browser.sandboxOrigin !== 'null') {
+    problems.push('browser.sandboxOrigin must be an origin: https://host[:port], or http:// on localhost, with nothing after it, or "null" for an opaque one on a static host');
   }
   // Section 11: the sandbox is another origin, or it is no sandbox. This holds in development too.
   if (browser.appOrigin === browser.sandboxOrigin) problems.push('browser.sandboxOrigin is the same origin as browser.appOrigin: the workspace realm must run on an origin of its own');

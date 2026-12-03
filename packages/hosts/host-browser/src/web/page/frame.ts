@@ -7,6 +7,13 @@
 // asked. Ending is `terminate`, which stops the Worker whatever it is doing:
 // that is the hard kill (7.1). Nothing committed is lost, because the next
 // realm opens the same database.
+//
+// On a static host there is one origin, so the frame is sandboxed without its
+// origin and runs in an opaque one (`browser.sandboxOrigin` "null"). Such a
+// document may not start a Worker from a URL of the server, and has no
+// storage: the page hands it the realm's script, the realm is started from
+// that, and its workspace is in its memory. A second realm would find an
+// empty workspace, so this frame starts one and refuses the next.
 
 import { PATHS, REALM_INIT_BINARIES, fromFrame, readRealmInitTools } from '../../messages/messages.ts';
 import type { FromFrame } from '../../messages/messages.ts';
@@ -14,11 +21,15 @@ import type { FromFrame } from '../../messages/messages.ts';
 const meta = document.querySelector('meta[name="fwa-app-origin"]');
 const appOrigin = meta instanceof HTMLMetaElement ? meta.content : '';
 if (appOrigin === '') throw new Error('the frame was served without the app origin it belongs to');
-if (appOrigin === location.origin) throw new Error("the sandbox frame is on the app's own origin");
+// The origin this document runs with: an opaque one when the page sandboxed it so, whatever its address says.
+const opaque = self.origin === 'null';
+if (appOrigin === self.origin) throw new Error("the sandbox frame is on the app's own origin");
 if (window.parent === window) throw new Error('the sandbox frame is not inside the app');
 
 let control: MessagePort | undefined;
 let running: { readonly generation: number; readonly worker: Worker } | undefined;
+/** In an opaque origin: where the realm's script is, made from the bytes the page gave; and whether a realm was started. */
+let opaqueRealm: { readonly url: string; started: boolean } | undefined;
 
 function report(message: FromFrame): void {
   control?.postMessage(fromFrame.encode(message));
@@ -61,7 +72,18 @@ function onControl(event: MessageEvent<unknown>): void {
     report({ kind: 'Ended', generation, detail: 'the start message carried no port for the realm' });
     return;
   }
-  const worker = new Worker(PATHS.realmWorker, { type: 'module', name: `realm-${generation}` });
+  let worker: Worker;
+  if (opaqueRealm === undefined) {
+    worker = new Worker(PATHS.realmWorker, { type: 'module', name: `realm-${generation}` });
+  } else {
+    if (opaqueRealm.started) {
+      report({ kind: 'Ended', generation, detail: 'the workspace was held in the memory of the realm that ended, and is gone: this deployment has no storage for it, so no realm is started again' });
+      return;
+    }
+    opaqueRealm.started = true;
+    // A classic script: a module Worker cannot be started from a blob in an opaque origin.
+    worker = new Worker(opaqueRealm.url, { name: `realm-${generation}` });
+  }
   running = { generation, worker };
   // An uncaught error leaves a realm nobody can trust to answer: it is ended, and the agent starts another (K1).
   worker.addEventListener('error', (fault) => {
@@ -76,6 +98,11 @@ window.addEventListener('message', (event) => {
   if (event.source !== window.parent || event.origin !== appOrigin || control !== undefined) return;
   const port = event.ports[0];
   if (port === undefined) return;
+  if (opaque) {
+    const script: unknown = typeof event.data === 'object' && event.data !== null ? Reflect.get(event.data, 'realmScript') : undefined;
+    if (!(script instanceof ArrayBuffer)) throw new Error('the page gave this opaque frame no script for the realm');
+    opaqueRealm = { url: URL.createObjectURL(new Blob([script], { type: 'text/javascript' })), started: false };
+  }
   control = port;
   port.onmessage = onControl;
 });

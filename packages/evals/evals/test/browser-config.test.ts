@@ -46,6 +46,12 @@ test('an origin with a path, or plain http away from the machine itself, is refu
   assert.equal(problems(withBrowser({ kind: 'Browser', appOrigin: 'https://app.example', sandboxOrigin: 'https://sandbox.example', modelAccess: { kind: 'local-key' } })), '');
 });
 
+test('a static host names the sandbox origin "null", an opaque one, and nothing else that is not an origin (section 11, S3)', () => {
+  assert.equal(problems(withBrowser({ kind: 'Browser', appOrigin: 'https://pages.example', sandboxOrigin: 'null', modelAccess: { kind: 'local-key' } })), '');
+  assert.match(problems(withBrowser({ kind: 'Browser', appOrigin: 'null', sandboxOrigin: SANDBOX, modelAccess: { kind: 'local-key' } })), /browser\.appOrigin must be an origin/);
+  assert.match(problems(withBrowser({ kind: 'Browser', appOrigin: APP, sandboxOrigin: 'opaque', modelAccess: { kind: 'local-key' } })), /browser\.sandboxOrigin must be an origin/);
+});
+
 test('model access has no default: a configuration without it does not parse (24.4)', () => {
   const text = edited(withBrowser({ kind: 'Browser', appOrigin: APP, sandboxOrigin: SANDBOX, modelAccess: { kind: 'local-key' } }), (config) => {
     config['browser'] = { kind: 'Browser', appOrigin: APP, sandboxOrigin: SANDBOX };

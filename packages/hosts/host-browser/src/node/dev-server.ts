@@ -13,19 +13,18 @@
 //
 // The server runs no session and holds no secret: the session is in the
 // browser, and its keys are with the relay or in the app origin's storage.
+//
+// A static host, which has one origin, is the static build's (`static-build.ts`).
 
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
 import type { Option } from '@fwa/core';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
-import { inlineScriptHashes, readSelfSources, repoRoot, startHttpServer } from '@fwa/host-node';
+import { inlineScriptHashes, startHttpServer } from '@fwa/host-node';
 import type { RunningServer } from '@fwa/host-node';
 import type { Config, Observer } from '@fwa/runtime';
-import { wasiToolPins } from '@fwa/wasm-tools';
-import { TYPESCRIPT_LIBRARY_FILE } from '@fwa/workspace-host/typecheck';
-import { PATHS, SQLITE_WASM, bootInfo, selfBundle, typescriptLibrary, wasiToolPath } from '../messages/messages.ts';
+import { PATHS, bootInfo } from '../messages/messages.ts';
+import { HTML, JS, JSON_TYPE, clientDocument, sharedAppFiles, textFile } from './assets.ts';
+import type { HostFile } from './assets.ts';
 import { buildBrowserHost } from './build.ts';
 import type { BuildEntries } from './build.ts';
 
@@ -65,29 +64,19 @@ interface Served {
   readonly etag: string;
 }
 
-function served(contentType: string, body: Uint8Array): Served {
-  return { contentType, body, etag: `"${createHash('sha256').update(body).digest('hex').slice(0, 32)}"` };
+function served(file: HostFile): Served {
+  return { ...file, etag: `"${createHash('sha256').update(file.body).digest('hex').slice(0, 32)}"` };
 }
 
-const TEXT = new TextEncoder();
-const JS = 'text/javascript; charset=utf-8';
-const HTML = 'text/html; charset=utf-8';
-const JSON_TYPE = 'application/json; charset=utf-8';
-const WASM = 'application/wasm';
+/** The files by the path they are served at: each relative path of the host, from the root. */
+function servedAt(files: Iterable<readonly [string, HostFile]>): Map<string, Served> {
+  return new Map([...files].map(([path, file]) => [`/${path}`, served(file)]));
+}
 
 type BrowserConfig = Extract<Config['browser'], { readonly kind: 'Browser' }>;
 
 function escapeAttribute(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
-}
-
-/** The page: the web client's own document (21.4), with this host's script in place of the HTTP client's. */
-function pageDocument(): string {
-  const template = readFileSync(join(repoRoot, 'packages/ui/ui-web/static/index.html'), 'utf8');
-  const importMap = '<!--IMPORT_MAP-->\n';
-  const script = '<script type="module" src="/ui/app/dom/main.ts"></script>';
-  if (!template.includes(importMap) || !template.includes(script)) throw new Error('packages/ui/ui-web/static/index.html no longer has the two lines the browser host replaces');
-  return template.replace(importMap, '').replace(script, `<script type="module" src="${PATHS.page}"></script>`);
 }
 
 function frameDocument(appOrigin: string): string {
@@ -182,52 +171,25 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
     throw new Error('the app origin and the sandbox origin must be two origins, in development too (section 11): they were given one address to be served at');
   }
   if (!Number.isInteger(options.followQueue) || options.followQueue < 1) throw new Error('the follow queue holds at least one frame');
+  if (browser.sandboxOrigin === 'null') throw new Error('browser.sandboxOrigin "null" is for a static host, which the static build makes: this server serves the sandbox origin itself');
 
   const built = await buildBrowserHost(options.entries);
 
-  const pyodide = dirname(createRequire(join(repoRoot, 'packages/sandbox/python/package.json')).resolve('pyodide/package.json'));
-  const sqliteWasm = readFileSync(join(dirname(createRequire(join(repoRoot, 'packages/hosts/host-browser/package.json')).resolve('@sqlite.org/sqlite-wasm')), 'sqlite3.wasm'));
-  if (createHash('sha256').update(sqliteWasm).digest('hex') !== SQLITE_WASM.sha256) throw new Error(`the installed sqlite3.wasm is not the pinned one (${SQLITE_WASM.version})`);
-  const typescript = createRequire(join(repoRoot, 'package.json')).resolve('typescript/lib/typescript.js');
-  // The library files beside the compiler, which the type checker reads (30.3): the same ones a realm on Node is given.
-  const libraries = readdirSync(dirname(typescript))
-    .filter((name) => TYPESCRIPT_LIBRARY_FILE.test(name))
-    .sort()
-    .map((name) => ({ name, text: readFileSync(join(dirname(typescript), name), 'utf8') }));
-  const self = readSelfSources('browser', options.commit);
-
-  const pageHtml = pageDocument();
-  const page = served(HTML, TEXT.encode(pageHtml));
-  const css = (path: string): Served => served('text/css; charset=utf-8', readFileSync(join(repoRoot, path)));
-  const app = new Map<string, Served>([
-    ['/', page],
-    ['/index.html', page],
-    ['/ui/style.css', css('packages/ui/ui-web/static/style.css')],
-    ['/ui/design/tokens.css', css('packages/ui/design/styles/tokens.css')],
-    ['/ui/design/components.css', css('packages/ui/design/styles/components.css')],
-    [PATHS.page, served(JS, built.page)],
-    [PATHS.agentWorker, served(JS, built.agent)],
-    [PATHS.boot, served(JSON_TYPE, TEXT.encode(bootInfo.encode({ session: options.session, config: options.configText, followQueue: options.followQueue })))],
-    [PATHS.self, served(JSON_TYPE, TEXT.encode(selfBundle.encode(self)))],
-    [PATHS.sqliteWasm, served(WASM, sqliteWasm)],
-    [PATHS.quickjsWasm, served(WASM, readFileSync(join(repoRoot, 'packages/sandbox/wasm-tools/dist/quickjs.wasm')))],
-    [PATHS.pyodideWasm, served(WASM, readFileSync(join(pyodide, 'pyodide.asm.wasm')))],
-    [PATHS.pyodideStdlib, served('application/zip', readFileSync(join(pyodide, 'python_stdlib.zip')))],
-    [PATHS.pyodideLock, served(JSON_TYPE, readFileSync(join(pyodide, 'pyodide-lock.json')))],
-    [PATHS.typescript, served(JS, readFileSync(typescript))],
-    [PATHS.typescriptLibrary, served(JSON_TYPE, TEXT.encode(typescriptLibrary.encode(libraries)))],
+  const pageHtml = clientDocument(PATHS.page, '');
+  const page = served(textFile(HTML, pageHtml));
+  const app = servedAt([
+    ...sharedAppFiles(options.commit),
+    [PATHS.page, { contentType: JS, body: built.page }],
+    [PATHS.agentWorker, { contentType: JS, body: built.agent }],
+    [PATHS.boot, textFile(JSON_TYPE, bootInfo.encode({ session: options.session, config: options.configText, followQueue: options.followQueue }))],
   ]);
-  // The WASI tools `run_command` runs (D5), as this build pins them. The realm checks each again when it starts.
-  for (const tool of wasiToolPins) {
-    const wasm = readFileSync(join(repoRoot, `packages/sandbox/wasm-tools/dist/${tool.name}.wasm`));
-    if (createHash('sha256').update(wasm).digest('hex') !== tool.sha256) throw new Error(`packages/sandbox/wasm-tools/dist/${tool.name}.wasm is not the pinned binary (${tool.version})`);
-    app.set(wasiToolPath(tool.name), served(WASM, wasm));
-  }
+  app.set('/', page);
+  app.set('/index.html', page);
   const policies = sandboxPolicies(browser);
-  const sandbox = new Map<string, Served>([
-    [PATHS.frame, served(HTML, TEXT.encode(frameDocument(browser.appOrigin)))],
-    [PATHS.frameScript, served(JS, built.frame)],
-    [PATHS.realmWorker, served(JS, built.realm)],
+  const sandbox = servedAt([
+    [PATHS.frame, textFile(HTML, frameDocument(browser.appOrigin))],
+    [PATHS.frameScript, { contentType: JS, body: built.frame }],
+    [PATHS.realmWorker, { contentType: JS, body: built.realm }],
   ]);
 
   const appHeaders = { 'content-security-policy': appPolicy(config, browser, inlineScriptHashes(pageHtml)) };
@@ -238,7 +200,7 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
       host: options.sandbox.host,
       port: options.sandbox.port,
       // A Worker is governed by the policy its own script came with, so the realm's script carries the stricter one.
-      handler: handler(sandbox, (path) => ({ 'content-security-policy': path === PATHS.realmWorker ? policies.realm : policies.frame })),
+      handler: handler(sandbox, (path) => ({ 'content-security-policy': path === `/${PATHS.realmWorker}` ? policies.realm : policies.frame })),
       log: options.log,
     });
   } catch (cause) {

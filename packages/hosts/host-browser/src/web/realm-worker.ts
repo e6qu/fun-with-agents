@@ -8,6 +8,12 @@
 // refuses to start otherwise (S6): the response that carried this script must
 // have come with a policy that forbids every connection, and this must not be
 // the agent's origin.
+//
+// On a static host the realm is a classic script started from a blob in an
+// opaque frame (see `page/frame.ts`). It then has the frame's policy, which it
+// inherits, and no origin and no storage of its own: the workspace is a
+// database in its memory, which lasts as long as it does. That is a departure
+// from S3, which the configuration states by naming the sandbox origin "null".
 
 import { transformSync } from 'amaro';
 import { LayerId, Millis, none, sha256Hex, some } from '@fwa/core';
@@ -21,7 +27,7 @@ import { WorkspaceFs } from '@fwa/workspace-host';
 import { programStripper, serveRealm } from '@fwa/workspace-host/realm';
 import { PATHS, readRealmInit, typescriptLibrary } from '../messages/messages.ts';
 import type { RealmInit } from '../messages/messages.ts';
-import { blockStore, openSqlitePool } from './sqlite.ts';
+import { blockStore, openSqliteInMemory, openSqlitePool } from './sqlite.ts';
 import { workerScope } from './worker-api.ts';
 import type { PortMessage } from './worker-api.ts';
 
@@ -36,11 +42,15 @@ function now(): Millis {
   throw new Error('the clock is before 1970');
 }
 
+/** Whether this realm runs in an opaque origin, started from a blob by a sandboxed frame. */
+const opaque = self.location.origin === 'null';
+
 /**
- * S6 for this host. A request to this very origin is tried: with the policy
- * the sandbox origin is served with, the browser stops it before it leaves and
- * says so. Anything else, a response or a failure the policy did not cause,
- * means the realm is not contained. Returns what is wrong, or nothing.
+ * S6 for this host. A request to this very origin is tried, or to the app's
+ * when the realm has no origin of its own to ask: with the policy the realm
+ * runs under, the browser stops it before it leaves and says so. Anything
+ * else, a response or a failure the policy did not cause, means the realm is
+ * not contained. Returns what is wrong, or nothing.
  */
 async function uncontained(appOrigin: string): Promise<Option<string>> {
   if (self.location.origin === appOrigin) return some("the realm is on the agent's own origin");
@@ -51,7 +61,8 @@ async function uncontained(appOrigin: string): Promise<Option<string>> {
     });
     setTimeout(() => resolve(false), POLICY_REPORT_MS);
   });
-  const reached = await fetch(PATHS.realmWorker, { method: 'HEAD', cache: 'no-store' }).then(
+  const target = opaque ? new URL(PATHS.realmWorker, `${appOrigin}/`).href : PATHS.realmWorker;
+  const reached = await fetch(target, { method: 'HEAD', cache: 'no-store' }).then(
     () => true,
     () => false,
   );
@@ -86,14 +97,11 @@ async function main(init: RealmInit, appOrigin: string, send: (id: number, body:
   const workspaceMount = wire.workspacePath.read(init.workspaceMount, 'workspaceMount');
   if (!sitePackages.ok || !workspaceMount.ok) throw new Error('options: the mount paths are not workspace paths');
 
-  const pool = await openSqlitePool({
-    wasm: init.sqliteWasm,
-    name: 'fwa-workspace',
-    files: 4,
-    // The realm writes no signals (31): what SQLite prints goes to this Worker's console, as it did.
-    log: { info: (text) => console.log(`[sqlite] ${text}`), warn: (text) => console.warn(`[sqlite] ${text}`) },
-  });
-  const db = pool.open('workspace.sqlite');
+  // The realm writes no signals (31): what SQLite prints goes to this Worker's console, as it did.
+  const sqliteLog = { info: (text: string) => console.log(`[sqlite] ${text}`), warn: (text: string) => console.warn(`[sqlite] ${text}`) };
+  const db = opaque
+    ? await openSqliteInMemory({ wasm: init.sqliteWasm, log: sqliteLog })
+    : (await openSqlitePool({ wasm: init.sqliteWasm, name: 'fwa-workspace', files: 4, log: sqliteLog })).open('workspace.sqlite');
   // A database that was created and never committed to has no tables, and is created again.
   const existed = Number(db.selectValue('SELECT count(*) FROM sqlite_master')) > 0;
   let counter = 0;

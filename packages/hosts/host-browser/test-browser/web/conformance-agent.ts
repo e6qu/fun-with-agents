@@ -39,7 +39,7 @@ import type { WasmModule } from '@fwa/wasm-tools';
 import type { Database } from '@sqlite.org/sqlite-wasm';
 import { PATHS } from '../../src/messages/messages.ts';
 import { browserTelemetry, browserTimers, startAgent } from '../../src/web/agent.ts';
-import { appOriginSecrets, writeSecret } from '../../src/web/secrets.ts';
+import { appOriginSecrets, readSecret, writeSecret } from '../../src/web/secrets.ts';
 import { factStore, openSqlitePool, storeConnection } from '../../src/web/sqlite.ts';
 import type { SqlitePool } from '../../src/web/sqlite.ts';
 import { installConformance } from './conformance-hooks.ts';
@@ -123,7 +123,7 @@ register(
 );
 register('browserTimers', timersConformanceCases(browserTimers));
 register('browserTelemetry', telemetryConformanceCases(() => ({ telemetry: browserTelemetry(), keeps: true })));
-register('appOriginSecrets', secretsConformanceCases(() => ({ hold: writeSecret, secrets: appOriginSecrets }), 'FWA_CONFORMANCE'));
+register('appOriginSecrets', secretsConformanceCases(() => ({ hold: writeSecret, secrets: (names) => appOriginSecrets(names, readSecret) }), 'FWA_CONFORMANCE'));
 register(
   'createHookRunner',
   onQuickJs(
@@ -153,6 +153,7 @@ register('openaiProvider', modelProviderConformanceCases(openaiProvider(), OPENA
 
 startAgent({
   providers: [refusing],
+  boot: PATHS.boot,
   opened: (session: Session, workspace: Workspace) => {
     register(
       'the realm Worker on the sandbox origin',
