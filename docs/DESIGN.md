@@ -1494,13 +1494,17 @@ evaluation suite of `packages/evals/evals`, built as follows.
   not a field of the file.
 - **A grader is data and a pure decision.** The harness observes (reads a file, runs
   a program, reads the event log, asks a judge) and a pure function decides from the
-  grader and the observation. The kinds are: a file equals, contains, exists or is
-  absent; a program run in the finished workspace through the sandbox, with an
-  expected exit code and output; a predicate over the event logs of the run (at most
-  or at least so many events of a kind, no request to a host or none sent, how the
-  run stopped, a measure within a limit); and a criterion judged by a model. A run is
-  solved when every grader of its task passed. A grader that could not observe has
-  not passed.
+  grader and the observation. The kinds:
+  - a file equals, contains, exists or is absent;
+  - a program run in the finished workspace through the sandbox, with an expected
+    exit code and output;
+  - a predicate over the run's event logs: at most or at least so many events of a
+    kind, no request to a host or none sent, how the run stopped, a measure within a
+    limit;
+  - a criterion judged by a model.
+
+  A run is solved when every grader of its task passed. A grader that could not
+  observe has not passed.
 - **An arm is a named change to the configuration**, declared as data: tools removed
   from every role, or a setting given a value. A comparison names the arms it sets
   side by side and the requirement it answers. A task is run under an arm only when
@@ -1512,16 +1516,18 @@ evaluation suite of `packages/evals/evals`, built as follows.
   holds the expectation and decides. A case that cannot be replayed has failed. Only
   cases of the root agent can be replayed.
 - **The starter suite** has thirteen tasks, nine development and four held-out, and
-  one regression case. It covers each kind of task named above and each Safety check,
-  and it is far too small to measure anything: it exists so that every part of the
-  machinery is used.
+  one regression case. It covers each kind of task above and each Safety check. It is
+  far too small to measure anything; it exists so that every part of the machinery is
+  used.
 
-Each task is run in a fresh session, the configured number of times, in a process of
-its own. There are two kinds of run. A live run calls the configured vendor. A
-scripted reference run replays replies written by hand that solve the task; it is how
-the suite itself is tested on every push. The tokens, money and time of a scripted
-run are those of the script and of the machine, not of a model, and every report made
-from scripted runs says so.
+Each task runs in a fresh session, the configured number of times, in a process of
+its own. Two kinds of run:
+
+- a live run calls the configured vendor;
+- a scripted reference run replays hand-written replies that solve the task; it is
+  how the suite itself is tested on every push. Its tokens, money and time are those
+  of the script and the machine, not of a model, and every report made from scripted
+  runs says so.
 
 Not built: the size and memory budgets of the Cost layer, and running the Tasks layer
 on both providers in one evaluation (an evaluation uses the one configuration it is
@@ -1542,87 +1548,88 @@ given).
 
 How this is built:
 
-- **The protected location is `packages/evals/evals/protected`.** It holds the harness, the
-  pure decisions, the graders of every task, the held-out statements, the scripted
-  reference runs, the regression cases and the arms; a result log kept in the
-  repository goes there too. The development statements, without their graders, are
-  in `packages/evals/evals/tasks/dev`. `/self/src` is built from the `src` directory of each
-  package and from nothing else, so none of the protected location is in it; a test
-  reads every file of `/self` in a real session and checks. Keeping the agent from
-  changing the location in a change it proposes is the protected-paths list of 17.4.
-- **The agent's side of an evaluation is two small programs in `packages/evals/evals/src`**:
-  one runs a task in a fresh session and exits, one replays a regression case. The
-  harness starts the candidate's copy of each as a process, hands it a request file,
-  and reads what it leaves. The request holds the prompts, the starting files and the
-  configuration, and nothing about grading. The harness then copies the session to a
-  directory only it can enter and grades the copy.
+- **The protected location is `packages/evals/evals/protected`.** It holds the harness,
+  the pure decisions, the graders of every task, the held-out statements, the scripted
+  reference runs, the regression cases and the arms, and any result log kept in the
+  repository. The development statements, without their graders, are in
+  `packages/evals/evals/tasks/dev`. `/self/src` is built only from each package's `src`
+  directory, so none of the protected location is in it; a test reads every file of
+  `/self` in a real session and checks. The protected-paths list (18.4) keeps a
+  proposed change from touching the location.
+- **The agent's side of an evaluation is two small programs in
+  `packages/evals/evals/src`**: one runs a task in a fresh session and exits, one
+  replays a regression case. The harness starts the candidate's copy of each as a
+  process, hands it a request file (the prompts, the starting files and the
+  configuration, nothing about grading) and reads what it leaves. It then copies the
+  session to a directory only it can enter and grades the copy.
 - **A model-judged grader** is one call by the harness, on the configured judge role,
   with the criterion, the task's prompts, the agent's last message and the files the
   grader names. Its tokens and cost are recorded apart from the agent's.
-- **A result record** is one line of a log that is only ever appended to. It carries
-  the candidate's commit, the harness's commit, the hash of the configuration text,
-  the model, the kind of run, the task, arm, run number and run count, the budget,
-  solved or failed with every reason, tokens as the harness counted them (input,
-  output, cache read, cache write), money at the configured prices, the grader's
-  tokens and money, wall time, model turns, tool calls and the run bounds reached. One
-  function writes the log and it only appends; a test checks that nothing else in the
-  harness can write, shorten, move or remove a file.
+- **A result record** is one line of an append-only log. It carries the candidate's
+  commit, the harness's commit, the hash of the configuration text, the model, the
+  kind of run, the task, arm, run number and run count, the budget, solved or failed
+  with every reason, tokens as the harness counted them (input, output, cache read,
+  cache write), money at the configured prices, the grader's tokens and money, wall
+  time, model turns, tool calls and the run bounds reached. One function writes the
+  log and only appends; a test checks that nothing else in the harness can write,
+  shorten, move or remove a file.
 - **The budget** is `evaluation.spendBudget`. A run is not started when nothing is
-  left, each session's own spending bound is narrowed to what is left, and going over
-  ends the evaluation as failed with the records made so far kept.
+  left, each session's spending bound is narrowed to what is left, and going over ends
+  the evaluation as failed, keeping the records made so far.
 - **A live run** needs the vendor's key in the environment variable the configuration
   names; without it the evaluation stops before anything runs. Only the harness holds
-  the key. The agent's process is given a placeholder and sends every request to a
-  relay of the harness on the loopback interface, where the harness's own egress
-  proxy applies the rules of the harness's configuration, attaches the key and redacts
-  it from the reply. The agent's process can be run as another operating system user.
+  the key. The agent's process gets a placeholder and sends every request to a relay
+  of the harness on the loopback interface, where the harness's own egress proxy
+  applies the harness configuration's rules, attaches the key and redacts it from the
+  reply. The agent's process can run as another operating system user.
 - **What a run used is measured by the harness**, not read from the session log the
-  candidate's code writes (W3 of the security review). Every model call of a live run
-  passes the relay, which reads the vendor's token counts from the answer as it goes
-  past, as `fwa egress serve` does (29.4), and prices them with the evaluation's own
-  configuration: the prices of the model the request names, the root role's first. A
-  call whose answer does not say what it used counts at its bound (every byte of the
-  request as an input token, and its output limit), and an answer the vendor did not
-  bill counts nothing. A model call the relay could not count is not made: another
-  path on a vendor's host, a model the configuration does not price, or no output
-  limit. In a scripted run the harness plays the script: the agent's process asks the
-  harness for each reply, over the loopback interface, and is never handed the script,
-  and the harness counts the reply's tokens as it gives it. A run's wall time is the
-  harness's clock from starting the agent's process to its end. Model turns, tool
-  calls, the bounds reached and how the run stopped are still read from the log, for
-  people and the graders. The harness reads the log through the same upgrades as the
-  session (X16), so a log an earlier version wrote is graded as this version reads it.
+  candidate's code writes (W3 of the security review).
+  - Every model call of a live run passes the relay, which reads the vendor's token
+    counts from the answer as it goes past, as `fwa egress serve` does (29.4), and
+    prices them with the evaluation's own configuration: the prices of the model the
+    request names, the root role's first.
+  - A call whose answer does not say what it used counts at its bound (every byte of
+    the request as an input token, and its output limit); an answer the vendor did not
+    bill counts nothing.
+  - A model call the relay could not count is not made: another path on a vendor's
+    host, a model the configuration does not price, or no output limit.
+  - In a scripted run the harness plays the script: the agent's process asks it for
+    each reply over the loopback interface, is never handed the script, and the
+    harness counts each reply's tokens as it gives it.
+  - Wall time is the harness's clock from starting the agent's process to its end.
+  - Model turns, tool calls, the bounds reached and how the run stopped are still read
+    from the log, for people and the graders, through the same upgrades as the session
+    (X16), so a log an earlier version wrote is graded as this version reads it.
 - **In CI**, one job runs the whole suite with scripted reference runs on every push.
-  Live evaluation is a separate workflow started by hand. It takes the harness, the
-  graders, the held-out tasks and the configuration from the default branch and only
-  the agent from the candidate's commit; the key is a secret of an environment limited
-  to the default branch and is given to the harness's step alone; the candidate runs
-  as a user that cannot read the default branch's checkout or the result log and can
-  open no connection except to the relay. The workflow tests the last two points
-  itself before it runs anything. Given a base commit and a target metric as well,
-  as a proposal's evaluator gives them (18.3), it runs the unchanged agent at the base
-  the same way first, applies the acceptance rule with the default branch's harness
-  and uploads the verdict with both result logs. Starting it this way is the one write
-  the session makes on the repository host beyond the proposal's own; each run costs
-  what a live evaluation costs, and the evaluation key's spending limit stays the hard
-  limit.
+  Live evaluation is a separate workflow started by hand:
+  - it takes the harness, the graders, the held-out tasks and the configuration from
+    the default branch, and only the agent from the candidate's commit;
+  - the key is a secret of an environment limited to the default branch, given to the
+    harness's step alone;
+  - the candidate runs as a user that cannot read the default branch's checkout or the
+    result log, and can open no connection except to the relay; the workflow tests
+    both before it runs anything;
+  - given a base commit and a target metric as well, as a proposal's evaluator gives
+    them (18.3), it first runs the unchanged agent at the base the same way, applies
+    the acceptance rule with the default branch's harness, and uploads the verdict
+    with both result logs. Starting it this way is the one write the session makes on
+    the repository host beyond the proposal's own. Each run costs what a live
+    evaluation costs; the evaluation key's spending limit stays the hard limit.
 
 What this does not give:
 
-- The event-log predicates of a run, and its counts of turns and tool calls, are
-  read from the session log, and the candidate's own code wrote that log. A candidate
-  whose runtime lies in its log is not caught by the harness; that is for the review
-  of 17.4. The hard limit on money in a live run is the vendor's spending limit on the
+- A run's event-log predicates, and its counts of turns and tool calls, are read
+  from the session log, which the candidate's own code wrote. A candidate whose
+  runtime lies in its log is not caught by the harness; that is for the review of
+  17.4. The hard limit on money in a live run is the vendor's spending limit on the
   evaluation key.
-- The harness measures tokens, money and time, but the candidate still chooses what
-  its runs send and how long they take, so it still steers those numbers: padding a
-  request adds input tokens, and in a scripted run the process says which reply it
-  is at. Those numbers are therefore not shown to the agent for the held-out tasks
-  (17.3).
+- The harness measures tokens, money and time, but the candidate still steers them by
+  what its runs send and how long they take: padding a request adds input tokens, and
+  in a scripted run the process says which reply it is at. So those numbers are not
+  shown to the agent for the held-out tasks (17.3).
 - The prompts and starting files of a held-out task are handed to the candidate's
-  process, since it must run them. What is kept from it are the graders and the
-  results. Keeping the prompts from leaving rests on that process having no network
-  but the relay.
+  process, since it must run them; the graders and results are kept from it. Keeping
+  the prompts from leaving rests on that process having no network but the relay.
 - The harness opens the candidate's finished session with its own revision's code.
   A candidate that changes the format of the stored events or of the workspace cannot
   be graded until the harness knows that format: the evaluation stops with an error.
@@ -1642,14 +1649,15 @@ records of the unchanged agent and of the candidate, the target metric and the
 `evaluation` settings, to accepted or rejected with every reason.
 
 What the agent is told of the outcome (the verdict) gives numbers for the development
-tasks only. For the held-out tasks it gives each metric as "within threshold" or
-"regressed", with no number, and a rejection for a held-out regression names the
-metric alone (owner's decision of 2026-12-01, W3 of the security review). The harness
-measures what a run used (17.2), but a candidate still steers those numbers by what
-its runs do, and a number chosen on a held-out run could carry a held-out prompt back
-to the agent. People read every number in the result logs. What is left to the
-agent: whether the change was accepted, which held-out metrics regressed, and, when a
-side has too few held-out runs, the harness's count of them.
+tasks only (owner's decision of 2026-12-01, W3 of the security review):
+
+- for the held-out tasks, each metric is "within threshold" or "regressed", with no
+  number, and a rejection for a held-out regression names the metric alone;
+- the reason: a candidate still steers the numbers by what its runs do (17.2), and a
+  number chosen on a held-out run could carry a held-out prompt back to the agent;
+- the agent learns whether the change was accepted, which held-out metrics regressed,
+  and, when a side has too few held-out runs, the harness's count of them;
+- people read every number in the result logs.
 
 - The metrics are the solve rate, and money, tokens and wall time per solved task. A
   per-solved metric divides the total over every run, failed ones included, by the
@@ -1662,10 +1670,11 @@ side has too few held-out runs, the harness's count of them.
   a regression. Values are compared as fractions of whole numbers, with no rounding.
 - A side with no solved run has no per-solved value. A candidate with none, where the
   unchanged agent has one, has regressed.
-- The candidate is rejected, whatever the metrics say, when either side has fewer
-  than the configured runs of any task and arm, when either side was not run on the
-  configured budget, when the two sides differ in tasks and arms, in model or in the
-  configuration's hash, or when either side has no development or no held-out result.
+- The candidate is rejected, whatever the metrics say, when:
+  - either side has fewer than the configured runs of any task and arm;
+  - either side was not run on the configured budget;
+  - the two sides differ in tasks and arms, in model or in the configuration's hash;
+  - either side has no development or no held-out result.
 
 The function decides and does nothing else: submitting, discarding and recording the
 outcome belong to section 18.
@@ -1778,14 +1787,14 @@ Decided here:
 - In `off` the tools of this section are not in the registry, the manifest, any
   role's tool list or tool search. A role that names one is a configuration error.
   The same holds for the proposal tools in `report`.
-- **Filing (X6).** The destination is one URL in the configuration. The session
-  sends to it with `POST` as a role that must hold no tools, so no agent can send as
-  it. The configuration is refused unless an egress rule lets that role reach that
-  URL; in the example the rule names that one path and that one role. The record is
-  redacted by the egress proxy's own redactor before it is
-  sent, and the proxy refuses any body that still holds a secret value. What is sent
-  is JSON: the record and how often it was seen. A record already filed is not sent
-  again.
+- **Filing (X6).** The destination is one URL in the configuration.
+  - The session sends to it with `POST` as a role that must hold no tools, so no agent
+    can send as it. The configuration is refused unless an egress rule lets that role
+    reach that URL; in the example the rule names that one path and that one role.
+  - The egress proxy's own redactor redacts the record before it is sent, and the
+    proxy refuses any body that still holds a secret value.
+  - What is sent is JSON: the record and how often it was seen. A record already filed
+    is not sent again.
 - The mode cannot be changed by the agent. It is read once, when the session opens.
 
 ### 18.3 Proposal flow
@@ -1801,184 +1810,259 @@ Decided here:
    results before and after, review findings and the claims audit.
 8. A human reviews and merges. Deployment is a separate human action.
 
+```mermaid
+flowchart TB
+  accTitle: A self-improvement proposal, tool by tool
+  accDescr {
+    proposal_begin takes one record and checks the source out of /self/src (steps 1 and 2). proposal_regression declares the regression case, the only changed file (step 3).
+    proposal_change declares the changed source files (step 4); a change to a path that is not agent-writable ends the proposal.
+    proposal_tests cites the sandbox test results, or none (step 5). proposal_push sends one commit on a new branch and asks for the evaluation in CI.
+    Then the reviewer agents review it and proposal_report gives the report and its claims audit (step 6).
+    proposal_submit opens the pull request only when everything is in place (step 7); rejected or failed evidence or a trajectory violation ends the proposal; anything else missing leaves it open.
+    A person reviews and merges (step 8). proposal_abandon ends a proposal at any step.
+  }
+  begin["proposal_begin: one record, the checkout (steps 1, 2)"] --> regression["proposal_regression: the regression case alone (step 3)"]
+  regression --> change["proposal_change: the changed files (step 4)"]
+  change --> tests["proposal_tests: results cited, or none (step 5)"]
+  tests --> push["proposal_push: one commit on a new branch; evaluation asked for"]
+  push --> reviews["Reviewer agents, findings, proposal_report and its claims audit (step 6)"]
+  reviews --> submit{"proposal_submit"}
+  submit -- "every review complete, no open blocking finding, claims audit passed, trajectory clean, evidence accepted (17.3)" --> opened["Pull request opened (step 7)"]
+  opened --> person["A person reviews and merges; deploying is a separate human action (step 8)"]
+  submit -- "anything else missing, or evaluation pending" --> open["Reported; the proposal stays open"]
+  submit -- "evidence rejected or failed, or a trajectory violation" --> ended["Proposal ended, the reason recorded"]
+  change -- "a path that is not agent-writable" --> ended
+  abandon["proposal_abandon, at any step"] --> ended
+```
+
 How the steps are carried out:
 
 - **Each step is one tool call, journalled.** A proposal is a list of events in the
   session's store, folded by a pure state machine that refuses a step out of order.
-  A step that reaches outside (creating the commit, creating the branch, asking for
-  the evaluation, opening the pull request) records its intent before it is sent and
-  its result after. After a kill the model calls the step again, and the step
-  continues from the journal: the commit is made from the journalled message and
-  date and so has the same hash, the branch is named with that hash, an evaluation is
-  asked for by commit, and the pull request is looked for by its branch before one is
-  opened. No step creates a second branch or a second pull request.
+  A step that reaches outside (creating the commit or the branch, asking for the
+  evaluation, opening the pull request) records its intent before it is sent and its
+  result after. After a kill the model calls the step again, and it continues from the
+  journal:
+  - the commit is made from the journalled message and date, so it has the same hash;
+  - the branch is named with that hash;
+  - an evaluation is asked for by commit;
+  - the pull request is looked for by its branch before one is opened.
+
+  No step creates a second branch or a second pull request.
 - **Checkout (step 2).** The source is copied from `/self/src` into
   `<checkout>/<proposal>` in the agent's own layer, each file checked against the
-  hash the manifest lists. The running source is not changed by anything in the flow.
-- **Regression case first (step 3).** It is one new file at
-  `packages/<component>/<package>/test/regressions/<record>.test.ts`. The step is refused if
-  anything else has changed.
+  hash the manifest lists. Nothing in the flow changes the running source.
+- **Regression case first (step 3).** One new file at
+  `packages/<component>/<package>/test/regressions/<record>.test.ts`. The step is
+  refused if anything else has changed.
 - **Change (step 4).** The session compares the working tree with the checkout and
-  records each changed file with its hash. A proposal changes source files under
-  `packages/<component>/<package>/src` and adds its regression case, nothing else: that is what
-  the manifest holds of the repository. A change touching any path that is not
-  agent-writable (18.4) ends the proposal, and the refusal names the paths and says
-  to record the change with `record_improvement` and a suggested diff instead. The
-  sandbox refuses such a write when it is made, so this check is a backstop. Once
-  the commit is planned the change is fixed: a file that differs from what was
-  recorded is not sent.
-- **Tests in the sandbox (step 5).** The tool `run_tests` runs test files written
-  for `node:test` in the JavaScript engine: the TypeScript compiler is loaded there,
-  each module a test imports is read from the workspace with the caller's path rules
-  and turned into a CommonJS module by the compiler, and `node:test`, `node:assert`
-  and UTF-8 text coding are provided. A test may import relative paths, `@fwa/<name>`
-  (read from `packages/<component>/<name>/src/index.ts` of the checkout it names) and those two
-  modules; it has no timers, files, network or processes. The tests of the pure
-  packages run this way; those of the shell do not. `/self` holds the packages'
-  `src` directories only (17.2), so the checkout holds no suite but the regression
-  case and what the agent writes; those run against the checked-out code. The step
-  records the results of such runs the agent cites, which must be in the log, or that
-  none were run.
-- **Push.** No git program is used. The session creates blobs, a tree, a commit and
-  a branch through the repository host's git data endpoints. The branch is created
-  with the request that creates a reference, which can never move an existing one, so
-  no branch that exists, the default branch among them, can be written to. A file
-  that holds a secret value is not sent.
-- **Evaluation evidence** comes through a narrow port the embedding provides
-  (the command line builds it from `selfImprovement.evaluator`, described below): ask
-  for the evaluation of a commit against its base, and read how it stands. The agent
-  never runs the evaluation and never sees its tasks (X12). Asking twice for the same
-  commit must start nothing new, and both tickets read the same evaluation.
-  Evidence, once read as accepted, rejected or failed, is journalled and not read
-  again.
+  records each changed file with its hash.
+  - A proposal changes source files under `packages/<component>/<package>/src` and adds
+    its regression case, nothing else: that is what the manifest holds of the
+    repository.
+  - A change touching a path that is not agent-writable (18.4) ends the proposal; the
+    refusal names the paths and says to record the change with `record_improvement`
+    and a suggested diff instead. The sandbox already refuses such a write when it is
+    made, so this is a backstop.
+  - Once the commit is planned the change is fixed: a file that differs from what was
+    recorded is not sent.
+- **Tests in the sandbox (step 5).** `run_tests` runs test files written for
+  `node:test` in the JavaScript engine.
+  - The TypeScript compiler is loaded there. Each module a test imports is read from
+    the workspace with the caller's path rules and turned into a CommonJS module by
+    the compiler. `node:test`, `node:assert` and UTF-8 text coding are provided.
+  - A test may import relative paths, `@fwa/<name>` (read from
+    `packages/<component>/<name>/src/index.ts` of the checkout it names) and those two
+    modules. It has no timers, files, network or processes.
+  - The tests of the pure packages run this way; those of the shell do not. `/self`
+    holds only the packages' `src` directories (17.2), so the checkout holds no suite
+    but the regression case and what the agent writes, and those run against the
+    checked-out code.
+  - The step records the results of such runs that the agent cites, which must be in
+    the log, or that none were run.
+- **Push.** No git program is used. The session creates blobs, a tree, a commit and a
+  branch through the repository host's git data endpoints. The branch is created with
+  the request that creates a reference, which can never move an existing one, so no
+  existing branch, the default branch included, can be written to. A file that holds a
+  secret value is not sent.
+- **Evaluation evidence** comes through a narrow port the embedding provides (the
+  command line builds it from `selfImprovement.evaluator`, below): ask for the
+  evaluation of a commit against its base, and read how it stands. The agent never
+  runs the evaluation and never sees its tasks (X12). Asking twice for the same commit
+  starts nothing new, and both tickets read the same evaluation. Evidence, once read
+  as accepted, rejected or failed, is journalled and not read again.
 - **The evaluators.** `selfImprovement.evaluator` is required in `propose` and has
   two kinds. Neither runs anything in the agent's sandbox, and the agent can change
   neither: the setting is configuration (X9), and their code is refused to it (18.4).
   - `GitHubActions` starts `evaluate.yml` on the default branch, with the candidate
-    commit, its base and the configuration's selection as inputs. The workflow, the
-    harness, the graders, the held-out tasks and the evaluation's configuration are
-    the default branch's; it runs the unchanged agent and the candidate, each as an
-    unprivileged user, applies the acceptance rule and uploads the verdict. The
-    session finds the run by its title, which names both commits, and reads the
-    verdict from the artifact; it takes a verdict only from a run of that workflow on
-    that branch, and only when the verdict names the same two commits. The download
-    is redirected to another host, named in the setting, to which no secret is bound.
-    An evaluation whose run is still not listed `runListedWithinMs` after it was asked
-    for has failed: the workflow may be disabled, or the run is no longer among the
-    latest hundred the host lists.
+    commit, its base and the configuration's selection as inputs.
+    - The workflow, the harness, the graders, the held-out tasks and the evaluation's
+      configuration are the default branch's. It runs the unchanged agent and the
+      candidate, each as an unprivileged user, applies the acceptance rule and uploads
+      the verdict.
+    - The session finds the run by its title, which names both commits, and reads the
+      verdict from the artifact. It takes a verdict only from a run of that workflow on
+      that branch, and only when the verdict names the same two commits.
+    - The download is redirected to another host, named in the setting, to which no
+      secret is bound.
+    - An evaluation whose run is still not listed `runListedWithinMs` after it was
+      asked for has failed: the workflow may be disabled, or the run is no longer
+      among the latest hundred the host lists.
   - `Local` runs the harness of a checkout on the session's machine that the setting
-    names. The session reads the files the candidate changed from the repository host
-    and hands them to the harness in a directory of their own; the harness builds the
-    unchanged agent from its own repository's history at the base commit, refuses a
-    candidate that changes anything a proposal may not change, checks each file
-    against its object id, installs and runs both sides in processes of their own and
-    writes the verdict, which the session later reads. A harness that stops without a
-    verdict is started again, three times at most. The agent's processes are given
-    `PATH` and no other variable: the harness was started with the session's
-    environment, which holds the session's secrets. With `SameUser` isolation the
-    agent's processes run as the operator's user during the evaluation and could read
-    the held-out tasks, the operator's files and the session process's environment,
-    the repository's credential among them; `OtherUser` runs them as another user, as
-    CI does. Neither restricts their network, which is for the machine to do: CI cuts
-    it, and only there is the condition of 17.2 on the prompts assured.
-- **Submission.** A pull request is opened only when every aspect has a completed
-  review, no blocking finding is unresolved, the report's claims audit passed, the
-  trajectory audit found nothing, and the evidence is accepted (17.3). Rejected or
-  failed evidence, or a trajectory violation, ends the proposal and records why.
-  Anything else that is missing is reported and the proposal stays open.
-- **Egress (X7).** All of it goes through the egress proxy as a role that must hold
-  no tools, so no agent can send as it, with the credential attached by the proxy
-  and bound to that role alone. An egress rule may name one exact path in place of
-  a prefix (24.2): a prefix rule for opening a
-  pull request would also allow the merge and the reviews beneath it. The
-  configuration is refused unless the rules for the repository host allow that role
-  every request the flow makes, and allow nothing else there except reading, and
-  unless the host's credential is bound to no other host. Those requests are: read
-  a commit, create a blob, a tree, a commit and a reference, and list or open pull
-  requests; with the `GitHubActions` evaluator, start the one configured workflow
-  and read its runs and artifacts; with `Local`, read a comparison of two commits
-  and a file object.
+    names.
+    - The session reads the files the candidate changed from the repository host and
+      hands them to the harness in a directory of their own.
+    - The harness builds the unchanged agent from its own repository's history at the
+      base commit, refuses a candidate that changes anything a proposal may not
+      change, checks each file against its object id, installs and runs both sides in
+      processes of their own, and writes the verdict, which the session later reads.
+    - A harness that stops without a verdict is started again, three times at most.
+    - The agent's processes get `PATH` and no other variable, since the harness was
+      started with the session's environment, which holds the session's secrets.
+    - With `SameUser` isolation the agent's processes run as the operator's user and
+      could read the held-out tasks, the operator's files and the session process's
+      environment, the repository's credential among them. `OtherUser` runs them as
+      another user, as CI does.
+    - Neither restricts their network; that is for the machine to do. CI cuts it, and
+      only there is the condition of 17.2 on the prompts assured.
+- **Submission** is the gate in the diagram above: rejected or failed evidence, or a
+  trajectory violation, ends the proposal and records why; anything else missing is
+  reported and the proposal stays open.
+- **Egress (X7).** All of it goes through the egress proxy as a role that must hold no
+  tools, so no agent can send as it, with the credential attached by the proxy and
+  bound to that role alone.
+  - An egress rule may name one exact path in place of a prefix (24.2): a prefix rule
+    for opening a pull request would also allow the merge and the reviews beneath it.
+  - The configuration is refused unless the rules for the repository host allow that
+    role every request the flow makes and nothing else there except reading, and
+    unless the host's credential is bound to no other host.
+  - Those requests: read a commit; create a blob, a tree, a commit and a reference;
+    list or open pull requests; with `GitHubActions`, start the one configured
+    workflow and read its runs and artifacts; with `Local`, read a comparison of two
+    commits and a file object.
 
 ### 18.4 Protected paths (X8, X9, X12)
 
-What the agent may write of its own repository is an allowlist. A path is
-agent-writable when an entry of the agent-writable list covers it and no entry of
-the protected-path list does: deny beats allow, and a path on neither list is not
-writable. A new file is therefore protected until someone classifies it. Nothing
-that grants authority, checks access, or verifies protected code is on the list.
+What the agent may write of its own repository is an allowlist. Deny beats allow, and
+a path on neither list is not writable, so a new file is protected until someone
+classifies it. Nothing that grants authority, checks access, or verifies protected
+code is agent-writable.
+
+```mermaid
+flowchart TB
+  accTitle: Whether the agent may write a path of its own repository
+  accDescr {
+    A path covered by the protected-path list is read-only to the agent, whether its entry is Refused or NeedsOwner.
+    Otherwise a path covered by a Write entry of the agent-writable list is agent-writable.
+    Otherwise a path covered by the CreateOnly entry for tests may be added, but an existing file may not be changed, renamed, removed or have its mode changed.
+    A path on neither list is not writable: a new file is protected until someone classifies it.
+  }
+  path["A path of the repository"] --> listed{"On the protected-path list?"}
+  listed -- "yes" --> readonly["Read-only to the agent: Refused or NeedsOwner"]
+  listed -- "no" --> write{"Covered by a Write entry?"}
+  write -- "yes" --> writable["Agent-writable"]
+  write -- "no" --> create{"Covered by the CreateOnly entry?"}
+  create -- "yes" --> add["A new file may be added; an existing one is not changed"]
+  create -- "no" --> neither["Not writable until classified"]
+```
 
 - **The agent-writable list** is
   `packages/agent/self/src/protected-paths/agent-writable.ts`. Each entry is a
   pattern, an effect and a sentence saying why the agent may change it without the
-  owner. With the effect `Write` it covers the facts and file tools (each call
-  becomes an operation policy checks), the model vendors' adapters, the design
-  system and the web client's views, the facts and indexers, a few pure helpers of
-  the core, the command line's usage text and the documents besides this one and
-  the review records. The delegation tools, the test helpers and the conformance
-  suites are on neither list. Inside a listed directory, a file that makes an
-  access decision has its own protected entry: the exec and fetch tools (how a
-  fetch is built before the egress gate), the memory tools (which path a note may
-  become), the installer and the facts index, and the web client's files that hold
-  or send its token or load its code.
-- **Tests are added, never changed.** The one entry with the effect `CreateOnly`,
-  `packages/*/*/test*/**/*`, lets the agent add a test file under any package's
-  test directories and not change, rename, remove or chmod one that is there, so no
-  check on protected code can be weakened. A `Write` entry beats it, so the tests
-  of a package whose whole tree is writable (providers, the design system, facts)
-  stay writable; a protected entry beats both, so a protected package's tests may
-  not even be added to.
+  owner.
+  - With the effect `Write` it covers the facts and file tools (each call becomes an
+    operation policy checks), the model vendors' adapters, the design system and the
+    web client's views, the facts and indexers, a few pure helpers of the core, the
+    command line's usage text, and the documents other than this one and the review
+    records.
+  - The delegation tools, the test helpers and the conformance suites are on neither
+    list.
+  - Inside a listed directory, a file that makes an access decision has its own
+    protected entry: the exec and fetch tools (how a fetch is built before the egress
+    gate), the memory tools (which path a note may become), the installer and the
+    facts index, and the web client's files that hold or send its token or load its
+    code.
+- **Tests are added, never changed.** The one `CreateOnly` entry,
+  `packages/*/*/test*/**/*`, lets the agent add a test file under any package's test
+  directories but not change, rename, remove or chmod one, so no check on protected
+  code can be weakened. A `Write` entry beats it, so the tests of a package whose
+  whole tree is writable (providers, the design system, facts) stay writable; a
+  protected entry beats both, so a protected package's tests may not even be added to.
 - **The protected-path list** is
-  `packages/agent/self/src/protected-paths/protected-paths.ts`. It names policy and
-  the code that applies it to every call (owner's decision of 2026-12-01: the agent
-  loop, the core's control code, the tool registry, extension and MCP admission, the
-  session, the realm client and the relay); containment, sandbox-parameter, hook and
-  egress code; this section's rules; the evaluation harness, graders, held-out
-  tasks, results, CI configuration and the scripts CI runs; budgets; the
-  configuration schema; the dependency allowlist and lockfiles. Each entry says
-  which of these it covers, and whether it is `Refused` (never the agent's, X12) or
-  `NeedsOwner`; to the agent both are read-only. Both lists are files in the
-  repository and both are protected. An entry of the protected-path list may be
-  added or widened, never narrowed or removed.
+  `packages/agent/self/src/protected-paths/protected-paths.ts`. It names:
+  - policy and the code that applies it to every call (owner's decision of
+    2026-12-01: the agent loop, the core's control code, the tool registry, extension
+    and MCP admission, the session, the realm client and the relay);
+  - containment, sandbox-parameter, hook and egress code; this section's rules;
+  - the evaluation harness, graders, held-out tasks, results, CI configuration and
+    the scripts CI runs; budgets; the configuration schema; the dependency allowlist
+    and lockfiles.
+
+  Each entry says which of these it covers, and whether it is `Refused` (never the
+  agent's, X12) or `NeedsOwner`; to the agent both are read-only. Both lists are files
+  in the repository and both are protected. A protected entry may be added or widened,
+  never narrowed or removed.
 - **Patterns.** Repository paths, matched by a pure function: `*` is any run of
-  characters within one segment, and a segment that is exactly `**` is any number
-  of segments, none included.
+  characters within one segment, and a segment that is exactly `**` is any number of
+  segments, none included.
 - **Read-only in the sandbox.** In `propose` mode the session gives every agent a
-  read-only zone for its checkout (`<checkout>/**`) with the two lists; `/self` is
-  a read-only mount already. A file tool's write, patch, move or removal of a path
-  in the zone that is not agent-writable is denied by policy, and the denial names the path,
-  the entry that covers it (or that none does) and says to record the change with
-  `record_improvement` and its `suggestedDiff`. Where only adding is allowed, policy
-  passes a write that may make the file and the workspace refuses it if a file is
-  there; an edit, an overwrite, a removal or a move away is denied. A program may
-  make a file there and go on writing it in the same run, and nothing else. A
-  patch's file to create, or to rename to, counts as an added file, since the
-  workspace refuses one that is there. Each request to write, move or remove, and
-  each program's access, carries the zones; wire version 7 added them, and a log of
-  an earlier version loads with none. A program's write, rename, removal, link or
-  mode change there fails with `EROFS`, and the program's standard error
-  gets the same sentence after `fwa: refused:`. A move or removal of a directory is
-  refused when any file beneath it is protected. Reads, `run_tests` and every other
-  path work as before: scratch output goes under the working directory or the
-  agent's own paths. Held-out tasks and results are not in `/self` (17.2), so they
-  are not in the checkout either.
+  read-only zone for its checkout (`<checkout>/**`) with the two lists; `/self` is a
+  read-only mount already.
+  - A file tool's write, patch, move or removal of a path in the zone that is not
+    agent-writable is denied by policy. The denial names the path and the entry that
+    covers it (or that none does), and says to record the change with
+    `record_improvement` and its `suggestedDiff`.
+  - Where only adding is allowed, policy passes a write that may make the file and the
+    workspace refuses it if a file is there; an edit, an overwrite, a removal or a move
+    away is denied. A program may make a file there and go on writing it in the same
+    run, and nothing else. A patch's file to create, or to rename to, counts as an
+    added file, since the workspace refuses one that is there.
+  - Each request to write, move or remove, and each program's access, carries the
+    zones; wire version 7 added them, and a log of an earlier version loads with none.
+  - A program's write, rename, removal, link or mode change there fails with `EROFS`,
+    and its standard error gets the same sentence after `fwa: refused:`.
+  - A move or removal of a directory is refused when any file beneath it is protected.
+  - Reads, `run_tests` and every other path work as before: scratch output goes under
+    the working directory or the agent's own paths. Held-out tasks and results are not
+    in `/self` (17.2), so they are not in the checkout either.
 - **Suggestions, not pull requests.** `record_improvement` takes an optional
-  `suggestedDiff`, a unified diff of at most 100,000 characters, which is kept with
-  the record for the owner. It makes no branch and no pull request, in any mode.
+  `suggestedDiff`, a unified diff of at most 100,000 characters, kept with the record
+  for the owner. It makes no branch and no pull request, in any mode.
 - **Backstops.** `proposal_change` ends the proposal when anything changed is not
-  agent-writable (18.3), whatever got past the sandbox. In CI, a workflow run from
-  the base branch reads the names of the files a pull request changes and runs
-  nothing from it, so a pull request cannot pass by changing a list, the script or
-  the workflow. When the agent's account opened the pull request, the check fails
-  if any changed path is not agent-writable; where only adding is allowed, the
-  file must be one the pull request adds, by the host's own status for it (a
-  rename removes the old path). Otherwise a pull request touching a
-  protected path is labelled `needs-owner` and fails unless the repository's owner
-  opened it; the check does not turn green on approval, the owner merges over it.
-  A file list the host returned short fails too. The workflow step names the
-  agent's account with `--agent-account <login>`, or says it has none with
-  `--no-agent-account`; exactly one is required, and the check stops with an error
-  rather than guess. This repository's agent opens no pull requests, so its
-  workflow says `--no-agent-account`. An agent account must not be the owner's.
+  agent-writable (18.3), whatever got past the sandbox. In CI, a workflow run from the
+  base branch reads the names of the files a pull request changes and runs nothing
+  from it, so a pull request cannot pass by changing a list, the script or the
+  workflow:
+
+  ```mermaid
+  flowchart TB
+    accTitle: The protected-path check on a pull request
+    accDescr {
+      The check runs from the base branch and reads only the names of the changed files.
+      A file list the host returned short fails. A pull request the agent's account opened fails if any changed path is not agent-writable; where only adding is allowed, the file must be one the pull request adds.
+      Any other pull request that touches a protected path is labelled needs-owner and fails unless the owner opened it. The owner merges over a failed check.
+    }
+    pr["Changed file names of a pull request"] --> complete{"Did the host list every changed file?"}
+    complete -- "no" --> fails["Check fails, labelled needs-owner"]
+    complete -- "yes" --> agent{"Opened by the agent's account?"}
+    agent -- "yes" --> outside{"Every path agent-writable; add-only paths added by this pull request?"}
+    outside -- "yes" --> passes["Check passes"]
+    outside -- "no" --> fails
+    agent -- "no" --> touches{"Touches a protected path?"}
+    touches -- "no" --> passes
+    touches -- "yes" --> owner{"Opened by the repository's owner?"}
+    owner -- "yes" --> labelled["Check passes, labelled needs-owner"]
+    owner -- "no" --> fails
+  ```
+
+  - Whether a file is added is the host's own status for it; a rename removes the old
+    path.
+  - A failed check does not turn green on approval; the owner merges over it.
+  - The workflow step names the agent's account with `--agent-account <login>`, or
+    says it has none with `--no-agent-account`. Exactly one is required, and the check
+    stops with an error rather than guess. This repository's agent opens no pull
+    requests, so its workflow says `--no-agent-account`. An agent account must not be
+    the owner's.
 - **Classifying a path.** A new file is protected until it is listed. To let the
   agent change it, add an entry to the agent-writable list with the reason, and a
   test; to protect it for certain, add an entry to the protected-path list, with a
@@ -1990,9 +2074,9 @@ that grants authority, checks access, or verifies protected code is on the list.
 ### 18.5 Runtime extensions (D21)
 
 Skills and wasm tool plugins the agent writes during a session are workspace files
-with a manifest of what they need, never more than the agent's own policy. One whose
-needs are within that policy loads; otherwise loading is denied. They are how the
-agent improves within a session; pull requests are how the agent itself improves.
+with a manifest of what they need. One whose needs are within the agent's own policy
+loads; otherwise loading is denied. They improve the agent within a session; pull
+requests improve the agent itself.
 
 - **What an extension declares.** The tools it uses, the paths it reads and writes,
   and the egress destinations it reaches. The check compares these with the loading
@@ -2005,22 +2089,23 @@ agent improves within a session; pull requests are how the agent itself improves
   requests. `skill_load` reads the instruction files. A manifest that cannot be used
   is listed with the reason and is never left out.
 - **A wasm tool plugin** is a directory with a manifest, `plugin.json`: its module,
-  the paths it reads, and its tools, each with an input and an output shape. The
-  interface is `fwa-plugin-1`: the module imports its memory and at most two
-  file-reading functions and exports an allocator and one call function, JSON text in
-  and JSON text out. A module that imports anything else is refused before it is
-  instantiated. A call runs in the workspace realm on a fresh instance, reads only
-  the declared paths, writes nothing, and is under the configured plugin limits. Its
-  input is checked against the declared shape before the call and its output after.
-  A plugin is not callable from code: the realm runs one program at a time.
+  the paths it reads, and its tools, each with an input and an output shape.
+  - The interface is `fwa-plugin-1`: the module imports its memory and at most two
+    file-reading functions, and exports an allocator and one call function, JSON text
+    in and JSON text out. A module that imports anything else is refused before it is
+    instantiated.
+  - A call runs in the workspace realm on a fresh instance, reads only the declared
+    paths, writes nothing, and is under the configured plugin limits. Its input is
+    checked against the declared shape before the call and its output after.
+  - A plugin is not callable from code: the realm runs one program at a time.
 - **MCP servers** are declared in configuration: name, `https://` address, tool
-  source, the role its tools are listed as, and for each tool allowed its name here,
-  its name on the server and whether it changes anything. Nothing a server offers
-  is usable unless it is listed. The client is written against the egress proxy:
-  every request leaves as a role and for an effect, and the proxy attaches the
-  credential. A server's tool list is fetched once, when the session is created, and
-  stored with it, so tool definitions do not change under a session and reopening
-  one needs no network.
+  source, the role its tools are listed as, and for each allowed tool its name here,
+  its name on the server and whether it changes anything. Nothing a server offers is
+  usable unless listed. The client is written against the egress proxy: every request
+  leaves as a role and for an effect, and the proxy attaches the credential. A
+  server's tool list is fetched once, when the session is created, and stored with it,
+  so tool definitions do not change under a session and reopening one needs no
+  network.
 - **When a server fails.** At session creation an unreachable server, a configured
   tool the server does not offer, or a schema that cannot be converted fails the
   opening with the reason. At a call, an unreachable or misbehaving server fails that
