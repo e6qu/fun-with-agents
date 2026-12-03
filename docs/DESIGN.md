@@ -3802,14 +3802,17 @@ signals.
   `workspace_moved` event (`Imported`) on the main agent, with the source directory,
   the summary, the counts and the layers; the agent gets it as a message, so its
   next context says what was imported and from where.
-- **Steps.** The move is recorded under the session's store before it starts: the
-  agent's layer is sealed, the files are written into the layer above, each checked
-  against the hash the scan found, then that layer is sealed and kept with a fork
-  of its own, so squashing (6.2) never merges it away. Every layer operation has a
-  key, so a step done twice is done once. A kill before every file is in drops the
-  import on the next start (`ImportAbandoned`, the agent back on the layer it had); a
-  kill after finishes it. The message to the agent and the end of the record are one
-  transaction.
+- **Steps.** The move is recorded under the session's store before it starts.
+  1. The agent's layer is sealed.
+  2. The files are written into the layer above, each checked against the hash the
+     scan found.
+  3. That layer is sealed and kept with a fork of its own, so squashing (6.2) never
+     merges it away.
+
+  Every layer operation has a key, so a step done twice is done once. A kill before
+  every file is in drops the import on the next start (`ImportAbandoned`, the agent
+  back on the layer it had); a kill after finishes it. The message to the agent and the
+  end of the record are one transaction.
 - `fwa diff` shows the changes under the working directory since the latest import,
   as a unified diff; `--stat` gives git's summary. Binary files are named, not
   shown.
@@ -3920,12 +3923,12 @@ signals.
 
 - **Images** (PJ3). A user message can carry images: `--image <file>` on `run` and
   `chat` (once per image; `chat` sends them with its first message), the `images` of
-  a client `send`, and the web client's composer. `read_file` of an image file shows the image
-  to the model with the result. An image is known by its first bytes (PNG, JPEG, GIF
-  or WebP), not by its name. The configuration's `images` section names the media
-  types taken, the largest image in bytes and the most images in one message. A
-  message with an image outside them is refused before it is delivered, and the
-  refusal names the image and the reason.
+  a client `send`, and the web client's composer. `read_file` of an image file shows
+  the image to the model with the result.
+  - An image is known by its first bytes (PNG, JPEG, GIF or WebP), not by its name.
+  - The configuration's `images` section names the media types taken, the largest
+    image in bytes and the most images in one message. A message with an image outside
+    them is refused before it is delivered, naming the image and the reason.
   - The log records an image as a reference: media type, SHA-256 and size. The bytes
     are stored once, in the store's blob table keyed by the hash, and noted against
     the actor that used them. No host moves them elsewhere: on Cloudflare the table
@@ -3942,14 +3945,16 @@ signals.
   - Wire version 5 adds the image references to user messages and to successful
     tool results. A log or message at an earlier version is upgraded when it is read.
   - The web client's composer has an "Attach images" button, which opens a file
-    picker, and takes images pasted into the message. `SessionInfo` tells a client
-    the configured `images` limits. The composer takes only those types, sizes and
-    counts, known by the bytes as the session knows them, and only what keeps the
-    message within what its connection carries (1 MiB for the server's channel).
-    A file it refuses is named, with the reason, in an alert beside the button.
-    Images waiting to be sent are listed with a thumbnail, their name, type and
-    size, and a remove button each. A message with images needs text, and a command
-    carries none. The conversation says how many images a user message carried.
+    picker, and takes images pasted into the message.
+    - `SessionInfo` tells a client the configured `images` limits. The composer takes
+      only those types, sizes and counts, known by the bytes as the session knows
+      them, and only what keeps the message within what its connection carries
+      (1 MiB for the server's channel).
+    - A file it refuses is named, with the reason, in an alert beside the button.
+    - Images waiting to be sent are listed with a thumbnail, their name, type and
+      size, and a remove button each.
+    - A message with images needs text, and a command carries none. The conversation
+      says how many images a user message carried.
 - **`apply_patch`** (PJ4). A unified diff of one or more files, as `diff -u` or
   `git diff` writes it: modify, create (`--- /dev/null`), delete (`+++ /dev/null`) and
   rename (`rename from` and `rename to`). The diff is parsed at the tool's boundary
@@ -3960,13 +3965,14 @@ signals.
   file it changes or deletes is under read before write.
 - **`typecheck`**. The TypeScript compiler, the one the facts indexer loads (22.7), runs
   in the realm's JavaScript engine. A fixed guest program builds the compiler's
-  program and returns its diagnostics. It reads workspace files through synchronous
-  host calls, with the caller's own path rules. It reads the compiler's library files
-  (`lib.es2023.d.ts` and the rest) from the host: the Node and Deno hosts grant each
-  file by name. The browser host serves them all as one file beside the compiler.
-  The agent's Worker fetches it at start with the compiler and hands its bytes to
-  the realm's Worker unread, so the agent's heap does not grow; the realm decodes
-  it at the first check (3.8).
+  program and returns its diagnostics.
+  - It reads workspace files through synchronous host calls, with the caller's own
+    path rules.
+  - It reads the compiler's library files (`lib.es2023.d.ts` and the rest) from the
+    host: the Node and Deno hosts grant each file by name. The browser host serves
+    them all as one file beside the compiler; the agent's Worker fetches it at start
+    with the compiler and hands its bytes to the realm's Worker unread, so the agent's
+    heap does not grow, and the realm decodes it at the first check (3.8).
   - The model gives either `files` or `project`. `files` checks the named files and
     what they import, with fixed settings: strict, ES2022, bundler module resolution
     with `.ts` imports allowed, and no ambient types. `project` names a tsconfig and
@@ -3992,16 +3998,17 @@ signals.
   functions as `fwa diff`, the turn diffs and the client's layer diff: the session
   walks the two layers one changed file at a time (`Project.eachPair`) and core's
   `fileDiff` gives each file's hunks and counts. There is no second differ.
-  - `against` is `Base`, `Turn` n or `Snapshot` name. `Base` is where the agent's
-    layer started. For the main agent that is the latest import, or the empty
-    workspace when nothing was imported, so every file under the working directory
-    counts as added. For an agent that was spawned, it is its parent's layer at the
-    fork, the layer the agents view compares it with (32.3). `Turn` n is the
-    workspace as turn n opened, for the main agent only. A turn with no held
-    snapshot is refused with the reason and the nearest turns that have one, as
-    `fwa rewind` refuses it (30.4). `Snapshot` is a snapshot the agent took with
-    `snapshot`, named by the id it returned or by its label. A label given to more
-    than one is refused, with their ids. The snapshots come from the agent's own log.
+  - `against` is one of:
+    - `Base`: where the agent's layer started. For the main agent that is the latest
+      import, or the empty workspace when nothing was imported, so every file under
+      the working directory counts as added. For a spawned agent, it is its parent's
+      layer at the fork, the layer the agents view compares it with (32.3).
+    - `Turn` n: the workspace as turn n opened, for the main agent only. A turn with
+      no held snapshot is refused with the reason and the nearest turns that have one,
+      as `fwa rewind` refuses it (30.4).
+    - `Snapshot` name: a snapshot the agent took with `snapshot`, named by the id it
+      returned or by its label. A label given to more than one is refused, with their
+      ids. The snapshots come from the agent's own log.
   - `paths` narrows the answer to files matching workspace globs, relative to the
     working directory; an absolute pattern must be under it. `format` is `Stat`,
     one line per file as `fwa diff --stat` prints it, or `Patch`, a unified diff.
@@ -4042,28 +4049,35 @@ signals.
 
 - **Turns.** `project.turnSnapshots` says when a turn of the root agent opens with a
   snapshot of its workspace, a `TurnSnapshot` tool call the system makes (not the
-  model): `{"kind": "Off"}` never (the shipped examples), `{"kind": "EachTurn"}` at
-  every turn, and `{"kind": "Interval", "minIntervalMs": n}` at a turn that opens at
-  least `n` ms after the last snapshot was taken. The interval is decided from the
-  log alone: the logged time of the message that opened the turn against the logged
-  time of the last `TurnSnapshot` call, both kept in the agent's state, never the
-  clock, so a replay makes the same decisions. A turn stopped by a bound before its
-  first model call takes no snapshot. A turn's changes are the diff between its
-  snapshot and the next snapshot, or the current layer for the last one; turns with
-  no snapshot of their own are counted in with the snapshotted turn before them.
-  `fwa turns` lists every turn, each with its time, its first message, its snapshot
-  (its size, or `no snapshot`, `compacted`, `merged`, `gone`), what it changed and
-  whether it was undone, then what the snapshots hold in all; `fwa turns <n>` shows
-  that turn's diff.
-- **Rewind.** `fwa rewind <n>` puts the session back to the start of turn `n`. The
-  agent's layer is sealed first, so the undone turns can still be shown; then an own
-  workspace forks a new layer from turn `n`'s snapshot, and a sandbox's shared
-  working tree is rewound in place, which every session in the sandbox sees, and
-  each is told. The rewind is a `workspace_moved` event (`Rewound`). Context
-  assembly leaves out the events of the undone turns and keeps the rewind, so the
-  model sees the conversation up to turn `n` and a note that it was rewound. Undone
-  turns stay in the log and in `fwa turns`, marked undone; a turn cannot be rewound
-  to twice.
+  model):
+
+  | Setting | Snapshot taken |
+  |---|---|
+  | `{"kind": "Off"}` | Never (the shipped examples) |
+  | `{"kind": "EachTurn"}` | At every turn |
+  | `{"kind": "Interval", "minIntervalMs": n}` | At a turn that opens at least `n` ms after the last snapshot |
+
+  - The interval is decided from the log alone: the logged time of the message that
+    opened the turn against the logged time of the last `TurnSnapshot` call, both kept
+    in the agent's state, never the clock, so a replay makes the same decisions.
+  - A turn stopped by a bound before its first model call takes no snapshot.
+  - A turn's changes are the diff between its snapshot and the next snapshot, or the
+    current layer for the last one; turns with no snapshot of their own are counted in
+    with the snapshotted turn before them.
+  - `fwa turns` lists every turn, each with its time, its first message, its snapshot
+    (its size, or `no snapshot`, `compacted`, `merged`, `gone`), what it changed and
+    whether it was undone, then what the snapshots hold in all; `fwa turns <n>` shows
+    that turn's diff.
+- **Rewind.** `fwa rewind <n>` puts the session back to the start of turn `n`.
+  - The agent's layer is sealed first, so the undone turns can still be shown.
+  - An own workspace then forks a new layer from turn `n`'s snapshot; a sandbox's
+    shared working tree is rewound in place, which every session in the sandbox sees,
+    and each is told.
+  - The rewind is a `workspace_moved` event (`Rewound`). Context assembly leaves out
+    the events of the undone turns and keeps the rewind, so the model sees the
+    conversation up to turn `n` and a note that it was rewound.
+  - Undone turns stay in the log and in `fwa turns`, marked undone; a turn cannot be
+    rewound to twice.
 - **Recovery.** A rewind is recorded before any layer moves and its operations are
   keyed, like an import. A kill at any step is finished on the next start, before
   the agent takes a message, and the agent ends on the same layer as an unbroken
@@ -4110,13 +4124,26 @@ As built:
 
 As built: the schema is read and parsed before the session opens, and the model is
 asked for one JSON value conforming to it. The final answer goes to standard output
-and what the agent says before it to standard error. An answer that is not JSON, or
-does not conform, exits 11. The stop reasons exit 0 (completed), 3 (failed), 4 (a
-bound reached), 5 (a loop), 6 (a hook failed), 7 (stopped), 8 (cancelled), 9 (a core
-fault) and 10 (recovery failed); 1 is kept for a refused prompt or goal or a session
-that could not open, 2 for a usage error, and 130 for a second Ctrl-C. The table is
-`RUN_EXIT_CODES`, typed against the closed set of stop reasons, so a new reason
-cannot be added without a code.
+and what the agent says before it to standard error.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Completed |
+| 1 | A refused prompt or goal, or a session that could not open |
+| 2 | A usage error |
+| 3 | Failed |
+| 4 | A bound reached |
+| 5 | A loop |
+| 6 | A hook failed |
+| 7 | Stopped |
+| 8 | Cancelled |
+| 9 | A core fault |
+| 10 | Recovery failed |
+| 11 | An answer that is not JSON, or does not conform to the schema |
+| 130 | A second Ctrl-C |
+
+The stop reasons' codes are `RUN_EXIT_CODES`, typed against the closed set of stop
+reasons, so a new reason cannot be added without a code.
 
 ### 30.6 Chat
 
@@ -4128,41 +4155,49 @@ notification) when a turn ends.
 
 As built:
 
-- **Steering and follow-ups.** At a terminal, a line typed while a turn runs is sent
-  with `Next` priority and goes into that turn at its next step (8.3). `/interrupt
-  <text>` sends it with `Interrupt`, so the tool calls the turn has not run yet are not
-  run; `/later <text>` sends it with `Later`, so it waits for the turn to end and
-  starts the next one; `/stop` stops the turn, as Ctrl-C does. Input that is not a
-  terminal is a script: each line waits for the turn before it, as if typed after it.
-  These names, with `/model` and `/usage`, are the command line's own: a prompt
-  template with one of them is not reachable from `chat`.
+- **Steering and follow-ups.** At a terminal:
+
+  | Typed while a turn runs | Priority | Effect |
+  |---|---|---|
+  | A line | `Next` | Goes into that turn at its next step (8.3) |
+  | `/interrupt <text>` | `Interrupt` | The tool calls the turn has not run yet are not run |
+  | `/later <text>` | `Later` | Waits for the turn to end and starts the next one |
+  | `/stop` | | Stops the turn, as Ctrl-C does |
+
+  Input that is not a terminal is a script: each line waits for the turn before it, as
+  if typed after it. These names, with `/model` and `/usage`, are the command line's
+  own: a prompt template with one of them is not reachable from `chat`.
 - **`/model`.** `/model` names the main agent's model and those it can be switched to:
   the models the configuration's roles name for the same provider, so a switch never
   reaches a model the configuration does not have. A change of provider, which 9.3
-  allows, is not built. `/model <name>` calls `Session.changeModel`, which only the
-  user reaches: no tool does (A8). It is refused while
-  a turn runs. Before the first turn it is an `epoch_start` at once; after one, the
-  core summarizes the conversation for the new model (the `ModelChanged` epoch of
-  9.3), and the next line waits for that. Either way the switch is in the log and
-  replays when the session is opened again. It changes the model and nothing else: the
-  role, its tools, its instructions, its grants and its sandbox stay. It changes no
-  event's shape: `epoch_start` with reason `ModelChanged` was in the log already.
+  allows, is not built.
+  - `/model <name>` calls `Session.changeModel`, which only the user reaches: no tool
+    does (A8). It is refused while a turn runs.
+  - Before the first turn it is an `epoch_start` at once; after one, the core
+    summarizes the conversation for the new model (the `ModelChanged` epoch of 9.3),
+    and the next line waits for that. Either way the switch is in the log and replays
+    when the session is opened again.
+  - It changes the model and nothing else: the role, its tools, its instructions, its
+    grants and its sandbox stay. It changes no event's shape: `epoch_start` with
+    reason `ModelChanged` was in the log already.
 - **The cost line.** After each turn, `chat` writes to standard error the tokens the
   turn's model calls used (in, out, and cache when there is any) and their cost, then
   the same for the session, from the usage the log records, priced at the model each
   call went to: `# turn: 20 in, 4 out tokens, $0.0002; session: 40 in, 8 out tokens,
   $0.0003`. Every agent of the session counts, children included. `/usage` writes it
   at any time.
-- **Named sessions.** `--session <name>` makes `--dir` a directory of sessions and
-  works on the directory of that name in it, made when it is not there. A name is 1 to
-  64 letters, digits, `-` and `_`, so it cannot name a directory outside. `fwa sessions
-  list --dir <dir>` lists each session with whether a process has it open, whether its
-  log ends mid-turn, and its last event. `fwa sessions fork <name> <new> --dir <dir>`
-  copies a session that is not open and not mid-turn: its log, its workspace with
-  every layer and turn snapshot, and its facts, each database copied whole by SQLite
-  (`VACUUM INTO`). So the fork is at the latest turn, and its `turns` and `rewind`
-  (30.4) work on its own copy. A session in a named sandbox is refused: its workspace
-  is the sandbox's, shared and not in its directory.
+- **Named sessions.**
+  - `--session <name>` makes `--dir` a directory of sessions and works on the
+    directory of that name in it, made when it is not there. A name is 1 to 64
+    letters, digits, `-` and `_`, so it cannot name a directory outside.
+  - `fwa sessions list --dir <dir>` lists each session with whether a process has it
+    open, whether its log ends mid-turn, and its last event.
+  - `fwa sessions fork <name> <new> --dir <dir>` copies a session that is not open and
+    not mid-turn: its log, its workspace with every layer and turn snapshot, and its
+    facts, each database copied whole by SQLite (`VACUUM INTO`). So the fork is at the
+    latest turn, and its `turns` and `rewind` (30.4) work on its own copy. A session
+    in a named sandbox is refused: its workspace is the sandbox's, shared and not in
+    its directory.
 - **`run`'s prompt from standard input.** Given no prompt, `run` reads all of standard
   input as the prompt. Given a prompt and standard input with something on it as well
   (a pipe from a shell, or a file), it refuses with exit 2: which one was meant would
@@ -4183,16 +4218,17 @@ As built:
 - `fwa sandbox verify --sandboxes <directory> --config <file>` starts a realm in a
   scratch directory inside the directory of sandboxes, with the configuration's
   realm settings and the flags a session uses, and runs a probe in it in place of the
-  realm's code. The probe must be able to read and write its own directory, and must
-  not: make an HTTPS request, open a connection, listen, look up a name, have a
-  worker reach the network, start a process, read the configuration or the
-  repository beyond its code, list the filesystem, write outside its directory, see
-  any environment variable or a secret's, or make code from text. A check passes only
-  when the permission model refused: a failure for another reason (no network here, no
-  such file) is reported as a failed check. Then the realm itself is started as a
-  session starts it and must be ready, and started without its confinement and must
-  refuse (S6). The scratch directory is removed; the command exits 1 if any check
-  failed.
+  realm's code.
+  - The probe must be able to read and write its own directory, and must not: make an
+    HTTPS request, open a connection, listen, look up a name, have a worker reach the
+    network, start a process, read the configuration or the repository beyond its
+    code, list the filesystem, write outside its directory, see any environment
+    variable or a secret's, or make code from text.
+  - A check passes only when the permission model refused: a failure for another
+    reason (no network here, no such file) is reported as a failed check.
+  - Then the realm itself is started as a session starts it and must be ready, and
+    started without its confinement and must refuse (S6).
+  - The scratch directory is removed; the command exits 1 if any check failed.
 - It takes `--sandboxes` as well as the configuration because on Deno the launcher
   must grant the scratch directory, and the directory of sandboxes is already one it
   grants.
