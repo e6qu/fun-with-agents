@@ -338,5 +338,9 @@ export async function answerCall(service: ClientService, request: PlainCall): Pr
     }
     case 'SignalSource':
       return ok({ kind: 'SignalSource', source: service.signalSource() });
+    case 'Terminal': {
+      const answered = await service.terminal(request.request);
+      return answered.ok ? ok({ kind: 'Terminal', answer: answered.value }) : err(answered.error);
+    }
   }
 }

@@ -184,6 +184,12 @@ test('30.3: the code that starts the configured turn-end command on the host nee
   assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes('containment'));
 });
 
+test('32.5, D58: the code that runs the user\'s terminal commands in the realm needs the owner, as containment', () => {
+  const path = 'packages/agent/runtime/src/terminal/terminals.ts';
+  assert.equal(agentOf(path), 'NeedsOwner');
+  assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes('containment'));
+});
+
 test('18.4, 29.4: the two servers another agent reaches this one through need the owner: mcp serve as policy enforcement, egress serve as egress', () => {
   const served = [
     ['packages/hosts/host-node/src/cli/cli-mcp.ts', 'policy enforcement'],

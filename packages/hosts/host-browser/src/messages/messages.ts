@@ -161,13 +161,19 @@ export type ToAgent =
   | { readonly kind: 'Secrets'; readonly values: readonly { readonly name: string; readonly value: string }[]; readonly keep: SecretKeeping }
   /** The sandbox frame is up; the message carries the port to it. */
   | { readonly kind: 'SandboxOpened' }
-  | { readonly kind: 'SandboxFailed'; readonly detail: string };
+  | { readonly kind: 'SandboxFailed'; readonly detail: string }
+  /**
+   * The page is about to end this Worker. It opens no database file from
+   * now on, and answers `Closed` once an opening under way has ended.
+   */
+  | { readonly kind: 'Close' };
 
 export const toAgent: Codec<ToAgent> = tagged<ToAgent, 'kind'>('kind', {
   Call: { id: integer, call: clientCall },
   Secrets: { values: list(fields<{ readonly name: string; readonly value: string }>({ name: string, value: string })), keep: oneOf(['Device', 'Memory']) },
   SandboxOpened: {},
   SandboxFailed: { detail: string },
+  Close: {},
 });
 
 // --- agent -> page -----------------------------------------------------------------------------------
@@ -200,7 +206,9 @@ export type FromAgent =
   | { readonly kind: 'Ready' }
   | { readonly kind: 'Reply'; readonly id: number; readonly reply: ClientReply }
   /** Something a person looking for a fault would want to see. */
-  | { readonly kind: 'Diagnostic'; readonly text: string };
+  | { readonly kind: 'Diagnostic'; readonly text: string }
+  /** The answer to `Close`: the Worker can be ended. */
+  | { readonly kind: 'Closed' };
 
 export const fromAgent: Codec<FromAgent> = tagged<FromAgent, 'kind'>('kind', {
   Refused: { detail: string },
@@ -209,6 +217,7 @@ export const fromAgent: Codec<FromAgent> = tagged<FromAgent, 'kind'>('kind', {
   Ready: {},
   Reply: { id: integer, reply: clientReply },
   Diagnostic: { text: string },
+  Closed: {},
 });
 
 // --- frame -> agent ----------------------------------------------------------------------------------

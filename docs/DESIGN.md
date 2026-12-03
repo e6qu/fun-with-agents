@@ -423,6 +423,7 @@ the agent uses one.
 | D55 | One observability design for logs, metrics and traces in the OpenTelemetry data model, written locally as OTLP JSON lines by a small encoder of our own. Telemetry sends nothing over the network. | A signal sent over the network would be a second way out next to the egress proxy (D42). The OpenTelemetry SDK is large and opens its own connections; files can be shipped on by a collector. |
 | D56 | A project on the user's machine reaches the sandbox only by copying, on the user's command, and changes come back as a patch or are applied by the CLI. | The agent never touches the host (D2, section 11). The copy and the patch are where the user decides what goes in and what comes out. |
 | D57 | The web UI has its own small design system: tokens and components in plain TypeScript and DOM, no UI framework, shown in Storybook's HTML renderer. | A UI framework is a non-goal (section 1); tokens give both themes and contrast from one place, and Storybook documents the components without becoming a dependency of the UI. |
+| D58 | The user's terminals (32.5) run the session's sandbox shell in the main agent's working tree, as a program of the root role with no tools, under the program limits. Their commands and outcomes are kept in a log of their own, as the user's, and are never in a model's context. | The owner's request (2026-12-03): the coding environment must be usable, not crippled. Running in the realm keeps every boundary: no shell on the host, no network, the same protected paths. Keeping the runs out of the context keeps the agent's input to what the user sends it, and the agent can neither read nor drive a terminal. |
 
 ## 5. Architecture
 
@@ -2325,8 +2326,8 @@ files as a tree. Bug records and pull requests link back to the conversations th
 - **The terminal is a view** of the conversation's program runs, from its events: what
   ran, the output, and whether it exited with 0 (any other ending is in the output's
   first line, as the model was shown it). A run's output is logged once, when it ends. A
-  user cannot run a command through the client: the core's messages (8.2) have none for
-  it; the user asks the agent.
+  user cannot run a command through the agent: the core's messages (8.2) have none for
+  it. The user's own commands run in the terminals of 32.5, beside this view.
 - **The web client is the repository's own source.** The server sends the client's
   modules, and the pure packages they import, with types removed and nothing else
   changed, so the browser parses events with the codecs the server encoded them with.
@@ -4157,18 +4158,33 @@ Decisions taken when it was built (2026-12-02):
 
 As built, in `packages/ui/design` (`@fwa/design`):
 
-- **Tokens** are CSS custom properties in `styles/tokens.css`: 41 colours, and
-  type, space, radius, elevation, motion, focus and the 24 pixel target size.
+- **Tokens** are CSS custom properties in `styles/tokens.css`: 42 colours, and
+  type, space, radius, elevation, motion, focus, the 24 pixel target size, and
+  the 44 pixel target (`--target-touch`) that controls take under a coarse
+  pointer.
+  - The type scale runs from `--font-size-xs` to `--font-size-3xl`; the site's
+    headings use `2xl` and `3xl`, and a graph's labels `--font-size-graph`.
+    Sans is for text a person reads; mono is for ids, paths, commands and code.
+  - Under a coarse pointer the components' controls and the web client's bar,
+    tabs and composer take `--target-touch`. A link alone in a list of facts
+    takes the 24 pixel size, as it is a target and not a word in a sentence.
+  - The graph's edges have hues of their own (`--color-edge-*`), apart from the
+    status tones, which are kept for what needs attention.
+  - A `Tokens` story shows each scale.
   Every colour is a `light-dark()` pair of hex values. The root's `color-scheme`
   is `light dark`, and `data-theme="light"` or `"dark"` on the root fixes one, so
   the system's choice is followed live with no script. Reduced motion sets the
   motion tokens to zero.
 - **Contrast** is computed from the stylesheet itself (`src/pure/contrast.ts`).
-  `src/pure/pairs.ts` lists 105 pairs of foreground and background, each text
+  `src/pure/pairs.ts` lists 107 pairs of foreground and background, each text
   (4.5:1) or a UI part (3:1). A test checks every pair in both themes, and fails
   on a colour token that no pair covers unless it is listed as decorative with a
   reason (two borders are).
-- **Theme.** The toggle is three radio buttons named "Theme". The choice is kept
+- **Theme.** The theme button (`themeButton`) moves from the system's choice to
+  light, to dark and back, and shows an apple, a sun or a moon. Its name says the
+  choice and what a press does ("Theme: system. Switch to light"), and a change is
+  said politely. It is at the top right of every page, and in the demo beside
+  "Clear stored data". The choice is kept
   under `fwa.theme` in `localStorage`, inside `try`, and a choice made in another
   tab is followed. The boot script (`THEME_BOOT_SCRIPT` in `src/pure/boot.ts`) is
   inline in the head before any stylesheet, and the pages' policies name it by
@@ -4181,12 +4197,42 @@ As built, in `packages/ui/design` (`@fwa/design`):
   a list), the dialog, the announcer (polite and assertive live regions), toasts,
   split panes, toolbars, data tables, form fields, code and diff blocks, and the
   terminal.
+  - A button comes in a regular and a large size (`fwa-button--large`); the
+    large one is for the one main action of a page, such as the site's "Try it
+    in your browser" and the gate's "Open the session".
+  - A notice (`notice.ts`) is a message inside the page, not a toast: info,
+    warning or error, with the tone in words for a screen reader as well as in
+    its colour and icon. It may have one action and a "Details" disclosure for
+    words most readers do not need, such as a provider's own error.
+  - An empty state (`emptyState`) says what would be there and how to start,
+    with at most one action.
+  - The conversation's parts (`conversation.ts`): a chat message (the person's
+    raised, the agent's plain prose), a tool card that is one line until it is
+    opened, and the divider that marks where a turn starts.
+  - Icons are inline SVG drawn with `currentColor` (`icons.ts`). An icon button
+    is named by its tooltip (`tooltip.ts`, the APG tooltip pattern): it shows on
+    hover and on keyboard focus, stays while the pointer is over it, hides with
+    Escape without moving the focus, and is placed beside its control, never over
+    it. A control that cannot be used stays in the tab order with
+    `aria-disabled`, and its tooltip says why.
+  - A table keeps its headers and numbers whole, with tabular figures, and
+    scrolls sideways in a named region the keyboard reaches (`tableScroller`).
+    Tab lists scroll sideways instead of wrapping.
   - They import only one another, so the server sends them as it sends the web
     client, with their types removed.
   - None writes a `style` attribute, which the pages' policies refuse; a computed
     size is set through the style object.
   - `keepFocus` and keyed redraws keep the focus on the same item when a view is
     drawn again.
+- **The agent's prose** is Markdown read by a pure renderer
+  (`ui-web/src/pure/markdown.ts`) into a tree of paragraphs, headings, lists,
+  code, emphasis and links; `src/dom/markdown.ts` draws it with `createElement`
+  and text nodes, never `innerHTML`. Markup and entities in the text stay the
+  characters they are. A link is kept only for an http or https address, opens
+  with `rel="noopener noreferrer"`, and shows its address in its title; any
+  other keeps its words and loses its address. Numbers are written by
+  `src/pure/format.ts` (thousands separated, sizes in KB and MB, metric units in
+  words), with no locale, so every host shows the same text.
 - **Storybook** (`@storybook/html-vite`, pinned, a development dependency only)
   has one story per component, with a toolbar that chooses light, dark or the
   system's theme. `pnpm run storybook:build` writes the static build to
@@ -4219,13 +4265,20 @@ As built:
   item that had it. A composer hidden while it has the focus gives it to the
   title. Rows in a scrolled list draw their focus ring inside, so it is never
   cut off.
-- **Live regions.** New messages from the agent and the end of a turn are read
-  out politely once the conversation has caught up, and failures assertively.
+- **Live regions.** The start of a turn and how it ended are read out politely
+  once the conversation has caught up, and failures assertively. The agent's
+  replies are not read out as they come. While a turn runs, a "Working" line
+  shows under the conversation and Stop can be used; Send waits for the
+  connection. A lost connection is said once, politely, as a passing state.
   The terminal is a log whose runs are added, not redrawn. Only the title of the
   file shown is live, not its text.
-- **Reflow and forced colours.** Below 800 pixels the side panel is stacked under
-  the view it is beside. In forced colours the status dots keep their colour and
-  the current conversation is marked with `Highlight`.
+- **Reflow and forced colours.** The list of agents is a sidebar at the left.
+  Below 896 pixels (56rem) the side panel is stacked under the view it is beside.
+  Below 640 pixels (40rem), or at 200% zoom, the list is a panel that the bar's button opens and
+  Escape closes. The page then scrolls as one, with the bar and the composer kept
+  in view and scroll padding that keeps the focus clear of both. With text at
+  200% the view keeps a height and the page scrolls. In forced colours the status
+  dots keep their colour and the current conversation is marked with `Highlight`.
 - **Tests.** `pnpm run test:a11y` runs axe-core (pinned) against WCAG 2.0 to 2.2
   A and AA. It checks every story, and every view of the web client (the gate,
   the conversation, the graph, the files, the terminal, a workflow, and a narrow
@@ -4236,7 +4289,14 @@ As built:
   - the skip link;
   - the arrow keys in the tabs, the tree, the graph, toolbars and split panes;
   - Escape in the dialog, with the focus returned;
-  - the focus moving to a conversation's title when it is opened.
+  - the focus moving to a conversation's title when it is opened;
+  - the theme button, the tooltip and the phone's panel.
+
+  The web client is also checked at 1280 and 320 pixels with a tooltip shown,
+  the phone's panel open and each tab open. Scripted checks
+  (`design/test-a11y/support/checks.ts`) cover target sizes, the focus ring's
+  contrast of 3:1, focusable elements hidden from assistive technology, text
+  spacing (WCAG 1.4.12) and text at 200%.
 
   axe is put into the page through the debugging protocol, so each page is
   checked under its own content security policy. A test checks that the checker
@@ -4313,6 +4373,10 @@ As built:
     nodes, the session's log and the files the Files view has read.
   - Links run from parent to child, from child to parent and from node to agent,
     and the edges are listed.
+- **Activity.** Turns, Logs, Traces and Metrics are the four parts of one
+  Activity tab, chosen by tabs of their own. Each keeps its address (`v=turns`,
+  `v=logs`, `v=traces`, `v=metrics`), so earlier links still open it, and
+  `v=activity` opens Turns.
 - **Observability (UI7).** The Logs, Traces and Metrics views read the session's
   signals through the server's routes. The server reads them with the same reader
   as `fwa logs|traces|metrics`, across rotated files.
@@ -4386,3 +4450,72 @@ As built, in `packages/ui/site` (`@fwa/site`):
   with `actions/deploy-pages`, with only `contents: read`, `pages: write` and
   `id-token: write`, one deployment at a time. The `a11y` job of `ci.yml` builds the
   site on every push and pull request without deploying it.
+
+### 32.5 Terminals (D58)
+
+The Terminal view has tabs. The first is always **Agent runs**, the view of 21.4. A
+**New terminal** button adds a terminal the user types into; each can be renamed and
+closed, and the tab list follows the APG tabs pattern (32.1).
+
+- **The shell.** A terminal runs the session's sandbox shell (7.4): the same command
+  language and WASI tools as the agent's `shell` tool, in the realm, never on the
+  host. It is line-oriented, not a PTY: a prompt, the command, then its output when it
+  ends. Up and Down step through the terminal's history, and Ctrl+C stops the running
+  command. A program that needs a real terminal (an editor, a pager, a prompt that
+  reads the keyboard) is not supported: standard input is empty, and the tab says so.
+- **Who the user is to the sandbox.** A user's command is a program of the session,
+  like the agent's, with the root role's program access and no tools: every tool call
+  from it is refused, so it has no network and egress never sees it. It runs under
+  the program limits (`processLimits`: time, memory, output), as the agent's runs do.
+- **Which files.** The main agent's working tree: the layer the main agent works in
+  now (in a named sandbox, the session's tree, 28), starting in `workingDirectory`.
+  The user sees the agent's files, and the agent sees the user's changes. They are in
+  the layer like the agent's own: in the turn's diff, in `fwa diff`, and undone by a
+  rewind past them.
+- **Protected paths.** The user's shell may not write protected paths. It has the root
+  role's program access, which the realm enforces: the read-only mounts (`/self`,
+  `/tools`), the roles' protected zones and the project's read-only paths (30.1) are
+  read-only to it, as to the agent. The token holder is a client of the server, not
+  the owner at their own machine, and an exported patch must not carry protected
+  edits from anyone in the sandbox. The owner changes those files outside it.
+- **Each tab's state.** A tab keeps its directory and its variables. They are set
+  before each command and read back after it, behind a marker the server makes afresh
+  for each run; `exit`, a limit or a stop keeps what the tab had before. `HOME` stays
+  the directory the tab started in.
+- **Stopping.** Ctrl+C asks the realm to kill the run. One that waits its turn ends
+  before it starts. The shell runs synchronously and cannot hear a kill, so one that
+  runs and has not ended after `processKillGraceMs` is ended by ending the realm, as
+  the hard limit does (7.1). Other programs waiting in the realm fail then, as at a
+  hard limit; in a named sandbox, those of the other sessions too. The agent's kills
+  (a call given up, a turn stopped) keep 7.1: such a program runs on to its hard
+  limit, so a program the agent asks for next is not failed by them.
+- **Alongside the agent.** The realm runs one program at a time, so a user's command
+  and the agent's runs take turns. Whoever writes a file last wins in the layer. The
+  agent's read-before-write check (PJ5) refuses an agent's write to a file the user
+  changed after the agent read it, with `ChangedSinceRead`, so the agent reads it
+  again; the user's shell has no such check. A command asked for while the agent's
+  layer is sealed or moved (a snapshot, a rewind, an import) may fail with the error
+  of a sealed layer; the user runs it again.
+- **The record.** Every terminal and run is in a log of its own, `terminals`, in the
+  session's store, which belongs to no agent. It holds each terminal opened, renamed
+  and closed, each command before it runs and each end with its output, directory and
+  variables, all marked as the user's. A reload folds this log, so each terminal's
+  history comes back. On restart, a run with no end is ended as lost.
+- **What the agent sees: nothing of it.** The runs are not in any model's context (a
+  decision, D58): the agent's input stays what the user sends it, and running a
+  command is not a message. The log is no conversation, so no `self` tool reads it
+  (21.5), and no signal carries a command or its output, since an agent reads the
+  signals through `self_traces` and `self_metrics`. The agent sees only the files the
+  commands change. Sending a run to the agent is not built.
+- **Containment.** Nothing the agent can do starts, types into or reads a terminal:
+  the calls need the client token, which never reaches the sandbox or a model, and no
+  tool or program reaches them. The other way round, D15 holds: a command can run what
+  the agent wrote, and that runs in the realm, contained, as the agent's own runs do.
+- **Setting.** `userShell`, `on` or `off`, is required and has no default. When it is
+  off, or the host cannot run programs, the session answers with the reason, and the
+  New terminal button is disabled with that reason beside it.
+- **Protocol.** One call, `Terminal`, carries a `TerminalRequest`: `Log` (the shell's
+  availability and a page of the log), `Open`, `Rename`, `Close`, `Run` (answered once
+  the command is recorded), `Wait` (answered when that run ends) and `Stop`. Over HTTP
+  it is `POST /v3/terminal`, with the same token as every call. The client folds the
+  log in `ui-web/src/pure/terminals.ts`.

@@ -2,32 +2,36 @@
 // dialog and toasts.
 
 import type { Meta, StoryObj } from '@storybook/html-vite';
-import { Toaster, TerminalSurface, button, codeBlock, dataTable, diffBlock, el, openDialog, statusBadge, textField } from '../src/index.ts';
+import { Toaster, TerminalSurface, button, codeBlock, dataTable, diffBlock, el, openDialog, statusBadge, tableScroller, textField } from '../src/index.ts';
 
 const meta: Meta = { title: 'Content' };
 export default meta;
 
+// In its scrolling box, as a view shows it: in a narrow place the box scrolls and nothing is broken.
 export const Table: StoryObj = {
   render: () =>
-    dataTable(
+    tableScroller(
+      dataTable(
+        'Nodes of the workflow',
+        [
+          { key: 'node', label: 'Node' },
+          { key: 'state', label: 'State' },
+          { key: 'cost', label: 'Cost', numeric: true },
+        ],
+        [
+          { key: 'plan', cells: ['plan', statusBadge('Succeeded', 'success'), '$0.04'] },
+          { key: 'build', cells: ['build', statusBadge('Running', 'running'), '$0.11'] },
+          { key: 'review', cells: ['review', statusBadge('Blocked', 'neutral'), '$0.00'] },
+        ],
+      ),
       'Nodes of the workflow',
-      [
-        { key: 'node', label: 'Node' },
-        { key: 'state', label: 'State' },
-        { key: 'cost', label: 'Cost', numeric: true },
-      ],
-      [
-        { key: 'plan', cells: ['plan', statusBadge('Succeeded', 'success'), '$0.04'] },
-        { key: 'build', cells: ['build', statusBadge('Running', 'running'), '$0.11'] },
-        { key: 'review', cells: ['review', statusBadge('Blocked', 'neutral'), '$0.00'] },
-      ],
     ),
 };
 
 export const Fields: StoryObj = {
   render: () => {
     const token = textField({ label: 'Token', type: 'password', description: 'The token the server was started with.', autocomplete: 'off' });
-    const message = textField({ label: 'Message to the agent', multiline: true, description: 'Ctrl+Enter sends.' });
+    const message = textField({ label: 'Message to the agent', multiline: true, description: 'Enter sends. Shift+Enter starts a new line.' });
     return el('form', { class: 'story-form', 'aria-label': 'Example form' }, token.element, message.element, button('Send', { variant: 'primary', type: 'submit' }));
   },
 };

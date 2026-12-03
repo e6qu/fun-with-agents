@@ -78,6 +78,8 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/hosts/host-node/src/project/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/cli/cli-project.ts', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/runtime/src/project/**', covers: 'containment', agent: 'NeedsOwner' },
+  // The user's terminals (32.5, D58): who a user's command runs as in the realm, where, and under which limits.
+  { pattern: 'packages/agent/runtime/src/terminal/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-browser/**', covers: 'containment', agent: 'NeedsOwner' },
   // The Cloudflare host: the facet's containment and its check (S6), the journal behind S4, the egress Worker.
   { pattern: 'packages/hosts/host-cloudflare/**', covers: 'containment', agent: 'NeedsOwner' },

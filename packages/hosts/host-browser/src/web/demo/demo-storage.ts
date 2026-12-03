@@ -239,6 +239,18 @@ export async function forgetEverything(): Promise<void> {
   for (const key of ours) writeLocal(key, undefined);
 }
 
+/** Whether the demo holds anything in this browser: whether "Clear stored data" has anything to remove. */
+export async function holdsAnything(): Promise<boolean> {
+  if ((await readStored()).kind !== 'Nothing') return true;
+  for (const vendor of DEMO_VENDORS) if (await isRemembered(DEMO_KEY_NAMES[vendor])) return true;
+  try {
+    for (let index = 0; index < localStorage.length; index += 1) if (localStorage.key(index)?.startsWith(LOCAL_PREFIX) === true) return true;
+  } catch (cause) {
+    throw new Error(`this browser's local storage could not be read: ${message(cause)}`);
+  }
+  return false;
+}
+
 function size(bytes: number): string {
   return `${(bytes / 1_048_576).toFixed(1)} MB`;
 }

@@ -5,30 +5,29 @@
 // `localStorage` when the browser lets the page have it, and a script in the
 // page's head (`THEME_BOOT_SCRIPT`) applies it before the first paint.
 
-import { el, uid } from '../dom/dom.ts';
 import { THEME_KEY } from '../pure/boot.ts';
+import { isThemeChoice, nextTheme, themeButtonLabel } from '../pure/theme-cycle.ts';
+import type { ThemeChoice } from '../pure/theme-cycle.ts';
+import { button, makeIconButton } from '../components/button.ts';
+import type { IconName } from '../components/icons.ts';
+import { icon } from '../components/icons.ts';
+import { Announcer } from '../components/overlay.ts';
 
 export { THEME_BOOT_SCRIPT, THEME_KEY } from '../pure/boot.ts';
+export type { ThemeChoice } from '../pure/theme-cycle.ts';
 
-export type ThemeChoice = 'light' | 'dark' | 'system';
-
-/** Sent on the document when the choice changes, so that every toggle on the page shows it. */
+/** Sent on the document when the choice changes, so that every theme button on the page shows it. */
 export const THEME_EVENT = 'fwa-themechange';
-
-function isChoice(value: string | null): value is ThemeChoice {
-  return value === 'light' || value === 'dark' || value === 'system';
-}
 
 /** The choice kept for this site, or `system` when there is none or storage is not allowed. */
 export function storedTheme(): ThemeChoice {
   try {
     const value = localStorage.getItem(THEME_KEY);
-    return isChoice(value) ? value : 'system';
+    return isThemeChoice(value) ? value : 'system';
   } catch {
     return 'system';
   }
 }
-
 /** The choice the page shows now. */
 export function currentTheme(): ThemeChoice {
   const value = document.documentElement.getAttribute('data-theme');
@@ -65,39 +64,48 @@ function followOtherTabs(): void {
   following = true;
   window.addEventListener('storage', (event) => {
     if (event.key !== THEME_KEY) return;
-    setTheme(isChoice(event.newValue) ? event.newValue : 'system', false);
+    setTheme(isThemeChoice(event.newValue) ? event.newValue : 'system', false);
   });
 }
 
-const CHOICES: readonly { readonly value: ThemeChoice; readonly label: string }[] = [
-  { value: 'light', label: 'Light' },
-  { value: 'dark', label: 'Dark' },
-  { value: 'system', label: 'System' },
-];
+/** The icon of each choice: a sun for light, a moon for dark, an apple (the fruit) for the system's. */
+const ICONS: { readonly [choice in ThemeChoice]: IconName } = { light: 'sun', dark: 'moon', system: 'apple' };
+
+let announcer: Announcer | undefined;
+
+/** Says a change of theme once, politely, through one live region for the page. */
+function announce(text: string): void {
+  if (announcer === undefined) {
+    announcer = new Announcer();
+    document.body.append(announcer.element);
+  }
+  announcer.say(text, 'polite');
+}
 
 /**
- * The theme toggle: three radio buttons in a group named "Theme". Radio
- * buttons give the keyboard model for free (Tab into the group, arrows to
- * choose), and every toggle on the page shows the same choice.
+ * The theme button (DESIGN 32.1): one button that shows the icon of the
+ * choice in force and, pressed, moves to the next choice: system, light, dark,
+ * and system again. Its name and its tooltip say the choice and what a press
+ * does, and the change is said politely. Every theme button on the page shows
+ * the same choice.
  */
-export function themeToggle(): HTMLFieldSetElement {
+export function themeButton(): HTMLButtonElement {
   followOtherTabs();
-  const name = uid('fwa-theme');
-  const group = el('fieldset', { class: 'fwa-theme-toggle' }, el('legend', { class: 'fwa-theme-toggle-legend' }, 'Theme'));
-  const inputs = CHOICES.map((choice) => {
-    const id = `${name}-${choice.value}`;
-    const input = el('input', { type: 'radio', name, id, value: choice.value });
-    input.addEventListener('change', () => {
-      if (input.checked) setTheme(choice.value);
-    });
-    group.append(el('span', { class: 'fwa-theme-toggle-option' }, input, el('label', { for: id }, choice.label)));
-    return input;
-  });
+  const made = button([], { variant: 'quiet' });
+  made.classList.add('fwa-theme-button');
+  const tip = makeIconButton(made, ICONS[currentTheme()], themeButtonLabel(currentTheme()));
   const show = (): void => {
     const choice = currentTheme();
-    for (const input of inputs) input.checked = input.value === choice;
+    made.querySelector('svg')?.replaceWith(icon(ICONS[choice]));
+    made.setAttribute('data-theme-choice', choice);
+    tip.setText(themeButtonLabel(choice));
   };
+  made.addEventListener('click', () => {
+    const next = nextTheme(currentTheme());
+    setTheme(next);
+    announce(`Theme: ${next}.`);
+  });
   document.addEventListener(THEME_EVENT, show);
   show();
-  return group;
+  return made;
 }

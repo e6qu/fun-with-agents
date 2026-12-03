@@ -1,0 +1,120 @@
+// The tooltip (WAI-ARIA APG tooltip pattern, WCAG 1.4.13): a short text that
+// shows when the pointer is over its control or the control has the focus,
+// stays while the pointer is over the tooltip itself, and goes with Escape
+// without moving the focus. A `title` attribute does none of that: it never
+// shows on focus, and touch never shows it.
+//
+// The tooltip is a child of its control, so that moving the pointer from the
+// control onto it does not leave the control, and it is shown in the top layer
+// (`popover`), so that no scrolling box or modal dialog hides it. It is placed
+// beside the control, below it or else above it, never over it, so that it
+// never hides the control that has the focus (WCAG 2.4.11).
+
+import { el, uid } from '../dom/dom.ts';
+
+/** How long a tooltip stays after the pointer leaves, so that the pointer can cross onto it. */
+const LEAVE_MS = 300;
+/** How long a tooltip shown by a touch stays after the finger lifts. */
+const TOUCH_MS = 1500;
+/** The gap between the control and its tooltip, and the least distance from the window's edge. */
+const GAP = 6;
+
+export interface TooltipOptions {
+  /** `name`: the tooltip's text is the control's accessible name (an icon button). `description`: it adds to the name. */
+  readonly role: 'name' | 'description';
+}
+
+export interface Tooltip {
+  readonly element: HTMLElement;
+  /** Changes the text, and with it the control's name or description. */
+  readonly setText: (text: string) => void;
+}
+
+/** Gives `trigger` a tooltip saying `text`. */
+export function tooltip(trigger: HTMLElement, text: string, options: TooltipOptions): Tooltip {
+  const id = uid('fwa-tooltip');
+  const element = el('span', { id, class: 'fwa-tooltip', role: 'tooltip', popover: 'manual' }, text);
+  trigger.append(element);
+  trigger.setAttribute(options.role === 'name' ? 'aria-labelledby' : 'aria-describedby', id);
+  let leaving: ReturnType<typeof setTimeout> | undefined;
+  let over = false;
+
+  const place = (): void => {
+    const anchor = trigger.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    const below = anchor.bottom + GAP;
+    const top = below + box.height <= window.innerHeight - GAP || anchor.top - GAP - box.height < GAP ? below : anchor.top - GAP - box.height;
+    const centred = anchor.left + anchor.width / 2 - box.width / 2;
+    const left = Math.max(GAP, Math.min(centred, window.innerWidth - GAP - box.width));
+    element.style.left = `${Math.round(left)}px`;
+    element.style.top = `${Math.round(top)}px`;
+  };
+  const onKey = (event: KeyboardEvent): void => {
+    if (event.key !== 'Escape') return;
+    // Escape hides the tooltip, and the focus stays where it is. When the focus is on its control,
+    // the key is the tooltip's alone; a tooltip shown by the pointer elsewhere lets the key go on
+    // to what has the focus, so that one press also closes a panel or a list there.
+    hide();
+    if (trigger.contains(document.activeElement)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+  const shown = (): boolean => element.matches(':popover-open');
+  const show = (): void => {
+    if (leaving !== undefined) clearTimeout(leaving);
+    leaving = undefined;
+    if (!trigger.isConnected) return;
+    if (!shown()) {
+      element.showPopover();
+      document.addEventListener('keydown', onKey, true);
+      window.addEventListener('scroll', place, true);
+      window.addEventListener('resize', place);
+    }
+    place();
+  };
+  function hide(): void {
+    if (leaving !== undefined) clearTimeout(leaving);
+    leaving = undefined;
+    if (!shown()) return;
+    element.hidePopover();
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('scroll', place, true);
+    window.removeEventListener('resize', place);
+  }
+  const leaveLater = (ms: number): void => {
+    if (leaving !== undefined) clearTimeout(leaving);
+    leaving = setTimeout(() => {
+      leaving = undefined;
+      // The focus keeps it, as the pointer did.
+      if (!trigger.matches(':focus-visible')) hide();
+    }, ms);
+  };
+
+  trigger.addEventListener('pointerenter', () => {
+    over = true;
+    show();
+  });
+  trigger.addEventListener('pointerleave', (event) => {
+    over = false;
+    leaveLater(event.pointerType === 'touch' ? TOUCH_MS : LEAVE_MS);
+  });
+  trigger.addEventListener('focus', () => {
+    if (trigger.matches(':focus-visible')) show();
+  });
+  trigger.addEventListener('blur', () => {
+    if (!over) hide();
+  });
+  // A click on the tooltip is not a click on its control.
+  element.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  return {
+    element,
+    setText: (next) => {
+      element.textContent = next;
+      if (shown()) place();
+    },
+  };
+}

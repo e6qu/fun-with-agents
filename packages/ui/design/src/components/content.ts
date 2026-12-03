@@ -53,6 +53,11 @@ export interface TerminalClasses {
   readonly end?: string;
 }
 
+export interface TerminalOptions {
+  /** False when the log is not to be read out as it changes. A log is polite by default. */
+  readonly live?: boolean;
+}
+
 /**
  * The terminal surface: program runs, in order, as a log (`role="log"`). A
  * redraw adds the runs that are new and replaces those that changed, and
@@ -63,11 +68,22 @@ export class TerminalSurface {
   private readonly classes: TerminalClasses;
   private shown: TerminalRun[] = [];
 
-  constructor(label: string, classes: TerminalClasses = {}, element?: HTMLElement) {
+  /**
+   * `live: false` keeps the log out of the page's live regions
+   * (`aria-live="off"`): for output the reader asked for, which the page
+   * sums up itself, so that a long output is not read out line by line.
+   */
+  constructor(label: string, classes: TerminalClasses = {}, element?: HTMLElement, options: TerminalOptions = {}) {
     this.classes = classes;
     this.element = element ?? el('div');
     this.element.classList.add('fwa-terminal');
     this.element.setAttribute('role', 'log');
+    this.element.setAttribute('aria-label', label);
+    if (options.live === false) this.element.setAttribute('aria-live', 'off');
+  }
+
+  /** Names the log again, as when what it shows is renamed. */
+  relabel(label: string): void {
     this.element.setAttribute('aria-label', label);
   }
 

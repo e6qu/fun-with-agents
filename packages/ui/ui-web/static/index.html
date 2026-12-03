@@ -15,24 +15,27 @@
 <body>
 <a class="fwa-skip-link" href="#main">Skip to the main content</a>
 <main id="gate" hidden>
+  <div class="theme-slot"></div>
   <form id="gate-form" aria-labelledby="gate-heading">
     <h1 id="gate-heading" tabindex="-1">fun-with-agents</h1>
-    <p>This page reads a session through its server. Give it the token the server was started with.</p>
+    <p>Enter the session token. It is the value of the environment variable that <code class="fwa-id">fwa serve</code> names when it starts.</p>
     <label for="gate-token" class="fwa-field-label">Token</label>
-    <input id="gate-token" class="fwa-input" type="password" autocomplete="off" required>
-    <button type="submit" class="fwa-button fwa-button--primary">Open the session</button>
+    <input id="gate-token" class="fwa-input" type="password" autocomplete="off" required aria-describedby="gate-problem">
+    <button type="submit" class="fwa-button fwa-button--primary fwa-button--large">Open the session</button>
     <p id="gate-problem" role="alert"></p>
   </form>
-  <div class="theme-slot"></div>
 </main>
 <div id="app" hidden>
+  <header id="appbar">
+    <button id="sidebar-toggle" type="button" class="fwa-button fwa-button--quiet" aria-controls="sidebar" aria-expanded="false">Agents</button>
+    <h1>fun-with-agents</h1>
+    <div class="theme-slot"></div>
+  </header>
   <nav id="sidebar" aria-label="Agents">
-    <header>
-      <h1>fun-with-agents</h1>
+    <div class="sidebar-head">
       <p id="identity"></p>
-      <div class="theme-slot"></div>
       <div id="jump" role="search" aria-label="Jump to"></div>
-    </header>
+    </div>
     <div id="conversations"></div>
   </nav>
   <main id="main" tabindex="-1">
@@ -48,27 +51,26 @@
       <button id="tab-graph" type="button" role="tab" aria-controls="graph" aria-selected="false">Graph</button>
       <button id="tab-files" type="button" role="tab" aria-controls="files" aria-selected="false">Files</button>
       <button id="tab-terminal" type="button" role="tab" aria-controls="terminal" aria-selected="false">Terminal</button>
-      <button id="tab-turns" type="button" role="tab" aria-controls="turns" aria-selected="false">Turns</button>
-      <button id="tab-logs" type="button" role="tab" aria-controls="logs" aria-selected="false">Logs</button>
-      <button id="tab-traces" type="button" role="tab" aria-controls="traces" aria-selected="false">Traces</button>
-      <button id="tab-metrics" type="button" role="tab" aria-controls="metrics" aria-selected="false">Metrics</button>
+      <button id="tab-activity" type="button" role="tab" aria-controls="activity" aria-selected="false">Activity</button>
     </div>
     <div id="body">
       <section id="conversation" class="fwa-tabpanel" tabindex="0">
         <div id="items"></div>
         <pre id="streaming" hidden></pre>
+        <p id="working" class="working" hidden></p>
       </section>
       <section id="graph" class="fwa-tabpanel" hidden></section>
       <section id="files" class="fwa-tabpanel" hidden>
         <div id="files-tree">
           <div class="files-bar">
             <span>The agent's workspace, read-only, as it is now.</span>
-            <button id="files-refresh" type="button" class="fwa-button">Refresh</button>
+            <button id="files-refresh" type="button" class="fwa-button">Read the files again</button>
           </div>
           <div id="tree"></div>
         </div>
         <div id="viewer">
           <p id="viewer-title" aria-live="polite"></p>
+          <p id="viewer-empty">Choose a file to see it here.</p>
           <pre id="viewer-content"></pre>
         </div>
       </section>
@@ -77,10 +79,18 @@
         <div id="terminal-screen"></div>
       </section>
       <section id="details" class="fwa-tabpanel view-pane" tabindex="0" hidden></section>
-      <section id="turns" class="fwa-tabpanel view-pane" tabindex="0" hidden></section>
-      <section id="logs" class="fwa-tabpanel view-pane" tabindex="0" hidden></section>
-      <section id="traces" class="fwa-tabpanel view-pane" tabindex="0" hidden></section>
-      <section id="metrics" class="fwa-tabpanel view-pane" tabindex="0" hidden></section>
+      <section id="activity" class="fwa-tabpanel" hidden>
+        <div class="fwa-tablist activity-tabs" role="tablist" aria-label="Activity">
+          <button id="tab-turns" type="button" role="tab" aria-controls="turns" aria-selected="true">Turns</button>
+          <button id="tab-logs" type="button" role="tab" aria-controls="logs" aria-selected="false">Logs</button>
+          <button id="tab-traces" type="button" role="tab" aria-controls="traces" aria-selected="false">Traces</button>
+          <button id="tab-metrics" type="button" role="tab" aria-controls="metrics" aria-selected="false">Metrics</button>
+        </div>
+        <section id="turns" class="fwa-tabpanel view-pane" tabindex="0"></section>
+        <section id="logs" class="fwa-tabpanel view-pane" tabindex="0" hidden></section>
+        <section id="traces" class="fwa-tabpanel view-pane" tabindex="0" hidden></section>
+        <section id="metrics" class="fwa-tabpanel view-pane" tabindex="0" hidden></section>
+      </section>
       <aside id="side" aria-label="Todo and nodes" hidden></aside>
     </div>
     <form id="composer" aria-label="Message to the agent" hidden>
@@ -94,17 +104,20 @@
       <p id="attach-problem" role="alert"></p>
       <ul id="attachments" class="attachments" aria-label="Images to send with the message" hidden></ul>
       <div class="composer-row">
-        <p id="input-help" class="fwa-field-help">Ctrl+Enter sends.</p>
-        <label for="priority">Deliver</label>
-        <select id="priority" class="fwa-select">
-          <option value="Next">after the current step</option>
-          <option value="Interrupt">now, interrupting</option>
-          <option value="Later">when the agent is idle</option>
-        </select>
+        <p id="input-help" class="fwa-field-help">Enter sends. Shift+Enter starts a new line.</p>
+        <span class="composer-deliver">
+          <label for="priority">Deliver</label>
+          <select id="priority" class="fwa-select">
+            <option value="Next">after the current step</option>
+            <option value="Interrupt">now, interrupting</option>
+            <option value="Later">when the agent is idle</option>
+          </select>
+        </span>
         <button id="stop" type="button" class="fwa-button fwa-button--danger">Stop</button>
         <button type="submit" class="fwa-button fwa-button--primary">Send</button>
       </div>
     </form>
+    <p id="composer-note" class="composer-note" hidden></p>
   </main>
 </div>
 </body>

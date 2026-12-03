@@ -34,6 +34,16 @@ interface InPage {
   };
 }
 
+/** A page whose polite live regions are listened to, and what they said, in order. */
+interface Listened {
+  fwaSaid: string[];
+  readonly document: {
+    readonly body: unknown;
+    querySelectorAll(selector: string): Iterable<{ readonly textContent: string | null }>;
+  };
+  readonly MutationObserver: new (callback: () => void) => { observe(target: unknown, options: { readonly subtree: boolean; readonly childList: boolean; readonly characterData: boolean }): void };
+}
+
 /** What the vendor was sent. */
 const vendor: { url: string; authorization: string | undefined; direct: string | undefined; workspace: string | undefined }[] = [];
 await demo.context.route('https://api.anthropic.com/**', async (route) => {
@@ -81,7 +91,8 @@ async function inOrigin(script: string): Promise<void> {
 async function freshChooser(): Promise<Page> {
   for (const open of demo.context.pages()) await open.close();
   const page = await demo.open();
-  await clearStored(page);
+  // "Clear stored data" is offered only when something is stored.
+  if (await page.isVisible('#demo-clear')) await clearStored(page);
   return page;
 }
 
@@ -128,7 +139,48 @@ test('32.4: the demo agent runs a turn to its end from the static files, under t
   await page.close();
 });
 
-test('32.4, K1: after a turn of the demo agent, a reload shows the same conversation and files, and the next turn goes on from them', { timeout: 420_000 }, async () => {
+test('32.4, 32.2, UI3: on a phone 390 pixels wide, after a turn of the demo agent the conversation is shown with room to read it, the composer stays in view, and only the turn\'s start and end were read out', { timeout: 300_000 }, async () => {
+  const page = await freshChooser();
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.click('#gate button[type="submit"]');
+  await demoShown(page, said(page));
+  // What the polite live regions say during the turn: its start and its end, not each reply (32.2).
+  await page.evaluate(() => {
+    const window = globalThis as unknown as Listened;
+    window.fwaSaid = [];
+    const observer = new window.MutationObserver(() => {
+      for (const region of window.document.querySelectorAll('[aria-live="polite"]')) {
+        const text = (region.textContent ?? '').trim();
+        if (text !== '' && window.fwaSaid.at(-1) !== text) window.fwaSaid.push(text);
+      }
+    });
+    observer.observe(window.document.body, { subtree: true, childList: true, characterData: true });
+  });
+  await send(page, 'Show me what you can do.');
+  const done = page.locator('#items', { hasText: DEMO_DONE });
+  await done.waitFor({ timeout: 180_000 });
+  await page.locator('#working').waitFor({ state: 'hidden', timeout: 60_000 });
+  const spoken = await page.evaluate(() => (globalThis as unknown as Listened).fwaSaid);
+  const ended = (await page.locator('#items .stopped').last().innerText()).trim();
+  assert.deepEqual(spoken, ['Message sent.', 'The agent is working.', ended], 'the message sent, the start of the turn and its end, and none of the replies as they came');
+  assert.equal(await page.isVisible('#conversation'), true);
+  for (const part of ['#body', '#conversation']) {
+    const box = await page.locator(part).boundingBox();
+    assert.ok(box !== null && box.height > 200, `${part} has room to read in: ${JSON.stringify(box)}`);
+  }
+  // The page scrolls as one: the end of the conversation is reached, with the composer still in the window.
+  await page.locator('#items .item').last().scrollIntoViewIfNeeded();
+  const last = await page.locator('#items .item').last().boundingBox();
+  const composer = await page.locator('#composer').boundingBox();
+  assert.ok(last !== null && last.height > 0 && last.y < 800, `the last item is in the window: ${JSON.stringify(last)}`);
+  assert.ok(composer !== null && composer.y >= 0 && composer.y + composer.height <= 800 + 1, `the composer is in the window: ${JSON.stringify(composer)}`);
+  const overflow = await page.evaluate<number>('document.documentElement.scrollWidth - document.documentElement.clientWidth');
+  assert.equal(overflow, 0, 'the page does not scroll sideways');
+  assert.deepEqual(demo.problems, []);
+  await page.close();
+});
+
+test('32.4, K1, UI3: after a turn of the demo agent, a reload shows the same conversation and files, and the next turn, typed with Shift+Enter and sent with Enter, goes on from them', { timeout: 420_000 }, async () => {
   const page = await freshChooser();
   await page.click('#gate button[type="submit"]');
   await demoShown(page, said(page));
@@ -143,9 +195,14 @@ test('32.4, K1: after a turn of the demo agent, a reload shows the same conversa
   await page.waitForSelector(`#tree .entry-name:text-is("${DEMO_PROGRAM.path}")`, { timeout: 60_000 });
   await page.click(`#tree .entry:has(.entry-name:text-is("${DEMO_PROGRAM.path}"))`);
   await page.locator('#viewer-content', { hasText: DEMO_PROGRAM.after }).waitFor({ timeout: 30_000 });
-  // The second turn is the visitor's second message of the same conversation.
+  // The second turn is the visitor's second message of the same conversation, typed: Shift+Enter starts a new line, Enter sends.
   await page.click('#tab-conversation');
-  await send(page, 'Once more.');
+  await page.fill('#input', 'Once');
+  await page.focus('#input');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('more.');
+  assert.equal(await page.inputValue('#input'), 'Once\nmore.', 'Shift+Enter starts a new line and sends nothing');
+  await page.keyboard.press('Enter');
   await page.waitForFunction((done) => ((globalThis as unknown as InPage).document.querySelector('#items')?.textContent ?? '').split(done).length === 3, DEMO_DONE, { timeout: 180_000 });
   assert.equal(await page.locator('#items', { hasText: 'Show me what you can do.' }).count(), 1);
   await page.click('#tab-terminal');

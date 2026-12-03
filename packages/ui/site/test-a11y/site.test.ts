@@ -1,7 +1,7 @@
 // The site (DESIGN 32.4, UI2, UI3) in Chromium: the presentation page and a
 // document with diagrams have no WCAG 2.2 AA violation in either theme, wide or
 // at 320 pixels; they can be crossed with the keyboard with the focus always
-// shown; the theme toggle works; and every diagram is drawn with its text
+// shown; the theme button is at the top right and works; and every diagram is drawn with its text
 // alternative, and drawn again in the colours of a theme the reader picks.
 //
 // The site is built into a temporary directory and served under a path of its
@@ -83,7 +83,7 @@ async function open(path: string, colorScheme: 'light' | 'dark', width = 1280): 
     return route.abort();
   });
   await page.goto(`${BASE}${path}`);
-  await page.waitForSelector('#site-theme input[type="radio"]');
+  await page.waitForSelector('#site-theme .fwa-theme-button');
   if ((await page.$('figure.site-diagram')) !== null) await page.waitForFunction(() => [...document.querySelectorAll('.site-diagram-drawing')].every((drawing) => drawing.getAttribute('data-diagram-status') === 'drawn'));
   return { page, problems };
 }
@@ -119,6 +119,10 @@ for (const path of PAGES) {
         // WCAG 1.4.10: at 320 pixels the page reflows; only code, tables and drawings scroll inside themselves.
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         assert.equal(overflow, 0, 'the page does not scroll sideways');
+        // The theme button is at the top right, at every width (32.1).
+        const theme = await page.locator('#site-theme .fwa-theme-button').boundingBox();
+        assert.ok(theme !== null && theme.y < 80 && width - (theme.x + theme.width) < 40, `the theme button is at the top right: ${JSON.stringify(theme)}`);
+        assert.ok(theme !== null && theme.width >= 24 && theme.height >= 24, 'and is a target of 24 by 24 at the least');
         assert.deepEqual(problems, []);
         await page.close();
       });
@@ -145,11 +149,11 @@ test('32.4, UI2: the presentation page is crossed with the keyboard: the skip li
     assert.ok(stops.includes(stop), `${stop} is reached, in ${stops.join(' | ')}`);
   }
   assert.ok(stops.some((stop) => stop.startsWith('pre:git clone')), 'the quick start, which may scroll sideways, is in the tab order');
-  assert.ok(stops.some((stop) => /^#fwa-theme-\d+-(light|dark|system)$/.test(stop)), 'the theme toggle is reached');
+  assert.ok(stops.some((stop) => stop.startsWith('button:Theme: ')), `the theme button is reached, named by its tooltip, in ${stops.join(' | ')}`);
   // And back the other way, out of the main content.
   await page.focus('a.fwa-button--primary');
   await page.keyboard.press('Shift+Tab');
-  assert.notEqual((await focused(page)).text, 'Read the documentation');
+  assert.notEqual((await focused(page)).text, 'Try it in your browser');
   assert.deepEqual(problems, []);
   await page.close();
 });
@@ -168,8 +172,8 @@ test('32.4, UI2: a document is crossed with the keyboard, its contents lead to i
   const tops = await page.evaluate(() => document.getElementById('mix-and-match')?.getBoundingClientRect().top ?? -1);
   assert.ok(tops >= 0 && tops < 200, 'the section is scrolled into view');
   // A wide table and a drawing are regions of their own in the tab order, so they can be scrolled without a mouse.
-  assert.equal(await page.getAttribute('.site-table', 'tabindex'), '0');
-  assert.ok((await page.getAttribute('.site-table', 'aria-label'))?.startsWith('Table'));
+  assert.equal(await page.getAttribute('.fwa-table-scroll', 'tabindex'), '0');
+  assert.ok((await page.getAttribute('.fwa-table-scroll', 'aria-label'))?.startsWith('Table'));
   assert.equal(await page.getAttribute('.site-diagram-drawing', 'tabindex'), '0');
   assert.equal(await page.getAttribute('nav[aria-labelledby="site-documents-title"] a[aria-current="page"]', 'href'), 'harness.html');
   assert.deepEqual(problems, []);
@@ -196,10 +200,12 @@ test('32.4, UI3: every diagram is drawn with its title and description, and draw
   const light = await fill();
   const before = await page.$eval('.site-diagram-drawing svg', (svg) => svg.id);
 
-  // The toggle is three radio buttons; the arrow keys move the choice, as the pattern says.
-  await page.focus('#site-theme input[value="system"]');
-  await page.keyboard.press('ArrowLeft');
+  // The theme button moves from the system's choice to light, then to dark.
+  await page.focus('#site-theme .fwa-theme-button');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
   assert.equal(await page.getAttribute('html', 'data-theme'), 'dark');
+  assert.match(await page.locator('#site-theme .fwa-theme-button').getAttribute('data-theme-choice') ?? '', /^dark$/);
   await page.waitForFunction((id) => document.querySelector('.site-diagram-drawing svg')?.id !== id, before);
   await page.waitForFunction(() => [...document.querySelectorAll('.site-diagram-drawing')].every((drawing) => drawing.getAttribute('data-diagram-status') === 'drawn'));
   assert.notEqual(await fill(), light, 'the diagrams are drawn in the colours of the dark theme');

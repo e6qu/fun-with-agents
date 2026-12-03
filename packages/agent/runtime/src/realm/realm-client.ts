@@ -15,7 +15,7 @@ import type { Observer } from '../observability/observer.ts';
 import { parseJson } from '@fwa/codec';
 import type { GitReply, GitRequest } from '@fwa/git';
 import { realmMessage, realmRequest } from '@fwa/ports';
-import type { HostCallRequest, MountPiece, MountPlan, ProcessResult, RealmMessageBody, RealmRequestBody, WheelInstallRequest, Workspace } from '@fwa/ports';
+import type { HostCallRequest, KillMode, MountPiece, MountPlan, ProcessResult, RealmMessageBody, RealmRequestBody, WheelInstallRequest, Workspace } from '@fwa/ports';
 
 /** What the client is told about one realm it started. */
 export interface RealmLinkEvents {
@@ -66,6 +66,13 @@ interface Realm {
   alive: boolean;
 }
 
+/** One run this client waits for: the realm it started in, once it has, and whether a kill was asked for. */
+interface Run {
+  realm: Realm | undefined;
+  killed: boolean;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
 export interface OpenedRealm {
   readonly workspace: RealmClient;
   readonly root: LayerId;
@@ -78,6 +85,8 @@ export class RealmClient implements Workspace {
   /** The last start failed: the next request starts one again, rather than every later one failing as it did. */
   private retry = false;
   private nextId = 1;
+  /** The runs asked for and not yet ended, by execution. */
+  private readonly runs = new Map<string, Run>();
 
   private constructor(options: RealmClientOptions, realm: Promise<Realm>) {
     this.options = options;
@@ -186,9 +195,13 @@ export class RealmClient implements Workspace {
     // The hard limit: kill the realm (7.1). It counts from when the program starts to run, not from
     // when it was asked for: programs run one at a time, and one that waits its turn is not running.
     let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+    const run: Run = { realm: undefined, killed: false, timer: undefined };
+    this.runs.set(request.execution, run);
     const arm = (realm: Realm): void => {
       if (timer !== undefined) return;
       timer = setTimeout(() => realm.link.kill(), request.limits.wallMs + this.options.hardKillGraceMs);
+      run.realm = realm;
+      if (run.killed) this.escalate(run);
     };
     try {
       const reply = await this.request({ kind: 'Exec', request, prelude: this.options.prelude() }, onHostCall, arm, trace === undefined ? none : some(trace));
@@ -208,6 +221,8 @@ export class RealmClient implements Workspace {
       return { end: { kind: 'Killed', detail: cause instanceof Error ? cause.message : 'the workspace realm ended' }, stdout: empty, stderr: empty, value: none, changes: [] };
     } finally {
       clearTimeout(timer);
+      clearTimeout(run.timer);
+      if (this.runs.get(request.execution) === run) this.runs.delete(request.execution);
     }
   }
 
@@ -265,8 +280,28 @@ export class RealmClient implements Workspace {
     this.tellRunning({ kind: 'HostReturn', execution, index, order, result });
   }
 
-  kill(execution: ExecRequest['execution']): void {
+  /**
+   * Asks the realm to end a run. A program that waits its turn ends before it
+   * starts. One that runs and does not hear the kill (the shell and the WASI
+   * tools run synchronously) runs on to its hard limit (7.1), unless the mode
+   * is `EndRealm`, a user's Ctrl+C (32.5): then the realm is killed once the
+   * grace period has passed, as at the hard limit, and programs waiting in it
+   * fail as they do then.
+   */
+  kill(execution: ExecRequest['execution'], mode: KillMode): void {
     this.tellRunning({ kind: 'Kill', execution });
+    const run = this.runs.get(execution);
+    if (run === undefined || run.killed || mode === 'Ask') return;
+    run.killed = true;
+    if (run.realm !== undefined) this.escalate(run);
+  }
+
+  private escalate(run: Run): void {
+    const realm = run.realm;
+    if (realm === undefined || run.timer !== undefined) return;
+    run.timer = setTimeout(() => {
+      if (realm.alive) realm.link.kill();
+    }, this.options.hardKillGraceMs);
   }
 
   /**

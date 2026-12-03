@@ -16,6 +16,7 @@
     "@fwa/tools": "workspace:*",
     "@fwa/self": "workspace:*",
     "@fwa/facts": "workspace:*",
-    "@fwa/python": "workspace:*"
+    "@fwa/python": "workspace:*",
+    "@fwa/workspace-core": "workspace:*"
   }
 }

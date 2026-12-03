@@ -32,6 +32,8 @@ import { IMAGE_MEDIA_TYPES } from '@fwa/core';
 import { boolean, bytes, fields, integer, list, oneOf, optional, string, tagged } from '../combinators/codec.ts';
 import type { Codec } from '../combinators/codec.ts';
 import { signal, signalQuery } from '../otlp/otlp.ts';
+import { terminalAnswer, terminalRequest } from './terminal.ts';
+import type { TerminalAnswer, TerminalRequest } from './terminal.ts';
 import {
   actorId,
   agentEvent,
@@ -70,7 +72,8 @@ import {
  *      what an agent or a workflow is (`Agent`), an agent's layer against its
  *      base (`Layer`), a message to any agent (`SendTo`), a cancel (`Cancel`)
  *      and where the session's signals are kept (`SignalSource`). A page asks
- *      for them only of the server that sent it.
+ *      for them only of the server that sent it; and the user's terminals
+ *      (`Terminal`, 32.5), asked for in the same way.
  */
 export const CLIENT_PROTOCOL_VERSION = 3;
 
@@ -82,6 +85,8 @@ export const MAX_HTTP_BODY_BYTES = 1024 * 1024;
 
 /** The largest message a client may send on a channel, as the largest body over HTTP. */
 export const MAX_CHANNEL_MESSAGE_BYTES = MAX_HTTP_BODY_BYTES;
+
+export * from './terminal.ts';
 
 /** One event of one conversation, of the kind its conversation is. */
 export type ConversationEvent =
@@ -606,7 +611,9 @@ export type ChannelCall =
   | { readonly kind: 'SendTo'; readonly id: number; readonly conversation: string; readonly request: SendRequest }
   /** Stops an agent that runs, or cancels a workflow that runs, with its nodes (32.3). */
   | { readonly kind: 'Cancel'; readonly id: number; readonly conversation: string }
-  | { readonly kind: 'SignalSource'; readonly id: number };
+  | { readonly kind: 'SignalSource'; readonly id: number }
+  /** The user's terminals (32.5). */
+  | { readonly kind: 'Terminal'; readonly id: number; readonly request: TerminalRequest };
 
 export const channelCall: Codec<ChannelCall> = tagged<ChannelCall, 'kind'>('kind', {
   Hello: { token: string },
@@ -635,6 +642,7 @@ export const channelCall: Codec<ChannelCall> = tagged<ChannelCall, 'kind'>('kind
   SendTo: { id: integer, conversation: string, request: sendRequest },
   Cancel: { id: integer, conversation: string },
   SignalSource: { id: integer },
+  Terminal: { id: integer, request: terminalRequest },
 });
 
 /** The answer to one call, of the kind the call asked for. */
@@ -665,7 +673,8 @@ export type ChannelAnswer =
   | { readonly kind: 'Layer'; readonly layer: LayerDiff }
   /** The cancel was sent: the agent or the workflow stops at its next step. */
   | { readonly kind: 'Cancelling' }
-  | { readonly kind: 'SignalSource'; readonly source: SignalSource };
+  | { readonly kind: 'SignalSource'; readonly source: SignalSource }
+  | { readonly kind: 'Terminal'; readonly answer: TerminalAnswer };
 
 export const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>('kind', {
   Session: { info: sessionInfo },
@@ -691,6 +700,7 @@ export const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>
   Layer: { layer: layerDiff },
   Cancelling: {},
   SignalSource: { source: signalSource },
+  Terminal: { answer: terminalAnswer },
 });
 
 /**

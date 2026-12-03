@@ -2,10 +2,32 @@
 // of its views, in the fragment, so that each has a URL of its own and back
 // and forward move between them. `#c=<conversation>&v=<view>`; an address
 // with no view opens the conversation.
+//
+// Turns, Logs, Traces and Metrics are four parts of one tab, Activity, but
+// each keeps its own address, so that a reload, Back and Forward and links
+// made before they were grouped open the same part. `v=activity` opens its
+// first part.
 
 export const VIEWS = ['Conversation', 'Details', 'Graph', 'Files', 'Terminal', 'Turns', 'Logs', 'Traces', 'Metrics'] as const;
 
 export type ViewName = (typeof VIEWS)[number];
+
+/** The parts of the Activity tab, in the order of its tabs. */
+export const ACTIVITY_VIEWS = ['Turns', 'Logs', 'Traces', 'Metrics'] as const;
+
+export type ActivityView = (typeof ACTIVITY_VIEWS)[number];
+
+/** The views that have a tab of their own in the page's first row of tabs. */
+export type TopView = Exclude<ViewName, ActivityView> | 'Activity';
+
+export function isActivityView(view: ViewName): view is ActivityView {
+  return view === 'Turns' || view === 'Logs' || view === 'Traces' || view === 'Metrics';
+}
+
+/** The tab of the first row a view is shown under. */
+export function topView(view: ViewName): TopView {
+  return isActivityView(view) ? 'Activity' : view;
+}
 
 export interface Route {
   readonly conversation: string | undefined;
@@ -32,7 +54,7 @@ export function parseRoute(fragment: string): Route {
     const value = decoded(pair.slice(at + 1));
     if (value === undefined) continue;
     if (key === 'c' && value !== '') conversation = value;
-    if (key === 'v') view = VIEWS.find((name) => name.toLowerCase() === value.toLowerCase()) ?? 'Conversation';
+    if (key === 'v') view = value.toLowerCase() === 'activity' ? ACTIVITY_VIEWS[0] : (VIEWS.find((name) => name.toLowerCase() === value.toLowerCase()) ?? 'Conversation');
   }
   return { conversation, view };
 }

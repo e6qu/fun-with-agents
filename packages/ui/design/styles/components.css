@@ -66,8 +66,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .fwa-button:hover { background: var(--color-hover); }
 .fwa-button:disabled, .fwa-button[aria-disabled="true"] { cursor: not-allowed; border-style: dashed; color: var(--color-text-muted); }
+.fwa-button--danger:hover { background: var(--color-danger-bg); }
 .fwa-button--primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-text-on-accent); font-weight: var(--font-weight-strong); }
-.fwa-button--primary:hover { background: var(--color-accent); text-decoration: underline; }
+.fwa-button--primary:hover { background: var(--color-accent-strong); border-color: var(--color-accent-strong); }
+/* The one main action of a page: a form's only button, a site's first call. */
+.fwa-button--large { min-height: 2.75rem; padding: var(--space-3) var(--space-6); font-size: var(--font-size-md); }
 .fwa-button--danger { color: var(--color-danger); border-color: var(--color-danger); }
 .fwa-button--quiet { border-color: transparent; background: transparent; }
 .fwa-button--quiet:hover { background: var(--color-hover); border-color: var(--color-border-strong); }
@@ -80,12 +83,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
   color: var(--color-accent);
   text-decoration: underline;
   text-align: left;
-  font-family: var(--font-mono);
-  font-size: 0.9em;
+  font: inherit;
   overflow-wrap: anywhere;
 }
+/* What a reader would copy: an id, a path, a command. Set in mono, wherever it is. */
+.fwa-id { font-family: var(--font-mono); font-size: 0.92em; overflow-wrap: anywhere; }
 .fwa-button--link:hover { background: none; text-decoration-thickness: 2px; }
-.fwa-button--icon { padding: 0; width: var(--target-min); height: var(--target-min); font-size: var(--font-size-lg); }
+.fwa-button--icon { padding: var(--space-2); min-width: max(var(--target-min), 2.25rem); min-height: max(var(--target-min), 2.25rem); }
+/* A button that cannot be used now looks it, whatever its kind: dashed and muted. */
+.fwa-button--primary:is(:disabled, [aria-disabled="true"]), .fwa-button--danger:is(:disabled, [aria-disabled="true"]) { background: var(--color-surface); border-color: var(--color-border-strong); color: var(--color-text-muted); font-weight: var(--font-weight-regular); text-decoration: none; }
 
 /* --- badges and tags ------------------------------------------------------------------------------------- */
 
@@ -119,32 +125,38 @@ button, input, select, textarea { font: inherit; color: inherit; }
   white-space: nowrap;
 }
 
-/* --- the theme toggle ------------------------------------------------------------------------------------ */
+/* --- icons and tooltips -------------------------------------------------------------------------------- */
 
-.fwa-theme-toggle { display: inline-flex; align-items: center; gap: var(--space-1); border: 0; margin: 0; padding: 0; font-size: var(--font-size-sm); }
-.fwa-theme-toggle-legend { float: left; margin-right: var(--space-3); padding: 0; color: var(--color-text-muted); }
-.fwa-theme-toggle-option { position: relative; display: inline-flex; }
-.fwa-theme-toggle-option input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
-.fwa-theme-toggle-option label {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--target-min);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  cursor: pointer;
+.fwa-icon { flex: none; width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+/* A tooltip is shown in the top layer and placed by its script, beside its control and never over it. */
+.fwa-tooltip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  max-width: min(20rem, calc(100vw - 1rem));
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-tooltip-bg);
+  border-radius: var(--radius-sm);
+  background: var(--color-tooltip-bg);
+  color: var(--color-tooltip-text);
+  font: var(--font-weight-regular) var(--font-size-sm) / var(--line-height-tight) var(--font-sans);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-shadow: var(--elevation-2);
+  cursor: default;
 }
-.fwa-theme-toggle-option input:checked + label { background: var(--color-selected); color: var(--color-accent); font-weight: var(--font-weight-strong); border-color: var(--color-accent); }
-.fwa-theme-toggle-option input:focus-visible + label { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
 
 /* --- tabs ------------------------------------------------------------------------------------------------ */
 
-.fwa-tablist { display: flex; flex-wrap: wrap; gap: var(--space-2); border-bottom: 1px solid var(--color-border); }
+/* One row that scrolls sideways when the tabs do not fit; the focused tab is scrolled into view by the browser. */
+.fwa-tablist { display: flex; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; gap: var(--space-2); border-bottom: 1px solid var(--color-border); }
+.fwa-tablist [role="tab"] { flex: none; white-space: nowrap; }
 .fwa-tab, .fwa-tablist [role="tab"] {
   min-height: var(--target-min);
   padding: var(--space-2) var(--space-4);
   border: 0;
-  border-bottom: 3px solid transparent;
+  border-bottom: var(--tab-indicator) solid transparent;
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   background: none;
   color: var(--color-text-muted);
@@ -194,8 +206,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* A ring of its own, so that no state's colour hides the focus (WCAG 2.4.7). */
 .fwa-graph-focus { fill: none; stroke: none; }
 .fwa-graph-node:focus-visible .fwa-graph-focus { stroke: var(--color-focus); stroke-width: 3; }
-.fwa-graph-title { font: var(--font-weight-strong) 12px var(--font-mono); fill: var(--color-text); }
-.fwa-graph-subtitle { font: 11px var(--font-sans); fill: var(--color-text-muted); }
+.fwa-graph-title { font: var(--font-weight-strong) var(--font-size-graph) var(--font-mono); fill: var(--color-text); }
+.fwa-graph-subtitle { font: calc(var(--font-size-graph) - 1px) var(--font-sans); fill: var(--color-text-muted); }
 .fwa-graph-edge { stroke-width: 1.5; cursor: pointer; }
 .fwa-graph-edge:hover { stroke-width: 3; }
 .fwa-graph-arrowhead { fill: var(--color-edge-structural); }
@@ -208,7 +220,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-graph-links { margin-top: var(--space-4); font-size: var(--font-size-sm); }
 .fwa-graph-links summary { cursor: pointer; min-height: var(--target-min); color: var(--color-text-muted); }
 .fwa-graph-link-list { list-style: none; margin: var(--space-3) 0 0; padding: 0; display: grid; gap: var(--space-2); }
-.fwa-graph-link-list li { display: flex; align-items: baseline; gap: var(--space-3); }
+.fwa-graph-link-list li { display: flex; align-items: center; gap: var(--space-3); }
+/* A list of links one above another: each is a whole target's height, not a line's (WCAG 2.5.8). */
+.fwa-graph-link-list button { min-height: var(--target-min); text-align: start; }
 .fwa-graph-swatch { width: 1.4rem; height: 0; border-top: 2px solid currentColor; flex: none; align-self: center; }
 .fwa-edge-mail.fwa-graph-swatch { border-top-style: dashed; }
 .fwa-edge-workspace.fwa-graph-swatch, .fwa-edge-lineage.fwa-graph-swatch { border-top-style: dotted; }
@@ -280,7 +294,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-table th, .fwa-table td { text-align: left; padding: var(--space-2) var(--space-3) var(--space-2) 0; border-bottom: 1px solid var(--color-border); vertical-align: top; }
 .fwa-table thead th { color: var(--color-text-muted); font-weight: var(--font-weight-strong); }
 .fwa-table tbody th { font-weight: var(--font-weight-regular); }
-.fwa-table .fwa-numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.fwa-table .fwa-numeric { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Headers and numbers are kept whole; a table wider than its place scrolls in its box (tableScroller). */
+.fwa-table thead th, .fwa-table .fwa-button { white-space: nowrap; }
+.fwa-table-scroll { max-width: 100%; overflow-x: auto; }
+.fwa-table-scroll:focus-visible { outline-offset: calc(-1 * var(--focus-width)); }
 
 /* --- form fields ----------------------------------------------------------------------------------------- */
 
@@ -311,6 +329,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.fwa-code--terminal { color-scheme: dark; background: var(--color-term-bg); color: var(--color-term-text); }
+.fwa-code--terminal :focus-visible, .fwa-code--terminal:focus-visible { outline-color: var(--color-term-focus); }
 .fwa-diff {
   margin-top: var(--space-3);
   max-height: 22rem;
@@ -344,6 +364,39 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-terminal-end--danger { color: var(--color-term-danger); }
 .fwa-terminal-end--warning { color: var(--color-term-warning); }
 .fwa-terminal-empty { margin: 0; color: var(--color-term-muted); }
+
+/* The terminals a reader types into (DESIGN 32.5): tabs beside "New terminal", and under each log a prompt line. */
+.fwa-terminal-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-3); }
+.fwa-terminal-bar .fwa-terminal-tabs { flex: 1 1 20rem; }
+.fwa-terminal-why { flex-basis: 100%; margin: 0; color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.fwa-terminal-why:empty, .fwa-terminal-problem:empty { display: none; }
+.fwa-terminal-problem { margin: 0 0 var(--space-3); color: var(--color-danger); font-size: var(--font-size-sm); }
+.fwa-terminal-tools { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-2); }
+.fwa-terminal-rename { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); }
+.fwa-terminal-rename[hidden] { display: none; }
+.fwa-terminal-rename .fwa-input { width: auto; flex: 0 1 16rem; }
+.fwa-terminal-about { margin: 0 0 var(--space-3); max-width: 60rem; color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.fwa-terminal-panel { max-width: 60rem; }
+.fwa-terminal-panel .fwa-terminal { max-height: 28rem; overflow: auto; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.fwa-terminal-line {
+  color-scheme: dark;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-5) var(--space-3);
+  border-top: 1px solid var(--color-term-border);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  background: var(--color-term-bg);
+  color: var(--color-term-text);
+  font: var(--font-size-sm) / var(--line-height-code) var(--font-mono);
+}
+.fwa-terminal-line :focus-visible { outline-color: var(--color-term-focus); }
+.fwa-terminal-input { flex: 1 1 12rem; min-width: 0; padding: var(--space-1) 0; border: 0; background: transparent; color: var(--color-term-text); font: inherit; }
+.fwa-terminal-input:focus-visible { outline: var(--focus-width) solid var(--color-term-focus); outline-offset: 2px; }
+.fwa-terminal-stop.fwa-button { color: var(--color-term-warning); border-color: var(--color-term-border); background: transparent; }
+.fwa-terminal-state { flex-basis: 100%; color: var(--color-term-muted); font-size: var(--font-size-xs); }
+.fwa-terminal-state:empty { display: none; }
 
 /* --- the breadcrumb, the combobox, the waterfall, the metric table and the meter (32.3) ------------------- */
 
@@ -382,13 +435,102 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-waterfall-bar, .fwa-metric-bar { display: block; block-size: 100%; border-radius: var(--radius-sm); background: var(--color-accent); transition: inline-size var(--motion-normal) var(--motion-ease); }
 .fwa-waterfall-bar.fwa-tone-success { background: var(--color-success); }
 .fwa-waterfall-bar.fwa-tone-danger { background: var(--color-danger); }
-.fwa-waterfall-bar.fwa-tone-neutral { background: var(--color-border-strong); }
+/* Healthy spans are neutral, so that the one that failed is the one in colour. */
+.fwa-waterfall-bar.fwa-tone-neutral { background: var(--color-text-muted); }
+.fwa-waterfall-axis { display: flex; justify-content: space-between; gap: var(--space-3); color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { .fwa-waterfall-bar, .fwa-metric-bar { transition: none; } }
+
+.fwa-metric-table tbody tr:not(.fwa-metric-group-start) > * { border-top: 0; }
+.fwa-metric-table tbody tr.fwa-metric-group-start:not(:first-child) > * { border-top: 1px solid var(--color-border-strong); }
 
 .fwa-usage { display: grid; grid-template-columns: minmax(5rem, auto) minmax(6rem, 1fr); gap: var(--space-2) var(--space-3); align-items: center; }
 .fwa-usage-label { font-weight: var(--font-weight-strong); font-size: var(--font-size-sm); }
-.fwa-meter { inline-size: 100%; block-size: 1rem; }
+.fwa-meter { inline-size: 100%; block-size: 1rem; appearance: none; background: var(--color-surface-sunken); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); }
+/* The fill in the system's colours, not the browser's: accent while there is room, warning near the limit, danger at it. */
+.fwa-meter::-webkit-meter-bar { background: var(--color-surface-sunken); border: 0; border-radius: var(--radius-sm); block-size: 100%; }
+.fwa-meter::-webkit-meter-optimum-value { background: var(--color-accent); border-radius: var(--radius-sm); }
+.fwa-meter::-webkit-meter-suboptimum-value { background: var(--color-warning); border-radius: var(--radius-sm); }
+.fwa-meter::-webkit-meter-even-less-good-value { background: var(--color-danger); border-radius: var(--radius-sm); }
+.fwa-meter::-moz-meter-bar { background: var(--color-accent); border-radius: var(--radius-sm); }
+.fwa-meter:-moz-meter-sub-optimum::-moz-meter-bar { background: var(--color-warning); }
+.fwa-meter:-moz-meter-sub-sub-optimum::-moz-meter-bar { background: var(--color-danger); }
 .fwa-usage-text { grid-column: 1 / -1; color: var(--color-text-muted); font-size: var(--font-size-sm); }
+
+/* --- a conversation: messages, prose, tool cards and the turn divider -------------------------------------- */
+
+.fwa-message { margin: 0; }
+/* The reader's own message is raised; the agent's prose is plain, at body size. */
+.fwa-message--user { background: var(--color-surface-raised); border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); padding: var(--space-3) var(--space-4); box-shadow: var(--elevation-1); }
+
+/* Markdown drawn as elements (the web client's markdown renderer). */
+.fwa-prose { overflow-wrap: anywhere; line-height: var(--line-height); }
+.fwa-prose > :first-child { margin-top: 0; }
+.fwa-prose > :last-child { margin-bottom: 0; }
+.fwa-prose p { margin: 0 0 var(--space-3); white-space: pre-wrap; }
+.fwa-prose :is(h4, h5, h6) { margin: var(--space-5) 0 var(--space-2); line-height: var(--line-height-tight); font-weight: var(--font-weight-strong); }
+/* The agent's headings sit under the message's own (h3): its first two levels are h4, the next two h5, the rest h6. */
+.fwa-prose h4 { font-size: var(--font-size-lg); }
+.fwa-prose :is(h5, h6) { font-size: var(--font-size-md); }
+.fwa-prose :is(ul, ol) { margin: 0 0 var(--space-3); padding-inline-start: var(--space-6); }
+.fwa-prose li { white-space: pre-wrap; }
+.fwa-prose li + li { margin-top: var(--space-1); }
+.fwa-prose :not(pre) > code { font-family: var(--font-mono); font-size: 0.9em; padding: 0 var(--space-1); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.fwa-prose a { color: var(--color-accent); }
+.fwa-prose .fwa-code { margin: 0 0 var(--space-3); }
+
+.fwa-card { border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-surface); padding: var(--space-1) var(--space-4); }
+.fwa-card--code { margin-inline-start: var(--space-6); }
+.fwa-card--system { background: var(--color-surface-sunken); }
+.fwa-card-summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-height: var(--target-min); padding: var(--space-1) 0; cursor: pointer; list-style: none; }
+.fwa-card-summary::-webkit-details-marker { display: none; }
+.fwa-card-summary > .fwa-icon { width: 1rem; height: 1rem; color: var(--color-text-muted); transition: transform var(--motion-fast) var(--motion-ease); }
+.fwa-card[open] > .fwa-card-summary > .fwa-icon { transform: rotate(90deg); }
+.fwa-card-title { flex: 1 1 12rem; font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+.fwa-card > :not(summary) { margin-bottom: var(--space-3); }
+.fwa-card-note { margin: 0 0 var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+
+/* A turn's divider: a rule with the turn's housekeeping in it. */
+.fwa-divider { display: flex; align-items: center; gap: var(--space-3); margin: var(--space-5) 0 var(--space-3); color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.fwa-divider::before, .fwa-divider::after { content: ""; flex: 1 1 auto; border-top: 1px solid var(--color-border); }
+.fwa-divider::before { flex: 0 0 var(--space-5); }
+
+/* --- the notice and the empty state ----------------------------------------------------------------------- */
+
+.fwa-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid transparent;
+  border-inline-start-width: 4px;
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  font-size: var(--font-size-sm);
+}
+.fwa-notice > .fwa-icon { flex: none; width: 1.25rem; height: 1.25rem; margin-top: 0.05rem; }
+.fwa-notice-body { flex: 1 1 auto; min-width: 0; }
+.fwa-notice-text { margin: 0; overflow-wrap: anywhere; }
+.fwa-notice-more { margin-top: var(--space-2); color: var(--color-text-muted); }
+.fwa-notice-more summary { cursor: pointer; min-height: var(--target-min); }
+.fwa-notice-more p { margin: var(--space-2) 0 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.fwa-notice > .fwa-button { flex: none; align-self: center; }
+.fwa-notice--info { background: var(--color-surface-sunken); border-color: var(--color-border-strong); }
+.fwa-notice--info > .fwa-icon { color: var(--color-info); }
+.fwa-notice--warning { background: var(--color-warning-bg); border-color: var(--color-warning); }
+.fwa-notice--warning > .fwa-icon { color: var(--color-warning); }
+.fwa-notice--error { background: var(--color-danger-bg); border-color: var(--color-danger); }
+.fwa-notice--error > .fwa-icon { color: var(--color-danger); }
+@media (max-width: 40rem) {
+  /* Narrow, the action goes under the text it answers, lined up with it, and the icon keeps its place beside the text. */
+  .fwa-notice { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); }
+  .fwa-notice > .fwa-button { grid-column: 2; justify-self: start; }
+}
+
+.fwa-empty { display: grid; justify-items: start; gap: var(--space-2); max-width: 36rem; margin: var(--space-7) auto; padding: var(--space-5) var(--space-6); border: 1px dashed var(--color-border-strong); border-radius: var(--radius-lg); color: var(--color-text); }
+.fwa-empty p { margin: 0; }
+.fwa-empty-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-strong); }
+.fwa-empty-body { color: var(--color-text-muted); }
+.fwa-empty > .fwa-button { margin-top: var(--space-3); }
 
 /* --- forced colours (Windows high contrast) -------------------------------------------------------------- */
 
@@ -396,12 +538,22 @@ button, input, select, textarea { font: inherit; color: inherit; }
   /* A dot's colour is the status: kept, with its words beside it. */
   .fwa-badge-dot { forced-color-adjust: none; border: 1px solid CanvasText; }
   .fwa-tree-item[aria-selected="true"] > .fwa-tree-row,
-  .fwa-tablist [role="tab"][aria-selected="true"],
-  .fwa-theme-toggle-option input:checked + label { border: 2px solid Highlight; }
+  .fwa-tablist [role="tab"][aria-selected="true"] { border: 2px solid Highlight; }
+  .fwa-tooltip { border-color: CanvasText; }
   .fwa-graph-box { stroke: CanvasText; }
   .fwa-graph-node:focus-visible .fwa-graph-focus { stroke: Highlight; }
   .fwa-split-separator { background: CanvasText; }
   .fwa-combobox-option[aria-selected="true"] { border-inline-start-color: Highlight; outline: 2px solid Highlight; }
   .fwa-waterfall-bar, .fwa-metric-bar { forced-color-adjust: none; background: CanvasText; }
   .fwa-waterfall-track, .fwa-metric-track { border: 1px solid CanvasText; }
+  .fwa-notice, .fwa-card, .fwa-message--user { border-color: CanvasText; }
+}
+
+/* --- touch: a finger needs more than the pointer's 24 px (WCAG 2.5.5, --target-touch) -------------------- */
+
+@media (pointer: coarse) {
+  .fwa-button:not(.fwa-button--link), .fwa-card-summary, .fwa-tablist [role="tab"], .fwa-input, .fwa-select, .fwa-tree-row, .fwa-breadcrumb-link, .fwa-combobox-option, summary, .fwa-graph-links summary {
+    min-height: var(--target-touch);
+  }
+  .fwa-button--icon { min-width: var(--target-touch); }
 }

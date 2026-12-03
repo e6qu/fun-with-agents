@@ -181,8 +181,8 @@ export async function buildStaticDemo(options: StaticBuildOptions): Promise<numb
   if (!Number.isSafeInteger(options.storedWorkspaceBytes) || options.storedWorkspaceBytes <= 0) throw new Error(`the stored workspace's limit is a whole number of bytes above 0, not ${options.storedWorkspaceBytes}`);
   const [page, keyAgent, scriptedAgent, frame, realm] = await Promise.all([
     bundle(web('demo/demo-page.ts'), 'Module'),
-    bundle(web('demo/key-agent.ts'), 'Module'),
-    bundle(web('demo/scripted-agent.ts'), 'Module'),
+    bundle(web('demo/key-agent.ts'), 'Classic'),
+    bundle(web('demo/scripted-agent.ts'), 'Classic'),
     bundle(web('page/frame.ts'), 'Classic'),
     bundle(web('realm-worker.ts'), 'Classic'),
   ]);

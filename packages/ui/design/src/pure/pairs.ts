@@ -37,6 +37,9 @@ export const PAIRS: readonly Pair[] = [
   ...every('text', ['--color-text', '--color-text-muted'], ['--color-diff-added', '--color-diff-removed']),
   // A primary button.
   { foreground: '--color-text-on-accent', background: '--color-accent', kind: 'text' },
+  { foreground: '--color-text-on-accent', background: '--color-accent-strong', kind: 'text' },
+  // A tooltip.
+  { foreground: '--color-tooltip-text', background: '--color-tooltip-bg', kind: 'text' },
   // The terminal.
   ...every('text', ['--color-term-text', '--color-term-muted', '--color-term-prompt', '--color-term-success', '--color-term-danger', '--color-term-warning'], ['--color-term-bg']),
   // The bounds of controls, focus rings and selection marks against what is around them.

@@ -121,6 +121,9 @@ importers:
       '@fwa/tools':
         specifier: workspace:*
         version: link:../tools
+      '@fwa/workspace-core':
+        specifier: workspace:*
+        version: link:../../sandbox/workspace-core
 
   packages/agent/self:
     dependencies:

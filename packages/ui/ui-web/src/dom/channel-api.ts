@@ -183,6 +183,8 @@ export class ChannelApi implements ClientApi {
 
   readonly signalSource = async (): Promise<client.SignalSource> => (await this.ask('SignalSource', (id) => ({ kind: 'SignalSource', id }))).source;
 
+  readonly terminal = async (request: client.TerminalRequest): Promise<client.TerminalAnswer> => (await this.ask('Terminal', (id) => ({ kind: 'Terminal', id, request }))).answer;
+
   readonly follow = async (conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> => {
     if (signal.aborted) return { kind: 'Aborted' };
     let connection: Connection;

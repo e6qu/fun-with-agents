@@ -90,6 +90,7 @@ import type { ImproveHost } from '../improve/tools.ts';
 import type { ActorBinding } from './runner.ts';
 import { Project } from '../project/project.ts';
 import { ownChanges } from '../project/own-diff.ts';
+import { Terminals } from '../terminal/terminals.ts';
 
 export type SessionNotice =
   | { readonly kind: 'Event'; readonly actor: ActorId; readonly event: AgentEvent }
@@ -268,6 +269,8 @@ export class Session {
   readonly project: Project;
   /** Settles once a workspace move that a crash cut short is finished; at once when there was none. */
   private recovered: Promise<void> = Promise.resolve();
+  /** The user's terminals (32.5), made the first time a client asks for them. */
+  private userTerminals: Promise<Terminals> | undefined;
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
@@ -1084,6 +1087,32 @@ export class Session {
     }
   }
 
+  /**
+   * The user's terminals (32.5, D58): the realm's shell in the main agent's
+   * layer, with the root role's program access and the program limits. They
+   * are made on first use. Their module is imported as the session's others
+   * are: the browser's agent is one bundled script, where loading it later
+   * kept nothing out of the script and made the bundler wrap every module it
+   * shares with the session, which cost the Worker more heap than the module
+   * itself. Nothing here is reachable from a tool or a model.
+   */
+  terminals(): Promise<Terminals> {
+    this.userTerminals ??= Promise.resolve().then(
+      () =>
+        new Terminals({
+          store: this.deps.store,
+          workspace: this.deps.workspace,
+          now: () => this.deps.timers.now(),
+          refusal: this.deps.config.userShell === 'on' ? none : some('the session\'s configuration sets "userShell" to "off"'),
+          place: () => {
+            const main = this.agent(MAIN_AGENT);
+            return { layer: main.runner.state.layer, workingDirectory: main.parameters.workingDirectory, limits: main.parameters.processLimits, access: programAccess(main.parameters) };
+          },
+        }),
+    );
+    return this.userTerminals;
+  }
+
   // --- bindings ---------------------------------------------------------------------
 
   private agent(actor: ActorId): { readonly runner: ActorRunner<AgentState, AgentMessage, AgentEvent>; readonly parameters: AgentParameters } {
@@ -1317,7 +1346,7 @@ export class Session {
             workspace.hostReturn(op.execution, op.index, op.order, op.result);
             return;
           case 'Kill':
-            workspace.kill(op.execution);
+            workspace.kill(op.execution, 'Ask');
             return;
         }
         return;
@@ -1598,7 +1627,7 @@ export class Session {
     const signal = call.signal;
     // A signal that has already fired does not fire again for a listener added now.
     if (signal.aborted) return { kind: 'Abandoned' };
-    signal.addEventListener('abort', () => workspace.kill(execution), { once: true });
+    signal.addEventListener('abort', () => workspace.kill(execution, 'Ask'), { once: true });
     const result = await workspace.exec(
       {
         execution,
@@ -1610,7 +1639,7 @@ export class Session {
         access: programAccess(parameters),
       },
       // An indexer has no tools. One that asks for a tool is not the indexer.
-      () => workspace.kill(execution),
+      () => workspace.kill(execution, 'Ask'),
       ...traceArgument(this.deps.traces.get(call.effect)),
     );
     if (signal.aborted) return { kind: 'Abandoned' };
@@ -1631,7 +1660,7 @@ export class Session {
     if (!ExecutionId.is(execution)) throw new Error(`cannot form an execution id from "${execution}"`);
     const signal = call.signal;
     if (signal.aborted) return { kind: 'Abandoned' };
-    signal.addEventListener('abort', () => workspace.kill(execution), { once: true });
+    signal.addEventListener('abort', () => workspace.kill(execution, 'Ask'), { once: true });
     const limits = config.typecheck;
     const trace = this.deps.traces.get(call.effect);
     const result = await workspace.exec(
@@ -1645,7 +1674,7 @@ export class Session {
         access: programAccess(parameters),
       },
       // The checker has no tools. One that asks for a tool is not the checker.
-      () => workspace.kill(execution),
+      () => workspace.kill(execution, 'Ask'),
       ...traceArgument(trace),
     );
     if (signal.aborted) return { kind: 'Abandoned' };

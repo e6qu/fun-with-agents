@@ -63,9 +63,10 @@ New chunks written for a one-line edit in mid-file:
 |---|---|
 | The command line `fwa` (`host-node/src/cli/cli.ts`, `fwa help`) | `run`, `chat`, `log`, `record`, `records`, `decisions`, `serve`, `relay`, `sandbox`, `import`, `diff`, `export`, `turns`, `rewind`, `policy`, `logs`, `traces`, `metrics`, `sessions`, `rpc`, `acp`, `mcp serve`, `egress serve` |
 | Server mode and the web client (21.4): client protocol v3 over HTTP and a WebSocket at `/v3/channel`. Node and Deno | At most sixteen connections wait for their token; one more is closed with 1013. The views of 32.3 are as DESIGN 32.3 "As built" says |
-| The design system (32.1, 32.2, UI1 to UI3, D57) | `pnpm run test:a11y` runs axe-core on every story and view in both schemes, and keyboard tests, in Chromium (CI `a11y`). No screen reader was used |
+| The user's terminals (32.5, D58): tabs in the Terminal view running the sandbox's shell, `userShell` required. Node, Deno and Chromium | `evals/test/server-terminal.test.ts` (Node and Deno): a run, the refusal, the program limits, Ctrl+C, the log after a restart, and the agent's write refused after the user changed the file (PJ5). `host-node/test/realm-kill.test.ts`, `codec/test/terminal.test.ts`, `ui-web/test/terminals.test.ts`. In Chromium, `evals/test-browser/web-client-terminals.test.ts` and `host-browser/test-browser/demo-terminals.test.ts`; axe, the keyboard and the announcements in `test-a11y/web-client-terminals.test.ts` and `host-browser/test-a11y/demo-terminals.test.ts` |
+| The design system (32.1, 32.2, UI1 to UI3, D57) | Notice, empty state, tool card, chat items and the token scales each have a story. `pnpm run test:a11y` runs axe-core on every story and view in both schemes, at 1280 and 320 pixels with a tooltip, the phone's panel, dialogs and each tab open; keyboard tests; and scripted checks of target size, the focus ring's contrast, text spacing and text at 200%, in Chromium (CI `a11y`). No screen reader or real phone was used |
 | The site (32.4): `pnpm run storybook:build`, `demo:build`, `site:build` write `build/site` | `site/test/site.test.ts` checks every link and anchor, and every relative link in the repository's Markdown; `test-a11y/site.test.ts` runs axe at two widths and crosses the pages by keyboard. `pages.yml` deploys from `main` |
-| The demo (32.4) at `/demo`: the browser host as static files (`host-browser/src/node/static-build.ts`), a scripted demo agent or Claude or OpenAI with the visitor's key | `test-browser/demo.test.ts` serves it under `/fun-with-agents/demo/` with no header: scripted and keyed turns against a stand-in `api.anthropic.com`, a reload, the `anthropic-workspace-id` header, a clear. `test-a11y/demo.test.ts` checks the chooser, button and dialog ([departures](#browser-host)) |
+| The demo (32.4) at `/demo`: the browser host as static files (`host-browser/src/node/static-build.ts`), a scripted demo agent or Claude or OpenAI with the visitor's key | `test-browser/demo.test.ts` serves it under `/fun-with-agents/demo/` with no header: scripted and keyed turns against a stand-in `api.anthropic.com`, a reload, the `anthropic-workspace-id` header, a clear, and a turn at 390 pixels. `test-a11y/demo.test.ts` checks the chooser (its top in reach at 1440 and 390 pixels), the buttons and the dialog ([departures](#browser-host)) |
 | `fwa mcp serve --config --role --dir [--project <dir>]` (29.3, I3): one role's tools over MCP on stdio, revision 2026-07-28 and the `initialize` of the three before it. Node | `test-node/cli-mcp.test.ts` (with containment), `test/mcp-stdio-server.test.ts` (Node and Deno), `ext/test/mcp.test.ts`. Works in a named sandbox |
 | `fwa egress serve` (29.4, I5): a loopback proxy for `POST /anthropic/v1/messages` and `/openai/v1/responses` under the role's rules, hooks, budgets and key, with a ledger a restart continues. Node | `egress/test/edge.test.ts`, `egress/test/output-limit.test.ts`, `test-node/cli-egress.test.ts` |
 | `examples/interop/` for pi, Claude Code, opencode, Qwen Code and Codex CLI ([INTEROP.md](INTEROP.md)) | On 2026-12-03 `try.sh` passed with Claude Code 2.1.335, pi 1.7.0 (both routes), opencode 1.19.6, Qwen Code 0.29.3 and Codex CLI 0.173.0, each importing its project through `--project` and exporting it back. Codex used the OpenAI route with no shim: the proxy inserted `max_output_tokens`. Fake vendors only |
@@ -207,7 +208,7 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
 | M2 | Node and Chromium: QuickJS, Pyodide, limits, code mode with replay, hooks, snapshots and rewind, the shell, `install` of numpy. WASI tools and wheels with shared libraries on Node, Deno and Chromium. Cloudflare (local): compiled packages bundled at build (7.2), numpy installed and used; platform limits untested |
 | M3 | Node: both compaction modes, offload, memory, injected fact queries (F7), the fact graph, the two indexers, the system graph (F8). **Not done:** prompt-cache measurements. The with/without-facts comparison exists as two arms, run with scripted replies only |
 | M4 | Node, scripted: subagents, mail, briefs, tiers, write scopes, acceptance and output-shape checks, workflows. A three-stage workflow with a parallel middle completes; invalid graphs, incomplete briefs and overlapping write scopes are refused at parse; a workflow killed at each of twelve points finishes with every node run once. **Not done:** a judge on a real model; MA16's comparison exists as three arms, run with scripted replies only |
-| M5 | Node: server, client protocol, web client, CLI; the exit criterion is a test (every conversation and link read through the protocol after a workflow). Terminal and file tree driven in Chromium (`evals/test-browser/web-client.test.ts`); the WebSocket against a real server (`evals/test/server-channel.test.ts`). Deno: the agent and its confined realm through the launcher, `pnpm run test:deno`. Cloudflare (local workerd, outside the tested scope): end-to-end tests pass. **Not done:** a deployment; a user-run command (the design has none) |
+| M5 | Node: server, client protocol, web client, CLI; the exit criterion is a test (every conversation and link read through the protocol after a workflow). Terminal and file tree driven in Chromium (`evals/test-browser/web-client.test.ts`); the WebSocket against a real server (`evals/test/server-channel.test.ts`). Deno: the agent and its confined realm through the launcher, `pnpm run test:deno`. Cloudflare (local workerd, outside the tested scope): end-to-end tests pass. **Not done:** a deployment |
 | M6 | Node: MCP servers, skills, wasm plugins, runtime extensions. Exit criterion tested: a wasm tool not written here runs sandboxed on its declared paths, and a crash or a module that will not stop is a failed call (`evals/test/extensions.test.ts`). No real MCP server was called |
 | M7 | WASI tools: two shipped from one recipe ([departures](#wasi-tools)). Conformance: every port but Egress, Transport and the PackageInstaller, on Node, Deno and Chromium. wasmtime: a spike that holds. Security review done ([open items](#review)). The exit criterion holds for Node, Deno and Chromium; wasmtime for the workspace suite only; Cloudflare only through its own tests and the BlockStore suite. Firefox and Safari not run |
 | M8 | Node (flow tests also on Deno), scripted, with a stand-in repository host: records, modes, proposals, self-review, the protected-path check. Exit criterion tested: a seeded fault is recorded and a pull request reviewed by four reviewers opened; a seeded change to the evaluator ends the proposal. `GitHubActions` tested against a stand-in Actions API; `Local` end to end. `run_tests` runs the pure packages' suites in the sandbox (219 of 220). **Not done:** a live model; a real repository host or Actions run (`evaluate.yml` has never run); the repository's suites in `/self` |
@@ -310,8 +311,27 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
 
 ### Server, client protocol and web client
 
-- **The terminal is a view; a user cannot run a command.** The core's messages (8.2) are closed and
-  A2 gives users messages only. A user asks the agent.
+- **The Terminal view has the agent's runs and the user's terminals (32.5, D58).** A user's command
+  is no message to the agent: the core's messages (8.2) stay closed and A2 holds. The runs are in a
+  log of their own, `terminals`, read by no model and no `self` tool.
+- **A terminal's output appears when its command ends**, as the agent's runs do; nothing streams.
+  The page asks the server to `Wait` for each running command and then reads the log again, a
+  page of 100 events at a time. At most 16 terminals are open at once, a command is at most 16 KiB
+  and a name at most 64 characters.
+- **Ctrl+C of a command the shell cannot hear ends the realm** after `processKillGraceMs`, as the
+  hard limit does (32.5). The port's `kill` takes a mode: `EndRealm` for a terminal's stop, `Ask`
+  for the agent's kills, which leave such a program to its hard limit as before. The next program
+  starts a new realm. `host-node/test/realm-kill.test.ts` checks both modes, and that the agent is
+  then held to its paths and protected files as before.
+- **The terminals' view is loaded on first use** in the page
+  (`ui-web/src/dom/views/user-terminals.ts`), so the page's first load does not grow. The session
+  imports its terminals' module as any other and makes them on first use (`Session.terminals()`):
+  in the agent's one-file Worker script a later `import()` kept nothing out and cost more heap.
+- **Hosts.** The Node and Deno servers, the browser host and the demo serve the terminals over the
+  same calls and token as every other. Cloudflare answers the `Terminal` call on its socket as any
+  call, but serves no web client, and no test runs a terminal there. wasmtime serves no client.
+  With `"userShell": "off"` the session answers with the reason, and "New terminal" is disabled
+  with it beside the button.
 - **A run's output appears when the run ends**; nothing streams. The log records whether a run
   exited 0; any other ending is the first line of the output as the model saw it, shown as recorded.
 - **The file tree is read, not followed**: when the tab opens and on Refresh, a directory at a time,
@@ -327,6 +347,26 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
 - **The server's settings are required command-line options**, not configuration.
 - **Type removal for the web client uses `node:module`'s `stripTypeScriptTypes`**, experimental on
   Node 26, which warns once.
+- **Turns, Logs, Traces and Metrics are parts of one Activity tab** (32.3), each with the address
+  it had, so earlier links still work.
+- **The agent's replies are not read out as they come**; the start of a turn and how it ended are,
+  and failures. The replies are in the conversation.
+- **Some buttons keep their text** rather than an icon, where an icon would not say enough: the
+  dialogs' actions, the gates' submit buttons, "Forget stored keys", the Turns view's "Show diff" and
+  "Rewind to this turn…", and agent ids shown as links.
+- **Touch targets of 44 pixels** apply to buttons, tabs, fields, tree rows and summaries under a
+  coarse pointer; link-style buttons inside a sentence keep the size of the text (WCAG 2.5.8's
+  inline exception). One alone in a row of an agent's details takes 24 pixels.
+- **The agent's replies are Markdown drawn as prose** (32.1): headings, lists, emphasis, code and
+  http or https links only, built from text nodes. Tables, images and HTML are shown as the text
+  they are. `ui-web/test/markdown.test.ts`; in Chromium, `evals/test-browser/web-client.test.ts`
+  and the last test of `evals/test-a11y/web-client.test.ts`.
+- **A turn the model provider failed says so in an error notice**, with the provider's words under
+  "Details" and a "Send again" that puts the message back in the composer without sending it.
+- **The Turns view says whether a turn was kept or undone**, not how it ended: the turn summary
+  does not record its outcome, so a failed turn shows as kept until a rewind goes past it.
+- **A lost connection is shown in the muted status colour**, not the warning colour, as a passing
+  state; its close code is not shown.
 
 ### Agents, delegation and workflows
 
@@ -681,13 +721,17 @@ four-core machine. No budget is exceeded.
 | Recovery, browser (Chromium) | 0.76 s scaled | 1 s |
 | Startup heap, Node | 19.63 MiB, 90% of the limit | baseline 20.72 MiB + 5% |
 | Startup heap, Deno | 13.26 MiB, 88% | baseline 14.38 MiB + 5% |
-| Startup heap, browser agent Worker | 3.85 MiB (4,033,900 bytes, with the demo), 98% | baseline 3.75 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
+| Startup heap, browser agent Worker | 3.62 MiB, 92% | baseline 3.75 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
 | Workspace code on Cloudflare | 9.29 MB gzipped, numpy included | 10 MB |
 | Agent Durable Object steady heap | Not measured: local workerd reports no isolate heap | 64 MB |
 | Workspace isolate heap | Not measured, the same | 112 MB |
 
-- **The browser Worker's heap is at 98% of its limit**: the next change that adds to what it loads
-  at open will likely fail the check. A new baseline is a reviewed change.
+- **The browser agent's Worker is a classic script**, not a module: a module keeps the bytecode of
+  its top level alive after it has run, about 290 KB here. That took the heap from 101% of the
+  limit in CI to 92% here. A new baseline is a reviewed change.
+- **About 150 KB of the browser figure is "(script line ends)"**, which V8 computes for a `fetch()`
+  from the Worker only while DevTools is attached, as the measurement is. It is in the baseline
+  too; without DevTools the Worker does not hold it.
 - Times are scaled to a reference machine (four cores of a 2.3 GHz Xeon) by timing a fixed piece of
   work (`--record-reference-machine`); this run's factor was 0.77. Repeated runs differ by about a
   tenth.
@@ -767,9 +811,22 @@ four-core machine. No budget is exceeded.
   `--stored-workspace-bytes` (64 MiB for the site) or a refusal to store, the session goes on in
   memory until a reload, and the header says so. A hard kill of the realm ends the session in that
   tab.
+- **In the demo, Ctrl+C in a terminal can end the session in that tab.** A command still running
+  after `processKillGraceMs` is stopped by ending the realm (32.5), and the demo's realm holds the
+  workspace in memory and is started once per page. The run says "stopped (Ctrl+C)"; every command
+  after it, the user's or the agent's, ends with the reason ("no realm is started again"). A reload
+  continues from the workspace stored after the last commit, with each terminal's history
+  (`test-browser/demo-terminals.test.ts`).
+- **At 320 pixels the web client's layout leaves a view a short strip** under the composer, which
+  covers it; the terminal tabs pass axe there, but their buttons are pressed from the keyboard in
+  `test-a11y/demo-terminals.test.ts`. The layout is the web client's, not the terminals'.
 - **"Clear stored data" removes only the demo's entries**, since Pages shares the origin: the
   `fwa-demo` database, `fwa-demo.*` keys, `fwa-agent/`, the two key files, and `fwa-secrets/` if
-  then empty. `fwa.theme` stays.
+  then empty. `fwa.theme` stays. The button is shown only while one of them holds something.
+- **The page ends the agent's Worker only after it answers `Close`** (or after 5 s). Each try at
+  opening the SQLite pool makes `.opfs-sahpool-sync-check-*` at the origin's root and removes it;
+  a Worker ended between the two left it there for good. Clear does this, and so did the tests,
+  which clear a session the demo had just continued. A reload or a closed tab can still leave one.
 - **The demo's key**: the `Secrets` message says `Memory` or `Device`; the served host always says
   `Device`.
 - **The demo's realm is not a secure context**, so Pyodide's files are checked with the core's
@@ -1040,6 +1097,8 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
 - The facet's hard kill (`facets.abort`) ([why](#cloudflare-host)); killing the whole runtime is
   tested.
 - A successful model call through a vendor's SDK; the stand-in refuses every key.
+- The user's terminals (32.5): the object answers the `Terminal` call as any other, but no test
+  sends one, and it serves no page with the tabs.
 
 ### The browser host
 
@@ -1053,7 +1112,8 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
 - Closing the first tab, then opening the session in a second.
 - The realm's script, 6.5 MB as served, has no budget; heap and recovery are measured in Chromium
   for the agent's Worker only.
-- A WASI tool that never ends (the hard kill is tested with JavaScript only).
+- A WASI tool that never ends (the hard kill is tested with JavaScript only). A terminal's Ctrl+C of
+  a shell command that does not end is tested in the demo, not on `fwa-browser serve`.
 - A `/self` replacement by another build.
 
 ### The site and the demo

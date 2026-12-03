@@ -40,9 +40,12 @@ const tokenInput = need('#gate-token', HTMLInputElement);
 preparePage();
 
 /** Shows the gate, with the focus in its field unless the reader is already in the gate (A14). */
-function showGate(text: string): void {
+function showGate(text: string, tokenRefused: boolean): void {
   showScreen('Gate');
   problem.textContent = text;
+  // The field is marked wrong only when the token was what was refused; the problem line describes it either way.
+  if (tokenRefused) tokenInput.setAttribute('aria-invalid', 'true');
+  else tokenInput.removeAttribute('aria-invalid');
   if (!gate.contains(document.activeElement)) tokenInput.focus();
 }
 
@@ -50,7 +53,9 @@ function showGate(text: string): void {
 function refused(detail: string): void {
   attempt += 1;
   sessionStorage.removeItem(TOKEN_KEY);
-  showGate(`The server refused that token (${detail}). Give the token the server was started with.`);
+  // The server's own words are added only when they say more than the sentence does.
+  const more = /refused that token/i.test(detail) ? '' : ` (${detail})`;
+  showGate(`That token was not accepted${more}. Check the variable fwa serve named when it started.`, true);
 }
 
 const CHANNEL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/v${client.CLIENT_PROTOCOL_VERSION}/channel`;
@@ -83,10 +88,10 @@ async function begin(token: string, waitMs: number): Promise<void> {
     if (cause instanceof ApiError && cause.refusal === 'Unauthorized') return;
     if (cause instanceof ApiError) {
       // The server answered, and what it said will not change by asking again.
-      showGate(`The session cannot be opened: ${message(cause)}`);
+      showGate(`The session cannot be opened: ${message(cause)}`, false);
       return;
     }
-    showGate(`The server cannot be reached (${message(cause)}). Trying again in ${Math.round(waitMs / 1000)} s.`);
+    showGate(`Cannot reach the server. Trying again in ${Math.round(waitMs / 1000)} s.`, false);
     setTimeout(() => {
       if (mine === attempt) void begin(token, Math.min(waitMs * 2, MOST_RETRY_MS));
     }, waitMs);
@@ -103,7 +108,7 @@ need('#gate-form', HTMLFormElement).addEventListener('submit', (event) => {
 
 const token = takeToken();
 if (token === undefined) {
-  showGate('');
+  showGate('', false);
 } else {
   void begin(token, FIRST_RETRY_MS);
 }

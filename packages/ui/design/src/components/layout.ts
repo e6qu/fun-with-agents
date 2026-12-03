@@ -23,7 +23,10 @@ export interface SplitOptions {
 /**
  * Two panes and a separator between them (WAI-ARIA APG window splitter): the
  * separator is focusable, says the first pane's share, and moves with the
- * arrows (5 percent a step), Home and End, or the pointer.
+ * arrows (5 percent a step), Home and End, or the pointer. Enter, or a click
+ * on the separator with no drag, folds the first pane to its least share and
+ * opens it again to where it was, so that resizing does not need a drag
+ * (WCAG 2.5.7).
  */
 export class SplitPane {
   readonly element: HTMLElement;
@@ -32,6 +35,8 @@ export class SplitPane {
   private readonly min: number;
   private readonly max: number;
   private share: number;
+  /** The share to open to again, while the first pane is folded. */
+  private unfolded: number | undefined;
 
   constructor(options: SplitOptions) {
     this.first = options.first;
@@ -56,6 +61,11 @@ export class SplitPane {
     const grow = options.direction === 'horizontal' ? 'ArrowRight' : 'ArrowDown';
     const shrink = options.direction === 'horizontal' ? 'ArrowLeft' : 'ArrowUp';
     this.separator.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        this.fold();
+        return;
+      }
       const to = event.key === grow ? this.share + 5 : event.key === shrink ? this.share - 5 : event.key === 'Home' ? this.min : event.key === 'End' ? this.max : undefined;
       if (to === undefined) return;
       event.preventDefault();
@@ -63,12 +73,19 @@ export class SplitPane {
     });
     this.separator.addEventListener('pointerdown', (event) => {
       this.separator.setPointerCapture(event.pointerId);
+      const startX = event.clientX;
+      const startY = event.clientY;
+      let dragged = false;
       const move = (moved: PointerEvent): void => {
+        // A few pixels of a hand's shake are not a drag.
+        if (!dragged && Math.abs(moved.clientX - startX) + Math.abs(moved.clientY - startY) < 4) return;
+        dragged = true;
         const box = this.element.getBoundingClientRect();
         const at = options.direction === 'horizontal' ? (moved.clientX - box.left) / box.width : (moved.clientY - box.top) / box.height;
         this.set(at * 100);
       };
-      const end = (): void => {
+      const end = (ended: PointerEvent): void => {
+        if (ended.type === 'pointerup' && !dragged) this.fold();
         this.separator.removeEventListener('pointermove', move);
         this.separator.removeEventListener('pointerup', end);
         this.separator.removeEventListener('pointercancel', end);
@@ -80,8 +97,21 @@ export class SplitPane {
     this.set(options.initial);
   }
 
+  /** Folds the first pane to its least share, or opens it again to where it was. */
+  fold(): void {
+    if (this.unfolded !== undefined && this.share === this.min) {
+      const to = this.unfolded;
+      this.set(to);
+      return;
+    }
+    const was = this.share;
+    this.set(this.min);
+    this.unfolded = was === this.min ? undefined : was;
+  }
+
   /** Sets the first pane's share, within the bounds. */
   set(share: number): void {
+    this.unfolded = undefined;
     this.share = Math.round(Math.min(this.max, Math.max(this.min, share)));
     this.separator.setAttribute('aria-valuenow', String(this.share));
     this.first.style.flexBasis = `${this.share}%`;
@@ -157,6 +187,15 @@ export function dataTable(caption: string, columns: readonly Column[], rows: rea
   }
   table.append(body);
   return table;
+}
+
+/**
+ * A table too wide for its place scrolls sideways inside a box of its own,
+ * so that no word or number is broken to fit (WCAG 1.4.10 allows a table two
+ * dimensions). The box is a named region the keyboard can reach and scroll.
+ */
+export function tableScroller(table: HTMLElement, label: string): HTMLElement {
+  return el('div', { class: 'fwa-table-scroll', role: 'region', 'aria-label': label, tabindex: '0' }, table);
 }
 
 // --- form fields -------------------------------------------------------------------------------------------

@@ -43,7 +43,7 @@ async function runs(page: Page): Promise<readonly { readonly source: string; rea
   );
 }
 
-test('5.1, 21.4: the web client shows the terminal and the file tree over the WebSocket, live and after a reload, with no console errors', async () => {
+test('5.1, 21.4, UI3: the web client shows the terminal and the file tree over the WebSocket, live and after a reload, with no console errors; Enter sends and Shift+Enter starts a new line', async () => {
   const scripted = scriptedProvider('anthropic', [
     reply(call('c1', 'shell', { command: 'mkdir -p src && printf "alpha\\nbeta\\n" > src/words.txt && echo written' })),
     reply(call('c2', 'shell', { command: 'cat src/missing.txt' })),
@@ -92,9 +92,15 @@ test('5.1, 21.4: the web client shows the terminal and the file tree over the We
     assert.equal(before[1]?.end, 'failed');
     assert.equal(await page.isHidden('#conversation'), true);
 
-    // A message sent from the page starts a run, which the open terminal shows as it is recorded.
-    await page.fill('#input', 'Once more.');
-    await page.click('#composer button[type="submit"]');
+    // A message sent from the page starts a run, which the open terminal shows as it is recorded. Shift+Enter
+    // starts a new line in it and sends nothing; Enter sends it.
+    await page.fill('#input', 'Once');
+    await page.focus('#input');
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type('more.');
+    assert.equal(await page.inputValue('#input'), 'Once\nmore.');
+    assert.equal(await page.locator('#terminal-screen .run').count(), 2, 'nothing was sent yet');
+    await page.keyboard.press('Enter');
     await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelectorAll('#terminal-screen .run').length === 3 && (globalThis as unknown as InPage).document.querySelector('#terminal-screen .run:last-child .run-end')?.textContent === 'exit 0', undefined, {
       timeout: WAIT_MS,
     });
@@ -196,7 +202,7 @@ test('PJ3, 21.4: the web client attaches images by the file picker and by paste,
     // Removed before sending: the focus goes to the remove button that takes its place.
     await page.click('#attachments button:has-text("Remove pasted.jpg")');
     assert.equal(await page.locator('#attachments .attachment').count(), 1);
-    assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent), '×Remove dot.png');
+    assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent), 'Remove dot.png', 'an icon button, named by its tooltip');
 
     await page.fill('#input', 'What is in this picture?');
     await page.click('#composer button[type="submit"]');
@@ -333,7 +339,7 @@ test('21.4, A4: the web client says what failed and recovers: an unreachable ser
     // G2: the server cannot be reached at first. The page says so and tries again with the token it holds, asking for nothing.
     wire.plan.push('Unreachable');
     await page.goto(`${served.base}/#token=${TOKEN}`);
-    await page.locator('#gate-problem', { hasText: 'cannot be reached' }).waitFor({ timeout: WAIT_MS });
+    await page.locator('#gate-problem', { hasText: 'Cannot reach the server' }).waitFor({ timeout: WAIT_MS });
     await page.waitForSelector('#app:not([hidden])', { timeout: WAIT_MS });
     assert.equal(await page.inputValue('#gate-token'), '', 'the token was not asked for again');
 
@@ -405,7 +411,7 @@ test('21.4, A4: the web client says what failed and recovers: an unreachable ser
     // G2: the server refuses the token in the middle of the session. The page asks for it again, says why, and goes on once given it.
     wire.plan.push('Unauthorized');
     wire.drop();
-    await page.locator('#gate-problem', { hasText: 'refused that token (the test refused the token)' }).waitFor({ timeout: WAIT_MS });
+    await page.locator('#gate-problem', { hasText: 'That token was not accepted (the test refused the token)' }).waitFor({ timeout: WAIT_MS });
     assert.equal(await page.isHidden('#app'), true);
     assert.equal(await page.evaluate(() => (globalThis as unknown as { sessionStorage: { getItem(key: string): string | null } }).sessionStorage.getItem('fwa.token')), null, 'the refused token is forgotten');
     await page.fill('#gate-token', TOKEN);
@@ -434,6 +440,89 @@ test('21.4, A4: the web client says what failed and recovers: an unreachable ser
     assert.equal(await text(page, '#status'), '');
 
     assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await served.close();
+  }
+});
+
+/** The agent's reply in the test below: Markdown with a link, a link that must not be one, markup and an entity. */
+const PROSE = [
+  'Here is the plan.',
+  '',
+  '## What changed',
+  '',
+  '- **lib/greet.py** now says _hello_',
+  '- See [the docs](https://example.com/docs) and [this](javascript:alert(1))',
+  '',
+  'A tag stays text: <script>alert(1)</script> &amp; that is all.',
+  '',
+  '```sh',
+  'python3 lib/greet.py',
+  '```',
+].join('\n');
+
+test('32.1, UI3: an empty conversation says so; the agent\'s Markdown is drawn as prose, with only http links and no markup read; a failed turn says why, and Send again fills the composer without sending', async () => {
+  // One reply only: the second message finds the script at its end, and the provider fails it.
+  const scripted = scriptedProvider('anthropic', [reply(say(PROSE))]);
+  const served = await serve('web-prose', scripted.provider);
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const problems: string[] = [];
+    page.on('console', (entry) => {
+      if (entry.type() === 'error' || entry.type() === 'warning') problems.push(`${entry.type()}: ${entry.text()}`);
+    });
+    page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
+    await page.goto(`${served.base}/#token=${TOKEN}`);
+    await page.waitForSelector('#app:not([hidden])', { timeout: WAIT_MS });
+
+    // The empty state says what will be here and what to do; the client offers no message of its own to send.
+    await page.waitForSelector('#empty:not([hidden])', { timeout: WAIT_MS });
+    assert.match(await text(page, '#empty'), /No messages yet\.\s*Ask the agent to write, run or change code in its sandbox\./);
+    assert.equal(await page.$('#suggestion'), null);
+
+    await page.fill('#input', 'Fix the greeting.');
+    await page.keyboard.press('Enter');
+    const answer = page.locator('#items .item.assistant', { hasText: 'Here is the plan.' });
+    await answer.waitFor({ timeout: WAIT_MS });
+    await settled(served.opened);
+    assert.equal(await page.isHidden('#empty'), true, 'the empty state goes with the first message');
+
+    // Headings, lists, emphasis and code are elements; the heading sits below the conversation's own.
+    assert.equal(await answer.locator('h4').textContent(), 'What changed');
+    assert.equal(await answer.locator('li strong').textContent(), 'lib/greet.py');
+    assert.equal(await answer.locator('li em').textContent(), 'hello');
+    assert.match((await answer.locator('pre').textContent()) ?? '', /python3 lib\/greet\.py/);
+    // The http link is one, opened apart and showing its address; the javascript: one is only its words.
+    const links = await answer.locator('a').evaluateAll((anchors) => anchors.map((anchor) => ({ href: anchor.getAttribute('href'), rel: anchor.getAttribute('rel'), title: anchor.getAttribute('title'), text: anchor.textContent })));
+    assert.deepEqual(links, [{ href: 'https://example.com/docs', rel: 'noopener noreferrer', title: 'https://example.com/docs', text: 'the docs' }]);
+    assert.match((await answer.textContent()) ?? '', /See the docs and this(?!\))/);
+    assert.doesNotMatch((await answer.textContent()) ?? '', /javascript/);
+    // Markup and entities in the text are the characters they are.
+    assert.equal(await page.$('#items script, #items img'), null, 'nothing the agent wrote is read as markup');
+    assert.match((await answer.textContent()) ?? '', /A tag stays text: <script>alert\(1\)<\/script> &amp; that is all\./);
+
+    // The second message has no reply in the script: the provider fails the turn.
+    await page.fill('#input', 'And now the tests.');
+    await page.keyboard.press('Enter');
+    const failed = page.locator('#items .item.notice', { hasText: 'The model provider returned an error (HTTP 500)' });
+    await failed.waitFor({ timeout: WAIT_MS });
+    assert.match((await failed.textContent()) ?? '', /Your files are as the last step left them\. Send the message again to retry\./);
+    await failed.locator('summary', { hasText: 'Details' }).click();
+    assert.match((await failed.textContent()) ?? '', /The provider said: the script has no reply number 2/);
+    await page.locator('#items .item.stopped', { hasText: 'Stopped: the model provider failed.' }).waitFor({ timeout: WAIT_MS });
+    await settled(served.opened);
+
+    // Send again puts the message back in the composer, with the focus, and sends nothing until the reader does.
+    const requests = scripted.requests.length;
+    await failed.locator('button', { hasText: 'Send again' }).click();
+    assert.equal(await page.inputValue('#input'), 'And now the tests.');
+    assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { id: string } | null } }).document.activeElement?.id), 'input');
+    await page.waitForTimeout(500);
+    assert.equal(await page.locator('#items .item.user').count(), 2, 'no message was sent');
+    assert.equal(scripted.requests.length, requests);
+    assert.deepEqual(problems, []);
   } finally {
     await browser.close();
     await served.close();

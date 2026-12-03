@@ -22,7 +22,7 @@ for name in ["browser", "sandbox", "workspace"]:
 
 /** What the script says last, which ends the turn. */
 export const DEMO_DONE =
-  'Done: the program was written, run, changed and run again, and the diff above shows it against the empty workspace. The Files tab shows the workspace, the Terminal tab the runs and the Turns tab this turn. Send another message to play the script again.';
+  'Done. The program was written, run, changed and run again. See the files in Files and the runs in Terminal. Send any message to play it again.';
 
 /**
  * The replies for the visitor's `round`th message (from 1). Call ids are a

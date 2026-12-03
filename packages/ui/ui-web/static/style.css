@@ -7,11 +7,12 @@
  */
 
 html, body { height: 100%; }
-.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* --- the gate --------------------------------------------------------------------------------------------- */
 
-#gate { display: grid; place-content: center; gap: var(--space-4); min-height: 100%; padding: var(--space-4); }
+/* The theme button is at the top right, and the form in the middle of what is left. */
+#gate { display: flex; flex-direction: column; gap: var(--space-4); min-height: 100%; padding: var(--space-3) var(--space-4) var(--space-4); }
+#gate > form { margin: auto; }
 #gate-form {
   background: var(--color-surface);
   border: 1px solid var(--color-border-strong);
@@ -24,21 +25,26 @@ html, body { height: 100%; }
 #gate-form h1 { margin: 0; font-size: var(--font-size-lg); }
 #gate-form p { margin: 0; }
 #gate-form label { display: grid; gap: var(--space-2); font-weight: var(--font-weight-strong); font-size: var(--font-size-sm); }
-#gate-form input { min-height: var(--target-min); padding: var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); font-weight: var(--font-weight-regular); }
 #gate-form button { justify-self: start; }
 #gate-problem, #gate-form [role="alert"] { color: var(--color-danger); }
 #gate-problem { min-height: 1.5em; }
-#gate .theme-slot { justify-self: center; }
+#gate .theme-slot { align-self: flex-end; }
 
 /* --- the frame of the app ---------------------------------------------------------------------------------- */
 
-#app { display: grid; grid-template-columns: 19rem minmax(0, 1fr); height: 100%; }
+/*
+ * A bar across the top (the name, and the theme button at the right), then the
+ * list of agents at the left of the views. On a phone the list is a panel that
+ * the button at the left of the bar opens over the views.
+ */
+#app { display: grid; grid-template-columns: 19rem minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: 100%; }
+#appbar { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-3) var(--space-1) var(--space-4); border-bottom: 1px solid var(--color-border); background: var(--color-surface); }
+#appbar h1 { margin: 0 auto 0 0; font-size: var(--font-size-md); }
+#sidebar-toggle { display: none; }
 #sidebar { border-right: 1px solid var(--color-border); background: var(--color-surface); display: flex; flex-direction: column; min-height: 0; }
-#sidebar header { padding: var(--space-4) var(--space-4) var(--space-3); display: grid; gap: var(--space-2); border-bottom: 1px solid var(--color-border); }
-#sidebar h1 { margin: 0; font-size: var(--font-size-md); }
+.sidebar-head { padding: var(--space-3) var(--space-4); display: grid; gap: var(--space-2); border-bottom: 1px solid var(--color-border); }
 #identity { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
 #forget-secrets { justify-self: start; font-family: var(--font-sans); }
-#jump { margin-top: var(--space-1); }
 #jump label { font-size: var(--font-size-sm); font-weight: var(--font-weight-strong); }
 /* The agent tree (32.3): each row is its id over its role and state, the one open marked by a bar as well as its colour. */
 #conversations { margin: 0; padding: var(--space-2) var(--space-2); overflow: auto; flex: 1; }
@@ -54,60 +60,55 @@ html, body { height: 100%; }
 #main { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
 #main:focus { outline: none; }
 #heading { padding: var(--space-3) var(--space-5); background: var(--color-surface); }
-#title { margin: 0; font: var(--font-weight-strong) var(--font-size-md) var(--font-mono); overflow-wrap: anywhere; }
+#title { margin: 0; font-size: var(--font-size-lg); font-weight: var(--font-weight-strong); overflow-wrap: anywhere; }
 #title:focus { outline: none; }
 #title:focus-visible { outline: var(--focus-width) solid var(--color-focus); }
-#meta { margin: var(--space-1) 0 0; color: var(--color-text-muted); font-size: var(--font-size-sm); min-height: 1.3em; }
+/* One line high even when empty, so that the tabs do not move between views. */
+#meta { margin: var(--space-1) 0 0; color: var(--color-text-muted); font-size: var(--font-size-sm); min-block-size: calc(var(--font-size-sm) * var(--line-height)); }
 #status { margin: 0; font-size: var(--font-size-sm); color: var(--color-text-muted); }
 #status.problem { color: var(--color-danger); }
-#main > .tabs { padding: 0 var(--space-4); background: var(--color-surface); }
-#body { flex: 1; display: flex; min-height: 0; }
+/* The tab list scrolls sideways, so as a flex item it could shrink to nothing in height when the text is large. */
+#main > .tabs { flex-shrink: 0; padding: 0 var(--space-4); background: var(--color-surface); }
+/* The view keeps a height that grows with the text, so that large text or a short window scrolls the page rather than squeezing the conversation to nothing (WCAG 1.4.4). */
+#body { flex: 1; display: flex; min-height: 12rem; }
 #conversation, #graph, #terminal, .view-pane { flex: 1; overflow: auto; padding: var(--space-4) var(--space-5) var(--space-6); min-width: 0; }
 #files { flex: 1; display: flex; min-width: 0; min-height: 0; }
-#files-tree { width: 20rem; border-right: 1px solid var(--color-border); overflow: auto; padding: var(--space-3) var(--space-2) var(--space-6) var(--space-4); flex: none; }
+/* Activity: its own tab list over the part shown, which scrolls under it. */
+#activity { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#activity[hidden] { display: none; }
+#activity > .activity-tabs { flex-shrink: 0; padding: 0 var(--space-4); }
+/* At most a share of the view, so that large text does not push the file off the window (WCAG 1.4.4). */
+#files > .fwa-split { flex: 1; }
+#files-tree { padding: var(--space-3) var(--space-2) var(--space-6) var(--space-4); }
 .files-bar { display: flex; gap: var(--space-3); align-items: center; justify-content: space-between; font-size: var(--font-size-xs); color: var(--color-text-muted); margin-bottom: var(--space-2); }
 .tree-note { color: var(--color-text-muted); font-size: var(--font-size-sm); margin: 0; padding: var(--space-1) var(--space-2); }
-#viewer { flex: 1; overflow: auto; padding: var(--space-3) var(--space-5) var(--space-6); min-width: 0; }
+#viewer { padding: var(--space-3) var(--space-5) var(--space-6); }
 #viewer-title { margin: 0; font: var(--font-weight-strong) var(--font-size-sm) var(--font-mono); overflow-wrap: anywhere; }
-#viewer-content { background: var(--color-surface-sunken); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); }
+#viewer-content { margin: var(--space-2) 0 0; background: var(--color-surface-sunken); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); font: var(--font-size-sm) / var(--line-height-code) var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+#viewer-empty { margin: var(--space-2) 0 0; color: var(--color-text-muted); font-size: var(--font-size-sm); }
 #viewer-content:empty { display: none; }
 .terminal-note { margin: 0 0 var(--space-3); color: var(--color-text-muted); font-size: var(--font-size-sm); }
 #terminal-screen { max-width: 60rem; }
-#side { width: 17rem; border-left: 1px solid var(--color-border); background: var(--color-surface); padding: var(--space-4); overflow: auto; flex: none; }
-#side h2 { font-size: var(--font-size-xs); text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-muted); margin: 0 0 var(--space-2); }
+#side { width: 17rem; max-width: 40%; border-left: 1px solid var(--color-border); background: var(--color-surface); padding: var(--space-4); overflow: auto; flex: none; }
+#side h2 { font-size: var(--font-size-sm); margin: 0 0 var(--space-2); }
 #side section + section { margin-top: var(--space-5); }
 #items { max-width: 54rem; }
 
 /* --- a conversation ---------------------------------------------------------------------------------------- */
 
 .item { margin: 0 0 var(--space-4); }
-.item h3 { margin: 0 0 var(--space-1); font-size: var(--font-size-xs); text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-muted); }
-.item.user { background: var(--color-surface); border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); padding: var(--space-3) var(--space-4); }
-.prose p { margin: 0 0 var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; }
-.prose p:last-child { margin-bottom: 0; }
-pre { font: var(--font-size-sm) / var(--line-height-code) var(--font-mono); margin: var(--space-2) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-pre.plain, pre.output { background: var(--color-surface-sunken); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); max-height: 22rem; overflow: auto; }
-pre.terminal { color-scheme: dark; background: var(--color-term-bg); color: var(--color-term-text); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); max-height: 22rem; overflow: auto; }
-pre.terminal.output { border-top: 1px solid var(--color-term-border); border-top-left-radius: 0; border-top-right-radius: 0; margin-top: 0; }
-.terminal-language { color: var(--color-term-prompt); user-select: none; }
-#streaming { max-width: 54rem; color: var(--color-text-muted); border-left: 3px solid var(--color-accent); padding-left: var(--space-3); font: inherit; }
-
-.card { border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-surface); padding: var(--space-2) var(--space-4); }
-.card.origin-Code { margin-left: var(--space-6); }
-.card.origin-System { background: var(--color-surface-sunken); }
-.card summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-height: var(--target-min); cursor: pointer; list-style: none; }
-.card summary::-webkit-details-marker { display: none; }
-.card summary::before { content: "▸"; color: var(--color-text-muted); flex: none; }
-.card[open] summary::before { content: "▾"; }
-/* The whole title is shown, wrapped: a title cut short could only be read in full by hovering (A8). */
-.card-title { font-family: var(--font-mono); font-size: var(--font-size-sm); flex: 1 1 12rem; overflow-wrap: anywhere; }
-.changed { margin: var(--space-2) 0 0; font-size: var(--font-size-xs); color: var(--color-text-muted); }
-
-.notice { font-size: var(--font-size-sm); color: var(--color-text-muted); padding-left: var(--space-3); border-left: 3px solid var(--color-border-strong); white-space: pre-wrap; overflow-wrap: anywhere; }
-.notice.tone-Warning { border-left-color: var(--color-warning); color: var(--color-warning); }
-.notice.tone-Error { border-left-color: var(--color-danger); color: var(--color-danger); }
-.stopped { font-size: var(--font-size-sm); font-weight: var(--font-weight-strong); color: var(--color-success); border-top: 1px solid var(--color-border-strong); padding-top: var(--space-2); }
+.item .item-images { margin: var(--space-2) 0 0; color: var(--color-text-muted); font-size: var(--font-size-sm); }
+/* The tool card's terminal: the program as run, then what it wrote, joined. */
+.fwa-code--terminal.fwa-code--output { margin-top: 0; border-top: 1px solid var(--color-term-border); border-top-left-radius: 0; border-top-right-radius: 0; }
+.fwa-code--terminal:has(+ .fwa-code--output) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+/* A running turn, said in words under the conversation, with the step it is on (the start and end are also read out). */
+.working { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); max-width: 54rem; margin: var(--space-3) 0 0; font-size: var(--font-size-sm); }
+.working[hidden] { display: none; }
+.working-step { overflow-wrap: anywhere; }
+#streaming { max-width: 54rem; margin: 0; color: var(--color-text-muted); border-left: 3px solid var(--color-accent); padding-left: var(--space-3); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The end of a turn: a divider in the muted ink, or in the danger ink when the turn did not complete. */
 .stopped.not-completed { color: var(--color-danger); }
+#empty { margin: var(--space-5) 0; }
 
 .todo { list-style: none; margin: var(--space-1) 0 0; padding: 0; font-size: var(--font-size-sm); }
 .todo li { display: flex; gap: var(--space-2); }
@@ -118,10 +119,14 @@ pre.terminal.output { border-top: 1px solid var(--color-term-border); border-top
 
 /* --- the composer ------------------------------------------------------------------------------------------ */
 
-#composer { border-top: 1px solid var(--color-border); background: var(--color-surface); padding: var(--space-3) var(--space-5); display: grid; gap: var(--space-2); }
+/* One column no wider than the composer: a row too wide for it wraps, and never widens the page (WCAG 1.4.10). */
+#composer { border-top: 1px solid var(--color-border); background: var(--color-surface); padding: var(--space-3) var(--space-5); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 #input { width: 100%; resize: vertical; }
 .composer-row { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; justify-content: flex-end; }
 .composer-row label { color: var(--color-text-muted); font-size: var(--font-size-sm); }
+/* The label stays beside its select when the row wraps, and goes above it only when the two do not fit on one line. */
+.composer-deliver { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); max-width: 100%; }
+#priority { max-width: 100%; }
 #input-help { margin-right: auto; }
 .composer-attach { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; }
 #attach-problem { margin: 0; color: var(--color-danger); font-size: var(--font-size-sm); }
@@ -130,7 +135,9 @@ pre.terminal.output { border-top: 1px solid var(--color-term-border); border-top
 .attachment { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-raised); font-size: var(--font-size-sm); }
 .attachment img { width: 3rem; height: 3rem; object-fit: cover; border-radius: var(--radius-sm); }
 .attachment-name { overflow-wrap: anywhere; }
-.item .item-images { margin: var(--space-1) 0 0; color: var(--color-text-muted); font-size: var(--font-size-sm); }
+/* Where a conversation the reader cannot write to has its composer: where messages go. */
+.composer-note { margin: 0; padding: var(--space-3) var(--space-5); border-top: 1px solid var(--color-border); background: var(--color-surface); font-size: var(--font-size-sm); }
+.composer-note[hidden] { display: none; }
 
 /* --- the graph --------------------------------------------------------------------------------------------- */
 
@@ -150,6 +157,8 @@ pre.terminal.output { border-top: 1px solid var(--color-term-border); border-top
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-4); margin: 0; font-size: var(--font-size-sm); }
 .facts dt { color: var(--color-text-muted); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
+/* A link alone in a row of facts is a target of its own, not a word in a sentence: it takes the 24 pixel size (WCAG 2.5.8). */
+.facts dd > .fwa-button--link { min-height: var(--target-min); }
 .details-objective { white-space: pre-wrap; overflow-wrap: anywhere; }
 .meters { display: grid; gap: var(--space-3); max-width: 32rem; }
 .details-asks { display: grid; gap: var(--space-4); margin: 0 0 var(--space-5); max-width: 48rem; }
@@ -164,29 +173,67 @@ pre.terminal.output { border-top: 1px solid var(--color-term-border); border-top
 .turns-diff h3:focus { outline: none; }
 .turns-diff h3:focus-visible { outline: var(--focus-width) solid var(--color-focus); }
 .signals-count { color: var(--color-text-muted); font-size: var(--font-size-sm); margin: 0 0 var(--space-3); }
-.correlations { display: inline-flex; flex-wrap: wrap; gap: 0 var(--space-2); font-size: var(--font-size-xs); }
-.correlations button { min-block-size: 24px; }
+/* Breaks only where metricName() allows, after a dot. */
+.metric-name { overflow-wrap: normal; }
+.correlations { display: inline-flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
+/* Each id a small chip: a button where it leads somewhere, a tag where it does not. */
+.correlations .fwa-button { min-height: var(--target-min); padding: 0 var(--space-2); border-radius: var(--radius-pill); font-size: var(--font-size-xs); }
+.signals-help { margin: calc(-1 * var(--space-2)) 0 var(--space-4); }
+.trace-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); }
+.trace-head h3 { margin: 0; overflow-wrap: anywhere; }
 .trace { margin: 0 0 var(--space-5); }
-.view-pane table { max-width: 100%; }
-.view-pane .fwa-table-wrap, .view-pane table { overflow-wrap: anywhere; }
 
 /* --- narrow screens and zoom (A7) -------------------------------------------------------------------------- */
 
-@media (max-width: 800px) {
-  #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: auto; min-height: 100%; }
-  #sidebar { border-right: 0; border-bottom: 1px solid var(--color-border); max-height: 40vh; }
-  #main { height: auto; }
+@media (max-width: 64rem) {
+  #app { grid-template-columns: 16rem minmax(0, 1fr); }
+  #side { width: 14rem; }
+}
+@media (max-width: 56rem) {
   /* The side panel is stacked under what it is beside, never left out. */
   #body { flex-direction: column; }
-  #side { width: auto; border-left: 0; border-top: 1px solid var(--color-border); }
-  #files { flex-direction: column; }
-  #files-tree { width: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--color-border); }
+  #side { width: auto; max-width: none; border-left: 0; border-top: 1px solid var(--color-border); }
+  /* Stacked, the list takes at most a share of the height; the separator's share across is not used. */
+  #files > .fwa-split { flex-direction: column; }
+  #files .fwa-split-separator { display: none; }
+  #files-tree { flex-basis: auto !important; max-height: 40vh; border-bottom: 1px solid var(--color-border); }
 }
-
+/* A phone, or a page zoomed to 200% or more: the list of agents is a panel the bar's button opens. */
+@media (max-width: 40rem) {
+  #app { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 100%; }
+  #appbar { position: sticky; top: 0; z-index: 2; padding-left: var(--space-2); }
+  #sidebar-toggle { display: inline-flex; }
+  #sidebar { display: none; }
+  #app.panel-open #sidebar {
+    display: flex;
+    position: fixed;
+    z-index: 3;
+    top: var(--panel-top);
+    bottom: 0;
+    left: 0;
+    width: min(19rem, calc(100vw - 3rem));
+    border-right: 1px solid var(--color-border-strong);
+    box-shadow: var(--elevation-2);
+  }
+  #main { height: auto; }
+  /*
+   * The page scrolls as one, and the composer stays at the bottom of the
+   * window, so that it can always be reached. Whatever gets the focus is
+   * scrolled clear of it and of the bar (WCAG 2.4.11): sticky-bars.ts keeps
+   * their heights.
+   */
+  #composer { position: sticky; bottom: 0; z-index: 1; padding: var(--space-2) var(--space-3); }
+  /* The message box grows with what is typed, from two lines, so that the composer takes little of a small window. */
+  #input { field-sizing: content; min-height: 3.5em; max-height: 30vh; }
+  html { scroll-padding-block: var(--sticky-top, 0px) var(--sticky-bottom, 0px); }
+}
+/* Touch: targets of 44 px (--target-touch) where this page sets its own sizes. */
+@media (pointer: coarse) {
+  .edge summary, #trail .fwa-breadcrumb-link { min-height: var(--target-touch); }
+}
 /* --- forced colours (A13) ---------------------------------------------------------------------------------- */
 
 @media (forced-colors: active) {
   #conversations .conversation { border-left-color: Canvas; }
   #conversations [aria-selected="true"] > .conversation { border-left-color: Highlight; }
-  .card { border-color: CanvasText; }
 }

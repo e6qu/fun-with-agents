@@ -65,10 +65,12 @@ function documentAside(current: SiteDocument, rendered: RenderedDocument): strin
 <nav aria-label="On this page"><ul>
 ${sections.map((heading) => `<li><a href="#${heading.id}">${escapeHtml(heading.text)}</a></li>`).join('\n')}
 </ul></nav></details>`;
+  // Both lists fold, so that on a phone the text is not below a screen of links (closed there by the site's script).
   return `<aside class="site-aside">
-<nav aria-labelledby="site-documents-title"><p class="site-aside-title" id="site-documents-title">Documents</p><ul class="site-documents">
+<details class="site-contents site-documents-box" open><summary id="site-documents-title">Documents</summary>
+<nav aria-labelledby="site-documents-title"><ul class="site-documents">
 ${documents}
-</ul></nav>
+</ul></nav></details>
 ${contents}
 </aside>`;
 }

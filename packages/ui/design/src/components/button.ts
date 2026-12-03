@@ -1,13 +1,19 @@
 // Buttons, badges, the skip link and the visually hidden class: the small
 // parts every view is made of.
 
-import { el, visuallyHidden } from '../dom/dom.ts';
+import { el } from '../dom/dom.ts';
 import type { Attributes, Child } from '../dom/dom.ts';
+import { icon } from './icons.ts';
+import type { IconName } from './icons.ts';
+import { tooltip } from './tooltip.ts';
+import type { Tooltip } from './tooltip.ts';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'quiet' | 'danger' | 'link';
 
 export interface ButtonOptions {
   readonly variant?: ButtonVariant;
+  /** Large for the one main action of a page, such as a form's only button. */
+  readonly size?: 'regular' | 'large';
   readonly type?: 'button' | 'submit';
   /** Further attributes: an id, `aria-describedby`, `aria-pressed`. */
   readonly attributes?: Attributes;
@@ -17,16 +23,31 @@ export interface ButtonOptions {
 /** A button. Every variant is at least 24 by 24 pixels and shows its focus. */
 export function button(content: Child | readonly Child[], options: ButtonOptions = {}): HTMLButtonElement {
   const children = typeof content === 'string' || content instanceof Node ? [content] : content;
-  const made = el('button', { type: options.type ?? 'button', class: `fwa-button fwa-button--${options.variant ?? 'secondary'}`, ...options.attributes }, ...children);
+  const made = el('button', { type: options.type ?? 'button', class: `fwa-button fwa-button--${options.variant ?? 'secondary'}${options.size === 'large' ? ' fwa-button--large' : ''}`, ...options.attributes }, ...children);
   if (options.onClick !== undefined) made.addEventListener('click', options.onClick);
   return made;
 }
 
-/** A button that shows only a symbol: the label is its accessible name and its tooltip. */
-export function iconButton(symbol: string, label: string, options: ButtonOptions = {}): HTMLButtonElement {
-  const made = button([el('span', { 'aria-hidden': 'true' }, symbol), visuallyHidden(label)], { ...options, variant: options.variant ?? 'quiet' });
-  made.classList.add('fwa-button--icon');
+/**
+ * A button that shows only an icon (DESIGN 32.1). Its label is its accessible
+ * name and the text of its tooltip, which shows on hover and on focus; the
+ * tooltip is returned so that a button whose meaning changes can say so.
+ */
+export function iconButton(name: IconName, label: string, options: ButtonOptions = {}): HTMLButtonElement {
+  const made = button([], { ...options, variant: options.variant ?? 'quiet' });
+  makeIconButton(made, name, label);
   return made;
+}
+
+/**
+ * Turns a button already in the page (the web client's markup) into an icon
+ * button: its content becomes the icon, and its text the tooltip that names it.
+ */
+export function makeIconButton(target: HTMLButtonElement, name: IconName, label: string): Tooltip {
+  target.classList.add('fwa-button', 'fwa-button--icon');
+  target.replaceChildren(icon(name));
+  target.removeAttribute('aria-label');
+  return tooltip(target, label, { role: 'name' });
 }
 
 export type Tone = 'neutral' | 'info' | 'running' | 'success' | 'warning' | 'danger';

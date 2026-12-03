@@ -169,6 +169,13 @@ export interface HostCallRequest {
   readonly args: Payload;
 }
 
+/**
+ * What a kill does to a running program that does not hear it (the shell and the WASI tools run
+ * synchronously). `Ask` leaves it to the program's hard limit (7.1): the agent's kills. `EndRealm`
+ * ends the realm once the grace period has passed, as the hard limit does: a user's Ctrl+C (32.5).
+ */
+export type KillMode = 'Ask' | 'EndRealm';
+
 /** The workspace realm, reached over one message channel. Everything it says is untrusted input. */
 export interface Workspace {
   readonly fs: (request: FsRequest) => Promise<FsReply>;
@@ -176,7 +183,7 @@ export interface Workspace {
   readonly exec: (request: ExecRequest, onHostCall: (call: HostCallRequest) => void, trace?: TraceContext) => Promise<ProcessResult>;
   /** `order` is the result's place among those returned to this run (T6). */
   readonly hostReturn: (execution: ExecutionId, index: number, order: number, result: HostCallResult) => void;
-  readonly kill: (execution: ExecutionId) => void;
+  readonly kill: (execution: ExecutionId, mode: KillMode) => void;
   /** Unpacks a wheel, already downloaded, into the layer's `site-packages` or its directory of shared libraries (S10). */
   readonly installWheel: (request: WheelInstallRequest) => Promise<WheelUnpackReply>;
   /** The file side of the git tools: unpacks a fetched pack, or builds the commit a push sends (24.1). */

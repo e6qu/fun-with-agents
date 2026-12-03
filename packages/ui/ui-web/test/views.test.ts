@@ -6,6 +6,7 @@ import { ActorId, Count, MicroUsd, NodeId, RoleName, SpanId, TokenCount, TraceId
 import type { Brief, BrandError, DirectoryState, LogLevel, MetricPoint, Result, Signal, SignalAttribute, SignalComponent, SpanStatus, Workflow, WorkflowEvent, WorkflowNode } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import {
+  ACTIVITY_VIEWS,
   EMPTY_GRAPH,
   agentTree,
   childrenOf,
@@ -16,6 +17,7 @@ import {
   foldGraph,
   formatMs,
   formatRoute,
+  isActivityView,
   jumpEntries,
   logRows,
   matchJump,
@@ -27,6 +29,7 @@ import {
   pathTo,
   signalTarget,
   spanRows,
+  topView,
   workflowDag,
 } from '../src/pure/index.ts';
 
@@ -83,6 +86,22 @@ test('32.3 UI6: the address names the conversation and the view, and reads back 
     assert.deepEqual(parseRoute(formatRoute({ conversation: 'main.w1.plan', view })), { conversation: 'main.w1.plan', view });
   }
   assert.equal(formatRoute({ conversation: 'main', view: 'Conversation' }), '#c=main');
+});
+
+test('UI6, 32.3: Turns, Logs, Traces and Metrics are the parts of one Activity tab, and the addresses made before still open each part', () => {
+  assert.deepEqual(ACTIVITY_VIEWS, ['Turns', 'Logs', 'Traces', 'Metrics']);
+  for (const view of ACTIVITY_VIEWS) {
+    assert.equal(topView(view), 'Activity');
+    assert.equal(isActivityView(view), true);
+    assert.deepEqual(parseRoute(`#c=main&v=${view.toLowerCase()}`), { conversation: 'main', view }, 'an address from before the grouping');
+  }
+  for (const view of ['Conversation', 'Details', 'Graph', 'Files', 'Terminal'] as const) {
+    assert.equal(topView(view), view);
+    assert.equal(isActivityView(view), false);
+  }
+  assert.deepEqual(parseRoute('#c=main&v=activity'), { conversation: 'main', view: 'Turns' }, 'the tab itself opens its first part');
+  assert.deepEqual(parseRoute('#c=main&v=Activity'), { conversation: 'main', view: 'Turns' });
+  assert.equal(formatRoute({ conversation: 'main', view: 'Traces' }), '#c=main&v=traces');
 });
 
 test('32.3 UI6: jump-to finds agents, workflows, nodes, the log and files, names that start with the text first', () => {
@@ -289,5 +308,5 @@ test('32.3 UI7: logs filter by level, component and correlation id; spans make a
   assert.deepEqual(spans.map((s) => `${'-'.repeat(s.depth)}${s.name} +${formatMs(s.offsetMs)} ${formatMs(s.durationMs)} ${s.status}`), ['turn +0 ms 1.5 s ok', '-child +20 ms 30 ms error: boom']);
   assert.equal(spans[0]!.traceMs, 1500);
 
-  assert.deepEqual(metricRows(list).map((m) => `${m.name} [${m.attributes}] ${m.said}`), ['gen_ai.client.token.usage [kind=input] 10 {token} in all', 'latency [] 2 observations, mean 1.5 s, sum 3 s']);
+  assert.deepEqual(metricRows(list).map((m) => `${m.name} [${m.attributes}] ${m.said}`), ['gen_ai.client.token.usage [kind=input] 10 tokens in all', 'latency [] 2 observations, mean 1.5 s, sum 3 s']);
 });
