@@ -46,8 +46,6 @@ import type { ClientApi } from './api.ts';
 import type { LazyView, ViewContext } from './views/context.ts';
 
 const RETRY_MS = 1000;
-/** The most of an agent's message that is read out when it arrives; the whole is in the conversation. */
-const ANNOUNCED_CHARACTERS = 300;
 const APP_NAME = 'fun-with-agents';
 
 export function need<T extends Element>(selector: string, type: { new (): T }): T {
@@ -1107,12 +1105,14 @@ export class Page {
     if (nearEnd) this.conversationPane.scrollTop = this.conversationPane.scrollHeight;
   }
 
-  /** Reads out what a conversation that is followed live has just said or done (A6). */
+  /**
+   * Reads out the end of a turn and a failure in a conversation followed live
+   * (A6). The start is said when the turn starts; what the agent writes is not
+   * read out as it comes, which would talk over the reader, and is in the
+   * conversation to be read when the turn ends.
+   */
   private announce(item: ChatItem): void {
-    if (item.kind === 'Assistant') {
-      const text = item.text.length > ANNOUNCED_CHARACTERS ? `${item.text.slice(0, ANNOUNCED_CHARACTERS)}…` : item.text;
-      this.announcer.say(`The agent said: ${text}`, 'polite');
-    } else if (item.kind === 'Stopped') {
+    if (item.kind === 'Stopped') {
       this.announcer.say(item.text, 'polite');
     } else if (item.kind === 'Notice' && item.tone === 'Error') {
       this.announcer.say(item.text, 'assertive');

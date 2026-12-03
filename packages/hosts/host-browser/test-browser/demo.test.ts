@@ -34,6 +34,16 @@ interface InPage {
   };
 }
 
+/** A page whose polite live regions are listened to, and what they said, in order. */
+interface Listened {
+  fwaSaid: string[];
+  readonly document: {
+    readonly body: unknown;
+    querySelectorAll(selector: string): Iterable<{ readonly textContent: string | null }>;
+  };
+  readonly MutationObserver: new (callback: () => void) => { observe(target: unknown, options: { readonly subtree: boolean; readonly childList: boolean; readonly characterData: boolean }): void };
+}
+
 /** What the vendor was sent. */
 const vendor: { url: string; authorization: string | undefined; direct: string | undefined; workspace: string | undefined }[] = [];
 await demo.context.route('https://api.anthropic.com/**', async (route) => {
@@ -128,14 +138,30 @@ test('32.4: the demo agent runs a turn to its end from the static files, under t
   await page.close();
 });
 
-test('32.4, UI3: on a phone 390 pixels wide, after a turn of the demo agent the conversation is shown with room to read it, and the composer stays in view', { timeout: 300_000 }, async () => {
+test('32.4, 32.2, UI3: on a phone 390 pixels wide, after a turn of the demo agent the conversation is shown with room to read it, the composer stays in view, and only the turn\'s start and end were read out', { timeout: 300_000 }, async () => {
   const page = await freshChooser();
   await page.setViewportSize({ width: 390, height: 800 });
   await page.click('#gate button[type="submit"]');
   await demoShown(page, said(page));
+  // What the polite live regions say during the turn: its start and its end, not each reply (32.2).
+  await page.evaluate(() => {
+    const window = globalThis as unknown as Listened;
+    window.fwaSaid = [];
+    const observer = new window.MutationObserver(() => {
+      for (const region of window.document.querySelectorAll('[aria-live="polite"]')) {
+        const text = (region.textContent ?? '').trim();
+        if (text !== '' && window.fwaSaid.at(-1) !== text) window.fwaSaid.push(text);
+      }
+    });
+    observer.observe(window.document.body, { subtree: true, childList: true, characterData: true });
+  });
   await send(page, 'Show me what you can do.');
   const done = page.locator('#items', { hasText: DEMO_DONE });
   await done.waitFor({ timeout: 180_000 });
+  await page.locator('#working').waitFor({ state: 'hidden', timeout: 60_000 });
+  const spoken = await page.evaluate(() => (globalThis as unknown as Listened).fwaSaid);
+  const ended = (await page.locator('#items .stopped').last().innerText()).trim();
+  assert.deepEqual(spoken, ['Message sent.', 'The agent is working.', ended], 'the message sent, the start of the turn and its end, and none of the replies as they came');
   assert.equal(await page.isVisible('#conversation'), true);
   for (const part of ['#body', '#conversation']) {
     const box = await page.locator(part).boundingBox();
