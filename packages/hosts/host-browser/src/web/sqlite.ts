@@ -91,18 +91,40 @@ export async function openSqlitePool(options: SqlitePoolOptions): Promise<Sqlite
   }
 }
 
+/** A database in a Worker's memory, and what is needed to keep it elsewhere. */
+export interface MemoryDatabase {
+  readonly db: Database;
+  /** How many rows were changed since it was opened, committed or not. */
+  readonly changes: () => number;
+  /** The database as a file's bytes, or nothing while a write is not committed: only what is committed is kept. */
+  readonly image: () => Uint8Array<ArrayBuffer> | undefined;
+}
+
 /**
  * One database in this Worker's memory, for a workspace realm in an opaque
  * origin (`browser.sandboxOrigin` "null"), where there is no storage to open.
+ * It starts from `image`, a database file the page kept (the demo), or empty.
  * It is gone when the Worker is.
  */
-export async function openSqliteInMemory(options: Pick<SqlitePoolOptions, 'wasm' | 'log'>): Promise<Database> {
+export async function openSqliteInMemory(options: Pick<SqlitePoolOptions, 'wasm' | 'log'> & { readonly image: Option<ArrayBuffer> }): Promise<MemoryDatabase> {
   if (hashBytes(new Uint8Array(options.wasm)) !== SQLITE_WASM.sha256) throw new Error(`the SQLite binary is not the pinned one (${SQLITE_WASM.version})`);
   const init = sqlite3InitModule as unknown as InitModule;
   // The module names its binary relative to its own script, and a script started from a blob has no address to be
   // relative to. The binary is given as bytes, so the name is never fetched; this only keeps it from being worked out.
   const sqlite3 = await init({ wasmBinary: options.wasm, print: (text) => options.log.info(text), printErr: (text) => options.log.warn(text), locateFile: (file) => file });
-  return new sqlite3.oo1.DB(':memory:', 'c');
+  const { capi, wasm } = sqlite3;
+  const db = new sqlite3.oo1.DB(':memory:', 'c');
+  if (options.image.kind === 'Some') {
+    const bytes = new Uint8Array(options.image.value);
+    // SQLite owns the copy from here, frees it when the database closes and may grow it.
+    const copy = wasm.allocFromTypedArray(bytes);
+    db.checkRc(capi.sqlite3_deserialize(db, 'main', copy, bytes.length, bytes.length, capi.SQLITE_DESERIALIZE_FREEONCLOSE | capi.SQLITE_DESERIALIZE_RESIZEABLE));
+  }
+  return {
+    db,
+    changes: () => Number(db.changes(true)),
+    image: () => (capi.sqlite3_txn_state(db, 'main') === capi.SQLITE_TXN_WRITE ? undefined : capi.sqlite3_js_db_export(db)),
+  };
 }
 
 type Bound = string | number | bigint | Uint8Array | null;

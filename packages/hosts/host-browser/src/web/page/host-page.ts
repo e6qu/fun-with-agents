@@ -9,13 +9,16 @@
 // agent without reading it. On a static host the frame's origin is an opaque
 // one (`browser.sandboxOrigin` "null"): the page then also hands the frame the
 // realm's script, which such a frame cannot load itself, and the workspace is
-// in the realm's memory. An agent that fails is then not started again, since
-// the workspace its log speaks of is gone.
+// in the realm's memory. The page may keep that workspace for the realm
+// (`keepWorkspace`, the demo): it hands the realm what it kept, and keeps each
+// database the realm sends. An agent that fails is not started again, since
+// its realm cannot be.
 
+import type { Option } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { Page, message, need, showScreen } from '@fwa/ui-web/page';
-import { PATHS, fromAgent, toAgent } from '../../messages/messages.ts';
-import type { SecretKeeping, ToAgent } from '../../messages/messages.ts';
+import { PATHS, fromAgent, readWorkspaceSave, toAgent } from '../../messages/messages.ts';
+import type { SecretKeeping, ToAgent, WorkspaceSaved } from '../../messages/messages.ts';
 import { PortApi } from './client-port.ts';
 
 /** How long the sandbox frame is waited for. */
@@ -61,9 +64,19 @@ export interface GivenSecret {
   readonly value: string;
 }
 
+/** Where a page keeps the workspace of an opaque realm between visits. */
+export interface WorkspaceKeeper {
+  /** The database kept before, read when the sandbox is opened. */
+  readonly stored: () => Promise<Option<ArrayBuffer>>;
+  /** Keeps a database the realm has committed, and says whether it did. It says why not itself, and does not fail. */
+  readonly save: (database: ArrayBuffer) => Promise<WorkspaceSaved['kept']>;
+}
+
 export interface HostPageOptions {
   /** The script of the agent's Worker, relative to the page. */
   readonly agentScript: string;
+  /** Who keeps an opaque realm's workspace: no one, or the page (the demo). */
+  readonly keepWorkspace: Option<WorkspaceKeeper>;
   /**
    * What the page does when the agent asks for secrets it does not hold: the
    * shipped page asks the person in the gate; the demo hands over the key the
@@ -96,13 +109,34 @@ export function startHostPage(options: HostPageOptions): HostPage {
 
   const api = new PortApi((id, call) => tell({ kind: 'Call', id, call }));
 
-  /** What the frame is handed with its port: nothing more, or, in an opaque origin, the realm's script. */
+  /**
+   * What the frame is handed with its port: nothing more, or, in an opaque
+   * origin, the realm's script, and, when this page keeps the workspace, what
+   * it kept and the port the realm sends its database on.
+   */
   async function frameGift(origin: string): Promise<{ readonly data: unknown; readonly transfer: Transferable[] }> {
     if (origin !== OPAQUE_ORIGIN) return { data: 'fwa-control', transfer: [] };
     const response = await fetch(PATHS.realmWorker, { cache: 'no-cache', credentials: 'omit' });
     if (!response.ok) throw new Error(`${PATHS.realmWorker} could not be read: ${response.status}`);
     const realmScript = await response.arrayBuffer();
-    return { data: { realmScript }, transfer: [realmScript] };
+    if (options.keepWorkspace.kind === 'None') return { data: { realmScript }, transfer: [realmScript] };
+    const keeper = options.keepWorkspace.value;
+    const stored = await keeper.stored();
+    const saves = new MessageChannel();
+    // One save at a time: the realm sends the next only once this one is answered. What it sends is untrusted.
+    saves.port1.onmessage = (event: MessageEvent<unknown>) => {
+      const save = readWorkspaceSave(event.data);
+      if (save === undefined) {
+        console.warn('[sandbox] the realm sent a save that does not parse');
+        return;
+      }
+      void keeper.save(save.database).then((kept) => {
+        const answer: WorkspaceSaved = { kind: 'Saved', sequence: save.sequence, kept };
+        saves.port1.postMessage(answer);
+      });
+    };
+    const kept = stored.kind === 'Some' ? [stored.value] : [];
+    return { data: { realmScript, stored: kept[0] }, transfer: [realmScript, ...kept, saves.port2] };
   }
 
   /** Makes the sandbox frame anew and hands the agent the port to it. Any earlier frame, and the realm in it, is ended first. */
@@ -177,7 +211,7 @@ export function startHostPage(options: HostPageOptions): HostPage {
       if (worker !== started) return;
       end(`the agent was started again: ${why}`);
       if (opaqueSandbox) {
-        showGate(paragraph(`The agent stopped: ${why}. Its workspace was held in the memory of this page's sandbox and is gone, so the session cannot go on. Reload the page to start a new one.`, 'alert'));
+        showGate(paragraph(`The agent stopped: ${why}. Its workspace was held in the memory of this page's sandbox, so the session cannot go on here. Reload the page.`, 'alert'));
         return;
       }
       if (readyAt !== undefined && Date.now() - readyAt >= STEADY_MS) failedStarts = 0;

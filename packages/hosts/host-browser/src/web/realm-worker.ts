@@ -14,6 +14,10 @@
 // inherits, and no origin and no storage of its own: the workspace is a
 // database in its memory, which lasts as long as it does. That is a departure
 // from S3, which the configuration states by naming the sandbox origin "null".
+// A page may keep that database for it (the demo, in IndexedDB): the realm
+// then starts from what the page kept, and sends the page its database each
+// time it has committed a change, before its next answer to the agent leaves
+// (`keptSend`). So what is kept is never behind what the agent was told.
 
 import { transformSync } from 'amaro';
 import { LayerId, Millis, none, sha256Hex, some } from '@fwa/core';
@@ -25,11 +29,12 @@ import type { RealmMessageBody } from '@fwa/ports';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
 import { WorkspaceFs } from '@fwa/workspace-host';
 import { programStripper, serveRealm } from '@fwa/workspace-host/realm';
-import { PATHS, readRealmInit, typescriptLibrary } from '../messages/messages.ts';
-import type { RealmInit } from '../messages/messages.ts';
+import { PATHS, readRealmInit, readWorkspaceSaved, typescriptLibrary } from '../messages/messages.ts';
+import type { RealmInit, WorkspaceSave } from '../messages/messages.ts';
 import { blockStore, openSqliteInMemory, openSqlitePool } from './sqlite.ts';
+import type { MemoryDatabase } from './sqlite.ts';
 import { workerScope } from './worker-api.ts';
-import type { PortMessage } from './worker-api.ts';
+import type { Port, PortMessage } from './worker-api.ts';
 
 const self = workerScope();
 
@@ -89,7 +94,56 @@ function answerLoaderReads(): void {
   Object.defineProperty(self, 'fetch', { configurable: false, writable: false, value: local });
 }
 
-async function main(init: RealmInit, appOrigin: string, send: (id: number, body: RealmMessageBody) => void): Promise<(line: string) => void> {
+type Send = (id: number, body: RealmMessageBody) => void;
+
+/** Where the page keeps this realm's workspace, when it does: the database it kept, and the port to send it changes on. */
+interface Kept {
+  readonly stored: Option<ArrayBuffer>;
+  readonly saves: Port;
+}
+
+/**
+ * `send`, holding each message until the page has kept every change committed
+ * before it was sent. While a save is out, what is sent waits behind it, in
+ * order. Once the page says it did not keep one, the realm keeps its workspace
+ * in memory alone and holds nothing more.
+ */
+function keptSend(memory: MemoryDatabase, kept: Kept, send: Send): Send {
+  const saves = kept.saves;
+  const waiting: (() => void)[] = [];
+  let keeping = true;
+  // A database the page gave is kept as it is; a new one is kept before the realm says it is ready.
+  let savedAt = kept.stored.kind === 'Some' ? memory.changes() : -1;
+  let out: { readonly sequence: number; readonly changes: number } | undefined;
+  let sequence = 0;
+  const pump = (): void => {
+    if (out !== undefined) return;
+    const changes = memory.changes();
+    const image = keeping && changes !== savedAt ? memory.image() : undefined;
+    if (image !== undefined) {
+      sequence += 1;
+      out = { sequence, changes };
+      const save: WorkspaceSave = { kind: 'Save', sequence, database: image.buffer };
+      saves.postMessage(save, [image.buffer]);
+      return;
+    }
+    for (const release of waiting.splice(0)) release();
+  };
+  saves.onmessage = (event: PortMessage) => {
+    const saved = readWorkspaceSaved(event.data);
+    if (saved === undefined || out === undefined || saved.sequence !== out.sequence) throw new Error('the page answered a save that was not asked of it');
+    savedAt = out.changes;
+    out = undefined;
+    if (saved.kept === 'NotStored') keeping = false;
+    pump();
+  };
+  return (id, body) => {
+    waiting.push(() => send(id, body));
+    pump();
+  };
+}
+
+async function main(init: RealmInit, appOrigin: string, kept: Option<Kept>, direct: Send): Promise<(line: string) => void> {
   const fault = await uncontained(appOrigin);
   if (fault.kind === 'Some') throw new Error(`containment: ${fault.value}`);
 
@@ -99,9 +153,9 @@ async function main(init: RealmInit, appOrigin: string, send: (id: number, body:
 
   // The realm writes no signals (31): what SQLite prints goes to this Worker's console, as it did.
   const sqliteLog = { info: (text: string) => console.log(`[sqlite] ${text}`), warn: (text: string) => console.warn(`[sqlite] ${text}`) };
-  const db = opaque
-    ? await openSqliteInMemory({ wasm: init.sqliteWasm, log: sqliteLog })
-    : (await openSqlitePool({ wasm: init.sqliteWasm, name: 'fwa-workspace', files: 4, log: sqliteLog })).open('workspace.sqlite');
+  const memory = opaque ? await openSqliteInMemory({ wasm: init.sqliteWasm, log: sqliteLog, image: kept.kind === 'Some' ? kept.value.stored : none }) : undefined;
+  const db = memory !== undefined ? memory.db : (await openSqlitePool({ wasm: init.sqliteWasm, name: 'fwa-workspace', files: 4, log: sqliteLog })).open('workspace.sqlite');
+  const send = memory !== undefined && kept.kind === 'Some' ? keptSend(memory, kept.value, direct) : direct;
   // A database that was created and never committed to has no tables, and is created again.
   const existed = Number(db.selectValue('SELECT count(*) FROM sqlite_master')) > 0;
   let counter = 0;
@@ -214,8 +268,12 @@ self.addEventListener('message', (event) => {
       send(0, { kind: 'Fault', detail: `options: ${typeof init === 'string' ? init : 'the app origin is not given'}` });
       return;
     }
+    // The second port, when the frame passes one, is to the page that keeps the workspace; with it, what the page kept.
+    const saves = event.ports[1];
+    const stored: unknown = typeof data === 'object' && data !== null ? Reflect.get(data, 'stored') : undefined;
+    const kept: Option<Kept> = saves === undefined ? none : some({ saves, stored: stored instanceof ArrayBuffer ? some(stored) : none });
     // Requests wait in the port until the realm is open: the agent sends none before it is told `Ready`.
-    main(init, appOrigin, send).then(
+    main(init, appOrigin, kept, send).then(
       (receive) => {
         port.onmessage = (message: PortMessage) => {
           if (typeof message.data === 'string') receive(message.data);

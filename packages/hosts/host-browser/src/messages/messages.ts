@@ -12,6 +12,8 @@
 //   agent <->  realm     the realm protocol of every host, one encoded message
 //                        per posted string. What the realm sends is untrusted
 //                        input and is parsed by the realm client.
+//   realm <->  page      only where the page keeps an opaque realm's workspace
+//                        (the demo): the database to keep, and whether it was.
 //
 // Nothing here uses a browser type, so the server that builds the pages can
 // read the same definitions.
@@ -263,6 +265,40 @@ export function readRealmInitTools(value: unknown): readonly RealmInitTool[] | u
     tools.push({ name, wasm });
   }
   return tools;
+}
+
+// --- realm <-> page, through the frame, where the page keeps an opaque realm's workspace ----------------
+
+/**
+ * The realm's database, as a file's bytes, committed and to be kept before
+ * the realm's next answer leaves it. From the sandbox: untrusted, and read
+ * with `readWorkspaceSave`.
+ */
+export interface WorkspaceSave {
+  readonly kind: 'Save';
+  readonly sequence: number;
+  readonly database: ArrayBuffer;
+}
+
+/** The page's answer: kept, or not kept, and then the realm keeps its workspace in memory alone and sends no more. */
+export interface WorkspaceSaved {
+  readonly kind: 'Saved';
+  readonly sequence: number;
+  readonly kept: 'Stored' | 'NotStored';
+}
+
+export function readWorkspaceSave(value: unknown): WorkspaceSave | undefined {
+  if (typeof value !== 'object' || value === null || Reflect.get(value, 'kind') !== 'Save') return undefined;
+  const sequence: unknown = Reflect.get(value, 'sequence');
+  const database: unknown = Reflect.get(value, 'database');
+  return Number.isSafeInteger(sequence) && typeof sequence === 'number' && database instanceof ArrayBuffer ? { kind: 'Save', sequence, database } : undefined;
+}
+
+export function readWorkspaceSaved(value: unknown): WorkspaceSaved | undefined {
+  if (typeof value !== 'object' || value === null || Reflect.get(value, 'kind') !== 'Saved') return undefined;
+  const sequence: unknown = Reflect.get(value, 'sequence');
+  const kept: unknown = Reflect.get(value, 'kept');
+  return typeof sequence === 'number' && (kept === 'Stored' || kept === 'NotStored') ? { kind: 'Saved', sequence, kept } : undefined;
 }
 
 /** The number fields of `RealmInit`, and its text and binary fields, for the realm's own check of what it was given. */

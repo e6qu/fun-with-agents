@@ -2,6 +2,7 @@
 // supervision of `host-page.ts`, with the keys asked of a person in the gate
 // and kept in the app origin's storage, and a button that forgets them.
 
+import { none } from '@fwa/core';
 import { message, need, preparePage } from '@fwa/ui-web/page';
 import { PATHS, SECRETS_DIRECTORY } from '../../messages/messages.ts';
 import { paragraph, showGate, startHostPage } from './host-page.ts';
@@ -74,6 +75,8 @@ preparePage();
 showGate(paragraph('Opening the session.', 'status'));
 const host = startHostPage({
   agentScript: PATHS.agentWorker,
+  // `fwa-browser serve` gives the sandbox an origin of its own, which keeps the workspace itself.
+  keepWorkspace: none,
   secretsAsked: askForSecrets,
   opened: () => {
     fromAddress = [];

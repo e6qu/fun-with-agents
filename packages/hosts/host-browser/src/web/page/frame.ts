@@ -12,8 +12,10 @@
 // origin and runs in an opaque one (`browser.sandboxOrigin` "null"). Such a
 // document may not start a Worker from a URL of the server, and has no
 // storage: the page hands it the realm's script, the realm is started from
-// that, and its workspace is in its memory. A second realm would find an
-// empty workspace, so this frame starts one and refuses the next.
+// that, and its workspace is in its memory. A page that keeps the workspace
+// (the demo) also hands over what it kept and a port to keep it through, which
+// go to the realm. A second realm would not find the first one's workspace, so
+// this frame starts one and refuses the next.
 
 import { PATHS, REALM_INIT_BINARIES, fromFrame, readRealmInitTools } from '../../messages/messages.ts';
 import type { FromFrame } from '../../messages/messages.ts';
@@ -28,8 +30,12 @@ if (window.parent === window) throw new Error('the sandbox frame is not inside t
 
 let control: MessagePort | undefined;
 let running: { readonly generation: number; readonly worker: Worker } | undefined;
-/** In an opaque origin: where the realm's script is, made from the bytes the page gave; and whether a realm was started. */
-let opaqueRealm: { readonly url: string; started: boolean } | undefined;
+/**
+ * In an opaque origin: where the realm's script is, made from the bytes the
+ * page gave; whether a realm was started; and, when the page keeps the
+ * workspace, the port to it and the database it kept.
+ */
+let opaqueRealm: { readonly url: string; started: boolean; readonly saves: MessagePort | undefined; readonly stored: ArrayBuffer | undefined } | undefined;
 
 function report(message: FromFrame): void {
   control?.postMessage(fromFrame.encode(message));
@@ -73,6 +79,7 @@ function onControl(event: MessageEvent<unknown>): void {
     return;
   }
   let worker: Worker;
+  let kept: { readonly ports: MessagePort[]; readonly stored: ArrayBuffer[] } = { ports: [], stored: [] };
   if (opaqueRealm === undefined) {
     worker = new Worker(PATHS.realmWorker, { type: 'module', name: `realm-${generation}` });
   } else {
@@ -81,6 +88,7 @@ function onControl(event: MessageEvent<unknown>): void {
       return;
     }
     opaqueRealm.started = true;
+    if (opaqueRealm.saves !== undefined) kept = { ports: [opaqueRealm.saves], stored: opaqueRealm.stored === undefined ? [] : [opaqueRealm.stored] };
     // A classic script: a module Worker cannot be started from a blob in an opaque origin.
     worker = new Worker(opaqueRealm.url, { name: `realm-${generation}` });
   }
@@ -90,7 +98,7 @@ function onControl(event: MessageEvent<unknown>): void {
     if (running?.worker === worker) end(`the realm failed: ${fault.message === '' ? 'its script could not be run' : fault.message}`);
   });
   const init: unknown = Reflect.get(data, 'init');
-  worker.postMessage({ appOrigin, init }, [port, ...buffersOf(init)]);
+  worker.postMessage({ appOrigin, init, stored: kept.stored[0] }, [port, ...kept.ports, ...buffersOf(init), ...kept.stored]);
 }
 
 window.addEventListener('message', (event) => {
@@ -99,9 +107,11 @@ window.addEventListener('message', (event) => {
   const port = event.ports[0];
   if (port === undefined) return;
   if (opaque) {
-    const script: unknown = typeof event.data === 'object' && event.data !== null ? Reflect.get(event.data, 'realmScript') : undefined;
+    const gift = (name: string): unknown => (typeof event.data === 'object' && event.data !== null ? Reflect.get(event.data, name) : undefined);
+    const script = gift('realmScript');
+    const stored = gift('stored');
     if (!(script instanceof ArrayBuffer)) throw new Error('the page gave this opaque frame no script for the realm');
-    opaqueRealm = { url: URL.createObjectURL(new Blob([script], { type: 'text/javascript' })), started: false };
+    opaqueRealm = { url: URL.createObjectURL(new Blob([script], { type: 'text/javascript' })), started: false, saves: event.ports[1], stored: stored instanceof ArrayBuffer ? stored : undefined };
   }
   control = port;
   port.onmessage = onControl;
