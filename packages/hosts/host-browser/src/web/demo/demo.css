@@ -18,9 +18,11 @@
 .demo-links { display: flex; flex-wrap: wrap; gap: var(--space-4); font-size: var(--font-size-sm); }
 .demo-workspace-field { display: grid; gap: var(--space-2); }
 .demo-workspace-field[hidden] { display: none; }
+/* The address in the help is one long word, which would push a narrow page sideways. */
+.demo-workspace-field .fwa-field-help { overflow-wrap: anywhere; }
 
 /* The header, above the gate and the session alike: what is stored, and the button that removes it, at the top right. */
-body { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+body { display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
 #gate, #app { grid-row: 2; min-height: 0; }
 .demo-header { grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2) var(--space-4); padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); }
 .demo-stored { margin: 0 auto 0 0; font-size: var(--font-size-sm); }
