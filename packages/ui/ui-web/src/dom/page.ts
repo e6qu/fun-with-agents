@@ -973,9 +973,9 @@ export class Page {
     if (sessionWide) return;
     const view = this.showing;
     const path = pathTo(this.graph, this.view.conversation);
-    // One step is the conversation the title already names.
-    this.breadcrumb.element.hidden = path.length < 2;
     this.breadcrumb.update(path.map((id) => ({ id, label: id, href: formatRoute({ conversation: id, view }) })));
+    // One step is the conversation the title already names. Set after update(), which shows any trail that has a step.
+    this.breadcrumb.element.hidden = path.length < 2;
   }
 
   private renderGraph(): void {
