@@ -202,7 +202,7 @@ test('PJ3, 21.4: the web client attaches images by the file picker and by paste,
     // Removed before sending: the focus goes to the remove button that takes its place.
     await page.click('#attachments button:has-text("Remove pasted.jpg")');
     assert.equal(await page.locator('#attachments .attachment').count(), 1);
-    assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent), '×Remove dot.png');
+    assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent), 'Remove dot.png', 'an icon button, named by its tooltip');
 
     await page.fill('#input', 'What is in this picture?');
     await page.click('#composer button[type="submit"]');
