@@ -241,6 +241,9 @@ has the diagram and the evidence behind each use.
 
 Each part below can be used without the rest, or in place of the matching part of
 another harness. Where a part cannot be used alone yet, the table says so.
+[INTEROP](INTEROP.md) combines them with opencode, pi, Qwen Code, Codex CLI and
+Claude Code, in both directions, with worked examples, what was verified, and the
+gaps.
 
 | Part | How to use it alone | Tested |
 |---|---|---|
@@ -269,48 +272,12 @@ What cannot be used alone yet, and why (STATUS keeps this list current):
 
 ## Using it with pi
 
-[pi](https://github.com/earendil-works/pi) is a small coding-agent harness with an
-RPC mode, an SDK, JSONL session files and an MCP client. These combinations exist:
+[INTEROP](INTEROP.md#pi) covers pi with the other four harnesses: pi's loop with this
+sandbox and egress proxy (run with pi 1.7.0 against scripted vendors), pi's front ends
+through `fwa rpc --dialect pi` (`test-node/cli-rpc.test.ts`), and pi session files
+through `fwa export --pi-session`, one way. It also says
+[what this harness does not take from others, and why](INTEROP.md#what-this-harness-does-not-take-from-others-and-why).
 
-| Combination | How | What is verified |
-|---|---|---|
-| pi's front ends on this agent | `fwa rpc --dialect pi` speaks pi's RPC mode over standard input and output: `prompt`, `steer`, `follow_up`, `abort`, the state and message queries, model changes, and pi's events. Commands with no counterpart (`bash`, `fork`, `set_thinking_level` and others) fail with the reason. | Driven as a child process in `test-node/cli-interop.test.ts`; the records are checked against the shapes in pi's documentation. No pi front end was run against it. |
-| pi's loop with this sandbox | pi's `mcp.json` starts `fwa mcp serve`. With `"exposure": "direct"` the tools are declared to the model like pi's own; with `--no-builtin-tools` they are the only ones. | `examples/interop/try.sh` ran pi 1.7.0 against fake vendors (2026-12-02): it wrote a file through `fwa mcp serve`. |
-| pi's loop with this egress proxy | pi's `models.json` `baseUrl` points at `fwa egress serve` (`http://127.0.0.1:<port>/anthropic` or `.../openai/v1`), and its `apiKey` is the token. | The same run: pi called the model through the proxy. No real vendor was involved. |
-| A session read by pi | `fwa export --pi-session <file>` writes the main conversation as a pi session file, version 3. One way only. | Checked against pi's documented format; no pi read the file. |
-| Any program driving a session | `fwa rpc` (the client protocol v3, `--dialect fwa`), `fwa run --events jsonl`, and `fwa acp` for an editor that speaks the Agent Client Protocol. | `test-node/cli-rpc.test.ts`, `cli-acp.test.ts`, `cli-interop.test.ts` |
-
-`examples/interop/` holds the files for pi and for Claude Code, which combines the
-same way (`ANTHROPIC_BASE_URL` at the proxy, `.mcp.json` starting `fwa mcp serve`),
-and a script that runs both against scripted vendors.
-
-**What `fwa egress serve` does not do.** It protects the keys and the budgets, and
-nothing else. pi's own tools (`bash`, `edit` and the rest) still run on the host with
-pi's permissions. To contain pi, turn its own tools off and give it only those of
-`fwa mcp serve`, and keep the keys out of its environment.
-
-### What pi can take from this harness
-
-- **The sandbox**, through MCP: JavaScript and Python in WebAssembly, copy-on-write
-  layers, and no network but through the proxy.
-- **The egress proxy**: keys out of pi's process, per-role rules, budgets that
-  survive a restart (`<dir>/egress-ledger.jsonl`), scanning and redaction.
-- **The pure core**, as `examples/foreign-loop` shows, for a loop that wants
-  `step`/`apply`, policy, run bounds and loop checks as data.
-
-### What this harness does not take from pi, and why
-
-- **pi-ai, or any other library over many providers, as a model provider.** Models
-  come only from Claude and OpenAI through their official SDKs (D13, A7). A gateway
-  library would put third-party code between the agent and the vendor, and its own
-  connections beside the egress proxy (D42).
-- **pi, or any native agent, as a subagent.** A native process with its own network
-  and secrets would break the separation of brain and hands (D2), the one executor
-  (D8) and the one way out (D42).
-- **Extensions that run in-process with no sandbox, and hooks with side effects on
-  the host.** Hooks here are pure functions, or commands inside the realm (D47, D52).
-- **Permission prompts or modes.** The agent always runs without asking (D50); the
-  sandbox, the egress proxy, sandbox parameters the agent cannot change, policy,
-  budgets and hooks are what make that safe.
-- **Branches inside one session** (pi's session trees). A session here is one log;
-  `fwa sessions fork` copies a whole session instead.
+Any program can drive a session through `fwa rpc` (the client protocol v3), `fwa run
+--events jsonl`, or `fwa acp` for an editor that speaks the Agent Client Protocol
+(`test-node/cli-rpc.test.ts`, `cli-interop.test.ts`, `cli-acp.test.ts`).

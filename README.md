@@ -100,6 +100,7 @@ logs, traces and metrics.
 |---|---|
 | [docs/USAGE.md](docs/USAGE.md) | Running it, working on a project, reading what it did |
 | [docs/HARNESS.md](docs/HARNESS.md) | How the harness is assembled, and how its parts mix and match with other harnesses, pi among them |
+| [docs/INTEROP.md](docs/INTEROP.md) | Mixing and matching with opencode, pi, Qwen Code, Codex CLI and Claude Code: worked examples, what was verified, the gaps |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Set-up, house rules, layout, checks and CI |
 | [docs/DESIGN.md](docs/DESIGN.md) | The requirements, the decisions and the design |
 | [docs/STATUS.md](docs/STATUS.md) | What is built, what is verified, and what is not |
