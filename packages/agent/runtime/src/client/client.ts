@@ -411,6 +411,11 @@ export class ClientService {
     return ok({ turn, diff: complete ? diff.value : diff.value.slice(0, client.MAX_TURN_DIFF_CHARS), complete });
   }
 
+  /** The user's terminals (32.5): what the log holds, and commands run, stopped and waited for. */
+  async terminal(request: client.TerminalRequest): Promise<Result<client.TerminalAnswer, client.ClientError>> {
+    return (await this.session.terminals()).answer(request);
+  }
+
   /** Rewinds the session to the start of `turn` (30.4). Refused, with the reason, unless the session is at rest. */
   async rewind(turn: number): Promise<Result<number, client.ClientError>> {
     if (!Number.isSafeInteger(turn) || turn < 1) return err({ kind: 'BadRequest', detail: '"turn" must be a whole number, 1 or more' });

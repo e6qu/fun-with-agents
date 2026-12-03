@@ -90,6 +90,7 @@ import type { ImproveHost } from '../improve/tools.ts';
 import type { ActorBinding } from './runner.ts';
 import { Project } from '../project/project.ts';
 import { ownChanges } from '../project/own-diff.ts';
+import type { Terminals } from '../terminal/terminals.ts';
 
 export type SessionNotice =
   | { readonly kind: 'Event'; readonly actor: ActorId; readonly event: AgentEvent }
@@ -268,6 +269,8 @@ export class Session {
   readonly project: Project;
   /** Settles once a workspace move that a crash cut short is finished; at once when there was none. */
   private recovered: Promise<void> = Promise.resolve();
+  /** The user's terminals (32.5), loaded the first time a client asks for them. */
+  private userTerminals: Promise<Terminals> | undefined;
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
@@ -1082,6 +1085,29 @@ export class Session {
       case 'Read':
         return this.deps.workspace.fs({ kind: 'Read', layer, path: view.path, range: { kind: 'Bytes', offset: view.offset, length: view.length } });
     }
+  }
+
+  /**
+   * The user's terminals (32.5, D58): the realm's shell in the main agent's
+   * layer, with the root role's program access and the program limits. Their
+   * module is loaded on first use, so a host that never shows them never
+   * evaluates it. Nothing here is reachable from a tool or a model.
+   */
+  terminals(): Promise<Terminals> {
+    this.userTerminals ??= import('../terminal/terminals.ts').then(
+      ({ Terminals }) =>
+        new Terminals({
+          store: this.deps.store,
+          workspace: this.deps.workspace,
+          now: () => this.deps.timers.now(),
+          refusal: this.deps.config.userShell === 'on' ? none : some('the session\'s configuration sets "userShell" to "off"'),
+          place: () => {
+            const main = this.agent(MAIN_AGENT);
+            return { layer: main.runner.state.layer, workingDirectory: main.parameters.workingDirectory, limits: main.parameters.processLimits, access: programAccess(main.parameters) };
+          },
+        }),
+    );
+    return this.userTerminals;
   }
 
   // --- bindings ---------------------------------------------------------------------

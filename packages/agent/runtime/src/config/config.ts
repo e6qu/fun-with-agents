@@ -326,6 +326,11 @@ export interface PolicySettings {
   /** Whether the `shell` tool may be given to any role (T8). A sandbox parameter. */
   readonly shell: 'on' | 'off';
   /**
+   * Whether the user may run commands in terminals of their own (32.5, D58):
+   * the realm's shell in the main agent's working tree, never on the host.
+   */
+  readonly userShell: 'on' | 'off';
+  /**
    * Where the `install` tool downloads Python wheels from (S10): a wheel's
    * address is this followed by its file name from the interpreter's lock file.
    * The egress rules must allow it for the roles that install.
@@ -717,6 +722,7 @@ const policyFields: FieldCodecs<PolicySettings> = {
   rootRole: wire.roleName,
   sources: list(fields<ToolSourceStyle>({ source: wire.toolSource, style: oneOf(['Direct', 'CodeMode']) })),
   shell: oneOf(['on', 'off']),
+  userShell: oneOf(['on', 'off']),
   pythonWheels: fields({ baseUrl: string }),
   git: fields<GitConfig>({ maxPackBytes: wire.count, fetchDepth: wire.count, maxDeltaDepth: wire.count, maxUnpackedBytes: wire.count, identity: identityCodec }),
   hooks: list(hookConfig),

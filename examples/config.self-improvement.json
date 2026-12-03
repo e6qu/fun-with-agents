@@ -738,6 +738,7 @@
     }
   ],
   "shell": "on",
+  "userShell": "on",
   "pythonWheels": {
     "baseUrl": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/"
   },

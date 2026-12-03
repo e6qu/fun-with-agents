@@ -527,6 +527,8 @@ export function exampleConfig(options: ExampleOptions): string {
       rootRole: 'lead',
       sources: [{ source: 'builtin', style: 'Direct' }],
       shell: options.tools.includes('shell') ? 'on' : 'off',
+      // The user's terminals (32.5) run the same shell, so they are on where it is.
+      userShell: options.tools.includes('shell') ? 'on' : 'off',
       // The release of the interpreter this build pins; its lock file names the wheels.
       pythonWheels: { baseUrl: 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/' },
       // No rule below allows a git remote: an operator adds one per host and repository path.
