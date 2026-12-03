@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { Sha256, err, isIgnored, manifestDigest, matchesPattern, none, ok, parseIgnore, some } from '@fwa/core';
-import type { IgnoreRule, ManifestEntry, Option, ProjectProtectedPath, Result } from '@fwa/core';
+import type { IgnoreRule, ManifestEntry, Option, Result } from '@fwa/core';
 
 export interface ImportLimits {
   readonly maxFiles: number;
@@ -26,10 +26,8 @@ export interface Scan {
   readonly hidden: readonly string[];
 }
 
-/** The patterns of the Hidden entries of `project.protectedPaths` (30.1): what an import leaves out and an export never touches. */
-export function hiddenPatterns(paths: readonly ProjectProtectedPath[]): readonly string[] {
-  return paths.filter((entry) => entry.effect === 'Hidden').map((entry) => entry.pattern);
-}
+// Kept in core, where the `diff` tool reads them too.
+export { hiddenPatterns } from '@fwa/core';
 
 const READ_PIECE = 1 << 20;
 

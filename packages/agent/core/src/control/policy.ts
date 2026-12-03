@@ -156,6 +156,11 @@ function checkPath(parameters: AgentParameters, role: RoleDefinition, use: PathU
   return ok(true);
 }
 
+/** Whether this agent may read the file `path`: its role's rules, as for `read_file`. */
+export function mayRead(parameters: AgentParameters, path: WorkspacePath): Result<true, Denial> {
+  return checkPath(parameters, parameters.role, { path, access: 'Read', reach: 'File' });
+}
+
 /** Whether this agent may write the file `path`: its role's rules, the read-only mounts and zones, and its own write scope. */
 export function mayWrite(parameters: AgentParameters, path: WorkspacePath): Result<true, Denial> {
   return checkPath(parameters, parameters.role, { path, access: 'Write', reach: 'File' });

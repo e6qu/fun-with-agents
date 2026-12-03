@@ -8,10 +8,10 @@ import { createHash } from 'node:crypto';
 import { renameSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import process from 'node:process';
-import { textOf, unifiedHunks } from '@fwa/core';
+import { fileDiff, statLine, statSummary } from '@fwa/core';
 import type { FileChange, Option } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
-import type { FilePair, TurnView } from '@fwa/runtime';
+import type { TurnView } from '@fwa/runtime';
 import { piSessionText } from '../interop/pi/pi-session.ts';
 import { exportGuard, exportPatch, exportTo } from '../project/export.ts';
 import { hiddenPatterns, readListed, scanDirectory } from '../project/scan.ts';
@@ -31,20 +31,6 @@ export type ProjectCommand =
 function failed(reason: string): number {
   process.stderr.write(`fwa: ${reason}\n`);
   return 1;
-}
-
-/** Lines added and removed in one file, as `git diff --stat` counts them; none for a binary file. */
-function counted(pair: FilePair): { readonly added: number; readonly removed: number } | undefined {
-  const before = pair.before.kind === 'Some' ? textOf(pair.before.value) : '';
-  const after = pair.after.kind === 'Some' ? textOf(pair.after.value) : '';
-  if (before === undefined || after === undefined) return undefined;
-  let added = 0;
-  let removed = 0;
-  for (const line of unifiedHunks(before, after).split('\n')) {
-    if (line.startsWith('+')) added++;
-    else if (line.startsWith('-')) removed++;
-  }
-  return { added, removed };
 }
 
 function describeChanges(changes: readonly FileChange[]): string {
@@ -122,17 +108,15 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
       let removed = 0;
       const stat = await project.eachPair(base.value.layer, base.value.move.sealed, (pair) => {
         files++;
-        const lines = counted(pair);
-        if (lines === undefined) {
-          process.stdout.write(` ${pair.path} | Bin\n`);
-          return;
+        const lines = fileDiff(pair).counts;
+        if (lines.kind === 'Text') {
+          added += lines.added;
+          removed += lines.removed;
         }
-        added += lines.added;
-        removed += lines.removed;
-        process.stdout.write(` ${pair.path} | ${lines.added + lines.removed} ${'+'.repeat(Math.min(lines.added, 40))}${'-'.repeat(Math.min(lines.removed, 40))}\n`);
+        process.stdout.write(statLine(pair.path, lines));
       });
       if (!stat.ok) return failed(stat.error);
-      process.stdout.write(` ${files} file${files === 1 ? '' : 's'} changed, ${added} insertion${added === 1 ? '' : 's'}(+), ${removed} deletion${removed === 1 ? '' : 's'}(-)\n`);
+      process.stdout.write(statSummary(files, added, removed));
       return 0;
     }
     case 'ExportPatch': {

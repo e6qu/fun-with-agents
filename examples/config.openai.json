@@ -18,6 +18,7 @@
         "move",
         "snapshot",
         "rewind",
+        "diff",
         "todo",
         "run_code",
         "run_python",
@@ -114,6 +115,7 @@
         "glob",
         "grep",
         "stat",
+        "diff",
         "facts_query",
         "facts_neighbours",
         "facts_path",
@@ -184,6 +186,7 @@
         "glob",
         "grep",
         "stat",
+        "diff",
         "facts_query",
         "facts_neighbours",
         "facts_path",
@@ -240,6 +243,7 @@
         "glob",
         "grep",
         "stat",
+        "diff",
         "facts_query",
         "facts_neighbours",
         "facts_path",
@@ -296,6 +300,7 @@
         "glob",
         "grep",
         "stat",
+        "diff",
         "facts_query",
         "facts_neighbours",
         "facts_path",
@@ -352,6 +357,7 @@
         "glob",
         "grep",
         "stat",
+        "diff",
         "facts_query",
         "facts_neighbours",
         "facts_path",
@@ -720,6 +726,10 @@
     "maxDiagnostics": 100,
     "wallMs": 50000,
     "memoryBytes": 536870912
+  },
+  "diff": {
+    "maxFiles": 200,
+    "maxBytes": 100000
   },
   "turnEndNotice": {
     "kind": "Bell"

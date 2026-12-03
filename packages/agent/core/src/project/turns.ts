@@ -6,6 +6,7 @@ import type { EventSeq, LayerId, Millis } from '../base/brand.ts';
 import type { Option } from '../base/result.ts';
 import { none, some } from '../base/result.ts';
 import type { AgentEvent } from '../agent/events.ts';
+import { callKey } from '../agent/protocol.ts';
 
 /** Where a turn's changes end: a sealed layer, or the layer the agent writes now. */
 export type TurnEnd = { readonly kind: 'Sealed'; readonly layer: LayerId } | { readonly kind: 'Current' } | { readonly kind: 'Unknown'; readonly reason: string };
@@ -174,6 +175,35 @@ export function nearestRewindable(turns: readonly TurnRecord[], turn: number, us
     if (record.turn > turn && after.kind === 'None') after = some(record.turn);
   }
   return { before, after };
+}
+
+/** A snapshot an agent took with its `snapshot` tool: the label it gave and the layer that was sealed. */
+export interface AgentSnapshot {
+  readonly label: string;
+  readonly layer: LayerId;
+}
+
+/**
+ * The snapshots an agent took with its own `snapshot` tool, oldest first. The
+ * answer to such a call records the sealed layer (`layer_changed`) just before
+ * the call's result; a turn's snapshot, or the one a spawn takes, is not the
+ * agent's own and is left out.
+ */
+export function agentSnapshots(events: readonly AgentEvent[]): readonly AgentSnapshot[] {
+  // The label of each snapshot call still waiting for its result, by the call.
+  const asked = new Map<string, string>();
+  const found: AgentSnapshot[] = [];
+  let sealed: LayerId | undefined;
+  for (const event of events) {
+    const justSealed = sealed;
+    sealed = event.kind === 'layer_changed' && event.cause === 'Snapshot' ? event.sealed : undefined;
+    if (event.kind === 'tool_call' && event.ref.kind !== 'System' && event.invocation.kind === 'File' && event.invocation.op.kind === 'Snapshot') asked.set(callKey(event.ref), event.invocation.op.label);
+    if (event.kind !== 'tool_result') continue;
+    const label = asked.get(callKey(event.ref));
+    asked.delete(callKey(event.ref));
+    if (label !== undefined && justSealed !== undefined && event.outcome.kind === 'Succeeded') found.push({ label, layer: justSealed });
+  }
+  return found;
 }
 
 /** The latest import the log records (30.1): what `fwa diff` and `fwa export` compare against. */
