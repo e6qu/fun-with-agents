@@ -35,4 +35,4 @@ const provider: ModelProvider = {
   },
 };
 
-startAgent({ providers: [provider], boot: PATHS.boot, opened: installHooks(requests) });
+startAgent({ providers: [provider], boot: PATHS.boot, configure: (config) => config, opened: installHooks(requests) });

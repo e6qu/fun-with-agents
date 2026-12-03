@@ -35,6 +35,11 @@ export interface AgentOptions {
   readonly providers: readonly ModelProvider[];
   /** Where the app origin serves this Worker's boot file, relative to its script: `PATHS.boot`, or one of the demo's. */
   readonly boot: string;
+  /**
+   * The configuration as this Worker runs it, from the one the boot file holds:
+   * that one, or with what a person gave the page (the demo's workspace ID).
+   */
+  readonly configure: (config: Config) => Config;
   /** Told the session and its workspace once it is open. The shipped entry does nothing with them; a test reads the event log, or runs the workspace's conformance suite, through them. */
   readonly opened: (session: Session, workspace: Workspace) => void;
 }
@@ -311,7 +316,7 @@ function realmStarter(control: Port, config: Config, log: Observer, early: Early
 async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAgent) => void> {
   const early = new EarlyRealmFiles();
   const boot = await ownJson(options.boot, bootInfo);
-  const config = parseSessionConfig(boot.config);
+  const config = options.configure(parseSessionConfig(boot.config));
   const browser = config.browser;
   if (browser.kind !== 'Browser') throw new Error('this configuration is not for the browser host (browser.kind is "NoBrowser")');
   // Section 11: the agent's origin is the one the configuration names, and the sandbox is another. This holds in development too.

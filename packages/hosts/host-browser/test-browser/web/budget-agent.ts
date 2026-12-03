@@ -60,6 +60,7 @@ Object.defineProperty(globalThis, 'fwaBudget', { value: hooks });
 startAgent({
   providers: [provider],
   boot: PATHS.boot,
+  configure: (config) => config,
   opened: (ready) => {
     readyMs = performance.now();
     session = ready;

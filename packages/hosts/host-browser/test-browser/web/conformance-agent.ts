@@ -154,6 +154,7 @@ register('openaiProvider', modelProviderConformanceCases(openaiProvider(), OPENA
 startAgent({
   providers: [refusing],
   boot: PATHS.boot,
+  configure: (config) => config,
   opened: (session: Session, workspace: Workspace) => {
     register(
       'the realm Worker on the sandbox origin',

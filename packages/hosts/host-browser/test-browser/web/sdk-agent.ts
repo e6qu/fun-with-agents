@@ -8,4 +8,4 @@ import { PATHS } from '../../src/messages/messages.ts';
 import { installHooks, noteAnswers } from './hooks.ts';
 
 noteAnswers();
-startAgent({ providers: [anthropicProvider(), openaiProvider()], boot: PATHS.boot, opened: installHooks([]) });
+startAgent({ providers: [anthropicProvider(), openaiProvider()], boot: PATHS.boot, configure: (config) => config, opened: installHooks([]) });

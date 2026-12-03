@@ -32,4 +32,4 @@ const provider: ModelProvider = {
   },
 };
 
-startAgent({ providers: [provider], boot: DEMO_BOOT.scripted, opened: () => undefined });
+startAgent({ providers: [provider], boot: DEMO_BOOT.scripted, configure: (config) => config, opened: () => undefined });
