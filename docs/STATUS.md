@@ -721,13 +721,17 @@ four-core machine. No budget is exceeded.
 | Recovery, browser (Chromium) | 0.76 s scaled | 1 s |
 | Startup heap, Node | 19.63 MiB, 90% of the limit | baseline 20.72 MiB + 5% |
 | Startup heap, Deno | 13.26 MiB, 88% | baseline 14.38 MiB + 5% |
-| Startup heap, browser agent Worker | 3.85 MiB (4,033,900 bytes, with the demo), 98% | baseline 3.75 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
+| Startup heap, browser agent Worker | 3.62 MiB, 92% | baseline 3.75 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
 | Workspace code on Cloudflare | 9.29 MB gzipped, numpy included | 10 MB |
 | Agent Durable Object steady heap | Not measured: local workerd reports no isolate heap | 64 MB |
 | Workspace isolate heap | Not measured, the same | 112 MB |
 
-- **The browser Worker's heap is at 98% of its limit**: the next change that adds to what it loads
-  at open will likely fail the check. A new baseline is a reviewed change.
+- **The browser agent's Worker is a classic script**, not a module: a module keeps the bytecode of
+  its top level alive after it has run, about 290 KB here. That took the heap from 101% of the
+  limit in CI to 92% here. A new baseline is a reviewed change.
+- **About 150 KB of the browser figure is "(script line ends)"**, which V8 computes for a `fetch()`
+  from the Worker only while DevTools is attached, as the measurement is. It is in the baseline
+  too; without DevTools the Worker does not hold it.
 - Times are scaled to a reference machine (four cores of a 2.3 GHz Xeon) by timing a fixed piece of
   work (`--record-reference-machine`); this run's factor was 0.77. Repeated runs differ by about a
   tenth.
