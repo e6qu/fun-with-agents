@@ -8,9 +8,6 @@
 // A tab keeps its directory and variables between commands: they are set
 // before each command and read back after it, behind a marker made afresh for
 // the run, so nothing the command writes can pass for them.
-//
-// This module is loaded the first time a client asks for the terminals, so a
-// host that never shows them never evaluates it.
 
 import { ActorId, Count, ExecutionId, WorkspacePath, err, none, ok, some, textPayload } from '@fwa/core';
 import type { LayerId, Millis, Option, ProcessEnd, ProcessLimits, ProgramAccess, Result } from '@fwa/core';

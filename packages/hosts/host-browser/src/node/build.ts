@@ -2,7 +2,8 @@
 // TypeScript (7.3): the page and the agent's Worker for the app origin, the
 // frame and the realm's Worker for the sandbox origin. Each is one file, so
 // that a Worker's script imports nothing and the sandbox origin's policy can
-// forbid every request.
+// forbid every request. The agent's Worker is a classic script (see
+// `ScriptKind`).
 //
 // Nothing is written to disk here: the server holds what is built, and the
 // static build (`static-build.ts`) writes it out.
@@ -88,6 +89,12 @@ const nodeOnlyInPyodide: Plugin = {
  * started from a blob in an opaque origin, the realm on a static host, can
  * only be a classic one; there `import.meta.url`, which the WebAssembly
  * loaders read to find their files, is the script's own address.
+ *
+ * The agent's Worker is a classic script too, for its heap. A module keeps
+ * the code of its top level alive after it has run (V8 holds it to resume
+ * the module), which for the agent is about 290 KB of bytecode; a classic
+ * script's top level is freed once it has run. esbuild marks a classic
+ * script strict, as the modules it is built from were.
  */
 export type ScriptKind = 'Module' | 'Classic';
 
@@ -114,7 +121,7 @@ export async function bundle(entry: string, kind: ScriptKind): Promise<Uint8Arra
 
 /** Builds the four scripts. A failure to build is an error: nothing half-built is served. */
 export async function buildBrowserHost(entries: BuildEntries): Promise<Built> {
-  const [page, agent, frame, realm] = await Promise.all([bundle(entries.page, 'Module'), bundle(entries.agent, 'Module'), bundle(entries.frame, 'Module'), bundle(entries.realm, 'Module')]);
+  const [page, agent, frame, realm] = await Promise.all([bundle(entries.page, 'Module'), bundle(entries.agent, 'Classic'), bundle(entries.frame, 'Module'), bundle(entries.realm, 'Module')]);
   if (page === undefined || agent === undefined || frame === undefined || realm === undefined) throw new Error('the build is incomplete');
   return { page, agent, frame, realm };
 }

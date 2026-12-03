@@ -323,9 +323,10 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
   for the agent's kills, which leave such a program to its hard limit as before. The next program
   starts a new realm. `host-node/test/realm-kill.test.ts` checks both modes, and that the agent is
   then held to its paths and protected files as before.
-- **The terminals' module is loaded on first use**, on the server (`Session.terminals()`) and in the
-  page (`ui-web/src/dom/views/user-terminals.ts`), so neither the agent's Worker nor the page's
-  first load grows.
+- **The terminals' view is loaded on first use** in the page
+  (`ui-web/src/dom/views/user-terminals.ts`), so the page's first load does not grow. The session
+  imports its terminals' module as any other and makes them on first use (`Session.terminals()`):
+  in the agent's one-file Worker script a later `import()` kept nothing out and cost more heap.
 - **Hosts.** The Node and Deno servers, the browser host and the demo serve the terminals over the
   same calls and token as every other. Cloudflare answers the `Terminal` call on its socket as any
   call, but serves no web client, and no test runs a terminal there. wasmtime serves no client.

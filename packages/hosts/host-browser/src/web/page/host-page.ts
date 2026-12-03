@@ -205,7 +205,8 @@ export function startHostPage(options: HostPageOptions): HostPage {
   }
 
   function startAgent(): void {
-    const started = new Worker(options.agentScript, { type: 'module', name: 'agent' });
+    // A classic script, not a module: see `ScriptKind` in the build.
+    const started = new Worker(options.agentScript, { name: 'agent' });
     worker = started;
     /** When this Worker said the session was open. */
     let readyAt: number | undefined;

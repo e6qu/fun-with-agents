@@ -90,7 +90,7 @@ import type { ImproveHost } from '../improve/tools.ts';
 import type { ActorBinding } from './runner.ts';
 import { Project } from '../project/project.ts';
 import { ownChanges } from '../project/own-diff.ts';
-import type { Terminals } from '../terminal/terminals.ts';
+import { Terminals } from '../terminal/terminals.ts';
 
 export type SessionNotice =
   | { readonly kind: 'Event'; readonly actor: ActorId; readonly event: AgentEvent }
@@ -269,7 +269,7 @@ export class Session {
   readonly project: Project;
   /** Settles once a workspace move that a crash cut short is finished; at once when there was none. */
   private recovered: Promise<void> = Promise.resolve();
-  /** The user's terminals (32.5), loaded the first time a client asks for them. */
+  /** The user's terminals (32.5), made the first time a client asks for them. */
   private userTerminals: Promise<Terminals> | undefined;
 
   constructor(deps: SessionDeps) {
@@ -1089,13 +1089,16 @@ export class Session {
 
   /**
    * The user's terminals (32.5, D58): the realm's shell in the main agent's
-   * layer, with the root role's program access and the program limits. Their
-   * module is loaded on first use, so a host that never shows them never
-   * evaluates it. Nothing here is reachable from a tool or a model.
+   * layer, with the root role's program access and the program limits. They
+   * are made on first use. Their module is imported as the session's others
+   * are: the browser's agent is one bundled script, where loading it later
+   * kept nothing out of the script and made the bundler wrap every module it
+   * shares with the session, which cost the Worker more heap than the module
+   * itself. Nothing here is reachable from a tool or a model.
    */
   terminals(): Promise<Terminals> {
-    this.userTerminals ??= import('../terminal/terminals.ts').then(
-      ({ Terminals }) =>
+    this.userTerminals ??= Promise.resolve().then(
+      () =>
         new Terminals({
           store: this.deps.store,
           workspace: this.deps.workspace,
