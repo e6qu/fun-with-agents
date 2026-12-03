@@ -15,8 +15,9 @@ module here imports only other modules of this package, by relative path with
   (`contrast.ts`), lists the pairs that must meet it (`pairs.ts`), and holds the
   key handling of the tree and of roving focus (`keys.ts`) and the theme's boot
   script (`boot.ts`). `scripts/check-core.ts` keeps it pure.
-- `src/dom`, `src/theme`, `src/components`: the DOM helpers, the theme toggle,
-  and one module per component.
+- `src/dom`, `src/theme`, `src/components`: the DOM helpers, the theme button,
+  and one module per component. The icons (`icons.ts`) are inline SVG, one
+  set, drawn in `currentColor` and hidden from assistive technology.
 - `stories`: one Storybook story per component.
 - `test`: tests that need no browser. `test-a11y`: the tests in Chromium.
 
@@ -25,7 +26,7 @@ module here imports only other modules of this package, by relative path with
 Every colour is `light-dark(#light, #dark)`, in lower-case six-digit hex, or a
 `var()` of another colour token. The root's `color-scheme` is `light dark`, and
 `data-theme="light"` or `"dark"` on the root fixes one theme. So the system's
-choice is followed with no script, and the toggle only sets or removes
+choice is followed with no script, and the theme button only sets or removes
 `data-theme`.
 
 To add a colour token:
@@ -48,6 +49,9 @@ To add a colour token:
    - Never write a `style` attribute. The pages' content security policy refuses
      it, so set a computed value through the style object.
    - If it is redrawn from data, keep the focus with `keepFocus` or by key.
+   - For a button with an icon and no text, use `iconButton` (or `makeIconButton`
+     on a button in the page). Its name is its tooltip's text, so the two never
+     differ. Keep the words on a button whose icon would not be clear on its own.
 2. Export it from `src/index.ts`, and style it in `styles/components.css` with
    tokens only.
 3. Add a story to one of the files in `stories`, and add its name to `EXPECTED` in

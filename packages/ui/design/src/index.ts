@@ -6,6 +6,8 @@
 
 export * from './dom/dom.ts';
 export * from './theme/theme.ts';
+export * from './components/icons.ts';
+export * from './components/tooltip.ts';
 export * from './components/button.ts';
 export * from './components/tabs.ts';
 export * from './components/tree.ts';

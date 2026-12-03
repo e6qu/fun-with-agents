@@ -1,12 +1,12 @@
-// The site's script (DESIGN 32.4): the theme toggle of the design system in the
-// header, and the diagrams. A page with diagrams names the renderer in
+// The site's script (DESIGN 32.4): the theme button of the design system at the
+// right of the header, and the diagrams. A page with diagrams names the renderer in
 // `data-diagrams` on its root; the script loads it from the site itself and
 // draws each figure in the colours of the theme shown, and draws them again
 // when the theme changes. Each diagram's text alternative is its own
 // `accTitle` and `accDescr`, which the renderer writes into the SVG as its
 // title and description; the source stays in the page as text.
 
-import { THEME_EVENT, resolvedTheme, themeToggle } from '@fwa/design';
+import { THEME_EVENT, resolvedTheme, themeButton } from '@fwa/design';
 
 /** The part of the renderer's interface the site uses. */
 interface Renderer {
@@ -27,10 +27,10 @@ declare global {
   var mermaid: Renderer | undefined;
 }
 
-function mountThemeToggle(): void {
+function mountThemeButton(): void {
   const slot = document.getElementById('site-theme');
-  if (slot === null) throw new Error('the page has no place for the theme toggle (#site-theme)');
-  slot.append(themeToggle());
+  if (slot === null) throw new Error('the page has no place for the theme button (#site-theme)');
+  slot.append(themeButton());
 }
 
 /** A colour token as the theme shown resolves it, in a form the renderer reads (`rgb(...)`). */
@@ -142,5 +142,5 @@ function startDiagrams(): void {
   document.head.append(script);
 }
 
-mountThemeToggle();
+mountThemeButton();
 startDiagrams();

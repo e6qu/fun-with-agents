@@ -66,6 +66,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .fwa-button:hover { background: var(--color-hover); }
 .fwa-button:disabled, .fwa-button[aria-disabled="true"] { cursor: not-allowed; border-style: dashed; color: var(--color-text-muted); }
+.fwa-button--danger:hover { background: var(--color-danger-bg); }
 .fwa-button--primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-text-on-accent); font-weight: var(--font-weight-strong); }
 .fwa-button--primary:hover { background: var(--color-accent); text-decoration: underline; }
 .fwa-button--danger { color: var(--color-danger); border-color: var(--color-danger); }
@@ -85,7 +86,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   overflow-wrap: anywhere;
 }
 .fwa-button--link:hover { background: none; text-decoration-thickness: 2px; }
-.fwa-button--icon { padding: 0; width: var(--target-min); height: var(--target-min); font-size: var(--font-size-lg); }
+.fwa-button--icon { padding: var(--space-2); min-width: max(var(--target-min), 2.25rem); min-height: max(var(--target-min), 2.25rem); }
 
 /* --- badges and tags ------------------------------------------------------------------------------------- */
 
@@ -119,23 +120,27 @@ button, input, select, textarea { font: inherit; color: inherit; }
   white-space: nowrap;
 }
 
-/* --- the theme toggle ------------------------------------------------------------------------------------ */
+/* --- icons and tooltips -------------------------------------------------------------------------------- */
 
-.fwa-theme-toggle { display: inline-flex; align-items: center; gap: var(--space-1); border: 0; margin: 0; padding: 0; font-size: var(--font-size-sm); }
-.fwa-theme-toggle-legend { float: left; margin-right: var(--space-3); padding: 0; color: var(--color-text-muted); }
-.fwa-theme-toggle-option { position: relative; display: inline-flex; }
-.fwa-theme-toggle-option input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
-.fwa-theme-toggle-option label {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--target-min);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  cursor: pointer;
+.fwa-icon { flex: none; width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+/* A tooltip is shown in the top layer and placed by its script, beside its control and never over it. */
+.fwa-tooltip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  max-width: min(20rem, calc(100vw - 1rem));
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-tooltip-bg);
+  border-radius: var(--radius-sm);
+  background: var(--color-tooltip-bg);
+  color: var(--color-tooltip-text);
+  font: var(--font-weight-regular) var(--font-size-sm) / var(--line-height-tight) var(--font-sans);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-shadow: var(--elevation-2);
+  cursor: default;
 }
-.fwa-theme-toggle-option input:checked + label { background: var(--color-selected); color: var(--color-accent); font-weight: var(--font-weight-strong); border-color: var(--color-accent); }
-.fwa-theme-toggle-option input:focus-visible + label { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
 
 /* --- tabs ------------------------------------------------------------------------------------------------ */
 
@@ -429,8 +434,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
   /* A dot's colour is the status: kept, with its words beside it. */
   .fwa-badge-dot { forced-color-adjust: none; border: 1px solid CanvasText; }
   .fwa-tree-item[aria-selected="true"] > .fwa-tree-row,
-  .fwa-tablist [role="tab"][aria-selected="true"],
-  .fwa-theme-toggle-option input:checked + label { border: 2px solid Highlight; }
+  .fwa-tablist [role="tab"][aria-selected="true"] { border: 2px solid Highlight; }
+  .fwa-tooltip { border-color: CanvasText; }
   .fwa-graph-box { stroke: CanvasText; }
   .fwa-graph-node:focus-visible .fwa-graph-focus { stroke: Highlight; }
   .fwa-split-separator { background: CanvasText; }

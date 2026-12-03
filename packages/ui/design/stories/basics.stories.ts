@@ -1,8 +1,8 @@
-// The small parts: tokens, buttons, badges, tags, the theme toggle, the skip link.
+// The small parts: tokens, buttons, icons, tooltips, badges, tags, the theme button, the skip link.
 
 import type { Meta, StoryObj } from '@storybook/html-vite';
 import { PAIRS } from '../src/pure/index.ts';
-import { button, el, iconButton, skipLink, statusBadge, tag, themeToggle } from '../src/index.ts';
+import { ICON_NAMES, button, el, icon, iconButton, skipLink, statusBadge, tag, themeButton, tooltip } from '../src/index.ts';
 import type { Tone } from '../src/index.ts';
 
 const meta: Meta = { title: 'Basics' };
@@ -32,8 +32,36 @@ export const Buttons: StoryObj = {
       button('Details', { variant: 'quiet' }),
       button('main/1', { variant: 'link' }),
       button('Not now', { attributes: { disabled: '' } }),
-      iconButton('×', 'Close'),
+      iconButton('send', 'Send', { variant: 'primary' }),
+      iconButton('stop', 'Stop', { variant: 'danger' }),
+      iconButton('attach', 'Attach images', { variant: 'secondary' }),
+      iconButton('close', 'Close'),
     ),
+};
+
+export const Icons: StoryObj = {
+  render: () =>
+    el(
+      'section',
+      { 'aria-label': 'Icons' },
+      el('p', {}, 'The icons, drawn in the colour of the text. Each is hidden from assistive technology; the control it is in is named in words.'),
+      el('ul', { class: 'story-swatches' }, ...ICON_NAMES.map((name) => el('li', {}, icon(name), el('code', {}, name)))),
+    ),
+};
+
+export const Tooltip: StoryObj = {
+  render: () => {
+    const described = button('Rewind to here…', { variant: 'danger' });
+    tooltip(described, 'Ends the turns after this one; asks first.', { role: 'description' });
+    return el(
+      'div',
+      { class: 'story-row' },
+      iconButton('refresh', 'Read the files again'),
+      iconButton('trash', 'Clear stored data', { variant: 'secondary' }),
+      described,
+      el('p', {}, 'Hover over a button or move the focus to it: the tooltip shows beside it. Escape hides it and leaves the focus where it is; it stays while the pointer is over it.'),
+    );
+  },
 };
 
 export const Badges: StoryObj = {
@@ -50,8 +78,8 @@ export const Badges: StoryObj = {
   },
 };
 
-export const ThemeToggle: StoryObj = {
-  render: () => el('div', {}, themeToggle(), el('p', {}, 'Choosing here changes the theme of this story until the toolbar is used again.')),
+export const ThemeButton: StoryObj = {
+  render: () => el('div', { class: 'story-row' }, themeButton(), el('p', {}, 'Each press moves to the next theme: system, light, dark. Choosing here changes the theme of this story until the toolbar is used again.')),
 };
 
 export const SkipLink: StoryObj = {

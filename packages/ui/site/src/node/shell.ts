@@ -1,6 +1,6 @@
 // The frame every page of the site shares (DESIGN 32.4): the head with the
 // theme's boot script and the page's policy, the skip link, the header with the
-// site's navigation and the theme toggle, and the footer. Paths are relative to
+// site's navigation and the theme button, and the footer. Paths are relative to
 // the page, because the site is served under a path of its own.
 
 import { createHash } from 'node:crypto';

@@ -44,6 +44,10 @@
   --color-info-bg: light-dark(#e6edfb, #1e2a45);
   --color-neutral-bg: light-dark(#ececea, #2a2e35);
 
+  /* Tooltips: the text's colours turned round, so that a tooltip stands apart from what it is over. */
+  --color-tooltip-bg: var(--color-text);
+  --color-tooltip-text: var(--color-bg);
+
   /* Diffs */
   --color-diff-added: light-dark(#e3f4e6, #17341f);
   --color-diff-removed: light-dark(#fbe6e4, #3d1c1a);

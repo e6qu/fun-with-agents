@@ -20,7 +20,7 @@
 import type { ActorId, DirectoryState, LinkKind, Priority } from '@fwa/core';
 import { ActorId as ActorIdBrand, userLine } from '@fwa/core';
 import { client } from '@fwa/codec';
-import { Announcer, Breadcrumb, Combobox, GraphView, Tabs, TerminalSurface, TreeView, button, codeBlock, diffBlock, el, focusedWithin, iconButton, keepFocus, scrollable, statusBadge, tag, themeToggle, visuallyHidden, wireSkipLink, dataTable } from '@fwa/design';
+import { Announcer, Breadcrumb, Combobox, GraphView, Tabs, TerminalSurface, TreeView, button, codeBlock, diffBlock, el, focusedWithin, iconButton, keepFocus, scrollable, statusBadge, tag, themeButton, visuallyHidden, wireSkipLink, dataTable } from '@fwa/design';
 import type { GraphEdge as DrawnEdge, GraphNode as DrawnNode, TerminalRun as DrawnRun, Tone, TreeNode } from '@fwa/design';
 import { emptyView, foldFrames } from '../pure/view.ts';
 import type { ChatItem, ConversationView, ToolCard, ToolStatus } from '../pure/view.ts';
@@ -57,12 +57,12 @@ export function message(cause: unknown): string {
 }
 
 /**
- * What every host's page does once, before it shows anything: a theme toggle
+ * What every host's page does once, before it shows anything: a theme button
  * in each place the page keeps for one, and the skip link moving the focus
  * itself, since the page's address holds its own state.
  */
 export function preparePage(): void {
-  for (const slot of document.querySelectorAll('.theme-slot')) slot.replaceChildren(themeToggle());
+  for (const slot of document.querySelectorAll('.theme-slot')) slot.replaceChildren(themeButton());
   const skip = document.querySelector('.fwa-skip-link');
   if (skip instanceof HTMLAnchorElement) wireSkipLink(skip, 'main');
 }
@@ -673,7 +673,7 @@ export class Page {
           // The name beside it says what it is: the thumbnail adds nothing a screen reader needs.
           el('img', { src: thumbnail, alt: '' }),
           el('span', { class: 'attachment-name' }, describeAttachment(image)),
-          iconButton('×', `Remove ${image.name}`, { attributes: { 'data-attachment': String(image.id) }, onClick: () => this.detach(image.id) }),
+          iconButton('close', `Remove ${image.name}`, { attributes: { 'data-attachment': String(image.id) }, onClick: () => this.detach(image.id) }),
         ),
       ),
     );

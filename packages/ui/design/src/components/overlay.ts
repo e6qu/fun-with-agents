@@ -43,7 +43,7 @@ export function openDialog(options: DialogOptions): Promise<string | undefined> 
     };
     const actions = options.actions.map((action) => button(action.label, { variant: action.variant ?? 'secondary', onClick: () => close(action.value), attributes: { 'data-value': action.value } }));
     dialog.append(
-      el('div', { class: 'fwa-dialog-head' }, el('h2', { id: titleId, class: 'fwa-dialog-title' }, options.title), iconButton('×', 'Close', { onClick: () => close(undefined) })),
+      el('div', { class: 'fwa-dialog-head' }, el('h2', { id: titleId, class: 'fwa-dialog-title' }, options.title), iconButton('close', 'Close', { onClick: () => close(undefined) })),
       el('div', { id: bodyId, class: 'fwa-dialog-body' }, ...options.body),
       el('div', { class: 'fwa-dialog-actions' }, ...actions),
     );
@@ -119,7 +119,7 @@ export class Toaster {
       toast.remove();
       if (hadFocus) this.element.focus();
     };
-    toast.append(iconButton('×', `Dismiss: ${options.text}`, { onClick: dismiss }));
+    toast.append(iconButton('close', `Dismiss: ${options.text}`, { onClick: dismiss }));
     this.list.append(toast);
     this.announcer.say(options.text, options.tone === 'danger' ? 'assertive' : 'polite');
     const lasts = options.tone === 'danger' ? undefined : (options.durationMs ?? 6000);

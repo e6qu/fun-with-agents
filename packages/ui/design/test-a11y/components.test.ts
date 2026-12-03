@@ -20,7 +20,7 @@ import { describe, violations } from './support/axe.ts';
 const PACKAGE = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** One story per component (DESIGN 32.1), by the name of its export. */
-const EXPECTED = ['Badges', 'Breadcrumbs', 'Buttons', 'Code', 'Colours', 'Combobox', 'Dialog', 'Diff', 'Fields', 'Graph', 'Meters', 'MetricTable', 'SkipLink', 'SplitPanes', 'Table', 'Tabs', 'Terminal', 'ThemeToggle', 'Toasts', 'Toolbar', 'Tree', 'UserTerminal', 'Waterfall'];
+const EXPECTED = ['Badges', 'Breadcrumbs', 'Buttons', 'Code', 'Colours', 'Combobox', 'Dialog', 'Diff', 'Fields', 'Graph', 'Icons', 'Meters', 'MetricTable', 'SkipLink', 'SplitPanes', 'Table', 'Tabs', 'Terminal', 'ThemeButton', 'Toasts', 'Toolbar', 'Tooltip', 'Tree', 'UserTerminal', 'Waterfall'];
 
 interface StoryModule {
   readonly default: { readonly title: string };
@@ -319,22 +319,89 @@ test('UI2: a toast is read out, a failure stays until it is closed, and its clos
   await page.close();
 });
 
-test('UI1: the theme toggle changes the theme and the colour scheme the page is drawn in', async () => {
+test('UI1, 32.1: the theme button cycles system, light, dark and system with Enter and Space, and its name, tooltip and icon follow', async () => {
   const page = await storyPage('light');
-  await show(page, 'ThemeToggle');
+  await show(page, 'ThemeButton');
+  const themed = page.locator('.fwa-theme-button');
   const background = (): Promise<string> => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  const said = (text: string): Promise<unknown> => page.waitForFunction((wanted) => [...document.querySelectorAll('[aria-live="polite"]')].some((region) => region.textContent === wanted), text, { timeout: 5000 });
+  const state = (): Promise<{ readonly name: string; readonly tip: string; readonly icon: string | null; readonly theme: string | null }> =>
+    page.evaluate(() => {
+      const made = document.querySelector('.fwa-theme-button');
+      if (made === null) throw new Error('no theme button');
+      const tip = document.getElementById(made.getAttribute('aria-labelledby') ?? '');
+      return {
+        name: tip?.textContent ?? '',
+        tip: tip?.getAttribute('role') ?? '',
+        icon: made.querySelector('svg')?.getAttribute('data-icon') ?? null,
+        theme: document.documentElement.getAttribute('data-theme'),
+      };
+    });
   const light = await background();
-  await page.check('input[value="dark"]');
-  assert.equal(await page.getAttribute('html', 'data-theme'), 'dark');
+  assert.deepEqual(await state(), { name: 'Theme: system. Switch to light', tip: 'tooltip', icon: 'apple', theme: null });
+  assert.equal(await themed.getAttribute('aria-label'), null, 'the tooltip names the button, so the name and the tooltip cannot differ');
+  await themed.focus();
+  await page.keyboard.press('Enter');
+  await said('Theme: light.');
+  assert.deepEqual(await state(), { name: 'Theme: light. Switch to dark', tip: 'tooltip', icon: 'sun', theme: 'light' });
+  await page.keyboard.press('Space');
+  await said('Theme: dark.');
+  assert.deepEqual(await state(), { name: 'Theme: dark. Switch to system', tip: 'tooltip', icon: 'moon', theme: 'dark' });
   assert.notEqual(await background(), light);
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark');
-  await page.keyboard.press('ArrowRight');
-  assert.equal(await page.getAttribute('html', 'data-theme'), null, 'System follows the system again');
-  assert.equal(await background(), light);
-  await page.check('input[value="light"]');
-  assert.equal(await page.evaluate(() => localStorage.getItem('fwa.theme')), 'light', 'the choice is kept');
+  assert.equal(await page.evaluate(() => localStorage.getItem('fwa.theme')), 'dark', 'the choice is kept under the same key as before');
+  await page.keyboard.press('Enter');
+  await said('Theme: system.');
+  assert.equal((await state()).icon, 'apple');
+  assert.equal(await background(), light, 'System follows the system again');
+  assert.equal(await page.evaluate(() => localStorage.getItem('fwa.theme')), null);
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('fwa-theme-button')), true, 'the focus stays on the button');
+  await page.keyboard.press('Enter');
   await page.reload();
-  assert.equal(await page.evaluate(() => localStorage.getItem('fwa.theme')), 'light');
+  assert.equal(await page.evaluate(() => localStorage.getItem('fwa.theme')), 'light', 'a reload keeps the choice');
+  await page.close();
+});
+
+test('UI3, 32.1: a tooltip shows on keyboard focus and on hover, stays while the pointer is over it, and Escape hides it without moving the focus', async () => {
+  const page = await storyPage();
+  await show(page, 'Tooltip');
+  const tip = page.locator('.fwa-tooltip', { hasText: 'Read the files again' });
+  const open = (): Promise<boolean> => tip.evaluate((element) => element.matches(':popover-open'));
+  assert.equal(await open(), false);
+  await page.keyboard.press('Tab');
+  assert.equal(await open(), true, 'the focus shows the tooltip');
+  const [control, shown] = await Promise.all([page.locator('.fwa-button--icon').first().boundingBox(), tip.boundingBox()]);
+  assert.ok(control !== null && shown !== null);
+  assert.ok(shown.y >= control.y + control.height || shown.y + shown.height <= control.y, 'the tooltip is beside the button, never over it');
+  await page.keyboard.press('Escape');
+  assert.equal(await open(), false, 'Escape hides it');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-labelledby') === document.querySelector('.fwa-tooltip')?.id), true, 'and the focus stays on the button');
+  await page.keyboard.press('Tab');
+  assert.equal(await open(), false, 'the next stop does not bring it back');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.hover('.fwa-button--icon >> nth=0');
+  assert.equal(await open(), true, 'a hover shows it');
+  await page.hover('.fwa-tooltip:popover-open');
+  await page.waitForTimeout(600);
+  assert.equal(await open(), true, 'it stays while the pointer is over it');
+  await page.mouse.move(600, 500);
+  await page.waitForFunction(() => document.querySelector('.fwa-tooltip:popover-open') === null, undefined, { timeout: 5000 });
+  await page.close();
+});
+
+test('UI3, 2.5.7: the split pane folds and unfolds with Enter or a click on its separator, not only by dragging', async () => {
+  const page = await storyPage();
+  await show(page, 'SplitPanes');
+  const now = (): Promise<string | null> => page.getAttribute('[role="separator"]', 'aria-valuenow');
+  await page.focus('[role="separator"]');
+  await page.keyboard.press('Enter');
+  assert.equal(await now(), '10');
+  await page.keyboard.press('Enter');
+  assert.equal(await now(), '35');
+  await page.click('[role="separator"]');
+  assert.equal(await now(), '10');
+  await page.click('[role="separator"]');
+  assert.equal(await now(), '35');
   await page.close();
 });
 
