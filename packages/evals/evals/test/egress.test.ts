@@ -81,6 +81,8 @@ test('E2, E11: a model call to a host no rule allows is denied with a typed erro
   const config = JSON.parse(exampleConfig(DEFAULT_EXAMPLE));
   config.egress.rules[0].host = 'api.openai.com';
   config.egress.bindings[0].hosts = ['api.openai.com'];
+  // No route is open to Anthropic now, so `fwa egress serve` may insert no output limit there.
+  for (const entry of config.egressServe.missingOutputLimit) entry.anthropic = { kind: 'Refuse' };
   const opened = await open(tempDirectory('egress-deny'), JSON.stringify(config), anthropicProvider(), network, { ANTHROPIC_API_KEY: SECRET });
   try {
     opened.session.send('Say hello.', 'Next');
