@@ -3294,11 +3294,13 @@ session (28.9).
 ### 28.1 What a sandbox is, and what its sessions share
 
 A sandbox is one workspace realm and its database: the layers of section 6 and the
-executors of section 7. A session's own sandbox is a realm it starts as a child process,
-with its database in the session's directory; the two end together. A named
-sandbox has a life of its own: a directory, a long-lived process that owns the realm, and
-a socket that sessions connect to. Any number of sessions of the user, on the machine,
-can be allocated to it.
+executors of section 7.
+
+- **A session's own sandbox** is a realm it starts as a child process, with its
+  database in the session's directory; the two end together.
+- **A named sandbox** has a life of its own: a directory, a long-lived process that
+  owns the realm, and a socket that sessions connect to. Any number of the user's
+  sessions on the machine can be allocated to it.
 
 Several sessions in one sandbox are like several terminals on one machine:
 
@@ -3325,18 +3327,20 @@ Several sessions in one sandbox are like several terminals on one machine:
   outlives its time limit gets the realm killed for all (28.6); and a session can name
   any layer it has been told of.
 
-A session is allocated once, when it is made. Its store records the named sandbox it was
-made in (the sandbox's id and name); a session made with a sandbox of its own records
-nothing. Opened in another sandbox, or with or without `--sandbox` when it was made the
-other way, it is refused with the command that opens it. A sandbox made again under the
-same name has another id, and the sessions of the old one are refused by it, since the
-layers they worked in are not in the new database.
+A session is allocated once, when it is made:
+
+- Its store records the named sandbox it was made in (id and name); a session with a
+  sandbox of its own records nothing.
+- Opened in another sandbox, or with or without `--sandbox` when it was made the other
+  way, it is refused with the command that opens it.
+- A sandbox made again under the same name has another id, and refuses the sessions of
+  the old one, since the layers they worked in are not in the new database.
 
 ### 28.2 Where it lives
 
 Named sandboxes are kept in a directory the user names, `--sandboxes <directory>`, on
-every command that names a sandbox. It is a command-line option, not a setting of the
-configuration (section 12), so no configuration changes and none gains a key. A sandbox
+every command that names a sandbox. It is a command-line option, not a configuration
+setting (section 12), so no configuration gains a key. A sandbox
 `<name>` (1 to 64 letters, digits, `.`, `_` and `-`, starting with a letter or digit) is
 the directory `<sandboxes>/<name>`, mode 0700, with:
 
@@ -3352,11 +3356,11 @@ the directory `<sandboxes>/<name>`, mode 0700, with:
   so a second process for the sandbox ends at once, even in the moment before the first
   listens. The system releases the lock when the process ends, however it ends.
 
-The settings of the realm are fixed when the sandbox is made, from the configuration
-given then: the working directory, the largest file, the layer depth, the page cache, and
-the grace period before the hard kill (12: sandbox parameters). A session joins only a
-sandbox whose settings are those of its own configuration; one that differs is refused,
-and each difference is named. Every other setting is the session's own (28.5).
+The realm's settings are fixed when the sandbox is made, from the configuration given
+then: the working directory, the largest file, the layer depth, the page cache, and the
+grace period before the hard kill (12: sandbox parameters). A session joins only a
+sandbox whose settings match its own configuration; otherwise it is refused, with each
+difference named. Every other setting is the session's own (28.5).
 
 ### 28.3 Commands
 
@@ -3394,15 +3398,16 @@ ends by itself, within five seconds.
 - **Who starts it.** `create` and `start`, detached from the terminal: it is no child of
   any session, and a session ending does not end it. It is started with an empty
   environment, so it holds no secret, and it runs no program itself.
-- **When it stops by itself.** Being detached, nothing else ends it: a sandbox nobody
-  uses would keep its process and its realm running until someone stops it. So the
-  process ends once no session has been joined for `sandboxIdleStopMs`, a required
-  realm setting (at least a second) kept in the records when the sandbox is made. The
-  time counts from when its realm has first started, and again from when the last
-  session leaves; a session that joins ends it. A connection that asks only the status
-  is no join and keeps nothing running. Ending is killing, as `stop` is (D36), and
-  `start` starts it again. Records made before the setting existed have none, and are
-  refused with the advice to make the sandbox again.
+- **When it stops by itself.** Being detached, nothing else ends it, so an unused
+  sandbox would run until someone stopped it. The process ends once no session has been
+  joined for `sandboxIdleStopMs`, a required realm setting (at least a second) kept in
+  the records when the sandbox is made.
+  - The time counts from when its realm first started, and again from when the last
+    session leaves; a session that joins ends it.
+  - A connection that asks only the status is no join and keeps nothing running.
+  - Ending is killing, as `stop` is (D36), and `start` starts it again.
+  - Records made before the setting existed have none, and are refused with the
+    advice to make the sandbox again.
 - **Its realm** is started as a session starts its own, by the same function, with the
   same confinement (section 11): no network, no secrets, an empty environment, reads
   limited as M2 set them (the code, the binaries and its own database directory), writes
@@ -3439,8 +3444,8 @@ ends by itself, within five seconds.
 - **Programs.** The realm runs one program at a time (7.1). The process holds the
   programs its sessions ask for and gives the realm the next when the last has ended,
   taking the members in turn: after a program of member *n*, the next member in the
-  order of joining that has one waiting is served, its oldest first (`nextTurn`). One
-  session's queue of programs therefore cannot keep another's waiting behind all of it.
+  order of joining that has one waiting is served, its oldest first (`nextTurn`). So one
+  session's queue cannot keep another's waiting behind all of it.
   An indexer that a running program asked for goes to the realm at once, since that
   program waits for it (22.7).
 - **Everything else** (file operations, host returns, kills, wheel unpacks, git) goes to
@@ -3575,19 +3580,23 @@ A part that cannot yet be used alone is marked so in STATUS, with the reason.
 **`fwa mcp serve --config <file> --role <role> --dir <dir>`**, optionally with
 `--sandbox <name> --sandboxes <dir>`. It opens one session in `<dir>` whose root agent
 has the declared role, and lists that agent's tools as its own model would see them.
-Each `tools/call` becomes one turn of that agent. A stand-in for the model, inside the
-process, answers the turn with exactly the call the client asked for and then ends it
-with the result, so the call takes the agent's own path: the role's policy, the
-`BeforeToolCall` and `AfterToolCall` hooks, the bounds, the realm's containment, and the
-session log, which shows the call as a user message, a model call, the tool call and
-its result. The two answers of the stand-in count as two model turns against the
-role's bounds; they spend no tokens. Calls run one at a time in the order they come;
-`notifications/cancelled` drops a waiting call or stops the running one. A role that
-may spawn agents is refused, because a spawned agent would need a real model. The
-role a directory is first served with is kept in `<dir>/mcp-serve-role`, and another
-role is refused there. With `--sandbox`, the realm is a named sandbox (section 28), so
-several clients, or a client and a session of this harness, share one working tree.
-It needs no key: it never calls a model.
+
+- Each `tools/call` becomes one turn of that agent. A stand-in for the model, inside
+  the process, answers the turn with exactly the call the client asked for and then
+  ends it with the result.
+- So the call takes the agent's own path: the role's policy, the `BeforeToolCall` and
+  `AfterToolCall` hooks, the bounds, the realm's containment, and the session log,
+  which shows a user message, a model call, the tool call and its result.
+- The stand-in's two answers count as two model turns against the role's bounds; they
+  spend no tokens. It needs no key: it never calls a model.
+- Calls run one at a time in the order they come; `notifications/cancelled` drops a
+  waiting call or stops the running one.
+- A role that may spawn agents is refused, because a spawned agent would need a real
+  model.
+- The role a directory is first served with is kept in `<dir>/mcp-serve-role`, and
+  another role is refused there.
+- With `--sandbox`, the realm is a named sandbox (section 28), so several clients, or
+  a client and a session of this harness, share one working tree.
 
 **`fwa egress serve --config <file> --role <role> --dir <dir> --listen <host:port>
 --token-env <variable> --max-request-bytes <n> --max-concurrent <n>`.** A reverse
@@ -3643,12 +3652,12 @@ SDK, JSONL session trees and extension events. The useful combinations:
   holds the keys and enforces budgets. pi's own tools still run on the host.
 - **Claude Code** combines the same way: `ANTHROPIC_BASE_URL` points at the proxy,
   `ANTHROPIC_API_KEY` is the token, and `.mcp.json` starts `fwa mcp serve`.
+- **Sessions.** A session exported to pi's format opens in pi for reading (29.5).
 
 `examples/interop/` has both, and a script that runs them against scripted vendors.
 It was run with pi 1.7.0 and Claude Code 2.1.334 (2026-12-02): each called the model
 through the proxy and wrote a file through `fwa mcp serve`. Neither was run against a
 real vendor; the README there lists what else was not verified.
-- **Sessions.** A session exported to pi's format opens in pi for reading (29.5).
 
 pi as a model provider is not built: models come only from the Claude and OpenAI SDKs
 (D13).
@@ -3666,15 +3675,19 @@ session would print, and the process's own errors, go to standard error.
 **`fwa rpc --dialect fwa`** is the client protocol, version 3, one JSON value per
 line: each line in is a channel call (`client.channelCall`), each line out a channel
 reply (`client.channelReply`), written by the same codecs as the WebSocket channel
-(21.4). The first line out is `Welcome`. There is no `Hello`, because whoever started
-the process has the session's directory already; one is refused. A line that does
-not parse is refused with id 0 and the reason, and the next line is read: unlike a
-WebSocket, standard input is not closed for it. The end of standard input ends the
-process once the turn under way has stopped. `Models` lists the main agent's model and
-the ones it can be switched to (the models the configuration's roles name for the
-same provider), and `ChangeModel` switches it between turns (30.6). Both were added
-within version 3, as `Turns` was. An exchange, with the session's start-up events
-left out (`>` is a line in, `<` a line out):
+(21.4).
+
+- The first line out is `Welcome`. There is no `Hello`, because whoever started the
+  process has the session's directory already; one is refused.
+- A line that does not parse is refused with id 0 and the reason, and the next line is
+  read: unlike a WebSocket, standard input is not closed for it.
+- The end of standard input ends the process once the turn under way has stopped.
+- `Models` lists the main agent's model and the ones it can be switched to (the models
+  the configuration's roles name for the same provider), and `ChangeModel` switches it
+  between turns (30.6). Both were added within version 3, as `Turns` was.
+
+An exchange, with the session's start-up events left out (`>` is a line in, `<` a line
+out):
 
 ```
 > {"kind":"Follow","id":1,"conversation":"main","from":0}
