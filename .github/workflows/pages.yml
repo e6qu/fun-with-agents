@@ -1,7 +1,7 @@
 name: pages
 
-# The project's site (design 32.4): the presentation page, the documents and
-# Storybook, built from `main` and deployed to GitHub Pages. The repository's
+# The project's site (design 32.4): the presentation page, the documents,
+# Storybook and the demo, built from `main` and deployed to GitHub Pages. The repository's
 # Pages source must be "GitHub Actions" (Settings, Pages). Pull requests build
 # the site in `ci.yml` without deploying it.
 on:
@@ -38,6 +38,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run storybook:build
+      # The browser host as static files, for https://e6qu.github.io (its app origin).
+      - run: pnpm run demo:build
       - run: pnpm run site:build
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

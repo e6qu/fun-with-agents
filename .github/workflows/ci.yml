@@ -143,6 +143,7 @@ jobs:
       - name: Install the Chromium that the pinned Playwright runs, and the system libraries it needs
         run: pnpm --filter @fwa/host-browser exec playwright install --with-deps --only-shell chromium
       - run: pnpm run storybook:build
+      - run: pnpm run demo:build
       - run: pnpm run site:build
       - run: pnpm run test:a11y
 

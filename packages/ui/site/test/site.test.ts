@@ -27,8 +27,13 @@ before(async () => {
   const storybook = join(work, 'storybook');
   mkdirSync(storybook);
   writeFileSync(join(storybook, 'index.html'), '<!doctype html><title>Storybook</title>');
+  // A stand-in for `pnpm run demo:build`, which the browser host's tests build and load.
+  const demo = join(work, 'demo');
+  mkdirSync(demo);
+  writeFileSync(join(demo, '.fwa-demo'), '');
+  writeFileSync(join(demo, 'index.html'), '<!doctype html><title>Demo</title>');
   out = join(work, 'site');
-  report = await buildSite({ repository: REPOSITORY, out, storybook });
+  report = await buildSite({ repository: REPOSITORY, out, storybook, demo });
 });
 
 after(() => {
@@ -65,12 +70,22 @@ test('32.4: links written for GitHub become links between the pages of the site'
   assert.deepEqual(classify('README.md', 'LICENSE'), { kind: 'Repository', path: 'LICENSE', anchor: undefined });
 });
 
-test('32.4: the site has the presentation page, every document, its assets and Storybook', () => {
-  for (const page of ['index.html', ...DOCUMENTS.map((document) => document.page), 'storybook/index.html', 'assets/site.js', 'assets/site.css', 'assets/tokens.css', 'assets/components.css', 'assets/mermaid.min.js', '.nojekyll']) {
+test('32.4: the site has the presentation page, every document, its assets, Storybook and the demo', () => {
+  for (const page of ['index.html', ...DOCUMENTS.map((document) => document.page), 'storybook/index.html', 'demo/index.html', 'assets/site.js', 'assets/site.css', 'assets/tokens.css', 'assets/components.css', 'assets/mermaid.min.js', '.nojekyll']) {
     assert.ok(existsSync(join(out, page)), `${page} is in the site`);
   }
   assert.equal(report.pages.length, DOCUMENTS.length);
   assert.ok(report.pages.some((page) => page.rendered.diagrams > 0), 'some documents have diagrams');
+  assert.equal(existsSync(join(out, 'demo', '.fwa-demo')), false, "the demo build's marker is not published");
+});
+
+test('32.4: the demo is linked from the presentation page and from the navigation of every document', () => {
+  assert.match(readFileSync(join(out, 'index.html'), 'utf8'), /<a class="fwa-button" href="demo\/index.html">/);
+  for (const document of DOCUMENTS) {
+    const html = readFileSync(join(out, document.page), 'utf8');
+    const nav = /<nav class="site-nav"[\s\S]*?<\/nav>/.exec(html)?.[0] ?? '';
+    assert.ok(nav.includes(`href="${relativeHref(document.page, 'demo/index.html')}">Demo</a>`), `${document.page} links the demo`);
+  }
 });
 
 test('32.4: every page links only to pages, files and anchors that exist, and loads nothing from elsewhere', () => {
@@ -140,9 +155,10 @@ test('32.4: every relative link in the Markdown of the repository leads to a fil
   assert.deepEqual(broken, []);
 });
 
-test('32.4: a rebuild replaces only a directory the build wrote', async () => {
+test('32.4: a rebuild replaces only a directory the build wrote, and needs Storybook and the demo built first', async () => {
   const other = join(work, 'not-a-site');
   mkdirSync(other);
-  await assert.rejects(buildSite({ repository: REPOSITORY, out: other, storybook: join(work, 'storybook') }), /is not a site this build wrote/);
-  await assert.rejects(buildSite({ repository: REPOSITORY, out: join(work, 'no-storybook'), storybook: join(work, 'missing') }), /holds no Storybook build/);
+  await assert.rejects(buildSite({ repository: REPOSITORY, out: other, storybook: join(work, 'storybook'), demo: join(work, 'demo') }), /is not a site this build wrote/);
+  await assert.rejects(buildSite({ repository: REPOSITORY, out: join(work, 'no-storybook'), storybook: join(work, 'missing'), demo: join(work, 'demo') }), /holds no Storybook build/);
+  await assert.rejects(buildSite({ repository: REPOSITORY, out: join(work, 'no-demo'), storybook: join(work, 'storybook'), demo: join(work, 'missing') }), /holds no demo build/);
 });

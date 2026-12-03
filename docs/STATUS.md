@@ -296,6 +296,18 @@ On Node 26, from source. "On Deno" or "in Chromium" is said where it also runs t
     crosses them with the keyboard.
   - The CI `a11y` job builds the site; `pages.yml` builds it from `main` and deploys it
     to GitHub Pages.
+- The demo in the browser (32.4), at `/demo` on the site: `pnpm run demo:build`
+  writes the browser host as static files into `build/demo`
+  (`packages/hosts/host-browser/src/node/static-build.ts`), and `site:build` copies
+  them to `build/site/demo/`. One page offers a scripted demo agent, with no key and
+  no network, which writes `hello.py`, runs it with Python and the shell, edits it
+  and shows the diff, labelled as not a real model; or Claude or OpenAI with the
+  visitor's own key, held as `local-key` holds it: in the agent's memory, or in the
+  origin's private files when "remember on this device" is ticked. The home page and
+  the site's navigation link it. `test-browser/demo.test.ts` builds it, serves it
+  under `/fun-with-agents/demo/` with no header, and runs a whole scripted turn and
+  a keyed one against a stand-in for `api.anthropic.com`;
+  `test-a11y/demo.test.ts` runs axe on it and crosses it with the keyboard.
 - **Another agent's loop with this harness's parts (29.3, 29.4, I3, I5)**, on Node.
   - `fwa mcp serve --config --role --dir` serves one role's tools over MCP on stdio:
     revision 2026-07-28, and the `initialize` handshake of the three before it. Each
@@ -1800,6 +1812,37 @@ on some machine, and 3.8 names none.
   `host-browser`, not by `fwa`. It builds four bundles with esbuild in memory at start.
   Its options are all required: the configuration, the session's name, the two listen
   addresses and the follower queue limit.
+- **The demo has one origin, so its sandbox is an opaque frame** (departs from S3 and
+  section 11). GitHub Pages serves one origin and sends no header of the site's
+  choosing, so there is no second origin, no COOP or COEP, and no `frame-ancestors`.
+  `browser.sandboxOrigin` may be `"null"`: the sandbox is a frame with
+  `sandbox="allow-scripts"` and a `<meta>` policy with `connect-src 'none'`, which
+  starts the realm as a Worker from a `blob:` address (the design has
+  `worker-src 'none'` there). An opaque origin has no private files, so the realm's
+  workspace is SQLite in memory: a reload, or a hard kill of the realm, ends the
+  session, and the demo starts a new one each time. The agent's Worker has no policy
+  of its own on Pages; the page's `<meta>` policy limits it to the site and the two
+  vendors' API hosts. `fwa-browser serve` refuses `"null"`.
+- **The demo's key is held as `local-key` holds it.** The `Secrets` message now says
+  how the key is kept: `Memory`, held by the agent's Worker until the page closes, or
+  `Device`, written where `local-key` writes it. The served host always says `Device`,
+  as before.
+- **The demo's realm is not a secure context**, since it runs from a blob in an opaque
+  origin, so the browser gives it no Web Crypto digest. The Python interpreter's
+  files are then checked against their pins with the core's own SHA-256, a little
+  slower; everywhere else the platform's digest is used as before.
+- **The terminal view keyed each run by the event that showed it**, so of two runs
+  one reply asked for, only one was shown. It keys them by their call now; the
+  demo's test is the one that found it.
+- **The demo's scripted agent bundles `scriptedProvider` from `@fwa/evals`**, with a
+  six-step script of its own (`src/web/demo/script.ts`). It is a separate bundle from
+  the agent's Worker, so the startup heap of that Worker does not carry it.
+- **The browser host's startup heap rose by about 5.5 KB with the demo**, from
+  4,028,416 to 4,033,900 bytes (the median of three runs each, base and branch
+  alternately, Chromium 158), 98% of its limit. It is the demo's source files, which
+  `/self` serves to the agent like every file under a package's `src`: the base commit
+  with those files added and nothing else changed measures 4,034,040 bytes. The
+  changes to the agent's own code add nothing measurable.
 - **One served app is one session.** The session's name is an option of the server, as
   `--dir` is on Node. The databases have fixed names in the origin's private files, so
   a second session needs another browser profile or another pair of origins.
@@ -2323,6 +2366,16 @@ platform's limits, the upload size below) is later work.
 - upload-pages-artifact leaves hidden files out of the artifact; the site's only one is
   the build's marker file, `.fwa-site`, which Pages does not need.
 - Browsers other than Chromium.
+- The demo on GitHub Pages itself. It was built and served under
+  `/fun-with-agents/demo/` on this machine, by a server that sends no header, which
+  is how Pages serves it; Pages' own caching and content types were not tried.
+- The demo against the vendors' real services: that `api.anthropic.com` and
+  `api.openai.com` accept a call from the page's origin with the key in it was not
+  tried, and the OpenAI mode has no test of its own.
+- The demo's private files are per origin, and on `e6qu.github.io` that origin is
+  shared by every Pages site of the account. A remembered key and the session's log
+  can be read by any of those sites' scripts; the page says so. Nothing about that
+  was tested beyond the page's text.
 
 ## Questions for the owner
 
