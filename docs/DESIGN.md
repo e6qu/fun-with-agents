@@ -428,25 +428,27 @@ the agent uses one.
 
 ## 5. Architecture
 
-```
- clients (web UI, CLI, SDK)          other agents
-        |  event protocol (SSE / WebSocket / in-process)
-        v                                 ^
- +----------------- agent (brain) ------------------+
- | core (pure): step, fold, context, policy         |
- | shell: performs effects through the ports        |
- | ModelProvider Store Transport Timers Workspace   |
- | Egress Telemetry                                 |
- +---------------------|----------------------------+
-                       | one message channel; everything on it is untrusted
-                       v
- +----------- workspace realm (hands) --------------+
- | (its own, or a named sandbox's, shared: 28)      |
- | no network, no secrets, own database only        |
- | typed file ops | shell | process runner | layers |
- | executors: QuickJS, Pyodide, WASI tools          |
- | BlockStore: synchronous SQLite                   |
- +--------------------------------------------------+
+```mermaid
+flowchart TB
+  accTitle: The agent, its clients and its workspace realm
+  accDescr {
+    Clients (the web UI, the CLI, an SDK) reach the agent over the event protocol: SSE, WebSocket or in-process. The agent also talks to other agents.
+    The agent (the brain) is a pure core (step, fold, context, policy) and an imperative shell that performs effects through the ports: ModelProvider, Store, Transport, Timers, Workspace, Egress and Telemetry.
+    The shell reaches the workspace realm (the hands) over one message channel, and everything on that channel is untrusted.
+    The realm is the session's own or a named sandbox's, shared (section 28). It has no network, no secrets and only its own database. It holds typed file operations, the shell, the process runner and layers; the executors QuickJS, Pyodide and WASI tools; and the BlockStore, synchronous SQLite.
+  }
+  clients["Clients: web UI, CLI, SDK"] -- "event protocol: SSE, WebSocket, in-process" --> agent
+  agent --> others["Other agents"]
+  subgraph agent["Agent (brain)"]
+    core["Core (pure): step, fold, context, policy"]
+    shell["Imperative shell: performs effects through the ports ModelProvider, Store, Transport, Timers, Workspace, Egress, Telemetry"]
+  end
+  subgraph realm["Workspace realm (hands): its own, or a named sandbox's (28). No network, no secrets, own database only"]
+    ops["Typed file ops, shell, process runner, layers"]
+    executors["Executors: QuickJS, Pyodide, WASI tools"]
+    store["BlockStore: synchronous SQLite"]
+  end
+  shell -- "one message channel, all of it untrusted" --> realm
 ```
 
 ### 5.1 Packages
@@ -519,10 +521,9 @@ Storage is SQLite everywhere, reached through a synchronous `BlockStore`:
 | Node, Deno | Built-in SQLite on a file, inside the confined workspace process |
 | wasmtime | Provided by the host through a WIT import |
 
-The workspace applies the same split at function level. Storage lookups depend on
-data, so the imperative shell runs the queries and passes rows to pure functions that
-resolve paths, plan chunk writes, compute diffs and merges, and match searches. The
-pure functions return the operations to execute; the shell executes them.
+Inside the workspace the same split holds: the imperative shell runs the queries and
+passes rows to pure functions, which resolve paths, plan chunk writes, compute diffs
+and merges, match searches, and return the operations for the shell to execute.
 
 ### 6.1 Schema
 
@@ -542,56 +543,56 @@ pure functions return the operations to execute; the shell executes them.
 - **Lookup** walks the layer chain from the top. A chain longer than the configured
   depth is squashed.
 - **Snapshot** seals the top layer and opens a new one. **Rewind** drops layers.
-  Snapshot, rewind and fork each carry the key of the effect that asked for them.
-  The store records its answer under that key in the same transaction as the
-  change, so the same request asked again after a crash is answered the same and
-  done once.
+  Snapshot, rewind and fork each carry the key of the effect that asked for them, and
+  the store records its answer under that key in the same transaction as the change:
+  a request repeated after a crash gets the same answer and is done once.
 - **Fork** for a subagent opens a new layer on the parent's sealed layer. **Merge**
   applies the child's diff. A conflict with the parent's changes fails the merge and is
   reported; nothing is merged partially.
-- **Chunks are cut by content** (layout version 4). A gear hash rolls over a file's
-  bytes, as FastCDC's does, and a chunk ends where its high bits match a mask: none
-  is cut in the first `filesystem.chunking.minBytes`, a stricter mask applies up to
-  `averageBytes` and a looser one after, and a chunk is cut at `maxBytes` when the
-  mask never matches. The three are required settings, powers of two with
-  min < average < max, checked when the workspace is opened. The gear table is fixed
-  in the code, so the same bytes are cut the same way in every build and on every
-  host. A cut depends only on the bytes before it: an edit, even one that changes a
-  file's length, changes the chunks around it, and the rest stay shared with the
-  older layers. A file's content hash is SHA-256 over its chunk digests in order.
-  Written as built: a 1 MiB text file with one line in the middle made longer gives
-  a second snapshot 58,993 bytes of new chunks, where the fixed 256 KiB chunks of
-  layout 3 gave 524,272; for a 4 MiB file, 198,974 against 2,097,134 (the test
-  `6.2: a one-line edit ...` in `workspace-host/test/node.test.ts`).
+- **Chunks are cut by content** (layout version 4).
+  - A gear hash rolls over a file's bytes, as FastCDC's does, and a chunk ends where
+    its high bits match a mask. No cut in the first `filesystem.chunking.minBytes`; a
+    stricter mask up to `averageBytes` and a looser one after; a forced cut at
+    `maxBytes`.
+  - The three are required settings, powers of two with min < average < max, checked
+    when the workspace is opened.
+  - The gear table is fixed in the code, so the same bytes are cut the same way in
+    every build and on every host. A cut depends only on the bytes before it, so an
+    edit, even one that changes a file's length, changes only the chunks around it.
+  - A file's content hash is SHA-256 over its chunk digests in order.
+  - Measured: a 1 MiB text file with one line in the middle made longer gives a
+    second snapshot 58,993 bytes of new chunks, where the fixed 256 KiB chunks of
+    layout 3 gave 524,272; for a 4 MiB file, 198,974 against 2,097,134 (the test
+    `6.2: a one-line edit ...` in `workspace-host/test/node.test.ts`).
 - **Older stores are chunked again, not refused.** A store of layout 3 (fixed 256
-  KiB chunks by number) is upgraded as it is opened, in one transaction: every file
-  is read, cut again, its content hash recomputed, and the old chunks released. A
-  store of layout 4 cut with other lengths than those configured is chunked again
-  the same way. A crash before the transaction commits leaves the old store as it
-  was, and the next open does it again.
+  KiB chunks by number), or of layout 4 cut with other lengths than those configured,
+  is upgraded as it is opened, in one transaction: every file is read, cut again, its
+  content hash recomputed, and the old chunks released. A crash before the commit
+  leaves the old store as it was, and the next open does it again.
 - **Reads and writes are streamed** by chunk. Memory holds only an LRU page cache.
-  Writes through the synchronous file interface are kept in memory until a
-  commit and are then cut into chunks around the bytes they touched; the page cache
-  must be at least four times `chunking.maxBytes`.
+  Writes through the synchronous file interface stay in memory until a commit, then
+  are cut into chunks around the bytes they touched; the page cache must be at least
+  four times `chunking.maxBytes`.
 - **Writes are transactional.** A commit happens at every tool return, at process exit,
   and before any host call leaves the sandbox.
 - **Everything is in SQLite.** A file too large for the store's limits fails to write.
 - **On Cloudflare the store keeps a journal** (owner's decision of 2026-12-01, V1). A
-  Durable Object has no call that commits: its statements become durable whenever
-  it waits, committed or not. So that S4 holds there as written, every change to a
-  workspace table is recorded, by triggers in the same statement, as how to undo
-  it: an inserted row is deleted by its key, a deleted row is copied to a shadow
-  table and back, an updated row has the columns that changed set back, and a
-  table the store made is dropped. `commit` empties the journal in one statement.
-  Opening the store undoes whatever the journal holds, newest first, before
-  anything reads, so a kill loses nothing committed and keeps nothing that was
-  not. The agent hears of a commit only after the platform has made it durable,
-  since a Durable Object's messages wait for its writes.
+  Durable Object has no call that commits: its statements become durable whenever it
+  waits, committed or not. So that S4 holds there:
+  - triggers record every change to a workspace table, in the same statement, as how
+    to undo it: an inserted row is deleted by its key, a deleted row is copied to a
+    shadow table and back, an updated row has the changed columns set back, and a
+    table the store made is dropped;
+  - `commit` empties the journal in one statement;
+  - opening the store undoes whatever the journal holds, newest first, before anything
+    reads, so a kill loses nothing committed and keeps nothing that was not;
+  - the agent hears of a commit only after the platform has made it durable, since a
+    Durable Object's messages wait for its writes.
 
 ### 6.3 Retention and compaction
 
-Snapshots taken at every turn (30.4) would otherwise build up for as long as a
-session lasts. `project.retention` bounds them, and every field is required:
+Snapshots are taken at every turn (30.4). `project.retention` bounds them; every
+field is required:
 
 - `keepRecent` (at least 1): the newest snapshots of a chain, kept as they are.
 - `olderEveryMs`: the older snapshots are thinned to at most one in each stretch of
@@ -599,26 +600,43 @@ session lasts. `project.retention` bounds them, and every field is required:
 - `maxBytes`: while the snapshots of the chain hold more than this in all, the
   oldest older one is merged.
 
+```mermaid
+stateDiagram-v2
+  accTitle: The life of a snapshot
+  accDescr {
+    A layer is the writable top of its chain until a snapshot seals it. A sealed layer is Held.
+    Retention may merge it into the layer above it (Compacted), the depth cap may squash it (Merged), and a rewind may drop it (Gone).
+    A snapshot that another layer forks from, or whose layer above is still writable, is never merged.
+    DescribeSnapshots answers with these four states.
+  }
+  [*] --> Writable: layer opened
+  Writable --> Held: snapshot seals it
+  Held --> Compacted: merged by retention
+  Held --> Merged: squashed by the depth cap
+  Held --> Gone: dropped by a rewind
+```
+
 As built:
 
 - The snapshots of a chain are its sealed layers below the writable top; the base of
-  the chain is not one. A snapshot is merged into the layer above it, which then
-  shows what both held, so every later layer reads as before. The rows move down and
-  the chunks that only the merged layer referred to are released by refcount and
-  freed. A snapshot that another layer forks from, or whose layer above is still
-  writable, is never merged; the stretch starts again from it.
+  the chain is not one.
+- A snapshot is merged into the layer above it, which then shows what both held, so
+  every later layer reads as before. The rows move down; chunks that only the merged
+  layer referred to are released by refcount and freed.
+- A snapshot that another layer forks from, or whose layer above is still writable, is
+  never merged; the stretch starts again from it.
 - A turn's snapshot is asked for as `SnapshotRetained`, which carries the retention
-  settings. Once the snapshot is taken and committed, the workspace compacts the
-  chain as one transaction under the key `<snapshot key>:compact`: it merges,
-  thinning first and then by size, until neither bound is exceeded, and records the
-  key and the count merged in `compactions` in the same transaction. Asked again,
-  after a crash or not, the snapshot is answered as before and the compaction is
-  done only if its record is missing, so it is done once. Tests kill a process at
-  each step (snapshot committed, part way through the merges, record written but not
-  committed, committed) and check that asking again leaves the same snapshots, the
-  same files and refcounts that agree.
-- `filesystem.maxLayerDepth` stays the hard cap: a chain longer than it is squashed
-  as before, whatever retention keeps.
+  settings. Once the snapshot is committed, the workspace compacts the chain in one
+  transaction under the key `<snapshot key>:compact`: it merges, thinning first and
+  then by size, until neither bound is exceeded, and records the key and the count
+  merged in `compactions` in the same transaction.
+- Asked again, after a crash or not, the snapshot is answered as before and the
+  compaction is done only if its record is missing. Tests kill a process at each step
+  (snapshot committed, part way through the merges, record written but not committed,
+  committed) and check that asking again leaves the same snapshots, the same files and
+  refcounts that agree.
+- `filesystem.maxLayerDepth` stays the hard cap: a longer chain is squashed whatever
+  retention keeps.
 - Each merged snapshot's id is kept in `merged_layers` with its cause. A
   `DescribeSnapshots` request answers, for each layer asked about, `Held` with the
   bytes its chunks hold beyond its ancestors', `Compacted` (merged by retention),
@@ -649,49 +667,50 @@ Each limit has one mechanism. Hitting it ends the process and logs a typed error
 | Memory | Engine heap limit | Ceiling on the interpreter's wasm memory | Ceiling on the module's wasm memory |
 | Output | Capped by the runner | Capped by the runner | Capped by the runner |
 
-"Host kills the workspace realm" means: Worker termination in the browser, process
+"Host kills the workspace realm" means Worker termination in the browser, process
 kill on Node and Deno, and the platform CPU limit on Cloudflare. A kill is reported as
-`process_killed`; because of S4 no file data is lost. WASI tools are not in the
-Cloudflare manifest in v1, because there the hard limit alone would be the only stop.
+`process_killed`; by S4 no file data is lost. WASI tools are not in the Cloudflare
+manifest in v1, because there the hard limit would be the only stop.
 
-The realm runs one program at a time, and a program asked for while another runs
-waits its turn. The realm says when a program starts, and both time limits count from
-that moment, so a program that waited still gets its whole time. The hard kill comes
-a configured grace period after the cooperative limit. A program whose output passed
-the cap is reported as such however it ended.
+- The realm runs one program at a time; a program asked for while another runs waits
+  its turn.
+- Both time limits count from when the realm says the program started, so a program
+  that waited still gets its whole time.
+- The hard kill comes a configured grace period after the cooperative limit.
+- A program whose output passed the cap is reported as such however it ended.
 
 How the three limits fall on a WASI tool (D5):
 
-- **Time.** A tool is one synchronous call into its module, and nothing can interrupt
-  running WebAssembly from inside the realm. The hard kill is the only time limit: a
+- **Time.** A tool is one synchronous call into its module, and nothing inside the
+  realm can interrupt running WebAssembly. The hard kill is the only time limit: a
   tool that never ends is ended with the realm a grace period after its time limit and
-  the run is reported as killed. The shell's cooperative limit is checked between and
-  inside built-in commands, not inside a tool. The descriptions of the tools the model
-  sees say so.
-- **Memory.** The ceiling is written into the module before it is compiled: the
-  maximum of its memory is set to the ceiling of the run. Growth past it fails inside
-  the module, as `memory.grow` defines, and the tool reports that in its own words and
-  with its own exit status, as a C program does when `malloc` fails. That is not
-  reported as the limit: the host cannot tell a refused growth the tool recovered from
-  from one that ended it. A module that starts above the ceiling ends the run as the
-  memory limit without running. A module whose memory cannot be bounded this way
-  (imported, shared, 64-bit, more than one, or none) is not a command of this host and
-  is refused.
+  reported as killed. The shell's cooperative limit is checked between and inside
+  built-in commands, not inside a tool, and the tool descriptions the model sees say so.
+- **Memory.** The maximum of the module's memory is set to the run's ceiling before it
+  is compiled. Growth past it fails inside the module, as `memory.grow` defines, and
+  the tool reports that in its own words and exit status, as a C program does when
+  `malloc` fails. It is not reported as the limit: the host cannot tell a refused
+  growth the tool recovered from from one that ended it. A module that starts above
+  the ceiling ends the run as the memory limit without running. A module whose memory
+  cannot be bounded this way (imported, shared, 64-bit, more than one, or none) is
+  refused as not a command of this host.
 - **Output.** One cap for both streams. A tool that writes past it is stopped at that
   write, since it cannot be asked to stop, and the run ends as the output limit.
 
 A tool that breaks ends as a typed failure, never as a fault of the realm. Every
 pointer and length a module passes is checked against its memory; one outside it ends
-the run. Statuses follow the usual shell convention: 134 for a tool that trapped or
-passed a bad pointer, 126 for a module that is not a command of this host (an import
-the host does not have or with another type, no `_start`, no exported memory), 127 for
-a name that is no tool. The reason is on standard error.
+the run. The reason is on standard error, and the status follows the shell convention:
 
-A program reaches files only through a view narrowed to what its agent's rules allow:
-the readable and writable path prefixes travel with the request to run it, and the
-realm enforces them on every file operation the program makes (L1). The agent's
-rules are checked in the core for a tool call and in the realm for a program, and
-they are the same rules.
+| Status | Meaning |
+|---|---|
+| 134 | The tool trapped or passed a bad pointer |
+| 126 | The module is not a command of this host: an import the host does not have or with another type, no `_start`, no exported memory |
+| 127 | The name is no tool |
+
+A program reaches files only through a view narrowed to its agent's rules: the
+readable and writable path prefixes travel with the request to run it, and the realm
+enforces them on every file operation (L1). The same rules are checked in the core for
+a tool call and in the realm for a program.
 
 ### 7.2 Python
 
@@ -703,61 +722,58 @@ they are the same rules.
 - **JavaScript bridge:** the interpreter is started with an empty object as its `js`
   globals. This is hygiene, not containment; containment is section 11.
 - **Packages (S10):** the `install` tool takes package names. It has two sides.
-  - *Agent side.* It resolves the names and what they require against the pinned
-    Pyodide lock file: only packages built for the pinned interpreter exist, and each
-    has one version and one hash. It downloads each wheel from the configured address
-    (`pythonWheels.baseUrl`, section 12) with the egress proxy's fetch for the calling
-    role, so the egress rules decide whether the role may install at all, and every
-    download is in the egress record of the tool call. It checks the hash before
-    handing the wheel on.
-  - *Workspace side.* The realm checks the hash again, then unpacks the wheel into
-    `/.agent/site-packages` of the calling agent's layer. Entry names are checked: one
-    that would leave `site-packages` fails the install. A failed install removes what
-    it wrote. Two records under `site-packages/.installed-wheels` make it safe to
+  - *Agent side.* It resolves the names and their requirements against the pinned
+    Pyodide lock file: only packages built for the pinned interpreter exist, each with
+    one version and one hash. It downloads each wheel from `pythonWheels.baseUrl`
+    (section 12) with the egress proxy's fetch for the calling role, so the egress
+    rules decide whether the role may install at all, and every download is in the
+    tool call's egress record. It checks the hash before handing the wheel on.
+  - *Workspace side.* The realm checks the hash again and unpacks the wheel into
+    `/.agent/site-packages` of the calling agent's layer. An entry name that would
+    leave `site-packages` fails the install. A failed install removes what it wrote.
+  - Two records under `site-packages/.installed-wheels` make an install safe to
     interrupt: `<wheel>.partial` before the first file and `<wheel>` after the last. A
-    wheel with the second record is not unpacked again. With the first, the next
-    install writes over what it finds; without it, a file that is already there
-    belongs to something else and the install fails.
+    wheel with the second is not unpacked again. With the first, the next install
+    writes over what it finds; without it, a file already there belongs to something
+    else and the install fails.
   - A package lives in the layer it was installed in: a subagent sees what its parent
-    had installed when it was spawned, and what it installs itself reaches the parent
-    only by merge.
+    had installed when it was spawned, and what it installs reaches the parent only by
+    merge.
   - The whole wheel is in memory while it is downloaded, sent to the realm and
-    unpacked. Its files are written to the filesystem one at a time.
-  - Wheels the lock file marks as shared libraries (`install_dir: "dynlib"`, such
-    as `libopenblas`) are unpacked into `site-packages/.shared-libraries`, with the
-    same records. Once that directory exists the interpreter shows it at `/usr/lib`,
-    where the release puts such libraries and the first directory of the
-    `LD_LIBRARY_PATH` it sets, so the dynamic linker finds a library there by name.
-    Nothing is loaded in advance: a library is loaded when a program opens it or a
-    library it loads names it as needed. A wheel may also carry its own libraries
-    (scipy carries OpenBLAS in `scipy.libs`); its modules find them through their
-    run path.
-- **Shared libraries and memory:** the dynamic linker reads a library it loads
-  whole, through the filesystem backend in bounded pieces, into one array, and
-  compiles it; the array is dropped once the library is loaded, and the compiled
-  module keeps a copy of the bytes until the interpreter is dropped at the end of
-  the run. So the memory limit of 7.1 is on the interpreter's WebAssembly memory
-  and the libraries loaded, together: each library's size counts from when it is
-  read until the run ends. A library the limit has no room for is not read; Python
-  sees a failed load and the run ends as the memory limit.
+    unpacked; its files are written one at a time.
+  - Wheels the lock file marks as shared libraries (`install_dir: "dynlib"`, such as
+    `libopenblas`) are unpacked into `site-packages/.shared-libraries`, with the same
+    records. Once that directory exists the interpreter shows it at `/usr/lib`, where
+    the release puts such libraries and the first directory of the `LD_LIBRARY_PATH`
+    it sets, so the dynamic linker finds a library there by name. A library is loaded
+    only when a program opens it or a loaded library names it as needed. A wheel may
+    carry its own libraries (scipy carries OpenBLAS in `scipy.libs`); its modules find
+    them through their run path.
+- **Shared libraries and memory:** the dynamic linker reads a library whole, through
+  the filesystem backend in bounded pieces, into one array, and compiles it. The array
+  is dropped once the library is loaded; the compiled module keeps a copy of the bytes
+  until the interpreter is dropped at the end of the run. So the memory limit of 7.1
+  covers the interpreter's WebAssembly memory and the loaded libraries together, each
+  counted from when it is read until the run ends. A library the limit has no room for
+  is not read; Python sees a failed load and the run ends as the memory limit.
 - **Compiled packages by host:** in the browser, Node and Deno, compiled extension
-  modules load at run time. On Cloudflare the platform does not compile WebAssembly at
-  run time, so compiled packages must be declared in the build manifest and are bundled
-  precompiled. Installing an undeclared compiled package there fails with
-  `package_not_bundled`.
+  modules load at run time. Cloudflare does not compile WebAssembly at run time, so
+  there compiled packages must be declared in the build manifest and are bundled
+  precompiled; installing an undeclared one fails with `package_not_bundled`.
 - **The second loading path, on Cloudflare** (owner's decision of 2026-12-01, V10).
-  The set of compiled packages is part of the deployment: the build is given their
-  names, checks each wheel against the lock file, and makes each of its shared
-  libraries a module of the Worker, which the platform compiles at load. Before a
-  program runs, the libraries of every built-in package whose wheel is installed in
-  the calling layer are loaded from those modules and registered with the
-  interpreter under the paths Python will ask for, linked against the interpreter
-  alone; Python then never reads their files. A library that takes the address of a
-  function the interpreter does not have as WebAssembly would need code compiled at
-  run time, and the build refuses it. The rest of a package (its Python files) is
-  installed by `install` as on every host, and a compiled package that is not built
-  in is refused before anything is downloaded. The shipped build has numpy. This path
-  is separate from shared-library loading on the other hosts.
+  This path is separate from shared-library loading on the other hosts.
+  - The set of compiled packages is part of the deployment. The build is given their
+    names, checks each wheel against the lock file, and makes each of its shared
+    libraries a module of the Worker, which the platform compiles at load.
+  - Before a program runs, the libraries of every built-in package whose wheel is
+    installed in the calling layer are loaded from those modules and registered with
+    the interpreter under the paths Python will ask for, linked against the
+    interpreter alone. Python never reads their files.
+  - The build refuses a library that takes the address of a function the interpreter
+    does not have as WebAssembly, since that would need code compiled at run time.
+  - The rest of a package (its Python files) is installed by `install` as on every
+    host. A compiled package that is not built in is refused before anything is
+    downloaded. The shipped build has numpy.
 - **Each run is a fresh interpreter** (D11). Startup cost is paid every run.
 
 ### 7.3 Host profiles
@@ -831,10 +847,9 @@ The Cloudflare profile, as built (in local workerd only; nothing is deployed):
   bindings and the platform itself refuses it the network (S6). The hard kill is
   aborting the facet.
 - **No Node compatibility, and a stand-in `location`** (owner's decision of
-  2026-12-01). The workspace Worker is loaded without Node's interfaces, which the
-  interpreter's loader would otherwise take it for Node by, and with a global
-  `location` that the loader resolves its own files against and reads nothing
-  through. The agent's Worker also runs without Node compatibility, the vendors'
+  2026-12-01). The workspace Worker is loaded without Node's interfaces (the interpreter's
+  loader would otherwise take it for Node), and with a global `location` that the
+  loader resolves its own files against and reads nothing through. The agent's Worker also runs without Node compatibility, the vendors'
   SDKs included.
 - **Binaries are modules of the Worker.** QuickJS, the interpreter, the type remover
   (amaro's WebAssembly, taken out of its source by the build) and the compiled
@@ -847,9 +862,9 @@ The Cloudflare profile, as built (in local workerd only; nothing is deployed):
 - **The egress Worker** is the relay's code served to one caller, the agent object, by
   service binding. It holds the secrets as its bindings; the agent's Worker has none.
 - **Clients** speak the protocol of 21.4 over WebSockets the agent object accepts for
-  hibernation, one call or answer per message, with the browser host's encodings. The
-  follows a socket had are written in its attachment, and an instance that did not
-  serve them tells the client they ended, so it follows again (A4).
+  hibernation, one call or answer per message, with the browser host's encodings. A
+  socket's follows are written in its attachment; an instance that did not serve them
+  tells the client they ended, so it follows again (A4).
 - **The platform's limits** (128 MB per isolate, CPU time, startup time, script size)
   are built against local workerd, which enforces none of them, and are unverified
   until the host is deployed to an account the owner provides (owner's decision of
@@ -999,21 +1014,21 @@ configuration and credential helpers, around the egress proxy (section 24). Like
 ### 8.1 Events
 
 `user_message`, `model_call`, `assistant_message`, `judge_message`, `hook_call`,
-`hook_verdict`,
-`tool_call`, `host_call`, `tool_result`, `tool_outcome_unknown`, `policy_denied`,
-`egress_request`, `limit_reached`, `loop_detected`, `compaction`, `epoch_start`,
-`layer_changed`, `spawn`, `mail_in`, `mail_out`, `checkpoint`, `process_killed`,
-`stopped`, `error`, `bug_recorded`, `review_finding`.
+`hook_verdict`, `tool_call`, `host_call`, `tool_result`, `tool_outcome_unknown`,
+`policy_denied`, `egress_request`, `limit_reached`, `loop_detected`, `compaction`,
+`epoch_start`, `layer_changed`, `spawn`, `mail_in`, `mail_out`, `checkpoint`,
+`process_killed`, `stopped`, `error`, `bug_recorded`, `review_finding`.
 
-Every decision the core makes is an event, so that `apply` decides nothing: a
-requested model call is `model_call`, a requested hook is `hook_call`, a tool call a
-running program asks for is `host_call`, and a snapshot or rewind that moves the agent
-to another layer is `layer_changed`. A workflow actor has its own events:
-`workflow_started`, `node_preparing`, `node_started`, `node_succeeded`, `node_failed`,
-`node_skipped`, `node_cancelled`, `workflow_finished`. The project-memory actor has
-`fact_asserted`, `fact_verified`, `fact_superseded`, `fact_retracted` and
-`predicate_registered`. The directory actor has `conversation_recorded` and
-`link_recorded`.
+Every decision the core makes is an event, so `apply` decides nothing: a requested
+model call is `model_call`, a requested hook is `hook_call`, a tool call a running
+program asks for is `host_call`, and a snapshot or rewind that moves the agent to
+another layer is `layer_changed`. Other actors have their own events:
+
+| Actor | Events |
+|---|---|
+| Workflow | `workflow_started`, `node_preparing`, `node_started`, `node_succeeded`, `node_failed`, `node_skipped`, `node_cancelled`, `workflow_finished` |
+| Project memory | `fact_asserted`, `fact_verified`, `fact_superseded`, `fact_retracted`, `predicate_registered` |
+| Directory | `conversation_recorded`, `link_recorded` |
 
 Every `tool_call` records its caller: the model directly, or a code-mode execution id.
 Stream deltas are sent to clients but only final messages are persisted.
@@ -1028,14 +1043,14 @@ Stream deltas are sent to clients but only final messages are persisted.
   Each carries its own timestamp and ids.
 - **Effects** (outputs): `CallModel`, `RunTool`, `RunHook`, `Egress`, `WorkspaceOp`,
   `SendMail`, `SpawnAgent`, `RecordLink`, `SetTimer`. Each carries an idempotency key
-  and a deadline (K4), and says whether an answer is awaited. An awaited effect is
-  answered by a message, and one left unanswered is reported in `Resumed`. A detached
-  effect is complete once delivered, and only a failure comes back. Mail and
-  directory records are delivered by putting the message in the recipient's mailbox
-  and marking the effect delivered in one transaction, so a crash neither loses one
-  nor delivers it twice. Any other detached effect left undelivered by a crash is
-  delivered again under the same key, in the order the effects were committed, and
-  before any new message is handled.
+  and a deadline (K4), and says whether an answer is awaited.
+  - An awaited effect is answered by a message; one left unanswered is reported in
+    `Resumed`.
+  - A detached effect is complete once delivered; only a failure comes back. Mail and
+    directory records are delivered by putting the message in the recipient's mailbox
+    and marking the effect delivered in one transaction, so a crash neither loses nor
+    repeats one. Any other detached effect left undelivered by a crash is delivered
+    again under the same key, in commit order, before any new message is handled.
 - Both sets are closed. Every effect names the messages that may answer it, failure
   included. A message the current state does not expect is an error.
 
@@ -1056,38 +1071,55 @@ different route.
 
 ### 8.4 What the core decides across a turn
 
-1. On a user message or mail: assemble context from the current epoch and request a
-   model call.
-2. On a model result: record the final message. For each tool call in it, check
-   policy and request the hooks, then the call. Read-only calls are requested
-   together; mutating calls one at a time, in order. A long-running tool answers with
-   a task handle and reports later through the mailbox.
-3. On each result: check run bounds, loop patterns and the compaction threshold, then
-   request the next model call, or stop.
+```mermaid
+flowchart TB
+  accTitle: What the core decides across a turn
+  accDescr {
+    A user message or mail makes the core assemble context from the current epoch and request a model call.
+    On the model result the core records the final message. For each tool call in it, it checks policy and requests the hooks, then the call: read-only calls together, mutating calls one at a time in order.
+    A long-running tool answers with a task handle and reports later through the mailbox.
+    On each result the core checks run bounds, loop patterns and the compaction threshold, then requests the next model call or stops.
+    A model result with no tool calls would complete the turn: acceptance checks run first, then the stopping hooks may deny it (26.3).
+  }
+  input["User message or mail"] --> context["Assemble context from the current epoch"]
+  context --> request["Request a model call"]
+  request --> result["Model result: record the final message"]
+  result -- "tool calls" --> tools["Per call: check policy, request the hooks, then the call. Read-only calls together; mutating calls one at a time, in order"]
+  tools --> answer["Tool result; a long-running tool answers with a task handle and reports later by mail"]
+  answer --> checks{"Run bounds, loop patterns, compaction threshold"}
+  checks -- "go on" --> request
+  checks -- "stop" --> stopped["Stopped"]
+  result -- "no tool calls" --> done["Completion: acceptance checks, then the stopping hooks (26.3)"]
+```
 
 ### 8.5 Recovery
 
 On start, the imperative shell folds the log and delivers a `Resumed` message listing
-the effects that were committed but never answered. The core decides what happens to
-each: a model call is re-issued with its original idempotency key, and any `tool_call`
-without a result gets `tool_outcome_unknown`, with the model told to verify state
-before continuing. Code-mode runs recover by
-replay (section 10). A snapshot, rewind or fork is asked again under its original
-key, and the workspace answers as it did the first time (6.2). A log that cannot be
-folded is a fatal error for that session.
+the effects committed but never answered. The core decides each:
+
+- a model call is re-issued with its original idempotency key;
+- a `tool_call` without a result gets `tool_outcome_unknown`, and the model is told to
+  verify state before continuing;
+- a code-mode run recovers by replay (section 10);
+- a snapshot, rewind or fork is asked again under its original key, and the workspace
+  answers as the first time (6.2).
+
+A log that cannot be folded is a fatal error for that session.
 
 An effect left waiting in the outbox is read through its own chain of upgrades, one
 step per wire version, as an event is (X16). The outbox records no version, so every
-step runs; each adds only what is missing. Version 5 gave a write or an edit its read
-guard, and one stored before then is read as `Unguarded`, which is what it was made
-under. Version 7 added the read-only zones, and one stored before then has none. A
-judge's request has carried its objective since version 1 without a new version, so
-a judge left waiting by a build older than that does not parse.
+step runs, and each adds only what is missing:
+
+- version 5 gave a write or an edit its read guard; one stored earlier is read as
+  `Unguarded`, which is what it was made under;
+- version 7 added the read-only zones; one stored earlier has none;
+- a judge's request has carried its objective since version 1 without a new version,
+  so a judge left waiting by an older build does not parse.
 
 When an awaited effect's deadline passes, or its agent stops, the imperative shell
-abandons the work behind it: an open model request is aborted and is not retried. An
-answer that still arrives is recorded as late, and if it is a completed model answer
-its tokens and cost are counted, because they were spent.
+abandons the work behind it: an open model request is aborted and not retried. An
+answer that still arrives is recorded as late; a completed model answer's tokens and
+cost are counted, because they were spent.
 
 ## 9. Multi-agent, context and providers
 
@@ -1128,26 +1160,26 @@ its tokens and cost are counted, because they were spent.
   history. In handoff mode the summary is written to a plan file and a fresh session
   starts.
   - *Handoff.* The fresh session is a new epoch of the same session: the same log,
-    the same budgets and bounds, and none of the earlier conversation. No round is
-    kept verbatim. The summary request asks for a plan (goal, done, decisions, next
-    steps, state). The core writes the reply to the agent's plan file, which is
-    `<agent id>.md` in the configured plan directory, so a parent's plan and a
-    child's never meet in a merge. The write is the core's own and is not put to
-    policy. If it fails, the agent stops with the failure. The new epoch is shown the
-    plan and where it is, and is told to keep the file current. Every role must be
-    allowed to write under the plan directory; a configuration where one is not is
-    refused at start.
+    budgets and bounds, none of the earlier conversation, and no round kept verbatim.
+    - The summary request asks for a plan (goal, done, decisions, next steps, state).
+    - The core writes the reply to the agent's plan file, `<agent id>.md` in the
+      configured plan directory, so a parent's plan and a child's never meet in a
+      merge. The write is the core's own and is not put to policy; if it fails, the
+      agent stops with the failure.
+    - The new epoch is shown the plan and its path, and told to keep the file current.
+    - Every role must be allowed to write under the plan directory, or the
+      configuration is refused at start.
   - *The settings differ by mode.* A summary with recall states how many rounds are
     kept; a handoff states the plan directory. Neither accepts the other's setting.
-- **Memory (C6):** configuration either names a memory directory or says there is
-  none. With one, the file `MEMORY.md` in it is read at the start of every epoch and
-  shown as data, after the project instructions. When it cannot be read, the model
-  is told so with the reason, which at first is that it does not exist. The
-  `memory_read`, `memory_write`, `memory_list` and `memory_remove` tools work on
-  files directly in that directory, named by one plain file name. Each becomes an
-  ordinary file operation, so policy, hooks and layers treat a note as any other
-  file. A role that has a memory tool with no memory directory, or without write
-  access to it, is refused at start.
+- **Memory (C6):** configuration names a memory directory or says there is none.
+  - With one, its `MEMORY.md` is read at the start of every epoch and shown as data,
+    after the project instructions. When it cannot be read, the model is told so with
+    the reason (at first, that it does not exist).
+  - `memory_read`, `memory_write`, `memory_list` and `memory_remove` work on files
+    directly in that directory, named by one plain file name. Each is an ordinary
+    file operation, so policy, hooks and layers treat a note as any other file.
+  - A role that has a memory tool with no memory directory, or without write access
+    to it, is refused at start.
 - **Accounting:** provider-reported usage is the only source for thresholds.
 
 ### 9.3 Providers
@@ -1202,9 +1234,9 @@ stripping types). The code runs in QuickJS inside the workspace and sees a gener
   (section 24) and hooks (section 26), all on the agent side, decide what any call may
   do, however it was issued. The agent cannot change them (section 25).
 - **The workspace realm is the containment boundary** (D10). QuickJS and WASI tools
-  are confined by WebAssembly as well, but Pyodide is not: Python code can reach the
-  JavaScript environment that hosts it. The realm is therefore built so that escaping
-  the interpreter gains nothing:
+  are also confined by WebAssembly, but Python in Pyodide can reach the JavaScript
+  environment that hosts it, so the realm is built so that escaping the interpreter
+  gains nothing:
 
 | Property | Browser | Node, Deno | Cloudflare |
 |---|---|---|---|
@@ -1270,11 +1302,10 @@ The browser, as built:
   compile WebAssembly, and may not load more script, turn text into code, or start a
   Worker. `'unsafe-eval'` is not granted; Pyodide runs without it.
 - **A Worker is governed by the policy its own script was served with**, not by the
-  policy of the frame that started it (observed in Chromium). The policy that contains
-  the realm must therefore be on the response that carries the realm's script. The
-  realm checks this before it opens anything (S6): it makes one request to its own
-  origin, and starts only if the browser stopped the request and reported that the
-  policy stopped it.
+  frame's (observed in Chromium), so the policy that contains the realm is on the
+  response that carries the realm's script. The realm checks this before it opens
+  anything (S6): it makes one request to its own origin, and starts only if the browser
+  stopped the request and reported that the policy stopped it.
 - **The app origin's policy.** Script and Workers from itself only, no text turned
   into code, frames from the sandbox origin only, and connections to itself and to
   the relay (`relay`), or to itself and the hosts of the egress rules (`local-key`).
