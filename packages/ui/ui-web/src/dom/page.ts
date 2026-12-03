@@ -35,6 +35,8 @@ import type { RunEnd } from '../pure/terminal.ts';
 import { describeSize, entryName, nextPiece, showFile, workspaceOf } from '../pure/files.ts';
 import { acceptedTypes, attachment, describeAttachment, describeImageLimits, refusedBeforeReading } from '../pure/attachments.ts';
 import type { Attachment } from '../pure/attachments.ts';
+import { composerAction } from '../pure/composer-key.ts';
+import { composerKey } from './composer-key.ts';
 import { ApiError } from './api.ts';
 import type { ClientApi } from './api.ts';
 import type { LazyView, ViewContext } from './views/context.ts';
@@ -437,7 +439,7 @@ export class Page {
       void this.send();
     });
     this.input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      if (composerAction(composerKey(event)) === 'Send') {
         event.preventDefault();
         void this.send();
       }

@@ -14,6 +14,8 @@ import { GraphView, button, dataTable, diffBlock, el, keepFocus, openDialog, scr
 import type { Child, GraphEdge as DrawnEdge, GraphNode as DrawnNode, Tone } from '@fwa/design';
 import { childrenOf } from '../../pure/agents.ts';
 import { parseUnified } from '../../pure/unified.ts';
+import { COMPOSER_HELP, composerAction } from '../../pure/composer-key.ts';
+import { composerKey } from '../composer-key.ts';
 import { describeMergeState, emptyView, foldEvents, mergeStateOf } from '../../pure/view.ts';
 import type { MergeState } from '../../pure/view.ts';
 import { describeNodeState, workflowDag } from '../../pure/workflow-dag.ts';
@@ -397,7 +399,7 @@ export class DetailsView implements LazyView {
     if (this.asks.childElementCount === 0) {
       const parts: HTMLElement[] = [];
       if (info.kind === 'Agent') {
-        const text = el('textarea', { id: 'details-message', class: 'fwa-input', rows: '3', 'aria-describedby': 'details-message-why' });
+        const text = el('textarea', { id: 'details-message', class: 'fwa-input', rows: '3', 'aria-describedby': 'details-message-help details-message-why' });
         this.text = text;
         const priority = el('select', { id: 'details-priority', class: 'fwa-select' }, el('option', { value: 'Next' }, 'after the current step'), el('option', { value: 'Interrupt' }, 'now, interrupting'), el('option', { value: 'Later' }, 'when the agent is idle'));
         const send = button('Send', { variant: 'primary', attributes: { type: 'submit', 'data-key': 'details-send', 'aria-describedby': 'details-message-why' } });
@@ -407,12 +409,18 @@ export class DetailsView implements LazyView {
           el('h3', { id: 'details-message-heading' }, `Message to ${id}`),
           el('label', { for: 'details-message', class: 'fwa-visually-hidden' }, `Message to ${id}`),
           text,
+          el('p', { id: 'details-message-help', class: 'fwa-field-help' }, COMPOSER_HELP),
           el('div', { class: 'composer-row' }, el('label', { for: 'details-priority' }, 'Deliver'), priority, send),
           el('p', { id: 'details-message-why', class: 'fwa-field-help' }),
         );
         form.addEventListener('submit', (event) => {
           event.preventDefault();
           void this.sendMessage(id, text, priority.value === 'Interrupt' ? 'Interrupt' : priority.value === 'Later' ? 'Later' : 'Next');
+        });
+        text.addEventListener('keydown', (event) => {
+          if (composerAction(composerKey(event)) !== 'Send') return;
+          event.preventDefault();
+          form.requestSubmit(send);
         });
         parts.push(form);
       }

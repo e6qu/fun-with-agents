@@ -11,3 +11,4 @@ export * from './unified.ts';
 export * from './signals-view.ts';
 export * from './jump.ts';
 export * from './attachments.ts';
+export * from './composer-key.ts';

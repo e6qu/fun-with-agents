@@ -27,7 +27,7 @@ export const Table: StoryObj = {
 export const Fields: StoryObj = {
   render: () => {
     const token = textField({ label: 'Token', type: 'password', description: 'The token the server was started with.', autocomplete: 'off' });
-    const message = textField({ label: 'Message to the agent', multiline: true, description: 'Ctrl+Enter sends.' });
+    const message = textField({ label: 'Message to the agent', multiline: true, description: 'Enter sends. Shift+Enter starts a new line.' });
     return el('form', { class: 'story-form', 'aria-label': 'Example form' }, token.element, message.element, button('Send', { variant: 'primary', type: 'submit' }));
   },
 };
