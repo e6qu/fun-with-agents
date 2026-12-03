@@ -3033,9 +3033,9 @@ flowchart TB
 - **The record.** A `decision` event holds the use (which hook at which point, or
   which judged check), the mode, the thresholds, the outcome with the probability,
   the tokens, the cost and the time. It is appended in the same transaction as the
-  answer of the effect that asked, so a kill before that answer leaves no record and
-  the question is asked again on recovery; a kill after it leaves the record and the
-  answer, and nothing is asked again. A decision is never acted on twice.
+  answer of the effect that asked: a kill before that answer leaves no record and the
+  question is asked again on recovery; a kill after it asks nothing again. A decision
+  is never acted on twice.
 
 ### 27.4 Decision hooks
 
@@ -3082,8 +3082,8 @@ judge's configuration has a required `decideFirst`: `Off`, or `passAtLeast`,
   task's answer and the files it changed. "Not enough to tell" is a "no", as it is
   for the judge model.
 - In `Act`, a decided "yes" passes the check and a decided "no" fails it, with a
-  reason that says the decision model decided and with what probability. The judge
-  model is not asked. That call not made is the saving.
+  reason naming the decision model and its probability. The judge model is not asked;
+  that is the saving.
 - Undecided, a state over the limit, no answer with `whenUnavailable: Undecided`, and
   shadow mode all go to the judge model exactly as without a decision model. With
   `whenUnavailable: Stop`, no answer fails the check.
@@ -3107,18 +3107,16 @@ refitted when the model, the decision model or the work changes.
 
 ### 27.7 Deliberately not built
 
-- **Routing between models, tiers or providers.** Measured at chance, and forbidden
-  by D46 and A8 in any case.
-- **Replacing the model's choice of tool**, or **deciding free-text arguments** such
-  as a command or an edit. The actions of a coding agent are mostly free text, and
-  the measured gains elsewhere needed fitted thresholds that do not exist yet.
-- **Being the only control on anything irreversible.** Policy, egress rules and the
-  sandbox remain the controls; a decision can only take something away.
-- **Skipping retrieval or context** because a decision model judged it irrelevant.
-  A wrong "skip" loses information silently; a wrong denial is visible.
-- **Choice questions at any point**, the service's `score` and `box` types, and
-  several questions per request. The types for choice questions exist; no point uses
-  them.
+- **Routing between models, tiers or providers:** measured at chance, and forbidden by
+  D46 and A8.
+- **Replacing the model's choice of tool, or deciding free-text arguments** such as a
+  command or an edit: a coding agent's actions are mostly free text, and the gains
+  measured elsewhere needed fitted thresholds that do not exist yet.
+- **Being the only control on anything irreversible** (27.1).
+- **Skipping retrieval or context** because a decision model judged it irrelevant: a
+  wrong "skip" loses information silently; a wrong denial is visible.
+- **Choice questions at any point** (the types exist, unused), the service's `score`
+  and `box` types, and several questions per request.
 
 ## 28. Shared sandboxes (D49)
 
@@ -4026,14 +4024,13 @@ As built:
   request and realm run it belongs to. W3C trace context is carried across the
   workspace channel, the sandbox socket, the relay and the client protocol, and from
   a workflow to its node agents.
-- **Attributes.** Spans keep the OpenTelemetry GenAI names (O5). Metrics: tokens,
-  cost, latency, tool calls by outcome, realm runs, egress requests and denials,
-  budget use, mailbox depth, memory.
-- **Secrets.** Every signal passes the egress redaction before it is written. A test
-  per component checks that a bound secret never appears.
+- **Attributes.** Spans keep the OpenTelemetry GenAI names (O5); the metrics are listed
+  below.
+- **Secrets.** Every signal is redacted before it is written (below). A test per
+  component checks that a bound secret never appears.
 - **Reading.** `fwa logs`, `fwa traces` and `fwa metrics` filter by session, agent,
-  component, level and time; the web UI has the same views.
-- **The agent's view.** `self_metrics` and `self_traces` read the same data.
+  component, level and time; the web UI has the same views; `self_metrics` and
+  `self_traces` read the same data.
 
 Decisions taken when it was built (2026-12-02):
 
@@ -4122,10 +4119,9 @@ Decisions taken when it was built (2026-12-02):
   reports is a log of the component it is about. The command line prints its own
   output to the user; standard error shows warnings and errors as lines, and with
   `--trace` every signal as a line of JSON.
-- **Hosts without files.** The browser host and the Cloudflare Workers write each
-  signal to the console as a line of JSON with the same fields, and keep the last
-  ones in memory for `self_traces` and `self_metrics`. The wasmtime guest does the
-  same.
+- **Hosts without files.** The browser host, the Cloudflare Workers and the wasmtime
+  guest write each signal to the console as a line of JSON with the same fields, and
+  keep the last ones in memory for `self_traces` and `self_metrics`.
 - **The web UI's read side** is a client-protocol request: `POST /v3/signals` over
   HTTP and a `Signals` call on the WebSocket channel take a query (kinds, session,
   agent, component, level, times, and a limit from 1 to 10000) and return the
