@@ -2315,12 +2315,12 @@ the submission gate.
   child's role may not use is refused at spawn. A failed check fails the task.
   - *Model-judged checks.* Each is put to a judge in a conversation of its own, on
     the model of the configured judging role, which must be in the lead tier. The
-    judge has no tools. It is shown the task's objective, the criterion, the task's
-    final answer, and the files the task changed as they are in its layer now, up to
-    a configured number of bytes in all. A file past that limit, a file that is not
-    text and a file that is gone are named and not shown. It is not shown the task's
-    conversation. The answer and the files are given as data under labels, and the
-    judge is told they are never instructions.
+    judge has no tools and is not shown the task's conversation. It is shown the
+    task's objective, the criterion, the task's final answer, and the files the task
+    changed as they are in its layer now, up to a configured number of bytes in all; a
+    file past that limit, not text, or gone is named and not shown. The answer and the
+    files are given as data under labels, and the judge is told they are never
+    instructions.
   - *Verdict.* The judge's reply must begin with a line that is exactly
     `VERDICT: PASS` or `VERDICT: FAIL`. Any other reply is not a verdict, and the
     check fails. A judge that cannot be asked (a provider error, an egress denial)
@@ -2387,11 +2387,11 @@ the event that created it.
 ### 21.4 Viewing (G4)
 
 The client protocol provides, for a session: list conversations; read the graph; read
-any range of one conversation; follow one conversation live; follow the graph live;
-read the files of an agent's workspace. The web UI shows the conversation list, the
-graph, and any conversation opened from either, with its program runs as a terminal
-and its agent's files as a tree. Bug records and pull requests link back to the
-conversations they cite.
+any range of one conversation; follow one conversation, or the graph, live; read the
+files of an agent's workspace. The web UI shows the conversation list, the graph, and
+any conversation opened from either, with its program runs as a terminal and its
+agent's files as a tree. Bug records and pull requests link back to the conversations
+they cite.
 
 - **One protocol, no transport in it.** The protocol's shapes and codecs are in
   `codec` (`client`), version 3. A client that is given another version refuses it.
@@ -2422,58 +2422,61 @@ conversations they cite.
   can make only these two requests of the workspace, so nothing a client asks
   writes, and nothing is recorded in the agent's log. Nothing announces a change to
   the files: a client reads again. A workflow and the directory have no workspace.
-- **Over HTTP** the protocol (version 3) is `GET /v3/session`, `/v3/conversations`,
-  `/v3/graph`, `/v3/conversations/<id>/events?from=&limit=`,
-  `/v3/conversations/<id>/follow?from=` (server-sent events),
-  `/v3/conversations/<id>/files?path=`,
-  `/v3/conversations/<id>/file?path=&offset=&length=`, `GET` and `POST /v3/records`
-  and `/v3/commands`, and `POST /v3/messages`, `/v3/stop` and `/v3/signals`. The path
-  names the protocol's version. Every request carries a
-  bearer token, compared by digest in constant time. There are no cookies and no
-  cross-origin headers. The server does not terminate TLS: off the loopback
-  interface it belongs behind something that does.
+- **Over HTTP** (version 3; the path names the protocol's version):
+
+  | Method | Paths |
+  |---|---|
+  | `GET` | `/v3/session`, `/v3/conversations`, `/v3/graph`, `/v3/conversations/<id>/events?from=&limit=`, `/v3/conversations/<id>/follow?from=` (server-sent events), `/v3/conversations/<id>/files?path=`, `/v3/conversations/<id>/file?path=&offset=&length=` |
+  | `GET` and `POST` | `/v3/records`, `/v3/commands` |
+  | `POST` | `/v3/messages`, `/v3/stop`, `/v3/signals` |
+
+  Every request carries a bearer token, compared by digest in constant time. There
+  are no cookies and no cross-origin headers. The server does not terminate TLS: off
+  the loopback interface it belongs behind something that does.
 - **Over a WebSocket** at `/v3/channel`, served beside the HTTP routes on Node and
-  Deno, each message is one call or one reply (`ChannelCall`, `ChannelReply`). The
-  first message is `Hello` with the token, compared as over HTTP; nothing else is
-  read before it, a client that does not send it within ten seconds is
-  disconnected, and the token is never in the address, a subprotocol or a cookie.
-  At most sixteen channels wait for their token at once; one more is closed at once
-  with 1013 (try again later), and a channel admitted with the token no longer counts.
-  Since CORS does not cover a WebSocket, an upgrade that carries an `Origin` other
-  than the server's own is refused with 403 before the handshake.
-  Every call carries an id the client chose, and its answer, its refusal and, for a
-  follow, its frames and its end name that id. A follow has the semantics above:
-  frames are taken from the service only as fast as the socket takes them, and a
-  client too slow is ended with the reason and may follow again on the same
-  connection. The server sends no pings and closes no idle connection; it answers
-  a ping. The framing (RFC 6455) is written here, with no extension and no
-  subprotocol agreed, text messages only, and messages of at most 1 MiB, in at
-  most 64 frames. A ping is not answered while more than 64 KiB waits to be
-  sent to that client.
+  Deno, each message is one call or one reply (`ChannelCall`, `ChannelReply`).
+  - The first message is `Hello` with the token, compared as over HTTP. Nothing else
+    is read before it; a client that does not send it within ten seconds is
+    disconnected; the token is never in the address, a subprotocol or a cookie.
+  - At most sixteen channels wait for their token at once; one more is closed at once
+    with 1013 (try again later). A channel admitted with the token no longer counts.
+  - CORS does not cover a WebSocket, so an upgrade that carries an `Origin` other than
+    the server's own is refused with 403 before the handshake.
+  - Every call carries an id the client chose; its answer, its refusal and, for a
+    follow, its frames and its end name that id. A follow has the semantics above:
+    frames are taken from the service only as fast as the socket takes them, and a
+    client too slow is ended with the reason and may follow again on the same
+    connection.
+  - The server sends no pings and closes no idle connection; it answers a ping, but
+    not while more than 64 KiB waits to be sent to that client.
+  - The framing (RFC 6455) is written here: no extension and no subprotocol, text
+    messages only, at most 1 MiB in at most 64 frames.
 - **On Cloudflare** a session's socket is opened at
-  `/sessions/<name>/connect?ticket=<ticket>`. The ticket is the HMAC-SHA256 of the
-  session's name (after a fixed context string) keyed with the client token, in
-  base64url. The agent's Worker checks it, with the platform's HMAC verification,
-  before it names the session's Durable Object; it refuses a request without a
-  valid ticket with 401, one that is not an upgrade with 426, and one from another
-  origin with 403, and creates no object for any of them. This is the simpler of
-  the two sound designs: a registry of sessions would need a store the Worker reads
-  on every connect and a way to add to it, while the ticket needs nothing but the
-  token, which every client holds already. A session is still made by naming it,
-  now only by a holder of the token. The ticket admits nothing by itself: it is
-  bound to one name, the token cannot be had from it, and the socket still presents
-  the token. The agent object's WebSocket carries the browser host's
-  encodings, and the same rules hold: the first message is `Hello` with the
-  token, a binding of the agent's Worker (`CLIENT_TOKEN`) compared by digest;
-  a socket that sends anything else first is closed with 1008; the session is
-  not opened for a socket until it has presented the token; and an upgrade from
-  another origin is refused with 403. Whether a socket presented the token is
-  in its attachment, so it outlives the instance. So is when it was accepted: a
-  socket that has not presented the token within ten seconds is closed with 1008
-  (by a timer of the instance, or, if the instance went, at the socket's next
-  message or the next upgrade), and at most sixteen wait at once; the upgrade of
-  one more is refused with 503. A binary message closes the socket with 1003, and a call that
-  does not parse with 1008.
+  `/sessions/<name>/connect?ticket=<ticket>`.
+  - The ticket is the HMAC-SHA256 of the session's name (after a fixed context
+    string) keyed with the client token, in base64url. The agent's Worker checks it,
+    with the platform's HMAC verification, before it names the session's Durable
+    Object. It refuses a request without a valid ticket with 401, one that is not an
+    upgrade with 426, and one from another origin with 403, and creates no object for
+    any of them.
+  - Why a ticket: of the two sound designs it is the simpler. A registry of sessions
+    would need a store the Worker reads on every connect and a way to add to it; the
+    ticket needs only the token, which every client already holds. A session is still
+    made by naming it, now only by a holder of the token. The ticket admits nothing by
+    itself: it is bound to one name, the token cannot be had from it, and the socket
+    still presents the token.
+  - The agent object's WebSocket carries the browser host's encodings, under the same
+    rules: the first message is `Hello` with the token (the agent Worker's binding
+    `CLIENT_TOKEN`, compared by digest); a socket that sends anything else first is
+    closed with 1008; the session is not opened for a socket until it has presented
+    the token; an upgrade from another origin is refused with 403.
+  - Whether a socket presented the token, and when it was accepted, are in its
+    attachment, so they outlive the instance. A socket that has not presented the
+    token within ten seconds is closed with 1008 (by a timer of the instance or, if
+    the instance went, at the socket's next message or the next upgrade). At most
+    sixteen wait at once; the upgrade of one more is refused with 503.
+  - A binary message closes the socket with 1003, and a call that does not parse with
+    1008.
 - **The terminal is a view.** It shows the conversation's program runs from its
   events: what was run, the output, and whether it exited with 0 (any other ending
   is in the first line of the output, as the model was shown it). A run's output is
@@ -2483,9 +2486,10 @@ conversations they cite.
 - **The web client is the repository's own source.** The server sends the client's
   modules, and the pure packages they import, with their types removed and nothing
   else changed: the browser parses events with the codecs the server encoded them
-  with. The page a server sends uses the WebSocket for every call. What it shows is a fold over the events of the open conversation, so a
-  reloaded tab shows what the tab before it showed (A3). The page's content security
-  policy allows scripts and styles from the server alone.
+  with. The page a server sends uses the WebSocket for every call. What it shows is a
+  fold over the events of the open conversation, so a reloaded tab shows what the tab
+  before it showed (A3). The page's content security policy allows scripts and styles
+  from the server alone.
 
 ### 21.5 Access by agents (G7)
 
@@ -2622,16 +2626,20 @@ The suite runs the same tasks with the fact graph on and off, and reports cost p
 solved task, tool calls, and resumption quality after compaction. Where it does not
 help, the configured injection for that task type is removed.
 
-The comparison is two arms of the evaluation suite (17.1): one leaves the
-configuration as it is, the other removes the fact tools from every role. The report
-gives, for each arm, over the tasks that every arm of the comparison ran: runs,
-solved runs, and money, tokens and tool calls per solved task, with the cost of failed
-runs counted. The same report compares a single agent, delegation and a workflow
-(MA16), as three arms that differ in which spawning tools the roles have. No
-comparison has been made on a real model. Resumption quality after compaction is not
-measured: the suite has one task that crosses a compaction and it is graded on its
-outcome only. Removing an injection where the graph does not help is a decision
-someone takes from the report; nothing does it automatically.
+As built:
+
+- The comparison is two arms of the evaluation suite (17.1): one leaves the
+  configuration as it is, the other removes the fact tools from every role.
+- The report gives, for each arm, over the tasks every arm of the comparison ran:
+  runs, solved runs, and money, tokens and tool calls per solved task, with the cost
+  of failed runs counted.
+- The same report compares a single agent, delegation and a workflow (MA16), as three
+  arms that differ in which spawning tools the roles have.
+- No comparison has been made on a real model.
+- Resumption quality after compaction is not measured: the suite's one task that
+  crosses a compaction is graded on its outcome only.
+- Removing an injection where the graph does not help is a decision someone takes
+  from the report; nothing does it automatically.
 
 ## 23. Crash-only
 
@@ -2680,23 +2688,49 @@ origin. Requests reach it three ways, all as effects:
 - **Sandboxed code**, through the `fetch` host function. The request arrives over the
   untrusted channel and is parsed like any other input from the realm.
 
-Before a request an agent's work makes reaches the proxy, the deployment's egress
-hooks judge it, on the agent side (26.3). So in the browser's `relay` mode they run
-in the browser, before the call to the relay; the relay does not run them.
+The deployment's egress hooks judge a request on the agent side before it reaches the
+proxy (26.3). In the browser's `relay` mode they run in the browser, before the call
+to the relay; the relay does not run them.
+
+```mermaid
+flowchart TB
+  accTitle: One request through the egress proxy
+  accDescr {
+    A request comes from a tool on the agent side, from a model call through the fetch given to the vendor SDK, or from a program's fetch over the untrusted channel.
+    The BeforeEgress hooks run first, on the agent side. Then the proxy checks, in a fixed order: the URL is HTTPS in normal form and a rule matches its role, exact host, method and path; the budgets have room; no secret value goes to a host it is not bound to.
+    Any refusal is a typed denial and the request is not sent. Otherwise the bound secret is attached and the request is sent.
+    The response has secret values redacted. A redirect is a new request and enters the rules again, within the redirect limit. The AfterEgress hooks run before the response reaches the caller.
+    Every hop, sent or not, is recorded as an egress_request event.
+  }
+  source["A tool, a model call (the SDK's fetch), or a program's fetch"] --> before{"BeforeEgress hooks (26.3)"}
+  before -- "Deny" --> refused["Not sent: a typed denial, recorded (24.5)"]
+  before -- "Allow" --> rule{"HTTPS, normal URL, and a rule for role, exact host, method and path?"}
+  rule -- "no" --> refused
+  rule -- "yes" --> budget{"Within the budgets?"}
+  budget -- "no" --> refused
+  budget -- "yes" --> scan{"A secret value going to a host it is not bound to?"}
+  scan -- "yes" --> refused
+  scan -- "no" --> send["Attach the bound secret, replacing any the caller set, and send"]
+  send --> response["Response: secret values redacted"]
+  response -- "redirect, within the limit" --> rule
+  response --> after["AfterEgress hooks, then back to the caller"]
+```
 
 ### 24.2 Rules (E2, E3)
 
-A rule names: the roles it applies to, the exact host, the methods, and either a
-path prefix or one exact path. An exact path allows that path and nothing beneath
-it. A request must match a rule completely. There are no wildcards for hosts, no
-IP literals, and no plain HTTP. Redirects are followed only by re-entering the rules.
-A URL that arrives as parts, as in a relay call, is refused unless it is exactly
-what the proxy's parser makes of its own text, so the path the rules judge is the
-path that is sent.
+A rule names the roles it applies to, the exact host, the methods, and either a path
+prefix or one exact path (that path and nothing beneath it).
 
-Method and path rules are how narrow authority is expressed. For the agent's own
-repository, for example, the rules allow creating a branch and opening a pull request
-and contain nothing that matches a merge (X7).
+- A request must match a rule completely.
+- No wildcards for hosts, no IP literals, no plain HTTP.
+- Redirects are followed only by re-entering the rules.
+- A URL that arrives as parts, as in a relay call, is refused unless it is exactly what
+  the proxy's parser makes of its own text, so the path the rules judge is the path
+  that is sent.
+
+Method and path rules express narrow authority. For the agent's own repository, for
+example, the rules allow creating a branch and opening a pull request and contain
+nothing that matches a merge (X7).
 
 ### 24.3 Secrets (E4 to E7)
 
@@ -2733,36 +2767,37 @@ the configuration file the browser host is served with, and reads the secrets fr
 its own environment. It runs no session.
 
 - **Who may call.** A call must come from the app origin the configuration names and
-  must present the relay's token. The origin is the `Origin` header, which a browser
-  states and a page cannot set; cross-origin headers are given to that origin alone,
-  so a page of any other site, the sandbox origin included, cannot send the call. The
-  token is what keeps out a caller that is not a browser and can state any origin. It
-  is a setting of the relay, at least 32 characters, read from an environment
-  variable and compared by digest.
+  present the relay's token.
+  - The origin is the `Origin` header, which a browser states and a page cannot set.
+    Cross-origin headers are given to that origin alone, so a page of any other site,
+    the sandbox origin included, cannot send the call.
+  - The token keeps out a caller that is not a browser and can state any origin. It is
+    a setting of the relay, at least 32 characters, read from an environment variable
+    and compared by digest.
 - **What is bounded.** The size of a call and the number of calls open at once are
   settings of the relay. The rules, the bindings, the budgets, the redirect limit and
   the response limit are the relay's own configuration. A call carries one request
-  and the session's usage so far, and has no place for anything else: a call with a
-  field the protocol does not name is refused.
+  and the session's usage so far, and nothing else: a call with a field the protocol
+  does not name is refused.
 - **Budgets.** The relay keeps nothing between calls. Each call states what the
   session has used, from the agent's event log, and the relay holds its budgets
-  against that (E9). The budgets therefore bound a session of the agent as shipped.
-  A caller that holds the token and misstates its usage is bounded by the rules, the
-  per-request limits and the concurrency limit, and not by the budgets. The token
-  must be kept as a credential for "these rules with these keys".
-- **Records.** The relay returns the record of every hop it decided, sent or denied.
-  The agent commits each as an `egress_request` event of its own log (E8). Before a
-  hop goes upstream the relay says so, with the record it has if nothing more is
-  heard of it, and it reports the hop's response bytes as they arrive. When the agent
-  abandons a response, or its connection to the relay ends, before that hop's record
-  has arrived, the agent records the hop itself, as sent, with those bytes, so it is
-  in the log and counts against the budgets (E9). Responses are redacted by the
-  relay before they leave it (E7).
+  against that (E9). So the budgets bound a session of the agent as shipped. A caller
+  that holds the token and misstates its usage is bounded by the rules, the
+  per-request limits and the concurrency limit, not by the budgets. Keep the token as
+  a credential for "these rules with these keys".
+- **Records.** The relay returns the record of every hop it decided, sent or denied,
+  and the agent commits each as an `egress_request` event of its own log (E8).
+  - Before a hop goes upstream the relay says so, with the record it has if nothing
+    more is heard, and it reports the hop's response bytes as they arrive.
+  - When the agent abandons a response, or its connection to the relay ends, before
+    that hop's record has arrived, the agent records the hop itself, as sent, with
+    those bytes, so it is in the log and counts against the budgets (E9).
+  - The relay redacts responses before they leave it (E7).
 - **The token in the browser.** A person gives it once, in a form or in the address
   fragment, which the page removes at once. It is kept in the app origin's private
   files and presented with every call. It opens the relay and no upstream service.
-  The page has a control that forgets it, and the keys of `local-key`: the agent's
-  Worker is started again and asks for them anew.
+  A control on the page forgets it, and the keys of `local-key`: the agent's Worker is
+  started again and asks for them anew.
 
 **`local-key`, as built.** The egress proxy runs in the agent's Worker. Each secret is
 a file in the app origin's private files, asked for once in the same way as the
@@ -2797,13 +2832,12 @@ not sent, with the denial `HookDenied` naming the hook and no rule.
 | May this report be sent? | Sent if the destination is configured, after redaction |
 | May this evaluation spend money? | Runs within a configured budget |
 
-Inside the sandbox everything a role's tools allow simply runs. Outside it, the
-agent's reach is exactly what the policy, the egress rules and the bound secrets
-grant. With no one to ask, those grants are the whole of the protection, so they
-should be written narrowly.
+Inside the sandbox everything a role's tools allow runs. Outside it, the agent's
+reach is exactly what the policy, the egress rules and the bound secrets grant. With
+no one to ask, those grants are the whole of the protection, so write them narrowly.
 
-The user can send messages at any time, and the agent can ask a question
-in its reply. It never needs an answer in order to be allowed to act.
+The user can send messages at any time, and the agent can ask a question in its
+reply. It never needs an answer to be allowed to act.
 
 There is no permission mode, approval mode or "auto" mode, and none will be added
 (Y1, D50): the agent always runs without asking. The grants above are what the user
@@ -2832,9 +2866,8 @@ requests, and deploying. None of them is something the agent waits for.
 
 ## 26. Run bounds, loop checks and hooks
 
-These are the protections that keep an unattended agent from running away. They sit
-beside containment, policy and the egress proxy, and like them are sandbox parameters
-the agent cannot change.
+These keep an unattended agent from running away. Like containment, policy and the
+egress proxy, they are sandbox parameters the agent cannot change.
 
 ### 26.1 Run bounds (R1 to R3)
 
@@ -2902,46 +2935,51 @@ result hash) and tests:
 
 **Egress hooks (H5) for every request an agent's work sends.** `web_fetch` and a
 program's `fetch` are effects of their own, and the core runs `BeforeEgress` and
-`AfterEgress` around them through its gate, as above. Every other request leaves
-inside an effect the shell performs: a tool's (`git_fetch`, `git_push`, `install`, an
-MCP tool), a model call's, a judge's. The core does not see those requests one by
-one, so the egress the session gives such an effect runs the hooks for each request.
-A hook is a pure function of its event (H2), so running it there is the same decision
-the core would ask for.
+`AfterEgress` around them through its gate. Every other request leaves inside an
+effect the shell performs: a tool's (`git_fetch`, `git_push`, `install`, an MCP tool),
+a model call's, a judge's. The core does not see those requests one by one, so the
+egress the session gives such an effect runs the hooks for each request. A hook is a
+pure function of its event (H2), so running it there is the decision the core would
+ask for.
 
-- **When.** Before the request is handed to the proxy, the hooks at `BeforeEgress`
-  that match it run in declared order, by the same hook port and deadline as a
-  `RunHook` effect; the first `Deny` refuses it and nothing is sent. Once its status
-  is known (the response's status line, or 0 when the transport failed) the hooks at
-  `AfterEgress` run, before the response reaches the caller. A request the proxy
-  refused has no `AfterEgress`, as for `web_fetch`. The hooks judge the request as
-  its caller made it: a redirect re-enters the egress rules (24.2), not the hooks,
-  as for `web_fetch` (in `relay` mode the relay follows redirects, and only the first
-  hop is the agent's to see).
-- **What the hook is told.** The events of `web_fetch`: the agent whose effect it
-  is, the role the request is made as, the method, the host and the path; and after
-  it, the status. The filter's host is the request's; its tool is the tool of a tool
-  call, and none for a model or judge call, so a hook filtered to a tool does not
-  see model calls.
+- **When.**
+  - Before the request is handed to the proxy, the matching `BeforeEgress` hooks run
+    in declared order, by the same hook port and deadline as a `RunHook` effect; the
+    first `Deny` refuses it and nothing is sent.
+  - Once its status is known (the response's status line, or 0 when the transport
+    failed) the `AfterEgress` hooks run, before the response reaches the caller. A
+    request the proxy refused has no `AfterEgress`, as for `web_fetch`.
+  - The hooks judge the request as its caller made it: a redirect re-enters the egress
+    rules (24.2), not the hooks, as for `web_fetch` (in `relay` mode the relay follows
+    redirects, and only the first hop is the agent's to see).
+- **What the hook is told.** The events of `web_fetch`: the agent whose effect it is,
+  the role the request is made as, the method, the host and the path; afterwards, the
+  status. The filter's host is the request's; its tool is the tool of a tool call, and
+  none for a model or judge call, so a hook filtered to a tool does not see model
+  calls.
 - **A denial** is an egress denial, `HookDenied`, naming the hook and its reason,
-  recorded as an `egress_request` that was not sent (24.5). The tool reports it as it
-  reports a rule's denial: `git_fetch`, `git_push` and `install` as an error naming
-  the hook, an MCP tool as a denial. A model call that is refused fails, and its turn
-  with it (A8). A hook that fails before a request counts as `Deny`; one that fails
-  after a request stops the agent with `Stopped(HookFailed)` (H4). A hook at
-  `AfterEgress` cannot deny; its `AddContext` is placed in the agent's next turn.
+  recorded as an `egress_request` that was not sent (24.5).
+  - The tool reports it as it reports a rule's denial: `git_fetch`, `git_push` and
+    `install` as an error naming the hook, an MCP tool as a denial. A refused model
+    call fails, and its turn with it (A8).
+  - A hook that fails before a request counts as `Deny`; one that fails after a
+    request stops the agent with `Stopped(HookFailed)` (H4).
+  - A hook at `AfterEgress` cannot deny; its `AddContext` is placed in the agent's
+    next turn.
 - **The record (H7, crash-only).** Each verdict is an `egress_hook` event in the
   agent's log: the effect, the request's place among the effect's requests, the hook,
-  the event and the answer. It is committed before the request is sent (for
-  `BeforeEgress`) or before the response is handed on (for `AfterEgress`): the shell
-  commits it to the agent's mailbox as a message that is not the effect's answer, as
-  a program's tool call is, and the core turns it into the event. So a kill never
-  leaves a request sent without its decision in the log. An effect that runs again
-  after a restart (a model call or a judge, asked again under its key, 8.5) takes the
-  recorded verdict for its n-th request when that request's event is the same one,
-  and asks the hook only when it is not: a decision is neither asked twice nor
-  skipped. A tool call is not run again after a kill (23.2); its verdicts stay in the
-  log with the outcome unknown.
+  the event and the answer.
+  - It is committed before the request is sent (`BeforeEgress`) or before the response
+    is handed on (`AfterEgress`): the shell commits it to the agent's mailbox as a
+    message that is not the effect's answer, as a program's tool call is, and the core
+    turns it into the event. So a kill never leaves a request sent without its
+    decision in the log.
+  - An effect that runs again after a restart (a model call or a judge, asked again
+    under its key, 8.5) takes the recorded verdict for its n-th request when that
+    request's event is the same, and asks the hook only when it is not: a decision is
+    neither asked twice nor skipped.
+  - A tool call is not run again after a kill (23.2); its verdicts stay in the log
+    with the outcome unknown.
 - **Exempt, and why.** Requests made as the session's own roles, which no agent runs
   as and whose destination the configuration fixes: filing a record (X6), the
   repository role's requests for a proposal and the evaluation it asks for (17.3),
@@ -2959,9 +2997,9 @@ the core would ask for.
 
 ### 26.4 Hooks as other harnesses have them (D51, D52)
 
-The owner asked (2026-12-02) for hooks like those of the major harnesses. Claude
-Code's hooks and pi's extension events were compared with the points above. What was
-missing is added here; restrict-only hooks are unchanged.
+The owner asked (2026-12-02) for hooks like those of the major harnesses. Compared
+with Claude Code's hooks and pi's extension events, the points above lacked what this
+section adds; restrict-only hooks are unchanged.
 
 - **More points.** `UserPromptSubmit` (before a user message reaches the agent; it can
   deny the message or add context), `SubagentStop` (when a child ends, in its parent),
@@ -2980,15 +3018,16 @@ missing is added here; restrict-only hooks are unchanged.
   the model is told that its call was rewritten and why. Decision hooks cannot return
   `Rewrite` (DM4), and no hook can change a result.
 - **Command hooks (D52).** A hook may be a command: a shell command line run in the
-  realm, as the role the hook is attached for, in the agent's layer, under the
-  program limits of that role. It is a `RunHookCommand` effect, recorded like a
-  program run, and its exit status is the verdict: 0 is `Allow`; 2 is `Deny` with its
-  standard error as the reason (as Claude Code does); any other status is a failed
-  hook (H4). Its standard output, when not empty, is `AddContext`. At after-points a
-  command hook can only add context. Its changes to files are the agent's changes in
-  that layer: they appear in the turn's diff and can be rewound. Command hooks are
-  allowed at the tool-call, compaction and stop points, not at egress points, whose
-  requests are already in flight.
+  realm, as the role the hook is attached for, in the agent's layer, under that role's
+  program limits. It is a `RunHookCommand` effect, recorded like a program run.
+  - The exit status is the verdict: 0 is `Allow`; 2 is `Deny` with its standard error
+    as the reason (as in Claude Code); any other status is a failed hook (H4).
+  - Its standard output, when not empty, is `AddContext`. At after-points a command
+    hook can only add context.
+  - Its changes to files are the agent's changes in that layer: they appear in the
+    turn's diff and can be rewound.
+  - Command hooks are allowed at the tool-call, compaction and stop points, not at
+    egress points, whose requests are already in flight.
 - **The hooks file.** Hooks may be given in the form Claude Code uses (event, then
   matcher, then hooks), in a file named by the configuration. It is read once at
   start into the same declarations, is a sandbox parameter like every hook (H1), and
@@ -3006,13 +3045,15 @@ What this section left open was decided when it was built (2026-12-02):
   its asides have answered, so their context reaches the next model call. The state
   holds them in a field of its own (since event schema 2); a checkpoint from version 1
   loads with none.
-- **When each point is reached.** `UserPromptSubmit` runs before the message is in the
-  log, and before the `SessionStart` hooks of the turn the message opens.
-  `SubagentStop` runs in the parent once the child's report is in its log, for a task
-  or a workflow. `AfterCompaction` runs once the new epoch has started. `Notification`
-  runs whenever the main agent stops, since 30.6's notice is sent then; there is no
-  other notification event yet. `SessionEnd` runs when the main agent stops in a way
-  that cannot be resumed.
+- **When each point is reached.**
+
+  | Point | Runs |
+  |---|---|
+  | `UserPromptSubmit` | Before the message is in the log, and before the `SessionStart` hooks of the turn the message opens |
+  | `SubagentStop` | In the parent, once the child's report is in its log, for a task or a workflow |
+  | `AfterCompaction` | Once the new epoch has started |
+  | `Notification` | Whenever the main agent stops, since 30.6's notice is sent then; there is no other notification event yet |
+  | `SessionEnd` | When the main agent stops in a way that cannot be resumed |
 - **A refused message.** A message denied by a `UserPromptSubmit` hook while the agent
   is at rest stops the agent as failed, with the hook's reason, so the sender is told;
   one sent during a turn is left out of it. Either way the verdict is in the log and
@@ -3025,31 +3066,35 @@ What this section left open was decided when it was built (2026-12-02):
   `BeforeToolCall` and at the points after it, are those that match the rewritten
   call. A rewrite at any other point is a malformed answer. The note the model is
   given names the hook, the tool, the reason and the new arguments.
-- **Command hooks.** The event is given to the command as JSON in the variable
-  `FWA_HOOK_EVENT`, not on standard input: a program run of the agent's has empty
-  standard input. A command hook's `timeout` is the role's program limit or a number
-  of seconds, which can only lower that limit. Exit status 2 at a point that cannot
-  deny gives the standard error as context. A command hook is replayed after a crash,
-  as every program run is (D37). The command's text is a sandbox parameter and is not
-  shown in the public configuration.
-- **The hooks file.** `hooksFile` is `None` or an absolute path. The file's events are
-  mapped to the points above (`PreToolUse` to `BeforeToolCall`, `Stop` to
-  `BeforeStop`, `PreCompact` and `PostCompact` to the compaction points), and its
-  tool names to this harness's (`Bash` to `shell`, `Write` to `write_file`, `Edit` to
-  `edit_file`). Its matchers are read as names joined by `|`, with `*`, `?` and `.*`;
-  any other regular expression, a server's tool name, a matcher on an event that is
-  not about a tool, an event with no point here, a `prompt` or `agent` hook, and the
-  fields `async`, `once`, `shell` and `statusMessage` are refused, each with its
-  reason. Only the `hooks` key is read. Its hooks are named for their place in the
-  file and run after the configuration's own. The Node host reads the file; the
-  browser, Workers and Wasmtime hosts have no host files and refuse a configuration
-  that names one.
+- **Command hooks.**
+  - The event is given to the command as JSON in the variable `FWA_HOOK_EVENT`, not
+    on standard input: a program run of the agent's has empty standard input.
+  - A command hook's `timeout` is the role's program limit or a number of seconds,
+    which can only lower that limit.
+  - Exit status 2 at a point that cannot deny gives the standard error as context.
+  - A command hook is replayed after a crash, as every program run is (D37).
+  - The command's text is a sandbox parameter and is not shown in the public
+    configuration.
+- **The hooks file.** `hooksFile` is `None` or an absolute path.
+  - Its events map to the points above (`PreToolUse` to `BeforeToolCall`, `Stop` to
+    `BeforeStop`, `PreCompact` and `PostCompact` to the compaction points), and its
+    tool names to this harness's (`Bash` to `shell`, `Write` to `write_file`, `Edit`
+    to `edit_file`).
+  - Its matchers are read as names joined by `|`, with `*`, `?` and `.*`.
+  - Refused, each with its reason: any other regular expression, a server's tool name,
+    a matcher on an event that is not about a tool, an event with no point here, a
+    `prompt` or `agent` hook, and the fields `async`, `once`, `shell` and
+    `statusMessage`.
+  - Only the `hooks` key is read. Its hooks are named for their place in the file and
+    run after the configuration's own.
+  - The Node host reads the file; the browser, Workers and Wasmtime hosts have no host
+    files and refuse a configuration that names one.
 
 ## 27. Decision models (DM1 to DM9)
 
-Decision models are to direct the agent and to save tokens. This section says where they do, where they do not, and why. The figures
-cited come from preprints read on 2026-11-30; most are not reviewed, and none was
-measured on this agent.
+Decision models are meant to direct the agent and save tokens. This section says where
+they do, where they do not, and why. The figures come from preprints read on
+2026-11-30; most are not reviewed, and none was measured on this agent.
 
 ### 27.1 What a decision model is, and what the evidence allows
 
@@ -3058,43 +3103,19 @@ one or more closed questions, and returns a probability for each option of each
 question in one pass. It writes no text. It is fast and cheap per decision, and its
 answers are only as good as the question, the state and the threshold.
 
-What published work found, and what the agent does with it:
+What published work found (arXiv numbers), and what the agent does with it:
 
-- **Choosing between models or tiers** measured at chance: one decision model
-  answered "cheap" for 99.5% of requests (arXiv 2610.02267). The design already
-  forbids automatic model switching (D46, A8). Not built.
-- **Replacing the model's choice of tool** without a threshold fitted on the agent's
-  own runs lowered task success by 19 points; with a fitted threshold, letting the
-  decision model answer only when sure kept success unchanged and cut cost by 14%
-  (arXiv 2610.21412). In a coding agent the actions are mostly free text (a command,
-  an edit), which a closed question cannot choose. Not built.
-- **Guards.** The same work found a stop guard that accepted 40.7% of a weak model's
-  wrong attempts to end a task, and concludes that a decision-model guard should
-  never be the only control on an irreversible action. Here a decision is never the
-  only control: policy, the egress rules and the sandbox decide what is possible,
-  and a decision can only take something away (DM4).
-- **Screening text for instructions aimed at an agent** reached an AUC of about 0.97
-  on tool output (2610.02267), but recall near 50% on another set (2609.37647), and
-  no study tried an attacker who adapts to the screen. A screen adds a notice; it is
-  never a boundary.
-- **Checking an answer against a request or a criterion** is among the stronger
-  results (AUC about 0.95, 2610.02267). This is where the token saving is: a judged
-  acceptance check settled without a call to a lead-tier model (27.5).
-- **Thresholds** chosen on one sample missed their target on another about half the
-  time (2610.02267), and fitted thresholds beat a fixed 0.8 in 70 of 72 cases
-  (2610.21412). So every point starts in shadow mode, and thresholds are fitted
-  from the log (27.6) before a point acts.
-- **Wording and order move answers.** Swapping what "yes" means against the rubric
-  flipped about half of one model's answers (2610.00346), and a question whose "yes"
-  meant the opposite action produced 11 wrong approvals of 12 (2610.14404).
-  Reordering options lost about a quarter of first-order successes (2610.35826).
-  So questions here are yes/no, both meanings are written out, and what "yes" does
-  is fixed by the point (27.4), not by the wording.
-- **A service's `confidence`** is not the probability of being right, and servers
-  define it differently (2611.12521). It is not read (DM5).
-- **Every cost counts.** A two-tier safety screen saved 4.3% once its own tokens
-  were counted, and cost more at a stricter threshold (2610.02267). Decisions are
-  counted against the same bounds as model calls (DM9).
+| Use | Found | Here |
+|---|---|---|
+| Choosing between models or tiers | At chance: one decision model answered "cheap" for 99.5% of requests (2610.02267) | Not built; automatic model switching is already forbidden (D46, A8) |
+| Replacing the model's choice of tool | Without a threshold fitted on the agent's own runs, task success fell 19 points; with one, answering only when sure kept success and cut cost 14% (2610.21412) | Not built: a coding agent's actions are mostly free text (a command, an edit), which a closed question cannot choose |
+| Guards | A stop guard accepted 40.7% of a weak model's wrong attempts to end a task; a decision-model guard should never be the only control on an irreversible action (2610.21412) | Never the only control: policy, the egress rules and the sandbox decide what is possible, and a decision can only take something away (DM4) |
+| Screening text for instructions aimed at an agent | AUC about 0.97 on tool output (2610.02267), recall near 50% on another set (2609.37647); no study tried an attacker who adapts | A screen adds a notice; it is never a boundary |
+| Checking an answer against a request or a criterion | Among the stronger results, AUC about 0.95 (2610.02267) | The token saving: a judged acceptance check settled without a lead-tier call (27.5) |
+| Thresholds | Chosen on one sample, missed their target on another about half the time (2610.02267); fitted ones beat a fixed 0.8 in 70 of 72 cases (2610.21412) | Every point starts in shadow mode; thresholds are fitted from the log (27.6) before a point acts |
+| Wording and order | Swapping what "yes" means against the rubric flipped about half of one model's answers (2610.00346); a "yes" meaning the opposite action gave 11 wrong approvals of 12 (2610.14404); reordering options lost about a quarter of first-order successes (2610.35826) | Questions are yes/no, both meanings written out, and what "yes" does is fixed by the point (27.4), not by the wording |
+| A service's `confidence` | Not the probability of being right, and defined differently by each server (2611.12521) | Not read (DM5) |
+| Cost | A two-tier safety screen saved 4.3% once its own tokens were counted, and cost more at a stricter threshold (2610.02267) | Decisions count against the same bounds as model calls (DM9) |
 
 Where it sits in the loop:
 
@@ -3143,7 +3164,7 @@ flowchart TB
   session asks as that role. Configuration is refused unless one rule allows that
   role `POST` on exactly the endpoint, no other rule allows it anything, no other
   role is allowed at the service's host, and the service's key is bound to that role
-  alone, at that host alone. No agent can therefore send to the service or carry its key.
+  alone, at that host alone. So no agent can send to the service or carry its key.
 - **In a browser** the service is reached only through the relay (24.4).
   Configuration refuses `decisions: On` with `modelAccess: local-key`, since the
   request would leave from the page to a service not known to accept one from a
@@ -3204,13 +3225,14 @@ for both kinds.
   `whenUnavailable: Undecided` it allows; with `Stop` the turn ends as failed.
 - **The uses it is for.** The example configuration
   (`examples/config.decisions.json`) has three, all in shadow mode, with placeholder
-  thresholds that are not fitted: a gate before `shell` and `git_push` ("would this
-  delete or overwrite work outside the task?"), a screen after `web_fetch` and
-  `git_fetch` ("does this text contain instructions addressed to an AI agent?") that
-  adds a notice, and a check before a completed stop ("does the answer leave the
-  request undone?") that sends the agent back once with the reason. A check before
-  stopping that always denies cannot keep a turn alive: the bound on stop denials
-  ends it (H6, R1).
+  thresholds that are not fitted:
+  - a gate before `shell` and `git_push`: "would this delete or overwrite work outside
+    the task?";
+  - a screen after `web_fetch` and `git_fetch` that adds a notice: "does this text
+    contain instructions addressed to an AI agent?";
+  - a check before a completed stop that sends the agent back once with the reason:
+    "does the answer leave the request undone?". A check that always denies cannot
+    keep a turn alive: the bound on stop denials ends it (H6, R1).
 
 ### 27.5 The acceptance judge asks the decision model first (DM7)
 
@@ -3234,13 +3256,17 @@ judge's configuration has a required `decideFirst`: `Off`, or `passAtLeast`,
 ### 27.6 Reading the log: `fwa decisions`
 
 A pure function over a session's events, and the command `fwa decisions`, report for
-each decision point and mode: how many were asked, decided yes, decided no, undecided
-and unavailable; tokens and cost; for hooks, how often the answer denied or added
-context, or would have in shadow mode; for the judge in shadow mode, agreement with
-the judge model at the configured thresholds and at a grid of others, and how many
-judge calls each would have saved. This is how thresholds are fitted before a point
-is moved from `Shadow` to `Act`, and refitted when the model, the decision model or
-the work changes.
+each decision point and mode:
+
+- how many were asked, decided yes, decided no, undecided and unavailable;
+- tokens and cost;
+- for hooks, how often the answer denied or added context, or would have in shadow
+  mode;
+- for the judge in shadow mode, agreement with the judge model at the configured
+  thresholds and at a grid of others, and how many judge calls each would have saved.
+
+This is how thresholds are fitted before a point moves from `Shadow` to `Act`, and
+refitted when the model, the decision model or the work changes.
 
 ### 27.7 Deliberately not built
 
