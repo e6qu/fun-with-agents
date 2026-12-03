@@ -749,8 +749,10 @@ test('32.3, UI6: the agent tree follows the tree pattern, the breadcrumb leads t
   assert.equal(await page.getAttribute('#trail a[aria-current="page"]', 'data-key'), 'crumb:main.w1.build');
   await page.focus('#trail [data-key="crumb:main.w1"]');
   await page.keyboard.press('Enter');
+  // The agent opens when its conversation has loaded; the focus moves to its title then.
+  await page.locator('#title', { hasText: /^main\.w1$/ }).waitFor({ timeout: WAIT_MS });
+  await page.waitForFunction(() => (globalThis as unknown as InPage).document.activeElement?.id === 'title', undefined, { timeout: WAIT_MS });
   assert.equal((await focused(page)).id, 'title');
-  assert.equal(await page.textContent('#title'), 'main.w1');
 
   // A tab is an address too.
   await page.click('#tab-details');
