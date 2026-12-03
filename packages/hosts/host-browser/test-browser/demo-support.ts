@@ -1,0 +1,119 @@
+// The demo as GitHub Pages serves it (DESIGN 32.4): built by the same code as
+// `pnpm run demo:build`, into a directory of the test's own, and served under
+// the base path `/fun-with-agents/demo/` by a server that, like Pages, sends
+// files and no header of the host's choosing. Its one origin is this
+// machine's, which the build names as the app origin.
+
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { extname, join, normalize } from 'node:path';
+import { chromium } from 'playwright';
+import type { Browser, BrowserContext, Page } from 'playwright';
+import { nodeHost } from '@fwa/host-node';
+import { buildStaticDemo } from '../src/node/static-build.ts';
+import { freePort } from './support.ts';
+
+export const BASE_PATH = '/fun-with-agents/demo/';
+
+const TYPES: ReadonlyMap<string, string> = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'],
+  ['.js', 'application/javascript; charset=utf-8'],
+  ['.json', 'application/json; charset=utf-8'],
+  ['.wasm', 'application/wasm'],
+  ['.zip', 'application/zip'],
+]);
+
+export interface ServedDemo {
+  /** The one origin, which the build names as the app origin. */
+  readonly origin: string;
+  /** The demo's page, under the base path. */
+  readonly url: string;
+  readonly context: BrowserContext;
+  /** Every uncaught error of a page, every path the server had nothing for, and every request that left the machine unrouted. */
+  readonly problems: string[];
+  /** What the pages wrote to their consoles, to say why a test failed. The realm's containment probe writes a refusal there by design. */
+  readonly console: string[];
+  /** Every path asked of the server. */
+  readonly asked: string[];
+  readonly open: (options?: { readonly colorScheme: 'light' | 'dark'; readonly width: number }) => Promise<Page>;
+  readonly close: () => Promise<void>;
+}
+
+export async function serveDemo(): Promise<ServedDemo> {
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const work = mkdtempSync(join(tmpdir(), 'fwa-demo-'));
+  const closing: (() => Promise<void>)[] = [() => Promise.resolve(rmSync(work, { recursive: true, force: true }))];
+  const close = async (): Promise<void> => {
+    for (const end of closing.reverse()) await end().catch(() => undefined);
+  };
+  try {
+    const out = join(work, 'demo');
+    await buildStaticDemo({ out, appOrigin: origin, commit: nodeHost().commit });
+    const problems: string[] = [];
+    const console: string[] = [];
+    const asked: string[] = [];
+    const server = createServer((request, response) => {
+      const pathname = decodeURIComponent(new URL(request.url ?? '/', origin).pathname);
+      asked.push(pathname);
+      const relative = pathname.startsWith(BASE_PATH) ? normalize(pathname.slice(BASE_PATH.length)) : undefined;
+      let file = relative === undefined || relative.startsWith('..') ? undefined : join(out, relative === '.' ? '' : relative);
+      if (file !== undefined && existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
+      if (file === undefined || !existsSync(file) || file.endsWith('.fwa-demo')) {
+        // A probe of the realm's containment, or a page `stored` opens to read the origin's files, is not a problem.
+        if (!pathname.startsWith('/fwa-test-')) problems.push(`the server has nothing at ${pathname}`);
+        response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('not found\n');
+        return;
+      }
+      response.writeHead(200, { 'content-type': TYPES.get(extname(file)) ?? 'application/octet-stream' }).end(readFileSync(file));
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', resolve);
+    });
+    closing.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const browser: Browser = await chromium.launch();
+    closing.push(() => browser.close());
+    const context = await browser.newContext();
+    // Nothing leaves this machine but what a test routes itself.
+    await context.route((url) => url.hostname !== '127.0.0.1', (route) => {
+      problems.push(`a request left the machine unrouted: ${route.request().url()}`);
+      return route.abort();
+    });
+    return {
+      origin,
+      url: `${origin}${BASE_PATH}`,
+      context,
+      problems,
+      console,
+      asked,
+      open: async (options) => {
+        const page = await context.newPage();
+        if (options !== undefined) {
+          await page.emulateMedia({ colorScheme: options.colorScheme });
+          await page.setViewportSize({ width: options.width, height: 800 });
+        }
+        page.on('console', (message) => console.push(`${message.type()}: ${message.text()}`));
+        page.on('pageerror', (error) => problems.push(`uncaught: ${error.message}`));
+        await page.goto(`${origin}${BASE_PATH}`);
+        await page.waitForSelector('#demo-mode-scripted');
+        return page;
+      },
+      close,
+    };
+  } catch (cause) {
+    await close();
+    throw cause;
+  }
+}
+
+/** Waits until the page shows the session. Says what the page showed instead when it does not. */
+export async function demoShown(page: Page, said: readonly string[]): Promise<void> {
+  try {
+    await page.waitForSelector('#app:not([hidden])', { timeout: 180_000 });
+  } catch {
+    throw new Error(`the session was not shown. The page says: ${await page.locator('#gate').innerText()}\n${said.join('\n')}`);
+  }
+}
