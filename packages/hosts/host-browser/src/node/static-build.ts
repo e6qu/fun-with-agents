@@ -13,6 +13,8 @@
 //                 realm it starts from a blob inherits its policy.
 //   realm.js      the realm, as a classic script: an opaque origin can start
 //                 a Worker from a blob only as one.
+//   host/demo.json  the demo's own settings (`DemoSettings`), which the page
+//                 reads: how large a workspace it keeps in this browser.
 //
 // Nothing here needs cross-origin isolation, so neither COOP nor COEP is
 // sent, and there is no service worker to send them. The agent's Worker, a
@@ -31,7 +33,7 @@ import { inlineScriptHashes } from '@fwa/host-node';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
 import { DEFAULT_EXAMPLE, exampleConfig } from '@fwa/evals';
 import { PATHS, bootInfo } from '../messages/messages.ts';
-import { DEMO_BOOT, DEMO_SCRIPTS } from '../web/demo/boot.ts';
+import { DEMO_BOOT, DEMO_SCRIPTS, demoSettings } from '../web/demo/boot.ts';
 import { HTML, JS, JSON_TYPE, CSS, clientDocument, sharedAppFiles, textFile } from './assets.ts';
 import type { HostFile } from './assets.ts';
 import { bundle } from './build.ts';
@@ -45,7 +47,7 @@ const MARKER = '.fwa-demo';
 /** How many frames may wait for the page before it is made to reattach (A4). */
 const FOLLOW_QUEUE = 1000;
 
-/** The session every visit opens. Each start removes the one before (`demo-page.ts`). */
+/** The session every visit opens: the one stored in the browser, or a new one in its place (`demo-page.ts`). */
 const SESSION = 'demo';
 
 export interface StaticBuildOptions {
@@ -55,6 +57,8 @@ export interface StaticBuildOptions {
   readonly appOrigin: string;
   /** Reads the commit checked out at a directory, for the agent's identity (section 16). */
   readonly commit: (repository: string) => Option<string>;
+  /** The largest workspace the page keeps in the visitor's browser, in bytes (`DemoSettings`). */
+  readonly storedWorkspaceBytes: number;
 }
 
 function escapeAttribute(value: string): string {
@@ -174,6 +178,7 @@ function prepare(out: string): void {
 export async function buildStaticDemo(options: StaticBuildOptions): Promise<number> {
   const parsed = new URL(options.appOrigin);
   if (parsed.origin !== options.appOrigin) throw new Error(`the app origin is an origin, with no path: ${options.appOrigin}`);
+  if (!Number.isSafeInteger(options.storedWorkspaceBytes) || options.storedWorkspaceBytes <= 0) throw new Error(`the stored workspace's limit is a whole number of bytes above 0, not ${options.storedWorkspaceBytes}`);
   const [page, keyAgent, scriptedAgent, frame, realm] = await Promise.all([
     bundle(web('demo/demo-page.ts'), 'Module'),
     bundle(web('demo/key-agent.ts'), 'Module'),
@@ -197,6 +202,7 @@ export async function buildStaticDemo(options: StaticBuildOptions): Promise<numb
     [DEMO_SCRIPTS.scriptedAgent, { contentType: JS, body: scriptedAgent }],
     [PATHS.frame, textFile(HTML, frameDocument(options.appOrigin, new TextDecoder().decode(frame)))],
     [PATHS.realmWorker, { contentType: JS, body: realm }],
+    [DEMO_BOOT.settings, textFile(JSON_TYPE, demoSettings.encode({ storedWorkspaceBytes: options.storedWorkspaceBytes }))],
     [DEMO_BOOT.scripted, boot(configs.scripted)],
     [DEMO_BOOT.claude, boot(configs.claude)],
     [DEMO_BOOT.openai, boot(configs.openai)],

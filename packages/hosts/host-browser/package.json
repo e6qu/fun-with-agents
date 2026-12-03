@@ -18,12 +18,12 @@
     "@fwa/self": "workspace:*",
     "@fwa/host-node": "workspace:*",
     "@fwa/ui-web": "workspace:*",
+    "@fwa/design": "workspace:*",
     "@sqlite.org/sqlite-wasm": "3.54.1-build1",
     "amaro": "1.1.11"
   },
   "devDependencies": {
     "playwright": "1.63.0",
-    "@fwa/design": "workspace:*",
     "@fwa/evals": "workspace:*",
     "@fwa/ext": "workspace:*"
   },

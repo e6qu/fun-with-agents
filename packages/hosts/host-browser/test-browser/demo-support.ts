@@ -16,6 +16,9 @@ import { freePort } from './support.ts';
 
 export const BASE_PATH = '/fun-with-agents/demo/';
 
+/** The limit of the stored workspace the demo is built with here: the one `pnpm run demo:build` gives the site. */
+export const STORED_WORKSPACE_BYTES = 67_108_864;
+
 const TYPES: ReadonlyMap<string, string> = new Map([
   ['.html', 'text/html; charset=utf-8'],
   ['.css', 'text/css; charset=utf-8'],
@@ -51,7 +54,7 @@ export async function serveDemo(): Promise<ServedDemo> {
   };
   try {
     const out = join(work, 'demo');
-    await buildStaticDemo({ out, appOrigin: origin, commit: nodeHost().commit });
+    await buildStaticDemo({ out, appOrigin: origin, commit: nodeHost().commit, storedWorkspaceBytes: STORED_WORKSPACE_BYTES });
     const problems: string[] = [];
     const console: string[] = [];
     const asked: string[] = [];
@@ -98,7 +101,8 @@ export async function serveDemo(): Promise<ServedDemo> {
         page.on('console', (message) => console.push(`${message.type()}: ${message.text()}`));
         page.on('pageerror', (error) => problems.push(`uncaught: ${error.message}`));
         await page.goto(`${origin}${BASE_PATH}`);
-        await page.waitForSelector('#demo-mode-scripted');
+        // The choice, or, when a stored session is continued without asking, the session opening.
+        await page.waitForSelector('#demo-mode-scripted, #demo-opening', { state: 'attached' });
         return page;
       },
       close,

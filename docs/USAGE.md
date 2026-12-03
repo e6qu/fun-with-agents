@@ -268,12 +268,20 @@ with no server of its own. It has two modes:
   the browser to `api.anthropic.com` or `api.openai.com` only. It is held in memory
   unless "remember on this device" is ticked, which keeps it in the browser's origin
   private file system. Any script the page runs can read a key given to a page, so use
-  a key with low limits.
+  a key with low limits. For Claude, an optional "Workspace ID" is sent with the key
+  as the `anthropic-workspace-id` header; find it at
+  https://platform.claude.com/settings/workspaces.
+
+The session is stored in the browser, so a reload continues it: with the demo agent or
+a remembered key it opens without asking, and otherwise it asks for the key again. The
+stored workspace has a size limit; past it the page says so and the session goes on in
+memory until the next reload. "Clear stored data", at the top right of the page,
+deletes the session, remembered keys and the demo's settings after asking.
 
 Static hosting cannot send headers, so the demo differs from `fwa-browser serve`: the
-sandbox is an opaque frame on the same site rather than a second origin, its workspace
-is in memory and is lost on reload, and the policy is a `<meta>` tag, which cannot
-stop other sites from framing the page. `pnpm run demo:build` builds it into
+sandbox is an opaque frame on the same site rather than a second origin, the page
+rather than the sandbox stores its workspace, and the policy is a `<meta>` tag, which
+cannot stop other sites from framing the page. `pnpm run demo:build` builds it into
 `build/demo`, and `pnpm run site:build` copies it to `build/site/demo/`.
 
 ## With other agents and programs

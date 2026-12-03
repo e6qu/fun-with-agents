@@ -303,11 +303,18 @@ On Node 26, from source. "On Deno" or "in Chromium" is said where it also runs t
   no network, which writes `hello.py`, runs it with Python and the shell, edits it
   and shows the diff, labelled as not a real model; or Claude or OpenAI with the
   visitor's own key, held as `local-key` holds it: in the agent's memory, or in the
-  origin's private files when "remember on this device" is ticked. The home page and
-  the site's navigation link it. `test-browser/demo.test.ts` builds it, serves it
-  under `/fun-with-agents/demo/` with no header, and runs a whole scripted turn and
-  a keyed one against a stand-in for `api.anthropic.com`;
-  `test-a11y/demo.test.ts` runs axe on it and crosses it with the keyboard.
+  origin's private files when "remember on this device" is ticked. An optional
+  "Workspace ID" for Claude is sent as `anthropic-workspace-id` beside the key: it
+  turns the key's binding into `HeaderAndFixed` (`src/web/demo/workspace-id.ts`),
+  and is remembered and forgotten with the key. A reload continues the session
+  (below). "Clear stored data", at the top right, asks in the design system's dialog
+  and then removes what the demo stored, by name. The home page and the site's
+  navigation link it. `test-browser/demo.test.ts` builds it, serves it under
+  `/fun-with-agents/demo/` with no header, and runs scripted and keyed turns against
+  a stand-in for `api.anthropic.com`, a reload and a second turn, the workspace ID's
+  header, and a clear that leaves other sites' data alone; `test-a11y/demo.test.ts`
+  runs axe on the chooser, the button and the dialog, and crosses them with the
+  keyboard.
 - **Another agent's loop with this harness's parts (29.3, 29.4, I3, I5)**, on Node.
   - `fwa mcp serve --config --role --dir` serves one role's tools over MCP on stdio:
     revision 2026-07-28, and the `initialize` handshake of the three before it. Each
@@ -1843,10 +1850,28 @@ on some machine, and 3.8 names none.
   `sandbox="allow-scripts"` and a `<meta>` policy with `connect-src 'none'`, which
   starts the realm as a Worker from a `blob:` address (the design has
   `worker-src 'none'` there). An opaque origin has no private files, so the realm's
-  workspace is SQLite in memory: a reload, or a hard kill of the realm, ends the
-  session, and the demo starts a new one each time. The agent's Worker has no policy
-  of its own on Pages; the page's `<meta>` policy limits it to the site and the two
-  vendors' API hosts. `fwa-browser serve` refuses `"null"`.
+  workspace is SQLite in memory. The agent's Worker has no policy of its own on
+  Pages; the page's `<meta>` policy limits it to the site and the two vendors' API
+  hosts. `fwa-browser serve` refuses `"null"`, and keeps nothing for a realm.
+- **The demo keeps the realm's workspace in IndexedDB.** After each commit the realm
+  exports its database and sends it to the page (one new message pair, `Save` and
+  `Saved`, on a port of its own), and holds its next answer to the agent until the
+  page says it is stored. So the stored workspace is never behind the agent's log; it
+  can be ahead by the one request whose answer the log had not recorded, which the
+  agent recovers from as after any crash of a realm (K1). The page hands the stored
+  database to a new realm at start. A session is continued only when its record in
+  `localStorage`, a workspace carrying the record's mark and the log are all there;
+  otherwise all of it is deleted and the page says why, so two sessions are never
+  mixed. The limit is `--stored-workspace-bytes` of `demo-cli`, required (64 MiB for
+  the site). Past it, or when the browser will not store it, the stored copy is
+  deleted, the header says so, and the session goes on in memory; a reload then
+  starts anew. A hard kill of the realm still ends the session in that tab.
+- **"Clear stored data" removes only the demo's own entries**, since the origin is
+  shared with the account's other Pages sites: the `fwa-demo` database, the
+  `fwa-demo.*` keys of `localStorage`, `fwa-agent/`, the two key files and
+  `fwa-secrets/` when it is then empty. The theme choice, `fwa.theme`, stays: the
+  site's other pages share it, and the dialog says so. After a clear the page shows
+  the chooser, since the visitor picks how the new session gets its model.
 - **The demo's key is held as `local-key` holds it.** The `Secrets` message now says
   how the key is kept: `Memory`, held by the agent's Worker until the page closes, or
   `Device`, written where `local-key` writes it. The served host always says `Device`,
@@ -2399,9 +2424,13 @@ platform's limits, the upload size below) is later work.
   `api.openai.com` accept a call from the page's origin with the key in it was not
   tried, and the OpenAI mode has no test of its own.
 - The demo's private files are per origin, and on `e6qu.github.io` that origin is
-  shared by every Pages site of the account. A remembered key and the session's log
-  can be read by any of those sites' scripts; the page says so. Nothing about that
-  was tested beyond the page's text.
+  shared by every Pages site of the account. A remembered key, the session's log and
+  the stored workspace can be read by any of those sites' scripts; the page says so.
+  Nothing about that was tested beyond the page's text.
+- The demo's workspace limit was not reached in a test, nor was a browser that
+  refuses IndexedDB tried; the code that says so in the header is untested. Whether
+  `anthropic-workspace-id` is the header Anthropic's service reads was taken from the
+  brief, not tried against the service.
 
 ## Questions for the owner
 
