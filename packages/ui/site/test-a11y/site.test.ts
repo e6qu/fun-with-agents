@@ -153,7 +153,7 @@ test('32.4, UI2: the presentation page is crossed with the keyboard: the skip li
   // And back the other way, out of the main content.
   await page.focus('a.fwa-button--primary');
   await page.keyboard.press('Shift+Tab');
-  assert.notEqual((await focused(page)).text, 'Read the documentation');
+  assert.notEqual((await focused(page)).text, 'Try it in your browser');
   assert.deepEqual(problems, []);
   await page.close();
 });
@@ -172,8 +172,8 @@ test('32.4, UI2: a document is crossed with the keyboard, its contents lead to i
   const tops = await page.evaluate(() => document.getElementById('mix-and-match')?.getBoundingClientRect().top ?? -1);
   assert.ok(tops >= 0 && tops < 200, 'the section is scrolled into view');
   // A wide table and a drawing are regions of their own in the tab order, so they can be scrolled without a mouse.
-  assert.equal(await page.getAttribute('.site-table', 'tabindex'), '0');
-  assert.ok((await page.getAttribute('.site-table', 'aria-label'))?.startsWith('Table'));
+  assert.equal(await page.getAttribute('.fwa-table-scroll', 'tabindex'), '0');
+  assert.ok((await page.getAttribute('.fwa-table-scroll', 'aria-label'))?.startsWith('Table'));
   assert.equal(await page.getAttribute('.site-diagram-drawing', 'tabindex'), '0');
   assert.equal(await page.getAttribute('nav[aria-labelledby="site-documents-title"] a[aria-current="page"]', 'href'), 'harness.html');
   assert.deepEqual(problems, []);

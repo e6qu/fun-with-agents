@@ -2,12 +2,10 @@
 <h1 id="home-title">fun-with-agents: a coding agent with its own WebAssembly sandbox</h1>
 <p class="home-lead">A general-purpose agent, strongest at coding, written in TypeScript. It runs JavaScript and Python in a WebAssembly sandbox that has no network and holds no secrets. Every request it makes, model calls included, leaves through an egress proxy, the only part that holds keys. The same code runs on Node, Deno, in the browser, on Cloudflare Workers and under wasmtime.</p>
 <div class="home-actions">
-<a class="fwa-button fwa-button--primary" href="docs/index.html">Read the documentation</a>
-<a class="fwa-button" href="demo/index.html">Try it in your browser</a>
-<a class="fwa-button" href="docs/harness.html">How the parts fit together</a>
-<a class="fwa-button" href="storybook/index.html">Design system in Storybook</a>
-<a class="fwa-button" href="https://github.com/e6qu/fun-with-agents">Source on GitHub</a>
+<a class="fwa-button fwa-button--primary fwa-button--large" href="demo/index.html">Try it in your browser</a>
+<a class="fwa-button fwa-button--secondary fwa-button--large" href="docs/index.html">Read the documentation</a>
 </div>
+<p class="home-more">Or see <a href="docs/harness.html">how the parts fit together</a> and <a href="storybook/index.html">the design system in Storybook</a>.</p>
 </section>
 
 <section class="home-section" aria-labelledby="home-apart">
@@ -68,7 +66,7 @@
 <h2 id="home-start">Quick start</h2>
 <p>To try it without installing anything, <a href="demo/index.html">the demo</a> runs the agent in your browser from this site's files: a scripted demo agent that needs no key, or Claude or OpenAI with a key of your own.</p>
 <p>Node 26 and pnpm 10 are needed.</p>
-<pre class="site-code" tabindex="0"><code>git clone https://github.com/e6qu/fun-with-agents.git
+<pre class="fwa-code" tabindex="0"><code>git clone https://github.com/e6qu/fun-with-agents.git
 cd fun-with-agents
 pnpm install
 ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts run \

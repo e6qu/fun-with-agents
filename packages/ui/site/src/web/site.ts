@@ -142,5 +142,15 @@ function startDiagrams(): void {
   document.head.append(script);
 }
 
+/** The same width as the site's narrow layout (site.css, and the comment in tokens.css). */
+const NARROW = '(max-width: 800px)';
+
+/** On a narrow screen, the lists of documents and sections start closed, so the text is the first thing under the header. */
+function foldNavigation(): void {
+  if (!matchMedia(NARROW).matches) return;
+  for (const details of document.querySelectorAll('.site-aside details')) details.removeAttribute('open');
+}
+
 mountThemeButton();
+foldNavigation();
 startDiagrams();

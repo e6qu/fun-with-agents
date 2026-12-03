@@ -93,12 +93,12 @@ class SiteRenderer extends Renderer {
         '<figure class="site-diagram">',
         '<div class="site-diagram-drawing" tabindex="0" data-diagram-status="waiting"><p class="site-diagram-note">The diagram is drawn by a script; its text is below.</p></div>',
         '<details class="site-diagram-source"><summary>The diagram as text</summary>',
-        `<pre class="site-code" tabindex="0"><code>${escapeHtml(text)}</code></pre>`,
+        `<pre class="fwa-code" tabindex="0"><code>${escapeHtml(text)}</code></pre>`,
         '</details></figure>\n',
       ].join('');
     }
     const language = lang === undefined || lang === '' ? '' : ` data-language="${escapeHtml(lang)}"`;
-    return `<pre class="site-code" tabindex="0"${language}><code>${escapeHtml(text)}</code></pre>\n`;
+    return `<pre class="fwa-code" tabindex="0"${language}><code>${escapeHtml(text)}</code></pre>\n`;
   }
 
   override html({ text }: Tokens.HTML | Tokens.Tag): string {
@@ -111,7 +111,10 @@ class SiteRenderer extends Renderer {
     const count = (this.#tables.get(section) ?? 0) + 1;
     this.#tables.set(section, count);
     const name = `Table${count === 1 ? '' : ` ${count}`} in ${section}`;
-    return `<div class="site-table" tabindex="0" role="region" aria-label="${escapeHtml(name)}">${super.table(token)}</div>\n`;
+    // The design system's table, so that the documents' tables read as the app's do.
+    const table = super.table(token);
+    if (!table.startsWith('<table>')) throw new Error(`a table was rendered as ${table.slice(0, 20)}, not a <table>`);
+    return `<div class="fwa-table-scroll" tabindex="0" role="region" aria-label="${escapeHtml(name)}"><table class="fwa-table">${table.slice('<table>'.length)}</div>\n`;
   }
 }
 

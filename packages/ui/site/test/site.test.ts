@@ -80,7 +80,7 @@ test('32.4: the site has the presentation page, every document, its assets, Stor
 });
 
 test('32.4: the demo is linked from the presentation page and from the navigation of every document', () => {
-  assert.match(readFileSync(join(out, 'index.html'), 'utf8'), /<a class="fwa-button" href="demo\/index.html">/);
+  assert.match(readFileSync(join(out, 'index.html'), 'utf8'), /<a class="fwa-button fwa-button--primary fwa-button--large" href="demo\/index.html">Try it in your browser<\/a>/);
   for (const document of DOCUMENTS) {
     const html = readFileSync(join(out, document.page), 'utf8');
     const nav = /<nav class="site-nav"[\s\S]*?<\/nav>/.exec(html)?.[0] ?? '';
