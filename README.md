@@ -1,55 +1,61 @@
 # fun-with-agents
 
 A general-purpose agent, strongest at coding, with its own WebAssembly sandbox that
-runs JavaScript and Python. One TypeScript codebase runs on Node and Deno, in the
-browser, on Cloudflare Workers (in local workerd) and, as a stretch, under wasmtime.
-The agent's core is pure: every decision is a function of its event log, so a session
-can be replayed, rewound and recovered after a crash. Every setting is required and
-every failure is loud.
+runs JavaScript and Python.
 
-[docs/DESIGN.md](docs/DESIGN.md) holds the requirements and the design, and is the
-source of truth. [docs/STATUS.md](docs/STATUS.md) says what is built, how it was
-checked, and what is not yet verified.
+- One TypeScript codebase runs on Node and Deno, in the browser, on Cloudflare
+  Workers (in local workerd) and, as a stretch, under wasmtime.
+- The core is pure: every decision is a function of the event log, so a session can
+  be replayed, rewound and recovered after a crash.
+- Every setting is required, and every failure is loud.
+
+[docs/DESIGN.md](docs/DESIGN.md) is the source of truth. [docs/STATUS.md](docs/STATUS.md)
+says what is built, how it was checked, and what is not verified.
+
+Try it in the browser: [the demo](https://e6qu.github.io/fun-with-agents/demo/), with
+your own key, or a scripted demo agent with no key.
 
 ## What it does
 
-- **A sandbox with one way out.** Tools and programs run in a WebAssembly realm with a
-  copy-on-write filesystem on SQLite (QuickJS, Pyodide, `awk`, `sqlite3`, a shell and
-  git over HTTPS). Nothing in it can reach the network except through the egress
-  proxy, which applies per-role rules and budgets, and is the only place secrets are
-  attached to a request. See [the sandbox](docs/HARNESS.md#the-sandbox) and
+- **A sandbox with one way out.** Tools and programs run in a WebAssembly realm on a
+  copy-on-write SQLite filesystem: QuickJS, Pyodide, `awk`, `sqlite3`, a shell and
+  git over HTTPS. Its only way to the network is the egress proxy, which applies
+  per-role rules and budgets and is the only place secrets are attached. See
+  [the sandbox](docs/HARNESS.md#the-sandbox) and
   [the egress proxy](docs/DESIGN.md#24-egress-proxy).
-- **Decision models.** A small model that answers closed questions with a probability
-  for each option, in one pass, writing no text. It can deny a tool call, add a notice
-  to a tool's output, send the agent back from a premature stop, and settle a judged
-  acceptance check without a call to the expensive judge model, which is where it
-  saves cost. It plugs in as a kind of hook and as the judge's first step, starts in
-  shadow mode, and can only take something away, never grant it.
-  See [DESIGN 27](docs/DESIGN.md#27-decision-models-dm1-to-dm9) and
+- **Decision models.** A small model answers closed questions with a probability per
+  option, in one pass, writing no text. It can deny a tool call, add a notice to a
+  tool's output, send the agent back from a premature stop, and settle a judged
+  acceptance check without calling the expensive judge, which is where it saves cost.
+  It plugs in as a hook and as the judge's first step, starts in shadow mode, and can
+  only take something away. See
+  [DESIGN 27](docs/DESIGN.md#27-decision-models-dm1-to-dm9) and
   [where it sits in the loop](docs/HARNESS.md#decision-models-in-the-loop).
-- **Workflows.** A lead agent can run a directed acyclic graph of subagent tasks, each
+- **Workflows.** A lead agent runs a directed acyclic graph of subagent tasks, each
   with a role, a brief and acceptance checks, with data passed along the edges and
-  every step in the log. See [DESIGN 20](docs/DESIGN.md#20-workflows).
-- **Mix and match.** The parts meet at typed ports, so the sandbox, the egress proxy,
-  the tools over MCP, the core and the providers can each be used in another harness,
-  and pi, Claude Code or an editor can drive this one. See
+  every step logged. See [DESIGN 20](docs/DESIGN.md#20-workflows).
+- **Mix and match.** The parts meet at typed ports. The sandbox, the egress proxy,
+  the tools over MCP, the core and the providers can each serve another harness, and
+  pi, Claude Code or an editor can drive this one. See
   [mix and match](docs/HARNESS.md#mix-and-match) and
   [using it with pi](docs/HARNESS.md#using-it-with-pi).
-- **Hosts.** Node and Deno (command line, HTTP and WebSocket server, named sandboxes
-  that several sessions share), the browser (the agent and the sandbox on two
-  origins), Cloudflare (a Durable Object per session) and wasmtime (two WebAssembly
-  components). See [DESIGN 7.3](docs/DESIGN.md#73-host-profiles).
+- **Hosts.** See [DESIGN 7.3](docs/DESIGN.md#73-host-profiles).
+  - Node and Deno: command line, HTTP and WebSocket server, named sandboxes shared by
+    several sessions.
+  - The browser: the agent and the sandbox on two origins.
+  - Cloudflare: a Durable Object per session.
+  - wasmtime: two WebAssembly components.
 - **Snapshots and rewind.** A turn can start with a snapshot of the files, stored in
   content-defined chunks; `rewind` puts the files and the conversation back. See
   [snapshots and rewind](docs/USAGE.md#snapshots-and-rewind).
-- **Protected paths.** Per project, files the agent may not change, or may not see;
+- **Protected paths.** Per project, files the agent may not change or may not see;
   `export` refuses to carry a change to them. When the agent works on its own
   repository, an allowlist decides what it may change. See
   [protected paths](docs/USAGE.md#protected-paths) and
   [CONTRIBUTING](CONTRIBUTING.md#protected-paths-of-this-repository).
-- **Observability.** Logs, traces and metrics as OTLP/JSON files, with secrets
-  redacted, readable with `fwa logs`, `traces` and `metrics`, and shippable with an
-  OpenTelemetry Collector. See [reading what it did](docs/USAGE.md#reading-what-it-did).
+- **Observability.** Logs, traces and metrics as OTLP/JSON files, secrets redacted,
+  read with `fwa logs`, `traces` and `metrics`, and shippable with an OpenTelemetry
+  Collector. See [reading what it did](docs/USAGE.md#reading-what-it-did).
 - **An accessible web UI.** The web client and its design system are checked for
   WCAG 2.2 AA with axe and keyboard tests, in light and dark. See
   [DESIGN 32](docs/DESIGN.md#32-the-web-ui-ui1-to-ui7-d57).
@@ -84,24 +90,24 @@ fwa serve --config examples/config.claude.json --dir ./session --listen 127.0.0.
 fwa help                                                             # every command and its options
 ```
 
-[docs/USAGE.md](docs/USAGE.md) covers each of these, Deno, named sandboxes, decision
-models, the other hosts, `mcp serve`, `egress serve`, `rpc`, `acp`, and reading the
+[docs/USAGE.md](docs/USAGE.md) covers each of these, and Deno, named sandboxes,
+decision models, the other hosts, `mcp serve`, `egress serve`, `rpc`, `acp`, and the
 logs, traces and metrics.
 
 ## Reading on
 
 | Document | What it covers |
 |---|---|
-| [docs/USAGE.md](docs/USAGE.md) | How to run it, work on a project, and read what it did |
+| [docs/USAGE.md](docs/USAGE.md) | Running it, working on a project, reading what it did |
 | [docs/HARNESS.md](docs/HARNESS.md) | How the harness is assembled, and how its parts mix and match with other harnesses, pi among them |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Setting up, the house rules, the layout, the checks and what CI runs |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Set-up, house rules, layout, checks and CI |
 | [docs/DESIGN.md](docs/DESIGN.md) | The requirements, the decisions and the design |
 | [docs/STATUS.md](docs/STATUS.md) | What is built, what is verified, and what is not |
 | [docs/CONTAINMENT.md](docs/CONTAINMENT.md) | How the sandbox is contained on each host |
 | [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md) | The security review and its findings |
 
-The project's site renders these documents with Storybook for the design system; see
-[CONTRIBUTING](CONTRIBUTING.md#the-site).
+The project's site renders these documents, with Storybook for the design system;
+see [CONTRIBUTING](CONTRIBUTING.md#the-site).
 
 ## Licence
 

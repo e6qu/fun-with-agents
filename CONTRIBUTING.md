@@ -1,7 +1,6 @@
 # Contributing
 
-How to set up, the rules every change follows, and what the checks are.
-[docs/DESIGN.md](docs/DESIGN.md) is the specification; a change that departs from it
+[docs/DESIGN.md](docs/DESIGN.md) is the specification. A change that departs from it
 says so in [docs/STATUS.md](docs/STATUS.md).
 
 ## Setting up
@@ -20,15 +19,16 @@ pnpm --filter @fwa/host-browser exec playwright install --with-deps --only-shell
 bash scripts/fetch-test-wheels.sh
 ```
 
-The last command fetches the numpy, scipy and libopenblas wheels the Python tests
-install, once, into a local cache. `.npmrc` saves exact versions, runs no install
-scripts and enforces the engines. The wasmtime host's build has a toolchain of its own:
-`npm ci --ignore-scripts --prefix packages/hosts/host-wasmtime/toolchain`, and
-`pip install --require-hashes -r packages/hosts/host-wasmtime/host/requirements.txt`.
+- `fetch-test-wheels.sh` fetches the numpy, scipy and libopenblas wheels the Python
+  tests install, once, into a local cache (`FWA_PYODIDE_WHEEL_CACHE` moves it).
+- `.npmrc` saves exact versions, runs no install scripts and enforces the engines.
+- The wasmtime host has a toolchain of its own:
+  `npm ci --ignore-scripts --prefix packages/hosts/host-wasmtime/toolchain` and
+  `pip install --require-hashes -r packages/hosts/host-wasmtime/host/requirements.txt`.
 
 ## House rules
 
-These are the design's engineering principles (section 2) as they apply to code.
+The design's engineering principles (section 2), as they apply to code:
 
 - **TypeScript strict**, with `erasableSyntaxOnly`, `verbatimModuleSyntax`,
   `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`. Imports carry the `.ts`
@@ -41,14 +41,13 @@ These are the design's engineering principles (section 2) as they apply to code.
   enforces this; a new pure directory is added to its list.
 - **Fail loudly, no fallbacks.** An unmet precondition raises a typed error that is
   logged and shown; nothing is skipped or degraded. Each capability has one
-  implementation per host, and a failure is not answered by trying another mechanism,
+  implementation per host; a failure is never answered by trying another mechanism,
   model, provider, store or executor.
-- **No defaults.** Every configuration setting is required. The configuration is
-  parsed by codecs in `packages/agent/runtime/src/config/config.ts`. A new setting goes
-  there, into the example builder (`packages/evals/evals/src/fixtures/examples.ts`),
-  into the test configurations (`packages/evals/evals/src/fixtures/config.ts`), and the
-  examples are written again with `node scripts/write-examples.ts`; a test fails when
-  they differ.
+- **No defaults.** Every configuration setting is required, parsed by codecs in
+  `packages/agent/runtime/src/config/config.ts`. A new setting also goes into the
+  example builder (`packages/evals/evals/src/fixtures/examples.ts`) and the test
+  configurations (`packages/evals/evals/src/fixtures/config.ts`); then rewrite the
+  examples with `node scripts/write-examples.ts` (a test fails when they differ).
 - **Parse, don't validate.** Every boundary parses with a codec from `@fwa/codec` into
   domain types: tagged unions on `kind`, branded types, `Option` and `Result`.
 - **Models only from Claude and OpenAI, through their official SDKs** (D13). No
@@ -69,11 +68,14 @@ Packages are grouped by component (D53): `packages/agent/*`, `packages/sandbox/*
 and `packages/evals/evals`. A new package goes in the component it belongs to.
 [docs/HARNESS.md](docs/HARNESS.md#the-parts) says what each holds and how they fit.
 
-Inside a package, `src/` holds `index.ts` and one directory per concern; a new file goes
-in the directory it belongs to, or a new one named for its concern, never directly
-under `src/`. Tests are beside `src/`: `test/` runs on Node, and `test-node`,
-`test-deno`, `test-browser`, `test-workerd`, `test-wasmtime` and `test-a11y` each need
-what their name says.
+Inside a package:
+
+- `src/` holds `index.ts` and one directory per concern. A new file goes in the
+  directory it belongs to, or a new one named for its concern, never directly under
+  `src/`.
+- Tests are beside `src/`. `test/` runs on Node; `test-node`, `test-deno`,
+  `test-browser`, `test-workerd`, `test-wasmtime` and `test-a11y` each need what their
+  name says.
 
 | Package | Directories of `src/` |
 |---|---|
@@ -118,42 +120,54 @@ entry the browser bundles; give it an entry of its own.
 | `pnpm run test:cloudflare` | The Cloudflare host in local workerd | `cloudflare` |
 | The scripted evaluation | Every task under every arm once, with a scripted model; must solve 19 of 19 | `evaluation` |
 | `pnpm run test:browser` | The browser host in Chromium: the agent and the realm in Workers on two origins | `browser` |
-| `pnpm run storybook:build`, `pnpm run test:a11y`, `pnpm run site:build` | Storybook, the accessibility tests (below), and the site, built but not deployed | `a11y` |
+| `pnpm run storybook:build`, `pnpm run site:build`, `pnpm run test:a11y` | Storybook, the site (built, not deployed), and the accessibility tests (below) | `a11y` |
 | `pnpm run test:wasmtime` | The wasmtime host's components under the Python host | `wasmtime` |
 
-`pnpm run check` runs the first three. One test file runs with
-`node scripts/with-temp.ts node --test <file>`, which gives it a temporary directory
-of its own and removes it.
+- `pnpm run check` runs the first three.
+- `node scripts/with-temp.ts node --test <file>` runs one test file in a temporary
+  directory of its own, and removes it.
 
-Other workflows: `evaluate.yml` runs the live evaluation against real models, started
-by hand only (DESIGN 17.2); `protected-paths.yml` checks every pull request against the
-protected paths (below); `pages.yml` builds and deploys the site.
+Other workflows:
+
+- `evaluate.yml`: the live evaluation against real models, started by hand only
+  (DESIGN 17.2).
+- `protected-paths.yml`: checks every pull request against the protected paths
+  (below).
+- `pages.yml`: builds and deploys the site.
 
 ### Budgets
 
-`pnpm run budgets` measures every budget of DESIGN 3.8 and fails when one is over. A
-limit is the design's and is never raised to make a measurement pass. Two figures
-depend on the machine and have baselines in `scripts/budgets-baseline.json`: the
-startup heap of each host (a regression fails), recorded with `--record-heap-baseline`,
-and recovery time, scaled by a fixed piece of work timed on the reference machine,
-recorded with `--record-reference-machine`. Either is a reviewed edit of that file.
-Deno must be on `PATH` and Chromium installed.
+`pnpm run budgets` measures every budget of DESIGN 3.8 and fails when one is over. It
+needs Deno on `PATH` and Chromium installed. A limit is the design's, never raised to
+make a measurement pass.
+
+Two figures depend on the machine and have baselines in
+`scripts/budgets-baseline.json`. Recording either is a reviewed edit of that file.
+
+| Figure | How it is compared | Recorded with |
+|---|---|---|
+| Startup heap of each host | A regression fails | `--record-heap-baseline` |
+| Recovery time | Scaled by a fixed piece of work timed on the reference machine | `--record-reference-machine` |
 
 ### Accessibility
 
 Every user interface conforms to WCAG 2.2 AA (UI2) and uses the design system's
-components and tokens (`packages/ui/design`, DESIGN 32.1). `pnpm run test:a11y` runs
-axe-core against WCAG 2.0 to 2.2 A and AA on every Storybook story, every view of the
-web client and the site's pages, in the light and the dark scheme and in a narrow
-window, and keyboard tests: the tab order with no trap and the focus shown, the skip
-link, and each component's keys. axe is put into the page through the debugging
-protocol, so each page is checked under its own content security policy. It needs
-`pnpm run storybook:build` first. A user interface you change keeps these passing; a
-new one adds its own, using `violations` and `describe` from `@fwa/design/a11y-testing`.
+components and tokens (`packages/ui/design`, DESIGN 32.1). `pnpm run test:a11y` needs
+`pnpm run storybook:build` first, and runs:
+
+- axe-core against WCAG 2.0 to 2.2 A and AA, on every Storybook story, every view of
+  the web client and the site's pages, in light and dark and in a narrow window. axe
+  is put into the page through the debugging protocol, so each page is checked under
+  its own content security policy.
+- Keyboard tests: the tab order with no trap and the focus shown, the skip link, and
+  each component's keys.
+
+A user interface you change keeps these passing. A new one adds its own, with
+`violations` and `describe` from `@fwa/design/a11y-testing`.
 
 ## Changing what is stored
 
-Event schemas are versioned (X16), so a session written by an older build loads in a
+Event schemas are versioned (X16): a session written by an older build loads in a
 newer one. To change the wire shape of an event, an effect or an agent message:
 
 1. Raise `EVENT_SCHEMA_VERSION` in `packages/agent/codec/src/wire/domain.ts`.
@@ -172,9 +186,8 @@ newer one. To change the wire shape of an event, an effect or an agent message:
 
 When the agent improves itself (`selfImprovement.mode` `propose`, DESIGN 18), it may
 change a file of this repository only when the agent-writable list covers it and the
-protected-path list does not. These are not a project's `protectedPaths`
-([docs/USAGE.md](docs/USAGE.md#protected-paths)), which protect the files of the
-project the agent works on.
+protected-path list does not. A project's own `protectedPaths` are a different list
+([docs/USAGE.md](docs/USAGE.md#protected-paths)).
 
 ```mermaid
 flowchart LR
@@ -193,23 +206,22 @@ flowchart LR
   unlisted --> readOnly
 ```
 
-The agent-writable list is `packages/agent/self/src/protected-paths/agent-writable.ts`
-and the protected-path list `protected-paths.ts` beside it. Where the agent wants a
-change it may not make, it records a report with a suggested diff
-(`record_improvement`) for the owner to apply.
+- The agent-writable list is `packages/agent/self/src/protected-paths/agent-writable.ts`;
+  the protected-path list is `protected-paths.ts` beside it.
+- For a change it may not make, the agent records a report with a suggested diff
+  (`record_improvement`) for the owner to apply.
 
 ### Classifying a new path
 
-A file on neither list is protected, so a new file is read-only to the agent until
-someone classifies it:
+A new file is read-only to the agent until someone classifies it:
 
 - If the agent may change it without the owner, add an entry to the agent-writable
   list with a sentence saying why that is safe. Only code that cannot widen the
   agent's authority belongs there: nothing that grants authority, checks access or
-  verifies protected code, so no policy, containment, egress, hooks, budgets,
+  verifies protected code. So no policy, containment, egress, hooks, budgets,
   configuration schema, evaluation harness, CI, dependencies, test helpers or
   conformance suites. Use the effect `CreateOnly` where the agent may add files but
-  not change those that are there, as for tests.
+  not change existing ones, as for tests.
 - In a writable directory, give each file that makes an access decision (a path
   check, which role may do what, how a request is built before the egress gate,
   where a credential is kept or sent) its own entry on the protected-path list.
@@ -219,7 +231,7 @@ someone classifies it:
   `packages/agent/self/test`).
 
 Entries of the protected-path list are only added or widened, never narrowed. Both
-lists are themselves protected, so a change to either needs the owner.
+lists are protected themselves: a change to either needs the owner.
 
 ## Commits and pull requests
 
@@ -227,7 +239,7 @@ lists are themselves protected, so a change to either needs the owner.
   no "generated with" lines.
 - A pull request that touches a protected path is labelled `needs-owner` and fails
   `protected-paths.yml` unless the repository's owner opened it; the owner merges over
-  it. The workflow runs from the base branch, so a pull request cannot pass by
+  the failure. The workflow runs from the base branch, so a pull request cannot pass by
   changing the lists, the script or the workflow.
 - **Agent-authored pull requests.** The agent opens no pull requests here, so the
   workflow passes `--no-agent-account`. To give it an account of its own, replace
@@ -238,10 +250,14 @@ lists are themselves protected, so a change to either needs the owner.
 ## The site
 
 `pnpm run storybook:build` and then `pnpm run site:build` write the site to
-`build/site`: the presentation page (`packages/ui/site/content/home.html`), the
-documents rendered from this repository, and Storybook. `pages.yml` deploys it on
-every push to `main` and when started by hand. For that, the repository's Pages
-source must be **GitHub Actions** (Settings, Pages, Build and deployment, Source).
-A document added to the site is listed in `DOCUMENTS` in
-`packages/ui/site/src/pure/documents.ts`; a test checks every link and anchor between
+`build/site`:
+
+- the presentation page (`packages/ui/site/content/home.html`);
+- the documents of this repository, with their `mermaid` diagrams drawn in the page;
+- Storybook.
+
+`pages.yml` deploys it on every push to `main` and when started by hand. The
+repository's Pages source must be **GitHub Actions** (Settings, Pages, Build and
+deployment, Source). A document added to the site is listed in `DOCUMENTS` in
+`packages/ui/site/src/pure/documents.ts`. A test checks every link and anchor between
 the documents and in the built site.
