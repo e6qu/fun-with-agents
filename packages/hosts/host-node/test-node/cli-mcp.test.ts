@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -43,10 +43,15 @@ interface Answer {
  * and a role that holds `write_file` but may only read the workspace.
  */
 function config(directory: string): string {
-  const raw = JSON.parse(readFileSync(EXAMPLE, 'utf8')) as { roles: { name: string; tools: string[]; paths: { prefix: string; access: string }[] }[]; hooks: unknown[] };
+  const raw = JSON.parse(readFileSync(EXAMPLE, 'utf8')) as {
+    roles: { name: string; tools: string[]; paths: { prefix: string; access: string }[] }[];
+    hooks: unknown[];
+    egressServe: { missingOutputLimit: unknown[] };
+  };
   const reviewer = raw.roles.find((role) => role.name === 'reviewer');
   assert.ok(reviewer !== undefined);
   raw.roles.push({ ...reviewer, name: 'read-only-writer', tools: [...reviewer.tools, 'write_file'], paths: reviewer.paths.map((rule) => ({ ...rule, access: 'Read' })) });
+  raw.egressServe.missingOutputLimit.push({ role: 'read-only-writer', anthropic: { kind: 'Refuse' }, openai: { kind: 'Refuse' } });
   raw.hooks = [
     {
       kind: 'Program',
@@ -332,4 +337,50 @@ test('29.3: a role that holds spawn, and a command line without a role, are refu
   const unknown = spawnSync(process.execPath, [CLI, 'mcp', 'serve', '--config', configFile, '--dir', join(directory, 'x'), '--role', 'nobody'], { cwd: root, env: ENV, encoding: 'utf8', input: '' });
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /no role "nobody"/);
+});
+
+test('29.3, 30.1: --project imports a directory into the served session before the first call, once, and `fwa export --to` takes the changes back', async () => {
+  const directory = tempDirectory('mcp-serve-project');
+  const configFile = config(directory);
+  const app = join(directory, 'app');
+  const other = join(directory, 'other');
+  mkdirSync(app);
+  mkdirSync(other);
+  writeFileSync(join(app, 'README.md'), '# app\n');
+  const sessionDir = join(directory, 'session');
+
+  const first = serve(configFile, sessionDir, 'implementer', ['--project', app]);
+  assert.deepEqual(said(await first.ask('tools/call', call('read_file', { path: 'README.md' }))), { text: '# app\n', isError: false });
+  assert.deepEqual(said(await first.ask('tools/call', call('write_file', { path: 'README.md', content: '# app, changed\n' }))), { text: 'modified /workspace/README.md', isError: false });
+  const ended = await first.close();
+  assert.equal(ended.code, 0);
+  assert.match(ended.stderr, /imported 1 files \(6 bytes\) from /);
+
+  // Served again with the same project: not imported again, so the change stays.
+  writeFileSync(join(app, 'README.md'), '# app, changed on disk\n');
+  const again = serve(configFile, sessionDir, 'implementer', ['--project', app]);
+  assert.deepEqual(said(await again.ask('tools/call', call('read_file', { path: 'README.md' }))), { text: '# app, changed\n', isError: false });
+  assert.doesNotMatch((await again.close()).stderr, /imported/);
+
+  // Another project into the same session is refused, before anything is served.
+  const elsewhere = spawnSync(process.execPath, [CLI, 'mcp', 'serve', '--config', configFile, '--dir', sessionDir, '--role', 'implementer', '--project', other], { cwd: root, env: ENV, encoding: 'utf8', input: '' });
+  assert.equal(elsewhere.status, 1);
+  assert.equal(elsewhere.stdout, '');
+  assert.match(elsewhere.stderr, /was imported from .*app, not .*other/);
+
+  // The export compares with what was imported: the file changed on disk since is named, and nothing is written.
+  const blocked = spawnSync(process.execPath, [CLI, 'export', '--to', app, '--config', configFile, '--dir', sessionDir], { cwd: root, env: ENV, encoding: 'utf8', timeout: 60_000 });
+  assert.notEqual(blocked.status, 0);
+  writeFileSync(join(app, 'README.md'), '# app\n');
+  const exported = spawnSync(process.execPath, [CLI, 'export', '--to', app, '--config', configFile, '--dir', sessionDir], { cwd: root, env: ENV, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(exported.status, 0, exported.stderr);
+  assert.equal(readFileSync(join(app, 'README.md'), 'utf8'), '# app, changed\n');
+
+  // A session `fwa import` made is still not served: its agent was made with the configuration's root role.
+  const imported = join(directory, 'imported');
+  const made = spawnSync(process.execPath, [CLI, 'import', other, '--config', configFile, '--dir', imported], { cwd: root, env: ENV, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(made.status, 0, made.stderr);
+  const refused = spawnSync(process.execPath, [CLI, 'mcp', 'serve', '--config', configFile, '--dir', imported, '--role', 'implementer'], { cwd: root, env: ENV, encoding: 'utf8', input: '' });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /not made by fwa mcp serve; use a new directory \(with --project <dir> to import a project into it\)/);
 });

@@ -7,9 +7,15 @@
 // The role is given on the command line and replaces the configuration's
 // root role for this session. A session made by `mcp serve` keeps its role:
 // it is written in the session directory, and a different one is refused.
+//
+// With `--project <dir>` the directory is imported into the session (30.1)
+// before the first call is served, so that an agent whose MCP settings start
+// this process works on the project with nothing run beforehand. It is
+// imported once: a session whose latest import is that directory is served as
+// it is, and one whose latest import is another directory is refused.
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
@@ -24,9 +30,10 @@ import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 import type { NamedSandbox } from '../sandbox/sandbox-client.ts';
 import { parseSessionConfig } from '../session/assemble-session.ts';
 import { openNodeSession, openNodeSessionInSandbox } from '../session/open-session.ts';
-import type { NodeSessionOptions } from '../session/open-session.ts';
+import type { NodeSession, NodeSessionOptions } from '../session/open-session.ts';
 import { stderrTelemetry } from '../observability/process-signals.ts';
 import { describeStop } from './cli-main.ts';
+import { importDirectory } from './cli-project.ts';
 import { INTEROP_USAGE, parsedArguments } from './usage.ts';
 
 /** The file in a session directory that names the role `mcp serve` made the session with. */
@@ -59,7 +66,7 @@ function checkRole(directory: string, role: string): void {
     if (recorded !== role) throw new Error(`the session in ${directory} was made by fwa mcp serve for role "${recorded}"; serve it with --role ${recorded}, or use a new directory`);
     return;
   }
-  if (existsSync(join(directory, 'session.sqlite'))) throw new Error(`the session in ${directory} was not made by fwa mcp serve; use a new directory`);
+  if (existsSync(join(directory, 'session.sqlite'))) throw new Error(`the session in ${directory} was not made by fwa mcp serve; use a new directory (with --project <dir> to import a project into it)`);
 }
 
 function recordRole(directory: string, role: string): void {
@@ -70,11 +77,33 @@ function recordRole(directory: string, role: string): void {
   renameSync(`${file}.tmp`, file);
 }
 
+/** Imports `project` into the session unless its latest import is that directory; refuses one whose latest import is another. */
+async function importOnce(opened: NodeSession, project: string, directory: string): Promise<void> {
+  // A move a crash cut short is finished, or dropped, before the latest import is read (K2).
+  await opened.session.settled();
+  const latest = opened.session.project.importBase();
+  let wanted = resolve(project);
+  try {
+    wanted = realpathSync(wanted);
+  } catch {
+    // A directory that is not there is named by the import's own refusal below.
+  }
+  if (latest.ok) {
+    if (latest.value.move.source === wanted) return;
+    throw new Error(`--project: the session in ${directory} was imported from ${latest.value.move.source}, not ${wanted}; serve it with that --project, or use a new directory`);
+  }
+  const imported = await importDirectory(opened, project, (line) => process.stderr.write(`${line}\n`));
+  if (!imported.ok) throw new Error(`--project: ${imported.error}`);
+  process.stderr.write(`fwa mcp serve: ${imported.value}\n`);
+}
+
 interface ServeLine {
   readonly config: string;
   readonly directory: string;
   readonly role: string;
   readonly sandbox: Option<NamedSandbox>;
+  /** The host directory imported into the session before it is served. */
+  readonly project: Option<string>;
 }
 
 function parseLine(args: readonly string[]): { readonly kind: 'Help' } | { readonly kind: 'Wrong'; readonly reason: string } | { readonly kind: 'Line'; readonly line: ServeLine } {
@@ -89,6 +118,7 @@ function parseLine(args: readonly string[]): { readonly kind: 'Help' } | { reado
         role: { type: 'string' },
         sandbox: { type: 'string' },
         sandboxes: { type: 'string' },
+        project: { type: 'string' },
       },
     }),
   );
@@ -101,12 +131,13 @@ function parseLine(args: readonly string[]): { readonly kind: 'Help' } | { reado
   if (values.dir === undefined) return { kind: 'Wrong', reason: '`mcp serve` needs --dir <session directory>' };
   if (values.role === undefined || values.role === '') return { kind: 'Wrong', reason: '`mcp serve` needs --role <role>' };
   if ((values.sandbox === undefined) !== (values.sandboxes === undefined)) return { kind: 'Wrong', reason: '--sandbox <name> and --sandboxes <directory> go together: give both, or neither' };
+  if (values.project === '') return { kind: 'Wrong', reason: '--project needs a directory' };
   if (values.sandbox !== undefined) {
     const problem = sandboxNameProblem(values.sandbox);
     if (problem.kind === 'Some') return { kind: 'Wrong', reason: problem.value };
   }
   const sandbox = values.sandbox !== undefined && values.sandboxes !== undefined ? some({ name: values.sandbox, sandboxes: values.sandboxes }) : none;
-  return { kind: 'Line', line: { config: values.config, directory: values.dir, role: values.role, sandbox } };
+  return { kind: 'Line', line: { config: values.config, directory: values.dir, role: values.role, sandbox, project: values.project === undefined ? none : some(values.project) } };
 }
 
 /** Runs `fwa mcp` with the arguments after its name, until the client closes standard input. Returns the exit code. */
@@ -141,6 +172,7 @@ export async function mcpCommand(host: RuntimeHost, harness: HarnessLauncher, ar
   };
   const opened = line.sandbox.kind === 'Some' ? await openNodeSessionInSandbox(options, line.sandbox.value) : await openNodeSession(options);
   recordRole(line.directory, line.role);
+  if (line.project.kind === 'Some') await importOnce(opened, line.project.value, line.directory);
   bridge.attach(opened.session);
 
   const identity = { name: 'fwa', version: '0.1.0' };

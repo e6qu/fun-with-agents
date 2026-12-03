@@ -8,8 +8,8 @@ import { createHash } from 'node:crypto';
 import { renameSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import process from 'node:process';
-import { fileDiff, statLine, statSummary } from '@fwa/core';
-import type { FileChange, Option } from '@fwa/core';
+import { err, fileDiff, ok, statLine, statSummary } from '@fwa/core';
+import type { FileChange, Option, Result } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { TurnView } from '@fwa/runtime';
 import { piSessionText } from '../interop/pi/pi-session.ts';
@@ -77,6 +77,22 @@ function describeTurn(view: TurnView): string {
   return `${view.turn}\t${view.state === 'Undone' ? 'undone' : 'kept'}\t${new Date(view.at).toISOString()}\t${describeSnapshot(view)}\t${changes}\t${said}`;
 }
 
+/**
+ * Imports `from` into a session that is open and at rest (30.1). `note` is
+ * told each file left out; the result is the line that says what was imported.
+ * `fwa import` and `fwa mcp serve --project` both import through this.
+ */
+export async function importDirectory(opened: NodeSession, from: string, note: (line: string) => void): Promise<Result<string, string>> {
+  const scanned = scanDirectory(from, opened.config.project.import, hiddenPatterns(opened.config.project.protectedPaths));
+  if (!scanned.ok) return err(`nothing was imported: ${scanned.error}`);
+  const { root, entries, digest, bytes, skipped, hidden } = scanned.value;
+  for (const left of skipped) note(`# left out: ${left}`);
+  for (const left of hidden) note(`# left out, hidden by project.protectedPaths: ${left}`);
+  const imported = await opened.session.project.importFiles({ source: root, entries, digest, bytes, read: async (path) => readListed(root, path) });
+  if (!imported.ok) return err(imported.error);
+  return ok(`imported ${imported.value.files} files (${imported.value.bytes} bytes) from ${root} into ${opened.config.workingDirectory}; sha256 of the list of files ${digest}`);
+}
+
 /** Runs one of the commands on a session that is open and at rest. Returns the exit code. */
 export async function projectCommand(opened: NodeSession, command: ProjectCommand): Promise<number> {
   const project = opened.session.project;
@@ -84,14 +100,9 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
   await opened.session.settled();
   switch (command.kind) {
     case 'Import': {
-      const scanned = scanDirectory(command.from, opened.config.project.import, hiddenPatterns(opened.config.project.protectedPaths));
-      if (!scanned.ok) return failed(`nothing was imported: ${scanned.error}`);
-      const { root, entries, digest, bytes, skipped, hidden } = scanned.value;
-      for (const left of skipped) process.stderr.write(`# left out: ${left}\n`);
-      for (const left of hidden) process.stderr.write(`# left out, hidden by project.protectedPaths: ${left}\n`);
-      const imported = await project.importFiles({ source: root, entries, digest, bytes, read: async (path) => readListed(root, path) });
+      const imported = await importDirectory(opened, command.from, (line) => process.stderr.write(`${line}\n`));
       if (!imported.ok) return failed(imported.error);
-      process.stdout.write(`imported ${imported.value.files} files (${imported.value.bytes} bytes) from ${root} into ${opened.config.workingDirectory}; sha256 of the list of files ${digest}\n`);
+      process.stdout.write(`${imported.value}\n`);
       return 0;
     }
     case 'Diff': {
