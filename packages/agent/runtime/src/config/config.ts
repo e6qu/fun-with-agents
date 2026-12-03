@@ -61,7 +61,8 @@ import { AGENT_WRITABLE, PROTECTED_PATHS, SELF_IMPROVEMENT_TOOL_NAMES, checkRepo
 import type { ReviewAspect } from '@fwa/self';
 import { fields, integer, list, nonEmptyList, oneOf, parseJson, refine, string, tagged, wire } from '@fwa/codec';
 import type { Codec, FieldCodecs, ParseError } from '@fwa/codec';
-import { checkEgressParameters, describeDenial, describeParameterProblem, parseHttpsUrl, pathAllowed, pathWithinPrefix } from '@fwa/egress';
+import { checkEgressParameters, checkOutputLimits, describeDenial, describeOutputLimitProblem, describeParameterProblem, parseHttpsUrl, pathAllowed, pathWithinPrefix } from '@fwa/egress';
+import type { MissingOutputLimit, RoleOutputLimits } from '@fwa/egress';
 import { checkDecisions, decideFirstCodec, decisionsCodec, hookConfigCodec } from './decisions-config.ts';
 import type { DecideFirst, DecisionsConfig, HookConfig } from './decisions-config.ts';
 import { observabilityConfig } from './observability-config.ts';
@@ -346,6 +347,11 @@ export interface EgressSettings {
   readonly secrets: { readonly store: SecretStoreKind; readonly names: readonly SecretSource[] };
 }
 
+/** `fwa egress serve` (29.3): for each role and route, what is done with another agent's model call that sets no output limit. */
+export interface EgressServeSettings {
+  readonly egressServe: { readonly missingOutputLimit: readonly RoleOutputLimits[] };
+}
+
 /** Whether the agent runs in a browser, on which origins, and how it reaches its models (11, 24.4). */
 export interface BrowserSettings {
   readonly browser: BrowserSetting;
@@ -472,7 +478,7 @@ export interface RelaySettings extends EgressSettings, BrowserSettings, Observab
 export interface SandboxFileSettings extends RealmSettings, ObservabilitySettings {}
 
 /** The session's configuration: every section. */
-export interface Config extends PolicySettings, EgressSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings, ToolSettings, ProjectSettings, ObservabilitySettings {}
+export interface Config extends PolicySettings, EgressSettings, EgressServeSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings, ToolSettings, ProjectSettings, ObservabilitySettings {}
 
 function scope<T>(item: Codec<T>): Codec<Scope<T>> {
   return tagged<Scope<T>, 'kind'>('kind', { Any: {}, Only: { values: nonEmptyList(item) } });
@@ -723,6 +729,12 @@ const egressFields: FieldCodecs<EgressSettings> = {
   secrets: fields({ store: oneOf(['Environment', 'AppOriginStorage']), names: list(fields<SecretSource>({ id: wire.secretId, variable: string })) }),
 };
 
+const missingOutputLimit: Codec<MissingOutputLimit> = tagged<MissingOutputLimit, 'kind'>('kind', { Refuse: {}, Insert: { tokens: wire.count } });
+
+const egressServeFields: FieldCodecs<EgressServeSettings> = {
+  egressServe: fields({ missingOutputLimit: list(fields<RoleOutputLimits>({ role: wire.roleName, anthropic: missingOutputLimit, openai: missingOutputLimit })) }),
+};
+
 const browserFields: FieldCodecs<BrowserSettings> = {
   browser: tagged<BrowserSetting, 'kind'>('kind', {
     NoBrowser: {},
@@ -816,6 +828,7 @@ export const RELAY_SECTIONS: readonly string[] = [...Object.keys(egressFields), 
 export const configCodec: Codec<Config> = fields<Config>({
   ...policyFields,
   ...egressFields,
+  ...egressServeFields,
   ...browserFields,
   ...runFields,
   ...realmFields,
@@ -1058,6 +1071,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   problems.push(...checkExtensions(config, manifest));
   problems.push(...checkBrowserSettings(config));
   problems.push(...checkEgressSettings(config));
+  for (const problem of checkOutputLimits(config.egressServe.missingOutputLimit, config.roles, config.egress)) problems.push(`egressServe.missingOutputLimit: ${describeOutputLimitProblem(problem)}`);
   problems.push(...checkDelegatedEgress(config));
   problems.push(...checkSelfImprovement(config));
   problems.push(...checkDecisions(config));

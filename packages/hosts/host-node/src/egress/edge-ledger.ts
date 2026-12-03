@@ -24,6 +24,8 @@ import { takeProcessLock } from '../sandbox/process-lock.ts';
 
 export type LedgerEntry =
   | { readonly kind: 'Call'; readonly call: EffectId; readonly at: number; readonly role: RoleName; readonly model: string; readonly bound: MicroUsd }
+  /** The call set no output limit, and the proxy wrote this one into its body before sending it (29.3). It follows the call's `Call`. */
+  | { readonly kind: 'OutputLimitInserted'; readonly call: EffectId; readonly field: 'max_tokens' | 'max_output_tokens'; readonly tokens: number }
   | { readonly kind: 'Sending'; readonly call: EffectId; readonly record: EgressRecord }
   | { readonly kind: 'Record'; readonly call: EffectId; readonly record: EgressRecord }
   | {
@@ -45,6 +47,7 @@ export type LedgerEntry =
 
 const entryCodec: Codec<LedgerEntry> = tagged<LedgerEntry, 'kind'>('kind', {
   Call: { call: wire.effectId, at: integer, role: wire.roleName, model: string, bound: wire.microUsd },
+  OutputLimitInserted: { call: wire.effectId, field: oneOf(['max_tokens', 'max_output_tokens']), tokens: integer },
   Sending: { call: wire.effectId, record: wire.egressRecord },
   Record: { call: wire.effectId, record: wire.egressRecord },
   Spent: { call: wire.effectId, amount: wire.microUsd, source: oneOf(['Reported', 'Bounded', 'NotBilled']), input: integer, output: integer, cacheRead: integer, cacheWrite: integer, detail: string },
@@ -91,6 +94,7 @@ export function foldLedger(entries: readonly LedgerEntry[]): { readonly usage: E
       case 'Spent':
         tally(entry.call).spent = entry.amount;
         break;
+      case 'OutputLimitInserted':
       case 'Hook':
         break;
       case 'Stopped':
@@ -185,7 +189,10 @@ export function openLedger(directory: string, role: RoleName, now: () => number)
     stopped: folded.stopped,
     append,
     ledger: {
-      call: (call, model, bound) => append({ kind: 'Call', call, at: now(), role, model, bound }),
+      call: (call, model, bound, limit) => {
+        append({ kind: 'Call', call, at: now(), role, model, bound });
+        if (limit.kind === 'Insert') append({ kind: 'OutputLimitInserted', call, field: limit.field, tokens: limit.tokens });
+      },
       sending: (call, record) => append({ kind: 'Sending', call, record }),
       record: (call, record) => append({ kind: 'Record', call, record }),
       spent: (call, amount, source) => append(spentEntry(call, amount, source)),

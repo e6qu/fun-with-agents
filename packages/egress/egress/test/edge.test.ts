@@ -8,10 +8,10 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { EffectId, HookName, none, some } from '@fwa/core';
+import { Count, EffectId, HookName, none, some } from '@fwa/core';
 import type { EffectId as EffectIdType, EgressRecord, ModelPricing } from '@fwa/core';
 import { createEgressProxy, edgeHandler, edgeSpendBound, UsageMeter } from '../src/index.ts';
-import type { EdgeLedger, EdgeObserver, EdgeOptions, EdgeSpendSource, EgressGate, EgressUsageSnapshot, TransportRequest } from '../src/index.ts';
+import type { EdgeLedger, EdgeObserver, EdgeOptions, EdgeSpendSource, EgressGate, EgressUsageSnapshot, MissingOutputLimit, RoleOutputLimits, TransportRequest } from '../src/index.ts';
 import { budget, CODER, REVIEWER, fakeTransport, githubBinding, GITHUB_TOKEN, host, microUsd, MODEL, MODEL_KEY, NO_USAGE, parameters, rule, secrets, serialise } from './support.ts';
 import type { Reply } from './support.ts';
 
@@ -33,6 +33,17 @@ function vendorParameters(spend = 1_000_000): ReturnType<typeof parameters> {
   });
 }
 
+const REFUSE: MissingOutputLimit = { kind: 'Refuse' };
+
+function insert(tokens: number): MissingOutputLimit {
+  const count = Count.parse(tokens);
+  if (!count.ok) throw new Error('not a count');
+  return { kind: 'Insert', tokens: count.value };
+}
+
+/** A call without an output limit is refused on both routes, as the proxy did before the setting existed. */
+const REFUSE_BOTH: RoleOutputLimits = { role: CODER, anthropic: REFUSE, openai: REFUSE };
+
 interface Edge {
   readonly handler: (request: Request) => Promise<Response>;
   readonly sent: TransportRequest[];
@@ -42,12 +53,18 @@ interface Edge {
   readonly observed: (readonly unknown[])[];
 }
 
-async function edge(respond: (request: TransportRequest) => Reply, options: { readonly spend?: number; readonly gate?: EgressGate; readonly initial?: EgressUsageSnapshot } = {}): Promise<Edge> {
+async function edge(
+  respond: (request: TransportRequest) => Reply,
+  options: { readonly spend?: number; readonly gate?: EgressGate; readonly initial?: EgressUsageSnapshot; readonly outputLimits?: RoleOutputLimits } = {},
+): Promise<Edge> {
   const fake = fakeTransport(respond);
   const proxy = createEgressProxy({ parameters: vendorParameters(options.spend), secrets, transport: fake.transport, initialUsage: options.initial ?? NO_USAGE });
   const entries: Edge['entries'] = [];
   const ledger: EdgeLedger = {
-    call: (call, model, bound) => entries.push({ kind: 'Call', call, detail: { model, bound } }),
+    call: (call, model, bound, limit) => {
+      entries.push({ kind: 'Call', call, detail: { model, bound } });
+      if (limit.kind === 'Insert') entries.push({ kind: 'Inserted', call, detail: { field: limit.field, tokens: limit.tokens } });
+    },
     sending: (call, record) => entries.push({ kind: 'Sending', call, detail: record }),
     record: (call, record) => entries.push({ kind: 'Record', call, detail: record }),
     spent: (call, amount, source: EdgeSpendSource) => entries.push({ kind: 'Spent', call, detail: { amount, source } }),
@@ -68,6 +85,7 @@ async function edge(respond: (request: TransportRequest) => Reply, options: { re
   const handlerOptions: EdgeOptions = {
     proxy,
     role: CODER,
+    outputLimits: options.outputLimits ?? REFUSE_BOTH,
     gate: options.gate ?? (async () => ({ kind: 'Passed', after: async () => undefined })),
     prices: (provider, model) => ((provider === 'anthropic' && model === 'claude-test') || (provider === 'openai' && model === 'gpt-test') ? some(PRICING) : none),
     ledger,
@@ -232,6 +250,7 @@ async function baseOptions(): Promise<EdgeOptions> {
   return {
     proxy: createEgressProxy({ parameters: vendorParameters(), secrets, transport: fakeTransport(() => ({ status: 200 })).transport, initialUsage: NO_USAGE }),
     role: CODER,
+    outputLimits: REFUSE_BOTH,
     gate: async () => ({ kind: 'Passed', after: async () => undefined }),
     prices: () => some(PRICING),
     ledger: { call: () => undefined, sending: () => undefined, record: () => undefined, spent: () => undefined },
@@ -296,4 +315,52 @@ test('31, OB2: the host is told of each call for its signals: a refusal before t
     ['Record', 'edge-test-1', 'Sent'],
     ['Spent', 'edge-test-1', expected, 'Reported'],
   ]);
+});
+
+test('29.3, I5: a call that sets no output limit is given the one the role\'s setting names, on either route, written into the body that is sent, charged as its bound and recorded', async () => {
+  const e = await edge(() => ({ status: 200, headers: [{ name: 'content-type', value: 'text/plain' }], body: 'not usage' }), { outputLimits: { role: CODER, anthropic: insert(2048), openai: insert(4096) } });
+  const anthropic = await e.handler(call('/anthropic/v1/messages', { model: 'claude-test', messages: [{ role: 'user', content: 'hi' }] }));
+  assert.equal(anthropic.status, 200);
+  await anthropic.text();
+  const openaiBody = ` \n{"model":"gpt-test","input":"hi"}`;
+  const openai = await e.handler(new Request(`${BASE}/openai/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}` }, body: openaiBody }));
+  assert.equal(openai.status, 200);
+  await openai.text();
+
+  // The member goes first; everything the client wrote follows as it was written.
+  const bodies = e.sent.map((sent) => sent.body ?? new Uint8Array(0));
+  assert.deepEqual(
+    bodies.map((bytes) => new TextDecoder().decode(bytes)),
+    ['{"max_tokens":2048,"model":"claude-test","messages":[{"role":"user","content":"hi"}]}', ` \n{"max_output_tokens":4096,"model":"gpt-test","input":"hi"}`],
+  );
+  // The answer said nothing usable, so each call is charged its bound, with the inserted limit as its output.
+  assert.deepEqual(spentOf(e.entries), [
+    { amount: edgeSpendBound(bodies[0]?.length ?? 0, 2048, PRICING), source: { kind: 'Bounded', why: 'the response did not say what it used' } },
+    { amount: edgeSpendBound(bodies[1]?.length ?? 0, 4096, PRICING), source: { kind: 'Bounded', why: 'the response did not say what it used' } },
+  ]);
+  assert.deepEqual(
+    e.entries.filter((entry) => entry.kind === 'Inserted').map((entry) => entry.detail),
+    [{ field: 'max_tokens', tokens: 2048 }, { field: 'max_output_tokens', tokens: 4096 }],
+  );
+});
+
+test('29.3: a limit the call sets is kept as it is, one it sets wrongly is refused, and a route whose setting is Refuse refuses a call without one', async () => {
+  const e = await edge(() => ({ status: 200, body: '{}' }), { outputLimits: { role: CODER, anthropic: REFUSE, openai: insert(4096) } });
+  const openai = { authorization: `Bearer ${TOKEN}` };
+  const kept = await e.handler(call('/openai/v1/responses', { model: 'gpt-test', input: 'x', max_output_tokens: 100 }, openai));
+  assert.equal(kept.status, 200);
+  await kept.text();
+  assert.equal(e.entries.filter((entry) => entry.kind === 'Inserted').length, 0);
+  const refusals: [Request, RegExp][] = [
+    [call('/openai/v1/responses', { model: 'gpt-test', input: 'x', max_output_tokens: 'many' }, openai), /"max_output_tokens" is required here/],
+    [call('/openai/v1/responses', { model: 'gpt-test', input: 'x', max_output_tokens: 0 }, openai), /"max_output_tokens" is required here/],
+    [call('/openai/v1/responses', { model: 'gpt-test', input: 'x', max_output_tokens: null }, openai), /"max_output_tokens" is required here/],
+    [call('/anthropic/v1/messages', { model: 'claude-test', messages: [] }), /"max_tokens" is required here/],
+  ];
+  for (const [request, reason] of refusals) {
+    const response = await e.handler(request);
+    assert.equal(response.status, 400);
+    assert.match(messageOf(await response.json()), reason);
+  }
+  assert.equal(e.sent.length, 1);
 });

@@ -37,12 +37,15 @@ type Raw = { [key: string]: unknown };
 /**
  * The example configuration with the second vendor added: a role whose model
  * is an OpenAI one (for its price), a rule and a key for api.openai.com, and
- * the role served (`implementer`) given `spend` micro-dollars.
+ * the role served (`implementer`) given `spend` micro-dollars and, for a call
+ * that sets no output limit, `insert` tokens on the OpenAI route and a
+ * refusal on the Anthropic one.
  */
-function config(directory: string, spend: number, hooks: readonly Raw[] = []): string {
+function config(directory: string, spend: number, hooks: readonly Raw[] = [], insert = 8000): string {
   const raw = JSON.parse(readFileSync(EXAMPLE, 'utf8')) as {
     roles: { name: string; model: Raw }[];
     egress: { rules: Raw[]; bindings: Raw[]; budgets: { perRole: { role: string; budget: Raw }[] } };
+    egressServe: { missingOutputLimit: { role: string; anthropic: Raw; openai: Raw }[] };
     secrets: { names: Raw[] };
     hooks: readonly Raw[];
   };
@@ -57,6 +60,8 @@ function config(directory: string, spend: number, hooks: readonly Raw[] = []): s
     { secret: 'openai-key', hosts: ['api.openai.com'], attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: ['lead', 'implementer'] },
   ];
   raw.secrets.names.push({ id: 'openai-key', variable: 'OPENAI_API_KEY' });
+  raw.egressServe.missingOutputLimit.push({ role: 'openai-reader', anthropic: { kind: 'Refuse' }, openai: { kind: 'Refuse' } });
+  for (const entry of raw.egressServe.missingOutputLimit) if (entry.role === 'implementer') Object.assign(entry, { anthropic: { kind: 'Refuse' }, openai: { kind: 'Insert', tokens: insert } });
   for (const entry of raw.egress.budgets.perRole) if (entry.role === 'implementer') entry.budget = { ...entry.budget, spend };
   raw.hooks = hooks;
   const file = join(directory, 'config.json');
@@ -255,4 +260,44 @@ test('29.4: it listens on a loopback address only, and does not start without it
   const short = spawnSync(process.execPath, line('127.0.0.1:0', 'SHORT'), { cwd: root, env: { ...ENV, SHORT: 'abc' }, encoding: 'utf8', timeout: 60_000 });
   assert.equal(short.status, 1);
   assert.match(short.stderr, /at least 32 characters/);
+});
+
+test('29.3, I5: a call that sets no output limit is given the role\'s configured one and recorded in the ledger, and a limit no model of the vendor allows refuses the configuration', async () => {
+  const directory = tempDirectory('egress-serve-limit');
+  const usage = join(directory, 'usage');
+  const proxy = await serve(config(directory, 50_000_000), usage);
+  try {
+    // As Codex CLI calls it: the Responses API with no max_output_tokens.
+    const openai = await fetch(`${proxy.base}/openai/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ model: 'gpt-test', stream: true, input: 'hi' }),
+    });
+    assert.equal(openai.status, 200);
+    assert.match(await openai.text(), /response\.completed/);
+    // The Anthropic route says Refuse for this role.
+    const anthropic = await fetch(`${proxy.base}/anthropic/v1/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', 'x-api-key': TOKEN },
+      body: JSON.stringify({ model: 'claude-opus-5-5', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(anthropic.status, 400);
+    assert.match(((await anthropic.json()) as { error: { message: string } }).error.message, /"max_tokens" is required here/);
+  } finally {
+    await proxy.stop();
+  }
+  const entries = ledger(usage);
+  assert.deepEqual(
+    entries.filter((entry) => entry['kind'] === 'Call' || entry['kind'] === 'OutputLimitInserted').map((entry) => [entry['kind'], entry['field'], entry['tokens']]),
+    [
+      ['Call', undefined, undefined],
+      ['OutputLimitInserted', 'max_output_tokens', 8000],
+    ],
+  );
+
+  // The example's models write at most 16000 tokens.
+  const over = config(directory, 50_000_000, [], 16001);
+  const refused = spawnSync(process.execPath, [CLI, 'egress', 'serve', '--config', over, '--role', 'implementer', '--dir', join(directory, 'over'), '--listen', '127.0.0.1:0', '--token-env', 'EDGE_TOKEN', '--max-request-bytes', '1000', '--max-concurrent', '1'], { cwd: root, env: ENV, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /egressServe\.missingOutputLimit: role "implementer", openai: 16001 tokens is over the output limit of model "gpt-test" \(16000\)/);
 });
