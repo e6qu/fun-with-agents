@@ -423,6 +423,7 @@ the agent uses one.
 | D55 | One observability design for logs, metrics and traces in the OpenTelemetry data model, written locally as OTLP JSON lines by a small encoder of our own. Telemetry sends nothing over the network. | A signal sent over the network would be a second way out next to the egress proxy (D42). The OpenTelemetry SDK is large and opens its own connections; files can be shipped on by a collector. |
 | D56 | A project on the user's machine reaches the sandbox only by copying, on the user's command, and changes come back as a patch or are applied by the CLI. | The agent never touches the host (D2, section 11). The copy and the patch are where the user decides what goes in and what comes out. |
 | D57 | The web UI has its own small design system: tokens and components in plain TypeScript and DOM, no UI framework, shown in Storybook's HTML renderer. | A UI framework is a non-goal (section 1); tokens give both themes and contrast from one place, and Storybook documents the components without becoming a dependency of the UI. |
+| D58 | The user's terminals (32.5) run the session's sandbox shell in the main agent's working tree, as a program of the root role with no tools, under the program limits. Their commands and outcomes are kept in a log of their own, as the user's, and are never in a model's context. | The owner's request (2026-12-03): the coding environment must be usable, not crippled. Running in the realm keeps every boundary: no shell on the host, no network, the same protected paths. Keeping the runs out of the context keeps the agent's input to what the user sends it, and the agent can neither read nor drive a terminal. |
 
 ## 5. Architecture
 
@@ -2325,8 +2326,8 @@ files as a tree. Bug records and pull requests link back to the conversations th
 - **The terminal is a view** of the conversation's program runs, from its events: what
   ran, the output, and whether it exited with 0 (any other ending is in the output's
   first line, as the model was shown it). A run's output is logged once, when it ends. A
-  user cannot run a command through the client: the core's messages (8.2) have none for
-  it; the user asks the agent.
+  user cannot run a command through the agent: the core's messages (8.2) have none for
+  it. The user's own commands run in the terminals of 32.5, beside this view.
 - **The web client is the repository's own source.** The server sends the client's
   modules, and the pure packages they import, with types removed and nothing else
   changed, so the browser parses events with the codecs the server encoded them with.
@@ -4386,3 +4387,71 @@ As built, in `packages/ui/site` (`@fwa/site`):
   with `actions/deploy-pages`, with only `contents: read`, `pages: write` and
   `id-token: write`, one deployment at a time. The `a11y` job of `ci.yml` builds the
   site on every push and pull request without deploying it.
+
+### 32.5 Terminals (D58)
+
+The Terminal view has tabs. The first is always **Agent runs**, the view of 21.4. A
+**New terminal** button adds a terminal the user types into; each can be renamed and
+closed, and the tab list follows the APG tabs pattern (32.1).
+
+- **The shell.** A terminal runs the session's sandbox shell (7.4): the same command
+  language and WASI tools as the agent's `shell` tool, in the realm, never on the
+  host. It is line-oriented, not a PTY: a prompt, the command, then its output when it
+  ends. Up and Down step through the terminal's history, and Ctrl+C stops the running
+  command. A program that needs a real terminal (an editor, a pager, a prompt that
+  reads the keyboard) is not supported: standard input is empty, and the tab says so.
+- **Who the user is to the sandbox.** A user's command is a program of the session,
+  like the agent's, with the root role's program access and no tools: every tool call
+  from it is refused, so it has no network and egress never sees it. It runs under
+  the program limits (`processLimits`: time, memory, output), as the agent's runs do.
+- **Which files.** The main agent's working tree: the layer the main agent works in
+  now (in a named sandbox, the session's tree, 28), starting in `workingDirectory`.
+  The user sees the agent's files, and the agent sees the user's changes. They are in
+  the layer like the agent's own: in the turn's diff, in `fwa diff`, and undone by a
+  rewind past them.
+- **Protected paths.** The user's shell may not write protected paths. It has the root
+  role's program access, which the realm enforces: the read-only mounts (`/self`,
+  `/tools`), the roles' protected zones and the project's read-only paths (30.1) are
+  read-only to it, as to the agent. The token holder is a client of the server, not
+  the owner at their own machine, and an exported patch must not carry protected
+  edits from anyone in the sandbox. The owner changes those files outside it.
+- **Each tab's state.** A tab keeps its directory and its variables. They are set
+  before each command and read back after it, behind a marker the server makes afresh
+  for each run; `exit`, a limit or a stop keeps what the tab had before. `HOME` stays
+  the directory the tab started in.
+- **Stopping.** Ctrl+C asks the realm to kill the run. One that waits its turn ends
+  before it starts. The shell runs synchronously and cannot hear a kill, so one that
+  runs and has not ended after `processKillGraceMs` is ended by ending the realm, as
+  the hard limit does (7.1). This holds for every kill, the agent's included. Other
+  programs waiting in the realm fail then, as at a hard limit; in a named sandbox,
+  those of the other sessions too.
+- **Alongside the agent.** The realm runs one program at a time, so a user's command
+  and the agent's runs take turns. Whoever writes a file last wins in the layer. The
+  agent's read-before-write check (PJ5) refuses an agent's write to a file the user
+  changed after the agent read it, with `ChangedSinceRead`, so the agent reads it
+  again; the user's shell has no such check. A command asked for while the agent's
+  layer is sealed or moved (a snapshot, a rewind, an import) may fail with the error
+  of a sealed layer; the user runs it again.
+- **The record.** Every terminal and run is in a log of its own, `terminals`, in the
+  session's store, which belongs to no agent. It holds each terminal opened, renamed
+  and closed, each command before it runs and each end with its output, directory and
+  variables, all marked as the user's. A reload folds this log, so each terminal's
+  history comes back. On restart, a run with no end is ended as lost.
+- **What the agent sees: nothing of it.** The runs are not in any model's context (a
+  decision, D58): the agent's input stays what the user sends it, and running a
+  command is not a message. The log is no conversation, so no `self` tool reads it
+  (21.5), and no signal carries a command or its output, since an agent reads the
+  signals through `self_traces` and `self_metrics`. The agent sees only the files the
+  commands change. Sending a run to the agent is not built.
+- **Containment.** Nothing the agent can do starts, types into or reads a terminal:
+  the calls need the client token, which never reaches the sandbox or a model, and no
+  tool or program reaches them. The other way round, D15 holds: a command can run what
+  the agent wrote, and that runs in the realm, contained, as the agent's own runs do.
+- **Setting.** `userShell`, `on` or `off`, is required and has no default. When it is
+  off, or the host cannot run programs, the session answers with the reason, and the
+  New terminal button is disabled with that reason beside it.
+- **Protocol.** One call, `Terminal`, carries a `TerminalRequest`: `Log` (the shell's
+  availability and a page of the log), `Open`, `Rename`, `Close`, `Run` (answered once
+  the command is recorded), `Wait` (answered when that run ends) and `Stop`. Over HTTP
+  it is `POST /v3/terminal`, with the same token as every call. The client folds the
+  log in `ui-web/src/pure/terminals.ts`.
