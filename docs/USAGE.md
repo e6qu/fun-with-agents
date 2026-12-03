@@ -193,6 +193,14 @@ plain HTTP: put it behind TLS before listening anywhere but loopback. The sideba
 as a tree; each conversation has the Conversation, Details, Files, Terminal and Turns views, the
 session the Graph, Logs, Traces and Metrics views, each at `#c=<agent>&v=<view>`.
 
+**Terminals.** In the Terminal view, **New terminal** opens a tab beside **Agent runs** where you
+type commands for the sandbox's shell, the one the agent's `shell` tool uses: the same commands,
+files and limits, and no network. Each tab keeps its own directory and variables; Up and Down step
+through its history and Ctrl+C stops a command. It is not a real terminal, so an editor or a pager
+does not run. The agent never sees these commands, only the files they change. `"userShell": "off"`
+in the configuration turns terminals off, and the button then says why. The same tabs are in the
+browser host and the demo.
+
 **The browser host.** `fwa-browser serve` (`packages/hosts/host-browser/src/node/cli.ts`) builds and
 serves the agent's Worker and the sandbox's origin. The key is held by a relay (`fwa relay`, with
 `examples/config.browser-relay.json` and `examples/relay.json`) or in the page
