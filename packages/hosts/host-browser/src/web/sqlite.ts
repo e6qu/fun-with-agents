@@ -54,6 +54,23 @@ function databasePath(name: string): string {
 }
 
 /**
+ * Whether this Worker is being ended, and the attempt to open a pool under
+ * way, if one is. Each attempt first checks the platform by making a file
+ * at the root of the origin's private file system and removing it again
+ * (the VFS's own check). A Worker ended between the two leaves that file
+ * there for good, so a Worker is ended only once no attempt is under way
+ * (`closeSqlitePools`).
+ */
+let closing = false;
+let attempt: Promise<unknown> = Promise.resolve();
+
+/** Opens no pool from now on, and settles once the attempt under way, if any, has ended. It does not fail. */
+export async function closeSqlitePools(): Promise<void> {
+  closing = true;
+  await attempt.catch(() => undefined);
+}
+
+/**
  * Opens the pool. A Worker that was just ended, by a hard kill or a reload,
  * gives its files up a moment after it is gone, so this waits a bounded time
  * for them. A pool another live Worker holds is never had, and that is an
@@ -71,9 +88,14 @@ export async function openSqlitePool(options: SqlitePoolOptions): Promise<Sqlite
   // and never tried again. (The module's declaration leaves the second out.)
   const install = { name: options.name, directory: `/${options.name}`, initialCapacity: options.files, clearOnInit: false, preserveOnInitFailure: true, forceReinitIfPreviouslyFailed: true };
   for (;;) {
+    if (closing) throw new Error(`the database files of "${options.name}" are not opened: this Worker is being ended`);
     try {
-      const pool = await sqlite3.installOpfsSAHPoolVfs(install);
-      await pool.reserveMinimumCapacity(options.files);
+      const opening = sqlite3.installOpfsSAHPoolVfs(install).then(async (pool) => {
+        await pool.reserveMinimumCapacity(options.files);
+        return pool;
+      });
+      attempt = opening;
+      const pool = await opening;
       return {
         open: (name) => {
           const db = new pool.OpfsSAHPoolDb(databasePath(name));

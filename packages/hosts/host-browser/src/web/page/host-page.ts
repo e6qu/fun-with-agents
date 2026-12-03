@@ -32,6 +32,8 @@ const MAX_FAILED_STARTS = 3;
  * time the session opens is a loop like any other.
  */
 const STEADY_MS = 60_000;
+/** How long the agent's Worker is given to answer `Close` before it is ended all the same. */
+const CLOSE_WAIT_MS = 5_000;
 
 /** The sandbox origin of a static host: an opaque origin, which is how the browser writes one. */
 export const OPAQUE_ORIGIN = 'null';
@@ -90,8 +92,12 @@ export interface HostPageOptions {
 }
 
 export interface HostPage {
-  /** Ends the agent's Worker and its realm, and says why in the gate. */
-  readonly stop: (why: string) => void;
+  /**
+   * Ends the agent's Worker and its realm, and says why in the gate. The
+   * Worker is first asked to close (`Close`), so that it is not ended while
+   * it opens its database files; it settles once the Worker is ended.
+   */
+  readonly stop: (why: string) => Promise<void>;
   /** Starts the agent's Worker anew, as at the first start; it recovers the session from its log (K1). */
   readonly restart: () => void;
 }
@@ -204,6 +210,33 @@ export function startHostPage(options: HostPageOptions): HostPage {
     api.lost(why);
   }
 
+  /**
+   * Asks `running` to close, and settles when it answers, fails, or has not
+   * answered in CLOSE_WAIT_MS. Ended while it opens its database files, it
+   * could leave a file of SQLite's in the origin's storage (`sqlite.ts`).
+   */
+  function closeAgent(running: Worker): Promise<void> {
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        running.removeEventListener('message', heard);
+        running.removeEventListener('error', done);
+        resolve();
+      };
+      const heard = (event: MessageEvent<unknown>): void => {
+        const parsed = typeof event.data === 'string' ? parseJson(fromAgent, event.data) : undefined;
+        if (parsed !== undefined && parsed.ok && parsed.value.kind === 'Closed') done();
+      };
+      const timer = setTimeout(() => {
+        console.warn(`[agent] did not answer Close in ${CLOSE_WAIT_MS / 1000} seconds, and is ended all the same`);
+        done();
+      }, CLOSE_WAIT_MS);
+      running.addEventListener('message', heard);
+      running.addEventListener('error', done);
+      running.postMessage(toAgent.encode({ kind: 'Close' }));
+    });
+  }
+
   function startAgent(): void {
     // A classic script, not a module: see `ScriptKind` in the build.
     const started = new Worker(options.agentScript, { name: 'agent' });
@@ -258,13 +291,23 @@ export function startHostPage(options: HostPageOptions): HostPage {
         case 'Diagnostic':
           console.warn(`[agent] ${from.text}`);
           return;
+        case 'Closed':
+          // Heard by `closeAgent`, which asked for it.
+          return;
       }
     });
   }
 
   startAgent();
   return {
-    stop: (why) => {
+    stop: async (why) => {
+      const running = worker;
+      // From here the Worker is told nothing more and is not started again, whatever it does.
+      worker = undefined;
+      if (running !== undefined) {
+        await closeAgent(running);
+        running.terminate();
+      }
       end(why);
       showGate(paragraph(why, 'status'));
     },

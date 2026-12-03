@@ -336,7 +336,8 @@ async function clearStored(): Promise<void> {
   await starting;
   const ended = running;
   running = undefined;
-  ended?.host.stop('Deleting what this demo stored in this browser.');
+  // The agent is ended once it has closed: one ended while it opens its database could leave a file behind.
+  await ended?.host.stop('Deleting what this demo stored in this browser.');
   // The last save is let finish, so that nothing is written after the removal.
   await ended?.keeper.close();
   sayStored('');

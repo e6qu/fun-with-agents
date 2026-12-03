@@ -91,7 +91,7 @@ const host = startHostPage({
  * the session from its log (K1).
  */
 async function forgetSecrets(): Promise<void> {
-  host.stop('Forgetting the stored keys.');
+  await host.stop('Forgetting the stored keys.');
   try {
     await (await navigator.storage.getDirectory()).removeEntry(SECRETS_DIRECTORY, { recursive: true });
   } catch (cause) {

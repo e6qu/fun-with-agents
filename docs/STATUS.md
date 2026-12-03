@@ -819,6 +819,10 @@ four-core machine. No budget is exceeded.
 - **"Clear stored data" removes only the demo's entries**, since Pages shares the origin: the
   `fwa-demo` database, `fwa-demo.*` keys, `fwa-agent/`, the two key files, and `fwa-secrets/` if
   then empty. `fwa.theme` stays. The button is shown only while one of them holds something.
+- **The page ends the agent's Worker only after it answers `Close`** (or after 5 s). Each try at
+  opening the SQLite pool makes `.opfs-sahpool-sync-check-*` at the origin's root and removes it;
+  a Worker ended between the two left it there for good. Clear does this, and so did the tests,
+  which clear a session the demo had just continued. A reload or a closed tab can still leave one.
 - **The demo's key**: the `Secrets` message says `Memory` or `Device`; the served host always says
   `Device`.
 - **The demo's realm is not a secure context**, so Pyodide's files are checked with the core's

@@ -24,7 +24,7 @@ import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPat
 import type { FromAgent, REALM_INIT_BINARIES, RealmInit, ToAgent } from '../messages/messages.ts';
 import { serveClient } from './client-serve.ts';
 import { RELAY_TOKEN_NAME, appOriginSecrets, readSecret, writeSecret } from './secrets.ts';
-import { factStore, openSqlitePool, storeConnection } from './sqlite.ts';
+import { closeSqlitePools, factStore, openSqlitePool, storeConnection } from './sqlite.ts';
 import { messageChannel, workerScope } from './worker-api.ts';
 import type { Port, PortMessage } from './worker-api.ts';
 
@@ -389,6 +389,11 @@ export function startAgent(options: AgentOptions): void {
     const parsed = typeof event.data === 'string' ? parseJson(toAgent, event.data) : undefined;
     if (parsed === undefined || !parsed.ok) {
       post({ kind: 'Diagnostic', text: 'the page sent a message that does not parse' });
+      return;
+    }
+    // The page ends this Worker once it has answered, which is when no database file is being opened.
+    if (parsed.value.kind === 'Close') {
+      void closeSqlitePools().then(() => post({ kind: 'Closed' }));
       return;
     }
     if (inbox.deliver(parsed.value, event.ports)) return;
