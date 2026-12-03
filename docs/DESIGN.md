@@ -921,17 +921,19 @@ ships (D5). It is on only when configuration turns it on (T8); a role that lists
   `help`. Each is a familiar subset of its POSIX namesake. An option a command does
   not have is an error, never ignored. Regular expressions are JavaScript's.
 - **Tools:** a command name is looked up among the built-in commands first, then in
-  the table of WASI tools the host gave the realm when it started. There is no
-  `PATH`, and nothing in the workspace is run by name: a file the agent wrote is data,
-  whatever it is called and whatever it contains. The table is fixed by the build:
-  each binary is built from pinned source by a recipe in the repository, committed
-  with its hash (S8), named in the build's manifest (section 16), and checked against
-  its hash when the realm starts; a binary that does not match stops the realm from
-  starting. The agent cannot add to the table. v1 ships `awk` and `sqlite3`. A tool
-  gets the command's arguments, the shell's variables with `PWD` as its environment, the
-  command's standard input, and the two output streams, so it takes its place in a
-  pipeline or under a redirection like a built-in command. It runs to its end before
-  the shell goes on. `which`, `type` and `help` name the tools.
+  the table of WASI tools the host gave the realm when it started.
+  - There is no `PATH`, and nothing in the workspace is run by name: a file the agent
+    wrote is data, whatever it is called and whatever it contains.
+  - The table is fixed by the build: each binary is built from pinned source by a
+    recipe in the repository, committed with its hash (S8), named in the build's
+    manifest (section 16), and checked against its hash when the realm starts; a
+    binary that does not match stops the realm from starting. The agent cannot add to
+    the table. v1 ships `awk` and `sqlite3`.
+  - A tool gets the command's arguments, the shell's variables with `PWD` as its
+    environment, the command's standard input, and the two output streams, so it
+    takes its place in a pipeline or under a redirection like a built-in command. It
+    runs to its end before the shell goes on.
+  - `which`, `type` and `help` name the tools.
 - **A tool without the shell:** the `run_command` tool runs one WASI tool as a program
   of its own (`Program` kind `Wasi`: tool name, arguments, standard input). Each
   argument reaches the tool as given, so an awk program or an SQL statement needs no
@@ -2980,15 +2982,19 @@ ask for.
     neither asked twice nor skipped.
   - A tool call is not run again after a kill (23.2); its verdicts stay in the log
     with the outcome unknown.
-- **Exempt, and why.** Requests made as the session's own roles, which no agent runs
-  as and whose destination the configuration fixes: filing a record (X6), the
-  repository role's requests for a proposal and the evaluation it asks for (17.3),
-  and a question to the decision service (DM3, which also guarantees that role sends
-  that one request and nothing else; it is asked while a hook or a judged check runs,
-  and a hook's own question is not put to hooks). Fetching an MCP server's tool list
-  when the session opens is exempt because no agent exists yet. Everything else that
-  leaves through the proxy for an agent passes the hooks, model calls included: a
-  deployer whose egress hook should not judge model calls filters it by host.
+- **Exempt, and why.**
+  - Requests made as the session's own roles, which no agent runs as and whose
+    destination the configuration fixes: filing a record (X6), the repository role's
+    requests for a proposal and the evaluation it asks for (17.3), and a question to
+    the decision service (DM3, which also guarantees that role sends that one request
+    and nothing else; it is asked while a hook or a judged check runs, and a hook's
+    own question is not put to hooks).
+  - Fetching an MCP server's tool list when the session opens, because no agent
+    exists yet.
+
+  Everything else that leaves through the proxy for an agent passes the hooks, model
+  calls included: a deployer whose egress hook should not judge model calls filters it
+  by host.
 - **Decision hooks** do not attach at `BeforeEgress` or `AfterEgress` (27.4), here or
   for `web_fetch`: configuration refuses one there. A program hook at these points
   can only deny before a request and add context after it, as everywhere.
@@ -3617,14 +3623,16 @@ proxy for another agent's model calls, built on the same egress proxy as a sessi
   redacted of every secret as it streams back. Errors come back in the vendor's own
   shape, so the other agent's SDK reports them.
 - A call must name a model the configuration prices and must set `max_tokens` or
-  `max_output_tokens`. Usage is read from the answer as it passes, from the streamed
-  events (Anthropic `message_start` and `message_delta`; OpenAI `response.completed`,
-  `response.incomplete` and `response.failed`) or the JSON body, and priced as the
-  provider adapters price it. When it cannot be read (a stream cut short, a body that
-  does not parse), the call is charged its upper bound: the request's bytes at the
-  dearest input price plus the output limit at the output price. A refused call or a
-  non-2xx answer is not charged. Only tokens are counted: a vendor-side tool billed per
-  use is not.
+  `max_output_tokens`.
+  - Usage is read from the answer as it passes, from the streamed events (Anthropic
+    `message_start` and `message_delta`; OpenAI `response.completed`,
+    `response.incomplete` and `response.failed`) or the JSON body, and priced as the
+    provider adapters price it.
+  - When it cannot be read (a stream cut short, a body that does not parse), the call
+    is charged its upper bound: the request's bytes at the dearest input price plus
+    the output limit at the output price.
+  - A refused call or a non-2xx answer is not charged. Only tokens are counted: a
+    vendor-side tool billed per use is not.
 - Each call, what was sent, each hook's verdict and what was spent go to
   `<dir>/egress-ledger.jsonl`, one line at a time, each synced to disk before the next
   step. A restart reads it back and continues the budgets from it; a call that was sent
@@ -3764,14 +3772,18 @@ reasons are left out rather than guessed.
 **`fwa export --pi-session <file>`** writes the main agent's conversation as a pi
 session file, version 3: the header (`type: "session"`, a UUID made from the session's
 directory, the time of the first event, and the directory the command runs in as
-`cwd`), then one entry per line, each the child of the one before. A user message is
-a `user` message; an assistant message an `assistant` message with `text` and
-`toolCall` blocks, its usage and cost and pi's stop reason; a tool result a
-`toolResult`; and a switch of model a `model_change`. Images, reasoning blocks, the
-tool calls the agent makes for itself, and the summaries made for compaction or a
-switch are left out. Entry ids are the log's sequence numbers in hex, so the same
-session exports to the same file. It is one way: nothing reads a pi session into an
-fwa session.
+`cwd`), then one entry per line, each the child of the one before.
+
+| In the log | In the pi file |
+|---|---|
+| A user message | A `user` message |
+| An assistant message | An `assistant` message with `text` and `toolCall` blocks, its usage and cost and pi's stop reason |
+| A tool result | A `toolResult` |
+| A switch of model | A `model_change` |
+| Images, reasoning blocks, the tool calls the agent makes for itself, the summaries made for compaction or a switch | Left out |
+
+Entry ids are the log's sequence numbers in hex, so the same session exports to the
+same file. It is one way: nothing reads a pi session into an fwa session.
 
 **Observability.** Each interface writes the signals of the `server` component (31),
 with `fwa.server.protocol` set to `rpc`, `pi` or `acp`: a `Server` span per request
@@ -3790,15 +3802,16 @@ signals.
 - `fwa import <dir> --dir <session>` copies a host directory into a new layer of the
   session's workspace, under the working directory. A session in a named sandbox
   (section 28) imports into the sandbox's shared working tree.
-- **What goes in.** Regular files only. `.gitignore` files are read as git reads them:
-  the one at the top and every nested one, each applying under its own directory and
-  after the ones above it, with negation, anchoring, directory-only rules and `**`.
-  `.git` is never copied. A symbolic link that leads out of the directory, or
-  nowhere, refuses the whole import and names it; one that stays inside is left out
-  and listed, as are sockets, devices and pipes. Every file is opened without
-  following links. The limits `project.import.maxFiles`, `maxFileBytes` and
-  `maxTotalBytes` are required configuration; going over one refuses the import and
-  names the setting. Executable bits are not carried.
+- **What goes in.** Regular files only.
+  - `.gitignore` files are read as git reads them: the one at the top and every
+    nested one, each applying under its own directory and after the ones above it,
+    with negation, anchoring, directory-only rules and `**`. `.git` is never copied.
+  - A symbolic link that leads out of the directory, or nowhere, refuses the whole
+    import and names it; one that stays inside is left out and listed, as are
+    sockets, devices and pipes. Every file is opened without following links.
+  - The limits `project.import.maxFiles`, `maxFileBytes` and `maxTotalBytes` are
+    required configuration; going over one refuses the import and names the setting.
+  - Executable bits are not carried.
 - **The record.** The scan lists each file with its size and sha256. The list is
   stored, and its own sha256 is the import's hash summary. The import is a
   `workspace_moved` event (`Imported`) on the main agent, with the source directory,
@@ -4498,9 +4511,8 @@ As built:
   - `signals-view.ts`: log rows filtered by level, component and correlation id;
     span trees with their timing; metric totals.
   - `view.ts`: the conversation fold adds judgments, reports, merges, the last reply
-    and how the agent stopped. It also covers the file operations it once refused
-    (Move, Snapshot, Rewind, DiffChild, MergeChild); before, a log holding one of
-    them could not be shown at all.
+    and how the agent stopped. It also covers the file operations Move, Snapshot,
+    Rewind, DiffChild and MergeChild.
 - **Layout.** A node's column is the length of the longest path to it, found by
   relaxation over the edges. Its row is its place among the nodes of that column,
   in the spec's order. There is no layout library, and the same events always give
@@ -4552,15 +4564,16 @@ As built:
   - A correlation id that names an agent opens it; the others filter the logs.
   - Where the host keeps its signals in memory only (`SignalSource` `Memory`, the
     browser host), the view says so and gives the reason.
-- **Loading.** The five new views are loaded the first time they are shown, by a
-  dynamic `import()`. The servers serve them as modules of their own. The browser
-  host's bundle holds them, but their modules are evaluated only on first use.
-- **Components.** The design system gained a breadcrumb, a combobox, a span
-  waterfall, a metric table and a usage meter. Each is its own module, with a
+- **Loading.** The Details, Turns, Logs, Traces and Metrics views are loaded the
+  first time they are shown, by a dynamic `import()`. The servers serve them as
+  modules of their own. The browser host's bundle holds them, but their modules are
+  evaluated only on first use.
+- **Components.** For these views the design system has a breadcrumb, a combobox, a
+  span waterfall, a metric table and a usage meter. Each is its own module, with a
   story in both themes, and each honours reduced motion and forced colours. A
-  tree's branch may now be `aria-selected`, as an agent with children is. While
-  the focus is outside a tree, its tab stop follows the selection, so Tab comes
-  back to the item that is shown.
+  tree's branch may be `aria-selected`, as an agent with children is. While the
+  focus is outside a tree, its tab stop follows the selection, so Tab comes back to
+  the item that is shown.
 - **Tests.** `test:a11y` runs axe on the details of an agent, a workflow and a node
   agent, and on the turns, a turn's diff, the logs, the traces and the metrics.
   Each runs in light and dark, and at 360 by 740. Keyboard tests cover:
