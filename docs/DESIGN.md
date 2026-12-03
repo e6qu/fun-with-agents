@@ -3357,8 +3357,10 @@ the directory `<sandboxes>/<name>`, mode 0700, with:
   listens. The system releases the lock when the process ends, however it ends.
 
 The realm's settings are fixed when the sandbox is made, from the configuration given
-then: the working directory, the largest file, the layer depth, the page cache, and the
-grace period before the hard kill (12: sandbox parameters). A session joins only a
+then: the working directory, the largest file, the layer depth, the page cache, the
+chunk sizes (6.2), and the grace period before the hard kill (12: sandbox parameters).
+A sandbox made before chunks were cut by content has no chunk sizes, and is refused
+with the advice to make it again. A session joins only a
 sandbox whose settings match its own configuration; otherwise it is refused, with each
 difference named. Every other setting is the session's own (28.5).
 
@@ -4266,23 +4268,29 @@ Decisions taken when it was built (2026-12-02):
   written. The core writes none (OB6): the session's shell turns its events and
   effects into signals.
 - **The files.** Each process writes `<role>-<pid>-<started ms>.logs.jsonl`,
-  `.traces.jsonl` and `.metrics.jsonl`. Each line is one OTLP/JSON export request
-  holding one signal: the resource names the process, the scope is `fwa.<component>`
-  with the build's commit as its version, times are nanoseconds as decimal text. A
-  line is appended whole with one write and no file is held open. The directory is
-  made with mode 0700 and the files with 0600. A relative `observability.directory`
-  is under the directory of what writes: the session's, the named sandbox's, the
-  relay configuration's, or the `--dir` of `fwa egress serve`. A reader skips a last line not yet ended and fails on any
-  other line that does not parse, naming the file and line.
+  `.traces.jsonl` and `.metrics.jsonl`.
+  - Each line is one OTLP/JSON export request holding one signal: the resource names
+    the process, the scope is `fwa.<component>` with the build's commit as its
+    version, times are nanoseconds as decimal text.
+  - A line is appended whole with one write and no file is held open.
+  - The directory is made with mode 0700 and the files with 0600.
+  - A relative `observability.directory` is under the directory of what writes: the
+    session's, the named sandbox's, the relay configuration's, or the `--dir` of `fwa
+    egress serve`.
+  - A reader skips a last line not yet ended and fails on any other line that does
+    not parse, naming the file and line.
 - **Rotation.** When an append takes a file past `observability.maxFileBytes`, the
   file is renamed to the next numbered file of its kind
   (`<role>-<pid>-<started ms>.logs.1.jsonl`, then `.2`) and the next signal begins a
-  new one. A rotated file holds whole lines, so it may pass the limit by the line that
-  took it past. Past `observability.maxFiles` numbered files of a kind, the process
-  deletes its oldest. Rotated names still end in `.jsonl`. A reader, and so `fwa
-  logs`, `traces` and `metrics`, reads each process's numbered files in number order
-  and then the one being written. A numbered file that appears while it reads means a
-  rotation moved lines under it: it reads again, and fails after eight tries in a row.
+  new one.
+  - A rotated file holds whole lines, so it may pass the limit by the line that took
+    it past. Rotated names still end in `.jsonl`.
+  - Past `observability.maxFiles` numbered files of a kind, the process deletes its
+    oldest.
+  - A reader, and so `fwa logs`, `traces` and `metrics`, reads each process's numbered
+    files in number order and then the one being written. A numbered file that
+    appears while it reads means a rotation moved lines under it: it reads again, and
+    fails after eight tries in a row.
 - **The configuration.** `observability` is required: the directory, the least log
   level of each of the twelve components, `on` or `off` for logs, traces and
   metrics, and the rotation's `maxFileBytes` and `maxFiles`, each at least 1. A level
@@ -4295,30 +4303,33 @@ Decisions taken when it was built (2026-12-02):
   turn continues the trace a client request carried; a child's and a workflow node's
   continue the span of the turn that spawned them, kept in the agent's stored spec so
   a restart does not cut the trace.
-- **Trace context across boundaries.** Each is additive and versioned. The client
-  protocol is version 3 (`/v3/`): a message may carry `trace`, a W3C traceparent, or
-  come with a `traceparent` header over HTTP, and the body's wins. A realm request
-  may carry the traceparent of the span it is made in; the realm writes no signals and
-  passes it on, and a named sandbox's process writes its run as a `Server` span in that
-  trace (sandbox protocol 2, which refuses version 1). A relay call may carry a
-  `traceparent` header, which the relay allows across origins (relay protocol 3), and
-  the relay's own spans continue it. A prompt template command (`POST /v3/commands`,
-  the channel's `Command`) carries `trace` as a message does, and its turn continues it.
+- **Trace context across boundaries.** Each is additive and versioned.
+  - The client protocol is version 3 (`/v3/`): a message may carry `trace`, a W3C
+    traceparent, or come with a `traceparent` header over HTTP, and the body's wins.
+    A prompt template command (`POST /v3/commands`, the channel's `Command`) carries
+    `trace` as a message does, and its turn continues it.
+  - A realm request may carry the traceparent of the span it is made in; the realm
+    writes no signals and passes it on, and a named sandbox's process writes its run
+    as a `Server` span in that trace (since sandbox protocol 2; the process refuses
+    any version but its own, now 3).
+  - A relay call may carry a `traceparent` header, which the relay allows across
+    origins (relay protocol 3), and the relay's own spans continue it.
 - **The interfaces of 29.5.** `fwa rpc`, its pi dialect and `fwa acp` write the
   `server` component's spans, counter, warnings and errors, as 29.5 says.
-- **The entry points of section 29.** `fwa mcp serve` writes each MCP request as a
-  `Server` span of the `server` component, named and attributed as the OpenTelemetry
-  conventions for MCP name it (`tools/call <tool>`, `mcp.method.name`,
-  `jsonrpc.request.id`); a request whose `_meta` holds a `traceparent` continues that
-  trace, and the turn a call runs in is inside the call's span. A malformed line is a
-  warning, without what it held. `fwa egress serve` writes its own files under its
-  `--dir`, redacted by its own proxy's secrets: each call a `chat <model>` `Server`
-  span of the `egress` component, in the trace of the caller's `traceparent` header,
-  with the call's id as its egress request id, its hops and hook runs inside it, and
-  its tokens and cost when it ends; a call refused before it is read is a warning and
-  a denial, and the proxy stopping is an error. A command hook's run (D52) is a
-  `hook <name>` span with the realm run's id, and its program run carries the span to
-  the realm as any other.
+- **The entry points of section 29.**
+  - `fwa mcp serve` writes each MCP request as a `Server` span of the `server`
+    component, named and attributed as the OpenTelemetry conventions for MCP name it
+    (`tools/call <tool>`, `mcp.method.name`, `jsonrpc.request.id`). A request whose
+    `_meta` holds a `traceparent` continues that trace, and the turn a call runs in is
+    inside the call's span. A malformed line is a warning, without what it held.
+  - `fwa egress serve` writes its own files under its `--dir`, redacted by its own
+    proxy's secrets. Each call is a `chat <model>` `Server` span of the `egress`
+    component, in the trace of the caller's `traceparent` header, with the call's id
+    as its egress request id, its hops and hook runs inside it, and its tokens and
+    cost when it ends. A call refused before it is read is a warning and a denial,
+    and the proxy stopping is an error.
+  - A command hook's run (D52) is a `hook <name>` span with the realm run's id, and
+    its program run carries the span to the realm as any other.
 - **Checkout and rewind (30.1, 30.4).** An import and a rewind each move the main
   agent's workspace, and each is an `import` or `rewind` span of the session with the
   files and bytes imported or the turn asked for. A refused or failed move ends its
@@ -4328,13 +4339,13 @@ Decisions taken when it was built (2026-12-02):
 - **Redaction.** Every signal the configuration keeps passes the redaction of the
   egress proxy that holds the process's secrets before it is written or shown: every
   text in it, which is the message, the names and values of the attributes, a span's
-  name and status, and a metric's name and unit. A process that holds no secret (a named sandbox, the
-  Cloudflare agent object) passes signals through unchanged; what reaches it was
-  redacted where the secrets are.
+  name and status, and a metric's name and unit. A process that holds no secret (a
+  named sandbox, the Cloudflare agent object) passes signals through unchanged; what
+  reaches it was redacted where the secrets are.
 - **Faults.** A core fault is logged once, as an error of the session. What a host
   reports is a log of the component it is about. The command line prints its own
-  output to the user; standard error shows warnings and
-  errors as lines, and with `--trace` every signal as a line of JSON.
+  output to the user; standard error shows warnings and errors as lines, and with
+  `--trace` every signal as a line of JSON.
 - **Hosts without files.** The browser host and the Cloudflare Workers write each
   signal to the console as a line of JSON with the same fields, and keep the last
   ones in memory for `self_traces` and `self_metrics`. The wasmtime guest does the
@@ -4344,12 +4355,15 @@ Decisions taken when it was built (2026-12-02):
   agent, component, level, times, and a limit from 1 to 10000) and return the
   signals as the flat JSON form, which is also what `--json` prints. The page's
   message protocol in the browser host has no such call yet.
-- **Metrics.** `gen_ai.client.token.usage` and `gen_ai.client.operation.duration`
-  (GenAI names), `fwa.cost`, `fwa.tool.calls` by `fwa.outcome`, `fwa.tool.duration`,
-  `fwa.realm.runs` and `fwa.realm.duration`, `fwa.egress.requests` and
-  `fwa.egress.denials`, `fwa.budget.used` and `fwa.budget.remaining`,
-  `fwa.mailbox.depth`, and `process.memory.usage`, sampled every ten seconds by a
-  long-running process.
+- **Metrics.**
+  - GenAI names: `gen_ai.client.token.usage`, `gen_ai.client.operation.duration`.
+  - Cost and tools: `fwa.cost`, `fwa.tool.calls` by `fwa.outcome`,
+    `fwa.tool.duration`.
+  - Realm: `fwa.realm.runs`, `fwa.realm.duration`.
+  - Egress and budgets: `fwa.egress.requests`, `fwa.egress.denials`,
+    `fwa.budget.used`, `fwa.budget.remaining`.
+  - `fwa.mailbox.depth`, and `process.memory.usage`, sampled every ten seconds by a
+    long-running process.
 - **The agent's view.** `self_traces` returns the session's last spans in the flat
   form, and `self_metrics` adds the session's metric totals, summed by name and
   attribute set, to the counters it already gave.
@@ -4394,11 +4408,13 @@ As built, in `packages/ui/design` (`@fwa/design`):
   tabs, the tree, the graph (a drawing whose boxes are buttons, and the links as
   a list), the dialog, the announcer (polite and assertive live regions), toasts,
   split panes, toolbars, data tables, form fields, code and diff blocks, and the
-  terminal. They import only one another, so the server sends them as it sends
-  the web client, with their types removed. None writes a `style` attribute,
-  which the pages' policies refuse; a computed size is set through the style
-  object. `keepFocus` and keyed redraws keep the focus on the same item when a
-  view is drawn again.
+  terminal.
+  - They import only one another, so the server sends them as it sends the web
+    client, with their types removed.
+  - None writes a `style` attribute, which the pages' policies refuse; a computed
+    size is set through the style object.
+  - `keepFocus` and keyed redraws keep the focus on the same item when a view is
+    drawn again.
 - **Storybook** (`@storybook/html-vite`, pinned, a development dependency only)
   has one story per component, with a toolbar that chooses light, dark or the
   system's theme. `pnpm run storybook:build` writes the static build to
