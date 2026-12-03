@@ -171,6 +171,8 @@ html, body { height: 100%; }
 .turns-diff h3:focus { outline: none; }
 .turns-diff h3:focus-visible { outline: var(--focus-width) solid var(--color-focus); }
 .signals-count { color: var(--color-text-muted); font-size: var(--font-size-sm); margin: 0 0 var(--space-3); }
+/* Breaks only where metricName() allows, after a dot. */
+.metric-name { overflow-wrap: normal; }
 .correlations { display: inline-flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
 /* Each id a small chip: a button where it leads somewhere, a tag where it does not. */
 .correlations .fwa-button { min-height: var(--target-min); padding: 0 var(--space-2); border-radius: var(--radius-pill); font-size: var(--font-size-xs); }

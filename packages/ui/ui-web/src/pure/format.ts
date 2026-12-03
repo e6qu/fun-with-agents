@@ -83,8 +83,12 @@ export function formatQuantity(value: number, unit: string): string {
   }
   const counted = /^\{([^{}]+)\}$/.exec(unit);
   if (counted !== null) {
-    const noun = counted[1] ?? unit;
-    return `${formatDecimal(value, 3)} ${value === 1 ? noun : plural(noun)}`;
+    const noun = (counted[1] ?? unit).replaceAll('_', ' ');
+    // An annotation may name the count in the plural already, as the budget's `{tokens}` and
+    // `{model_turns}` do; it is not made plural a second time.
+    const many = /[^s]s$/.test(noun) ? noun : plural(noun);
+    const one = many === noun ? noun.slice(0, -1) : noun;
+    return `${formatDecimal(value, 3)} ${value === 1 ? one : many}`;
   }
   return `${formatDecimal(value, 3)} ${unit}`;
 }

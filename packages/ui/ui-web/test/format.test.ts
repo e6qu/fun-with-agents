@@ -41,6 +41,10 @@ test('32.1, UI7: a metric is shown in the words of its unit, not the unit\'s cod
   assert.equal(formatQuantity(1200, '{token}'), '1,200 tokens');
   assert.equal(formatQuantity(1, '{token}'), '1 token');
   assert.equal(formatQuantity(2, '{match}'), '2 matches');
+  assert.equal(formatQuantity(19_620, '{tokens}'), '19,620 tokens', 'a unit already plural is not made plural again');
+  assert.equal(formatQuantity(1, '{tokens}'), '1 token');
+  assert.equal(formatQuantity(491, '{model_turns}'), '491 model turns', 'underscores read as spaces');
+  assert.equal(formatQuantity(2, '{class}'), '2 classes');
   assert.equal(formatQuantity(15_300_000, 'By'), '15.3 MB');
   assert.equal(formatQuantity(12_300, '{microUSD}'), '$0.0123');
   assert.equal(formatQuantity(2_500_000, '{microUSD}'), '$2.50');

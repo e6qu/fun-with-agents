@@ -32,6 +32,19 @@ function clock(ms: number): string {
   return new Date(ms).toISOString().replace('T', ' ').replace('Z', ' UTC');
 }
 
+/**
+ * A metric's name, which may break only after a dot (`fwa.budget.` over `remaining`), never inside
+ * a word, so that the table keeps room for its chart without cutting a name into letters.
+ */
+function metricName(name: string): HTMLElement {
+  const code = el('code', { class: 'fwa-id metric-name' });
+  name.split('.').forEach((part, index) => {
+    if (index > 0) code.append('.', document.createElement('wbr'));
+    code.append(part);
+  });
+  return code;
+}
+
 export class SignalsView implements LazyView {
   private readonly context: ViewContext;
   private readonly kind: SignalsKind;
@@ -204,16 +217,17 @@ export class SignalsView implements LazyView {
     const rows = [...metricRows(this.signals)].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     if (rows.length === 0) return [el('p', { class: 'signals-count' }, 'No metric points.')];
     return [
-      el('p', { class: 'signals-count' }, `${rows.length} series. Where a metric has two or more series, a bar shows each against the largest of them; its number is in the row.`),
+      el('p', { class: 'signals-count' }, `${rows.length} series. Where a metric has two or more series in one unit, a bar shows each against the largest of them; its number is in the row.`),
       tableScroller(metricTable(
         'Metrics',
         [{ label: 'Kind' }, { label: 'Attributes' }, { label: 'Points', numeric: true }, { label: 'Value', numeric: true }],
         rows.map((row) => ({
           key: row.key,
-          name: el('code', { class: 'fwa-id' }, row.name),
+          name: metricName(row.name),
           cells: [row.kind.toLowerCase(), row.attributes === '' ? 'none' : row.attributes, formatNumber(row.count), row.said],
           value: row.value,
-          group: row.name,
+          // Only series in one unit are drawn against each other: a budget's tokens, dollars and turns are not.
+          group: `${row.name} ${row.unit}`,
         })),
       ), 'Metrics'),
     ];
