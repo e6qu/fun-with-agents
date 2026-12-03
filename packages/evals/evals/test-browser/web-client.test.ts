@@ -429,6 +429,8 @@ test('21.4, A4: the web client says what failed and recovers: an unreachable ser
     wire.rewrite = (reply) => [reply];
     await page.click(main);
     await page.locator('#items .item.assistant', { hasText: 'Done.' }).waitFor({ timeout: WAIT_MS });
+    // The items can be drawn before the status's "Loading…" is cleared; the view must reach no status, not pass through it.
+    await page.waitForFunction(() => ((globalThis as unknown as InPage).document.querySelector('#status')?.textContent ?? '') === '', undefined, { timeout: WAIT_MS });
     assert.equal(await text(page, '#status'), '');
 
     assert.deepEqual(errors, []);
