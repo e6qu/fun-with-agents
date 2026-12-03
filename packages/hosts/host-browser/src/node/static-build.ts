@@ -97,6 +97,14 @@ export function demoConfig(appOrigin: string, model: Model): { readonly text: st
     if (!Array.isArray(rules)) throw new Error('the example configuration has no egress rules');
     config['egress'] = { ...egress, rules: rules.filter((rule: unknown) => typeof rule === 'object' && rule !== null && Reflect.get(rule, 'id') !== 'model'), bindings: [] };
     config['secrets'] = { ...secrets, names: [] };
+    // No model route is open, so no role's call is served on one: every route refuses a call with no output limit.
+    config['egressServe'] = {
+      missingOutputLimit: roles.map((role: unknown) => {
+        const name: unknown = typeof role === 'object' && role !== null ? Reflect.get(role, 'name') : undefined;
+        if (typeof name !== 'string') throw new Error('the example configuration has a role with no name');
+        return { role: name, anthropic: { kind: 'Refuse' }, openai: { kind: 'Refuse' } };
+      }),
+    };
   }
   const text = JSON.stringify(config, null, 2);
   // Checked as the agent will check it, so a configuration that does not open is never published.
