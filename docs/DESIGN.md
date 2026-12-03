@@ -1981,8 +1981,8 @@ improve the agent itself.
 
 ### 19.1 Domain types (principle 5)
 
-- **States are discriminated unions,** one variant per legal state, each carrying
-  exactly the data that state has. Examples:
+- **States are discriminated unions,** one variant per legal state, each carrying exactly
+  that state's data. Examples:
   - Agent: `Idle`, `AwaitingModel`, `AwaitingTools` (with a non-empty set of pending
     calls), `Compacting`, `Stopped` (with a reason: `Completed`, `UserStopped`,
     `Cancelled`, `LimitReached`, `LoopDetected`, `HookFailed`, `CoreFault` or
@@ -1991,19 +1991,19 @@ improve the agent itself.
   - Process end: `Exited`, `LimitExceeded` (naming the limit), `Killed`.
 - **Every identifier and refined value is a branded type:** `AgentId`, `EventId`,
   `LayerId`, `ExecutionId`, `IdempotencyKey`, `WorkspacePath` (absolute and
-  normalised), `Sha256`, `TokenCount`, `NonEmptyArray`. A branded value can be created
-  only by its parser or constructor function.
-- **Absence is a variant,** never `null` or `undefined` standing in for a state.
-  Modes are unions, never booleans.
+  normalised), `Sha256`, `TokenCount`, `NonEmptyArray`, created only by its parser or
+  constructor.
+- **Absence is a variant,** never `null` or `undefined` standing in for a state. Modes
+  are unions, never booleans.
 - **All data is read-only.**
-- **Matching is exhaustive.** Every match over a union ends in a `never` check, so
-  adding a variant breaks the build until every match handles it.
+- **Matching is exhaustive.** Every match over a union ends in a `never` check, so a new
+  variant breaks the build until every match handles it.
 - **Domain failures are returned as typed results,** not thrown. An exception in the
-  core means a bug and ends the session with a reported error.
+  core is a bug and ends the session with a reported error.
 - **Compiler settings:** `strict`, `noUncheckedIndexedAccess`,
   `exactOptionalPropertyTypes`.
-- **Banned by lint in the core packages:** `any`, type assertions, non-null
-  assertions, `object`, and index-signature records used as domain data.
+- **Banned by lint in the core packages:** `any`, type assertions, non-null assertions,
+  `object`, and index-signature records used as domain data.
 
 ### 19.2 Boundaries (principle 6)
 
@@ -2022,31 +2022,31 @@ Each place data enters has exactly one parser, producing one domain type:
 | Calls from code mode | That tool's input type |
 | Third-party tool schemas | `TypeShape` |
 
-- A parse failure is a typed error naming the path and what was expected. It is
-  written to the event log (principle 1).
-- `unknown` is permitted only as the input of a parser.
-- Functions take domain types, so they cannot be called with unparsed data, and
-  nothing after the boundary re-checks.
+- A parse failure is a typed error naming the path and what was expected, written to the
+  event log (principle 1).
+- `unknown` is permitted only as a parser's input.
+- Functions take domain types, so they cannot get unparsed data, and nothing after the
+  boundary re-checks.
 
 ### 19.3 JSON stays at the edge (principle 7)
 
-- **No generic JSON type:** no `JsonValue`, no `Record<string, unknown>`, no `any`,
-  in any package.
+- **No generic JSON type:** no `JsonValue`, no `Record<string, unknown>`, no `any`, in
+  any package.
 - **Codecs own the wire.** Each boundary has a codec with `parse` and `encode`. Wire
-  shapes are private to the codec module and are not exported.
-- **Types come first (D22).** The codec is checked against the hand-written domain
-  type. Nothing is derived the other way.
-- **Opaque payloads (D24).** Data the agent carries without interpreting it is a
-  branded value holding the original bytes and a media type: vendor reasoning content,
-  the arguments and results of third-party tools, file contents. The core can store,
-  forward and hash it, and cannot look inside.
+  shapes are private to the codec module.
+- **Types come first (D22).** The codec is checked against the hand-written domain type,
+  never the other way.
+- **Opaque payloads (D24).** Data the agent carries without interpreting it is a branded
+  value holding the original bytes and a media type: vendor reasoning content, the
+  arguments and results of third-party tools, file contents. The core can store, forward
+  and hash it, not look inside.
 - **JSON Schema is an output, not a type.** Vendor tool definitions and the
   self-manifest schemas are generated from codecs.
 - **Third-party tool schemas** arrive as JSON Schema text and are parsed into
-  `TypeShape`, a small closed union (string, number, integer, boolean, literal, list, fields,
-  union, unknown). Code-mode stubs are generated from `TypeShape`.
-- Codecs are pure functions. They live at the boundary, in `codec` and in each host
-  and provider package, never in the domain.
+  `TypeShape`, a small closed union (string, number, integer, boolean, literal, list,
+  fields, union, unknown), from which code-mode stubs are generated.
+- Codecs are pure functions at the boundary, in `codec` and in each host and provider
+  package, never in the domain.
 
 ## 20. Workflows
 
@@ -2055,12 +2055,12 @@ defined flow of data between them.
 
 ### 20.1 Definition
 
-The spawning agent calls `spawn_workflow` with a specification. It is parsed at the
-boundary into a `Workflow` value, which can only be constructed if the graph is valid
-(MA7). A specification contains:
+The spawning agent calls `spawn_workflow` with a specification, parsed at the boundary
+into a `Workflow` value that can only be constructed if the graph is valid (MA7). It
+contains:
 
-- **Nodes.** Each has an id, a role, a delegation brief (20.7), a workspace base
-  (D27), and a retry count for repeating the identical node on the same model.
+- **Nodes.** Each has an id, a role, a delegation brief (20.7), a workspace base (D27),
+  and a retry count for repeating the identical node on the same model.
 - **Edges.** Each connects one node's output to a named input of another node.
 - **Inputs.** Payloads supplied by the spawning agent to named node inputs.
 - **Results.** Which nodes' outputs are returned to the spawning agent.
@@ -2084,21 +2084,16 @@ flowchart LR
   summary -- "declared results" --> spawner
 ```
 
-An example. Each node is an ordinary subagent with its own log, context and layer;
-edges carry typed payloads; the two reviewers run at once, within the concurrency
-limit, and see the files of `change` because it is their workspace base.
-
 ### 20.2 Roles
 
-A role is a named definition: system instructions, permitted tools, tier and limits.
-The role catalogue is part of the deployment's configuration and of the sandbox
-parameters (L1), so no agent can add to it or alter it. The provider and model for a
-role come from configuration alone (MA16).
+A role is a named definition: system instructions, permitted tools, tier and limits. The
+role catalogue is part of the deployment's configuration and of the sandbox parameters
+(L1), so no agent can add to or alter it. A role's provider and model come from
+configuration alone (MA16).
 
-A workflow specification refers to catalogue roles by name. It may narrow one for a
-node, by removing tools or adding instructions, and can never add a tool, change the
-tier or choose a model. A role can never hold more policy grants than the spawning
-agent (MA3).
+A workflow specification names catalogue roles. It may narrow one for a node, by
+removing tools or adding instructions, and can never add a tool, change the tier or
+choose a model. A role never holds more policy grants than the spawning agent (MA3).
 
 ### 20.3 Execution
 
@@ -2119,49 +2114,46 @@ state:
 - A node becomes `Ready` when every upstream node has `Succeeded`.
 - Ready nodes start in id order up to the concurrency limit.
 - A node agent is an ordinary subagent: its own log, context, mailbox and layer.
-- When a node ends, the imperative shell parses its final message against the
-  declared output shape (MA9). The workflow actor receives the result as an opaque
-  payload marked as conforming, and delivers it along each outgoing edge.
-- When every node is in a final state, the workflow returns one result to the
-  spawning agent: the declared results, each node's final state, and the layer ids.
+- When a node ends, the imperative shell parses its final message against the declared
+  output shape (MA9). The workflow actor receives it as an opaque payload marked as
+  conforming, and delivers it along each outgoing edge.
+- When every node is final, the workflow returns one result to the spawning agent: the
+  declared results, each node's final state, and the layer ids.
 
 ### 20.4 Data on edges
 
-- Edge data is an opaque payload with a media type (D24). The workflow actor routes
-  it without looking inside.
-- Shapes are declared with `TypeShape`. The check happens once, when the producing
-  node finishes.
-- Files travel by layer: a node that names an upstream node as its workspace base
-  sees that node's files. Anything else is passed as a payload.
+- Edge data is an opaque payload with a media type (D24), routed without looking inside.
+- Shapes are declared with `TypeShape` and checked once, when the producing node
+  finishes.
+- Files travel by layer: a node whose workspace base is an upstream node sees that
+  node's files. Anything else is passed as a payload.
 
 ### 20.5 Limits and non-goals
 
-- The graph is static (D26): no conditions, loops or dynamic fan-out. The spawning
-  agent can read a workflow's result and spawn another.
-- Nodes cannot message each other outside the edges (MA8), and cannot message the
-  spawning agent except through their output.
+- The graph is static (D26): no conditions, loops or dynamic fan-out. The spawning agent
+  can read a workflow's result and spawn another.
+- Nodes cannot message each other outside the edges (MA8), nor the spawning agent
+  except through their output.
 - Nesting counts against the configured depth limit.
-- A workflow's budget is split explicitly among its nodes. The shares must not exceed
-  the workflow's own share.
+- A workflow's budget is split explicitly among its nodes, within its own share.
 
 ### 20.6 Built-in use
 
-The self-improvement proposal flow (18.3) and self-review (17.4) are defined as
-workflows in the catalogue: author, then parallel reviewers, then claims audit, then
-the submission gate.
+The self-improvement proposal flow (18.3) and self-review (17.4) are workflows in the
+catalogue: author, then parallel reviewers, then claims audit, then the submission gate.
 
 ### 20.7 Delegation (MA11 to MA16)
 
 - **Brief.** The only way to hand work to another agent. It contains:
   - the objective;
-  - curated context: the specific facts, files and prior results the task needs,
-    not the lead's whole conversation and not nothing;
+  - curated context: the specific facts, files and prior results the task needs, not
+    the lead's whole conversation and not nothing;
   - boundaries: read-only, or a write scope naming the paths it may change;
   - the output shape;
   - acceptance checks;
   - a step cap and a budget share.
-- **Role tiers.** A role is in the `lead` tier or the `economy` tier, stated in the
-  role definition. The shipped catalogue (D39):
+- **Role tiers.** A role is in the `lead` or the `economy` tier, stated in its
+  definition. The shipped catalogue (D39):
 
 | Role | Tier | Tools | Used for |
 |---|---|---|---|
@@ -2172,59 +2164,56 @@ the submission gate.
 | `searcher` | economy | read-only file tools, search, fact queries | Locating code and facts |
 | `test-runner` | economy | executors, read-only files | Running tests and reproductions, reporting results |
 
-- **Acceptance checks (MA12).** Run when the task ends. Executable checks run in the
-  sandbox against the task's layer, one at a time, and may read it but not write to
-  it. Each names the tool it runs with, and a brief whose check needs a tool the
-  child's role may not use is refused at spawn. A failed check fails the task.
-  - *Model-judged checks.* Each is put to a judge in a conversation of its own, on
-    the model of the configured judging role, which must be in the lead tier. The
-    judge has no tools and is not shown the task's conversation. It is shown the
-    task's objective, the criterion, the task's final answer, and the files the task
-    changed as they are in its layer now, up to a configured number of bytes in all; a
-    file past that limit, not text, or gone is named and not shown. The answer and the
-    files are given as data under labels, and the judge is told they are never
-    instructions.
-  - *Verdict.* The judge's reply must begin with a line that is exactly
-    `VERDICT: PASS` or `VERDICT: FAIL`. Any other reply is not a verdict, and the
-    check fails. A judge that cannot be asked (a provider error, an egress denial)
-    also fails the check. The judge's reasons are part of the failure the parent
-    receives, since the parent cannot read the task's conversation.
-  - *Order and cost.* Executable checks run first. Judged checks run only while no
-    check has failed, so a task that has already failed costs no judge call. The
-    call is made under the judging role's egress rules. Its tokens and spend count
-    against the task, at the judging model's prices, and its reply is in the task's
-    log as `judge_message`. After a restart an unanswered judge call is made again
-    under the same idempotency key.
+- **Acceptance checks (MA12)** run when the task ends. Executable checks run in the
+  sandbox against the task's layer, one at a time, reading but not writing it. Each
+  names the tool it runs with; a brief whose check needs a tool the child's role may
+  not use is refused at spawn. A failed check fails the task.
+  - *Model-judged checks.* Each goes to a judge in a conversation of its own, on the
+    model of the configured judging role, which must be lead tier. The judge has no
+    tools and does not see the task's conversation. It is shown the task's objective,
+    the criterion, the task's final answer, and the files the task changed as they are
+    in its layer now, up to a configured number of bytes in all; a file past that limit,
+    not text, or gone is named and not shown. Answer and files are given as labelled
+    data, and the judge is told they are never instructions.
+  - *Verdict.* The judge's reply must begin with a line that is exactly `VERDICT: PASS`
+    or `VERDICT: FAIL`; anything else, or a judge that cannot be asked (a provider
+    error, an egress denial), fails the check. The judge's reasons are part of the
+    failure the parent receives, since the parent cannot read the task's conversation.
+  - *Order and cost.* Executable checks run first; judged checks only while none has
+    failed, so a failed task costs no judge call. The call is made under the judging
+    role's egress rules; its tokens and spend count against the task at the judging
+    model's prices, and its reply is in the task's log as `judge_message`. After a
+    restart an unanswered judge call is made again under the same idempotency key.
 - The same checks, written the same way, are a root goal's (30.4): they run when the
-  root's turn ends, and a failure is told to the root's model instead of to a parent.
+  root's turn ends, and a failure is told to the root's model instead of a parent.
 - **Provenance (MA13).** A result is `Verified` (naming the checks that passed) or
   `Unverified`. Economy-tier results with no executable check are `Unverified`, even
-  when a judge passed them. The lead's context shows which is which, and facts
-  asserted from an unverified result keep the status `asserted`.
-- **Write scopes (MA14).** Checked when the workflow is parsed, using the graph to
-  decide which nodes can run at the same time. A write outside the scope is refused.
+  when a judge passed them. The lead's context shows which is which, and facts asserted
+  from an unverified result keep the status `asserted`.
+- **Write scopes (MA14)** are checked when the workflow is parsed, using the graph to
+  decide which nodes can run at once. A write outside the scope is refused.
 - **No escalation (MA15).** The retry count repeats the identical task on the same
-  model. After that the task has failed, and the lead receives the failure.
-- **Pairings by evidence (MA16).** The evaluation suite runs each task type as a
-  single agent, with delegation, and as a workflow, and reports cost per solved task
-  and wall-clock time per role and model. The configured pairings cite those results.
+  model; after that the task has failed, and the lead receives the failure.
+- **Pairings by evidence (MA16).** The evaluation suite runs each task type as a single
+  agent, with delegation, and as a workflow, and reports cost per solved task and
+  wall-clock time per role and model. The configured pairings cite those results.
 
 ## 21. Conversations and their dependencies
 
 ### 21.1 What a conversation is
 
 A conversation is one actor's event log, rendered: user messages, assistant messages,
-tool calls and results, code-mode runs with the calls made inside them, policy
-denials, egress requests, compaction summaries, mail sent and received, errors, and
-killed processes. A workflow actor's conversation is its record of node states.
+tool calls and results, code-mode runs with the calls made inside them, policy denials,
+egress requests, compaction summaries, mail sent and received, errors, and killed
+processes. A workflow actor's conversation is its record of node states.
 
-Vendor reasoning content is stored as an opaque payload (D24). Its codec yields either
-a displayable summary or `NotDisplayable`; the viewer shows which.
+Vendor reasoning content is stored as an opaque payload (D24). Its codec yields either a
+displayable summary or `NotDisplayable`; the viewer shows which.
 
 ### 21.2 Links
 
-Every link has a kind, a source conversation, a target conversation, and the id of
-the event that created it.
+Every link has a kind, a source conversation, a target conversation, and the id of the
+event that created it.
 
 | Kind | Meaning | Created by |
 |---|---|---|
@@ -2240,51 +2229,49 @@ the event that created it.
 
 ### 21.3 The directory actor (D28)
 
-- One per session. It is a pure state machine like every other actor.
-- When an actor's `step` returns an event that creates a conversation or a link, it
-  also returns an effect that records it in the directory. Both commit together (G3,
-  D17), so the record cannot be lost.
+- One per session, a pure state machine like every other actor.
+- When an actor's `step` returns an event that creates a conversation or a link, it also
+  returns an effect that records it in the directory. Both commit together (G3, D17), so
+  the record cannot be lost.
 - The directory holds identity and structure only: conversation ids, roles, states,
-  timestamps and links. It holds no conversation content.
+  timestamps and links, no content.
 
 ### 21.4 Viewing (G4)
 
 The client protocol provides, for a session: list conversations; read the graph; read
 any range of one conversation; follow one conversation, or the graph, live; read the
-files of an agent's workspace. The web UI shows the conversation list, the graph, and
-any conversation opened from either, with its program runs as a terminal and its
-agent's files as a tree. Bug records and pull requests link back to the conversations
-they cite.
+files of an agent's workspace. The web UI shows the conversation list, the graph, and any
+conversation opened from either, with its program runs as a terminal and its agent's
+files as a tree. Bug records and pull requests link back to the conversations they cite.
 
-- **One protocol, no transport in it.** The protocol's shapes and codecs are in
-  `codec` (`client`), version 3. A client that is given another version refuses it.
-  The service behind it is in `runtime` and is the same on every host. Version 2
-  added the workspace's files and the calls and replies of a message channel; version
-  3 added trace context and the reading of signals (31).
-- **A conversation is followed by sequence number.** The client names the first
-  event it does not have. It is sent every stored event from there, a `CaughtUp`
-  frame, and then each event as it is committed. Detaching is closing the stream;
-  reattaching is following again from the last event held (A4). Followed events are
-  read from the log, not taken from the notice that announced them, so a client sees
-  every event once and in order.
-- **The graph is a conversation.** The directory's own log is followed like any other;
-  the directory's rule, applied by the client, gives the graph. Each link names the
-  event that made it (D29), and the client can open that event's conversation.
-- **Streamed model text** is sent to followers as `Delta` frames. It is never stored;
-  the message that follows holds the whole text.
-- **A slow client is ended, not buffered for.** The number of frames that may wait
-  for one follower is a setting of the server. A follower further behind is ended
-  with the reason, and follows again from where it was.
-- **The sandbox.** `Session` (and `Welcome`) say which sandbox the session's programs
-  run in: its own, or a named one by name (section 28); the web client shows it beside
-  the build. The page is the server's own source (below), so a field can be added
-  within a version: a client and a server of different shapes do not meet.
-- **An agent's files, read-only.** A client lists one directory of the layer an
-  agent works in at that moment (at most 2000 entries, marked when there are more)
-  and reads a file in pieces of at most 64 KiB, with the file's size. The service
-  can make only these two requests of the workspace, so nothing a client asks
-  writes, and nothing is recorded in the agent's log. Nothing announces a change to
-  the files: a client reads again. A workflow and the directory have no workspace.
+- **One protocol, no transport in it.** The shapes and codecs are in `codec` (`client`),
+  version 3; a client given another version refuses it. The service behind it is in
+  `runtime`, the same on every host. Version 2 added the workspace's files and the calls
+  and replies of a message channel; version 3 added trace context and reading signals
+  (31).
+- **A conversation is followed by sequence number.** The client names the first event it
+  does not have and is sent every stored event from there, a `CaughtUp` frame, then each
+  event as it is committed. Detaching is closing the stream; reattaching is following
+  again from the last event held (A4). Followed events are read from the log, not from
+  the notice that announced them, so a client sees every event once and in order.
+- **The graph is a conversation.** The directory's own log is followed like any other,
+  and the client applies the directory's rule to get the graph. Each link names the
+  event that made it (D29), whose conversation the client can open.
+- **Streamed model text** goes to followers as `Delta` frames, never stored; the message
+  that follows holds the whole text.
+- **A slow client is ended, not buffered for.** The frames that may wait for one follower
+  are a server setting. A follower further behind is ended with the reason, and follows
+  again from where it was.
+- **The sandbox.** `Session` (and `Welcome`) name the sandbox the session's programs run
+  in: its own, or a named one (section 28); the web client shows it beside the build. The
+  page is the server's own source (below), so a field can be added within a version:
+  client and server shapes never differ.
+- **An agent's files, read-only.** A client lists one directory of the agent's current
+  layer (at most 2000 entries, marked when there are more) and reads a file in pieces of
+  at most 64 KiB, with its size. The service can make only these two requests of the
+  workspace, so nothing a client asks writes or is recorded in the agent's log. Nothing
+  announces a change; a client reads again. A workflow and the directory have no
+  workspace.
 - **Over HTTP** (version 3; the path names the protocol's version):
 
   | Method | Paths |
@@ -2293,77 +2280,69 @@ they cite.
   | `GET` and `POST` | `/v3/records`, `/v3/commands` |
   | `POST` | `/v3/messages`, `/v3/stop`, `/v3/signals` |
 
-  Every request carries a bearer token, compared by digest in constant time. There
-  are no cookies and no cross-origin headers. The server does not terminate TLS: off
-  the loopback interface it belongs behind something that does.
-- **Over a WebSocket** at `/v3/channel`, served beside the HTTP routes on Node and
-  Deno, each message is one call or one reply (`ChannelCall`, `ChannelReply`).
-  - The first message is `Hello` with the token, compared as over HTTP. Nothing else
-    is read before it; a client that does not send it within ten seconds is
-    disconnected; the token is never in the address, a subprotocol or a cookie.
+  Every request carries a bearer token, compared by digest in constant time. No cookies,
+  no cross-origin headers. The server does not terminate TLS: off loopback it belongs
+  behind something that does.
+- **Over a WebSocket** at `/v3/channel`, beside the HTTP routes on Node and Deno, each
+  message is one call or one reply (`ChannelCall`, `ChannelReply`).
+  - The first message is `Hello` with the token, compared as over HTTP; nothing else is
+    read before it, a client that does not send it within ten seconds is disconnected,
+    and the token is never in the address, a subprotocol or a cookie.
   - At most sixteen channels wait for their token at once; one more is closed at once
-    with 1013 (try again later). A channel admitted with the token no longer counts.
-  - CORS does not cover a WebSocket, so an upgrade that carries an `Origin` other than
-    the server's own is refused with 403 before the handshake.
-  - Every call carries an id the client chose; its answer, its refusal and, for a
-    follow, its frames and its end name that id. A follow has the semantics above:
-    frames are taken from the service only as fast as the socket takes them, and a
-    client too slow is ended with the reason and may follow again on the same
-    connection.
-  - The server sends no pings and closes no idle connection; it answers a ping, but
-    not while more than 64 KiB waits to be sent to that client.
-  - The framing (RFC 6455) is written here: no extension and no subprotocol, text
-    messages only, at most 1 MiB in at most 64 frames.
+    with 1013 (try again later). An admitted channel no longer counts.
+  - CORS does not cover a WebSocket, so an upgrade with an `Origin` other than the
+    server's own is refused with 403 before the handshake.
+  - Every call carries a client-chosen id, which its answer, refusal and, for a follow,
+    frames and end name. A follow behaves as above: frames are taken from the service
+    only as fast as the socket takes them, and a too-slow client is ended with the
+    reason and may follow again on the same connection.
+  - The server sends no pings and closes no idle connection; it answers a ping, but not
+    while more than 64 KiB waits to be sent to that client.
+  - The framing (RFC 6455) is written here: no extension, no subprotocol, text messages
+    only, at most 1 MiB in at most 64 frames.
 - **On Cloudflare** a session's socket is opened at
   `/sessions/<name>/connect?ticket=<ticket>`.
-  - The ticket is the HMAC-SHA256 of the session's name (after a fixed context
-    string) keyed with the client token, in base64url. The agent's Worker checks it,
-    with the platform's HMAC verification, before it names the session's Durable
-    Object. It refuses a request without a valid ticket with 401, one that is not an
-    upgrade with 426, and one from another origin with 403, and creates no object for
-    any of them.
-  - Why a ticket: of the two sound designs it is the simpler. A registry of sessions
-    would need a store the Worker reads on every connect and a way to add to it; the
-    ticket needs only the token, which every client already holds. A session is still
-    made by naming it, now only by a holder of the token. The ticket admits nothing by
-    itself: it is bound to one name, the token cannot be had from it, and the socket
-    still presents the token.
+  - The ticket is the HMAC-SHA256 of the session's name (after a fixed context string)
+    keyed with the client token, in base64url. The agent's Worker checks it with the
+    platform's HMAC verification before naming the session's Durable Object. It refuses
+    a request without a valid ticket with 401, a non-upgrade with 426 and another origin
+    with 403, creating no object for any of them.
+  - A ticket was chosen over a registry of sessions, which would need a store read on
+    every connect; the ticket needs only the token every client holds. It admits nothing
+    by itself: it is bound to one name, does not reveal the token, and the socket still
+    presents the token.
   - The agent object's WebSocket carries the browser host's encodings, under the same
-    rules: the first message is `Hello` with the token (the agent Worker's binding
-    `CLIENT_TOKEN`, compared by digest); a socket that sends anything else first is
-    closed with 1008; the session is not opened for a socket until it has presented
-    the token; an upgrade from another origin is refused with 403.
+    rules: first `Hello` with the token (the agent Worker's binding `CLIENT_TOKEN`,
+    compared by digest); anything else first closes the socket with 1008; the session is
+    not opened for a socket until it has presented the token; another origin's upgrade
+    is refused with 403.
   - Whether a socket presented the token, and when it was accepted, are in its
-    attachment, so they outlive the instance. A socket that has not presented the
-    token within ten seconds is closed with 1008 (by a timer of the instance or, if
-    the instance went, at the socket's next message or the next upgrade). At most
-    sixteen wait at once; the upgrade of one more is refused with 503.
-  - A binary message closes the socket with 1003, and a call that does not parse with
-    1008.
-- **The terminal is a view.** It shows the conversation's program runs from its
-  events: what was run, the output, and whether it exited with 0 (any other ending
-  is in the first line of the output, as the model was shown it). A run's output is
-  in the log once, when the run ends. A user cannot run a command through the
-  client: the core's messages (8.2) have none for it, and a user who wants one run
-  asks the agent.
+    attachment, so they outlive the instance. A socket without the token within ten
+    seconds is closed with 1008 (by an instance timer or, if the instance went, at its
+    next message or the next upgrade). At most sixteen wait at once; one more upgrade is
+    refused with 503.
+  - A binary message closes the socket with 1003, a call that does not parse with 1008.
+- **The terminal is a view** of the conversation's program runs, from its events: what
+  ran, the output, and whether it exited with 0 (any other ending is in the output's
+  first line, as the model was shown it). A run's output is logged once, when it ends. A
+  user cannot run a command through the client: the core's messages (8.2) have none for
+  it; the user asks the agent.
 - **The web client is the repository's own source.** The server sends the client's
-  modules, and the pure packages they import, with their types removed and nothing
-  else changed: the browser parses events with the codecs the server encoded them
-  with. The page a server sends uses the WebSocket for every call. What it shows is a
-  fold over the events of the open conversation, so a reloaded tab shows what the tab
-  before it showed (A3). The page's content security policy allows scripts and styles
-  from the server alone.
+  modules, and the pure packages they import, with types removed and nothing else
+  changed, so the browser parses events with the codecs the server encoded them with.
+  The page uses the WebSocket for every call. What it shows is a fold over the open
+  conversation's events, so a reloaded tab shows what the one before showed (A3). Its
+  content security policy allows scripts and styles from the server alone.
 
 ### 21.5 Access by agents (G7)
 
-An agent reads its own conversation through the `self` tools. Reading another
-conversation needs a policy rule. Reviewer agents are never granted the author's
-conversation (D20).
+An agent reads its own conversation through the `self` tools. Reading another needs a
+policy rule. Reviewer agents are never granted the author's conversation (D20).
 
 ### 21.6 Consistency check
 
-A pure function rebuilds the graph from the logs alone. The evaluation suite asserts
-that it equals the directory's graph after every multi-agent task.
+A pure function rebuilds the graph from the logs alone. The evaluation suite asserts that
+it equals the directory's graph after every multi-agent task.
 
 ## 22. Fact graph
 
@@ -2377,9 +2356,9 @@ A fact is a subject, a predicate and an object, plus:
 - **Asserted by:** agent, conversation and event.
 - **Origin:** `agent_observed`, `user_stated`, `derived_by_indexer` or
   `from_untrusted_content` (F10).
-- **Status:** `asserted`, `verified` (names the event that is the evidence), or
-  `retracted` (names the retracting event and the reason).
-- **Validity:** for code facts, the file content hash (D34). For other facts, the time
+- **Status:** `asserted`, `verified` (names the evidence event), or `retracted` (names
+  the retracting event and the reason).
+- **Validity:** for code facts, the file content hash (D34); for others, the time
   asserted and, if superseded, the superseding fact.
 
 ### 22.2 Nodes (F2)
@@ -2396,21 +2375,21 @@ A fact is a subject, a predicate and an object, plus:
 
 ### 22.3 Vocabulary (D30)
 
-- A predicate has a name, a description, the node kinds allowed as subject and as
-  object, and whether it is one-to-one or many.
-- The vocabulary is a file in the repository plus predicates registered at run time
-  with `facts.register`, which is an event.
-- Seed vocabulary: `part_of`, `depends_on`, `imports`, `defines`, `calls`,
-  `references`, `tests`, `supersedes`, `caused_by`, `blocks`, `decided_in`,
-  `relates_to`, `labelled`, `indexed_by`.
-- The predicates of the system graph (22.6) are reserved: they cannot be registered,
-  asserted or retracted.
-- Using an unregistered predicate, or one with the wrong node kinds, is a parse error
-  returned to the caller.
+- A predicate has a name, a description, the node kinds allowed as subject and object,
+  and whether it is one-to-one or many.
+- The vocabulary is a file in the repository plus predicates registered at run time with
+  `facts.register`, which is an event.
+- Seed vocabulary: `part_of`, `depends_on`, `imports`, `defines`, `calls`, `references`,
+  `tests`, `supersedes`, `caused_by`, `blocks`, `decided_in`, `relates_to`, `labelled`,
+  `indexed_by`.
+- The system graph's predicates (22.6) are reserved: they cannot be registered, asserted
+  or retracted.
+- An unregistered predicate, or one with the wrong node kinds, is a parse error returned
+  to the caller.
 
 ### 22.4 Tools
 
-All are ordinary effects and are callable from code mode.
+All are ordinary effects, callable from code mode.
 
 | Tool | Does |
 |---|---|
@@ -2425,54 +2404,50 @@ All are ordinary effects and are callable from code mode.
 | `facts.vocabulary`, `facts.register` | Reads and extends the vocabulary |
 | `facts.index` | Runs a code indexer over files |
 
-Queries have configured limits on patterns, depth and results. A query over a limit
-is an error, except results, which page.
+Queries have configured limits on patterns, depth and results. Over a limit is an error,
+except results, which page.
 
 ### 22.5 Mind-map view (F5)
 
-`facts.map` takes a root node, the predicates to follow and a depth, and returns a
-tree: each node once, with its label and the predicate that led to it. Agents get it
-as an outline; the web UI draws the same tree as a map. It is a view over the facts,
-not separate data.
+`facts.map` takes a root node, the predicates to follow and a depth, and returns a tree:
+each node once, with its label and the predicate that led to it. Agents get it as an
+outline; the web UI draws the same tree as a map. It is a view, not separate data.
 
 ### 22.6 As a context layer
 
 - **On demand.** Agents query facts instead of rereading files or transcripts.
-- **Configured injection (F7).** Named queries in configuration are run when context
-  is assembled, and their results are added in a fixed position after the stable
-  prefix.
-  - The queries run for every turn request, against the graph as it is at that
-    moment. A summary request and a judge's request are sent none.
-  - The results are the last thing in the request, after the whole conversation,
-    each as data labelled with the query's name. They are not part of the cached
-    prefix: on Claude the cache breakpoint is set on the last block before them, and
-    on OpenAI they are the last input.
-  - A query that fails (an unregistered predicate, for example) is shown as its
-    error in the place its rows would have been, as the query tool would report it.
-  - The results are not written to the agent's log. They are a view of the fact
-    store, which has its own record of every change.
-- **Across compaction and agents (F6).** A subagent or workflow node can return facts
-  as its output. Facts from an economy-tier role stay `asserted` until verified.
-- **System graph (F8).** Conversation links, workflow graphs, the self-manifest and
-  bug records are presented as read-only facts through the same tools. They are
-  computed from the logs and records they describe and are not stored again.
+- **Configured injection (F7).** Named queries in configuration run when context is
+  assembled, and their results are added in a fixed position after the stable prefix.
+  - They run for every turn request, against the graph at that moment. A summary request
+    and a judge's request get none.
+  - The results are the last thing in the request, after the whole conversation, each as
+    data labelled with the query's name, outside the cached prefix: on Claude the cache
+    breakpoint is on the last block before them, on OpenAI they are the last input.
+  - A failing query (an unregistered predicate, say) shows its error where its rows
+    would be, as the query tool would report it.
+  - The results are not written to the agent's log; the fact store has its own record of
+    every change.
+- **Across compaction and agents (F6).** A subagent or workflow node can return facts as
+  its output. Facts from an economy-tier role stay `asserted` until verified.
+- **System graph (F8).** Conversation links, workflow graphs, the self-manifest and bug
+  records appear as read-only facts through the same tools, computed from the logs and
+  records they describe and not stored again.
 
 ### 22.7 Code indexers (F9, D34, D35)
 
 - An indexer reads source files and emits facts: `defines`, `imports`, `calls`,
   `references`, `tests`, `part_of`.
-- v1: JavaScript and TypeScript through the TypeScript compiler running in QuickJS;
-  Python through Python's own parser running in Pyodide.
+- v1: JavaScript and TypeScript through the TypeScript compiler in QuickJS; Python
+  through Python's own parser in Pyodide.
 - Indexers run in the sandbox, so their output crosses the untrusted channel and is
-  parsed like any other input. Facts carry the origin `derived_by_indexer`, the
-  indexer's version, and the file content hash.
-- A file with new content has a new hash and is indexed again. Facts for the old hash
+  parsed like any input. Facts carry the origin `derived_by_indexer`, the indexer's
+  version, and the file content hash.
+- A file with new content has a new hash and is indexed again; facts for the old hash
   stay, attached to the old content.
-- `indexed_by` records which indexer version read which content. A file that the same
-  version has read is not read again.
-- An indexer run is a program: it has the caller's path rules for reading, may write
-  nothing, has no tools and no network, and ends at the process limits. The tool call
-  around it ends at the tool deadline.
+- `indexed_by` records which indexer version read which content; the same version does
+  not read it again.
+- An indexer run is a program: the caller's path rules for reading, no writes, no tools,
+  no network, and the process limits. The tool call around it ends at the tool deadline.
 
 ### 22.8 Storage and trust (D31, D32)
 
@@ -2480,29 +2455,28 @@ not separate data.
   indexed by subject, predicate and object. On Cloudflare it is a Durable Object.
 - Its log is the source; the tables are a projection rebuilt by folding.
 - An agent may read the project's facts. Writing needs a policy rule for its role.
-- Facts are data. Nothing in a fact is ever executed or treated as an instruction (O2).
-- Sending facts anywhere outside the machine applies X6.
+- Facts are data, never executed or treated as instructions (O2).
+- Sending facts outside the machine applies X6.
 
 ### 22.9 Evaluation
 
-The suite runs the same tasks with the fact graph on and off, and reports cost per
-solved task, tool calls, and resumption quality after compaction. Where it does not
-help, the configured injection for that task type is removed.
+The suite runs the same tasks with the fact graph on and off, and reports cost per solved
+task, tool calls, and resumption quality after compaction. Where it does not help, the
+configured injection for that task type is removed.
 
 As built:
 
-- The comparison is two arms of the evaluation suite (17.1): one leaves the
-  configuration as it is, the other removes the fact tools from every role.
-- The report gives, for each arm, over the tasks every arm of the comparison ran:
-  runs, solved runs, and money, tokens and tool calls per solved task, with the cost
-  of failed runs counted.
+- The comparison is two arms of the evaluation suite (17.1): the configuration as it is,
+  and the fact tools removed from every role.
+- The report gives, per arm, over the tasks every arm ran: runs, solved runs, and money,
+  tokens and tool calls per solved task, failed runs' cost included.
 - The same report compares a single agent, delegation and a workflow (MA16), as three
-  arms that differ in which spawning tools the roles have.
+  arms differing in which spawning tools the roles have.
 - No comparison has been made on a real model.
-- Resumption quality after compaction is not measured: the suite's one task that
-  crosses a compaction is graded on its outcome only.
-- Removing an injection where the graph does not help is a decision someone takes
-  from the report; nothing does it automatically.
+- Resumption quality after compaction is not measured: the suite's one task that crosses
+  a compaction is graded on its outcome only.
+- Removing an injection where the graph does not help is a decision someone takes from
+  the report; nothing does it automatically.
 
 ## 23. Crash-only
 
@@ -2625,55 +2599,54 @@ nothing that matches a merge (X7).
 In `relay` mode the relay is the egress proxy: every outbound request from the browser
 goes to it, and it applies the rules and attaches secrets.
 
-**The relay, as built.** `fwa relay` is a command of the Node host. It is started with
-the configuration file the browser host is served with, and reads the secrets from
-its own environment. It runs no session.
+**The relay, as built.** `fwa relay` is a command of the Node host, started with the
+configuration file the browser host is served with. It reads the secrets from its own
+environment and runs no session.
 
 - **Who may call.** A call must come from the app origin the configuration names and
   present the relay's token.
   - The origin is the `Origin` header, which a browser states and a page cannot set.
-    Cross-origin headers are given to that origin alone, so a page of any other site,
-    the sandbox origin included, cannot send the call.
+    Cross-origin headers go to that origin alone, so no other site's page, the sandbox
+    origin included, can send the call.
   - The token keeps out a caller that is not a browser and can state any origin. It is
-    a setting of the relay, at least 32 characters, read from an environment variable
-    and compared by digest.
-- **What is bounded.** The size of a call and the number of calls open at once are
-  settings of the relay. The rules, the bindings, the budgets, the redirect limit and
-  the response limit are the relay's own configuration. A call carries one request
-  and the session's usage so far, and nothing else: a call with a field the protocol
-  does not name is refused.
-- **Budgets.** The relay keeps nothing between calls. Each call states what the
-  session has used, from the agent's event log, and the relay holds its budgets
-  against that (E9). So the budgets bound a session of the agent as shipped. A caller
-  that holds the token and misstates its usage is bounded by the rules, the
-  per-request limits and the concurrency limit, not by the budgets. Keep the token as
-  a credential for "these rules with these keys".
-- **Records.** The relay returns the record of every hop it decided, sent or denied,
-  and the agent commits each as an `egress_request` event of its own log (E8).
-  - Before a hop goes upstream the relay says so, with the record it has if nothing
-    more is heard, and it reports the hop's response bytes as they arrive.
-  - When the agent abandons a response, or its connection to the relay ends, before
-    that hop's record has arrived, the agent records the hop itself, as sent, with
-    those bytes, so it is in the log and counts against the budgets (E9).
+    a relay setting of at least 32 characters, read from an environment variable and
+    compared by digest.
+- **What is bounded.** The size of a call and the calls open at once are relay
+  settings. The rules, bindings, budgets, redirect limit and response limit are the
+  relay's own configuration. A call carries one request and the session's usage so far,
+  nothing else: a field the protocol does not name is refused.
+- **Budgets.** The relay keeps nothing between calls. Each call states what the session
+  has used, from the agent's event log, and the relay holds its budgets against that
+  (E9). So the budgets bound a session of the agent as shipped. A token holder that
+  misstates its usage is bounded by the rules, the per-request limits and the
+  concurrency limit, not by the budgets. Keep the token as a credential for "these rules
+  with these keys".
+- **Records.** The relay returns the record of every hop it decided, sent or denied, and
+  the agent commits each as an `egress_request` event of its own log (E8).
+  - Before a hop goes upstream the relay says so, with the record that stands if nothing
+    more is heard, and reports the hop's response bytes as they arrive.
+  - If the agent abandons a response, or its connection to the relay ends, before that
+    hop's record arrives, the agent records the hop itself, as sent, with those bytes,
+    so it is in the log and counts against the budgets (E9).
   - The relay redacts responses before they leave it (E7).
 - **The token in the browser.** A person gives it once, in a form or in the address
-  fragment, which the page removes at once. It is kept in the app origin's private
-  files and presented with every call. It opens the relay and no upstream service.
-  A control on the page forgets it, and the keys of `local-key`: the agent's Worker is
-  started again and asks for them anew.
+  fragment, which the page removes at once. It is kept in the app origin's private files
+  and presented with every call. It opens the relay and no upstream service. A control
+  on the page forgets it and the `local-key` keys: the agent's Worker restarts and asks
+  for them anew.
 
-**`local-key`, as built.** The egress proxy runs in the agent's Worker. Each secret is
-a file in the app origin's private files, asked for once in the same way as the
-relay's token, and read by the proxy at each request. The sandbox origin has private
-files of its own and cannot name these. Three limits follow from running in a page:
+**`local-key`, as built.** The egress proxy runs in the agent's Worker. Each secret is a
+file in the app origin's private files, asked for once like the relay's token, and read
+by the proxy at each request. The sandbox origin has its own private files and cannot
+name these. Three limits follow from running in a page:
 
 - All script on the app origin can read the keys. `local-key` trusts the app origin's
   own code completely; the relay does not need to.
-- A browser does not show a page where a redirect leads, so the proxy cannot check a
-  redirect against the rules. A request that is redirected fails.
-- A destination must accept cross-origin requests from the app origin. Anthropic's
-  API does so only for a request that says it comes from a browser; the transport
-  adds that header.
+- A browser does not show a page where a redirect leads, so the proxy cannot check it
+  against the rules. A redirected request fails.
+- A destination must accept cross-origin requests from the app origin. Anthropic's API
+  does so only for a request that says it comes from a browser; the transport adds that
+  header.
 
 ### 24.5 Record and budgets (E8, E9)
 
@@ -2787,23 +2760,22 @@ result hash) and tests:
   (26.4). Hooks at "after" points can only `Allow` or `AddContext`.
 - **Order.** Hooks at a point run in declared order. The first `Deny` wins and the
   rest do not run.
-- **Execution.** `RunHook` is an effect. The imperative shell runs the function in a
-  fresh QuickJS instance with no host functions, under a deadline, and returns the
-  verdict as a message. The same event and hook always give the same verdict.
-- **Relation to policy.** Policy says what is permitted at all. Hooks add
-  deployment-specific rules on top, and can only restrict: a rewritten call (26.4)
-  is checked against the policy again.
+- **Execution.** `RunHook` is an effect: the shell runs the function in a fresh QuickJS
+  instance with no host functions, under a deadline, and returns the verdict as a
+  message. The same event and hook always give the same verdict.
+- **Relation to policy.** Policy says what is permitted at all; hooks add deployment
+  rules on top and only restrict. A rewritten call (26.4) is checked against policy
+  again.
 - **Typical uses.** Refusing commands that match a pattern; refusing to let the agent
   stop while its acceptance checks are failing; adding a reminder after a denied call.
 
 **Egress hooks (H5) for every request an agent's work sends.** `web_fetch` and a
-program's `fetch` are effects of their own, and the core runs `BeforeEgress` and
-`AfterEgress` around them through its gate. Every other request leaves inside an
-effect the shell performs: a tool's (`git_fetch`, `git_push`, `install`, an MCP tool),
-a model call's, a judge's. The core does not see those requests one by one, so the
-egress the session gives such an effect runs the hooks for each request. A hook is a
-pure function of its event (H2), so running it there is the decision the core would
-ask for.
+program's `fetch` are effects of their own; the core runs `BeforeEgress` and
+`AfterEgress` around them through its gate. Every other request leaves inside an effect
+the shell performs (`git_fetch`, `git_push`, `install`, an MCP tool, a model call, a
+judge), which the core does not see request by request, so the egress the session gives
+such an effect runs the hooks for each request. A hook is a pure function of its event
+(H2), so this is the decision the core would ask for.
 
 - **When.**
   - Before the request is handed to the proxy, the matching `BeforeEgress` hooks run
@@ -2832,15 +2804,14 @@ ask for.
 - **The record (H7, crash-only).** Each verdict is an `egress_hook` event in the
   agent's log: the effect, the request's place among the effect's requests, the hook,
   the event and the answer.
-  - It is committed before the request is sent (`BeforeEgress`) or before the response
-    is handed on (`AfterEgress`): the shell commits it to the agent's mailbox as a
-    message that is not the effect's answer, as a program's tool call is, and the core
-    turns it into the event. So a kill never leaves a request sent without its
-    decision in the log.
-  - An effect that runs again after a restart (a model call or a judge, asked again
-    under its key, 8.5) takes the recorded verdict for its n-th request when that
-    request's event is the same, and asks the hook only when it is not: a decision is
-    neither asked twice nor skipped.
+  - It is committed before the request is sent (`BeforeEgress`) or the response handed
+    on (`AfterEgress`): the shell commits it to the agent's mailbox as a message that
+    is not the effect's answer, as a program's tool call is, and the core turns it into
+    the event. A kill never leaves a request sent without its decision in the log.
+  - An effect run again after a restart (a model call or a judge, asked again under its
+    key, 8.5) takes the recorded verdict for its n-th request when that request's event
+    is the same, and asks the hook only when not: no decision is asked twice or
+    skipped.
   - A tool call is not run again after a kill (23.2); its verdicts stay in the log
     with the outcome unknown.
 - **Exempt, and why.**
@@ -2864,9 +2835,8 @@ ask for.
 
 ### 26.4 Hooks as other harnesses have them (D51, D52)
 
-The owner asked (2026-12-02) for hooks like those of the major harnesses. Compared
-with Claude Code's hooks and pi's extension events, the points above lacked what this
-section adds; restrict-only hooks are unchanged.
+Added (2026-12-02, at the owner's request) to match Claude Code's hooks and pi's
+extension events; restrict-only hooks are unchanged.
 
 - **More points.** `UserPromptSubmit` (before a user message reaches the agent; it can
   deny the message or add context), `SubagentStop` (when a child ends, in its parent),
