@@ -75,6 +75,8 @@ export interface ClientApi {
   readonly signals: (query: client.SignalQuery) => Promise<client.SignalList>;
   /** Where the signals are kept (31). */
   readonly signalSource: () => Promise<client.SignalSource>;
+  /** A request of the user's terminals (32.5). A refusal is thrown, with the reason. */
+  readonly terminal: (request: client.TerminalRequest) => Promise<client.TerminalAnswer>;
 }
 
 /** Whether a call encoded as `encoded` is at most `limit` bytes, said for a message with images when it is not. */
@@ -199,6 +201,10 @@ export class Api implements ClientApi {
 
   signalSource(): Promise<client.SignalSource> {
     return this.read(`${PREFIX}signals/source`, client.signalSource);
+  }
+
+  terminal(request: client.TerminalRequest): Promise<client.TerminalAnswer> {
+    return this.post(`${PREFIX}terminal`, client.terminalRequest.encode(request), client.terminalAnswer);
   }
 
   async follow(conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> {
