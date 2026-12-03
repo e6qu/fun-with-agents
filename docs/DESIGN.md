@@ -4159,7 +4159,9 @@ Decisions taken when it was built (2026-12-02):
 As built, in `packages/ui/design` (`@fwa/design`):
 
 - **Tokens** are CSS custom properties in `styles/tokens.css`: 41 colours, and
-  type, space, radius, elevation, motion, focus and the 24 pixel target size.
+  type, space, radius, elevation, motion, focus, the 24 pixel target size, and
+  the 44 pixel target (`--target-touch`) that controls take under a coarse
+  pointer.
   Every colour is a `light-dark()` pair of hex values. The root's `color-scheme`
   is `light dark`, and `data-theme="light"` or `"dark"` on the root fixes one, so
   the system's choice is followed live with no script. Reduced motion sets the
@@ -4169,7 +4171,11 @@ As built, in `packages/ui/design` (`@fwa/design`):
   (4.5:1) or a UI part (3:1). A test checks every pair in both themes, and fails
   on a colour token that no pair covers unless it is listed as decorative with a
   reason (two borders are).
-- **Theme.** The toggle is three radio buttons named "Theme". The choice is kept
+- **Theme.** The theme button (`themeButton`) moves from the system's choice to
+  light, to dark and back, and shows an apple, a sun or a moon. Its name says the
+  choice and what a press does ("Theme: system. Switch to light"), and a change is
+  said politely. It is at the top right of every page, and in the demo beside
+  "Clear stored data". The choice is kept
   under `fwa.theme` in `localStorage`, inside `try`, and a choice made in another
   tab is followed. The boot script (`THEME_BOOT_SCRIPT` in `src/pure/boot.ts`) is
   inline in the head before any stylesheet, and the pages' policies name it by
@@ -4182,6 +4188,15 @@ As built, in `packages/ui/design` (`@fwa/design`):
   a list), the dialog, the announcer (polite and assertive live regions), toasts,
   split panes, toolbars, data tables, form fields, code and diff blocks, and the
   terminal.
+  - Icons are inline SVG drawn with `currentColor` (`icons.ts`). An icon button
+    is named by its tooltip (`tooltip.ts`, the APG tooltip pattern): it shows on
+    hover and on keyboard focus, stays while the pointer is over it, hides with
+    Escape without moving the focus, and is placed beside its control, never over
+    it. A control that cannot be used stays in the tab order with
+    `aria-disabled`, and its tooltip says why.
+  - A table keeps its headers and numbers whole, with tabular figures, and
+    scrolls sideways in a named region the keyboard reaches (`tableScroller`).
+    Tab lists scroll sideways instead of wrapping.
   - They import only one another, so the server sends them as it sends the web
     client, with their types removed.
   - None writes a `style` attribute, which the pages' policies refuse; a computed
@@ -4220,13 +4235,20 @@ As built:
   item that had it. A composer hidden while it has the focus gives it to the
   title. Rows in a scrolled list draw their focus ring inside, so it is never
   cut off.
-- **Live regions.** New messages from the agent and the end of a turn are read
-  out politely once the conversation has caught up, and failures assertively.
+- **Live regions.** The start of a turn and how it ended are read out politely
+  once the conversation has caught up, and failures assertively. The agent's
+  replies are not read out as they come. While a turn runs, a "Working" line
+  shows under the conversation and Stop can be used; Send waits for the
+  connection. A lost connection is said once, politely, as a passing state.
   The terminal is a log whose runs are added, not redrawn. Only the title of the
   file shown is live, not its text.
-- **Reflow and forced colours.** Below 800 pixels the side panel is stacked under
-  the view it is beside. In forced colours the status dots keep their colour and
-  the current conversation is marked with `Highlight`.
+- **Reflow and forced colours.** The list of agents is a sidebar at the left.
+  Below 896 pixels (56rem) the side panel is stacked under the view it is beside.
+  Below 640 pixels (40rem), or at 200% zoom, the list is a panel that the bar's button opens and
+  Escape closes. The page then scrolls as one, with the bar and the composer kept
+  in view and scroll padding that keeps the focus clear of both. With text at
+  200% the view keeps a height and the page scrolls. In forced colours the status
+  dots keep their colour and the current conversation is marked with `Highlight`.
 - **Tests.** `pnpm run test:a11y` runs axe-core (pinned) against WCAG 2.0 to 2.2
   A and AA. It checks every story, and every view of the web client (the gate,
   the conversation, the graph, the files, the terminal, a workflow, and a narrow
@@ -4237,7 +4259,14 @@ As built:
   - the skip link;
   - the arrow keys in the tabs, the tree, the graph, toolbars and split panes;
   - Escape in the dialog, with the focus returned;
-  - the focus moving to a conversation's title when it is opened.
+  - the focus moving to a conversation's title when it is opened;
+  - the theme button, the tooltip and the phone's panel.
+
+  The web client is also checked at 1280 and 320 pixels with a tooltip shown,
+  the phone's panel open and each tab open. Scripted checks
+  (`design/test-a11y/support/checks.ts`) cover target sizes, the focus ring's
+  contrast of 3:1, focusable elements hidden from assistive technology, text
+  spacing (WCAG 1.4.12) and text at 200%.
 
   axe is put into the page through the debugging protocol, so each page is
   checked under its own content security policy. A test checks that the checker
@@ -4314,6 +4343,10 @@ As built:
     nodes, the session's log and the files the Files view has read.
   - Links run from parent to child, from child to parent and from node to agent,
     and the edges are listed.
+- **Activity.** Turns, Logs, Traces and Metrics are the four parts of one
+  Activity tab, chosen by tabs of their own. Each keeps its address (`v=turns`,
+  `v=logs`, `v=traces`, `v=metrics`), so earlier links still open it, and
+  `v=activity` opens Turns.
 - **Observability (UI7).** The Logs, Traces and Metrics views read the session's
   signals through the server's routes. The server reads them with the same reader
   as `fwa logs|traces|metrics`, across rotated files.

@@ -64,9 +64,9 @@ New chunks written for a one-line edit in mid-file:
 | The command line `fwa` (`host-node/src/cli/cli.ts`, `fwa help`) | `run`, `chat`, `log`, `record`, `records`, `decisions`, `serve`, `relay`, `sandbox`, `import`, `diff`, `export`, `turns`, `rewind`, `policy`, `logs`, `traces`, `metrics`, `sessions`, `rpc`, `acp`, `mcp serve`, `egress serve` |
 | Server mode and the web client (21.4): client protocol v3 over HTTP and a WebSocket at `/v3/channel`. Node and Deno | At most sixteen connections wait for their token; one more is closed with 1013. The views of 32.3 are as DESIGN 32.3 "As built" says |
 | The user's terminals (32.5, D58): tabs in the Terminal view running the sandbox's shell, `userShell` required. Node, Deno and Chromium | `evals/test/server-terminal.test.ts` (Node and Deno): a run, the refusal, the program limits, Ctrl+C, the log after a restart, and the agent's write refused after the user changed the file (PJ5). `host-node/test/realm-kill.test.ts`, `codec/test/terminal.test.ts`, `ui-web/test/terminals.test.ts`. In Chromium, `evals/test-browser/web-client-terminals.test.ts` and `host-browser/test-browser/demo-terminals.test.ts`; axe, the keyboard and the announcements in `test-a11y/web-client-terminals.test.ts` and `host-browser/test-a11y/demo-terminals.test.ts` |
-| The design system (32.1, 32.2, UI1 to UI3, D57) | `pnpm run test:a11y` runs axe-core on every story and view in both schemes, and keyboard tests, in Chromium (CI `a11y`). No screen reader was used |
+| The design system (32.1, 32.2, UI1 to UI3, D57) | `pnpm run test:a11y` runs axe-core on every story and view in both schemes, at 1280 and 320 pixels with a tooltip, the phone's panel, dialogs and each tab open; keyboard tests; and scripted checks of target size, the focus ring's contrast, text spacing and text at 200%, in Chromium (CI `a11y`). No screen reader or real phone was used |
 | The site (32.4): `pnpm run storybook:build`, `demo:build`, `site:build` write `build/site` | `site/test/site.test.ts` checks every link and anchor, and every relative link in the repository's Markdown; `test-a11y/site.test.ts` runs axe at two widths and crosses the pages by keyboard. `pages.yml` deploys from `main` |
-| The demo (32.4) at `/demo`: the browser host as static files (`host-browser/src/node/static-build.ts`), a scripted demo agent or Claude or OpenAI with the visitor's key | `test-browser/demo.test.ts` serves it under `/fun-with-agents/demo/` with no header: scripted and keyed turns against a stand-in `api.anthropic.com`, a reload, the `anthropic-workspace-id` header, a clear. `test-a11y/demo.test.ts` checks the chooser, button and dialog ([departures](#browser-host)) |
+| The demo (32.4) at `/demo`: the browser host as static files (`host-browser/src/node/static-build.ts`), a scripted demo agent or Claude or OpenAI with the visitor's key | `test-browser/demo.test.ts` serves it under `/fun-with-agents/demo/` with no header: scripted and keyed turns against a stand-in `api.anthropic.com`, a reload, the `anthropic-workspace-id` header, a clear, and a turn at 390 pixels. `test-a11y/demo.test.ts` checks the chooser (its top in reach at 1440 and 390 pixels), the buttons and the dialog ([departures](#browser-host)) |
 | `fwa mcp serve --config --role --dir [--project <dir>]` (29.3, I3): one role's tools over MCP on stdio, revision 2026-07-28 and the `initialize` of the three before it. Node | `test-node/cli-mcp.test.ts` (with containment), `test/mcp-stdio-server.test.ts` (Node and Deno), `ext/test/mcp.test.ts`. Works in a named sandbox |
 | `fwa egress serve` (29.4, I5): a loopback proxy for `POST /anthropic/v1/messages` and `/openai/v1/responses` under the role's rules, hooks, budgets and key, with a ledger a restart continues. Node | `egress/test/edge.test.ts`, `egress/test/output-limit.test.ts`, `test-node/cli-egress.test.ts` |
 | `examples/interop/` for pi, Claude Code, opencode, Qwen Code and Codex CLI ([INTEROP.md](INTEROP.md)) | On 2026-12-03 `try.sh` passed with Claude Code 2.1.335, pi 1.7.0 (both routes), opencode 1.19.6, Qwen Code 0.29.3 and Codex CLI 0.173.0, each importing its project through `--project` and exporting it back. Codex used the OpenAI route with no shim: the proxy inserted `max_output_tokens`. Fake vendors only |
@@ -346,6 +346,18 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
 - **The server's settings are required command-line options**, not configuration.
 - **Type removal for the web client uses `node:module`'s `stripTypeScriptTypes`**, experimental on
   Node 26, which warns once.
+- **Turns, Logs, Traces and Metrics are parts of one Activity tab** (32.3), each with the address
+  it had, so earlier links still work.
+- **The agent's replies are not read out as they come**; the start of a turn and how it ended are,
+  and failures. The replies are in the conversation.
+- **Some buttons keep their text** rather than an icon, where an icon would not say enough: the
+  dialogs' actions, the gates' submit buttons, "Forget stored keys", the Turns view's "Show diff" and
+  "Rewind to here…", and agent ids shown as links.
+- **Touch targets of 44 pixels** apply to buttons, tabs, fields, tree rows and summaries under a
+  coarse pointer; link-style buttons inside a sentence keep the size of the text (WCAG 2.5.8's
+  inline exception).
+- **A lost connection is shown in the muted status colour**, not the warning colour, as a passing
+  state; its close code is not shown.
 
 ### Agents, delegation and workflows
 
