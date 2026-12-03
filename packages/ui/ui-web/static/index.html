@@ -18,10 +18,10 @@
   <div class="theme-slot"></div>
   <form id="gate-form" aria-labelledby="gate-heading">
     <h1 id="gate-heading" tabindex="-1">fun-with-agents</h1>
-    <p>This page reads a session through its server. Give it the token the server was started with.</p>
+    <p>Enter the session token. It is the value of the environment variable that <code class="fwa-id">fwa serve</code> names when it starts.</p>
     <label for="gate-token" class="fwa-field-label">Token</label>
     <input id="gate-token" class="fwa-input" type="password" autocomplete="off" required aria-describedby="gate-problem">
-    <button type="submit" class="fwa-button fwa-button--primary">Open the session</button>
+    <button type="submit" class="fwa-button fwa-button--primary fwa-button--large">Open the session</button>
     <p id="gate-problem" role="alert"></p>
   </form>
 </main>
@@ -70,6 +70,7 @@
         </div>
         <div id="viewer">
           <p id="viewer-title" aria-live="polite"></p>
+          <p id="viewer-empty">Choose a file to see it here.</p>
           <pre id="viewer-content"></pre>
         </div>
       </section>
@@ -116,6 +117,7 @@
         <button type="submit" class="fwa-button fwa-button--primary">Send</button>
       </div>
     </form>
+    <p id="composer-note" class="composer-note" hidden></p>
   </main>
 </div>
 </body>

@@ -13,7 +13,7 @@ function actor(text: string): ActorId {
 }
 
 function card(seq: number, status: ToolCard['status'], detail: ToolCard['detail'], output: string): ToolCard {
-  return { kind: 'Tool', seq, key: `k${seq}`, origin: 'Model', tool: 'shell', title: '', detail, status, output, changed: [] };
+  return { kind: 'Tool', seq, key: `k${seq}`, origin: 'Model', tool: 'shell', call: 'Exec', title: '', subject: '', detail, status, output, changed: [] };
 }
 
 test('5.1: the terminal is every program run of the conversation, in order, with its output and how it ended', () => {
