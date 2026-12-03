@@ -11,7 +11,9 @@ html, body { height: 100%; }
 
 /* --- the gate --------------------------------------------------------------------------------------------- */
 
-#gate { display: grid; place-content: center; gap: var(--space-4); min-height: 100%; padding: var(--space-4); }
+/* The theme button is at the top right, and the form in the middle of what is left. */
+#gate { display: flex; flex-direction: column; gap: var(--space-4); min-height: 100%; padding: var(--space-3) var(--space-4) var(--space-4); }
+#gate > form { margin: auto; }
 #gate-form {
   background: var(--color-surface);
   border: 1px solid var(--color-border-strong);
@@ -28,17 +30,23 @@ html, body { height: 100%; }
 #gate-form button { justify-self: start; }
 #gate-problem, #gate-form [role="alert"] { color: var(--color-danger); }
 #gate-problem { min-height: 1.5em; }
-#gate .theme-slot { justify-self: center; }
+#gate .theme-slot { align-self: flex-end; }
 
 /* --- the frame of the app ---------------------------------------------------------------------------------- */
 
-#app { display: grid; grid-template-columns: 19rem minmax(0, 1fr); height: 100%; }
+/*
+ * A bar across the top (the name, and the theme button at the right), then the
+ * list of agents at the left of the views. On a phone the list is a panel that
+ * the button at the left of the bar opens over the views.
+ */
+#app { display: grid; grid-template-columns: 19rem minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: 100%; }
+#appbar { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-3) var(--space-1) var(--space-4); border-bottom: 1px solid var(--color-border); background: var(--color-surface); }
+#appbar h1 { margin: 0 auto 0 0; font-size: var(--font-size-md); }
+#sidebar-toggle { display: none; }
 #sidebar { border-right: 1px solid var(--color-border); background: var(--color-surface); display: flex; flex-direction: column; min-height: 0; }
-#sidebar header { padding: var(--space-4) var(--space-4) var(--space-3); display: grid; gap: var(--space-2); border-bottom: 1px solid var(--color-border); }
-#sidebar h1 { margin: 0; font-size: var(--font-size-md); }
+.sidebar-head { padding: var(--space-3) var(--space-4); display: grid; gap: var(--space-2); border-bottom: 1px solid var(--color-border); }
 #identity { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
 #forget-secrets { justify-self: start; font-family: var(--font-sans); }
-#jump { margin-top: var(--space-1); }
 #jump label { font-size: var(--font-size-sm); font-weight: var(--font-weight-strong); }
 /* The agent tree (32.3): each row is its id over its role and state, the one open marked by a bar as well as its colour. */
 #conversations { margin: 0; padding: var(--space-2) var(--space-2); overflow: auto; flex: 1; }
@@ -172,17 +180,36 @@ pre.terminal.output { border-top: 1px solid var(--color-term-border); border-top
 
 /* --- narrow screens and zoom (A7) -------------------------------------------------------------------------- */
 
-@media (max-width: 800px) {
-  #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: auto; min-height: 100%; }
-  #sidebar { border-right: 0; border-bottom: 1px solid var(--color-border); max-height: 40vh; }
-  #main { height: auto; }
+@media (max-width: 64rem) {
+  #app { grid-template-columns: 16rem minmax(0, 1fr); }
+  #side { width: 14rem; }
+}
+@media (max-width: 56rem) {
   /* The side panel is stacked under what it is beside, never left out. */
   #body { flex-direction: column; }
   #side { width: auto; border-left: 0; border-top: 1px solid var(--color-border); }
   #files { flex-direction: column; }
   #files-tree { width: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--color-border); }
 }
-
+/* A phone, or a page zoomed to 200% or more: the list of agents is a panel the bar's button opens. */
+@media (max-width: 40rem) {
+  #app { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 100%; }
+  #appbar { position: sticky; top: 0; z-index: 2; padding-left: var(--space-2); }
+  #sidebar-toggle { display: inline-flex; }
+  #sidebar { display: none; }
+  #app.panel-open #sidebar {
+    display: flex;
+    position: fixed;
+    z-index: 3;
+    top: var(--panel-top);
+    bottom: 0;
+    left: 0;
+    width: min(19rem, calc(100vw - 3rem));
+    border-right: 1px solid var(--color-border-strong);
+    box-shadow: var(--elevation-2);
+  }
+  #main { height: auto; }
+}
 /* --- forced colours (A13) ---------------------------------------------------------------------------------- */
 
 @media (forced-colors: active) {

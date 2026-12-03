@@ -15,7 +15,7 @@ interface Shape {
 
 const ICONS = {
   /** A paper clip: attach files. */
-  attach: [{ d: 'M15.5 7.5v8.75a3.5 3.5 0 0 1-7 0V6.25a2.25 2.25 0 0 1 4.5 0v9.5a1 1 0 0 1-2 0V8' }],
+  attach: [{ d: 'M20 11.5l-8.4 8.4a5.4 5.4 0 0 1-7.6-7.6l8.9-8.9a3.6 3.6 0 0 1 5.1 5.1l-8.8 8.8a1.8 1.8 0 0 1-2.5-2.5l8.1-8.1' }],
   /** A paper plane: send. */
   send: [{ d: 'M3.5 11.5 20.5 4l-7.5 17-2.5-7z' }, { d: 'M10.5 14 20.5 4' }],
   /** A filled square: stop. */
@@ -26,8 +26,6 @@ const ICONS = {
   trash: [{ d: 'M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5' }],
   /** A circular arrow: read again. */
   refresh: [{ d: 'M19.5 12a7.5 7.5 0 1 1-2.2-5.3' }, { d: 'M19.5 4v4.5H15' }],
-  /** A key: the stored keys. */
-  key: [{ d: 'M8 11a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM10.8 12.2l8.7-8.7M16 7l2.5 2.5M13.5 9.5 15 11' }],
   /** A panel at the left of a window: the list of agents. */
   panel: [{ d: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16' }],
   /** A sun: the light theme. */
@@ -48,7 +46,7 @@ const ICONS = {
 
 export type IconName = keyof typeof ICONS;
 
-export const ICON_NAMES: readonly IconName[] = ['attach', 'send', 'stop', 'close', 'trash', 'refresh', 'key', 'panel', 'sun', 'moon', 'apple'];
+export const ICON_NAMES: readonly IconName[] = ['attach', 'send', 'stop', 'close', 'trash', 'refresh', 'panel', 'sun', 'moon', 'apple'];
 
 /** An icon, hidden from assistive technology: what it means is said by the control it is in. */
 export function icon(name: IconName): SVGSVGElement {

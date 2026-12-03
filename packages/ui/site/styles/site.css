@@ -152,8 +152,11 @@ a:hover { text-decoration-thickness: 2px; }
 /* --- narrow windows (WCAG 1.4.10): one column, the documents' navigation above the text -------------------- */
 
 @media (max-width: 800px) {
-  .site-header { padding: var(--space-4); }
-  .site-theme { margin-left: 0; }
+  /* The theme button stays at the top right, beside the site's name, and the links go under them. */
+  .site-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "brand theme" "nav nav"; padding: var(--space-2) var(--space-4) var(--space-3); }
+  .site-brand { grid-area: brand; }
+  .site-theme { grid-area: theme; margin-left: 0; }
+  .site-nav { grid-area: nav; }
   .site-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-5); padding: var(--space-4); }
   .site-aside { position: static; max-height: none; overflow: visible; }
   .site-contents:not([open]) { margin-bottom: var(--space-3); }

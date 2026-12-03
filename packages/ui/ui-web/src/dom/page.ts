@@ -15,12 +15,14 @@
 // 32.3 adds the agent tree in the sidebar, a breadcrumb from the root to the
 // open conversation, a jump-to box, an address per conversation and view that
 // Back and Forward move through, and the Details, Turns, Logs, Traces and
-// Metrics views, each loaded the first time it is opened.
+// Metrics views, each loaded the first time it is opened. Turns, Logs, Traces
+// and Metrics are the four parts of one tab, Activity, each with its own
+// address.
 
 import type { ActorId, DirectoryState, LinkKind, Priority } from '@fwa/core';
 import { ActorId as ActorIdBrand, userLine } from '@fwa/core';
 import { client } from '@fwa/codec';
-import { Announcer, Breadcrumb, Combobox, GraphView, Tabs, TerminalSurface, TreeView, button, codeBlock, diffBlock, el, focusedWithin, iconButton, keepFocus, scrollable, statusBadge, tag, themeButton, visuallyHidden, wireSkipLink, dataTable } from '@fwa/design';
+import { Announcer, Breadcrumb, Combobox, GraphView, Tabs, TerminalSurface, TreeView, button, codeBlock, diffBlock, el, focusedWithin, iconButton, keepFocus, makeIconButton, scrollable, statusBadge, tag, themeButton, visuallyHidden, wireSkipLink, dataTable } from '@fwa/design';
 import type { GraphEdge as DrawnEdge, GraphNode as DrawnNode, TerminalRun as DrawnRun, Tone, TreeNode } from '@fwa/design';
 import { emptyView, foldFrames } from '../pure/view.ts';
 import type { ChatItem, ConversationView, ToolCard, ToolStatus } from '../pure/view.ts';
@@ -28,8 +30,8 @@ import { EMPTY_GRAPH, foldGraph, layoutGraph } from '../pure/graph.ts';
 import { agentTree, pathTo } from '../pure/agents.ts';
 import type { AgentNode } from '../pure/agents.ts';
 import { jumpEntries, matchJump } from '../pure/jump.ts';
-import { VIEWS, formatRoute, parseRoute } from '../pure/route.ts';
-import type { ViewName } from '../pure/route.ts';
+import { ACTIVITY_VIEWS, VIEWS, formatRoute, isActivityView, parseRoute, topView } from '../pure/route.ts';
+import type { ActivityView, TopView, ViewName } from '../pure/route.ts';
 import { describeRunEnd, terminalRuns } from '../pure/terminal.ts';
 import type { RunEnd } from '../pure/terminal.ts';
 import { describeSize, entryName, nextPiece, showFile, workspaceOf } from '../pure/files.ts';
@@ -38,6 +40,7 @@ import type { Attachment } from '../pure/attachments.ts';
 import { composerAction } from '../pure/composer-key.ts';
 import { composerKey } from './composer-key.ts';
 import { ApiError } from './api.ts';
+import { wireSidebarPanel } from './sidebar-panel.ts';
 import type { ClientApi } from './api.ts';
 import type { LazyView, ViewContext } from './views/context.ts';
 
@@ -58,11 +61,13 @@ export function message(cause: unknown): string {
 
 /**
  * What every host's page does once, before it shows anything: a theme button
- * in each place the page keeps for one, and the skip link moving the focus
- * itself, since the page's address holds its own state.
+ * in each place the page keeps for one, the button that opens the list of
+ * agents on a phone, and the skip link moving the focus itself, since the
+ * page's address holds its own state.
  */
 export function preparePage(): void {
   for (const slot of document.querySelectorAll('.theme-slot')) slot.replaceChildren(themeButton());
+  wireSidebarPanel();
   const skip = document.querySelector('.fwa-skip-link');
   if (skip instanceof HTMLAnchorElement) wireSkipLink(skip, 'main');
 }
@@ -234,12 +239,18 @@ function controls(root: Element): Element[] {
 
 type Showing = ViewName;
 
-const TAB_IDS: { readonly [view in Showing]: string } = {
+/** The tabs of the first row. */
+const TOP_TAB_IDS: { readonly [view in TopView]: string } = {
   Conversation: 'tab-conversation',
   Details: 'tab-details',
   Graph: 'tab-graph',
   Files: 'tab-files',
   Terminal: 'tab-terminal',
+  Activity: 'tab-activity',
+};
+
+/** The tabs inside the Activity tab. */
+const ACTIVITY_TAB_IDS: { readonly [view in ActivityView]: string } = {
   Turns: 'tab-turns',
   Logs: 'tab-logs',
   Traces: 'tab-traces',
@@ -336,6 +347,9 @@ export class Page {
   private readonly viewerContent = need('#viewer-content', HTMLElement);
   private readonly terminalPane = need('#terminal', HTMLElement);
   private readonly tabs: Tabs;
+  private readonly activityTabs: Tabs;
+  /** The part of the Activity tab last shown, which choosing the tab shows again. */
+  private activity: ActivityView = ACTIVITY_VIEWS[0];
   private readonly announcer = new Announcer();
   private readonly graphView: GraphView;
   private readonly legend = el('ul', { class: 'legend', 'aria-label': 'What the lines are' });
@@ -361,10 +375,17 @@ export class Page {
     need('#identity', HTMLElement).textContent = `${info.identity.name} ${info.identity.version} (${info.identity.commit.slice(0, 7)}) on ${info.identity.host}, in ${sandbox}`;
     document.body.append(this.announcer.element);
 
-    this.tabs = new Tabs(need('#main [role="tablist"]', HTMLElement), {
+    this.tabs = new Tabs(need('#main > [role="tablist"]', HTMLElement), {
       onSelect: (id) => {
         // Each view has an address of its own: choosing a tab is a step Back returns from.
-        const chosen = VIEWS.find((view) => TAB_IDS[view] === id);
+        const top = VIEWS.map(topView).find((view) => TOP_TAB_IDS[view] === id);
+        const chosen = top === 'Activity' ? this.activity : top;
+        if (chosen !== undefined && chosen !== this.showing) this.choose(chosen);
+      },
+    });
+    this.activityTabs = new Tabs(need('#activity > [role="tablist"]', HTMLElement), {
+      onSelect: (id) => {
+        const chosen = ACTIVITY_VIEWS.find((view) => ACTIVITY_TAB_IDS[view] === id);
         if (chosen !== undefined && chosen !== this.showing) this.choose(chosen);
       },
     });
@@ -449,6 +470,11 @@ export class Page {
     // PJ3: images go with a message, from the file picker or pasted into the message.
     this.attachInput.accept = acceptedTypes(info.images);
     need('#attach-help', HTMLElement).textContent = describeImageLimits(info.images);
+    // The composer's buttons are icons, each named by its tooltip.
+    makeIconButton(this.attachButton, 'attach', 'Attach images');
+    makeIconButton(this.stopButton, 'stop', 'Stop');
+    makeIconButton(this.sendButton, 'send', 'Send');
+    makeIconButton(need('#files-refresh', HTMLButtonElement), 'refresh', 'Read the files again');
     this.attachButton.addEventListener('click', () => this.attachInput.click());
     this.attachInput.addEventListener('change', () => {
       const files = [...(this.attachInput.files ?? [])];
@@ -611,7 +637,11 @@ export class Page {
   private show(what: Showing): void {
     const was = this.showing;
     this.showing = what;
-    this.tabs.select(TAB_IDS[what]);
+    this.tabs.select(TOP_TAB_IDS[topView(what)]);
+    if (isActivityView(what)) {
+      this.activity = what;
+      this.activityTabs.select(ACTIVITY_TAB_IDS[what]);
+    }
     if (what === 'Graph') this.renderGraph();
     // The files are read when the tab is opened: nothing announces a change to them.
     if (what === 'Files' && was !== 'Files') this.readTree();
@@ -982,7 +1012,10 @@ export class Page {
       this.say(`${this.view.conversation} cannot be shown: ${folded.error}. Open it again to read it afresh.`, true);
       return;
     }
+    const wasWorking = this.view.activity === 'Working';
     this.view = folded.value.view;
+    // The start of a turn is said once; its end is said by its Stopped line. Each word as it streams is not.
+    if (this.live && !wasWorking && this.view.activity === 'Working') this.announcer.say('The agent is working.', 'polite');
     const status = folded.value.status;
     if (status.kind === 'Clear') this.say('', false);
     else if (status.kind === 'Fault') this.say(`A fault in the agent core: ${status.detail}`, true);

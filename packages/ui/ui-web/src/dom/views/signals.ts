@@ -10,7 +10,7 @@
 import { ActorId as ActorIdBrand } from '@fwa/core';
 import type { LogLevel, Signal, SignalKind } from '@fwa/core';
 import { client } from '@fwa/codec';
-import { button, dataTable, el, keepFocus, metricTable, spanWaterfall, statusBadge } from '@fwa/design';
+import { button, dataTable, iconButton, el, keepFocus, metricTable, spanWaterfall, statusBadge } from '@fwa/design';
 import type { Child } from '@fwa/design';
 import { LEVELS, componentsIn, formatMs, formatNumber, logRows, metricRows, signalTarget, spanRows } from '../../pure/signals-view.ts';
 import type { Correlation } from '../../pure/signals-view.ts';
@@ -54,7 +54,7 @@ export class SignalsView implements LazyView {
     this.correlation = el('input', { id: `${id}-correlation`, class: 'fwa-input', type: 'text', autocomplete: 'off', spellcheck: 'false', 'aria-describedby': `${id}-correlation-help` });
     for (const control of [this.level, this.component]) control.addEventListener('change', () => this.draw());
     this.correlation.addEventListener('input', () => this.draw());
-    const refresh = button('Refresh', { attributes: { 'data-key': `${id}-refresh` }, onClick: () => void this.fetch() });
+    const refresh = iconButton('refresh', `Read the ${id} again`, { variant: 'secondary', attributes: { 'data-key': `${id}-refresh` }, onClick: () => void this.fetch() });
     const tools: Child[] = [];
     if (kind === 'Logs') {
       tools.push(
@@ -72,7 +72,7 @@ export class SignalsView implements LazyView {
   }
 
   update(): void {
-    // Signals do not follow the conversation's events: Refresh reads them again.
+    // Signals do not follow the conversation's events: the refresh button reads them again.
   }
 
   /** Filters the logs to one correlation id, as a link from elsewhere would. */

@@ -4,7 +4,7 @@
 // `fwa turns` and `fwa rewind`; a rewind is asked about first, in a dialog.
 
 import type { client } from '@fwa/codec';
-import { button, dataTable, diffBlock, el, keepFocus, openDialog, statusBadge } from '@fwa/design';
+import { button, dataTable, diffBlock, el, iconButton, keepFocus, openDialog, statusBadge } from '@fwa/design';
 import type { Child } from '@fwa/design';
 import { parseUnified } from '../../pure/unified.ts';
 import type { LazyView, ViewContext } from './context.ts';
@@ -43,7 +43,7 @@ export class TurnsView implements LazyView {
 
   constructor(context: ViewContext, pane: HTMLElement) {
     this.context = context;
-    const refresh = button('Refresh', { attributes: { 'data-key': 'turns-refresh' }, onClick: () => void this.read() });
+    const refresh = iconButton('refresh', 'Read the turns again', { variant: 'secondary', attributes: { 'data-key': 'turns-refresh' }, onClick: () => void this.read() });
     pane.replaceChildren(
       el('p', { class: 'view-note' }, "The main agent's turns. A rewind goes back to the start of a turn: the conversation and the workspace return to how they were, and the turns after it are marked undone."),
       el('div', { class: 'view-tools' }, refresh),
