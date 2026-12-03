@@ -53,7 +53,9 @@ function showGate(text: string, tokenRefused: boolean): void {
 function refused(detail: string): void {
   attempt += 1;
   sessionStorage.removeItem(TOKEN_KEY);
-  showGate(`The server refused that token (${detail}). Give the token the server was started with.`, true);
+  // The server's own words are added only when they say more than the sentence does.
+  const more = /refused that token/i.test(detail) ? '' : ` (${detail})`;
+  showGate(`That token was not accepted${more}. Check the variable fwa serve named when it started.`, true);
 }
 
 const CHANNEL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/v${client.CLIENT_PROTOCOL_VERSION}/channel`;
@@ -89,7 +91,7 @@ async function begin(token: string, waitMs: number): Promise<void> {
       showGate(`The session cannot be opened: ${message(cause)}`, false);
       return;
     }
-    showGate(`The server cannot be reached (${message(cause)}). Trying again in ${Math.round(waitMs / 1000)} s.`, false);
+    showGate(`Cannot reach the server. Trying again in ${Math.round(waitMs / 1000)} s.`, false);
     setTimeout(() => {
       if (mine === attempt) void begin(token, Math.min(waitMs * 2, MOST_RETRY_MS));
     }, waitMs);

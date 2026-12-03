@@ -13,7 +13,9 @@
 // reaches.
 //
 // The session is a real one, run by the scripted model: a program run, a
-// file, and a workflow of two nodes, so that every view has something in it.
+// file, and a workflow of two nodes, so that every view has something in it;
+// the agent's last reply is Markdown, so that its prose is checked too. The
+// last test fails a turn, for the notice that says so.
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
@@ -83,6 +85,9 @@ const workflow = {
   budget: { tokens: 100000, spend_micro_usd: 2500000, wall_ms: 300000 },
 };
 
+/** The main agent's last reply: Markdown with a heading, a list, emphasis, a link and code, drawn as prose. */
+const PROSE = ['The workflow finished.', '', '## What changed', '', '- **out/a.txt** was _written_ by the build node', '- The plan is in [the documentation](https://example.com/docs)', '', '```sh', 'cat out/a.txt', '```'].join('\n');
+
 let browser: Browser;
 /** Every page's context, closed at the end, before the browser is. */
 const contexts: BrowserContext[] = [];
@@ -94,7 +99,7 @@ before(async () => {
       reply(call('m1', 'shell', { command: 'mkdir -p out && printf "alpha\\n" > out/notes.txt && echo ready' })),
       reply(call('m2', 'spawn_workflow', workflow)),
       reply(call('m3', 'wait', { children: ['main.w1'] })),
-      reply(say('The workflow finished.')),
+      reply(say(PROSE)),
     ],
     'main.w1.plan': [reply(say('Write out/a.txt.'))],
     'main.w1.build': [reply(call('b1', 'write_file', { path: 'out/a.txt', content: 'built' })), reply(say('a.txt written'))],
@@ -212,7 +217,7 @@ test('32.2, UI2, UI3, A1 to A15: axe finds no WCAG 2.2 AA violation in any view 
       await noViolations(gate.page, 'the gate', at);
       await gate.page.fill('#gate-token', 'not-the-token');
       await gate.page.click('#gate-form button[type="submit"]');
-      await gate.page.locator('#gate-problem', { hasText: 'refused that token' }).waitFor({ timeout: WAIT_MS });
+      await gate.page.locator('#gate-problem', { hasText: 'That token was not accepted' }).waitFor({ timeout: WAIT_MS });
       assert.equal(await gate.page.getAttribute('#gate-token', 'aria-invalid'), 'true', 'the field refused is marked, and its description says why (WCAG 3.3.1)');
       await noViolations(gate.page, 'the gate saying why', at);
       await gate.page.close();
@@ -867,6 +872,55 @@ test('32.3, UI2: a rewind and a stop are asked about in a dialog, with no WCAG 2
   assert.equal(await page.getAttribute('#details-cancel', 'aria-disabled'), 'true', 'an agent that has stopped cannot be stopped');
   assert.match((await page.textContent('#details-cancel-why')) ?? '', /^Not now: /, 'and the page says why');
   assert.match((await page.textContent('#details')) ?? '', /Merge state/, "the agent's layer and whether its parent merged it are shown");
+  assert.deepEqual(problems, []);
+  await page.close();
+});
+
+// Last, since it fails a turn of the session the other tests read.
+test('32.1, UI2, UI3: the agent\'s prose and a failed turn\'s notice have no WCAG 2.2 AA violation light or dark; the keyboard reaches the link and Send again, which puts the message back without sending it', async () => {
+  const { page, problems } = await clientPage('light', OPENED);
+  const answer = page.locator('#items .item.assistant', { hasText: 'The workflow finished.' });
+  assert.equal(await answer.locator('h4').textContent(), 'What changed');
+  assert.equal(await answer.locator('a').getAttribute('rel'), 'noopener noreferrer');
+  assert.equal(await answer.locator('a').getAttribute('title'), 'https://example.com/docs');
+
+  // The main agent's script has no reply left: the provider fails the next turn.
+  await page.fill('#input', 'Now the tests.');
+  await page.keyboard.press('Enter');
+  const failed = page.locator('#items .item.notice', { hasText: 'The model provider returned an error' });
+  await failed.waitFor({ timeout: WAIT_MS });
+  await page.locator('#items .item.stopped', { hasText: 'Stopped: the model provider failed.' }).waitFor({ timeout: WAIT_MS });
+  await settled(served.opened, 120_000);
+  await failed.locator('summary', { hasText: 'Details' }).click();
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForFunction(() => (globalThis as unknown as InPage).document.getAnimations().every((animation) => animation.playState === 'finished'), undefined, { timeout: WAIT_MS });
+    await noViolations(page, 'the agent\'s prose and a failed turn\'s notice', scheme);
+  }
+
+  // From the composer back through the conversation: the notice's Send again and Details, then the prose's link above.
+  await page.fill('#input', '');
+  await page.focus('#input');
+  const backward: string[] = [];
+  for (let step = 0; step < 30; step += 1) {
+    await page.keyboard.press('Shift+Tab');
+    const now = await focused(page);
+    assert.equal(await focusShown(page), true, `the focus is shown on ${JSON.stringify(now)}`);
+    backward.push(`${now.role}:${now.text.slice(0, 30)}`);
+    if (now.text === 'the documentation') break;
+  }
+  const again = backward.indexOf('button:Send again');
+  const details = backward.findIndex((stop) => stop.startsWith('summary:Details'));
+  const link = backward.indexOf('a:the documentation');
+  assert.ok(again >= 0 && details >= 0 && link > Math.max(again, details), `the notice's Send again and Details, then the link above them, are reached going back: ${backward.join(' | ')}`);
+
+  const sent = await page.locator('#items .item.user').count();
+  await failed.locator('button', { hasText: 'Send again' }).focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await page.inputValue('#input'), 'Now the tests.');
+  assert.equal((await focused(page)).id, 'input', 'the focus goes to the composer, to send or change the message');
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('#items .item.user').count(), sent, 'nothing was sent');
   assert.deepEqual(problems, []);
   await page.close();
 });
