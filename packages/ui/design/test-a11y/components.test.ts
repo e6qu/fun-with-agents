@@ -20,7 +20,7 @@ import { describe, violations } from './support/axe.ts';
 const PACKAGE = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** One story per component (DESIGN 32.1), by the name of its export. */
-const EXPECTED = ['Badges', 'Breadcrumbs', 'Buttons', 'Code', 'Colours', 'Combobox', 'Dialog', 'Diff', 'Fields', 'Graph', 'Meters', 'MetricTable', 'SkipLink', 'SplitPanes', 'Table', 'Tabs', 'Terminal', 'ThemeToggle', 'Toasts', 'Toolbar', 'Tree', 'Waterfall'];
+const EXPECTED = ['Badges', 'Breadcrumbs', 'Buttons', 'Code', 'Colours', 'Combobox', 'Dialog', 'Diff', 'Fields', 'Graph', 'Meters', 'MetricTable', 'SkipLink', 'SplitPanes', 'Table', 'Tabs', 'Terminal', 'ThemeToggle', 'Toasts', 'Toolbar', 'Tree', 'UserTerminal', 'Waterfall'];
 
 interface StoryModule {
   readonly default: { readonly title: string };
@@ -414,5 +414,40 @@ test('32.3 UI6: the combobox keeps the focus in its field, moves through matches
   await page.click('[role="option"] .fwa-combobox-label:text-is("main.w1")');
   await statusIs(page, 'Opened workflow:main.w1.');
   assert.equal((await focused(page)).role, 'combobox', 'a click keeps the focus in the field');
+  await page.close();
+});
+
+test('32.5, UI3: a terminal\'s prompt runs a line with Enter, steps through the history with Up and Down, and Ctrl+C stops a command; its output is not live', async () => {
+  const page = await storyPage();
+  await show(page, 'UserTerminal');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).text, 'Agent runs');
+  await page.keyboard.press('ArrowRight');
+  assert.equal((await focused(page)).text, 'Terminal 1');
+  assert.equal(await page.locator('[role="log"][aria-label="Output of Terminal 1"]').getAttribute('aria-live'), 'off', 'the output is summed up by the page, not read out line by line');
+  assert.equal(await page.locator('[role="log"][aria-label="Program runs"]').getAttribute('aria-live'), null, 'the agent\'s runs stay a polite log');
+  const stops: string[] = [];
+  for (let step = 0; step < 6 && (await focused(page)).text !== 'Command for Terminal 1'; step += 1) {
+    await page.keyboard.press('Tab');
+    stops.push((await focused(page)).text);
+  }
+  assert.deepEqual(stops.slice(-3), ['Rename', 'Close terminal', 'Command for Terminal 1'], 'Tab reaches the prompt after the panel\'s buttons');
+  const line = (): Promise<string> => page.inputValue('.fwa-terminal-input');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await line(), 'cd src');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await line(), 'pwd');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await line(), 'cd src');
+  await page.keyboard.press('Enter');
+  await statusIs(page, 'Ran: cd src');
+  assert.ok(await page.locator('.fwa-terminal-stop').isVisible(), 'a running command shows Stop');
+  assert.equal((await focused(page)).text, 'Command for Terminal 1', 'the focus stays in the prompt');
+  await page.keyboard.press('Control+c');
+  await statusIs(page, 'Stopped.');
+  assert.ok(!(await page.locator('.fwa-terminal-stop').isVisible()));
+  await page.keyboard.type('echo kept');
+  await page.keyboard.press('Control+c');
+  assert.equal(await line(), '', 'Ctrl+C with nothing running drops the line, as a shell does');
   await page.close();
 });

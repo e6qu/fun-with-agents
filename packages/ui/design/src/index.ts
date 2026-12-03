@@ -13,6 +13,7 @@ export * from './components/graph.ts';
 export * from './components/overlay.ts';
 export * from './components/layout.ts';
 export * from './components/content.ts';
+export * from './components/terminal-prompt.ts';
 export * from './components/breadcrumb.ts';
 export * from './components/combobox.ts';
 export * from './components/waterfall.ts';

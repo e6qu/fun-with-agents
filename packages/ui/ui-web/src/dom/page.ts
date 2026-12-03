@@ -350,6 +350,8 @@ export class Page {
   /** The views loaded so far, and those on their way. */
   private readonly lazy = new Map<Lazy, LazyView>();
   private readonly loading = new Set<Lazy>();
+  /** The user's terminals (32.5), loaded the first time the Terminal view opens. */
+  private userTerminals: Promise<{ readonly show: () => void }> | undefined;
 
   constructor(api: ClientApi, info: client.SessionInfo) {
     this.api = api;
@@ -578,6 +580,15 @@ export class Page {
     }
   }
 
+  /** Builds the user's terminals around the agent's runs, the first time, and reads their log each time the view opens. */
+  private showUserTerminals(): void {
+    this.userTerminals ??= import('./views/user-terminals.ts').then((loaded) => new loaded.UserTerminals(this.api, this.announcer, this.terminalPane));
+    this.userTerminals.then(
+      (terminals) => terminals.show(),
+      (cause: unknown) => this.say(`The terminals cannot be loaded: ${message(cause)}`, true),
+    );
+  }
+
   /** Says something about the open conversation. */
   private say(text: string, problem: boolean): void {
     if (problem && text !== '' && text !== this.conversationStatus.text) this.announcer.say(text, 'assertive');
@@ -604,7 +615,10 @@ export class Page {
     if (what === 'Graph') this.renderGraph();
     // The files are read when the tab is opened: nothing announces a change to them.
     if (what === 'Files' && was !== 'Files') this.readTree();
-    if (what === 'Terminal') this.renderTerminal(true);
+    if (what === 'Terminal') {
+      this.renderTerminal(true);
+      this.showUserTerminals();
+    }
     const lazy = lazyName(what);
     if (lazy !== undefined && was !== what) this.showLazy(lazy);
     this.renderMeta();
