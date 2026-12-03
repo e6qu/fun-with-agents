@@ -189,6 +189,15 @@ export function dataTable(caption: string, columns: readonly Column[], rows: rea
   return table;
 }
 
+/**
+ * A table too wide for its place scrolls sideways inside a box of its own,
+ * so that no word or number is broken to fit (WCAG 1.4.10 allows a table two
+ * dimensions). The box is a named region the keyboard can reach and scroll.
+ */
+export function tableScroller(table: HTMLElement, label: string): HTMLElement {
+  return el('div', { class: 'fwa-table-scroll', role: 'region', 'aria-label': label, tabindex: '0' }, table);
+}
+
 // --- form fields -------------------------------------------------------------------------------------------
 
 export interface FieldOptions {

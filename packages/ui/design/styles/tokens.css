@@ -117,6 +117,8 @@
   --focus-width: 2px;
   --focus-offset: 2px;
   --target-min: 24px;
+  /* The size of a target on a touch screen (WCAG 2.5.5), used under `pointer: coarse`. */
+  --target-touch: 44px;
 }
 
 :root[data-theme="light"] { color-scheme: light; }

@@ -57,6 +57,7 @@
       <section id="conversation" class="fwa-tabpanel" tabindex="0">
         <div id="items"></div>
         <pre id="streaming" hidden></pre>
+        <p id="working" class="working" hidden></p>
       </section>
       <section id="graph" class="fwa-tabpanel" hidden></section>
       <section id="files" class="fwa-tabpanel" hidden>
@@ -103,12 +104,14 @@
       <ul id="attachments" class="attachments" aria-label="Images to send with the message" hidden></ul>
       <div class="composer-row">
         <p id="input-help" class="fwa-field-help">Enter sends. Shift+Enter starts a new line.</p>
-        <label for="priority">Deliver</label>
-        <select id="priority" class="fwa-select">
-          <option value="Next">after the current step</option>
-          <option value="Interrupt">now, interrupting</option>
-          <option value="Later">when the agent is idle</option>
-        </select>
+        <span class="composer-deliver">
+          <label for="priority">Deliver</label>
+          <select id="priority" class="fwa-select">
+            <option value="Next">after the current step</option>
+            <option value="Interrupt">now, interrupting</option>
+            <option value="Later">when the agent is idle</option>
+          </select>
+        </span>
         <button id="stop" type="button" class="fwa-button fwa-button--danger">Stop</button>
         <button type="submit" class="fwa-button fwa-button--primary">Send</button>
       </div>

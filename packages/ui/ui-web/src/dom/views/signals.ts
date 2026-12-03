@@ -10,7 +10,7 @@
 import { ActorId as ActorIdBrand } from '@fwa/core';
 import type { LogLevel, Signal, SignalKind } from '@fwa/core';
 import { client } from '@fwa/codec';
-import { button, dataTable, iconButton, el, keepFocus, metricTable, spanWaterfall, statusBadge } from '@fwa/design';
+import { button, dataTable, iconButton, el, keepFocus, metricTable, spanWaterfall, statusBadge, tableScroller } from '@fwa/design';
 import type { Child } from '@fwa/design';
 import { LEVELS, componentsIn, formatMs, formatNumber, logRows, metricRows, signalTarget, spanRows } from '../../pure/signals-view.ts';
 import type { Correlation } from '../../pure/signals-view.ts';
@@ -133,7 +133,7 @@ export class SignalsView implements LazyView {
     if (rows.length === 0) return [said];
     return [
       said,
-      dataTable(
+      tableScroller(dataTable(
         'Log records',
         [
           { key: 'time', label: 'Time' },
@@ -153,7 +153,7 @@ export class SignalsView implements LazyView {
           ],
         })),
         { captionHidden: true },
-      ),
+      ), 'Log records'),
     ];
   }
 
@@ -174,7 +174,7 @@ export class SignalsView implements LazyView {
           { class: 'trace', 'aria-label': `Trace ${trace}` },
           heading,
           links,
-          spanWaterfall(
+          tableScroller(spanWaterfall(
             `Spans of trace ${trace}`,
             members.map((row) => ({
               key: row.key,
@@ -187,7 +187,7 @@ export class SignalsView implements LazyView {
               offset: row.offsetMs / row.traceMs,
               width: row.durationMs / row.traceMs,
             })),
-          ),
+          ), `Spans of trace ${trace}`),
         ),
       );
     }
@@ -199,7 +199,7 @@ export class SignalsView implements LazyView {
     if (rows.length === 0) return [el('p', { class: 'signals-count' }, 'No metric points.')];
     return [
       el('p', { class: 'signals-count' }, `${rows.length} series. Each bar is drawn against the largest series of the same name; its number is in the row.`),
-      metricTable(
+      tableScroller(metricTable(
         'Metrics',
         [{ label: 'Kind' }, { label: 'Attributes' }, { label: 'Points', numeric: true }, { label: 'Value', numeric: true }, { label: 'Said' }],
         rows.map((row) => ({
@@ -209,7 +209,7 @@ export class SignalsView implements LazyView {
           value: row.value,
           group: row.name,
         })),
-      ),
+      ), 'Metrics'),
     ];
   }
 

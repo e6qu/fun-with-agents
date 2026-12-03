@@ -51,10 +51,14 @@ export function tooltip(trigger: HTMLElement, text: string, options: TooltipOpti
   };
   const onKey = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape') return;
-    // Escape is the tooltip's while it shows: it goes, and the focus stays where it is.
-    event.preventDefault();
-    event.stopPropagation();
+    // Escape hides the tooltip, and the focus stays where it is. When the focus is on its control,
+    // the key is the tooltip's alone; a tooltip shown by the pointer elsewhere lets the key go on
+    // to what has the focus, so that one press also closes a panel or a list there.
     hide();
+    if (trigger.contains(document.activeElement)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
   };
   const shown = (): boolean => element.matches(':popover-open');
   const show = (): void => {

@@ -87,6 +87,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .fwa-button--link:hover { background: none; text-decoration-thickness: 2px; }
 .fwa-button--icon { padding: var(--space-2); min-width: max(var(--target-min), 2.25rem); min-height: max(var(--target-min), 2.25rem); }
+/* A button that cannot be used now looks it, whatever its kind: dashed and muted. */
+.fwa-button--primary:is(:disabled, [aria-disabled="true"]), .fwa-button--danger:is(:disabled, [aria-disabled="true"]) { background: var(--color-surface); border-color: var(--color-border-strong); color: var(--color-text-muted); font-weight: var(--font-weight-regular); text-decoration: none; }
 
 /* --- badges and tags ------------------------------------------------------------------------------------- */
 
@@ -144,7 +146,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* --- tabs ------------------------------------------------------------------------------------------------ */
 
-.fwa-tablist { display: flex; flex-wrap: wrap; gap: var(--space-2); border-bottom: 1px solid var(--color-border); }
+/* One row that scrolls sideways when the tabs do not fit; the focused tab is scrolled into view by the browser. */
+.fwa-tablist { display: flex; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; gap: var(--space-2); border-bottom: 1px solid var(--color-border); }
+.fwa-tablist [role="tab"] { flex: none; white-space: nowrap; }
 .fwa-tab, .fwa-tablist [role="tab"] {
   min-height: var(--target-min);
   padding: var(--space-2) var(--space-4);
@@ -213,7 +217,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-graph-links { margin-top: var(--space-4); font-size: var(--font-size-sm); }
 .fwa-graph-links summary { cursor: pointer; min-height: var(--target-min); color: var(--color-text-muted); }
 .fwa-graph-link-list { list-style: none; margin: var(--space-3) 0 0; padding: 0; display: grid; gap: var(--space-2); }
-.fwa-graph-link-list li { display: flex; align-items: baseline; gap: var(--space-3); }
+.fwa-graph-link-list li { display: flex; align-items: center; gap: var(--space-3); }
+/* A list of links one above another: each is a whole target's height, not a line's (WCAG 2.5.8). */
+.fwa-graph-link-list button { min-height: var(--target-min); text-align: start; }
 .fwa-graph-swatch { width: 1.4rem; height: 0; border-top: 2px solid currentColor; flex: none; align-self: center; }
 .fwa-edge-mail.fwa-graph-swatch { border-top-style: dashed; }
 .fwa-edge-workspace.fwa-graph-swatch, .fwa-edge-lineage.fwa-graph-swatch { border-top-style: dotted; }
@@ -285,7 +291,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-table th, .fwa-table td { text-align: left; padding: var(--space-2) var(--space-3) var(--space-2) 0; border-bottom: 1px solid var(--color-border); vertical-align: top; }
 .fwa-table thead th { color: var(--color-text-muted); font-weight: var(--font-weight-strong); }
 .fwa-table tbody th { font-weight: var(--font-weight-regular); }
-.fwa-table .fwa-numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.fwa-table .fwa-numeric { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Headers and numbers are kept whole; a table wider than its place scrolls in its box (tableScroller). */
+.fwa-table thead th, .fwa-table .fwa-button { white-space: nowrap; }
+.fwa-table-scroll { max-width: 100%; overflow-x: auto; }
+.fwa-table-scroll:focus-visible { outline-offset: calc(-1 * var(--focus-width)); }
 
 /* --- form fields ----------------------------------------------------------------------------------------- */
 
@@ -442,4 +452,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
   .fwa-combobox-option[aria-selected="true"] { border-inline-start-color: Highlight; outline: 2px solid Highlight; }
   .fwa-waterfall-bar, .fwa-metric-bar { forced-color-adjust: none; background: CanvasText; }
   .fwa-waterfall-track, .fwa-metric-track { border: 1px solid CanvasText; }
+}
+
+/* --- touch: a finger needs more than the pointer's 24 px (WCAG 2.5.5, --target-touch) -------------------- */
+
+@media (pointer: coarse) {
+  .fwa-button:not(.fwa-button--link), .fwa-tablist [role="tab"], .fwa-input, .fwa-select, .fwa-tree-row, .fwa-breadcrumb-link, .fwa-combobox-option, summary, .fwa-graph-links summary {
+    min-height: var(--target-touch);
+  }
+  .fwa-button--icon { min-width: var(--target-touch); }
 }

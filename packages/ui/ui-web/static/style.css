@@ -68,11 +68,18 @@ html, body { height: 100%; }
 #meta { margin: var(--space-1) 0 0; color: var(--color-text-muted); font-size: var(--font-size-sm); min-height: 1.3em; }
 #status { margin: 0; font-size: var(--font-size-sm); color: var(--color-text-muted); }
 #status.problem { color: var(--color-danger); }
-#main > .tabs { padding: 0 var(--space-4); background: var(--color-surface); }
-#body { flex: 1; display: flex; min-height: 0; }
+/* The tab list scrolls sideways, so as a flex item it could shrink to nothing in height when the text is large. */
+#main > .tabs { flex-shrink: 0; padding: 0 var(--space-4); background: var(--color-surface); }
+/* The view keeps a height that grows with the text, so that large text or a short window scrolls the page rather than squeezing the conversation to nothing (WCAG 1.4.4). */
+#body { flex: 1; display: flex; min-height: 12rem; }
 #conversation, #graph, #terminal, .view-pane { flex: 1; overflow: auto; padding: var(--space-4) var(--space-5) var(--space-6); min-width: 0; }
 #files { flex: 1; display: flex; min-width: 0; min-height: 0; }
-#files-tree { width: 20rem; border-right: 1px solid var(--color-border); overflow: auto; padding: var(--space-3) var(--space-2) var(--space-6) var(--space-4); flex: none; }
+/* Activity: its own tab list over the part shown, which scrolls under it. */
+#activity { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#activity[hidden] { display: none; }
+#activity > .activity-tabs { flex-shrink: 0; padding: 0 var(--space-4); }
+/* At most a share of the view, so that large text does not push the file off the window (WCAG 1.4.4). */
+#files-tree { width: 20rem; max-width: 45%; border-right: 1px solid var(--color-border); overflow: auto; padding: var(--space-3) var(--space-2) var(--space-6) var(--space-4); flex: none; }
 .files-bar { display: flex; gap: var(--space-3); align-items: center; justify-content: space-between; font-size: var(--font-size-xs); color: var(--color-text-muted); margin-bottom: var(--space-2); }
 .tree-note { color: var(--color-text-muted); font-size: var(--font-size-sm); margin: 0; padding: var(--space-1) var(--space-2); }
 #viewer { flex: 1; overflow: auto; padding: var(--space-3) var(--space-5) var(--space-6); min-width: 0; }
@@ -81,7 +88,7 @@ html, body { height: 100%; }
 #viewer-content:empty { display: none; }
 .terminal-note { margin: 0 0 var(--space-3); color: var(--color-text-muted); font-size: var(--font-size-sm); }
 #terminal-screen { max-width: 60rem; }
-#side { width: 17rem; border-left: 1px solid var(--color-border); background: var(--color-surface); padding: var(--space-4); overflow: auto; flex: none; }
+#side { width: 17rem; max-width: 40%; border-left: 1px solid var(--color-border); background: var(--color-surface); padding: var(--space-4); overflow: auto; flex: none; }
 #side h2 { font-size: var(--font-size-xs); text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-muted); margin: 0 0 var(--space-2); }
 #side section + section { margin-top: var(--space-5); }
 #items { max-width: 54rem; }
@@ -98,6 +105,9 @@ pre.plain, pre.output { background: var(--color-surface-sunken); border-radius: 
 pre.terminal { color-scheme: dark; background: var(--color-term-bg); color: var(--color-term-text); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); max-height: 22rem; overflow: auto; }
 pre.terminal.output { border-top: 1px solid var(--color-term-border); border-top-left-radius: 0; border-top-right-radius: 0; margin-top: 0; }
 .terminal-language { color: var(--color-term-prompt); user-select: none; }
+/* A running turn, said in words under the conversation (the start and end are also read out). */
+.working { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); max-width: 54rem; margin: var(--space-3) 0 0; font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.working[hidden] { display: none; }
 #streaming { max-width: 54rem; color: var(--color-text-muted); border-left: 3px solid var(--color-accent); padding-left: var(--space-3); font: inherit; }
 
 .card { border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-surface); padding: var(--space-2) var(--space-4); }
@@ -130,6 +140,8 @@ pre.terminal.output { border-top: 1px solid var(--color-term-border); border-top
 #input { width: 100%; resize: vertical; }
 .composer-row { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; justify-content: flex-end; }
 .composer-row label { color: var(--color-text-muted); font-size: var(--font-size-sm); }
+/* The label stays beside its select when the row wraps. */
+.composer-deliver { display: inline-flex; align-items: center; gap: var(--space-2); }
 #input-help { margin-right: auto; }
 .composer-attach { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; }
 #attach-problem { margin: 0; color: var(--color-danger); font-size: var(--font-size-sm); }
@@ -173,10 +185,8 @@ pre.terminal.output { border-top: 1px solid var(--color-term-border); border-top
 .turns-diff h3:focus-visible { outline: var(--focus-width) solid var(--color-focus); }
 .signals-count { color: var(--color-text-muted); font-size: var(--font-size-sm); margin: 0 0 var(--space-3); }
 .correlations { display: inline-flex; flex-wrap: wrap; gap: 0 var(--space-2); font-size: var(--font-size-xs); }
-.correlations button { min-block-size: 24px; }
+.correlations button { min-block-size: var(--target-min); }
 .trace { margin: 0 0 var(--space-5); }
-.view-pane table { max-width: 100%; }
-.view-pane .fwa-table-wrap, .view-pane table { overflow-wrap: anywhere; }
 
 /* --- narrow screens and zoom (A7) -------------------------------------------------------------------------- */
 
@@ -187,9 +197,9 @@ pre.terminal.output { border-top: 1px solid var(--color-term-border); border-top
 @media (max-width: 56rem) {
   /* The side panel is stacked under what it is beside, never left out. */
   #body { flex-direction: column; }
-  #side { width: auto; border-left: 0; border-top: 1px solid var(--color-border); }
+  #side { width: auto; max-width: none; border-left: 0; border-top: 1px solid var(--color-border); }
   #files { flex-direction: column; }
-  #files-tree { width: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--color-border); }
+  #files-tree { width: auto; max-width: none; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--color-border); }
 }
 /* A phone, or a page zoomed to 200% or more: the list of agents is a panel the bar's button opens. */
 @media (max-width: 40rem) {
@@ -209,6 +219,20 @@ pre.terminal.output { border-top: 1px solid var(--color-term-border); border-top
     box-shadow: var(--elevation-2);
   }
   #main { height: auto; }
+  /*
+   * The page scrolls as one, and the composer stays at the bottom of the
+   * window, so that it can always be reached. Whatever gets the focus is
+   * scrolled clear of it and of the bar (WCAG 2.4.11): sticky-bars.ts keeps
+   * their heights.
+   */
+  #composer { position: sticky; bottom: 0; z-index: 1; padding: var(--space-2) var(--space-3); }
+  /* The message box grows with what is typed, from two lines, so that the composer takes little of a small window. */
+  #input { field-sizing: content; min-height: 3.5em; max-height: 30vh; }
+  html { scroll-padding-block: var(--sticky-top, 0px) var(--sticky-bottom, 0px); }
+}
+/* Touch: targets of 44 px (--target-touch) where this page sets its own sizes. */
+@media (pointer: coarse) {
+  .card summary, .edge summary, #trail .fwa-breadcrumb-link, #gate-form input, .correlations button { min-height: var(--target-touch); }
 }
 /* --- forced colours (A13) ---------------------------------------------------------------------------------- */
 

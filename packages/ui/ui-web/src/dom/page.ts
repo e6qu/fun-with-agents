@@ -23,7 +23,7 @@ import type { ActorId, DirectoryState, LinkKind, Priority } from '@fwa/core';
 import { ActorId as ActorIdBrand, userLine } from '@fwa/core';
 import { client } from '@fwa/codec';
 import { Announcer, Breadcrumb, Combobox, GraphView, Tabs, TerminalSurface, TreeView, button, codeBlock, diffBlock, el, focusedWithin, iconButton, keepFocus, makeIconButton, scrollable, statusBadge, tag, themeButton, visuallyHidden, wireSkipLink, dataTable } from '@fwa/design';
-import type { GraphEdge as DrawnEdge, GraphNode as DrawnNode, TerminalRun as DrawnRun, Tone, TreeNode } from '@fwa/design';
+import type { GraphEdge as DrawnEdge, GraphNode as DrawnNode, TerminalRun as DrawnRun, Tone, Tooltip, TreeNode } from '@fwa/design';
 import { emptyView, foldFrames } from '../pure/view.ts';
 import type { ChatItem, ConversationView, ToolCard, ToolStatus } from '../pure/view.ts';
 import { EMPTY_GRAPH, foldGraph, layoutGraph } from '../pure/graph.ts';
@@ -41,6 +41,7 @@ import { composerAction } from '../pure/composer-key.ts';
 import { composerKey } from './composer-key.ts';
 import { ApiError } from './api.ts';
 import { wireSidebarPanel } from './sidebar-panel.ts';
+import { wireStickyBars } from './sticky-bars.ts';
 import type { ClientApi } from './api.ts';
 import type { LazyView, ViewContext } from './views/context.ts';
 
@@ -62,12 +63,14 @@ export function message(cause: unknown): string {
 /**
  * What every host's page does once, before it shows anything: a theme button
  * in each place the page keeps for one, the button that opens the list of
- * agents on a phone, and the skip link moving the focus itself, since the
+ * agents on a phone, the scroll padding that keeps the focus clear of the bars
+ * that stay in view on a phone, and the skip link moving the focus itself, since the
  * page's address holds its own state.
  */
 export function preparePage(): void {
   for (const slot of document.querySelectorAll('.theme-slot')) slot.replaceChildren(themeButton());
   wireSidebarPanel();
+  wireStickyBars();
   const skip = document.querySelector('.fwa-skip-link');
   if (skip instanceof HTMLAnchorElement) wireSkipLink(skip, 'main');
 }
@@ -274,7 +277,19 @@ const JUMP_MATCHES = 12;
 
 interface Status {
   readonly text: string;
+  /** A fault, said in the danger colour and at once; else a passing state, such as waiting for the connection. */
   readonly problem: boolean;
+}
+
+/**
+ * Lets a button be used or not, with the reason in its name while it cannot.
+ * It stays in the tab order (`aria-disabled`, not `disabled`), so that its
+ * tooltip can say why.
+ */
+function setUsable(control: HTMLButtonElement, tip: Tooltip, usable: boolean, name: string): void {
+  if (usable) control.removeAttribute('aria-disabled');
+  else control.setAttribute('aria-disabled', 'true');
+  if (tip.element.textContent !== name) tip.setText(name);
 }
 
 /** What the Files tab holds for the open conversation: the directories read, and which are open. */
@@ -315,6 +330,8 @@ export class Page {
   /** Whether the open conversation has caught up once, after which what it adds is read out. */
   private live = false;
   private sending = false;
+  /** Whether the open conversation's connection is up; while it is not, nothing can be sent. */
+  private connected = true;
   /** The images waiting to go with the next message, in the order attached, each with the address of its thumbnail. */
   private attached: { readonly image: Attachment; readonly thumbnail: string }[] = [];
   private nextAttachment = 1;
@@ -346,6 +363,9 @@ export class Page {
   private readonly viewerTitle = need('#viewer-title', HTMLElement);
   private readonly viewerContent = need('#viewer-content', HTMLElement);
   private readonly terminalPane = need('#terminal', HTMLElement);
+  private readonly working = need('#working', HTMLElement);
+  private readonly sendTip: Tooltip;
+  private readonly stopTip: Tooltip;
   private readonly tabs: Tabs;
   private readonly activityTabs: Tabs;
   /** The part of the Activity tab last shown, which choosing the tab shows again. */
@@ -472,8 +492,9 @@ export class Page {
     need('#attach-help', HTMLElement).textContent = describeImageLimits(info.images);
     // The composer's buttons are icons, each named by its tooltip.
     makeIconButton(this.attachButton, 'attach', 'Attach images');
-    makeIconButton(this.stopButton, 'stop', 'Stop');
-    makeIconButton(this.sendButton, 'send', 'Send');
+    this.stopTip = makeIconButton(this.stopButton, 'stop', 'Stop');
+    this.sendTip = makeIconButton(this.sendButton, 'send', 'Send');
+    this.working.replaceChildren(statusBadge('Working', 'running'), ' The agent is working on this turn.');
     makeIconButton(need('#files-refresh', HTMLButtonElement), 'refresh', 'Read the files again');
     this.attachButton.addEventListener('click', () => this.attachInput.click());
     this.attachInput.addEventListener('change', () => {
@@ -488,6 +509,7 @@ export class Page {
       if (files.length > 0) void this.attach(files);
     });
     this.stopButton.addEventListener('click', () => {
+      if (this.stopButton.getAttribute('aria-disabled') === 'true') return;
       this.api.stop().then(
         () => this.announcer.say('Stop requested.', 'polite'),
         (cause: unknown) => this.say(`Stop was refused: ${message(cause)}`, true),
@@ -628,6 +650,19 @@ export class Page {
     this.renderStatus();
   }
 
+  /**
+   * Send waits for the connection, and Stop for a turn to stop; while it cannot
+   * be used, each says why in its name (32.1). A running turn is shown under
+   * the conversation, in words.
+   */
+  private renderControls(): void {
+    setUsable(this.sendButton, this.sendTip, this.connected && !this.sending, this.connected ? 'Send' : 'Send: not while the connection is lost');
+    const working = this.view.activity === 'Working';
+    setUsable(this.stopButton, this.stopTip, working, working ? 'Stop' : 'Stop: no turn is running');
+    this.stopButton.classList.toggle('fwa-button--danger', working);
+    this.working.hidden = !working;
+  }
+
   private renderStatus(): void {
     const parts = [this.graphStatus, this.conversationStatus].filter((part) => part.text !== '');
     this.status.textContent = parts.map((part) => part.text).join(' ');
@@ -732,6 +767,10 @@ export class Page {
 
   private async send(): Promise<void> {
     if (this.sending) return;
+    if (!this.connected) {
+      this.announcer.say('Not sent: the connection is lost. The message is kept until it is back.', 'polite');
+      return;
+    }
     const text = this.input.value;
     if (text.trim() === '') {
       if (this.attached.length > 0) this.attachSays('Write a message to go with the images: a message needs text.');
@@ -747,7 +786,7 @@ export class Page {
     }
     // One message at a time: a second press while the first is on its way does nothing (A11).
     this.sending = true;
-    this.sendButton.setAttribute('aria-disabled', 'true');
+    this.renderControls();
     try {
       if (line.kind === 'Command') {
         const sent = await this.api.command(text, priority);
@@ -764,7 +803,7 @@ export class Page {
       this.say(`The message was not sent: ${message(cause)}`, true);
     } finally {
       this.sending = false;
-      this.sendButton.removeAttribute('aria-disabled');
+      this.renderControls();
     }
   }
 
@@ -800,7 +839,9 @@ export class Page {
             broken.signal,
           );
           if (end.kind === 'Aborted') return;
-          this.sayGraph(`The graph's connection was lost (${end.detail}); reconnecting…`, true);
+          // A passing state, not a fault: said once, politely, and without the socket's code.
+          if (this.graphStatus.text === '') this.announcer.say("The graph's connection was lost. Reconnecting…", 'polite');
+          this.sayGraph("The graph's connection was lost. Reconnecting…", false);
         } catch (cause) {
           this.sayGraph(`The graph cannot be followed: ${message(cause)}`, true);
           if (cause instanceof ApiError && cause.refusal !== 'TooSlow') return;
@@ -957,6 +998,7 @@ export class Page {
     this.show(view);
     this.renderList();
     this.renderMeta();
+    this.renderControls();
     void this.followConversation(conversation, this.selection.signal);
   }
 
@@ -975,7 +1017,11 @@ export class Page {
           signal,
         );
         if (end.kind === 'Aborted' || signal.aborted) return;
-        this.say(`The connection was lost (${end.detail}); reconnecting…`, true);
+        // A passing state, not a fault: said once, politely, and without the socket's code; Send waits for it.
+        if (this.connected) this.announcer.say('The connection was lost. Reconnecting…', 'polite');
+        this.connected = false;
+        this.renderControls();
+        this.say('The connection was lost. Reconnecting…', false);
       } catch (cause) {
         if (signal.aborted) return;
         this.say(`${conversation} cannot be followed: ${message(cause)}`, true);
@@ -1017,9 +1063,13 @@ export class Page {
     // The start of a turn is said once; its end is said by its Stopped line. Each word as it streams is not.
     if (this.live && !wasWorking && this.view.activity === 'Working') this.announcer.say('The agent is working.', 'polite');
     const status = folded.value.status;
-    if (status.kind === 'Clear') this.say('', false);
+    if (status.kind === 'Clear') {
+      this.connected = true;
+      this.say('', false);
+    }
     else if (status.kind === 'Fault') this.say(`A fault in the agent core: ${status.detail}`, true);
     this.render();
+    this.renderControls();
     // What came before the first catch-up is the conversation as it was; what comes after is news, and is read out.
     if (status.kind === 'Clear') this.live = true;
   }

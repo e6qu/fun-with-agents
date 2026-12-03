@@ -25,6 +25,15 @@
 /* The bar above the gate and the session alike: what is stored, then the button that removes it and the theme button, at the top right. */
 body { display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
 #gate, #app { grid-row: 2; min-height: 0; }
+/*
+ * The chooser, and the session on a phone, are as tall as what they hold, and
+ * the page scrolls as one: a row held to the window's height would squeeze the
+ * session's views to nothing, or put the chooser's top out of reach.
+ */
+body:has(> #gate:not([hidden])) { height: auto; min-height: 100%; grid-template-rows: auto 1fr; }
+@media (max-width: 40rem) {
+  body { height: auto; min-height: 100%; grid-template-rows: auto 1fr; }
+}
 .demo-header { grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); padding: var(--space-1) var(--space-3) var(--space-1) var(--space-4); border-bottom: 1px solid var(--color-border); }
 .demo-stored { margin: 0 auto 0 0; font-size: var(--font-size-sm); }
 .demo-scripted-label { margin: 0; padding: var(--space-1) var(--space-2); border: 1px solid var(--color-warning); border-radius: var(--radius-md); font-size: var(--font-size-xs); font-weight: var(--font-weight-strong); }

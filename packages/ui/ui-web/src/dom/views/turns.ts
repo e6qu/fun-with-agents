@@ -4,7 +4,7 @@
 // `fwa turns` and `fwa rewind`; a rewind is asked about first, in a dialog.
 
 import type { client } from '@fwa/codec';
-import { button, dataTable, diffBlock, el, iconButton, keepFocus, openDialog, statusBadge } from '@fwa/design';
+import { button, dataTable, diffBlock, el, iconButton, keepFocus, openDialog, statusBadge, tableScroller } from '@fwa/design';
 import type { Child } from '@fwa/design';
 import { parseUnified } from '../../pure/unified.ts';
 import type { LazyView, ViewContext } from './context.ts';
@@ -89,7 +89,7 @@ export class TurnsView implements LazyView {
         return;
       }
       this.list.replaceChildren(
-        dataTable(
+        tableScroller(dataTable(
           'Turns of the main agent',
           [
             { key: 'turn', label: 'Turn', numeric: true },
@@ -114,7 +114,7 @@ export class TurnsView implements LazyView {
               ],
             };
           }),
-        ),
+        ), 'Turns of the main agent'),
       );
     });
   }
