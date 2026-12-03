@@ -4158,16 +4158,25 @@ Decisions taken when it was built (2026-12-02):
 
 As built, in `packages/ui/design` (`@fwa/design`):
 
-- **Tokens** are CSS custom properties in `styles/tokens.css`: 41 colours, and
+- **Tokens** are CSS custom properties in `styles/tokens.css`: 42 colours, and
   type, space, radius, elevation, motion, focus, the 24 pixel target size, and
   the 44 pixel target (`--target-touch`) that controls take under a coarse
   pointer.
+  - The type scale runs from `--font-size-xs` to `--font-size-3xl`; the site's
+    headings use `2xl` and `3xl`, and a graph's labels `--font-size-graph`.
+    Sans is for text a person reads; mono is for ids, paths, commands and code.
+  - Under a coarse pointer the components' controls and the web client's bar,
+    tabs and composer take `--target-touch`. A link alone in a list of facts
+    takes the 24 pixel size, as it is a target and not a word in a sentence.
+  - The graph's edges have hues of their own (`--color-edge-*`), apart from the
+    status tones, which are kept for what needs attention.
+  - A `Tokens` story shows each scale.
   Every colour is a `light-dark()` pair of hex values. The root's `color-scheme`
   is `light dark`, and `data-theme="light"` or `"dark"` on the root fixes one, so
   the system's choice is followed live with no script. Reduced motion sets the
   motion tokens to zero.
 - **Contrast** is computed from the stylesheet itself (`src/pure/contrast.ts`).
-  `src/pure/pairs.ts` lists 105 pairs of foreground and background, each text
+  `src/pure/pairs.ts` lists 107 pairs of foreground and background, each text
   (4.5:1) or a UI part (3:1). A test checks every pair in both themes, and fails
   on a colour token that no pair covers unless it is listed as decorative with a
   reason (two borders are).
@@ -4188,6 +4197,18 @@ As built, in `packages/ui/design` (`@fwa/design`):
   a list), the dialog, the announcer (polite and assertive live regions), toasts,
   split panes, toolbars, data tables, form fields, code and diff blocks, and the
   terminal.
+  - A button comes in a regular and a large size (`fwa-button--large`); the
+    large one is for the one main action of a page, such as the site's "Try it
+    in your browser" and the gate's "Open the session".
+  - A notice (`notice.ts`) is a message inside the page, not a toast: info,
+    warning or error, with the tone in words for a screen reader as well as in
+    its colour and icon. It may have one action and a "Details" disclosure for
+    words most readers do not need, such as a provider's own error.
+  - An empty state (`emptyState`) says what would be there and how to start,
+    with at most one action.
+  - The conversation's parts (`conversation.ts`): a chat message (the person's
+    raised, the agent's plain prose), a tool card that is one line until it is
+    opened, and the divider that marks where a turn starts.
   - Icons are inline SVG drawn with `currentColor` (`icons.ts`). An icon button
     is named by its tooltip (`tooltip.ts`, the APG tooltip pattern): it shows on
     hover and on keyboard focus, stays while the pointer is over it, hides with
@@ -4203,6 +4224,15 @@ As built, in `packages/ui/design` (`@fwa/design`):
     size is set through the style object.
   - `keepFocus` and keyed redraws keep the focus on the same item when a view is
     drawn again.
+- **The agent's prose** is Markdown read by a pure renderer
+  (`ui-web/src/pure/markdown.ts`) into a tree of paragraphs, headings, lists,
+  code, emphasis and links; `src/dom/markdown.ts` draws it with `createElement`
+  and text nodes, never `innerHTML`. Markup and entities in the text stay the
+  characters they are. A link is kept only for an http or https address, opens
+  with `rel="noopener noreferrer"`, and shows its address in its title; any
+  other keeps its words and loses its address. Numbers are written by
+  `src/pure/format.ts` (thousands separated, sizes in KB and MB, metric units in
+  words), with no locale, so every host shows the same text.
 - **Storybook** (`@storybook/html-vite`, pinned, a development dependency only)
   has one story per component, with a toolbar that chooses light, dark or the
   system's theme. `pnpm run storybook:build` writes the static build to
