@@ -25,7 +25,8 @@
         "mcp", "serve",
         "--config", "/path/to/fun-with-agents/examples/config.claude.json",
         "--role", "implementer",
-        "--dir", "/path/to/sessions/opencode-implementer"
+        "--dir", "/path/to/sessions/opencode-implementer",
+        "--project", "/path/to/project"
       ],
       "enabled": true
     }

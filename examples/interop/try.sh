@@ -2,10 +2,11 @@
 # Runs the worked examples of this directory against the scripted vendors of
 # packages/hosts/host-node/test-node/fake-vendor.ts, so that no real key and no
 # network are needed: each agent calls the model through `fwa egress serve` and
-# writes a file through `fwa mcp serve`, into a project that `fwa import`
-# brought in and `fwa export --to` takes the change back to. The fake model asks for one call of the
-# served write_file (by whatever name the agent gives it), then says back what
-# the tool said and the key it was sent, which the proxy must have redacted.
+# writes a file through `fwa mcp serve`, into a project that `mcp serve --project`
+# brought in and `fwa export --to` takes the change back to. The fake model asks
+# for one call of the served write_file (by whatever name the agent gives it),
+# then says back what the tool said and the key it was sent, which the proxy
+# must have redacted.
 #
 # Needs Node 26 as `node`. Each agent is looked for on PATH, or given as
 # CLAUDE=..., PI=..., OPENCODE=..., QWEN=..., CODEX=...; a missing one is
@@ -44,20 +45,19 @@ edge() { # config port vendor-key-variable key
 edge config.claude.json 8411 ANTHROPIC_API_KEY "$ANTHROPIC_FAKE_KEY"
 edge config.openai.json 8412 OPENAI_API_KEY "$OPENAI_FAKE_KEY"
 
-# The examples, with this checkout's paths and session directories under $work.
-fill() { sed -e "s#/path/to/fun-with-agents#$root#g" -e "s#/path/to/sessions#$work/sessions#g" "$1"; }
+# The examples, with this checkout's paths, session directories under $work, and the project of the session named.
+fill() { # file session-name
+  sed -e "s#/path/to/fun-with-agents#$root#g" -e "s#/path/to/sessions#$work/sessions#g" -e "s#/path/to/project#$work/app-$2#g" "$1"
+}
 mkdir -p "$work/sessions"
 project() { mkdir -p "$work/project-$1" && echo "$work/project-$1"; }
 
 fwa() { node "$root/packages/hosts/host-node/src/cli/cli.ts" "$@"; }
-# A project on disk goes into the served session before the agent starts, and
-# its changes come out after: `mcp serve` makes the session (and records its
-# role), `import` copies the project into it, and `export --to` writes back.
-prepare() { # session-name config
+# A project on disk for each session: the agent's `mcp serve --project` imports it
+# into the session when it starts, and `export --to` writes the change back after.
+prepare() { # session-name
   mkdir -p "$work/app-$1"
   printf '# app\n' >"$work/app-$1/README.md"
-  fwa mcp serve --config "$root/examples/$2" --role implementer --dir "$work/sessions/$1" </dev/null 2>/dev/null
-  fwa import "$work/app-$1" --config "$root/examples/$2" --dir "$work/sessions/$1" >/dev/null 2>&1
 }
 check() { # name output [session-name config]
   local back=yes
@@ -75,8 +75,8 @@ found() { # variable default
 claude=$(found CLAUDE claude)
 if [ -n "$claude" ]; then
   dir=$(project claude-code)
-  fill "$here/claude-code/.mcp.json" >"$dir/mcp.json"
-  prepare claude-code-implementer config.claude.json
+  fill "$here/claude-code/.mcp.json" claude-code-implementer >"$dir/mcp.json"
+  prepare claude-code-implementer
   said=$(cd "$dir" && env -i PATH="$PATH" HOME="$work/claude-home" NO_PROXY=127.0.0.1 \
     ANTHROPIC_BASE_URL=http://127.0.0.1:8411/anthropic ANTHROPIC_API_KEY="$TOKEN" \
     ANTHROPIC_MODEL=claude-opus-5-5 ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-opus-5-5 ANTHROPIC_SMALL_FAST_MODEL=claude-opus-5-5 \
@@ -95,9 +95,9 @@ if [ -n "$pi" ]; then
   }
   for api in anthropic openai; do
     mkdir -p "$work/pi-$api"
-    fill "$here/pi/mcp.json" | sed "s#pi-implementer#pi-$api#" >"$work/pi-$api/mcp.json"
+    fill "$here/pi/mcp.json" "pi-$api" | sed "s#pi-implementer#pi-$api#" >"$work/pi-$api/mcp.json"
     cp "$here/pi/models.json" "$work/pi-$api/models.json"
-    prepare "pi-$api" config.claude.json
+    prepare "pi-$api"
   done
   version=$("$pi" --version 2>/dev/null | head -1)
   check "pi $version (anthropic-messages): model through egress serve, write_file through mcp serve" \
@@ -109,8 +109,8 @@ fi
 opencode=$(found OPENCODE opencode)
 if [ -n "$opencode" ]; then
   dir=$(project opencode)
-  fill "$here/opencode/opencode.json" >"$dir/opencode.json"
-  prepare opencode-implementer config.claude.json
+  fill "$here/opencode/opencode.json" opencode-implementer >"$dir/opencode.json"
+  prepare opencode-implementer
   said=$(cd "$dir" && env -i PATH="$PATH" HOME="$work/opencode-home" NO_PROXY=127.0.0.1 FWA_EDGE_TOKEN="$TOKEN" \
     "$opencode" run "write hello.txt" 2>&1) || true
   check "opencode $("$opencode" --version 2>/dev/null | head -1): model through egress serve, write_file through mcp serve" "$said" opencode-implementer config.claude.json
@@ -120,28 +120,27 @@ qwen=$(found QWEN qwen)
 if [ -n "$qwen" ]; then
   dir=$(project qwen-code)
   mkdir -p "$dir/.qwen"
-  fill "$here/qwen-code/settings.json" >"$dir/.qwen/settings.json"
-  prepare qwen-code-implementer config.claude.json
+  fill "$here/qwen-code/settings.json" qwen-code-implementer >"$dir/.qwen/settings.json"
+  prepare qwen-code-implementer
   said=$(cd "$dir" && env -i PATH="$PATH" HOME="$work/qwen-home" NO_PROXY=127.0.0.1 FWA_EDGE_TOKEN="$TOKEN" QWEN_CODE_SUPPRESS_YOLO_WARNING=1 \
     "$qwen" "write hello.txt" --approval-mode yolo </dev/null 2>&1) || true
   check "Qwen Code $("$qwen" --version 2>/dev/null | head -1): model through egress serve, write_file through mcp serve" "$said" qwen-code-implementer config.claude.json
 fi
 
-# Codex sends no max_output_tokens, so the proxy refuses its calls: this checks
-# that it is refused for that reason, and that Codex started the served tools.
+# Codex sends no max_output_tokens: the proxy inserts the configuration's, and says so in its ledger.
 codex=$(found CODEX codex)
 if [ -n "$codex" ]; then
   dir=$(project codex)
   mkdir -p "$work/codex-home"
-  fill "$here/codex/config.toml" >"$work/codex-home/config.toml"
+  fill "$here/codex/config.toml" codex-implementer >"$work/codex-home/config.toml"
+  prepare codex-implementer
   said=$(cd "$dir" && env -i PATH="$PATH" HOME="$work/codex-home-dir" CODEX_HOME="$work/codex-home" NO_PROXY=127.0.0.1 FWA_EDGE_TOKEN="$TOKEN" \
     "$codex" exec --strict-config --skip-git-repo-check --ephemeral -c model_providers.fwa.request_max_retries=0 \
     -c model_providers.fwa.stream_max_retries=0 "write hello.txt" </dev/null 2>&1) || true
-  if grep -q '"max_output_tokens\\" is required here' <<<"$said" && [ -f "$work/sessions/codex-implementer/mcp-serve-role" ]; then
-    echo "ok (known gap): Codex $("$codex" --version 2>/dev/null | head -1): mcp serve started; egress serve refused the call for want of max_output_tokens"
-  else
-    echo "FAILED: Codex"; echo "$said"; failed=1
+  if ! grep -q '"kind":"OutputLimitInserted".*"field":"max_output_tokens"' "$work/edge-8412/egress-ledger.jsonl" 2>/dev/null; then
+    echo "FAILED: Codex: the proxy's ledger records no output limit it inserted"; failed=1
   fi
+  check "Codex $("$codex" --version 2>/dev/null | head -1): model through egress serve, write_file through mcp serve" "$said" codex-implementer config.openai.json
 fi
 
 # Neither the vendors' keys nor the token is in anything the proxies or the sessions wrote.
@@ -149,4 +148,5 @@ for secret in "$ANTHROPIC_FAKE_KEY" "$OPENAI_FAKE_KEY" "$TOKEN"; do
   if grep -rqF -- "$secret" "$work/edge-8411" "$work/edge-8412" "$work/sessions" 2>/dev/null; then echo "FAILED: a secret is in what was written"; failed=1; fi
 done
 echo "calls charged: $(grep -hc '"kind":"Spent"' "$work/edge-8411/egress-ledger.jsonl" "$work/edge-8412/egress-ledger.jsonl" 2>/dev/null | tr '\n' ' ')"
+echo "output limits inserted: $(grep -hc '"kind":"OutputLimitInserted"' "$work/edge-8411/egress-ledger.jsonl" "$work/edge-8412/egress-ledger.jsonl" 2>/dev/null | tr '\n' ' ')"
 exit $failed

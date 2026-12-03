@@ -78,7 +78,7 @@ Which boundary each harness lets you swap for ours:
 | opencode 1.19.6 | Yes, `mcp` in `opencode.json` | Yes, `permission` | Yes, `provider.<id>.options.baseURL` | Yes, `opencode acp` | No: it is an agent, not a client |
 | pi 1.7.0 | Yes, `mcp.json` | Yes, `--no-builtin-tools` | Yes, `models.json` `baseUrl` | No (RPC mode instead) | No |
 | Qwen Code 0.29.3 | Yes, `mcpServers` | Yes, `permissions.deny` | Yes, `modelProviders[].baseUrl` | Yes, `qwen --acp` | No |
-| Codex CLI 0.173.0 | Yes, `mcp_servers` | Yes, `[features]` | Yes, `model_providers.<id>.base_url`, but see [Codex](#codex-cli) | No (app server instead) | No |
+| Codex CLI 0.173.0 | Yes, `mcp_servers` | Yes, `[features]` | Yes, `model_providers.<id>.base_url` | No (app server instead) | No |
 | Claude Code 2.1.335 | Yes, `--mcp-config` | Yes, `--disallowedTools` | Yes, `ANTHROPIC_BASE_URL` | Through an adapter only | No |
 
 ## Comparison
@@ -89,12 +89,12 @@ and documented only** (its docs or `--help` say so; not run here), **Not possibl
 
 | Combination | opencode | pi | Qwen Code | Codex CLI | Claude Code |
 |---|---|---|---|---|---|
-| Its loop, our sandbox (`fwa mcp serve`) | Works and verified | Works and verified | Works and verified | Works and verified, with a local shim for the model half | Works and verified |
+| Its loop, our sandbox (`fwa mcp serve`) | Works and verified | Works and verified | Works and verified | Works and verified | Works and verified |
 | Its loop, our egress proxy, Anthropic route | Works and verified | Works and verified | Works and verified | Not possible: Codex speaks only the Responses API | Works and verified |
-| Its loop, our egress proxy, OpenAI Responses route | Works and documented only | Works and verified | Works and documented only (`wireApi: "responses"`) | Not possible as things stand: Codex sends no `max_output_tokens`, which the proxy requires | Not possible: it speaks only the Anthropic API |
-| Its loop, a project in and out (`fwa import`, `fwa export`) | Works and verified | Works and verified | Works and verified | Not possible until the proxy accepts its calls | Works and verified |
+| Its loop, our egress proxy, OpenAI Responses route | Works and documented only | Works and verified | Works and documented only (`wireApi: "responses"`) | Works and verified: Codex sends no `max_output_tokens`, and the proxy inserts the configured one | Not possible: it speaks only the Anthropic API |
+| Its loop, a project in and out (`mcp serve --project`, `fwa export`) | Works and verified | Works and verified | Works and verified | Works and verified | Works and verified |
 | Its loop, our protected paths and role policy | Works and verified (checked in the served tools) | Works and verified (the same) | Works and verified (the same) | Works and verified (the same) | Works and verified (the same) |
-| Its loop, its own tools off | Works and verified | Works and verified | Works and verified | Works and verified (with the shim) | Works and verified |
+| Its loop, its own tools off | Works and verified | Works and verified | Works and verified | Works and verified | Works and verified |
 | Its loop, our skills (SKILL.md) | Works and verified: found in `.agents/skills` | Works and documented only | Works and documented only | Works and documented only | Works and documented only (`.claude/skills`) |
 | Its loop, our AGENTS.md | Works and documented only | Works and documented only | Works and documented only (from its bundled source) | Works and documented only | Works and documented only (through `@AGENTS.md` in a `CLAUDE.md`) |
 | Our loop, its skills | Works and verified (open format, opencode's optional keys) | Works and verified (open format); not possible with `disable-model-invocation` | Not possible with `allowedTools` or its other keys; open format works | Works and documented only, in the open format | Not possible with its keys or tool names in `allowed-tools`; open format works |
@@ -115,7 +115,8 @@ and documented only** (its docs or `--help` say so; not run here), **Not possibl
 
 Every worked example uses these pieces. Paths in the files are placeholders:
 `/path/to/fun-with-agents` is this checkout, `/path/to/sessions` a directory for
-session logs. All commands need Node 26 as `node`.
+session logs, `/path/to/project` the project the other agent works on. All commands
+need Node 26 as `node`.
 
 **1. The egress proxy.** One per configuration, since each shipped configuration holds
 one vendor's key. The token must be at least 32 characters.
@@ -134,8 +135,14 @@ OPENAI_API_KEY=sk-... node /path/to/fun-with-agents/packages/hosts/host-node/src
 
 - Routes: `POST /anthropic/v1/messages` and `POST /openai/v1/responses` only. Others,
   such as `/v1/messages/count_tokens`, `/v1/models` and `/v1/chat/completions`, get 404.
-- A call must name a model the configuration prices (`claude-opus-5-5`, `gpt-5.2`) and
-  set `max_tokens` (Anthropic) or `max_output_tokens` (OpenAI).
+- A call must name a model the configuration prices (`claude-opus-5-5`, `gpt-5.2`).
+- A call that sets no `max_tokens` (Anthropic) or `max_output_tokens` (OpenAI) is
+  refused, or given one, as the configuration's `egressServe.missingOutputLimit` says
+  for the role and the route. The number is checked when the configuration is read: it
+  must be on a route the role reaches with a key, and no more than the output limit of
+  any model of that vendor the configuration prices. The shipped configurations give
+  the agent roles 16000 on their vendor's route and refuse elsewhere. An inserted limit
+  is written in the ledger as `OutputLimitInserted`, and the call is charged up to it.
 - It listens on loopback only and refuses a request with an `Origin` header.
 - What was spent is in `<dir>/egress-ledger.jsonl`.
 
@@ -144,7 +151,7 @@ OPENAI_API_KEY=sk-... node /path/to/fun-with-agents/packages/hosts/host-node/src
 ```bash
 node /path/to/fun-with-agents/packages/hosts/host-node/src/cli/cli.ts mcp serve \
   --config /path/to/fun-with-agents/examples/config.claude.json --role implementer \
-  --dir /path/to/sessions/<name>
+  --dir /path/to/sessions/<name> --project /path/to/project
 ```
 
 - It serves the role's tools (26 for `implementer`) over MCP on standard input and
@@ -158,21 +165,23 @@ node /path/to/fun-with-agents/packages/hosts/host-node/src/cli/cli.ts mcp serve 
   other way in for another harness: there is no `fwa sandbox exec`.
 
 **3. A project in and out.** The served tools work in the session's `/workspace`, not
-in the other harness's working directory. To work on a project on disk, in this order:
+in the other harness's working directory. `--project <dir>` on `mcp serve` imports the
+project into the session before the first call, once: when the other harness starts
+the server again, the session is served as it is. After the run, take the change back:
 
 ```bash
 F="node /path/to/fun-with-agents/packages/hosts/host-node/src/cli/cli.ts"
 C=/path/to/fun-with-agents/examples/config.claude.json
-$F mcp serve --config $C --role implementer --dir /path/to/sessions/app </dev/null   # makes the session for the role
-$F import ~/code/app --config $C --dir /path/to/sessions/app                         # copies the project in
-# ... run the other harness, whose MCP settings serve /path/to/sessions/app ...
+# ... run the other harness, whose MCP settings serve /path/to/sessions/app with --project ~/code/app ...
 $F diff --stat --config $C --dir /path/to/sessions/app
-$F export --to ~/code/app --config $C --dir /path/to/sessions/app                    # or --patch changes.patch
+$F export --to ~/code/app --config $C --dir /path/to/sessions/app    # or --patch changes.patch
 ```
 
-- The order matters: `mcp serve` refuses a directory that `fwa import` made first
-  ("was not made by fwa mcp serve; use a new directory"), and `export` refuses a
-  session nothing was imported into.
+- `export` compares with what was imported, and names a file changed on disk since
+  rather than writing over it.
+- `mcp serve` refuses a session whose latest import is another directory, and a
+  session that `fwa import` made ("was not made by fwa mcp serve"): such a session's
+  agent was made with the configuration's root role.
 - `try.sh` does this for every harness it runs and checks that `hello.txt` comes back
   to the project on disk.
 
@@ -250,7 +259,7 @@ all of them. A `CLAUDE.md` or `QWEN.md` alone is not read here: add `QWEN.md` or
 Limitations, for every harness below:
 
 - The other harness reads its skills and `AGENTS.md` from its own working directory
-  on the host, and our tools work in `/workspace`. After `fwa import`, both hold the
+  on the host, and our tools work in `/workspace`. After the import (`--project`), both hold the
   same files; changes made through the served tools reach the host only at `fwa
   export`.
 - A skill's scripts run with the other harness's own shell if it has one on; with its
@@ -306,7 +315,8 @@ serve`, its own tools denied. `opencode.json` in the project directory
         "mcp", "serve",
         "--config", "/path/to/fun-with-agents/examples/config.claude.json",
         "--role", "implementer",
-        "--dir", "/path/to/sessions/opencode-implementer"
+        "--dir", "/path/to/sessions/opencode-implementer",
+        "--project", "/path/to/project"
       ],
       "enabled": true
     }
@@ -437,7 +447,8 @@ The files go in pi's agent directory (`~/.pi/agent`, or `--agent-dir`).
         "mcp", "serve",
         "--config", "/path/to/fun-with-agents/examples/config.claude.json",
         "--role", "implementer",
-        "--dir", "/path/to/sessions/pi-implementer"
+        "--dir", "/path/to/sessions/pi-implementer",
+        "--project", "/path/to/project"
       ]
     }
   }
@@ -542,7 +553,8 @@ its `--help` at 1.7.0.
         "mcp", "serve",
         "--config", "/path/to/fun-with-agents/examples/config.claude.json",
         "--role", "implementer",
-        "--dir", "/path/to/sessions/qwen-code-implementer"
+        "--dir", "/path/to/sessions/qwen-code-implementer",
+        "--project", "/path/to/project"
       ],
       "alwaysLoadTools": true,
       "trust": true
@@ -626,7 +638,7 @@ its `--help` and bundled source at 0.29.3.
 | AGENTS.md and skills | `AGENTS.md`, walking up; `project_doc_fallback_filenames`; skills |
 | Sessions, SDK, headless | `codex exec` (`--json` for events), `resume`, `fork`, an SDK |
 
-### Its loop over our parts: the tools verified, the model blocked
+### Its loop over our parts: verified
 
 `$CODEX_HOME/config.toml` (by default `~/.codex/config.toml`)
 ([examples/interop/codex/config.toml](../examples/interop/codex/config.toml)):
@@ -652,6 +664,7 @@ args = [
   "--config", "/path/to/fun-with-agents/examples/config.openai.json",
   "--role", "implementer",
   "--dir", "/path/to/sessions/codex-implementer",
+  "--project", "/path/to/project",
 ]
 default_tools_approval_mode = "approve"
 required = true
@@ -676,20 +689,23 @@ cd ~/code/app
 FWA_EDGE_TOKEN=... codex exec --strict-config --skip-git-repo-check "write hello.txt"
 ```
 
-What happens (verified by `try.sh`, Codex 0.173.0): Codex starts `fwa mcp serve`,
-sends its first model call, and the proxy refuses it: `"max_output_tokens" is
-required here ... without it what the call may cost has no bound`. Codex sends no
-output cap, and its configuration schema has no key for one.
+Codex sends no output limit, and its configuration schema has no key for one. The
+shipped `config.openai.json` sets `egressServe.missingOutputLimit` so that the proxy
+inserts `"max_output_tokens": 16000` into the implementer's calls on the OpenAI route.
 
-Verified by hand on 2026-12-03, with a small local shim between Codex and the
-proxy that adds `"max_output_tokens": 16000` to the body (not shipped; it stands in
-for the gap listed at the end):
+Verified by `try.sh` on 2026-12-03, Codex 0.173.0:
 
-- Model calls reached the fake vendor through the proxy; the key came back redacted.
+- Model calls reached the fake vendor through the proxy, which wrote
+  `OutputLimitInserted` in its ledger for each; the key came back redacted.
+- `--project` imported the project, and `fwa export --to` brought `hello.txt` back to
+  it.
 - `--strict-config` accepted every key above.
 - Codex declared the served tools as one Responses `namespace` tool, `mcp__fwa`,
   holding `write_file` and the rest; the fake model's call ran as
   `mcp: fwa/write_file (completed)`, and the file was written in the sandbox.
+
+Verified by hand on 2026-12-03, before the inserted limit, with a local shim that added
+the field:
 - With the `[features]` above, its other declared tools were only
   `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`,
   `request_user_input` and the goal tools: no shell, no patch tool.
@@ -700,13 +716,13 @@ for the gap listed at the end):
 
 Not verified:
 
-- Anything without the shim, beyond the refusal.
+- How a real vendor answers a call whose output limit the proxy inserted.
 - Codex's interactive mode; its hooks, plugins and skills with our tools.
 
 Limitations:
 
-- Not usable with `fwa egress serve` as it stands, until the proxy can supply an output
-  cap (see [gaps](#gaps-in-our-interfaces)).
+- Every call is charged up to the inserted limit when the vendor's usage cannot be
+  read, so a smaller number holds the budget more closely and cuts long answers short.
 - Codex speaks only the Responses API, so the Anthropic route is not possible.
 - `model_providers` cannot be set in a project's `.codex/config.toml`, only in
   `$CODEX_HOME`.
@@ -757,7 +773,8 @@ its `--help` at 0.173.0.
         "mcp", "serve",
         "--config", "/path/to/fun-with-agents/examples/config.claude.json",
         "--role", "implementer",
-        "--dir", "/path/to/sessions/claude-code-implementer"
+        "--dir", "/path/to/sessions/claude-code-implementer",
+        "--project", "/path/to/project"
       ]
     }
   }
@@ -876,18 +893,17 @@ Sources: [Zed external agents](https://zed.dev/docs/ai/external-agents),
 
 ## Gaps in our interfaces
 
-Found while writing this; listed, not built.
+Found while writing this; listed, not built, except the two marked closed.
 
-- **An output cap the proxy supplies.** `fwa egress serve` refuses a call with no
-  `max_tokens` or `max_output_tokens`. Codex never sends one, so it cannot use the
-  proxy. A per-role default cap that the proxy inserts (and charges as the bound)
-  would let it.
+- **An output cap the proxy supplies.** Closed: `egressServe.missingOutputLimit`
+  refuses a call with no output limit, or inserts the configured one, per role and
+  route. Codex works through the proxy with it.
 - **A Chat Completions route.** Many OpenAI-compatible clients, Qwen Code's default
   among them, speak `/v1/chat/completions`, which the proxy does not serve.
 - **`count_tokens` and `/v1/models`.** Clients that probe them get 404.
-- **Serving an imported project.** `fwa mcp serve` refuses a session made by `fwa
-  import`; the working order (serve, import, serve) is a workaround. A `--project
-  <dir>` on `mcp serve`, or accepting imported sessions, would make it one step.
+- **Serving an imported project.** Closed: `fwa mcp serve --project <dir>` imports the
+  project into the session it makes. A session made by `fwa import` is still refused
+  (DESIGN 29.3 says why).
 - **ACP `cwd` as the project.** `fwa acp` could import the editor's `cwd` into a new
   session, and export on request.
 - **`fwa sandbox exec`.** A named sandbox is reachable by another harness only through

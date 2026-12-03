@@ -313,11 +313,19 @@ On Node 26, from source. "On Deno" or "in Chromium" is said where it also runs t
     revision 2026-07-28, and the `initialize` handshake of the three before it. Each
     call runs as a turn of that role's agent, so its policy, hooks and bounds apply and
     the log records it. It works in a named sandbox.
+  - `fwa mcp serve --project <dir>` imports the directory into the session it serves
+    before the first call, once; a session imported from another directory, and one
+    `fwa import` made, are refused (`test-node/cli-mcp.test.ts`).
   - `fwa egress serve` is a loopback HTTP proxy with a token for
     `POST /anthropic/v1/messages` and `/openai/v1/responses`, streamed or not, through
     the role's egress proxy (rules, scan, egress hooks, budgets, key, redaction). It
     charges spend from the usage it reads at the edge to a ledger that a restart
     continues from.
+  - A call with no `max_tokens` or `max_output_tokens` is refused or given the number
+    `egressServe.missingOutputLimit` sets for the role and route, checked against the
+    role's rules, keys and the models' output limits when the configuration is read;
+    the ledger records `OutputLimitInserted` (`egress/test/output-limit.test.ts`,
+    `edge.test.ts`, `test-node/cli-egress.test.ts`).
   - The MCP client speaks 2026-07-28 too, and falls back to `initialize` for older
     servers.
   - Tested with a scripted MCP client over stdio (`test-node/cli-mcp.test.ts`, with a
@@ -329,6 +337,10 @@ On Node 26, from source. "On Deno" or "in Chromium" is said where it also runs t
     against the fake vendors on 2026-12-02 (pi 1.7.0, Claude Code 2.1.334): each called
     the model through the proxy and wrote a file through `fwa mcp serve`. No real vendor
     and no real MCP server other than those two clients was involved.
+  - On 2026-12-03 `try.sh` passed with Claude Code 2.1.335, pi 1.7.0 (both routes),
+    opencode 1.19.6, Qwen Code 0.29.3 and Codex CLI 0.173.0, each with its project
+    imported through `--project` and exported back. Codex went through the OpenAI route with no
+    shim: the proxy inserted `max_output_tokens` for its 2 calls. Fake vendors only.
 - **The interfaces for other programs (29.5)**, on Node, with the scripted model. Each
   drives the session through the client protocol's service, as `serve` does.
   - `fwa rpc --dialect fwa`: the client protocol on standard input and output.
@@ -810,12 +822,24 @@ P5 (the wasmtime build) is a stretch, not one of these assumptions. What was fou
     since a spawned agent would have no model.
   - It takes `--dir` (the session directory), which the design's command line did not
     name; the directory keeps its role in `mcp-serve-role`.
+  - `--project <dir>` imports a project into the session it makes, in place of
+    accepting a session `fwa import` made: that session's agent has the configuration's
+    root role. It imports once, by the realpath of the directory; a later serve of the
+    same session with the same project keeps the session's work.
 - **`fwa egress serve` takes more required options than the design named**: `--role`
   (whose rules, keys and budgets apply), `--dir` (its ledger), `--listen`,
   `--token-env`, `--max-request-bytes` and `--max-concurrent`, as for `serve`.
   - A call must name a model the configuration prices, and set `max_tokens` or
     `max_output_tokens`, so that its cost has an upper bound; when usage cannot be read,
     the bound is charged.
+  - A call that sets neither is refused or given a limit, by the required setting
+    `egressServe.missingOutputLimit`: one entry per role, `Refuse` or `Insert` with a
+    number for each of the two routes. The design asked only for the number to be
+    within what the proxy allows; that is read as a rule and a key binding for the role
+    on that route, a priced model of that vendor, and no more than the smallest output
+    limit among those models. The field is added to the bytes as sent, nothing else
+    rewritten. The shipped examples insert 16000 for the agent roles on their vendor's
+    route and refuse elsewhere.
   - Spend is checked before a call, as in a session, so the call that crosses a budget
     completes and the next is refused.
   - A request with an `Origin` header is refused. Routes other than the two
@@ -2278,6 +2302,8 @@ code.
   404 for a route the proxy does not serve; pi's codemode exposure of MCP tools; any MCP
   client library (none is a dependency here), and any client but pi and Claude Code.
 - The proxy under load, or with many clients at once beyond `--max-concurrent`.
+- How a real vendor answers a call whose output limit the proxy inserted, and Codex's
+  interactive mode with an inserted limit.
 - The two servers have had no security pass of their own.
 
 ## Not verified for named sandboxes

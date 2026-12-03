@@ -3586,7 +3586,7 @@ A part that cannot yet be used alone is marked so in STATUS, with the reason.
 | `fwa export --pi-session <file>` | pi's session JSONL, version 3 | A session read by pi | One way |
 
 **`fwa mcp serve --config <file> --role <role> --dir <dir>`**, optionally with
-`--sandbox <name> --sandboxes <dir>`. It opens one session in `<dir>` whose root agent
+`--sandbox <name> --sandboxes <dir>` and `--project <dir>`. It opens one session in `<dir>` whose root agent
 has the declared role, and lists that agent's tools as its own model would see them.
 
 - Each `tools/call` becomes one turn of that agent. A stand-in for the model, inside
@@ -3605,6 +3605,16 @@ has the declared role, and lists that agent's tools as its own model would see t
   another role is refused there.
 - With `--sandbox`, the realm is a named sandbox (section 28), so several clients, or
   a client and a session of this harness, share one working tree.
+- With `--project <dir>`, the directory is imported into the session (30.1) before the
+  first call is served, so the other agent's MCP settings are the only step. It is
+  imported once: a session whose latest import is that directory is served as it is,
+  and one whose latest import is another directory is refused. `fwa export --to` takes
+  the changes back.
+- A session that `fwa import` made is refused, and the import is not moved into
+  `mcp serve` the other way round. That session's agent was made with the
+  configuration's root role, which may hold `spawn`; serving it under another role
+  would give one log two roles. `--project` keeps the rule that a served session is
+  made by `mcp serve`, with its role, and still takes one step.
 
 **`fwa egress serve --config <file> --role <role> --dir <dir> --listen <host:port>
 --token-env <variable> --max-request-bytes <n> --max-concurrent <n>`.** A reverse
@@ -3622,8 +3632,15 @@ proxy for another agent's model calls, built on the same egress proxy as a sessi
   the role's budgets. The key is attached by the role's binding, and the answer is
   redacted of every secret as it streams back. Errors come back in the vendor's own
   shape, so the other agent's SDK reports them.
-- A call must name a model the configuration prices and must set `max_tokens` or
-  `max_output_tokens`.
+- A call must name a model the configuration prices and set an output limit,
+  `max_tokens` (Anthropic) or `max_output_tokens` (OpenAI). For a call that sets none,
+  `egressServe.missingOutputLimit` says, for each role and route, `Refuse` or
+  `Insert` with a number of tokens. Every role needs an entry. An inserted number is
+  checked when the configuration is read: the role must reach the route with a rule
+  and a key, and the number must be no more than the output limit of any model of that
+  vendor the configuration prices. The pure decision is `decideOutputLimit`; the field
+  is added to the body as sent, the rest kept byte for byte, and the ledger records
+  `OutputLimitInserted`. Codex CLI sends no limit, and works through this.
   - Usage is read from the answer as it passes, from the streamed events (Anthropic
     `message_start` and `message_delta`; OpenAI `response.completed`,
     `response.incomplete` and `response.failed`) or the JSON body, and priced as the
@@ -3801,7 +3818,8 @@ signals.
 
 - `fwa import <dir> --dir <session>` copies a host directory into a new layer of the
   session's workspace, under the working directory. A session in a named sandbox
-  (section 28) imports into the sandbox's shared working tree.
+  (section 28) imports into the sandbox's shared working tree. `fwa mcp serve
+  --project <dir>` makes the same import into the session it serves (29.3).
 - **What goes in.** Regular files only.
   - `.gitignore` files are read as git reads them: the one at the top and every
     nested one, each applying under its own directory and after the ones above it,

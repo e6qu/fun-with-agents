@@ -17,8 +17,8 @@ nothing else. The agent's own tools still run on the host with its permissions. 
 file here turns them off, so that the served tools are the only ones.
 
 Paths in the files are placeholders: replace `/path/to/fun-with-agents` with this
-checkout and `/path/to/sessions` with a directory for session logs. Everything needs
-Node 26 as `node`.
+checkout, `/path/to/sessions` with a directory for session logs, and `/path/to/project`
+with the project the agent works on. Everything needs Node 26 as `node`.
 
 | Agent | Files | Where they go |
 |---|---|---|
@@ -26,7 +26,7 @@ Node 26 as `node`.
 | pi | `pi/models.json`, `pi/mcp.json` | pi's agent directory (`~/.pi/agent`, or `--agent-dir`) |
 | opencode (V1, `opencode-ai`) | `opencode/opencode.json` | The project directory |
 | Qwen Code | `qwen-code/settings.json` | The project's `.qwen/settings.json` |
-| Codex CLI | `codex/config.toml` | `$CODEX_HOME/config.toml`; its calls are refused for now, see below |
+| Codex CLI | `codex/config.toml` | `$CODEX_HOME/config.toml` |
 
 ## The proxy
 
@@ -45,10 +45,14 @@ OPENAI_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts egress serve \
 - The role's egress rules, key bindings and budgets apply, and so do the configuration's
   `BeforeEgress` and `AfterEgress` hooks. What was spent is in `<dir>/egress-ledger.jsonl`,
   and a restart continues from it, so a budget is not reset by restarting.
-- A call must name a model the configuration prices (here `claude-opus-5-5` or `gpt-5.2`)
-  and must set `max_tokens` (Anthropic) or `max_output_tokens` (OpenAI): when the
-  vendor's usage cannot be read, the call is charged its upper bound. Codex sends
-  neither, so the proxy refuses its calls.
+- A call must name a model the configuration prices (here `claude-opus-5-5` or `gpt-5.2`).
+  It needs an output limit, `max_tokens` (Anthropic) or `max_output_tokens` (OpenAI):
+  when the vendor's usage cannot be read, the call is charged its upper bound. A call
+  that sets none is refused, or given one, as the configuration's
+  `egressServe.missingOutputLimit` says for the role and the route. The shipped
+  configurations give the agent roles 16000 tokens on their vendor's route; Codex sends
+  no limit, so this is what lets its calls through. Each limit the proxy inserts is
+  written in the ledger as `OutputLimitInserted`.
 - It answers only `POST /anthropic/v1/messages` and `POST /openai/v1/responses`. Other
   routes, such as `/v1/messages/count_tokens`, `/v1/models` and `/v1/chat/completions`,
   get a 404.
@@ -60,20 +64,19 @@ OPENAI_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts egress serve \
 ## A project in and out
 
 The served tools work in the session's `/workspace`, not in the agent's working
-directory. To work on a project on disk, make the session with `mcp serve`, import the
-project, run the agent, and export:
+directory. Each file here passes `--project /path/to/project` to `fwa mcp serve`, which
+imports that directory into the session before the first call. It imports it once: when
+the agent starts the server again, the session's work is kept. After the agent, export:
 
 ```bash
-F="node packages/hosts/host-node/src/cli/cli.ts"
-C=examples/config.claude.json
-$F mcp serve --config $C --role implementer --dir /path/to/sessions/app </dev/null
-$F import ~/code/app --config $C --dir /path/to/sessions/app
-# run the agent, whose MCP settings serve /path/to/sessions/app
-$F export --to ~/code/app --config $C --dir /path/to/sessions/app
+node packages/hosts/host-node/src/cli/cli.ts export --to /path/to/project \
+  --config examples/config.claude.json --dir /path/to/sessions/app
 ```
 
-`fwa mcp serve` refuses a directory that `fwa import` made first, so the order matters.
-`fwa mcp serve` needs no key: it never calls a model. `fwa log --config <file> --dir <dir>`
+The export compares with what was imported, and names a file changed on disk since
+rather than writing over it. `fwa mcp serve` refuses a session directory made by
+`fwa import`, and one imported from another project. It needs no key: it never calls a
+model. `fwa log --config <file> --dir <dir>`
 shows every call, its policy decision and its result. A directory keeps the role it was
 first served with.
 
@@ -92,16 +95,16 @@ first served with.
   one-shot run; the prompt before any array option.
 - **Codex CLI**: `required = true` and `startup_timeout_sec` on the server (it waits
   about one second for an optional one, and `fwa mcp serve` takes about 2.5); its tools
-  off in `[features]`. Its model calls are refused for want of `max_output_tokens`.
+  off in `[features]`; the OpenAI route of the proxy, with the inserted output limit.
 
 ## What was verified, and how
 
 `try.sh` runs every agent it finds against the scripted vendors in
 `packages/hosts/host-node/test-node/fake-vendor.ts`, with no real key and no network.
 The fake model asks for one call of the served `write_file`, then says back the tool's
-answer and the key it was sent. For each agent the script imports a project into the
-session first and exports it after, and checks that the file reached the project on
-disk and that the key came back redacted.
+answer and the key it was sent. For each agent the served session imports a project
+through `--project`, and the script exports it after, and checks that the file reached
+the project on disk and that the key came back redacted.
 
 It was run on 2026-12-03 on Linux and Node 26, and passed with:
 
@@ -110,10 +113,8 @@ It was run on 2026-12-03 on Linux and Node 26, and passed with:
   `openai-responses`;
 - opencode 1.19.6 (`opencode-ai`, `opencode run`);
 - Qwen Code 0.29.3 (`qwen` with a positional prompt);
-- Codex CLI 0.173.0 (`codex exec`): it started `fwa mcp serve`, and the proxy refused its
-  first call for want of `max_output_tokens`, which is what the script checks. By hand,
-  with a local shim that added the field, Codex called the served `write_file` and the
-  file was written.
+- Codex CLI 0.173.0 (`codex exec`), on the OpenAI route with no shim: the proxy inserted
+  `max_output_tokens`, which the script checks in its ledger.
 - No key and no token was in the proxies' ledgers or the session directories.
 
 The proxy's behaviour (both vendors, streamed and not, the token, the loopback rule,
@@ -128,4 +129,5 @@ Not verified:
   are not recordings of real traffic.
 - Any agent's interactive mode.
 - opencode and Qwen Code on the OpenAI route.
+- How a real vendor answers a call whose output limit the proxy inserted.
 - macOS and Windows.
