@@ -1,9 +1,10 @@
 // A kill the realm does not act on (design 7.1, 32.5): the shell and the WASI
-// tools run synchronously, so a Kill message waits behind them. The realm
-// client then ends the realm once the grace period has passed, as at the hard
-// limit, for every kill, the agent's and the user's terminals' alike. The
-// realm that comes after holds the agent to the same paths and protections
-// as before: ending a realm early opens nothing.
+// tools run synchronously, so a Kill message waits behind them. For a user's
+// Ctrl+C (`EndRealm`) the realm client then ends the realm once the grace
+// period has passed, as at the hard limit. The realm that comes after holds
+// the agent to the same paths and protections as before: ending a realm early
+// opens nothing. The agent's kills (`Ask`) leave such a program to its hard
+// limit, as before.
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
@@ -49,13 +50,13 @@ after(() => workspace.terminate());
 // A new workspace is empty: the directory the commands run in is made first.
 assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path('/workspace') })).kind, 'DirectoryMade');
 
-test('7.1, 32.5: a kill the shell cannot hear ends the realm after the grace period, long before the time limit; the next program runs', async () => {
+test('7.1, 32.5: a user\'s stop the shell cannot hear ends the realm after the grace period, long before the time limit; the next program runs', async () => {
   const request = exec(root, UNSTOPPABLE, 120_000);
   const started = Date.now();
   const running = workspace.exec(request, () => undefined);
   // Long enough for the realm to start and the command to begin backtracking.
   await new Promise((resolve) => setTimeout(resolve, 1_500));
-  workspace.kill(request.execution);
+  workspace.kill(request.execution, 'EndRealm');
   const result = await running;
   const took = Date.now() - started;
   assert.equal(result.end.kind, 'Killed', JSON.stringify(result.end));
@@ -65,18 +66,18 @@ test('7.1, 32.5: a kill the shell cannot hear ends the realm after the grace per
   assert.equal(text(next.stdout), 'again\n');
 });
 
-test('7.1, L1, 32.5: after a realm was ended by a kill, an agent\'s program is held to its own paths and protected files as before', async () => {
+test('7.1, L1, 32.5: after a realm was ended by a user\'s stop, an agent\'s program is held to its own paths and protected files as before', async () => {
   for (const directory of ['/workspace/pub', '/workspace/pub/out', '/workspace/private']) {
     assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(directory) })).kind, 'DirectoryMade');
   }
   assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/private/key'), content: textPayload('secret'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
   assert.equal((await workspace.fs({ kind: 'Write', layer: root, path: path('/workspace/pub/out/locked'), content: textPayload('kept'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } })).kind, 'Written');
 
-  // The agent's own stuck program, killed: the realm ends after the grace period, as for a terminal's.
+  // A stuck program stopped as a terminal's is: the realm ends after the grace period.
   const stuck = exec(root, UNSTOPPABLE, 120_000);
   const running = workspace.exec(stuck, () => undefined);
   await new Promise((resolve) => setTimeout(resolve, 1_500));
-  workspace.kill(stuck.execution);
+  workspace.kill(stuck.execution, 'EndRealm');
   assert.equal((await running).end.kind, 'Killed');
 
   const access: ExecRequest['access'] = { readable: [path('/workspace/pub')], writable: [path('/workspace/pub/out')], protected: [{ kind: 'Project', root: path('/workspace'), readOnly: ['pub/out/locked'] }] };
@@ -100,11 +101,25 @@ test('7.1, L1, 32.5: after a realm was ended by a kill, an agent\'s program is h
   assert.notEqual(missing.kind, 'Statted', 'nothing was written where the program may not write');
 });
 
-test('32.5: a kill of a program that has ended, or was never asked for, ends no realm', async () => {
+test('7.1, 32.5: an agent\'s kill of a program the shell cannot hear leaves it to its hard limit, and ends no realm early', async () => {
+  const wallMs = 2_500;
+  const request = exec(root, UNSTOPPABLE, wallMs);
+  const started = Date.now();
+  const running = workspace.exec(request, () => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  workspace.kill(request.execution, 'Ask');
+  const result = await running;
+  const took = Date.now() - started;
+  assert.equal(result.end.kind, 'Killed', JSON.stringify(result.end));
+  assert.ok(took >= wallMs, `the program ended after ${took} ms, before its time limit of ${wallMs} ms`);
+  assert.deepEqual((await workspace.exec(exec(root, 'echo again', 10_000), () => undefined)).end, { kind: 'Exited', code: 0 });
+});
+
+test('32.5: a stop of a program that has ended, or was never asked for, ends no realm', async () => {
   const done = exec(root, 'echo done', 10_000);
   assert.deepEqual((await workspace.exec(done, () => undefined)).end, { kind: 'Exited', code: 0 });
-  workspace.kill(done.execution);
-  workspace.kill(must(EffectId.parse('main#999999:exec')));
+  workspace.kill(done.execution, 'EndRealm');
+  workspace.kill(must(EffectId.parse('main#999999:exec')), 'EndRealm');
   // A program that runs across the grace period after those kills is not ended by them.
   const started = Date.now();
   const slow = await workspace.exec(exec(root, 'seq 1 3000000 | wc -l', 60_000), () => undefined);

@@ -272,7 +272,7 @@ export class Terminals {
 
   private kill(running: Running): void {
     running.stopped = true;
-    this.deps.workspace.kill(running.execution);
+    this.deps.workspace.kill(running.execution, 'EndRealm');
   }
 
   private async wait(number: number, run: number): Promise<Result<client.TerminalAnswer, client.ClientError>> {

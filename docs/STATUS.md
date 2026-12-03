@@ -319,9 +319,10 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
   page of 100 events at a time. At most 16 terminals are open at once, a command is at most 16 KiB
   and a name at most 64 characters.
 - **Ctrl+C of a command the shell cannot hear ends the realm** after `processKillGraceMs`, as the
-  hard limit does, and this holds for the agent's kills too (32.5). The next program starts a new
-  realm. `host-node/test/realm-kill.test.ts` checks that the agent is then held to its paths and
-  protected files as before.
+  hard limit does (32.5). The port's `kill` takes a mode: `EndRealm` for a terminal's stop, `Ask`
+  for the agent's kills, which leave such a program to its hard limit as before. The next program
+  starts a new realm. `host-node/test/realm-kill.test.ts` checks both modes, and that the agent is
+  then held to its paths and protected files as before.
 - **The terminals' module is loaded on first use**, on the server (`Session.terminals()`) and in the
   page (`ui-web/src/dom/views/user-terminals.ts`), so neither the agent's Worker nor the page's
   first load grows.

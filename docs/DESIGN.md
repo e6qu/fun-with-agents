@@ -4422,9 +4422,10 @@ closed, and the tab list follows the APG tabs pattern (32.1).
 - **Stopping.** Ctrl+C asks the realm to kill the run. One that waits its turn ends
   before it starts. The shell runs synchronously and cannot hear a kill, so one that
   runs and has not ended after `processKillGraceMs` is ended by ending the realm, as
-  the hard limit does (7.1). This holds for every kill, the agent's included. Other
-  programs waiting in the realm fail then, as at a hard limit; in a named sandbox,
-  those of the other sessions too.
+  the hard limit does (7.1). Other programs waiting in the realm fail then, as at a
+  hard limit; in a named sandbox, those of the other sessions too. The agent's kills
+  (a call given up, a turn stopped) keep 7.1: such a program runs on to its hard
+  limit, so a program the agent asks for next is not failed by them.
 - **Alongside the agent.** The realm runs one program at a time, so a user's command
   and the agent's runs take turns. Whoever writes a file last wins in the layer. The
   agent's read-before-write check (PJ5) refuses an agent's write to a file the user

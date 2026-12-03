@@ -276,7 +276,7 @@ test('K1: telling an ended realm to kill a program, or a result for one, starts 
     await ended.workspace.terminate();
     assert.equal(realms(), 0);
     const execution = must(EffectId.parse(`main#${++execCounter}:exec`));
-    ended.workspace.kill(execution);
+    ended.workspace.kill(execution, 'EndRealm');
     ended.workspace.hostReturn(execution, 0, 0, { kind: 'Returned', content: jsonPayload('"r"') });
     await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal(realms(), 0, 'a realm that has ended runs no program to tell');

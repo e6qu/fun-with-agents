@@ -1343,7 +1343,7 @@ export class Session {
             workspace.hostReturn(op.execution, op.index, op.order, op.result);
             return;
           case 'Kill':
-            workspace.kill(op.execution);
+            workspace.kill(op.execution, 'Ask');
             return;
         }
         return;
@@ -1624,7 +1624,7 @@ export class Session {
     const signal = call.signal;
     // A signal that has already fired does not fire again for a listener added now.
     if (signal.aborted) return { kind: 'Abandoned' };
-    signal.addEventListener('abort', () => workspace.kill(execution), { once: true });
+    signal.addEventListener('abort', () => workspace.kill(execution, 'Ask'), { once: true });
     const result = await workspace.exec(
       {
         execution,
@@ -1636,7 +1636,7 @@ export class Session {
         access: programAccess(parameters),
       },
       // An indexer has no tools. One that asks for a tool is not the indexer.
-      () => workspace.kill(execution),
+      () => workspace.kill(execution, 'Ask'),
       ...traceArgument(this.deps.traces.get(call.effect)),
     );
     if (signal.aborted) return { kind: 'Abandoned' };
@@ -1657,7 +1657,7 @@ export class Session {
     if (!ExecutionId.is(execution)) throw new Error(`cannot form an execution id from "${execution}"`);
     const signal = call.signal;
     if (signal.aborted) return { kind: 'Abandoned' };
-    signal.addEventListener('abort', () => workspace.kill(execution), { once: true });
+    signal.addEventListener('abort', () => workspace.kill(execution, 'Ask'), { once: true });
     const limits = config.typecheck;
     const trace = this.deps.traces.get(call.effect);
     const result = await workspace.exec(
@@ -1671,7 +1671,7 @@ export class Session {
         access: programAccess(parameters),
       },
       // The checker has no tools. One that asks for a tool is not the checker.
-      () => workspace.kill(execution),
+      () => workspace.kill(execution, 'Ask'),
       ...traceArgument(trace),
     );
     if (signal.aborted) return { kind: 'Abandoned' };

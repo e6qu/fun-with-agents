@@ -15,7 +15,7 @@ import type { Observer } from '../observability/observer.ts';
 import { parseJson } from '@fwa/codec';
 import type { GitReply, GitRequest } from '@fwa/git';
 import { realmMessage, realmRequest } from '@fwa/ports';
-import type { HostCallRequest, MountPiece, MountPlan, ProcessResult, RealmMessageBody, RealmRequestBody, WheelInstallRequest, Workspace } from '@fwa/ports';
+import type { HostCallRequest, KillMode, MountPiece, MountPlan, ProcessResult, RealmMessageBody, RealmRequestBody, WheelInstallRequest, Workspace } from '@fwa/ports';
 
 /** What the client is told about one realm it started. */
 export interface RealmLinkEvents {
@@ -283,14 +283,15 @@ export class RealmClient implements Workspace {
   /**
    * Asks the realm to end a run. A program that waits its turn ends before it
    * starts. One that runs and does not hear the kill (the shell and the WASI
-   * tools run synchronously) gets the realm killed once the grace period has
-   * passed, as at the hard limit (7.1, 32.5): a kill never waits out the
-   * time limit.
+   * tools run synchronously) runs on to its hard limit (7.1), unless the mode
+   * is `EndRealm`, a user's Ctrl+C (32.5): then the realm is killed once the
+   * grace period has passed, as at the hard limit, and programs waiting in it
+   * fail as they do then.
    */
-  kill(execution: ExecRequest['execution']): void {
+  kill(execution: ExecRequest['execution'], mode: KillMode): void {
     this.tellRunning({ kind: 'Kill', execution });
     const run = this.runs.get(execution);
-    if (run === undefined || run.killed) return;
+    if (run === undefined || run.killed || mode === 'Ask') return;
     run.killed = true;
     if (run.realm !== undefined) this.escalate(run);
   }

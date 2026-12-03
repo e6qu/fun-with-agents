@@ -222,7 +222,7 @@ export const pluginCall: AgentTool<PluginHost> = agentTool<CallInput, PluginHost
 
     const limits = host.config.extensions.plugins;
     if (call.signal.aborted) return { kind: 'Failed', message: 'the call was cancelled before the plugin started' };
-    const stop = (): void => host.workspace.kill(call.effect);
+    const stop = (): void => host.workspace.kill(call.effect, 'Ask');
     call.signal.addEventListener('abort', stop, { once: true });
     try {
       const result = await host.workspace.exec(
