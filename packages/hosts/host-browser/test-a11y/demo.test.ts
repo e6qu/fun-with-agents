@@ -25,6 +25,11 @@ const FOCUSED = `(() => {
   return { id: active.id, tag: active.tagName.toLowerCase(), text: (active.textContent || '').trim().slice(0, 40), shown: style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0 };
 })()`;
 
+/** The page, as a function run in it sees it: this test is compiled without the DOM's types, and the page's policy runs no text as a script. */
+interface InPage {
+  readonly document: { querySelector(selector: string): { getAnimations(): readonly { readonly playState: string }[] } | null };
+}
+
 interface Focused {
   readonly id: string;
   readonly tag: string;
@@ -89,6 +94,8 @@ for (const [scheme, width] of [['light', 1280], ['dark', 320]] as const) {
     await dialog.waitFor();
     assert.match(await dialog.innerText(), /This deletes everything this demo stored in this browser/);
     assert.deepEqual(await focused(page), { id: '', tag: 'button', text: 'Cancel', shown: true });
+    // The dialog fades in; its colours are checked once it has. Part way in, its text is fainter than it is shown to be read.
+    await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelector('dialog[open]')?.getAnimations().every((animation) => animation.playState === 'finished') === true, undefined, { timeout: 30_000 });
     let found = await violations(page);
     assert.deepEqual(found, [], describe(found));
     await page.keyboard.press('Tab');
