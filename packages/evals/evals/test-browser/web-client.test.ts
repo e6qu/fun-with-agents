@@ -43,7 +43,7 @@ async function runs(page: Page): Promise<readonly { readonly source: string; rea
   );
 }
 
-test('5.1, 21.4: the web client shows the terminal and the file tree over the WebSocket, live and after a reload, with no console errors', async () => {
+test('5.1, 21.4, UI3: the web client shows the terminal and the file tree over the WebSocket, live and after a reload, with no console errors; Enter sends and Shift+Enter starts a new line', async () => {
   const scripted = scriptedProvider('anthropic', [
     reply(call('c1', 'shell', { command: 'mkdir -p src && printf "alpha\\nbeta\\n" > src/words.txt && echo written' })),
     reply(call('c2', 'shell', { command: 'cat src/missing.txt' })),
@@ -92,9 +92,15 @@ test('5.1, 21.4: the web client shows the terminal and the file tree over the We
     assert.equal(before[1]?.end, 'failed');
     assert.equal(await page.isHidden('#conversation'), true);
 
-    // A message sent from the page starts a run, which the open terminal shows as it is recorded.
-    await page.fill('#input', 'Once more.');
-    await page.click('#composer button[type="submit"]');
+    // A message sent from the page starts a run, which the open terminal shows as it is recorded. Shift+Enter
+    // starts a new line in it and sends nothing; Enter sends it.
+    await page.fill('#input', 'Once');
+    await page.focus('#input');
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.type('more.');
+    assert.equal(await page.inputValue('#input'), 'Once\nmore.');
+    assert.equal(await page.locator('#terminal-screen .run').count(), 2, 'nothing was sent yet');
+    await page.keyboard.press('Enter');
     await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelectorAll('#terminal-screen .run').length === 3 && (globalThis as unknown as InPage).document.querySelector('#terminal-screen .run:last-child .run-end')?.textContent === 'exit 0', undefined, {
       timeout: WAIT_MS,
     });

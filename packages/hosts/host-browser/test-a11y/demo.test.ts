@@ -57,13 +57,19 @@ for (const scheme of ['light', 'dark'] as const) {
 for (const [scheme, width] of [['light', 1280], ['dark', 320]] as const) {
   test(`32.2, 32.4: "Clear stored data" is at the top right in the ${scheme} theme at ${width} pixels, is reached and used with the keyboard, and asks first in a dialog with no WCAG 2.2 AA violation`, { timeout: 120_000 }, async () => {
     const page = await demo.open({ colorScheme: scheme, width });
-    // The header comes before the gate: the stop before the first choice.
+    // The header comes before the gate: the theme button is the stop before the first choice, and Clear the one before it.
     assert.equal((await focused(page)).id, 'demo-mode-scripted');
+    await page.keyboard.press('Shift+Tab');
+    const onTheme = await focused(page);
+    assert.match(onTheme.text, /^Theme: /, 'the theme button is named by its tooltip');
+    assert.equal(onTheme.shown, true);
     await page.keyboard.press('Shift+Tab');
     const onButton = await focused(page);
     assert.deepEqual([onButton.id, onButton.shown], ['demo-clear', true]);
     const box = await page.locator('#demo-clear').boundingBox();
-    assert.ok(box !== null && box.y < 80 && width - (box.x + box.width) < 40, `the button is at the top right: ${JSON.stringify(box)}`);
+    const theme = await page.locator('.demo-header .fwa-theme-button').boundingBox();
+    assert.ok(theme !== null && theme.y < 80 && width - (theme.x + theme.width) < 40, `the theme button is at the top right: ${JSON.stringify(theme)}`);
+    assert.ok(box !== null && theme !== null && Math.abs(box.y - theme.y) < 8 && theme.x - (box.x + box.width) < 24, `Clear is beside it: ${JSON.stringify(box)}`);
     // The dialog opens on its least harmful action, keeps the focus in it, and Escape gives it back to the button.
     await page.keyboard.press('Enter');
     const dialog = page.locator('dialog.fwa-dialog');
@@ -87,6 +93,34 @@ for (const [scheme, width] of [['light', 1280], ['dark', 320]] as const) {
     assert.deepEqual(found, [], describe(found));
     const overflow = await page.evaluate<number>('document.documentElement.scrollWidth - document.documentElement.clientWidth');
     assert.equal(overflow, 0, 'the page does not scroll sideways');
+    assert.deepEqual(demo.problems, []);
+    await page.close();
+  });
+}
+
+/** Where the focused element is in the window. */
+const FOCUSED_BOX = `(() => {
+  const box = document.activeElement.getBoundingClientRect();
+  return { top: box.top, bottom: box.bottom, height: window.innerHeight };
+})()`;
+
+for (const width of [1440, 390]) {
+  test(`32.2, 32.4, 1.4.10: at ${width} pixels the demo's chooser, with the key's fields shown, starts below the header, and each of its controls the keyboard reaches is scrolled wholly into the window`, { timeout: 120_000 }, async () => {
+    const page = await demo.open({ colorScheme: 'light', width });
+    await page.check('#demo-mode-key');
+    await page.locator('#demo-key-input').waitFor();
+    await page.evaluate('window.scrollTo(0, 0)');
+    // Centred in what is left of the window when it fits, and from the top when it does not: never cut off above.
+    const form = await page.locator('#gate-form').boundingBox();
+    const header = await page.locator('.demo-header').boundingBox();
+    assert.ok(form !== null && header !== null && form.y >= header.y + header.height, `the chooser's top is below the header, where it can be read: ${JSON.stringify({ form, header })}`);
+    await page.focus('#demo-mode-key');
+    for (let step = 0; step < 6; step += 1) {
+      await page.keyboard.press('Tab');
+      const now = await focused(page);
+      const box = await page.evaluate<{ readonly top: number; readonly bottom: number; readonly height: number }>(FOCUSED_BOX);
+      assert.ok(box.top >= 0 && box.bottom <= box.height, `${JSON.stringify(now)} is wholly in the window: ${JSON.stringify(box)}`);
+    }
     assert.deepEqual(demo.problems, []);
     await page.close();
   });

@@ -6,10 +6,15 @@
 // axe is put into the page through the debugging protocol, not a script tag,
 // so the pages are checked under their own content security policy, which
 // allows no inline or foreign script.
+//
+// The checks axe does not make (target sizes, the focus ring's contrast, text
+// spacing and the like) are in `checks.ts`, given out from here as well.
 
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { Page } from 'playwright';
+
+export * from './checks.ts';
 
 const AXE_SOURCE = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8');
 

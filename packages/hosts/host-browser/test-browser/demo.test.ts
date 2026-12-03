@@ -128,7 +128,32 @@ test('32.4: the demo agent runs a turn to its end from the static files, under t
   await page.close();
 });
 
-test('32.4, K1: after a turn of the demo agent, a reload shows the same conversation and files, and the next turn goes on from them', { timeout: 420_000 }, async () => {
+test('32.4, UI3: on a phone 390 pixels wide, after a turn of the demo agent the conversation is shown with room to read it, and the composer stays in view', { timeout: 300_000 }, async () => {
+  const page = await freshChooser();
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.click('#gate button[type="submit"]');
+  await demoShown(page, said(page));
+  await send(page, 'Show me what you can do.');
+  const done = page.locator('#items', { hasText: DEMO_DONE });
+  await done.waitFor({ timeout: 180_000 });
+  assert.equal(await page.isVisible('#conversation'), true);
+  for (const part of ['#body', '#conversation']) {
+    const box = await page.locator(part).boundingBox();
+    assert.ok(box !== null && box.height > 200, `${part} has room to read in: ${JSON.stringify(box)}`);
+  }
+  // The page scrolls as one: the end of the conversation is reached, with the composer still in the window.
+  await page.locator('#items .item').last().scrollIntoViewIfNeeded();
+  const last = await page.locator('#items .item').last().boundingBox();
+  const composer = await page.locator('#composer').boundingBox();
+  assert.ok(last !== null && last.height > 0 && last.y < 800, `the last item is in the window: ${JSON.stringify(last)}`);
+  assert.ok(composer !== null && composer.y >= 0 && composer.y + composer.height <= 800 + 1, `the composer is in the window: ${JSON.stringify(composer)}`);
+  const overflow = await page.evaluate<number>('document.documentElement.scrollWidth - document.documentElement.clientWidth');
+  assert.equal(overflow, 0, 'the page does not scroll sideways');
+  assert.deepEqual(demo.problems, []);
+  await page.close();
+});
+
+test('32.4, K1, UI3: after a turn of the demo agent, a reload shows the same conversation and files, and the next turn, typed with Shift+Enter and sent with Enter, goes on from them', { timeout: 420_000 }, async () => {
   const page = await freshChooser();
   await page.click('#gate button[type="submit"]');
   await demoShown(page, said(page));
@@ -143,9 +168,14 @@ test('32.4, K1: after a turn of the demo agent, a reload shows the same conversa
   await page.waitForSelector(`#tree .entry-name:text-is("${DEMO_PROGRAM.path}")`, { timeout: 60_000 });
   await page.click(`#tree .entry:has(.entry-name:text-is("${DEMO_PROGRAM.path}"))`);
   await page.locator('#viewer-content', { hasText: DEMO_PROGRAM.after }).waitFor({ timeout: 30_000 });
-  // The second turn is the visitor's second message of the same conversation.
+  // The second turn is the visitor's second message of the same conversation, typed: Shift+Enter starts a new line, Enter sends.
   await page.click('#tab-conversation');
-  await send(page, 'Once more.');
+  await page.fill('#input', 'Once');
+  await page.focus('#input');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('more.');
+  assert.equal(await page.inputValue('#input'), 'Once\nmore.', 'Shift+Enter starts a new line and sends nothing');
+  await page.keyboard.press('Enter');
   await page.waitForFunction((done) => ((globalThis as unknown as InPage).document.querySelector('#items')?.textContent ?? '').split(done).length === 3, DEMO_DONE, { timeout: 180_000 });
   assert.equal(await page.locator('#items', { hasText: 'Show me what you can do.' }).count(), 1);
   await page.click('#tab-terminal');
