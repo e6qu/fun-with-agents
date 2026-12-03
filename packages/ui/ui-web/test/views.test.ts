@@ -308,5 +308,5 @@ test('32.3 UI7: logs filter by level, component and correlation id; spans make a
   assert.deepEqual(spans.map((s) => `${'-'.repeat(s.depth)}${s.name} +${formatMs(s.offsetMs)} ${formatMs(s.durationMs)} ${s.status}`), ['turn +0 ms 1.5 s ok', '-child +20 ms 30 ms error: boom']);
   assert.equal(spans[0]!.traceMs, 1500);
 
-  assert.deepEqual(metricRows(list).map((m) => `${m.name} [${m.attributes}] ${m.said}`), ['gen_ai.client.token.usage [kind=input] 10 {token} in all', 'latency [] 2 observations, mean 1.5 s, sum 3 s']);
+  assert.deepEqual(metricRows(list).map((m) => `${m.name} [${m.attributes}] ${m.said}`), ['gen_ai.client.token.usage [kind=input] 10 tokens in all', 'latency [] 2 observations, mean 1.5 s, sum 3 s']);
 });

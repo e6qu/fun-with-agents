@@ -6,6 +6,7 @@
 
 import { CORRELATION, LOG_LEVELS, SIGNAL_COMPONENTS, attributeOf, levelAtLeast, totalMetrics } from '@fwa/core';
 import type { LogLevel, MetricTotal, Signal, SignalAttribute, SignalComponent, SpanStatus } from '@fwa/core';
+import { formatCount, formatDecimal, formatQuantity } from './format.ts';
 
 type LogSignal = Extract<Signal, { readonly kind: 'Log' }>;
 type SpanSignal = Extract<Signal, { readonly kind: 'Span' }>;
@@ -174,29 +175,28 @@ export interface MetricRow {
   readonly said: string;
 }
 
-/** A number as text with at most three decimals, and no trailing zeros. */
+/** A number as text with at most three decimals, no trailing zeros, and thousands separated. */
 export function formatNumber(value: number): string {
   if (!Number.isFinite(value)) return String(value);
-  const rounded = Math.round(value * 1000) / 1000;
-  return String(rounded);
+  return formatDecimal(value, 3);
 }
 
 /** A duration in milliseconds, as text a reader can say. */
 export function formatMs(ms: number): string {
-  if (ms < 1000) return `${formatNumber(ms)} ms`;
-  return `${formatNumber(ms / 1000)} s`;
+  return ms < 1000 ? formatQuantity(ms, 'ms') : formatQuantity(ms / 1000, 's');
 }
 
 export function metricRows(signals: readonly Signal[]): readonly MetricRow[] {
   return totalMetrics(signals).map((total, index) => {
     const value = total.kind === 'Counter' ? total.sum : total.kind === 'Gauge' ? total.last : total.count === 0 ? 0 : total.sum / total.count;
-    const unit = total.unit === '' || total.unit === '1' ? '' : ` ${total.unit}`;
+    // Units as a person says them: "1,200 tokens", "15.3 MB", "$0.0123", not `{token}` or `By`.
+    const quantity = (amount: number): string => formatQuantity(amount, total.unit);
     const said =
       total.kind === 'Counter'
-        ? `${formatNumber(total.sum)}${unit} in all`
+        ? `${quantity(total.sum)} in all`
         : total.kind === 'Gauge'
-          ? `${formatNumber(total.last)}${unit} last`
-          : `${total.count} observations, mean ${formatNumber(value)}${unit}, sum ${formatNumber(total.sum)}${unit}`;
+          ? `${quantity(total.last)} last`
+          : `${formatCount(total.count)} ${total.count === 1 ? 'observation' : 'observations'}, mean ${quantity(value)}, sum ${quantity(total.sum)}`;
     return {
       key: `metric-${index}`,
       name: total.name,

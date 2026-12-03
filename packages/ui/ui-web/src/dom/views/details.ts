@@ -17,6 +17,8 @@ import { parseUnified } from '../../pure/unified.ts';
 import { COMPOSER_HELP, composerAction } from '../../pure/composer-key.ts';
 import { composerKey } from '../composer-key.ts';
 import { describeMergeState, emptyView, foldEvents, mergeStateOf } from '../../pure/view.ts';
+import { formatCount, formatQuantity, formatUsage } from '../../pure/format.ts';
+import { markdown } from '../markdown.ts';
 import type { MergeState } from '../../pure/view.ts';
 import { describeNodeState, workflowDag } from '../../pure/workflow-dag.ts';
 import type { NodeState } from '@fwa/core';
@@ -62,7 +64,7 @@ function limited(limit: number): boolean {
 }
 
 function dollars(micro: number): string {
-  return `$${(micro / 1_000_000).toFixed(micro < 10_000 && micro > 0 ? 4 : 2)}`;
+  return formatQuantity(micro, '{microUSD}');
 }
 
 function section(id: string, heading: string, ...children: Child[]): HTMLElement {
@@ -204,7 +206,6 @@ export class DetailsView implements LazyView {
         'Status',
         facts([
           ['State', statusBadge(state, /fail|cancel/i.test(state) ? 'danger' : /complete|succe/i.test(state) ? 'success' : 'running')],
-          ['Core phase', info.phase],
           ['Role', info.role],
           ['Model', `${info.model.provider}/${info.model.model}`],
           ['Task', task],
@@ -224,7 +225,11 @@ export class DetailsView implements LazyView {
         ),
       );
     }
-    parts.push(section('details-result', 'Result', view.reply === '' ? el('p', { class: 'details-note' }, 'No reply yet.') : el('pre', { class: 'plain details-reply' }, view.reply), view.stopped === '' ? '' : el('p', {}, view.stopped)));
+    // The answer shown is the last one given, which may be of a turn before the one that stopped: its turn is named.
+    const answered = view.items.findLastIndex((item) => item.kind === 'Assistant');
+    const turn = view.items.slice(0, Math.max(answered, 0)).filter((item) => item.kind === 'User').length;
+    const heading = view.reply === '' ? 'Last answer' : turn === 0 ? 'Last answer' : `Last answer (turn ${turn})`;
+    parts.push(section('details-result', heading, view.reply === '' ? el('p', { class: 'details-note' }, 'No answer yet.') : markdown(view.reply, 'details-reply'), view.stopped === '' ? '' : el('p', {}, view.stopped)));
     const usage = info.usage;
     const limits = info.limits;
     parts.push(
@@ -234,9 +239,9 @@ export class DetailsView implements LazyView {
         el(
           'div',
           { class: 'meters' },
-          limited(limits.tokens) ? usageMeter('Tokens', usage.tokens, limits.tokens, `${usage.tokens} of ${limits.tokens} tokens`) : el('p', {}, `${usage.tokens} tokens, with no limit`),
+          limited(limits.tokens) ? usageMeter('Tokens', usage.tokens, limits.tokens, formatUsage(usage.tokens, limits.tokens, 'tokens')) : el('p', {}, `${formatCount(usage.tokens)} tokens, with no limit`),
           limited(limits.spend) ? usageMeter('Spend', usage.spend, limits.spend, `${dollars(usage.spend)} of ${dollars(limits.spend)}`) : el('p', {}, `${dollars(usage.spend)}, with no limit`),
-          limited(limits.modelTurns) ? usageMeter('Model turns', usage.modelTurns, limits.modelTurns, `${usage.modelTurns} of ${limits.modelTurns} model turns`) : el('p', {}, `${usage.modelTurns} model turns`),
+          limited(limits.modelTurns) ? usageMeter('Model turns', usage.modelTurns, limits.modelTurns, formatUsage(usage.modelTurns, limits.modelTurns, 'model turns')) : el('p', {}, `${formatCount(usage.modelTurns)} model turns`),
         ),
         usage.reservedTokens + usage.reservedSpend > 0 ? el('p', {}, `Set aside for children until they report: ${usage.reservedTokens} tokens, ${dollars(usage.reservedSpend)}.`) : '',
       ),
@@ -354,13 +359,13 @@ export class DetailsView implements LazyView {
       const payload = edge.payload.kind === 'Carried' ? edge.payload.text : '';
       const detail = el('details', { class: 'edge', 'data-edge': edge.id }, el('summary', { 'data-key': `edge:${edge.id}` }, `${edge.from} → ${edge.to}, as ${edge.input}: `, edge.payload.kind === 'Carried' ? 'carried' : 'waiting for its node'));
       if (payload !== '') {
-        const pre = el('pre', { class: 'plain' }, payload);
+        const pre = el('pre', { class: 'fwa-code' }, payload);
         scrollable(pre, `What ${edge.from} gives ${edge.to}`);
         detail.append(pre);
       }
       edgeList.append(el('li', {}, detail));
     }
-    for (const input of dag.supplied) edgeList.append(el('li', {}, el('details', { class: 'edge' }, el('summary', { 'data-key': `input:${input.node}:${input.input}` }, `Supplied → ${input.node}, as ${input.input}`), el('pre', { class: 'plain' }, input.text))));
+    for (const input of dag.supplied) edgeList.append(el('li', {}, el('details', { class: 'edge' }, el('summary', { 'data-key': `input:${input.node}:${input.input}` }, `Supplied → ${input.node}, as ${input.input}`), el('pre', { class: 'fwa-code' }, input.text))));
     return [
       section('details-status', 'Status', facts([['State', statusBadge(info.status === 'Finished' ? this.context.view().stopped || 'Finished' : info.status, info.status === 'Running' ? 'running' : 'neutral')], ['Started by', spawner], ['Used', `${info.tokens} tokens, ${dollars(info.spend)}`]])),
       section('details-dag', 'Graph of nodes', el('p', { class: 'graph-summary' }, 'Each column runs after the one before it. Choose a node to open its agent; the arrow keys move between the nodes.'), this.graphView.element),

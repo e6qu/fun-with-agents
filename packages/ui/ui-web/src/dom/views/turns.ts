@@ -7,6 +7,7 @@ import type { client } from '@fwa/codec';
 import { button, dataTable, diffBlock, el, iconButton, keepFocus, openDialog, statusBadge, tableScroller } from '@fwa/design';
 import type { Child } from '@fwa/design';
 import { parseUnified } from '../../pure/unified.ts';
+import { formatBytes } from '../../pure/format.ts';
 import type { LazyView, ViewContext } from './context.ts';
 import { message } from './context.ts';
 
@@ -15,7 +16,7 @@ function snapshot(summary: client.TurnSummary['snapshot']): string {
     case 'None':
       return 'none taken';
     case 'Held':
-      return `held, ${summary.bytes} bytes`;
+      return `held, ${formatBytes(summary.bytes)}`;
     case 'Compacted':
       return 'merged by retention';
     case 'Merged':
@@ -94,20 +95,22 @@ export class TurnsView implements LazyView {
           [
             { key: 'turn', label: 'Turn', numeric: true },
             { key: 'opening', label: 'Opened by' },
-            { key: 'state', label: 'State' },
+            // Whether a rewind undid it, not how it ended: a turn that failed is kept until a rewind goes back past it.
+            { key: 'state', label: 'Kept or undone' },
             { key: 'changes', label: 'Changed' },
             { key: 'snapshot', label: 'Snapshot' },
             { key: 'actions', label: 'Actions' },
           ],
           turns.map((turn) => {
             const actions: Child[] = [button('Show diff', { attributes: { 'data-key': `turn-diff:${turn.turn}`, 'aria-label': `Show diff of turn ${turn.turn}` }, onClick: () => void this.showDiff(turn.turn) })];
-            if (turn.state === 'Kept' && turn.rewindable) actions.push(' ', button('Rewind to here…', { variant: 'danger', attributes: { 'data-key': `turn-rewind:${turn.turn}`, 'aria-label': `Rewind to here… to the start of turn ${turn.turn}` }, onClick: () => void this.rewind(turn) }));
+            // Quiet: the dialog it opens is where the danger is said and confirmed.
+            if (turn.state === 'Kept' && turn.rewindable) actions.push(' ', button('Rewind to this turn…', { variant: 'quiet', attributes: { 'data-key': `turn-rewind:${turn.turn}`, 'aria-label': `Rewind to this turn… (turn ${turn.turn})` }, onClick: () => void this.rewind(turn) }));
             return {
               key: String(turn.turn),
               cells: [
                 String(turn.turn),
                 turn.opening.length > 120 ? `${turn.opening.slice(0, 119)}…` : turn.opening,
-                statusBadge(turn.state === 'Kept' ? 'kept' : 'undone', turn.state === 'Kept' ? 'success' : 'neutral'),
+                statusBadge(turn.state === 'Kept' ? 'kept' : 'undone', 'neutral'),
                 `${changes(turn)}${turn.through > turn.turn ? ` (through turn ${turn.through})` : ''}`,
                 snapshot(turn.snapshot),
                 el('span', { class: 'turn-actions' }, ...actions),

@@ -60,11 +60,13 @@ export class SignalsView implements LazyView {
       tools.push(
         el('div', { class: 'fwa-field' }, el('label', { for: `${id}-level` }, 'Level'), this.level),
         el('div', { class: 'fwa-field' }, el('label', { for: `${id}-component` }, 'Component'), this.component),
-        el('div', { class: 'fwa-field' }, el('label', { for: `${id}-correlation` }, 'Correlation id'), this.correlation, el('span', { id: `${id}-correlation-help`, class: 'fwa-field-help' }, 'An agent, turn, tool call or trace id, whole.')),
+        el('div', { class: 'fwa-field' }, el('label', { for: `${id}-correlation` }, 'Correlation id'), this.correlation),
       );
     }
     tools.push(refresh);
-    pane.replaceChildren(this.note, el('div', { class: 'view-tools signals-tools' }, ...tools), this.body);
+    // The help is under the whole row, so that the fields' labels stay in line.
+    const help = kind === 'Logs' ? [el('p', { id: `${id}-correlation-help`, class: 'fwa-field-help signals-help' }, 'Correlation id: an agent, turn, tool call or trace id, whole.')] : [];
+    pane.replaceChildren(this.note, el('div', { class: 'view-tools signals-tools' }, ...tools), ...help, this.body);
   }
 
   show(): void {
@@ -166,13 +168,14 @@ export class SignalsView implements LazyView {
     for (const trace of traces) {
       const members = rows.filter((row) => row.traceId === trace);
       const first = members[0];
-      const heading = el('h3', {}, `Trace ${trace.slice(0, 16)}`, first === undefined ? '' : `, ${formatMs(first.traceMs)}`);
+      const heading = el('h3', {}, 'Trace ', el('code', { class: 'fwa-id' }, trace), first === undefined ? '' : `, ${formatMs(first.traceMs)}`);
+      const copy = iconButton('copy', 'Copy the trace id', { attributes: { 'data-key': `trace-copy:${trace}` }, onClick: () => void this.copy(trace) });
       const links = first === undefined ? '' : this.correlations(`trace-${trace}`, first.correlations.filter((correlation) => correlation.name !== 'trace'));
       parts.push(
         el(
           'section',
           { class: 'trace', 'aria-label': `Trace ${trace}` },
-          heading,
+          el('div', { class: 'trace-head' }, heading, copy),
           links,
           tableScroller(spanWaterfall(
             `Spans of trace ${trace}`,
@@ -183,10 +186,12 @@ export class SignalsView implements LazyView {
               start: formatMs(row.offsetMs),
               duration: formatMs(row.durationMs),
               status: row.status,
-              tone: row.failed ? 'danger' : 'success',
+              // Colour is kept for the span that failed; the others are drawn alike.
+              tone: row.failed ? 'danger' : 'neutral',
               offset: row.offsetMs / row.traceMs,
               width: row.durationMs / row.traceMs,
             })),
+            first === undefined ? ['', '', ''] : [formatMs(0), formatMs(first.traceMs / 2), formatMs(first.traceMs)],
           ), `Spans of trace ${trace}`),
         ),
       );
@@ -195,22 +200,32 @@ export class SignalsView implements LazyView {
   }
 
   private metrics(): HTMLElement[] {
-    const rows = metricRows(this.signals);
+    // By name, so that a metric's series come together and the list reads the same each time.
+    const rows = [...metricRows(this.signals)].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     if (rows.length === 0) return [el('p', { class: 'signals-count' }, 'No metric points.')];
     return [
-      el('p', { class: 'signals-count' }, `${rows.length} series. Each bar is drawn against the largest series of the same name; its number is in the row.`),
+      el('p', { class: 'signals-count' }, `${rows.length} series. Where a metric has two or more series, a bar shows each against the largest of them; its number is in the row.`),
       tableScroller(metricTable(
         'Metrics',
-        [{ label: 'Kind' }, { label: 'Attributes' }, { label: 'Points', numeric: true }, { label: 'Value', numeric: true }, { label: 'Said' }],
+        [{ label: 'Kind' }, { label: 'Attributes' }, { label: 'Points', numeric: true }, { label: 'Value', numeric: true }],
         rows.map((row) => ({
           key: row.key,
-          name: row.unit === '' || row.unit === '1' ? row.name : `${row.name} (${row.unit})`,
-          cells: [row.kind.toLowerCase(), row.attributes === '' ? 'none' : row.attributes, String(row.count), formatNumber(row.value), row.said],
+          name: el('code', { class: 'fwa-id' }, row.name),
+          cells: [row.kind.toLowerCase(), row.attributes === '' ? 'none' : row.attributes, formatNumber(row.count), row.said],
           value: row.value,
           group: row.name,
         })),
       ), 'Metrics'),
     ];
+  }
+
+  private async copy(trace: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(trace);
+      this.context.announcer.say('Trace id copied.', 'polite');
+    } catch (cause) {
+      this.context.say(`The trace id could not be copied: ${message(cause)}`, true);
+    }
   }
 
   private correlations(key: string, correlations: readonly Correlation[]): HTMLElement {
@@ -220,13 +235,13 @@ export class SignalsView implements LazyView {
       const text = `${correlation.name} ${correlation.value.length > 24 ? `${correlation.value.slice(0, 23)}…` : correlation.value}`;
       if (correlation.name === 'agent' && target.kind === 'Agent' && ActorIdBrand.is(target.agent)) {
         const agent = target.agent;
-        list.append(button(text, { variant: 'link', attributes: { 'data-key': `${key}:agent`, 'aria-label': `${text}: open this agent's details` }, onClick: () => this.context.open(agent, 'Details') }), ' ');
+        list.append(button(text, { variant: 'secondary', attributes: { 'data-key': `${key}:agent`, 'aria-label': `${text}: open this agent's details` }, onClick: () => this.context.open(agent, 'Details') }), ' ');
       } else if (correlation.name === 'session' && target.kind === 'Session') {
-        list.append(button(text, { variant: 'link', attributes: { 'data-key': `${key}:session`, 'aria-label': `${text}: open the session's main agent` }, onClick: () => this.context.open(this.context.info.main, 'Conversation') }), ' ');
+        list.append(button(text, { variant: 'secondary', attributes: { 'data-key': `${key}:session`, 'aria-label': `${text}: open the session's main agent` }, onClick: () => this.context.open(this.context.info.main, 'Conversation') }), ' ');
       } else if (this.kind === 'Logs') {
-        list.append(button(text, { variant: 'link', attributes: { 'data-key': `${key}:${correlation.name}`, 'aria-label': `${text}: show only the records with this ${correlation.name}` }, onClick: () => this.filterTo(correlation.value) }), ' ');
+        list.append(button(text, { variant: 'secondary', attributes: { 'data-key': `${key}:${correlation.name}`, 'aria-label': `${text}: show only the records with this ${correlation.name}` }, onClick: () => this.filterTo(correlation.value) }), ' ');
       } else {
-        list.append(el('code', {}, text), ' ');
+        list.append(el('span', { class: 'fwa-tag' }, text), ' ');
       }
     }
     return list;
