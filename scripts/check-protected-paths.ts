@@ -18,8 +18,8 @@
 //   node scripts/check-protected-paths.ts --api <url of the host's API> --repository <owner/name>
 //     --pull-request <number> --changed-files <how many files the host says it changes>
 //     --author <account that opened it> --owner <account that owns the repository>
-//     --agent-account <account the agent opens pull requests as> --token-env <variable holding the token>
-// Every option is required. Exit code 0: the check passes. 1: it needs the owner. 2: usage.
+//     (--agent-account <account the agent opens pull requests as> | --no-agent-account) --token-env <variable holding the token>
+// Every option is required; exactly one of --agent-account and --no-agent-account. Exit code 0: the check passes. 1: it needs the owner. 2: usage.
 
 import { registerHooks } from 'node:module';
 import { dirname, resolve } from 'node:path';
@@ -27,11 +27,12 @@ import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import type { PathChange } from '../packages/agent/self/src/protected-paths/protected.ts';
+import type { AgentAccount } from '../packages/agent/self/src/protected-paths/protected-check.ts';
 
 const CORE = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), '../packages/agent/core/src/index.ts')).href;
 registerHooks({ resolve: (specifier, context, next) => (specifier === '@fwa/core' ? { url: CORE, shortCircuit: true } : next(specifier, context)) });
 // Imported after the hook is in place, so `@fwa/core` resolves without an install.
-const { NEEDS_OWNER_LABEL, describeVerdict, ownerVerdict, verdictLabels, verdictPasses } = await import('../packages/agent/self/src/protected-paths/protected-check.ts');
+const { NEEDS_OWNER_LABEL, agentAccountProblem, describeVerdict, ownerVerdict, verdictLabels, verdictPasses } = await import('../packages/agent/self/src/protected-paths/protected-check.ts');
 const { PROTECTED_PATHS } = await import('../packages/agent/self/src/protected-paths/protected-paths.ts');
 const { AGENT_WRITABLE } = await import('../packages/agent/self/src/protected-paths/agent-writable.ts');
 
@@ -46,7 +47,7 @@ interface Options {
   readonly changedFiles: number;
   readonly author: string;
   readonly owner: string;
-  readonly agentAccount: string;
+  readonly agentAccount: AgentAccount;
   readonly token: string;
 }
 
@@ -60,6 +61,7 @@ function options(): Options | string {
       author: { type: 'string' },
       owner: { type: 'string' },
       'agent-account': { type: 'string' },
+      'no-agent-account': { type: 'boolean' },
       'token-env': { type: 'string' },
     },
   });
@@ -67,12 +69,16 @@ function options(): Options | string {
   const pullRequest = values['pull-request'];
   const changedFiles = values['changed-files'];
   const tokenEnv = values['token-env'];
-  const agentAccount = values['agent-account'];
-  if (api === undefined || repository === undefined || pullRequest === undefined || changedFiles === undefined || author === undefined || owner === undefined || agentAccount === undefined || tokenEnv === undefined) {
-    return 'every option is required: --api --repository --pull-request --changed-files --author --owner --agent-account --token-env';
+  const login = values['agent-account'];
+  const noAgent = values['no-agent-account'] === true;
+  if (api === undefined || repository === undefined || pullRequest === undefined || changedFiles === undefined || author === undefined || owner === undefined || tokenEnv === undefined) {
+    return 'every option is required: --api --repository --pull-request --changed-files --author --owner, --agent-account or --no-agent-account, --token-env';
   }
-  // With no account named, the agent's pull requests could not be told apart, and would only be labelled.
-  if (agentAccount === '') return '--agent-account is empty: set the repository variable FWA_AGENT_ACCOUNT to the account the agent opens pull requests as';
+  // Whether the agent has an account is said, never assumed: a missing value is not "none".
+  if ((login === undefined) === !noAgent) return 'give exactly one of --agent-account <account the agent opens pull requests as> and --no-agent-account';
+  const agentAccount: AgentAccount = login === undefined ? { kind: 'None' } : { kind: 'Account', login };
+  const accountProblem = agentAccountProblem(agentAccount, owner);
+  if (accountProblem !== undefined) return accountProblem;
   // These become part of a URL: nothing but the plain forms is accepted.
   if (!/^https?:\/\/[A-Za-z0-9.:[\]-]+(\/[A-Za-z0-9._/-]*)?$/.test(api)) return `--api is not a plain URL: ${api}`;
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) return `--repository is not owner/name: ${repository}`;

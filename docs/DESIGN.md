@@ -1943,11 +1943,11 @@ that grants authority, checks access, or verifies protected code is on the list.
   rename removes the old path). Otherwise a pull request touching a
   protected path is labelled `needs-owner` and fails unless the repository's owner
   opened it; the check does not turn green on approval, the owner merges over it.
-  A file list the host returned short fails too. The agent's account is the
-  repository variable `FWA_AGENT_ACCOUNT`; with it unset the check stops with an
-  error on every pull request rather than guess, so the owner must set the variable
-  before the workflow reaches `main`. The agent's credential must belong to an
-  account other than the owner's.
+  A file list the host returned short fails too. The workflow step names the
+  agent's account with `--agent-account <login>`, or says it has none with
+  `--no-agent-account`; exactly one is required, and the check stops with an error
+  rather than guess. This repository's agent opens no pull requests, so its
+  workflow says `--no-agent-account`. An agent account must not be the owner's.
 - **Classifying a path.** A new file is protected until it is listed. To let the
   agent change it, add an entry to the agent-writable list with the reason, and a
   test; to protect it for certain, add an entry to the protected-path list, with a

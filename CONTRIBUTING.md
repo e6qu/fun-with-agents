@@ -229,11 +229,11 @@ lists are themselves protected, so a change to either needs the owner.
   `protected-paths.yml` unless the repository's owner opened it; the owner merges over
   it. The workflow runs from the base branch, so a pull request cannot pass by
   changing the lists, the script or the workflow.
-- **Agent-authored pull requests.** The repository variable `FWA_AGENT_ACCOUNT` names
-  the account the agent opens pull requests with; a pull request from it fails when
-  it changes anything the agent may not write. With the variable unset the check
-  stops with an error on every pull request, so set it before the workflow reaches
-  `main`. The agent's account must not be the owner's.
+- **Agent-authored pull requests.** The agent opens no pull requests here, so the
+  workflow passes `--no-agent-account`. To give it an account of its own, replace
+  that with `--agent-account <login>` in `.github/workflows/protected-paths.yml`; a
+  pull request from that account then fails when it changes anything the agent may
+  not write. The agent's account must not be the owner's.
 
 ## The site
 

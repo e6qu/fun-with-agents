@@ -1089,10 +1089,10 @@ three file tools takes 0.1 to 0.3 s. Details under the departures.
   merges over the failed check. It tells the agent from the owner by the account
   that opened the pull request, so the agent's credential must belong to another
   account. In a repository owned by an organisation no account is the owner and
-  every pull request touching a protected path fails the check. The agent's account
-  is the repository variable `FWA_AGENT_ACCOUNT`, which the owner must set before
-  the workflow reaches `main`: unset, the check stops with an error on every pull
-  request.
+  every pull request touching a protected path fails the check. The workflow says
+  whether the agent has an account, in the step itself: `--no-agent-account` here,
+  since the agent opens no pull requests, or `--agent-account <login>`. Exactly one
+  is required, and no repository variable or secret is read.
 - **Read-only zones (18.4, 30.1).** A program's refused write fails with `EROFS`
   and a line on its standard error. The realm reports a push that would change a
   read-only file with the filesystem's `ProtectedPath` failure rather than a new
