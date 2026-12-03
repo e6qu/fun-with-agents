@@ -1,32 +1,20 @@
 # How the harness is assembled, and how its parts mix and match
 
-This page explains how the parts of fun-with-agents fit together, and which of
-them you can use on their own or with another harness, pi among them. The
-design's sections 5, 7.3, 8 and 29 ([DESIGN.md](DESIGN.md)) are the specification;
-[STATUS.md](STATUS.md) says what is verified.
-
-`fwa` below is the Node host's command line, `packages/hosts/host-node/src/cli/cli.ts`
-(the package's `bin`). Run it with `node`, or through the Deno launcher
-([USAGE.md](USAGE.md#deno)).
+How the parts fit together, and which you can use alone or with another harness. DESIGN 5, 7.3, 8
+and 29 ([DESIGN.md](DESIGN.md)) specify them; [STATUS.md](STATUS.md) says what is verified. `fwa`
+is `packages/hosts/host-node/src/cli/cli.ts`, run with `node` or the [Deno launcher](USAGE.md#deno).
 
 ## The parts
 
-The harness has two halves that never share a process or a thread: the **agent**
-(the brain), which decides, and the **workspace realm** (the hands), which runs code
-and holds the files (D2). Between them is one message channel, and the agent treats
-everything on it as untrusted. Every request that leaves the agent, model calls
-included, goes through the **egress proxy**, the only part that holds secrets.
+Two halves never share a process or a thread (D2): the **agent** (the brain) decides, and the
+**workspace realm** (the hands) runs code and holds the files. Between them is one message channel,
+and the agent treats everything on it as untrusted. Every request that leaves the agent, model
+calls included, goes through the **egress proxy**, the only part that holds secrets.
 
 ```mermaid
 flowchart TB
   accTitle: Packages and ports
-  accDescr {
-    Clients reach the runtime through the client protocol. The runtime drives the pure core and performs its effects through ports:
-    a Store for the event log, a Workspace that is a channel to the realm, Hooks, Decisions, Telemetry, Timers and a ModelProvider.
-    The providers send their requests through the egress proxy, which alone holds secrets and is the only way to the network.
-    The realm runs QuickJS, Pyodide and WASI tools on a SQLite workspace and has no network.
-    A host package assembles all of these for its platform.
-  }
+  accDescr: Clients reach the runtime through the client protocol. The runtime drives the pure core and performs its effects through ports. The providers send their requests through the egress proxy, which alone holds secrets. The realm runs QuickJS, Pyodide and WASI tools on a SQLite workspace and has no network. A host package assembles all of these.
   subgraph clients["Clients: ui/ui-web, the CLI, fwa rpc, fwa acp, pi's RPC"]
     client["Client protocol v3"]
   end
@@ -66,16 +54,14 @@ flowchart TB
 | `ui/` | `design`, `ui-web`, `site` | The design system, the web client, and this site |
 | `evals/` | `evals` | The scripted model, the end-to-end tests and the evaluation suite |
 
-The pure packages (`core`, `codec`, `codemode`, `self`, `git`, `workspace-core`, and
-the `pure` directories of others) do no I/O, read no clock and use no randomness;
-`scripts/check-core.ts` enforces it. Everything that touches the world is in the
-imperative shell, which performs what the core asks and decides nothing (D16).
+The pure code ([CONTRIBUTING](../CONTRIBUTING.md#house-rules)) does no I/O, reads no clock and uses
+no randomness. The imperative shell performs what the core asks and decides nothing (D16).
 
 ### Ports
 
-A port is an interface the imperative shell implements (DESIGN 5.2). The core never
-calls one: it returns effects as data, and the runtime performs them through the
-ports. The interfaces are in `@fwa/ports` (`packages/agent/ports/src/ports/ports.ts`).
+A port is an interface the imperative shell implements (DESIGN 5.2). The core never calls one: it
+returns effects as data, and the runtime performs them through the ports, in `@fwa/ports`
+(`packages/agent/ports/src/ports/ports.ts`).
 
 | Port | What it does | Implementations |
 |---|---|---|
@@ -87,20 +73,17 @@ ports. The interfaces are in `@fwa/ports` (`packages/agent/ports/src/ports/ports
 | `Timers` | Durable wakeups | In-process timers; Durable Object alarms |
 | `Telemetry` | Logs, spans and metrics (31) | OTLP JSON lines files (Node, Deno); the console (browser, Cloudflare) |
 
-The egress proxy (`EgressProxy` in `@fwa/egress`) and the secret store it reads
-(`Secrets`) are given to the session beside the ports. Every port that has a
-conformance suite (`@fwa/runtime/conformance`) is checked against each
-implementation on Node, Deno and Chromium; the workspace suite also passes under
-wasmtime. The Egress port, Transport and the package installer have no suite yet.
+The egress proxy (`EgressProxy` in `@fwa/egress`) and its secret store (`Secrets`) are given to the
+session beside the ports. Conformance suites (`@fwa/runtime/conformance`) check each implementation
+on Node, Deno and Chromium, the workspace suite also under wasmtime; the Egress port, Transport and
+the package installer have none ([STATUS](STATUS.md#conformance-suites)).
 
 ### The composition root of each host
 
-A host reads the configuration, opens what differs on its platform (the store, the
-realm, the egress proxy, where the build's files are read from) and passes them to
-`assembleSession`, which wires the tools, the self-manifest, the hook runner, the
-project memory and the wheel installer to one `Session`. Every host runs that same
-function, from `@fwa/host-node/assemble`
-(`packages/hosts/host-node/src/session/assemble-session.ts`).
+A host opens what differs on its platform (store, realm, egress proxy, where the build's files are
+read from) and passes it to `assembleSession` (`@fwa/host-node/assemble`,
+`packages/hosts/host-node/src/session/assemble-session.ts`), which every host runs to wire the
+tools, self-manifest, hook runner, project memory and wheel installer into one `Session`.
 
 | Host | Composition root | The agent runs in | The realm runs in |
 |---|---|---|---|
@@ -109,22 +92,15 @@ function, from `@fwa/host-node/assemble`
 | Cloudflare | `packages/hosts/host-cloudflare/src/agent/agent-object.ts` | A Durable Object per session | A facet of that object with outbound network disabled |
 | wasmtime | `packages/hosts/host-wasmtime/src/guest/agent.ts` | A WebAssembly component | A second component without HTTP |
 
-Section 7.3 of the design lists the rest of what differs per host. The Cloudflare
-host is built and tested in local workerd only; the wasmtime host runs no programs,
-because the engine inside the components has no WebAssembly.
+DESIGN 7.3 lists the rest. Cloudflare is tested in local workerd only; wasmtime runs no programs
+(its components' engine has no WebAssembly).
 
 ## The path of a turn
 
 ```mermaid
 sequenceDiagram
   accTitle: The path of a turn and of an egress request
-  accDescr {
-    The user sends a message through a client. The session puts it in the main agent's mailbox.
-    The actor runner folds the log, calls the pure step, and commits the events and effects in one transaction before performing any effect.
-    A model call goes through the provider's SDK to the egress proxy, which checks the rules, attaches the key by destination, scans and records the request, and sends it to the model API.
-    The answer streams back, redacted, and becomes a message. A tool call goes over the workspace channel to the realm, which runs it on its SQLite layer and commits at the tool's return.
-    Every outcome is a new message, and the loop repeats until the core stops the turn.
-  }
+  accDescr: The runner puts the user's message in the mailbox, calls the pure step, and commits events and effects before performing any. A model call goes through the egress proxy, which checks the rules, attaches the key and redacts the answer. A tool call goes to the realm. Every outcome is a new message, until the core stops the turn.
   actor User
   participant Session as Actor runner
   participant Core as Pure core
@@ -153,46 +129,29 @@ sequenceDiagram
   Session->>Core: step: bounds, loops
 ```
 
-1. A client sends the user's message through the client protocol (version 3: the
-   web client over WebSocket, `fwa rpc` over standard input, the browser host over
-   `postMessage`). The session puts it in the main agent's durable mailbox.
-2. The actor runner (`packages/agent/runtime/src/session/runner.ts`) takes the next
-   message by priority, folds the log into the state, and calls the pure `step`. It
-   commits the events and effects in one transaction (D17), and only then performs
-   the effects. Every outcome, success or failure, becomes a message.
-3. A `CallModel` effect goes to the configured provider. The provider's SDK is given
-   the egress proxy's `fetch` and a placeholder for the key (E10). The proxy checks
-   the role's rules, runs the `BeforeEgress` hooks, counts the budget, attaches the
-   secret bound to that destination, scans the request for secrets, records it,
-   sends it, and redacts every secret from the answer as it streams back (section 24).
-4. For each tool call in the answer the core checks policy and requests the hooks,
-   then the call. The runtime sends it over the workspace channel to the realm,
-   which runs it on the agent's layer and commits at the tool's return. A program's
-   `fetch` is a host call back to the agent, which sends it through the egress proxy
-   under the agent's role.
-5. After each result the core checks the run bounds, the loop patterns and the
-   compaction threshold, then requests the next model call or stops.
+1. A client sends the message over client protocol v3 (WebSocket, standard input or `postMessage`)
+   into the main agent's durable mailbox.
+2. The actor runner (`packages/agent/runtime/src/session/runner.ts`) takes the next message by
+   priority, folds the log, calls `step`, commits events and effects in one transaction (D17), and
+   only then performs the effects. Every outcome, success or failure, becomes a message.
+3. A `CallModel` goes to the provider's SDK with the proxy's `fetch` and a placeholder key (E10).
+   The proxy checks the role's rules, runs `BeforeEgress` hooks, counts the budget, attaches the
+   destination's secret, scans and records the request, and redacts the answer (section 24).
+4. A tool call passes policy and hooks, then runs in the realm on the agent's layer, committed at
+   its return. A program's `fetch` goes back to the agent and out through the proxy.
+5. After each result the core checks bounds, loop patterns and the compaction threshold.
 
-**Replay.** State is the fold of the event log (D6). A process that is killed starts
-by recovering: the runner folds the log and delivers `Resumed` with the effects that
-were committed and never answered; the core re-issues a model call under its
-original idempotency key, and marks a tool call without a result as
-`tool_outcome_unknown` (8.5). Code-mode programs resume by replay (D37). The same
-log drives the web client, `fwa log`, the reports of `fwa decisions` and the
-evaluation's graders.
+**Replay.** State is the fold of the event log (D6). On recovery the runner delivers `Resumed` with
+the effects committed and never answered; the core re-issues a model call under its idempotency key
+and marks a tool call without a result `tool_outcome_unknown` (8.5). Code-mode programs resume by
+replay (D37). The same log drives the web client, `fwa log`, `fwa decisions` and the graders.
 
 ## The sandbox
 
 ```mermaid
 flowchart TB
   accTitle: The sandbox's layers
-  accDescr {
-    The realm is a process, Worker, facet or component with no network and no secrets.
-    Inside it the shell, QuickJS, Pyodide and the WASI tools all use one synchronous filesystem on SQLite.
-    The filesystem is a chain of copy-on-write layers: sealed snapshots below a writable top layer.
-    A subagent forks a new layer from its parent's sealed layer, and its changes come back by a merge.
-    Turn snapshots are sealed layers too; rewind drops the layers above one, and retention merges old snapshots.
-  }
+  accDescr: In the realm, with no network and no secrets, the executors share one filesystem on a chain of copy-on-write layers in SQLite. A subagent forks a layer from a sealed one and merges back; rewind drops the layers above a turn's snapshot.
   subgraph realm["Workspace realm: no network, no secrets, its own database only"]
     direction TB
     exec["Shell built-ins, QuickJS, Pyodide, WASI tools"]
@@ -211,36 +170,28 @@ flowchart TB
   top -. "rewind n: drop the layers above turn n" .-> s1
 ```
 
-- **The realm** is the containment boundary (D10). It has no network, no secrets and
-  only its own database. On Node it is a child process under the runtime's permission
-  model; in the browser a Worker on a second origin; on Cloudflare a facet with
-  outbound network disabled; under wasmtime a component without HTTP. A program's
-  `fetch` is a host call to the agent, which sends it through the egress proxy.
-- **Executors** (D8, D9, D12): the shell's built-in commands, JavaScript in QuickJS,
-  Python in Pyodide (a fresh interpreter for every run, D11), and WASI tools (`awk`,
-  `sqlite3`). They share one synchronous filesystem on the SQLite handle of the
-  realm's thread (D4).
-- **Layers** (section 6): files live in a chain of copy-on-write layers, stored as
-  chunks cut by their content, so a snapshot after a small edit stores only the
-  chunks around it. A subagent works in its own layer, forked from its parent's
-  sealed layer, and its changes come back by a merge that fails rather than merging
-  in part. A turn's snapshot is a sealed layer; `fwa rewind <n>` puts the files and
-  the conversation back to the start of turn `n`, and retention thins old snapshots.
-- **Named sandboxes** (section 28): on Node and Deno, several sessions can share one
-  realm, one database and one working tree, like terminals on one machine.
+- **The realm** is the containment boundary (D10), with only its own database; where it runs on
+  each host is in the table above. A program's `fetch` goes through the agent's egress proxy.
+- **Executors** (D8, D9, D12): the shell's built-ins, JavaScript in QuickJS, Python in Pyodide (a
+  fresh interpreter for every run, D11), and WASI tools (`awk`, `sqlite3`), on one synchronous
+  filesystem over the SQLite handle of the realm's thread (D4).
+- **Layers** (section 6): stored as content-defined chunks, so a snapshot after a small edit stores
+  only the chunks around it. A subagent's merge fails rather than merging in part. `fwa rewind <n>`
+  restores files and conversation to turn `n`'s snapshot; retention thins old snapshots.
+- **Named sandboxes** (section 28): on Node and Deno, several sessions can share one realm.
 
 ## Decision models in the loop
 
-A decision model answers a closed question with a probability and writes no text
-(section 27). It sits at the hook points and at the acceptance judge, never in place
-of the model's choice of action, and it can only take something away: deny a call,
-add a notice, fail or pass a judged check. [DESIGN 27](DESIGN.md#27-decision-models-dm1-to-dm9)
-has the diagram and the evidence behind each use.
+A decision model answers a closed question with a probability and writes no text (section 27). It
+sits at the hook points and at the acceptance judge, never in place of the model's choice of
+action, and can only take something away: deny a call, add a notice, fail or pass a judged check.
+[DESIGN 27](DESIGN.md#27-decision-models-dm1-to-dm9) has the diagram and the evidence for each use.
 
 ## Mix and match
 
-Each part below can be used without the rest, or in place of the matching part of
-another harness. Where a part cannot be used alone yet, the table says so.
+Each part below can be used without the rest, or in place of the matching part of another harness.
+[INTEROP](INTEROP.md) combines them with opencode, pi, Qwen Code, Codex CLI and Claude Code, both
+ways, with worked examples, what was verified, and the gaps.
 
 | Part | How to use it alone | Tested |
 |---|---|---|
@@ -254,63 +205,16 @@ another harness. Where a part cannot be used alone yet, the table says so.
 | **The UI** | `ui/ui-web` speaks client protocol v3 and works against any server that speaks it. `ui/design` is usable on its own, with its Storybook. | `evals/test-a11y/web-client.test.ts`, `ui/design/test-a11y` |
 | **The store** | Behind the `Store` port. | The `store` and `sql-store` conformance suites on Node, Deno and Chromium |
 
-What cannot be used alone yet, and why (STATUS keeps this list current):
-
-- `sandbox/workspace-host` brings Pyodide: the realm runs Python, and it has no
-  build without it.
-- `agent/runtime` brings `tools`, `egress`, `facts`, `self` and `python`: the session
-  renders tool results with the tools' code, runs egress hooks and holds the
-  self-improvement service.
-- `agent/ext` (hooks, MCP, extensions) depends on `runtime`.
-- Only the realm's and the relay's settings have parsers of their own. The other
-  sections of the configuration are checked against each other, so they are parsed
-  as one session file.
-- Every package is private: nothing is published to npm.
+`workspace-host` (it brings Pyodide), `runtime`, `tools`, `ext` and the session's configuration
+sections cannot be used alone yet; [STATUS](STATUS.md#interfaces) lists why. Every package is
+private: nothing is published to npm.
 
 ## Using it with pi
 
-[pi](https://github.com/earendil-works/pi) is a small coding-agent harness with an
-RPC mode, an SDK, JSONL session files and an MCP client. These combinations exist:
-
-| Combination | How | What is verified |
-|---|---|---|
-| pi's front ends on this agent | `fwa rpc --dialect pi` speaks pi's RPC mode over standard input and output: `prompt`, `steer`, `follow_up`, `abort`, the state and message queries, model changes, and pi's events. Commands with no counterpart (`bash`, `fork`, `set_thinking_level` and others) fail with the reason. | Driven as a child process in `test-node/cli-interop.test.ts`; the records are checked against the shapes in pi's documentation. No pi front end was run against it. |
-| pi's loop with this sandbox | pi's `mcp.json` starts `fwa mcp serve`. With `"exposure": "direct"` the tools are declared to the model like pi's own; with `--no-builtin-tools` they are the only ones. | `examples/interop/try.sh` ran pi 1.7.0 against fake vendors (2026-12-02): it wrote a file through `fwa mcp serve`. |
-| pi's loop with this egress proxy | pi's `models.json` `baseUrl` points at `fwa egress serve` (`http://127.0.0.1:<port>/anthropic` or `.../openai/v1`), and its `apiKey` is the token. | The same run: pi called the model through the proxy. No real vendor was involved. |
-| A session read by pi | `fwa export --pi-session <file>` writes the main conversation as a pi session file, version 3. One way only. | Checked against pi's documented format; no pi read the file. |
-| Any program driving a session | `fwa rpc` (the client protocol v3, `--dialect fwa`), `fwa run --events jsonl`, and `fwa acp` for an editor that speaks the Agent Client Protocol. | `test-node/cli-rpc.test.ts`, `cli-acp.test.ts`, `cli-interop.test.ts` |
-
-`examples/interop/` holds the files for pi and for Claude Code, which combines the
-same way (`ANTHROPIC_BASE_URL` at the proxy, `.mcp.json` starting `fwa mcp serve`),
-and a script that runs both against scripted vendors.
-
-**What `fwa egress serve` does not do.** It protects the keys and the budgets, and
-nothing else. pi's own tools (`bash`, `edit` and the rest) still run on the host with
-pi's permissions. To contain pi, turn its own tools off and give it only those of
-`fwa mcp serve`, and keep the keys out of its environment.
-
-### What pi can take from this harness
-
-- **The sandbox**, through MCP: JavaScript and Python in WebAssembly, copy-on-write
-  layers, and no network but through the proxy.
-- **The egress proxy**: keys out of pi's process, per-role rules, budgets that
-  survive a restart (`<dir>/egress-ledger.jsonl`), scanning and redaction.
-- **The pure core**, as `examples/foreign-loop` shows, for a loop that wants
-  `step`/`apply`, policy, run bounds and loop checks as data.
-
-### What this harness does not take from pi, and why
-
-- **pi-ai, or any other library over many providers, as a model provider.** Models
-  come only from Claude and OpenAI through their official SDKs (D13, A7). A gateway
-  library would put third-party code between the agent and the vendor, and its own
-  connections beside the egress proxy (D42).
-- **pi, or any native agent, as a subagent.** A native process with its own network
-  and secrets would break the separation of brain and hands (D2), the one executor
-  (D8) and the one way out (D42).
-- **Extensions that run in-process with no sandbox, and hooks with side effects on
-  the host.** Hooks here are pure functions, or commands inside the realm (D47, D52).
-- **Permission prompts or modes.** The agent always runs without asking (D50); the
-  sandbox, the egress proxy, sandbox parameters the agent cannot change, policy,
-  budgets and hooks are what make that safe.
-- **Branches inside one session** (pi's session trees). A session here is one log;
-  `fwa sessions fork` copies a whole session instead.
+[INTEROP](INTEROP.md#pi) covers pi's loop with this sandbox and egress proxy (pi 1.7.0, scripted
+vendors), pi's front ends through `fwa rpc --dialect pi`, and pi session files through
+`fwa export --pi-session` (one way), and
+[what this harness does not take from others, and why](INTEROP.md#what-this-harness-does-not-take-from-others-and-why).
+Any program can drive a session through `fwa rpc` (client protocol v3), `fwa run --events jsonl`,
+or `fwa acp` for an Agent Client Protocol editor (`test-node/cli-rpc.test.ts`,
+`cli-interop.test.ts`, `cli-acp.test.ts`).

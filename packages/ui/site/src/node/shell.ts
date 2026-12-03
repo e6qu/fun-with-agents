@@ -74,6 +74,7 @@ export function renderPage(frame: PageFrame): string {
 <ul>
 ${navLink(frame.page, 'index.html', 'Home', frame.section === 'home')}
 ${navLink(frame.page, 'docs/index.html', 'Docs', frame.section === 'docs')}
+${navLink(frame.page, 'demo/index.html', 'Demo', false)}
 ${navLink(frame.page, 'storybook/index.html', 'Storybook', false)}
 <li><a href="${REPOSITORY_URL}">Source on GitHub</a></li>
 </ul>

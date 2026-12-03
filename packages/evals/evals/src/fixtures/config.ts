@@ -320,10 +320,13 @@ const MODEL_SETTINGS: { readonly [model: string]: { readonly effort: string; rea
 };
 
 /** The model block every role and the reviewer use. */
+/** The output limit of every role's model in the examples. */
+const MAX_OUTPUT_TOKENS = 16000;
+
 function modelBlock(options: ExampleOptions): object {
   const settings = MODEL_SETTINGS[options.model];
   if (settings === undefined) throw new Error(`the example builder has no price for the model ${options.model}`);
-  return { provider: options.provider, model: options.model, maxOutputTokens: 16000, effort: settings.effort, pricing: settings.pricing };
+  return { provider: options.provider, model: options.model, maxOutputTokens: MAX_OUTPUT_TOKENS, effort: settings.effort, pricing: settings.pricing };
 }
 
 /** The shipped role catalogue (D39, 20.7). */
@@ -486,6 +489,17 @@ export function exampleConfig(options: ExampleOptions): string {
   const records = { maxAutomatic: 50 };
   const destination = { url: `https://${EXAMPLE_DESTINATION.host}${EXAMPLE_DESTINATION.path}`, role: RECORD_FILER_ROLE };
   const retrospective = { everyTurns: 5 };
+  const roles = catalogue(options);
+  // `fwa egress serve` (29.3): an agent's role, on its vendor's route, is given the model's own output limit when
+  // another agent's call sets none (Codex CLI never does). The roles the session sends as, and the other vendor's
+  // route, which their rules do not reach, refuse such a call.
+  const insert = { kind: 'Insert', tokens: MAX_OUTPUT_TOKENS };
+  const refuse = { kind: 'Refuse' };
+  const missingOutputLimit = roles.map((entry) => {
+    const name = 'name' in entry && typeof entry.name === 'string' ? entry.name : '';
+    const served = agentRoles.includes(name) ? insert : refuse;
+    return { role: name, anthropic: options.provider === 'anthropic' ? served : refuse, openai: options.provider === 'openai' ? served : refuse };
+  });
   const selfImprovement =
     mode === 'off'
       ? { mode: 'off' }
@@ -509,7 +523,7 @@ export function exampleConfig(options: ExampleOptions): string {
           };
   return JSON.stringify(
     {
-      roles: catalogue(options),
+      roles,
       rootRole: 'lead',
       sources: [{ source: 'builtin', style: 'Direct' }],
       shell: options.tools.includes('shell') ? 'on' : 'off',
@@ -569,6 +583,7 @@ export function exampleConfig(options: ExampleOptions): string {
           ...(decisions.kind === 'On' ? [{ id: 'decisions-key', variable: 'FWA_DECISIONS_KEY' }] : []),
         ],
       },
+      egressServe: { missingOutputLimit },
       browser: options.browser,
       bounds: {
         modelTurnsPerUserTurn: options.modelTurnsPerUserTurn,

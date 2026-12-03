@@ -1,0 +1,39 @@
+{
+  "modelProviders": {
+    "anthropic": [
+      {
+        "id": "claude-opus-5-5",
+        "name": "claude-opus-5-5 through fwa egress serve",
+        "envKey": "FWA_EDGE_TOKEN",
+        "baseUrl": "http://127.0.0.1:8411/anthropic",
+        "generationConfig": {
+          "contextWindowSize": 200000,
+          "samplingParams": { "max_tokens": 16000 }
+        }
+      }
+    ]
+  },
+  "security": { "auth": { "selectedType": "anthropic" } },
+  "model": { "name": "claude-opus-5-5" },
+  "mcpServers": {
+    "fwa": {
+      "command": "node",
+      "args": [
+        "/path/to/fun-with-agents/packages/hosts/host-node/src/cli/cli.ts",
+        "mcp", "serve",
+        "--config", "/path/to/fun-with-agents/examples/config.claude.json",
+        "--role", "implementer",
+        "--dir", "/path/to/sessions/qwen-code-implementer",
+        "--project", "/path/to/project"
+      ],
+      "alwaysLoadTools": true,
+      "trust": true
+    }
+  },
+  "permissions": {
+    "deny": [
+      "edit", "write_file", "read_file", "glob", "grep_search", "notebook_edit",
+      "run_shell_command", "web_fetch", "web_search", "todo_write", "save_memory", "agent", "skill"
+    ]
+  }
+}

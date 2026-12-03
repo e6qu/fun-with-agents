@@ -99,14 +99,16 @@ export function edgeObserver(log: Observer): EdgeSignals {
       view.count('fwa.egress.denials', '{request}', 1, [['fwa.denial', `edge ${status}`]]);
       view.warn(`egress serve refused a call (${status}): ${why}`);
     },
-    call: (call, provider, model, traceparent) => {
+    call: (call, provider, model, traceparent, limit) => {
       const view = inside(traceparent).with(correlation({ egressRequest: call }));
       const base: readonly SignalAttribute[] = [
         ['gen_ai.operation.name', 'chat'],
         ['gen_ai.system', provider],
         ['gen_ai.request.model', model],
       ];
-      const span = view.start(`chat ${model}`, 'Server', base);
+      // Whether the output limit was the caller's or the proxy's own (29.3).
+      const span = view.start(`chat ${model}`, 'Server', [...base, ['gen_ai.request.max_tokens', limit.tokens], ['fwa.egress.output_limit', limit.kind === 'Insert' ? 'Inserted' : 'Given']]);
+      if (limit.kind === 'Insert') view.info(`egress serve gave a call that set no output limit ${limit.field} ${limit.tokens}`);
       const within = view.within(some(span.context));
       open.set(call, within);
       return {

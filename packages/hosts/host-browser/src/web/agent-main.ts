@@ -5,5 +5,6 @@
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { startAgent } from './agent.ts';
+import { PATHS } from '../messages/messages.ts';
 
-startAgent({ providers: [anthropicProvider(), openaiProvider()], opened: () => undefined });
+startAgent({ providers: [anthropicProvider(), openaiProvider()], boot: PATHS.boot, configure: (config) => config, opened: () => undefined });

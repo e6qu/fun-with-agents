@@ -39,8 +39,13 @@ before(async () => {
   const storybook = join(work, 'storybook');
   mkdirSync(storybook);
   writeFileSync(join(storybook, 'index.html'), '<!doctype html><html lang="en"><title>Storybook</title><main><h1>Storybook</h1></main></html>');
+  // The demo itself is checked by the browser host's accessibility test, which builds it.
+  const demo = join(work, 'demo');
+  mkdirSync(demo);
+  writeFileSync(join(demo, '.fwa-demo'), '');
+  writeFileSync(join(demo, 'index.html'), '<!doctype html><html lang="en"><title>Demo</title><main><h1>Demo</h1></main></html>');
   site = join(work, 'site');
-  await buildSite({ repository: REPOSITORY, out: site, storybook });
+  await buildSite({ repository: REPOSITORY, out: site, storybook, demo });
   browser = await chromium.launch();
 });
 
@@ -136,7 +141,7 @@ test('32.4, UI2: the presentation page is crossed with the keyboard: the skip li
     assert.equal(await focusShown(page), true, `the focus is shown on ${JSON.stringify(now)}`);
     stops.push(now.id !== '' ? `#${now.id}` : `${now.tag}:${now.text}`);
   }
-  for (const stop of ['a:Read the documentation', 'a:Decision models in the design', 'a:Workflows in the design', 'a:Mix and match', 'a:Skip to content', 'a:Home']) {
+  for (const stop of ['a:Read the documentation', 'a:Try it in your browser', 'a:Decision models in the design', 'a:Workflows in the design', 'a:Mix and match', 'a:Skip to content', 'a:Home']) {
     assert.ok(stops.includes(stop), `${stop} is reached, in ${stops.join(' | ')}`);
   }
   assert.ok(stops.some((stop) => stop.startsWith('pre:git clone')), 'the quick start, which may scroll sideways, is in the tab order');

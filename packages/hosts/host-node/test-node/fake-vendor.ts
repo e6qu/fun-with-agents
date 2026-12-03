@@ -15,10 +15,63 @@ function sse(events: readonly { readonly type: string; readonly [field: string]:
   return events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
 }
 
-// What the Anthropic fake says: text, or a call of one tool (for trying an
-// agent's own loop against the edge by hand: FWA_FAKE_ANTHROPIC_TOOL holds
+// What a fake says: text, or a call of one tool (for trying an agent's own
+// loop against the edge: FWA_FAKE_ANTHROPIC_TOOL or FWA_FAKE_OPENAI_TOOL holds
 // `{"name": ..., "input": ...}`, asked for once, before any tool result).
-type Said = { readonly kind: 'Text'; readonly text: string } | { readonly kind: 'Tool'; readonly name: string; readonly input: unknown };
+// Each agent names an MCP server's tools its own way (`mcp__fwa__write_file`,
+// `fwa_write_file`, ...), so a name written `fwa:write_file` stands for the
+// first tool the request declares whose name holds `fwa` and ends with
+// `write_file`; when it declares none, the fake says which tools it saw.
+// A tool inside a Responses `namespace` tool (as Codex declares an MCP
+// server's) is matched by `<namespace>.<name>` and called with its namespace.
+type Said =
+  | { readonly kind: 'Text'; readonly text: string }
+  | { readonly kind: 'Tool'; readonly name: string; readonly namespace?: string; readonly input: unknown };
+
+interface Declared {
+  readonly name: string;
+  readonly namespace?: string;
+}
+
+function named(tool: unknown): string | undefined {
+  return typeof tool === 'object' && tool !== null && 'name' in tool && typeof tool.name === 'string' ? tool.name : undefined;
+}
+
+/** The tools a request declares: Anthropic's `tools[].name`, or the Responses API's function tools and the tools of its namespaces. */
+function declaredTools(body: unknown): readonly Declared[] {
+  if (typeof body !== 'object' || body === null || !('tools' in body) || !Array.isArray(body.tools)) return [];
+  const found: Declared[] = [];
+  for (const tool of body.tools as unknown[]) {
+    const name = named(tool);
+    if (name === undefined) continue;
+    const inner = typeof tool === 'object' && tool !== null && 'type' in tool && tool.type === 'namespace' && 'tools' in tool && Array.isArray(tool.tools) ? (tool.tools as unknown[]) : undefined;
+    if (inner === undefined) {
+      found.push({ name });
+      continue;
+    }
+    for (const member of inner) {
+      const memberName = named(member);
+      if (memberName !== undefined) found.push({ name: memberName, namespace: name });
+    }
+  }
+  return found;
+}
+
+const shown = (tool: Declared): string => (tool.namespace === undefined ? tool.name : `${tool.namespace}.${tool.name}`);
+
+/** The call the variable asks for, with a pattern resolved against the declared tools; text when it asks for none. */
+function scriptedTool(variable: string, body: unknown, result: string | undefined, text: string): Said {
+  const tool = process.env[variable];
+  if (tool === undefined || tool === '' || result !== undefined) return { kind: 'Text', text };
+  const asked = JSON.parse(tool) as { name: string; input: unknown };
+  const declared = declaredTools(body);
+  const pattern = /^(\w+):(\w+)$/.exec(asked.name);
+  if (pattern === null) return { kind: 'Tool', name: asked.name, input: asked.input };
+  const [, server = '', suffix = ''] = pattern;
+  const found = declared.find((tool) => shown(tool).includes(server) && tool.name.endsWith(suffix));
+  if (found === undefined) return { kind: 'Text', text: `no tool matches ${asked.name}; the request declared: ${declared.map(shown).join(' ')}` };
+  return found.namespace === undefined ? { kind: 'Tool', name: found.name, input: asked.input } : { kind: 'Tool', name: found.name, namespace: found.namespace, input: asked.input };
+}
 
 function anthropic(stream: boolean, model: string, said: Said): Response {
   const usage = { input_tokens: 1000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 500 };
@@ -55,17 +108,31 @@ function toolResultOf(body: unknown): string | undefined {
 }
 
 function anthropicSaid(body: unknown, key: string): Said {
-  const tool = process.env['FWA_FAKE_ANTHROPIC_TOOL'];
   const result = toolResultOf(body);
-  if (tool !== undefined && tool !== '' && result === undefined) {
-    const asked = JSON.parse(tool) as { name: string; input: unknown };
-    return { kind: 'Tool', name: asked.name, input: asked.input };
-  }
-  return { kind: 'Text', text: result === undefined ? `you sent ${key}` : `you sent ${key}; the tool said: ${result}` };
+  return scriptedTool('FWA_FAKE_ANTHROPIC_TOOL', body, result, result === undefined ? `you sent ${key}` : `you sent ${key}; the tool said: ${result}`);
 }
 
-function openai(stream: boolean, text: string): Response {
-  const usage = { input_tokens: 300, input_tokens_details: { cached_tokens: 100 }, output_tokens: 40 };
+/** The output of the function call result the Responses request carries, if it carries one. */
+function functionOutputOf(body: unknown): string | undefined {
+  if (typeof body !== 'object' || body === null || !('input' in body) || !Array.isArray(body.input)) return undefined;
+  for (const item of body.input as unknown[]) {
+    if (typeof item === 'object' && item !== null && 'type' in item && item.type === 'function_call_output' && 'output' in item) {
+      return typeof item.output === 'string' ? item.output : JSON.stringify(item.output);
+    }
+  }
+  return undefined;
+}
+
+function openaiSaid(body: unknown, key: string): Said {
+  const result = functionOutputOf(body);
+  return scriptedTool('FWA_FAKE_OPENAI_TOOL', body, result, result === undefined ? `you sent ${key}` : `you sent ${key}; the tool said: ${result}`);
+}
+
+function openai(stream: boolean, said: Said): Response {
+  // As the Responses API reports usage; Codex refuses a completed response without total_tokens.
+  const usage = { input_tokens: 300, input_tokens_details: { cached_tokens: 100 }, output_tokens: 40, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 340 };
+  if (said.kind === 'Tool') return openaiCall(stream, said.name, said.namespace, JSON.stringify(said.input), usage);
+  const text = said.text;
   const part = { type: 'output_text', text, annotations: [] };
   const item = { id: 'msg_fake', type: 'message', status: 'completed', role: 'assistant', content: [part] };
   const response = { id: 'resp_fake', object: 'response', status: 'completed', output: [item], usage };
@@ -79,6 +146,22 @@ function openai(stream: boolean, text: string): Response {
     { type: 'response.output_text.delta', ...at, delta: text },
     { type: 'response.output_text.done', ...at, text },
     { type: 'response.content_part.done', ...at, part },
+    { type: 'response.output_item.done', output_index: 0, item },
+    { type: 'response.completed', response },
+  ]);
+  return new Response(events, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+/** One function call, as the Responses API answers it. */
+function openaiCall(stream: boolean, name: string, namespace: string | undefined, args: string, usage: object): Response {
+  const item = { id: 'fc_fake', type: 'function_call', status: 'completed', call_id: 'call_fake', name, ...(namespace === undefined ? {} : { namespace }), arguments: args };
+  const response = { id: 'resp_fake', object: 'response', status: 'completed', output: [item], usage };
+  if (!stream) return new Response(JSON.stringify(response), { status: 200, headers: { 'content-type': 'application/json' } });
+  const events = sse([
+    { type: 'response.created', response: { ...response, status: 'in_progress', output: [], usage: null } },
+    { type: 'response.output_item.added', output_index: 0, item: { ...item, status: 'in_progress', arguments: '' } },
+    { type: 'response.function_call_arguments.delta', output_index: 0, item_id: 'fc_fake', delta: args },
+    { type: 'response.function_call_arguments.done', output_index: 0, item_id: 'fc_fake', arguments: args },
     { type: 'response.output_item.done', output_index: 0, item },
     { type: 'response.completed', response },
   ]);
@@ -102,7 +185,7 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit): Pr
     const key = request.headers.get('authorization');
     process.stderr.write(`# fake vendor: openai ${key === `Bearer ${OPENAI_KEY}` ? 'with the key' : 'without the key'}\n`);
     if (key !== `Bearer ${OPENAI_KEY}`) return new Response('{"error":{"message":"Incorrect API key provided"}}', { status: 401 });
-    return openai(stream, `you sent ${key}`);
+    return openai(stream, openaiSaid(body, key));
   }
   throw new Error(`the fake network has nothing at ${url.href}`);
 };

@@ -89,6 +89,9 @@ export async function startEgressServe(options: EgressServeStart): Promise<Runni
   const config = parseSessionConfig(options.configText);
   const role = config.roles.find((candidate) => candidate.name === options.role)?.name;
   if (role === undefined) throw new Error(`--role: the configuration has no role "${options.role}"; it has ${config.roles.map((candidate) => `"${candidate.name}"`).join(', ')}`);
+  // The configuration is refused when it reads unless every role has one (`checkOutputLimits`).
+  const outputLimits = config.egressServe.missingOutputLimit.find((entry) => entry.role === role);
+  if (outputLimits === undefined) throw new Error(`egressServe.missingOutputLimit has no entry for role "${role}"`);
   if (config.secrets.store !== 'Environment') throw new Error('secrets.store must be "Environment": fwa egress serve reads the keys from its own environment');
 
   const opened = openLedger(options.directory, role, options.now);
@@ -128,6 +131,7 @@ export async function startEgressServe(options: EgressServeStart): Promise<Runni
       },
       observe: observe.within,
     }),
+    outputLimits,
     prices: priceList(config, role),
     ledger: opened.ledger,
     nextCall: () => {

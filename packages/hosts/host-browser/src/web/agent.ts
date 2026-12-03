@@ -31,8 +31,15 @@ import type { Port, PortMessage } from './worker-api.ts';
 const self = workerScope();
 
 export interface AgentOptions {
-  /** The model providers: the vendors' SDKs, or a scripted model in a test. */
+  /** The model providers: the vendors' SDKs, or a scripted model in a test or the demo. */
   readonly providers: readonly ModelProvider[];
+  /** Where the app origin serves this Worker's boot file, relative to its script: `PATHS.boot`, or one of the demo's. */
+  readonly boot: string;
+  /**
+   * The configuration as this Worker runs it, from the one the boot file holds:
+   * that one, or with what a person gave the page (the demo's workspace ID).
+   */
+  readonly configure: (config: Config) => Config;
   /** Told the session and its workspace once it is open. The shipped entry does nothing with them; a test reads the event log, or runs the workspace's conformance suite, through them. */
   readonly opened: (session: Session, workspace: Workspace) => void;
 }
@@ -112,15 +119,27 @@ class Inbox {
   }
 }
 
-/** The names of the secrets this origin must hold, each asked of a person once and kept. */
+/** The secrets a person gave to be kept in this Worker's memory only (`Memory`): never written, and gone with the Worker. */
+const held = new Map<string, string>();
+
+/** A secret's value: the one held in memory, or else the one in the app origin's storage. */
+async function secret(name: string): Promise<string | undefined> {
+  return held.get(name) ?? readSecret(name);
+}
+
+/** The names of the secrets this origin must hold, each asked of a person once and kept where the person said. */
 async function ensureSecrets(names: readonly string[], inbox: Inbox): Promise<void> {
   for (;;) {
     const missing: string[] = [];
-    for (const name of names) if ((await readSecret(name)) === undefined) missing.push(name);
+    for (const name of names) if ((await secret(name)) === undefined) missing.push(name);
     if (missing.length === 0) return;
     post({ kind: 'NeedSecrets', names: missing });
-    const given = await inbox.next((message) => (message.kind === 'Secrets' ? message.values : undefined));
-    for (const entry of given) if (names.includes(entry.name) && entry.value !== '') await writeSecret(entry.name, entry.value);
+    const given = await inbox.next((message) => (message.kind === 'Secrets' ? message : undefined));
+    for (const entry of given.values) {
+      if (!names.includes(entry.name) || entry.value === '') continue;
+      if (given.keep === 'Memory') held.set(entry.name, entry.value);
+      else await writeSecret(entry.name, entry.value);
+    }
   }
 }
 
@@ -142,7 +161,7 @@ function browserTransport(): Transport {
 async function egressFor(config: Config, browser: BrowserConfig): Promise<(initialUsage: EgressUsageSnapshot, traces: TraceBook) => EgressProxy> {
   if (browser.modelAccess.kind === 'relay') {
     const relay = browser.modelAccess.origin;
-    const relayToken = await readSecret(RELAY_TOKEN_NAME);
+    const relayToken = await secret(RELAY_TOKEN_NAME);
     // It was asked for and kept before this is called: a token that is gone again is a fault, not an empty token.
     if (relayToken === undefined) throw new Error('the relay token was given, and the app origin no longer holds it');
     return (initialUsage, traces) =>
@@ -156,7 +175,7 @@ async function egressFor(config: Config, browser: BrowserConfig): Promise<(initi
         traceparent: (request) => traces.traceparentOf(request.caller),
       });
   }
-  return (initialUsage) => createEgressProxy({ parameters: config.egress, secrets: appOriginSecrets(config.secrets.names), transport: browserTransport(), initialUsage });
+  return (initialUsage) => createEgressProxy({ parameters: config.egress, secrets: appOriginSecrets(config.secrets.names, secret), transport: browserTransport(), initialUsage });
 }
 
 /**
@@ -166,10 +185,10 @@ async function egressFor(config: Config, browser: BrowserConfig): Promise<(initi
 async function browserRedactor(config: Config, browser: BrowserConfig): Promise<Redact> {
   const keys = await signalRedactor(
     config.secrets.names.map((name) => name.id),
-    appOriginSecrets(config.secrets.names),
+    appOriginSecrets(config.secrets.names, secret),
   );
   if (browser.modelAccess.kind !== 'relay') return keys;
-  const relayToken = await readSecret(RELAY_TOKEN_NAME);
+  const relayToken = await secret(RELAY_TOKEN_NAME);
   if (relayToken === undefined) throw new Error('the relay token was given, and the app origin no longer holds it');
   return (text) => keys(text).split(relayToken).join('[REDACTED:relay-token]');
 }
@@ -296,8 +315,8 @@ function realmStarter(control: Port, config: Config, log: Observer, early: Early
 
 async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAgent) => void> {
   const early = new EarlyRealmFiles();
-  const boot = await ownJson(PATHS.boot, bootInfo);
-  const config = parseSessionConfig(boot.config);
+  const boot = await ownJson(options.boot, bootInfo);
+  const config = options.configure(parseSessionConfig(boot.config));
   const browser = config.browser;
   if (browser.kind !== 'Browser') throw new Error('this configuration is not for the browser host (browser.kind is "NoBrowser")');
   // Section 11: the agent's origin is the one the configuration names, and the sandbox is another. This holds in development too.

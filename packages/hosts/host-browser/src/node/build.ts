@@ -4,7 +4,8 @@
 // that a Worker's script imports nothing and the sandbox origin's policy can
 // forbid every request.
 //
-// Nothing is written to disk: the server holds what is built here.
+// Nothing is written to disk here: the server holds what is built, and the
+// static build (`static-build.ts`) writes it out.
 
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
@@ -82,12 +83,22 @@ const nodeOnlyInPyodide: Plugin = {
   },
 };
 
-async function bundle(entry: string): Promise<Uint8Array> {
+/**
+ * How a script is loaded: as a module, or as a classic script. A Worker
+ * started from a blob in an opaque origin, the realm on a static host, can
+ * only be a classic one; there `import.meta.url`, which the WebAssembly
+ * loaders read to find their files, is the script's own address.
+ */
+export type ScriptKind = 'Module' | 'Classic';
+
+/** Builds one entry into one script. A warning fails the build. */
+export async function bundle(entry: string, kind: ScriptKind): Promise<Uint8Array> {
   const result = await esbuild.build({
     entryPoints: [entry],
     bundle: true,
     write: false,
-    format: 'esm',
+    format: kind === 'Module' ? 'esm' : 'iife',
+    ...(kind === 'Classic' ? { define: { 'import.meta.url': 'self.location.href' } } : {}),
     platform: 'browser',
     target: 'es2023',
     logLevel: 'silent',
@@ -103,7 +114,7 @@ async function bundle(entry: string): Promise<Uint8Array> {
 
 /** Builds the four scripts. A failure to build is an error: nothing half-built is served. */
 export async function buildBrowserHost(entries: BuildEntries): Promise<Built> {
-  const [page, agent, frame, realm] = await Promise.all([bundle(entries.page), bundle(entries.agent), bundle(entries.frame), bundle(entries.realm)]);
+  const [page, agent, frame, realm] = await Promise.all([bundle(entries.page, 'Module'), bundle(entries.agent, 'Module'), bundle(entries.frame, 'Module'), bundle(entries.realm, 'Module')]);
   if (page === undefined || agent === undefined || frame === undefined || realm === undefined) throw new Error('the build is incomplete');
   return { page, agent, frame, realm };
 }

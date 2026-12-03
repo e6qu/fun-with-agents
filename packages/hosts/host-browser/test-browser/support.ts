@@ -270,7 +270,17 @@ export async function stored(context: BrowserContext, origin: string, needle: st
       const other = [];
       for (let i = 0; i < localStorage.length; i++) other.push('localStorage ' + localStorage.key(i) + '=' + localStorage.getItem(localStorage.key(i)));
       for (let i = 0; i < sessionStorage.length; i++) other.push('sessionStorage ' + sessionStorage.key(i) + '=' + sessionStorage.getItem(sessionStorage.key(i)));
-      for (const database of await indexedDB.databases()) other.push('indexedDB ' + database.name);
+      for (const database of await indexedDB.databases()) {
+        other.push('indexedDB ' + database.name);
+        // What each store holds is read too, as bytes where it is bytes: a database is searched like a file.
+        const db = await new Promise((resolve, reject) => { const opening = indexedDB.open(database.name); opening.onsuccess = () => resolve(opening.result); opening.onerror = () => reject(opening.error); });
+        for (const name of db.objectStoreNames) {
+          const values = await new Promise((resolve, reject) => { const reading = db.transaction(name).objectStore(name).getAll(); reading.onsuccess = () => resolve(reading.result); reading.onerror = () => reject(reading.error); });
+          const text = JSON.stringify(values, (key, value) => (value instanceof ArrayBuffer ? new TextDecoder('latin1').decode(new Uint8Array(value)) : value));
+          if (text.includes(needle)) holding.push('indexedDB ' + database.name + '/' + name);
+        }
+        db.close();
+      }
       for (const name of await caches.keys()) other.push('cache ' + name);
       if (document.cookie !== '') other.push('cookie ' + document.cookie);
       for (const entry of other) if (entry.includes(needle)) holding.push(entry);

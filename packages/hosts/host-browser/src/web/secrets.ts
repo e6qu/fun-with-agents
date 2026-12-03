@@ -56,14 +56,15 @@ export async function writeSecret(name: string, value: string): Promise<void> {
 }
 
 /**
- * Secrets held in the app origin's storage. `names` says which entry holds
- * which secret. The storage is read at each `read`, never copied.
+ * Secrets held in the app origin: `names` says which entry holds which
+ * secret, and `value` reads an entry, from the storage or from the agent's
+ * memory (`Memory`), at each `read`. Nothing is copied.
  */
-export function appOriginSecrets(names: readonly { readonly id: SecretId; readonly variable: string }[]): Secrets {
+export function appOriginSecrets(names: readonly { readonly id: SecretId; readonly variable: string }[], lookup: (name: string) => Promise<string | undefined>): Secrets {
   return {
     read: async (id) => {
       const entry = names.find((name) => name.id === id);
-      const value = entry === undefined ? undefined : await readSecret(entry.variable);
+      const value = entry === undefined ? undefined : await lookup(entry.variable);
       return value === undefined ? err({ kind: 'SecretMissing', id }) : ok(value);
     },
   };

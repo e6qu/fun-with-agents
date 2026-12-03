@@ -9,7 +9,9 @@
     "types": []
   },
   "include": [
-    "src/web/page/**/*.ts"
+    "src/web/page/**/*.ts",
+    "src/web/demo/demo-page.ts",
+    "src/web/demo/demo-storage.ts"
   ],
   "exclude": []
 }

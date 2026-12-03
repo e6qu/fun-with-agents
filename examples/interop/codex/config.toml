@@ -1,0 +1,45 @@
+# Codex CLI, in $CODEX_HOME/config.toml (by default ~/.codex/config.toml).
+# The model is reached through `fwa egress serve` (OpenAI Responses API) and
+# the only tools that act on files are the served role's, through `fwa mcp serve`.
+# Codex sends no max_output_tokens: the proxy inserts the one the configuration's
+# egressServe.missingOutputLimit names for the role (16000 in config.openai.json).
+model = "gpt-5.2"
+model_provider = "fwa"
+approval_policy = "never"
+sandbox_mode = "read-only"
+web_search = "disabled"
+
+[model_providers.fwa]
+name = "fwa egress serve"
+base_url = "http://127.0.0.1:8412/openai/v1"
+env_key = "FWA_EDGE_TOKEN"
+wire_api = "responses"
+
+[mcp_servers.fwa]
+command = "node"
+args = [
+  "/path/to/fun-with-agents/packages/hosts/host-node/src/cli/cli.ts",
+  "mcp", "serve",
+  "--config", "/path/to/fun-with-agents/examples/config.openai.json",
+  "--role", "implementer",
+  "--dir", "/path/to/sessions/codex-implementer",
+  "--project", "/path/to/project",
+]
+default_tools_approval_mode = "approve"
+# fwa mcp serve takes a few seconds to start; an optional server gets about one.
+required = true
+startup_timeout_sec = 60
+
+# Codex's own tools, off: only the served tools act on files or run commands.
+[features]
+shell_tool = false
+unified_exec = false
+view_image = false
+apps = false
+browser_use = false
+computer_use = false
+image_generation = false
+plugins = false
+
+[agents]
+enabled = false

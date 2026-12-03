@@ -1099,7 +1099,8 @@ export class Page {
     const nearEnd = jump || screen.scrollHeight - screen.scrollTop - screen.clientHeight < 160;
     const runs = terminalRuns(this.view).map(
       (run): DrawnRun => ({
-        key: String(run.seq),
+        // The call's key, not the event's number: the runs a model asks for in one reply are shown by one event.
+        key: run.key,
         prompt: run.language === 'Shell' ? '$ ' : `${run.language.toLowerCase()}> `,
         source: run.source,
         ...(run.origin === 'Code' ? { note: '(from code)' } : {}),

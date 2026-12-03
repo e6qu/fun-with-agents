@@ -11,6 +11,7 @@ import type { ScriptedReply } from '@fwa/evals';
 import type { ModelRequest } from '@fwa/core';
 import type { ModelProvider } from '@fwa/ports';
 import { startAgent } from '../../src/web/agent.ts';
+import { PATHS } from '../../src/messages/messages.ts';
 import { installHooks } from './hooks.ts';
 
 const requests: ModelRequest[] = [];
@@ -34,4 +35,4 @@ const provider: ModelProvider = {
   },
 };
 
-startAgent({ providers: [provider], opened: installHooks(requests) });
+startAgent({ providers: [provider], boot: PATHS.boot, configure: (config) => config, opened: installHooks(requests) });

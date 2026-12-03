@@ -6,6 +6,40 @@ tried each claim with real components: the realm process under its permission
 model, the real egress proxy and relay handler, real sessions with the scripted
 model (`packages/evals/evals/src/scripted/scripted.ts`) and real configurations.
 
+## Findings at a glance
+
+Three passes: the first (H, M, L), the second after the merge (W) and the third
+(C1). Each status is as its pass recorded it; the sections below give the detail.
+
+| Id | Finding | Severity and status |
+|---|---|---|
+| [H1](#h1-a-program-that-leaves-pyodide-speaks-for-every-later-program-in-the-realm-high-closed-in-part-the-rest-accepted-by-the-owner) | A program that leaves Pyodide speaks for every later program in the realm | high; closed in part, the rest accepted by the owner |
+| [M1](#m1-a-program-could-call-tools-its-tools-object-does-not-offer-medium-fixed) | A program could call tools its `tools` object does not offer | medium, fixed |
+| [M2](#m2-the-node-realm-could-read-the-whole-repository-medium-fixed) | The Node realm could read the whole repository | medium, fixed |
+| [M3](#m3-a-relay-call-could-escape-a-path-rule-with-the-secret-attached-medium-fixed) | A relay call could escape a path rule with the secret attached | medium, fixed |
+| [M4](#m4-the-repositorys-credential-or-the-decision-services-key-could-be-bound-a-second-time-medium-fixed) | The repository's credential or the decision service's key could be bound a second time | medium, fixed |
+| [M5](#m5-a-childs-egress-was-its-catalogue-roles-not-narrowed-to-its-parents-medium-fixed) | A child's egress was its catalogue role's, not narrowed to its parent's | medium, fixed |
+| [M6](#m6-the-protected-path-list-misses-code-that-applies-the-policy-medium-fixed-by-the-owners-decision) | The protected-path list misses code that applies the policy | medium, fixed by the owner's decision |
+| [M7](#m7-egress-hooks-see-only-web_fetch-medium-fixed) | Egress hooks see only `web_fetch` | medium, fixed |
+| [L1](#l1-git_push-moves-any-branch-that-is-where-it-was-fetched-low-fixed) | `git_push` moves any branch that is where it was fetched | low, fixed |
+| [L2](#l2-the-outbound-secret-scan-matches-three-encodings-low-open) | The outbound secret scan matches three encodings | low, open |
+| [L3](#l3-a-relay-caller-chooses-the-role-and-states-its-usage-low-by-design) | A relay caller chooses the role and states its usage | low, by design |
+| [L4](#l4-in-act-a-decided-yes-passes-a-judged-check-on-text-a-model-wrote-low-by-design) | In `Act`, a decided "yes" passes a judged check on text a model wrote | low, by design |
+| [W1](#w1-one-unauthenticated-websocket-could-stall-the-server-or-fill-its-memory-medium-fixed) | One unauthenticated WebSocket could stall the server or fill its memory | medium, fixed |
+| [W2](#w2-a-program-could-leave-code-in-site-packages-that-every-later-python-program-ran-low-fixed) | A program could leave code in `site-packages` that every later Python program ran | low, fixed |
+| [W3](#w3-a-candidate-can-send-held-out-prompts-back-to-the-agent-through-its-own-metrics-medium-fixed-files-the-agents-user-leaves-outside-the-harnesss-directories-are-the-owners) | A candidate can send held-out prompts back to the agent through its own metrics | medium, fixed; files the agent's user leaves outside the harness's directories are the owner's |
+| [W4](#w4-a-proposals-candidate-ran-with-the-sessions-secrets-in-a-local-evaluation-medium-fixed-in-part) | A proposal's candidate ran with the session's secrets in a Local evaluation | medium, fixed in part |
+| [W5](#w5-the-zip-reader-inflated-an-entry-past-the-size-it-states-before-refusing-it-low-fixed) | The zip reader inflated an entry past the size it states before refusing it | low, fixed |
+| [W6](#w6-the-evaluation-workflow-installed-the-candidate-before-closing-the-protected-checkout-to-it-low-fixed) | The evaluation workflow installed the candidate before closing the protected checkout to it | low, fixed |
+| [W7](#w7-a-branchs-own-workflow-can-post-a-passing-check-under-the-protected-path-jobs-name-low-open-needs-the-owner) | A branch's own workflow can post a passing check under the protected-path job's name | low, open: needs the owner |
+| [W8](#w8-the-cloudflare-host-served-every-client-with-no-token-high-on-a-deployment-fixed) | The Cloudflare host served every client with no token | high on a deployment, fixed |
+| [W9](#w9-a-wasmtime-component-could-attach-any-sqlite-file-by-its-path-low-fixed) | A wasmtime component could attach any SQLite file by its path | low, fixed |
+| [W10](#w10-a-ci-verdict-is-matched-to-the-evaluation-by-its-two-commits-only-low-open) | A CI verdict is matched to the evaluation by its two commits only | low, open |
+| [C1.1](#c11-a-named-sandboxs-directory-was-not-checked-to-be-its-users-medium-fixed) | A named sandbox's directory was not checked to be its user's | medium, fixed |
+| [C1.2](#c12-the-calls-sent-before-the-token-were-limited-only-in-number-low-fixed) | The calls sent before the token were limited only in number | low, fixed |
+| [C1.3](#c13-the-vendors-sdks-read-variables-of-their-own-low-open) | The vendors' SDKs read variables of their own | low, open |
+| [C1.4](#c14-the-sandboxs-socket-buffers-a-line-without-limit-low-open) | The sandbox's socket buffers a line without limit | low, open |
+
 ## The threat
 
 A model that has read hostile text (a fetched page, a file, a tool result, an MCP

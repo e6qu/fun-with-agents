@@ -218,6 +218,9 @@ importers:
       '@fwa/core':
         specifier: workspace:*
         version: link:../../agent/core
+      '@fwa/design':
+        specifier: workspace:*
+        version: link:../../ui/design
       '@fwa/egress':
         specifier: workspace:*
         version: link:../../egress/egress
@@ -261,9 +264,6 @@ importers:
         specifier: 1.1.11
         version: 1.1.11
     devDependencies:
-      '@fwa/design':
-        specifier: workspace:*
-        version: link:../../ui/design
       '@fwa/evals':
         specifier: workspace:*
         version: link:../../evals/evals

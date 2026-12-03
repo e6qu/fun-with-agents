@@ -13,6 +13,7 @@ import { MAIN_AGENT } from '@fwa/runtime';
 import type { Session } from '@fwa/runtime';
 import type { ModelProvider } from '@fwa/ports';
 import { startAgent } from '../../src/web/agent.ts';
+import { PATHS } from '../../src/messages/messages.ts';
 
 export interface BudgetHooks {
   /** When this script began to run, in ms since the Worker started. */
@@ -58,6 +59,8 @@ Object.defineProperty(globalThis, 'fwaBudget', { value: hooks });
 
 startAgent({
   providers: [provider],
+  boot: PATHS.boot,
+  configure: (config) => config,
   opened: (ready) => {
     readyMs = performance.now();
     session = ready;

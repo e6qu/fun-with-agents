@@ -3,6 +3,8 @@
 //   /                 the presentation page (`content/home.html`)
 //   /docs/            the documents of the repository, rendered (`DOCUMENTS`)
 //   /storybook/       the design system's Storybook, as `pnpm run storybook:build` wrote it
+//   /demo/            the agent in the browser, as `pnpm run demo:build` wrote it: static
+//                     files, with no backend
 //   /assets/          the design system's tokens and component styles, the site's
 //                     own styles and script, and the diagrams' renderer
 //
@@ -34,6 +36,8 @@ export interface SiteOptions {
   readonly out: string;
   /** The static Storybook to publish under `/storybook/`. */
   readonly storybook: string;
+  /** The demo to publish under `/demo/`: the browser host as static files. */
+  readonly demo: string;
 }
 
 export interface BuiltPage {
@@ -147,11 +151,17 @@ function copyStorybook(storybook: string, out: string): void {
   cpSync(storybook, join(out, 'storybook'), { recursive: true });
 }
 
+function copyDemo(demo: string, out: string): void {
+  if (!existsSync(join(demo, '.fwa-demo')) || !existsSync(join(demo, 'index.html'))) throw new Error(`${demo} holds no demo build; run pnpm run demo:build first`);
+  cpSync(demo, join(out, 'demo'), { recursive: true, filter: (source) => !source.endsWith('.fwa-demo') });
+}
+
 export async function buildSite(options: SiteOptions): Promise<SiteReport> {
   prepare(options.out);
   await writeAssets(options.out);
   writeHome(options.out);
   const pages = writeDocuments(options.repository, options.out);
   copyStorybook(options.storybook, options.out);
+  copyDemo(options.demo, options.out);
   return { pages, files: countFiles(options.out) };
 }

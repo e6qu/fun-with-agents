@@ -1101,6 +1101,128 @@
       }
     ]
   },
+  "egressServe": {
+    "missingOutputLimit": [
+      {
+        "role": "lead",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "implementer",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "reviewer",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "reader",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "searcher",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "test-runner",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "record-filer",
+        "anthropic": {
+          "kind": "Refuse"
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "repository",
+        "anthropic": {
+          "kind": "Refuse"
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "review-correctness",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "review-principles",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "review-security",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "review-tests",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      }
+    ]
+  },
   "browser": {
     "kind": "NoBrowser"
   },

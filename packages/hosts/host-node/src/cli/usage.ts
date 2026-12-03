@@ -196,7 +196,7 @@ export const INTEROP_USAGE = `for another agent (section 29 of the design):
   fwa sessions list --dir <directory of sessions>
   fwa sessions fork <name> <new name> --dir <directory of sessions>
   fwa mcp serve --config <file> --dir <session directory> --role <role>
-                [--sandbox <name> --sandboxes <directory>]
+                [--sandbox <name> --sandboxes <directory>] [--project <dir>]
   fwa egress serve --config <file> --role <role> --dir <usage directory>
                    --listen <loopback host>:<port> --token-env <variable>
                    --max-request-bytes <bytes> --max-concurrent <calls>
@@ -206,12 +206,16 @@ started it, and offers it the tools of one role of the configuration. Each
 call is checked against that role's policy, hooks and bounds, run in the
 session's sandbox, and written to the session's log, as a call by a model of
 this agent would be. The role may not hold \`spawn\` or \`spawn_workflow\`:
-there is no model here to run a child agent.
+there is no model here to run a child agent. --project imports a directory
+into the session before the first call, once; \`fwa export --to\` takes the
+changes back.
 
 \`egress serve\` is a local proxy for another agent's model calls: it takes
 POST /anthropic/v1/messages and POST /openai/v1/responses, applies the egress
 rules, hooks and budgets of one role, attaches that role's key, and records
-what each call cost. It listens on a loopback address only, and every call
+what each call cost. A call that sets no output limit is refused, or given the
+one the configuration's egressServe.missingOutputLimit names for the role and
+route. It listens on a loopback address only, and every call
 must present the token read from the environment variable named. It protects
 the keys and the budgets, not the other agent's own tools: those run with
 whatever access that agent has.

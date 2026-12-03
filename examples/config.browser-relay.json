@@ -557,6 +557,70 @@
       }
     ]
   },
+  "egressServe": {
+    "missingOutputLimit": [
+      {
+        "role": "lead",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "implementer",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "reviewer",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "reader",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "searcher",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      },
+      {
+        "role": "test-runner",
+        "anthropic": {
+          "kind": "Insert",
+          "tokens": 16000
+        },
+        "openai": {
+          "kind": "Refuse"
+        }
+      }
+    ]
+  },
   "browser": {
     "kind": "Browser",
     "appOrigin": "http://127.0.0.1:8787",

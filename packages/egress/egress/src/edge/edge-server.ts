@@ -16,7 +16,10 @@
 //     digest in constant time. It opens no upstream by itself;
 //   - how many calls are open at once, and the size of the call;
 //   - the body: a JSON object naming a model whose price the configuration
-//     knows, with an output limit, so that what the call may cost is bounded;
+//     knows, with an output limit, so that what the call may cost is bounded.
+//     A call that sets none is refused, or given the limit the configuration
+//     names for the role and route (`decideOutputLimit`), which is then
+//     written into the body that is sent;
 //   - the hooks, then the proxy's own rules, bindings, scanning and budgets.
 //
 // Every call is also told to `EdgeObserver` (31): a refusal before the call
@@ -29,7 +32,8 @@
 
 import { APPLICATION_JSON, none, some } from '@fwa/core';
 import type { EffectId, EgressCaller, EgressDenial, EgressRecord, HttpHeader, MicroUsd, ModelPricing, Option, RoleName } from '@fwa/core';
-import { describeDenial, parseHttpsUrl } from '../pure/index.ts';
+import { decideOutputLimit, describeDenial, EDGE_TARGETS, parseHttpsUrl } from '../pure/index.ts';
+import type { GivenOutputLimit, OutputLimitDecision, RoleOutputLimits } from '../pure/index.ts';
 import { refusedByHook } from '../proxy/gated.ts';
 import type { EgressGate } from '../proxy/gated.ts';
 import type { EgressStream, StreamingEgressProxy } from '../proxy/proxy.ts';
@@ -45,11 +49,19 @@ interface EdgeRoute {
   readonly outputLimit: 'max_tokens' | 'max_output_tokens';
 }
 
+function routeOf(provider: EdgeProvider): EdgeRoute {
+  const target = EDGE_TARGETS[provider];
+  return { provider, upstream: `https://${target.host}${target.path}`, outputLimit: target.outputField };
+}
+
 /** The two routes, by path. A client's base URL is this server's address with `/anthropic` or `/openai`. */
 export const EDGE_ROUTES: { readonly [path: string]: EdgeRoute } = {
-  '/anthropic/v1/messages': { provider: 'anthropic', upstream: 'https://api.anthropic.com/v1/messages', outputLimit: 'max_tokens' },
-  '/openai/v1/responses': { provider: 'openai', upstream: 'https://api.openai.com/v1/responses', outputLimit: 'max_output_tokens' },
+  '/anthropic/v1/messages': routeOf('anthropic'),
+  '/openai/v1/responses': routeOf('openai'),
 };
+
+/** A call's output limit: its own, or the one the proxy wrote into its body. */
+export type EdgeOutputLimit = Exclude<OutputLimitDecision, { readonly kind: 'Refuse' }>;
 
 /**
  * The request headers a call keeps: what the two APIs read to understand the
@@ -72,8 +84,8 @@ export type EdgeSpendSource =
  * next step of the call is taken.
  */
 export interface EdgeLedger {
-  /** A call about to be decided, with the most it can cost. */
-  readonly call: (call: EffectId, model: string, bound: MicroUsd) => void;
+  /** A call about to be decided, with the most it can cost, and whether the proxy gave it its output limit. */
+  readonly call: (call: EffectId, model: string, bound: MicroUsd, limit: EdgeOutputLimit) => void;
   /** A hop about to reach the vendor: the record it has if nothing more is heard of it. */
   readonly sending: (call: EffectId, record: EgressRecord) => void;
   /** A hop's record, once its end is known. */
@@ -92,7 +104,7 @@ export interface EdgeObserver {
   /** A call refused before it was decided: the status it was answered with, and why. */
   readonly refused: (status: number, why: string, traceparent: Option<string>) => void;
   /** A call about to be decided: what follows of it is told to what this returns. */
-  readonly call: (call: EffectId, provider: EdgeProvider, model: string, traceparent: Option<string>) => EdgeCallObserver;
+  readonly call: (call: EffectId, provider: EdgeProvider, model: string, traceparent: Option<string>, limit: EdgeOutputLimit) => EdgeCallObserver;
 }
 
 export interface EdgeCallObserver {
@@ -110,6 +122,8 @@ export interface EdgeOptions {
   readonly role: RoleName;
   /** The deployment's egress hooks, asked before each call is decided. */
   readonly gate: EgressGate;
+  /** What to do, on each route, with a call of the role's that sets no output limit. */
+  readonly outputLimits: RoleOutputLimits;
   /** The price of a model, by vendor and name, from the configuration. None for a model it does not name. */
   readonly prices: (provider: EdgeProvider, model: string) => Option<ModelPricing>;
   readonly ledger: EdgeLedger;
@@ -202,8 +216,28 @@ function isBag(input: unknown): input is { readonly [key: string]: unknown } {
   return typeof input === 'object' && input !== null && !Array.isArray(input);
 }
 
-/** What the body says that matters here: the model, and the most it may write. */
-function callOf(route: EdgeRoute, bytes: Uint8Array): { readonly ok: true; readonly model: string; readonly outputLimit: number } | { readonly ok: false; readonly reason: string } {
+/**
+ * The body with `"field": tokens` as its first member. The body is a JSON
+ * object that does not have the field, so only white space (or a byte order
+ * mark) comes before its opening brace, and it has at least its model after
+ * it. The rest of the body is sent as the client wrote it.
+ */
+function withOutputLimit(bytes: Uint8Array, field: string, tokens: number): Uint8Array {
+  const brace = bytes.indexOf(0x7b);
+  const member = new TextEncoder().encode(`${JSON.stringify(field)}:${tokens},`);
+  const out = new Uint8Array(bytes.length + member.length);
+  out.set(bytes.subarray(0, brace + 1), 0);
+  out.set(member, brace + 1);
+  out.set(bytes.subarray(brace + 1), brace + 1 + member.length);
+  return out;
+}
+
+/** What the body says that matters here: the model, and the most it may write; with the body to send, which may have been given its limit. */
+function callOf(
+  route: EdgeRoute,
+  bytes: Uint8Array,
+  limits: RoleOutputLimits,
+): { readonly ok: true; readonly model: string; readonly limit: EdgeOutputLimit; readonly bytes: Uint8Array } | { readonly ok: false; readonly reason: string } {
   let body: unknown;
   try {
     body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
@@ -212,12 +246,18 @@ function callOf(route: EdgeRoute, bytes: Uint8Array): { readonly ok: true; reado
   }
   if (!isBag(body)) return { ok: false, reason: 'the body is not a JSON object' };
   const model = body['model'];
-  const limit = body[route.outputLimit];
   if (typeof model !== 'string' || model === '') return { ok: false, reason: '"model" must name a model' };
-  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1) {
-    return { ok: false, reason: `"${route.outputLimit}" is required here, a whole number of at least 1: without it what the call may cost has no bound, and the budget could not be held` };
+  const value = body[route.outputLimit];
+  const given: GivenOutputLimit = !(route.outputLimit in body) ? { kind: 'Absent' } : typeof value === 'number' && Number.isSafeInteger(value) ? { kind: 'Count', tokens: value } : { kind: 'Malformed' };
+  const decided = decideOutputLimit(limits, route.provider, given);
+  switch (decided.kind) {
+    case 'Refuse':
+      return { ok: false, reason: decided.reason };
+    case 'Given':
+      return { ok: true, model, limit: decided, bytes };
+    case 'Insert':
+      return { ok: true, model, limit: decided, bytes: withOutputLimit(bytes, decided.field, decided.tokens) };
   }
-  return { ok: true, model, outputLimit: limit };
 }
 
 export async function edgeHandler(options: EdgeOptions): Promise<(request: Request) => Promise<Response>> {
@@ -256,12 +296,12 @@ export async function edgeHandler(options: EdgeOptions): Promise<(request: Reque
       open -= 1;
     };
     try {
-      const bytes = await bodyBytes(request, options.maxRequestBytes);
-      if (bytes === undefined) {
+      const read = await bodyBytes(request, options.maxRequestBytes);
+      if (read === undefined) {
         release();
         return refuse('TooLarge', `a call is at most ${options.maxRequestBytes} bytes`);
       }
-      const call = callOf(route, bytes);
+      const call = callOf(route, read, options.outputLimits);
       if (!call.ok) {
         release();
         return refuse('Invalid', call.reason);
@@ -277,10 +317,12 @@ export async function edgeHandler(options: EdgeOptions): Promise<(request: Reque
         return refuse('Invalid', describeDenial(target.error));
       }
 
+      // What is sent, with the limit the proxy gave it if it had none.
+      const { bytes } = call;
       const id = options.nextCall();
-      const bound = edgeSpendBound(bytes.length, call.outputLimit, pricing.value);
-      ledger.call(id, call.model, bound);
-      const signals = options.observe.call(id, provider, call.model, traceparent);
+      const bound = edgeSpendBound(bytes.length, call.limit.tokens, pricing.value);
+      ledger.call(id, call.model, bound, call.limit);
+      const signals = options.observe.call(id, provider, call.model, traceparent, call.limit);
       let hopStart = options.observe.now();
       /** A hop's record, kept in the ledger and told to the host; the next hop's span starts when this one ends. */
       const recorded = (record: EgressRecord): void => {

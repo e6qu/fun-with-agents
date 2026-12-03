@@ -88,8 +88,14 @@ function arePinned(assets: CheckedAssets, found: Hashes): assets is PythonAssets
  * origin). The interpreter and its library are about twelve megabytes, which
  * the core's own hash takes a tenth of a second over, and the realm is not
  * ready until they are checked (3.8).
+ *
+ * A browser gives Web Crypto's digest only to a secure context, and the realm
+ * of a static host runs from a blob in an opaque origin, which is not one
+ * (`browser.sandboxOrigin` "null"). There the core's hash is used: the same
+ * digest, a little slower.
  */
 async function platformSha256(bytes: Uint8Array<ArrayBuffer>): Promise<Sha256> {
+  if (globalThis.crypto.subtle === undefined) return hashBytes(bytes);
   const hex = toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
   if (!Sha256.is(hex)) throw new Error('the platform gave a SHA-256 digest that is not 32 bytes');
   return hex;
