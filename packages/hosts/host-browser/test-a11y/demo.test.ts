@@ -36,6 +36,13 @@ function focused(page: Page): Promise<Focused> {
   return page.evaluate<Focused>(FOCUSED);
 }
 
+/** Removes what an earlier test stored, as a visitor does: the header's button, then the dialog's. */
+async function clearStored(page: Page): Promise<void> {
+  await page.click('#demo-clear');
+  await page.click('dialog.fwa-dialog button[data-value="clear"]');
+  await page.locator('#demo-notice', { hasText: 'was deleted' }).waitFor({ timeout: 30_000 });
+}
+
 for (const scheme of ['light', 'dark'] as const) {
   for (const width of [1280, 320]) {
     test(`32.2, 32.4: the demo's choice has no WCAG 2.2 AA violation in the ${scheme} theme at ${width} pixels, with or without the key's fields, and nothing scrolls sideways`, { timeout: 120_000 }, async () => {
@@ -57,6 +64,12 @@ for (const scheme of ['light', 'dark'] as const) {
 for (const [scheme, width] of [['light', 1280], ['dark', 320]] as const) {
   test(`32.2, 32.4: "Clear stored data" is at the top right in the ${scheme} theme at ${width} pixels, is reached and used with the keyboard, and asks first in a dialog with no WCAG 2.2 AA violation`, { timeout: 120_000 }, async () => {
     const page = await demo.open({ colorScheme: scheme, width });
+    // With nothing stored, there is nothing to clear and no button; something stored (a workspace ID here) shows it.
+    if (await page.isVisible('#demo-clear')) await clearStored(page);
+    assert.equal(await page.isVisible('#demo-clear'), false, 'nothing is stored, so Clear is not offered');
+    await page.evaluate(() => localStorage.setItem('fwa-demo.workspace-id', 'wrkspc_shown'));
+    await page.reload();
+    await page.waitForSelector('#demo-mode-scripted');
     // The header comes before the gate: the theme button is the stop before the first choice, and Clear the one before it.
     assert.equal((await focused(page)).id, 'demo-mode-scripted');
     await page.keyboard.press('Shift+Tab');
@@ -157,6 +170,9 @@ test('32.2: the demo is chosen and started with the keyboard alone, with the foc
   await page.keyboard.press('Enter');
   await demoShown(page, demo.console);
   assert.match(await page.locator('#demo-scripted-label').innerText(), /not a real model/);
+  // The empty session says what to do and offers the first message, with no violation either.
+  await page.locator('#empty', { hasText: 'No messages yet.' }).waitFor({ timeout: 60_000 });
+  assert.equal(await page.locator('#suggestion').innerText(), 'Show me what you can do');
   const found = await violations(page);
   assert.deepEqual(found, [], describe(found));
   assert.deepEqual(demo.problems, []);

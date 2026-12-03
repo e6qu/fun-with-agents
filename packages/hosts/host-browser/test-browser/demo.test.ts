@@ -91,7 +91,8 @@ async function inOrigin(script: string): Promise<void> {
 async function freshChooser(): Promise<Page> {
   for (const open of demo.context.pages()) await open.close();
   const page = await demo.open();
-  await clearStored(page);
+  // "Clear stored data" is offered only when something is stored.
+  if (await page.isVisible('#demo-clear')) await clearStored(page);
   return page;
 }
 

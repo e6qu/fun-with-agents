@@ -22,7 +22,7 @@
 // asked: with the demo agent, or a remembered key. "Clear stored data", at the
 // top of the page, removes all of it.
 
-import { el, iconButton, openDialog } from '@fwa/design';
+import { el, iconButton, notice, openDialog } from '@fwa/design';
 import { parseJson } from '@fwa/codec';
 import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
@@ -31,12 +31,14 @@ import { paragraph, showGate, startHostPage } from '../page/host-page.ts';
 import type { HostPage } from '../page/host-page.ts';
 import { DEMO_BOOT, DEMO_KEY_NAMES, DEMO_SCRIPTS, DEMO_VENDORS, WORKSPACE_ID_PARAMETER, demoSettings } from './boot.ts';
 import type { DemoSettings, DemoVendor } from './boot.ts';
-import { forgetEverything, forgetKey, forgetSession, isRemembered, readStored, recordSession, rememberWorkspaceId, rememberedWorkspaceId, workspaceKeeper } from './demo-storage.ts';
+import { forgetEverything, forgetKey, forgetSession, holdsAnything, isRemembered, readStored, recordSession, rememberWorkspaceId, rememberedWorkspaceId, workspaceKeeper } from './demo-storage.ts';
 import type { DemoAgent, DemoKeeper, SessionRecord } from './demo-storage.ts';
 
 const VENDOR_LABELS: { readonly [vendor in DemoVendor]: string } = { claude: 'Claude (Anthropic)', openai: 'OpenAI' };
 const API_HOSTS: { readonly [vendor in DemoVendor]: string } = { claude: 'api.anthropic.com', openai: 'api.openai.com' };
 const WORKSPACES_PAGE = 'https://platform.claude.com/settings/workspaces';
+/** The first message the empty demo session offers. */
+const SUGGESTION = 'Show me what you can do.';
 
 type Choice =
   | { readonly kind: 'Scripted' }
@@ -74,10 +76,17 @@ function agentOf(chosen: Choice): DemoAgent {
 
 const storedStatus = element('p', { id: 'demo-stored', className: 'demo-stored' });
 storedStatus.setAttribute('role', 'status');
-const clearButton = iconButton('trash', 'Clear stored data', { variant: 'secondary', attributes: { id: 'demo-clear' } });
+// Shown only once something is stored: before that it offers to remove nothing.
+const clearButton = iconButton('trash', 'Clear stored data', { variant: 'secondary', attributes: { id: 'demo-clear', hidden: '' } });
 
 function sayStored(text: string): void {
   storedStatus.textContent = text;
+  if (text !== '') clearButton.hidden = false;
+}
+
+/** Shows "Clear stored data" when the demo holds anything in this browser, and hides it otherwise. */
+async function showClear(): Promise<void> {
+  clearButton.hidden = !(await holdsAnything());
 }
 
 // --- the session that runs, and how it is started and ended --------------------------------------------
@@ -88,7 +97,7 @@ let running: { readonly host: HostPage; readonly keeper: DemoKeeper } | undefine
 let starting: Promise<unknown> = Promise.resolve();
 
 /** Shows the choice of how the agent gets its model. With `resume`, the session stored is continued, with the same agent. */
-function showChooser(problem: string, notice: string, resume: Option<Resumed>): void {
+function showChooser(problem: string, said: string, resume: Option<Resumed>): void {
   const locked = resume.kind === 'Some' ? resume.value.record.agent : undefined;
   const scripted = element('input', { type: 'radio', name: 'demo-mode', id: 'demo-mode-scripted', value: 'scripted', checked: locked === undefined || locked === 'scripted', disabled: locked !== undefined && locked !== 'scripted' });
   const ownKey = element('input', { type: 'radio', name: 'demo-mode', id: 'demo-mode-key', value: 'key', checked: locked !== undefined && locked !== 'scripted', disabled: locked === 'scripted' });
@@ -112,7 +121,7 @@ function showChooser(problem: string, notice: string, resume: Option<Resumed>): 
     { className: 'demo-workspace-field' },
     element('label', { htmlFor: workspace.id, className: 'fwa-field-label', textContent: 'Workspace ID (optional)' }),
     workspace,
-    help('demo-workspace-help', 'Needed only if your key is not limited to one workspace and you want another than the default; find the ID at ', element('a', { href: WORKSPACES_PAGE, textContent: 'platform.claude.com/settings/workspaces' }), '.'),
+    help('demo-workspace-help', "Optional. Use it to pick a workspace other than your key's default. The IDs are at ", element('a', { href: WORKSPACES_PAGE, textContent: 'platform.claude.com/settings/workspaces' }), '.'),
   );
   const remember = element('input', { type: 'checkbox', id: 'demo-remember' });
   const keyFields = element(
@@ -125,11 +134,9 @@ function showChooser(problem: string, notice: string, resume: Option<Resumed>): 
     status,
     forget,
     workspaceField,
-    element(
-      'div',
-      { id: 'demo-key-notice', className: 'demo-notice' },
-      element('p', { textContent: `Your key is sent only to the provider's API host (${API_HOSTS.claude} or ${API_HOSTS.openai}), directly from this browser. No other server sees it.` }),
-      element('p', { textContent: 'A key in a web page can be read by any script that runs in the page. This page runs only its own scripts, but use a key with low spending limits that you can revoke, not your main one.' }),
+    notice(
+      `Your key is sent only to the provider's API host (${API_HOSTS.claude} or ${API_HOSTS.openai}), directly from this browser. No other server sees it. A key in a web page can be read by any script that runs in the page. This page runs only its own scripts, but use a key with low spending limits that you can revoke, not your main one.`,
+      { tone: 'warning', attributes: { id: 'demo-key-notice' } },
     ),
     choice(
       remember,
@@ -200,11 +207,11 @@ function showChooser(problem: string, notice: string, resume: Option<Resumed>): 
     paragraph(
       "This page runs the agent in your browser, from static files: there is no server behind it. The session, with its files and the agent's log, is stored in this browser, so a reload continues it. The button \"Clear stored data\", at the top right of the page, removes it.",
     ),
-    ...(notice === '' ? [] : [element('p', { id: 'demo-notice', className: 'demo-notice', textContent: notice })]),
-    ...(locked === undefined ? [] : [element('p', { id: 'demo-resume', className: 'demo-notice', textContent: `A session with ${lockedLabel} is stored in this browser. Give the key again to continue it, or clear the stored data to start a new one.` })]),
+    ...(said === '' ? [] : [notice(said, { tone: 'info', attributes: { id: 'demo-notice' } })]),
+    ...(locked === undefined ? [] : [notice(`A session with ${lockedLabel} is stored in this browser. Give the key again to continue it, or clear the stored data to start a new one.`, { tone: 'info', attributes: { id: 'demo-resume' } })]),
     modes,
     keyFields,
-    element('button', { type: 'submit', className: 'fwa-button fwa-button--primary', textContent: locked === undefined ? 'Start the demo' : 'Continue the session' }),
+    element('button', { type: 'submit', className: 'fwa-button fwa-button--primary fwa-button--large', textContent: locked === undefined ? 'Start the demo' : 'Continue the session' }),
     problemLine,
     element(
       'nav',
@@ -251,8 +258,7 @@ function selectedVendor(select: HTMLSelectElement): DemoVendor {
 
 /** Says in the session's sidebar that the model is a script, for as long as the session is shown. */
 function labelScripted(): void {
-  const label = element('p', { id: 'demo-scripted-label', className: 'demo-scripted-label', textContent: 'Scripted demo: a fixed script plays the model, not a real model.' });
-  need('#identity', HTMLElement).after(label);
+  need('#identity', HTMLElement).after(notice('Scripted demo: a fixed script plays the model, not a real model.', { tone: 'info', attributes: { id: 'demo-scripted-label' } }));
 }
 
 /** The agent's script, with the vendor and the workspace ID, which are not secrets, in its address. */
@@ -264,8 +270,13 @@ function keyAgentScript(vendor: DemoVendor, workspace: string): string {
 
 async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
   if (settings === undefined) throw new Error('the demo started before its settings were read');
-  const opening = paragraph(resume.kind === 'Some' ? 'Continuing the session stored in this browser. The sandbox loads Python and its tools, which takes a few seconds.' : 'Opening a new session. The sandbox loads Python and its tools, which takes a few seconds.', 'status');
-  opening.id = 'demo-opening';
+  const opening = el(
+    'div',
+    { id: 'demo-opening', class: 'demo-opening' },
+    paragraph(resume.kind === 'Some' ? 'Continuing the session stored in this browser. Loading Python and its tools can take a minute.' : 'Opening a new session. Loading Python and its tools can take a minute the first time.', 'status'),
+    // No value: how far the loading is cannot be known, so the bar says only that it goes on.
+    el('progress', { 'aria-label': 'Opening the session' }),
+  );
   showGate(opening);
   let record: SessionRecord;
   if (resume.kind === 'Some') {
@@ -284,6 +295,7 @@ async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
       keepWorkspace: some(keeper),
       secretsAsked: (names) => showGate(paragraph(`The demo agent asked for secrets it should not need: ${names.join(', ')}`, 'alert')),
       opened: labelScripted,
+      suggestion: SUGGESTION,
     });
     running = { host, keeper };
     return;
@@ -306,6 +318,7 @@ async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
       key = '';
     },
     opened: () => undefined,
+    suggestion: SUGGESTION,
   });
   running = { host, keeper };
 }
@@ -333,6 +346,7 @@ async function clearStored(): Promise<void> {
     showChooser(`Not everything this demo stored could be deleted: ${message(cause)}`, '', none);
     return;
   }
+  clearButton.hidden = true;
   showChooser('', 'Everything this demo stored in this browser was deleted. A new session starts from here.', none);
 }
 
@@ -374,6 +388,8 @@ async function open(): Promise<void> {
   if (!parsed.ok) throw new Error(`${DEMO_BOOT.settings} does not parse at ${parsed.error.path}`);
   settings = parsed.value;
   const found = await readStored();
+  // Before anything is shown, so that the header does not change under the visitor.
+  await showClear();
   switch (found.kind) {
     case 'Nothing':
       showChooser('', '', none);
@@ -381,6 +397,7 @@ async function open(): Promise<void> {
     case 'Unusable':
       // Never a mix of two sessions: what cannot be continued whole is removed whole, and the visitor is told.
       await forgetSession();
+      await showClear();
       showChooser('', `An earlier session stored in this browser could not be continued, because ${found.why}, so it was deleted. A new session starts from here.`, none);
       return;
     case 'Session': {

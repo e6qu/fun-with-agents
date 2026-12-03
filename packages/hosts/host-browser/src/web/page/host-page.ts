@@ -85,6 +85,8 @@ export interface HostPageOptions {
   readonly secretsAsked: (names: readonly string[], give: (values: readonly GivenSecret[], keep: SecretKeeping) => void) => void;
   /** Told when the session opens, after the views are shown. */
   readonly opened: () => void;
+  /** A first message the empty session offers as a button (the demo's); none when absent. */
+  readonly suggestion?: string;
 }
 
 export interface HostPage {
@@ -189,7 +191,7 @@ export function startHostPage(options: HostPageOptions): HostPage {
     // After the agent was started again the views are already there, and follow again by themselves (A4).
     if (shown !== undefined) return;
     const info = await api.session();
-    shown = new Page(api, info);
+    shown = new Page(api, info, options.suggestion === undefined ? {} : { suggestion: options.suggestion });
     shown.start();
   }
 
