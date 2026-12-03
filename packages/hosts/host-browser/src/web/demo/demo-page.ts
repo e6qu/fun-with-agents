@@ -22,7 +22,7 @@
 // asked: with the demo agent, or a remembered key. "Clear stored data", at the
 // top of the page, removes all of it.
 
-import { button, el, openDialog } from '@fwa/design';
+import { el, iconButton, openDialog } from '@fwa/design';
 import { parseJson } from '@fwa/codec';
 import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
@@ -70,11 +70,11 @@ function agentOf(chosen: Choice): DemoAgent {
   return chosen.kind === 'Scripted' ? 'scripted' : chosen.vendor;
 }
 
-// --- the header: what is stored, and the button that removes it -----------------------------------------
+// --- the header: what is stored, the button that removes it, and the theme button -------------------------
 
 const storedStatus = element('p', { id: 'demo-stored', className: 'demo-stored' });
 storedStatus.setAttribute('role', 'status');
-const clearButton = button('Clear stored data', { attributes: { id: 'demo-clear' } });
+const clearButton = iconButton('trash', 'Clear stored data', { variant: 'secondary', attributes: { id: 'demo-clear' } });
 
 function sayStored(text: string): void {
   storedStatus.textContent = text;
@@ -143,6 +143,23 @@ function showChooser(problem: string, notice: string, resume: Option<Resumed>): 
 
   const problemLine = element('p', { id: 'demo-problem', textContent: problem });
   problemLine.setAttribute('role', 'alert');
+  /** Says what is wrong with a field: the field is marked, and the problem line describes it (WCAG 3.3.1). */
+  const wrong = (field: HTMLInputElement, text: string): void => {
+    problemLine.textContent = text;
+    field.setAttribute('aria-invalid', 'true');
+    const described = (field.getAttribute('aria-describedby') ?? '').split(' ').filter((id) => id !== '' && id !== problemLine.id);
+    field.setAttribute('aria-describedby', [...described, problemLine.id].join(' '));
+    field.focus();
+  };
+  for (const field of [key, workspace]) {
+    const described = field.getAttribute('aria-describedby');
+    field.addEventListener('input', () => {
+      if (field.getAttribute('aria-invalid') !== 'true') return;
+      field.removeAttribute('aria-invalid');
+      if (described === null) field.removeAttribute('aria-describedby');
+      else field.setAttribute('aria-describedby', described);
+    });
+  }
 
   const refresh = async (): Promise<void> => {
     keyFields.hidden = !ownKey.checked;
@@ -181,7 +198,7 @@ function showChooser(problem: string, notice: string, resume: Option<Resumed>): 
   const lockedLabel = locked === undefined ? '' : locked === 'scripted' ? 'the demo agent' : VENDOR_LABELS[locked];
   showGate(
     paragraph(
-      "This page runs the agent in your browser, from static files: there is no server behind it. The session, with its files and the agent's log, is stored in this browser, so a reload continues it. \"Clear stored data\" at the top of the page removes it.",
+      "This page runs the agent in your browser, from static files: there is no server behind it. The session, with its files and the agent's log, is stored in this browser, so a reload continues it. The button \"Clear stored data\", at the top right of the page, removes it.",
     ),
     ...(notice === '' ? [] : [element('p', { id: 'demo-notice', className: 'demo-notice', textContent: notice })]),
     ...(locked === undefined ? [] : [element('p', { id: 'demo-resume', className: 'demo-notice', textContent: `A session with ${lockedLabel} is stored in this browser. Give the key again to continue it, or clear the stored data to start a new one.` })]),
@@ -208,15 +225,13 @@ function showChooser(problem: string, notice: string, resume: Option<Resumed>): 
     const id = chosen === 'claude' ? workspace.value.trim() : '';
     // A header value is one line of visible characters; the agent checks it again as it checks every configuration.
     if (!/^[\x21-\x7e]*$/.test(id)) {
-      problemLine.textContent = 'A workspace ID has no spaces and only the letters, digits and signs shown on the workspaces page.';
-      workspace.focus();
+      wrong(workspace, 'A workspace ID has no spaces and only the letters, digits and signs shown on the workspaces page.');
       return;
     }
     isRemembered(DEMO_KEY_NAMES[chosen]).then(
       (held) => {
         if (typed === '' && !held) {
-          problemLine.textContent = `Paste an API key for ${VENDOR_LABELS[chosen]}${locked === undefined ? ', or choose the demo agent' : ''}.`;
-          key.focus();
+          wrong(key, `Paste an API key for ${VENDOR_LABELS[chosen]}${locked === undefined ? ', or choose the demo agent' : ''}.`);
           return;
         }
         begin({ kind: 'OwnKey', vendor: chosen, key: typed, remember: remember.checked || (typed === '' && held), workspace: id }, resume);
@@ -385,8 +400,10 @@ async function open(): Promise<void> {
   }
 }
 
+// The demo's own bar holds the theme button, beside the clear button, so the gate's and the session's places for one are not used.
+for (const slot of document.querySelectorAll('.theme-slot')) slot.remove();
+document.body.insertBefore(el('section', { class: 'demo-header', 'aria-label': 'Stored data and theme' }, storedStatus, clearButton, el('div', { class: 'theme-slot' })), need('#gate', HTMLElement));
 preparePage();
-document.body.insertBefore(el('header', { class: 'demo-header' }, storedStatus, clearButton), need('#gate', HTMLElement));
 open().catch((cause: unknown) => {
   showGate(paragraph(`The demo could not open: ${message(cause)}`, 'alert'));
 });
