@@ -58,18 +58,76 @@ export function terminalRuns(view: ConversationView): readonly TerminalRun[] {
   return view.items.flatMap(runOf);
 }
 
-/** The line a terminal shows under a run. */
-export function describeRunEnd(end: RunEnd): string {
+/** How a run ended, in a word or two and a number: "running", "exit 0", "exit 1", "limit: time", "denied". */
+export function describeRunEnd(end: RunEnd, output = ''): string {
   switch (end.kind) {
     case 'Running':
-      return 'running…';
+      return 'running';
     case 'Succeeded':
       return 'exit 0';
-    case 'Failed':
+    case 'Failed': {
+      // The first line of the output says how a run that did not exit with 0 ended.
+      const first = output.split('\n', 1)[0] ?? '';
+      const code = /^exit code (-?\d+)/.exec(first);
+      if (code !== null) return `exit ${code[1] ?? ''}`;
+      const limit = /^the process was ended: it exceeded its (\S+) limit/.exec(first);
+      if (limit !== null) return `limit: ${limit[1] ?? ''}`;
+      if (first.startsWith('the process was killed')) return 'killed';
       return 'failed';
+    }
     case 'Denied':
-      return 'not run: denied by policy';
+      return 'denied';
     case 'OutcomeUnknown':
-      return 'interrupted: whether it took effect is not known';
+      return 'interrupted';
   }
+}
+
+// --- runs grouped by command (DESIGN 32.5): one Runs tab per command line --------------------------
+
+/** The longest a Runs tab's label is. */
+const LABEL_LENGTH = 24;
+
+/** A runner a command starts with, which its tab leaves out: `npx vitest` is "vitest". */
+const RUNNERS = /^(?:npx|pnpm exec|pnpm run|pnpm|npm run|npm exec|yarn run|yarn|bunx|uv run)\s+/;
+
+function firstLine(source: string): string {
+  return (source.trim().split('\n', 1)[0] ?? '').trim();
+}
+
+/** A run's command line as a tab names it: its first line, without the runner or a bare `--`, at most 24 characters. */
+export function runLabel(run: Pick<TerminalRun, 'language' | 'source'>): string {
+  const first = firstLine(run.source);
+  const line = run.language === 'Shell' ? first.replace(RUNNERS, '').replace(/(^|\s)--(?=\s|$)/g, '$1').replace(/\s+/g, ' ').trim() : `${run.language === 'JavaScript' ? 'js' : 'python'}: ${first}`;
+  return line.length > LABEL_LENGTH ? `${line.slice(0, LABEL_LENGTH - 1).trimEnd()}…` : line;
+}
+
+/** Every run of one command line, oldest first. */
+export interface RunGroup {
+  /** The group's key: the language and the whole command. */
+  readonly key: string;
+  /** The command as the header shows it: its first line. */
+  readonly command: string;
+  readonly label: string;
+  readonly runs: readonly TerminalRun[];
+}
+
+/** The runs grouped by command line, the group first run most recently first (a JetBrains run configuration). */
+export function groupRuns(runs: readonly TerminalRun[]): readonly RunGroup[] {
+  const groups = new Map<string, { readonly command: string; readonly label: string; readonly runs: TerminalRun[] }>();
+  for (const run of runs) {
+    const key = `${run.language}\u0000${run.source.trim()}`;
+    const group = groups.get(key);
+    if (group === undefined) groups.set(key, { command: run.language === 'Shell' ? firstLine(run.source) : runLabel(run), label: runLabel(run), runs: [run] });
+    else group.runs.push(run);
+  }
+  return [...groups.entries()].map(([key, group]) => ({ key, ...group })).reverse();
+}
+
+/** The group a call's run is in, and its place there: for ↗ from a tool line to its run. */
+export function runOfCall(groups: readonly RunGroup[], call: string): { readonly group: RunGroup; readonly index: number } | undefined {
+  for (const group of groups) {
+    const index = group.runs.findIndex((run) => run.key === call);
+    if (index >= 0) return { group, index };
+  }
+  return undefined;
 }

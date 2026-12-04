@@ -126,13 +126,13 @@ export type UserRunTone = 'success' | 'danger' | 'warning' | 'neutral';
 
 /** The line a terminal shows under a run, and its tone. */
 export function describeUserRun(end: UserRunEnd): { readonly text: string; readonly tone: UserRunTone } {
-  if (end.kind === 'Running') return { text: 'running…', tone: 'neutral' };
-  if (end.stopped) return { text: 'stopped (Ctrl+C)', tone: 'warning' };
+  if (end.kind === 'Running') return { text: 'running', tone: 'neutral' };
+  if (end.stopped) return { text: 'stopped', tone: 'warning' };
   switch (end.end.kind) {
     case 'Exited':
       return end.end.code === 0 ? { text: 'exit 0', tone: 'success' } : { text: `exit ${end.end.code}`, tone: 'danger' };
     case 'LimitExceeded':
-      return { text: `stopped at the ${limitName(end.end.limit)} limit; the directory and variables are as before`, tone: 'warning' };
+      return { text: `limit: ${limitName(end.end.limit)}`, tone: 'warning' };
     case 'Killed':
       return { text: `ended: ${end.end.detail}`, tone: 'warning' };
   }
@@ -159,36 +159,87 @@ export function userRunOutput(end: UserRunEnd): string {
   return `${end.stdout}\n${end.stderr}`;
 }
 
-/** The prompt shown before a command: the directory it runs in. */
-export function userPrompt(cwd: WorkspacePath): string {
-  return `${cwd} $ `;
+/** The prompt shown before a command: the tree it runs in and the directory, "main /workspace $". */
+export function userPrompt(cwd: WorkspacePath, tree: string): string {
+  return `${tree} ${cwd} $`;
 }
 
 /** The most of a command an announcement reads out. */
 const ANNOUNCED_COMMAND = 60;
 
-/** The short sentence said when a command ends: which terminal, which command, how it ended. Never its output. */
+/** The short sentence said when a command ends: "sh 1: npm test, exit 0". Never its output. */
 export function announceEnd(terminal: UserTerminal, run: UserRun): string {
   const command = run.command.length > ANNOUNCED_COMMAND ? `${run.command.slice(0, ANNOUNCED_COMMAND)}…` : run.command;
-  return `${terminal.name}: ${command}: ${describeUserRun(run.end).text}.`;
+  return `${terminal.name}: ${command}, ${describeUserRun(run.end).text}`;
 }
 
-/** The name a new terminal is given: the first "Terminal N" no terminal of the session has had. */
+/** The name a new shell is given: the first "sh N" no shell of the session has had. */
 export function newTerminalName(state: TerminalsState): string {
   const taken = new Set(state.terminals.map((terminal) => terminal.name));
   let number = state.terminals.length + 1;
-  while (taken.has(`Terminal ${number}`)) number += 1;
-  return `Terminal ${number}`;
+  while (taken.has(`sh ${number}`)) number += 1;
+  return `sh ${number}`;
 }
 
-/** Why the user cannot open a terminal now, or nothing when they can. */
+/** Why the user cannot open a shell now, or nothing when they can. */
 export function cannotOpen(state: TerminalsState, maxOpen: number): string | undefined {
   switch (state.shell.kind) {
     case 'Unread':
-      return 'Reading whether this session allows terminals…';
+      return 'Loading…';
     case 'Refused':
-      return `Terminals are off: ${state.shell.reason}`;
+      return `Shells off: ${state.shell.reason}`;
     case 'Allowed':
-      return openTerminals(state).length >= maxOpen ? `At most ${maxOpen} terminals can be open at once; close one first.` : undefined;
+      return openTerminals(state).length >= maxOpen ? `Max ${maxOpen} shells` : undefined;
   }
+}
+
+// --- lines typed while a command runs (DESIGN 32.5): queued, not refused ------------------------------
+
+/**
+ * What to do with the lines waiting for a shell: run the first now, or wait.
+ * A shell runs one command at a time; a line entered while one runs, or while
+ * one is being started, waits in `queue` and runs when the shell is free.
+ */
+export type ShellStep = { readonly kind: 'Run'; readonly command: string; readonly queue: readonly string[] } | { readonly kind: 'Wait'; readonly queue: readonly string[] };
+
+/** The shell is busy while a command runs in it or a start was asked for and is not in the log yet. */
+function busy(terminal: UserTerminal, starting: boolean): boolean {
+  return starting || runningRun(terminal) !== undefined;
+}
+
+/** A line entered: it runs now if the shell is free and nothing waits before it; else it joins the queue. Blank lines are dropped. */
+export function enterLine(terminal: UserTerminal, queue: readonly string[], line: string, starting: boolean): ShellStep {
+  if (line.trim() === '') return { kind: 'Wait', queue };
+  const waiting = [...queue, line];
+  return busy(terminal, starting) ? { kind: 'Wait', queue: waiting } : nextLine(terminal, waiting, starting);
+}
+
+/** The shell may be free: the first waiting line runs, if there is one and nothing runs. */
+export function nextLine(terminal: UserTerminal, queue: readonly string[], starting: boolean): ShellStep {
+  const [first, ...rest] = queue;
+  if (first === undefined || busy(terminal, starting)) return { kind: 'Wait', queue };
+  return { kind: 'Run', command: first, queue: rest };
+}
+
+/** A line of a shell's history as drawn, in the design system's terms. */
+export type ShellRow =
+  | { readonly kind: 'command'; readonly prompt: string; readonly command: string }
+  | { readonly kind: 'output'; readonly text: string }
+  | { readonly kind: 'end'; readonly text: string; readonly tone: 'ok' | 'fail' | 'warn' | 'run' }
+  | { readonly kind: 'queued'; readonly command: string };
+
+const ROW_TONES: { readonly [tone in UserRunTone]: 'ok' | 'fail' | 'warn' | 'run' } = { success: 'ok', danger: 'fail', warning: 'warn', neutral: 'run' };
+
+/** A shell's history: each command, its output and how it ended; then the lines waiting, as "queued: cmd". */
+export function shellRows(terminal: UserTerminal, queue: readonly string[], tree: string): readonly ShellRow[] {
+  const rows: ShellRow[] = [];
+  for (const run of terminal.runs) {
+    rows.push({ kind: 'command', prompt: userPrompt(run.cwd, tree), command: run.command });
+    const output = userRunOutput(run.end);
+    if (output !== '') rows.push({ kind: 'output', text: output.endsWith('\n') ? output.slice(0, -1) : output });
+    const said = describeUserRun(run.end);
+    rows.push({ kind: 'end', text: said.text, tone: ROW_TONES[said.tone] });
+  }
+  for (const command of queue) rows.push({ kind: 'queued', command });
+  return rows;
 }
