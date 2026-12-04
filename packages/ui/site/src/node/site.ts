@@ -99,7 +99,7 @@ async function writeAssets(out: string): Promise<void> {
   cpSync(join(DESIGN, 'styles', 'tokens.css'), join(assets, 'tokens.css'));
   cpSync(join(DESIGN, 'styles', 'components.css'), join(assets, 'components.css'));
   cpSync(join(PACKAGE, 'styles', 'site.css'), join(assets, 'site.css'));
-  // A stand-in for the web client's screenshot, until the build takes one.
+  // The web client, from its browser tests' fixture.
   cpSync(join(PACKAGE, 'content', 'screenshot.png'), join(assets, 'screenshot.png'));
   const mermaid = createRequire(import.meta.url).resolve('mermaid/dist/mermaid.min.js');
   cpSync(mermaid, join(assets, 'mermaid.min.js'));
