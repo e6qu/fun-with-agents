@@ -91,8 +91,8 @@ class SiteRenderer extends Renderer {
       this.diagrams += 1;
       return [
         '<figure class="site-diagram">',
-        '<div class="site-diagram-drawing" tabindex="0" data-diagram-status="waiting"><p class="site-diagram-note">The diagram is drawn by a script; its text is below.</p></div>',
-        '<details class="site-diagram-source"><summary>The diagram as text</summary>',
+        '<div class="site-diagram-drawing" tabindex="0" data-diagram-status="waiting"></div>',
+        '<details class="site-diagram-source"><summary>Source</summary>',
         `<pre class="fwa-code" tabindex="0"><code>${escapeHtml(text)}</code></pre>`,
         '</details></figure>\n',
       ].join('');
