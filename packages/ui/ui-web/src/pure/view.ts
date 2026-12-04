@@ -352,7 +352,7 @@ function describeMail(body: MailBody): string {
       return 'Cancel.';
     case 'TaskResult':
       return body.result.outcome.kind === 'Succeeded'
-        ? `Result (${body.result.outcome.provenance.kind === 'Verified' ? `verified by ${body.result.outcome.provenance.checks.join(', ')}` : 'unverified'}): ${payloadText(body.result.outcome.output)}`
+        ? `${body.result.outcome.provenance.kind === 'Verified' ? `Verified by ${body.result.outcome.provenance.checks.join(', ')}.` : 'Not verified.'} ${payloadText(body.result.outcome.output)}`
         : `Failed: ${body.result.outcome.reason}`;
     case 'Input':
       return `Input "${body.input.name}"`;
