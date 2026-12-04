@@ -4,7 +4,7 @@
 // in a new tab; a plain click is handed to the page, which moves without a
 // reload. The separators are drawn and not read.
 
-import { el } from '../dom/dom.ts';
+import { el, keepFocus } from '../dom/dom.ts';
 
 export interface Crumb {
   readonly id: string;
@@ -20,6 +20,7 @@ export class Breadcrumb {
 
   private readonly buttons: boolean;
   private readonly decorate: (crumb: HTMLElement, id: string) => void;
+  private shown: readonly Crumb[] = [];
 
   /**
    * `buttons`: each crumb is a button and not a link, for a trail whose places
@@ -33,7 +34,20 @@ export class Breadcrumb {
     this.element = el('nav', { class: 'fwa-breadcrumb', 'aria-label': options.label ?? 'Breadcrumb' }, this.list);
   }
 
+  /**
+   * Draws the trail. The page redraws on every event, so a trail that has not
+   * changed is left as it is, and one that has keeps the focus on the crumb
+   * that had it: a rebuilt crumb would otherwise drop the focus, and the key
+   * pressed on it, to the page's body (WCAG 2.4.3).
+   */
   update(crumbs: readonly Crumb[]): void {
+    const same = crumbs.length === this.shown.length && crumbs.every((crumb, index) => {
+      const before = this.shown[index];
+      return before !== undefined && before.id === crumb.id && before.label === crumb.label && before.href === crumb.href;
+    });
+    this.element.hidden = crumbs.length === 0;
+    if (same) return;
+    this.shown = crumbs;
     const items = crumbs.map((crumb, index) => {
       const last = index === crumbs.length - 1;
       const link: HTMLElement = this.buttons ? el('button', { type: 'button', class: 'fwa-breadcrumb-link fwa-breadcrumb-button', 'data-key': `crumb:${crumb.id}` }, crumb.label) : el('a', { href: crumb.href, class: 'fwa-breadcrumb-link', 'data-key': `crumb:${crumb.id}` }, crumb.label);
@@ -50,7 +64,6 @@ export class Breadcrumb {
       item.append(link);
       return item;
     });
-    this.list.replaceChildren(...items);
-    this.element.hidden = crumbs.length === 0;
+    keepFocus(this.list, () => this.list.replaceChildren(...items));
   }
 }

@@ -17,12 +17,15 @@ export const Breadcrumbs: StoryObj = {
       { id: 'main', label: 'main', href: '' },
       { id: 'test-fixer', label: 'test-fixer', href: '' },
     ]);
-    trail.update([
+    const path = [
       { id: 'main', label: 'main', href: '#c=main' },
       { id: 'main.w1', label: 'main.w1', href: '#c=main.w1' },
       { id: 'main.w1.build', label: 'main.w1.build', href: '#c=main.w1.build' },
-    ]);
-    return el('div', {}, trail.element, buttons.element, said);
+    ];
+    trail.update(path);
+    // A page draws its trail again on each event; the tests use this to check the focus survives it.
+    const deeper = button('Go deeper', { attributes: { id: 'crumbs-deeper' }, onClick: () => trail.update([...path, { id: 'main.w1.build.test', label: 'main.w1.build.test', href: '#c=main.w1.build.test' }]) });
+    return el('div', {}, trail.element, buttons.element, deeper, said);
   },
 };
 

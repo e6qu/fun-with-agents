@@ -469,6 +469,21 @@ test('32.3 UI6: the breadcrumb is a landmark of links, the last marked as the pa
   await page.close();
 });
 
+test('32.3 UI6, 2.4.3: a crumb keeps the focus when the trail is drawn again, so Enter still opens it', async () => {
+  const page = await storyPage();
+  await show(page, 'Breadcrumbs');
+  await page.focus('nav[aria-label="Breadcrumb"] [data-key="crumb:main.w1"]');
+  // Clicked from the script, so the focus does not move to the button.
+  await page.evaluate(() => (document.getElementById('crumbs-deeper') as HTMLButtonElement).click());
+  assert.equal(await page.locator('nav[aria-label="Breadcrumb"] ol > li').count(), 4, 'the trail was drawn again');
+  assert.equal((await focused(page)).key, 'crumb:main.w1');
+  await page.evaluate(() => (document.getElementById('crumbs-deeper') as HTMLButtonElement).click());
+  assert.equal((await focused(page)).key, 'crumb:main.w1', 'a trail that has not changed is left as it is');
+  await page.keyboard.press('Enter');
+  await statusIs(page, 'Opened main.w1.');
+  await page.close();
+});
+
 test('32.3 UI6: the combobox keeps the focus in its field, moves through matches with the arrows, chooses with Enter and closes with Escape', async () => {
   const page = await storyPage();
   await show(page, 'Combobox');
