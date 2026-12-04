@@ -50,8 +50,11 @@ export function openDialog(options: DialogOptions): Promise<string | undefined> 
       el('div', { class: 'fwa-dialog-actions' }, ...actions),
     );
     dialog.addEventListener('close', () => {
+      // The browser gives the focus back as the dialog closes, and the close event comes a task later:
+      // a key pressed between them has moved the focus on, and it is not pulled back.
+      const lost = document.activeElement === null || document.activeElement === document.body || dialog.contains(document.activeElement);
       dialog.remove();
-      if (opener instanceof HTMLElement || opener instanceof SVGElement) opener.focus();
+      if (lost && (opener instanceof HTMLElement || opener instanceof SVGElement)) opener.focus();
       resolve(result);
     });
     document.body.append(dialog);
