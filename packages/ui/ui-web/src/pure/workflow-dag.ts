@@ -118,19 +118,19 @@ export function workflowDag(workflow: Workflow, events: readonly WorkflowEvent[]
 export function describeNodeState(state: NodeState): { readonly word: string; readonly detail: string } {
   switch (state.kind) {
     case 'Blocked':
-      return { word: 'Blocked', detail: `waiting for ${state.waiting.join(', ')}` };
+      return { word: 'Blocked', detail: 'waiting' };
     case 'Ready':
-      return { word: 'Ready', detail: 'waiting for a free slot' };
+      return { word: 'Ready', detail: 'queued' };
     case 'Preparing':
-      return { word: 'Preparing', detail: 'its workspace layer is being made' };
+      return { word: 'Preparing', detail: 'preparing' };
     case 'Running':
-      return { word: 'Running', detail: `as ${state.agent}` };
+      return { word: 'Running', detail: state.agent };
     case 'Succeeded':
-      return { word: 'Succeeded', detail: state.provenance.kind === 'Verified' ? `verified by ${state.provenance.checks.join(', ')}` : 'unverified' };
+      return { word: 'Succeeded', detail: state.provenance.kind === 'Verified' ? 'verified' : 'unverified' };
     case 'Failed':
       return { word: 'Failed', detail: state.reason };
     case 'Skipped':
-      return { word: 'Skipped', detail: 'a node it depends on failed' };
+      return { word: 'Skipped', detail: 'blocked' };
     case 'Cancelled':
       return { word: 'Cancelled', detail: '' };
   }

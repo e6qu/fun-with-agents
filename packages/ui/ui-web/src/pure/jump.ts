@@ -1,56 +1,83 @@
-// What the jump-to box can open (design 32.3, UI6): every agent's
-// conversation, every workflow, every workflow node, the session's own log,
-// and the files of the open agent's workspace that have been read. The
-// matching is plain: a case-blind search for the typed text, the entries
-// whose name starts with it first.
+// What the palette can open (design 32.3, UI6): every agent's chat, every
+// workflow's graph, every workflow node, the session's own log, the files of
+// the open agent's workspace that have been read, the centre views and the
+// page's actions. The matching is plain: a case-blind search for the typed
+// text, the entries whose name starts with it first; the answer is grouped
+// as the palette shows it.
 
 import type { ActorId, DirectoryState } from '@fwa/core';
 import { conversationsInOrder } from './graph.ts';
-import type { ViewName } from './route.ts';
+import { CENTRE_VIEWS } from './route.ts';
+import type { Centre } from './route.ts';
+
+export const JUMP_GROUPS = ['Agents', 'Files', 'Views', 'Actions'] as const;
+
+export type JumpGroup = (typeof JUMP_GROUPS)[number];
+
+export type JumpTarget = { readonly kind: 'Open'; readonly conversation: ActorId | undefined; readonly centre: Centre } | { readonly kind: 'Action'; readonly action: string };
 
 export interface JumpEntry {
   readonly id: string;
-  readonly kind: 'Agent' | 'Workflow' | 'Node' | 'Log' | 'File';
+  readonly group: JumpGroup;
   readonly label: string;
+  /** The kind column: "workflow", "node", "log", "file", a role and state, or an action's keys. */
   readonly detail: string;
-  readonly conversation: ActorId;
-  readonly view: ViewName;
-  /** For a file: its path, to open in the Files view. */
-  readonly path: string;
+  /** An action's keys, shown as keys. */
+  readonly keys: string;
+  readonly target: JumpTarget;
 }
 
-export function jumpEntries(state: DirectoryState, directory: ActorId, files: { readonly conversation: ActorId; readonly paths: readonly string[] }): readonly JumpEntry[] {
+/** An action of the page the palette offers: its id, its label and its keys. */
+export interface JumpAction {
+  readonly id: string;
+  readonly label: string;
+  readonly keys: string;
+}
+
+export function jumpEntries(
+  state: DirectoryState,
+  directory: ActorId,
+  files: { readonly conversation: ActorId; readonly paths: readonly string[] },
+  actions: readonly JumpAction[] = [],
+): readonly JumpEntry[] {
   const entries: JumpEntry[] = [];
   const nodeOf = new Map<string, ActorId>();
   for (const link of state.links) if (link.link === 'node_of') nodeOf.set(link.source, link.target);
   for (const entry of conversationsInOrder(state)) {
     if (entry.conversation === 'Workflow') {
-      entries.push({ id: `workflow:${entry.id}`, kind: 'Workflow', label: entry.id, detail: `workflow, ${entry.state}`, conversation: entry.id, view: 'Details', path: '' });
+      entries.push({ id: `workflow:${entry.id}`, group: 'Agents', label: entry.id, detail: 'workflow', keys: '', target: { kind: 'Open', conversation: entry.id, centre: { kind: 'Graph' } } });
       continue;
     }
     const workflow = nodeOf.get(entry.id);
     if (workflow !== undefined) {
       const node = entry.id.startsWith(`${workflow}.`) ? entry.id.slice(workflow.length + 1) : entry.id;
-      entries.push({ id: `node:${entry.id}`, kind: 'Node', label: `${node} in ${workflow}`, detail: `workflow node, ${entry.role}, ${entry.state}`, conversation: entry.id, view: 'Conversation', path: '' });
+      entries.push({ id: `node:${entry.id}`, group: 'Agents', label: `${workflow} › ${node}`, detail: 'node', keys: '', target: { kind: 'Open', conversation: entry.id, centre: { kind: 'Chat' } } });
+      continue;
     }
-    entries.push({ id: `agent:${entry.id}`, kind: 'Agent', label: entry.id, detail: `${entry.role}, ${entry.state}`, conversation: entry.id, view: 'Conversation', path: '' });
+    entries.push({ id: `agent:${entry.id}`, group: 'Agents', label: entry.id, detail: entry.role, keys: '', target: { kind: 'Open', conversation: entry.id, centre: { kind: 'Chat' } } });
   }
-  entries.push({ id: `log:${directory}`, kind: 'Log', label: directory, detail: "the session graph's own log", conversation: directory, view: 'Conversation', path: '' });
-  for (const path of files.paths) entries.push({ id: `file:${path}`, kind: 'File', label: path, detail: `file in ${files.conversation}'s workspace`, conversation: files.conversation, view: 'Files', path });
+  entries.push({ id: `log:${directory}`, group: 'Agents', label: directory, detail: 'log', keys: '', target: { kind: 'Open', conversation: directory, centre: { kind: 'Chat' } } });
+  for (const path of files.paths) entries.push({ id: `file:${path}`, group: 'Files', label: path, detail: 'file', keys: '', target: { kind: 'Open', conversation: files.conversation, centre: { kind: 'File', path } } });
+  for (const view of CENTRE_VIEWS) entries.push({ id: `view:${view}`, group: 'Views', label: view, detail: 'view', keys: '', target: { kind: 'Open', conversation: undefined, centre: { kind: view } } });
+  for (const action of actions) entries.push({ id: `action:${action.id}`, group: 'Actions', label: action.label, detail: '', keys: action.keys, target: { kind: 'Action', action: action.id } });
   return entries;
 }
 
-/** The entries that match `query`, at most `limit` of them; an empty query matches all. */
+/** The entries that match `query`, at most `limit` of them, in the palette's groups; an empty query matches all. */
 export function matchJump(entries: readonly JumpEntry[], query: string, limit: number): readonly JumpEntry[] {
   const wanted = query.trim().toLowerCase();
-  if (wanted === '') return entries.slice(0, limit);
   const starts: JumpEntry[] = [];
   const contains: JumpEntry[] = [];
   for (const entry of entries) {
+    if (wanted === '') {
+      starts.push(entry);
+      continue;
+    }
     const label = entry.label.toLowerCase();
     const leaf = label.slice(label.lastIndexOf('/') + 1);
     if (label.startsWith(wanted) || leaf.startsWith(wanted)) starts.push(entry);
     else if (label.includes(wanted) || entry.detail.toLowerCase().includes(wanted)) contains.push(entry);
   }
-  return [...starts, ...contains].slice(0, limit);
+  const ranked = [...starts, ...contains].slice(0, limit);
+  return JUMP_GROUPS.flatMap((group) => ranked.filter((entry) => entry.group === group));
 }
