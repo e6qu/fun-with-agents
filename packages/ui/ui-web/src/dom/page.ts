@@ -22,7 +22,7 @@ import { jumpEntries } from '../pure/jump.ts';
 import type { JumpEntry } from '../pure/jump.ts';
 import { CHAT, formatRoute, parseRoute } from '../pure/route.ts';
 import type { Centre, CentreViewName } from '../pure/route.ts';
-import { emptyView, foldFrames } from '../pure/view.ts';
+import { emptyView, fileChanges, foldFrames } from '../pure/view.ts';
 import type { ConversationView } from '../pure/view.ts';
 import { ApiError } from './api.ts';
 import type { ClientApi } from './api.ts';
@@ -174,7 +174,8 @@ export class Page {
     );
     this.centre = new CentreTabs(this.context, {
       select: (centre) => this.navigate(this.view.conversation, centre),
-      cardDiff: (path) => this.cardDiffs().find((diff) => samePath(diff.path, path))?.lines,
+      // Main's turns' diffs first: the chat's cards hold each call's diff, not what the turn changed in all.
+      cardDiff: (path) => (this.review.turnDiffs().find((file) => samePath(file.path, path)) ?? this.cardDiffs().find((diff) => samePath(diff.path, path)))?.lines,
     });
     this.panel = new Panel(this.context, {
       goToCall: (key) => this.goToCall(key),
@@ -498,10 +499,9 @@ export class Page {
     return { title: id, badge: { text: entry.state, tone: STATE_TONES[stateKind(entry.state)] }, facts };
   }
 
+  /** What each file the open agent wrote or edited became, from its calls: what Changes shows when no layer diff can. */
   private cardDiffs(): readonly { readonly path: string; readonly lines: readonly DiffLine[] }[] {
-    const byPath = new Map<string, readonly DiffLine[]>();
-    for (const item of this.view.items) if (item.kind === 'Tool' && item.detail.kind === 'Diff') byPath.set(item.detail.path, item.detail.lines);
-    return [...byPath.entries()].map(([path, lines]) => ({ path, lines }));
+    return fileChanges(this.view.fileEdits);
   }
 
   // --- keys ---

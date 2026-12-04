@@ -85,7 +85,8 @@ a:hover { text-decoration-thickness: 2px; }
 
 /* --- documents ------------------------------------------------------------------------------------------- */
 
-.site-article { max-width: 50rem; line-height: var(--line-height); }
+/* A long word, such as a bare link, wraps rather than widening a phone's page (WCAG 1.4.10). */
+.site-article { max-width: 50rem; line-height: var(--line-height); overflow-wrap: break-word; }
 .site-article h1 { font-size: var(--font-size-3xl); line-height: var(--line-height-tight); margin: 0 0 var(--space-6); }
 .site-article h2 { font-size: var(--font-size-2xl); line-height: var(--line-height-tight); margin: var(--space-7) 0 var(--space-4); padding-bottom: var(--space-2); border-bottom: 1px solid var(--color-border); }
 .site-article h3 { font-size: var(--font-size-xl); margin: var(--space-6) 0 var(--space-3); }
@@ -94,8 +95,12 @@ a:hover { text-decoration-thickness: 2px; }
 .site-article blockquote { margin: var(--space-5) 0; padding: var(--space-2) var(--space-5); border-left: 4px solid var(--color-border-strong); color: var(--color-text-muted); }
 .site-article li + li { margin-top: var(--space-2); }
 
-/* The design system's code and table, spaced as a document's blocks; a document's code is shown whole. */
-.site-main .fwa-code { margin: var(--space-5) 0; max-height: none; }
+/*
+ * The design system's code and table, spaced as a document's blocks. A document's code is shown whole, its
+ * lines as written: a command broken mid-word reads wrong and copies wrong, so a long line scrolls in its
+ * block (focusable, `tabindex="0"`), which reflow allows for code (WCAG 1.4.10).
+ */
+.site-main .fwa-code { margin: var(--space-5) 0; max-height: none; white-space: pre; overflow-wrap: normal; }
 .site-main .fwa-code code { background: none; padding: 0; font-size: inherit; overflow-wrap: inherit; }
 .site-main .fwa-table-scroll { margin: var(--space-5) 0; }
 

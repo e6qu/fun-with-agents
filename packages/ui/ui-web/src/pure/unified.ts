@@ -63,3 +63,21 @@ export function parseUnified(diff: string): readonly UnifiedFile[] {
   }
   return files;
 }
+
+/**
+ * Main's changes, turn by turn (32.3): main was forked from no layer, so its
+ * changes are the diffs of its kept turns, each the turn's net change. A file
+ * changed in one turn shows that turn's lines; one changed in several shows
+ * each turn's lines under a line that names the turn.
+ */
+export function turnsChanges(turns: readonly { readonly turn: number; readonly diff: string }[]): readonly UnifiedFile[] {
+  const byPath = new Map<string, { turn: number; file: UnifiedFile }[]>();
+  for (const { turn, diff } of [...turns].sort((a, b) => a.turn - b.turn)) {
+    for (const file of parseUnified(diff)) byPath.set(file.path, [...(byPath.get(file.path) ?? []), { turn, file }]);
+  }
+  return [...byPath.entries()].map(([path, changes]) => {
+    if (changes.length === 1 && changes[0] !== undefined) return changes[0].file;
+    const note = changes.find((change) => change.file.note !== '')?.file.note ?? '';
+    return { path, note, lines: changes.flatMap(({ turn, file }) => [{ kind: 'Same' as const, text: `Turn ${turn}` }, ...file.lines]) };
+  });
+}

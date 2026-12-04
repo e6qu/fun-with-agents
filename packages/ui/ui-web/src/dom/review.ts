@@ -4,7 +4,8 @@
 import type { client } from '@fwa/codec';
 import { collapsibleSection, el, iconButton, keepFocus, openDialog, sideBar } from '@fwa/design';
 import type { DiffLine } from '@fwa/design';
-import { parseUnified } from '../pure/unified.ts';
+import { parseUnified, turnsChanges } from '../pure/unified.ts';
+import type { UnifiedFile } from '../pure/unified.ts';
 import type { ConversationView } from '../pure/view.ts';
 import { planList } from './chat.ts';
 import { message, need } from './views/context.ts';
@@ -63,6 +64,8 @@ export class Review {
   private readonly plan = collapsibleSection({ title: 'Plan', level: 3, attributes: { id: 'review-plan' } });
   private generation = 0;
   private turnList: readonly client.TurnSummary[] = [];
+  /** Main's changes, from its turns' diffs (`mainChanges`). */
+  private turnFiles: readonly UnifiedFile[] = [];
 
   constructor(context: ViewContext, hooks: ReviewHooks) {
     this.context = context;
@@ -87,23 +90,30 @@ export class Review {
       this.drawChanges([], 'No workspace');
       return;
     }
-    this.context.api.layer(conversation).then(
-      (layer) => {
+    // Main's turns are read once, for its Changes and its Turns.
+    const turns = isMain ? this.context.api.turns() : undefined;
+    if (!isMain) this.turnFiles = [];
+    this.context.api
+      .layer(conversation)
+      .then(async (layer) => {
         if (generation !== this.generation) return;
+        if (layer.kind === 'NoBase' && turns !== undefined) {
+          await this.mainChanges(generation, turns);
+          return;
+        }
         const files = layer.kind === 'Diff' ? parseUnified(layer.diff).map((file) => counted(file.path, file.lines, file.note)) : [];
         // Mid-turn the layer may not hold the turn's writes yet: the chat's diffs stand in.
         if (layer.kind === 'Diff' && files.length > 0) {
           this.drawChanges(files, layer.complete ? '' : 'Truncated');
         } else {
-          this.drawChanges(this.hooks.cardDiffs().map((diff) => counted(diff.path, diff.lines, '')), '');
+          this.drawChanges(this.cardChanges(), '');
         }
-      },
-      (cause: unknown) => {
+      })
+      .catch((cause: unknown) => {
         if (generation === this.generation) this.drawChanges([], `Couldn't read changes: ${message(cause)}`);
-      },
-    );
-    if (!isMain) return;
-    this.context.api.turns().then(
+      });
+    if (turns === undefined) return;
+    turns.then(
       (list) => {
         if (generation !== this.generation) return;
         this.turnList = list.turns;
@@ -116,6 +126,33 @@ export class Review {
         keepFocus(this.turns.body, () => this.turns.body.replaceChildren(el('p', { class: 'fwa-side-empty' }, `Couldn't read turns: ${message(cause)}`)));
       },
     );
+  }
+
+  /** Main's changed files and their lines, once Changes has read its turns: what a file's diff shows. */
+  turnDiffs(): readonly UnifiedFile[] {
+    return this.turnFiles;
+  }
+
+  /**
+   * Main was forked from no layer, so its Changes are its kept turns' diffs, each
+   * the turn's net change: a file written and then edited in one turn is one
+   * change. Until a turn's diff holds anything, the chat's diffs stand in.
+   */
+  private async mainChanges(generation: number, turns: Promise<client.TurnList>): Promise<void> {
+    const list = await turns;
+    const changed = list.turns.filter((turn) => turn.state === 'Kept' && turn.changes.kind === 'Known' && turn.changes.files.length > 0);
+    // A turn with no snapshot of its own is counted in with the one before it; any other turn whose changes are not known is said.
+    const unknown = list.turns.flatMap((turn) => (turn.state === 'Kept' && turn.changes.kind === 'NotKnown' && turn.snapshot.kind !== 'None' ? [`Turn ${turn.turn}: ${turn.changes.reason}`] : []));
+    const diffs = await Promise.all(changed.map((turn) => this.context.api.turnDiff(turn.turn)));
+    if (generation !== this.generation) return;
+    this.turnFiles = turnsChanges(diffs);
+    const notes = [...unknown, ...(diffs.every((diff) => diff.complete) ? [] : ['Truncated'])].join(' · ');
+    const files = this.turnFiles.map((file) => counted(file.path, file.lines, file.note));
+    this.drawChanges(files.length > 0 || notes !== '' ? files : this.cardChanges(), notes);
+  }
+
+  private cardChanges(): readonly Change[] {
+    return this.hooks.cardDiffs().map((diff) => counted(diff.path, diff.lines, ''));
   }
 
   /** The plan, as the conversation folds. */

@@ -329,6 +329,11 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
     line to one row: its title holds it whole, and opening the line shows it wrapped.
   - The breadcrumb starts at the root agent, with no crumb for the session: the session info
     the page reads has no session name. Changes show the chat's diffs when the layer has none yet, as mid-turn.
+  - Main has no base layer, so its Changes are its kept turns' diffs, each the turn's net change. With
+    `project.turnSnapshots` off (the demo) there are none, and Changes work out what each file became from
+    the calls that succeeded: a write and the edits after it, not the last edit alone. A shell command's
+    changes are not in that count. A memory index that does not exist yet is shown as "No notes yet", not
+    as a failed read.
   - The browser host's "Forget keys" is a Keys menu (`#host-menu`) in the top bar's host slot.
 - **The bottom panel has the agent's runs and the user's shells (32.5, D58).** A user's command
   is no message to the agent: the core's messages (8.2) stay closed and A2 holds. The runs are in a
