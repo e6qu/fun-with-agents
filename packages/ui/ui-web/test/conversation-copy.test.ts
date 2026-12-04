@@ -89,19 +89,25 @@ test('32.1, C6: a memory index that does not exist yet is shown as no notes, not
 });
 
 test('32.3: what a file became is worked out from the calls that succeeded: written then edited is one new file, and a failed edit changes nothing', () => {
-  const write = (call: string, path: string, content: string): string =>
-    `"kind":"tool_call","effect":"e${call}","ref":{"kind":"Model","call":"${call}"},"invocation":{"kind":"File","tool":"write_file","op":{"kind":"Write","path":"${path}","content":${payload(content)},"mode":"CreateOrOverwrite"}}`;
-  const edit = (call: string, path: string, find: string, replace: string): string =>
-    `"kind":"tool_call","effect":"e${call}","ref":{"kind":"Model","call":"${call}"},"invocation":{"kind":"File","tool":"edit_file","op":{"kind":"Edit","path":"${path}","find":${JSON.stringify(find)},"replace":${JSON.stringify(replace)},"occurrence":"ExactlyOne"}}`;
+  const write = (path: string, content: string): string => `{"kind":"File","tool":"write_file","op":{"kind":"Write","path":"${path}","content":${payload(content)},"mode":"CreateOrOverwrite"}}`;
+  const edit = (path: string, find: string, replace: string): string =>
+    `{"kind":"File","tool":"edit_file","op":{"kind":"Edit","path":"${path}","find":${JSON.stringify(find)},"replace":${JSON.stringify(replace)},"occurrence":"ExactlyOne"}}`;
+  // A model's calls come in its message; a call can also be seen first as it starts.
+  const asked = (effect: string, calls: readonly (readonly [string, string])[]): string =>
+    `"kind":"assistant_message","effect":"${effect}","message":{"parts":[${calls.map(([call, invocation]) => `{"kind":"ToolUse","call":"${call}","name":"tool","args":${payload('{}')},"invocation":${invocation}}`).join(',')}],"stop":{"kind":"ToolUse"},"usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0}}`;
+  const started = (call: string, invocation: string): string => `"kind":"tool_call","effect":"e${call}","ref":{"kind":"Model","call":"${call}"},"invocation":${invocation}`;
   const failed = (call: string): string => `"kind":"tool_result","ref":{"kind":"Model","call":"${call}"},"outcome":{"kind":"Failed","content":${payload('no match')}}`;
   const events = agentEvents([
-    write('c1', '/workspace/hello.py', 'def greet(name):\n    return f"Hello, {name}!"\n'),
+    asked('m1', [['c1', write('/workspace/hello.py', 'def greet(name):\n    return f"Hello, {name}!"\n')]]),
     succeeded('c1', [added('/workspace/hello.py')]),
-    edit('c2', '/workspace/hello.py', 'Hello, {name}!', 'Hi, {name}!'),
-    edit('c3', '/workspace/hello.py', 'missing', 'x'),
+    asked('m2', [
+      ['c2', edit('/workspace/hello.py', 'Hello, {name}!', 'Hi, {name}!')],
+      ['c3', edit('/workspace/hello.py', 'missing', 'x')],
+    ]),
+    started('c2', edit('/workspace/hello.py', 'Hello, {name}!', 'Hi, {name}!')),
     succeeded('c2', [modified('/workspace/hello.py')]),
     failed('c3'),
-    edit('c4', '/workspace/old.txt', 'a', 'b'),
+    started('c4', edit('/workspace/old.txt', 'a', 'b')),
     succeeded('c4', [modified('/workspace/old.txt')]),
   ]);
   // The results come in a second batch, as they do when a page reads a conversation in parts.

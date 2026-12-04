@@ -174,8 +174,9 @@ export class Page {
     );
     this.centre = new CentreTabs(this.context, {
       select: (centre) => this.navigate(this.view.conversation, centre),
-      // Main's turns' diffs first: the chat's cards hold each call's diff, not what the turn changed in all.
-      cardDiff: (path) => (this.review.turnDiffs().find((file) => samePath(file.path, path)) ?? this.cardDiffs().find((diff) => samePath(diff.path, path)))?.lines,
+      // What the file became, from main's turns or from the calls that succeeded; else what the last call on it asked, as its card shows.
+      cardDiff: (path) =>
+        (this.review.turnDiffs().find((file) => samePath(file.path, path)) ?? this.cardDiffs().find((diff) => samePath(diff.path, path)) ?? this.askedDiffs().find((diff) => samePath(diff.path, path)))?.lines,
     });
     this.panel = new Panel(this.context, {
       goToCall: (key) => this.goToCall(key),
@@ -502,6 +503,13 @@ export class Page {
   /** What each file the open agent wrote or edited became, from its calls: what Changes shows when no layer diff can. */
   private cardDiffs(): readonly { readonly path: string; readonly lines: readonly DiffLine[] }[] {
     return fileChanges(this.view.fileEdits);
+  }
+
+  /** The last diff each file's cards show, whether or not the call succeeded: what a card's +N −M opens when nothing changed. */
+  private askedDiffs(): readonly { readonly path: string; readonly lines: readonly DiffLine[] }[] {
+    const byPath = new Map<string, readonly DiffLine[]>();
+    for (const item of this.view.items) if (item.kind === 'Tool' && item.detail.kind === 'Diff') byPath.set(item.detail.path, item.detail.lines);
+    return [...byPath.entries()].map(([path, lines]) => ({ path, lines }));
   }
 
   // --- keys ---

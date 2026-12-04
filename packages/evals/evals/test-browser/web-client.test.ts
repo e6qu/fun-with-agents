@@ -214,7 +214,8 @@ const BRIEF = {
 function workbenchProvider(): ModelProvider {
   return scriptedProviderByAgent('anthropic', {
     main: [
-      reply(call('m1', 'write_file', { path: 'lib/greet.py', content: 'def greet(name):\n    return "hello, " + name\n' })),
+      // In the working directory, which is there: write_file makes no directories, and Changes list only what changed.
+      reply(call('m1', 'write_file', { path: 'greet.py', content: 'def greet(name):\n    return "hello, " + name\n' })),
       reply(call('m2', 'spawn', BRIEF)),
       reply(call('m3', 'wait', { children: ['main.1'] })),
       reply(say('Done.')),

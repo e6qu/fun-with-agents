@@ -447,6 +447,9 @@ function settleSide(draft: Draft, ref: CallRef, status: ToolStatus, output: stri
 
 function card(draft: Draft, seq: number, ref: CallRef, invocation: ToolInvocation, status: ToolStatus): void {
   const key = callKey(ref);
+  // A model's call is first seen in its message, a system call as it starts: either way it waits for its result.
+  const edit = fileEditOf(invocation);
+  if (edit !== undefined && !draft.pendingEdits.some((entry) => entry.key === key)) draft.pendingEdits = [...draft.pendingEdits, { key, edit }];
   const at = draft.cards.get(key);
   const existing = at === undefined ? undefined : draft.items[at];
   if (at !== undefined && existing !== undefined && existing.kind === 'Tool') {
@@ -563,8 +566,6 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
     }
     case 'tool_call': {
       card(draft, seq, event.ref, event.invocation, 'Running');
-      const edit = fileEditOf(event.invocation);
-      if (edit !== undefined) draft.pendingEdits = [...draft.pendingEdits, { key: callKey(event.ref), edit }];
       if (event.invocation.kind === 'Todo') draft.todo = event.invocation.items;
       if (event.invocation.kind === 'Judge') {
         draft.judgments.push({ key: callKey(event.ref), effect: event.effect, name: event.invocation.name, criterion: event.invocation.criterion, verdict: '', status: 'Running' });
