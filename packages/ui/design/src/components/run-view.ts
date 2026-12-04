@@ -177,9 +177,10 @@ export function panelBar(groups: readonly PanelGroup[], tools: readonly HTMLElem
     { class: 'fwa-panel-bar' },
     ...groups.map((group) => {
       const name = el('span', { class: 'fwa-panel-group-name' }, group.name);
-      // The pointer shows the tip; a screen reader hears it with the group's tabs, which it describes.
+      // The pointer on the name, or the keyboard on the group's tabs, shows the tip; a screen reader hears
+      // it with the tabs, which it describes. The name is not a tab stop: Tab goes from group to group.
       if (group.tip !== undefined) {
-        const tip = tooltip(name, group.tip, { role: 'description' });
+        const tip = tooltip(name, group.tip, { role: 'description', focus: group.tabs });
         group.tabs.setAttribute('aria-describedby', tip.element.id);
       }
       return el('div', { class: 'fwa-panel-group' }, name, group.tabs, ...(group.tools ?? []));
