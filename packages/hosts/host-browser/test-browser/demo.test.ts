@@ -169,8 +169,10 @@ test('32.4, 32.2, UI3: on a phone 390 pixels wide, after a turn of the demo agen
   const done = page.locator('#items', { hasText: DEMO_DONE });
   await done.waitFor({ timeout: 180_000 });
   await page.locator('#working').waitFor({ state: 'hidden', timeout: 60_000 });
-  const spoken = await page.evaluate(() => (globalThis as unknown as Listened).fwaSaid);
   const ended = (await page.locator('#items .stopped').last().innerText()).trim();
+  // The announcer empties its region and says the words a moment later, so that the same words are read again: wait for them.
+  await page.waitForFunction((end) => (globalThis as unknown as Listened).fwaSaid.at(-1) === end, ended, { timeout: 10_000 }).catch(() => undefined);
+  const spoken = await page.evaluate(() => (globalThis as unknown as Listened).fwaSaid);
   assert.deepEqual(spoken, ['Message sent', 'Working', ended], 'the message sent, the start of the turn and its end, and none of the replies as they came');
   assert.equal(await page.isVisible('#chat-scroll'), true);
   for (const part of ['#centre', '#chat-scroll']) {
