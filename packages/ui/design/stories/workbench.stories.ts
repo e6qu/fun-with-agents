@@ -72,7 +72,7 @@ export const SideBars: StoryObj = {
       label: 'Agents',
       onActivate: (id) => { status.textContent = `Opened ${id}`; },
       onToggle: () => {},
-      decorate: (item, row, node) => card.attach(row, () => ({ title: node.label, badge: { text: node.description ?? '', tone: node.state === 'run' ? 'running' : 'neutral' }, facts: [['Role', 'coder'], ['Model', 'sonnet'], ['Tokens', '12,400']] }), item),
+      decorate: (item, row, node) => card.attach(row, () => ({ title: node.label, badge: { text: node.description ?? '', tone: node.state === 'run' ? 'running' : 'neutral' }, facts: [['Role', 'coder'], ['Tokens', '12,400']] }), item),
     });
     tree.update(AGENTS);
     const changes = collapsibleSection({ title: 'Changes' });
