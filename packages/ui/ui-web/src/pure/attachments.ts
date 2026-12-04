@@ -28,12 +28,9 @@ export function acceptedTypes(limits: ImageLimits): string {
   return limits.mediaTypes.join(',');
 }
 
-/** The limits in words, for the help under the control. */
+/** The limits, short, for the Attach tooltip: "up to 8, 4.8 MB each". */
 export function describeImageLimits(limits: ImageLimits): string {
-  const names = limits.mediaTypes.map((type) => TYPE_NAMES[type]);
-  const types = names.length === 1 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names.at(-1) ?? ''}`;
-  const count = limits.maxPerMessage === 1 ? 'One image' : `Up to ${limits.maxPerMessage} images`;
-  return `${count} a message: ${types}, ${describeSize(limits.maxBytes)} or less each. Images can also be pasted into the message.`;
+  return `up to ${limits.maxPerMessage}, ${describeSize(limits.maxBytes)} each`;
 }
 
 /**
@@ -41,8 +38,8 @@ export function describeImageLimits(limits: ImageLimits): string {
  * one more than a message may carry, or one too large, is refused at once.
  */
 export function refusedBeforeReading(name: string, size: number, limits: ImageLimits, waiting: number): Result<null, string> {
-  if (waiting >= limits.maxPerMessage) return err(`${name} was not attached: a message may carry at most ${limits.maxPerMessage} ${limits.maxPerMessage === 1 ? 'image' : 'images'}.`);
-  if (size > limits.maxBytes) return err(`${name} was not attached: it is ${describeSize(size)}, and an image may be ${describeSize(limits.maxBytes)} at most.`);
+  if (waiting >= limits.maxPerMessage) return err(`Max ${limits.maxPerMessage} ${limits.maxPerMessage === 1 ? 'image' : 'images'}`);
+  if (size > limits.maxBytes) return err(`${name}: ${describeSize(size)}, max ${describeSize(limits.maxBytes)}`);
   return ok(null);
 }
 
@@ -50,8 +47,8 @@ export function refusedBeforeReading(name: string, size: number, limits: ImageLi
 export function attachment(id: number, name: string, bytes: Uint8Array, limits: ImageLimits): Result<Attachment, string> {
   const checked = checkImage(bytes, limits);
   if (!checked.ok) {
-    const reason = checked.error.kind === 'TypeNotAccepted' ? `${TYPE_NAMES[checked.error.mediaType]} images are not accepted here` : describeImageRefusal(checked.error);
-    return err(`${name} was not attached: ${reason}.`);
+    const reason = checked.error.kind === 'TypeNotAccepted' ? `${TYPE_NAMES[checked.error.mediaType]} not accepted` : describeImageRefusal(checked.error);
+    return err(`${name}: ${reason}`);
   }
   return ok({ id, name, mediaType: checked.value, bytes });
 }

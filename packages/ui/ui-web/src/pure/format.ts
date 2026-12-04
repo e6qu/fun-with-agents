@@ -49,9 +49,18 @@ export function formatShare(used: number, limit: number): string {
   return `${Math.round(share)}%`;
 }
 
-/** "1,370 of 20,000,000 tokens (under 1%)". */
-export function formatUsage(used: number, limit: number, unit: string): string {
-  return `${formatCount(used)} of ${formatCount(limit)} ${unit} (${formatShare(used, limit)})`;
+/** A count in a compact place: 950, 182k, 1.2M, 20M. */
+export function formatCompact(value: number): string {
+  const size = Math.abs(value);
+  if (size < 1000) return formatCount(value);
+  const [divisor, unit] = size < 1_000_000 ? [1000, 'k'] : size < 1_000_000_000 ? [1_000_000, 'M'] : [1_000_000_000, 'B'];
+  const scaled = value / divisor;
+  return `${Math.abs(scaled) < 10 && Math.round(scaled) !== scaled ? formatDecimal(Math.round(scaled * 10) / 10, 1) : formatCount(Math.round(scaled))}${unit}`;
+}
+
+/** "1,370 / 20M": what is used, then the limit, compact. */
+export function formatUsage(used: number, limit: number): string {
+  return `${formatCount(used)} / ${formatCompact(limit)}`;
 }
 
 /** How many times something happened, in words: once, twice, three times, 12 times. */
@@ -112,9 +121,9 @@ export function metaLine(parts: readonly string[]): string {
   return parts.filter((part) => part !== '').join(' · ');
 }
 
-/** What the tokens of a conversation came to: "1,370 tokens in, 90 out", with what the cache gave only when it gave any. */
+/** What the tokens of a conversation came to: "1,370 in · 90 out", with what the cache gave only when it gave any. */
 export function describeTokens(tokens: { readonly input: number; readonly output: number; readonly cacheRead: number }): string {
   if (tokens.input + tokens.output === 0) return '';
-  const cache = tokens.cacheRead > 0 ? ` (${formatCount(tokens.cacheRead)} from the cache)` : '';
-  return `${formatCount(tokens.input)} tokens in${cache}, ${formatCount(tokens.output)} out`;
+  const cache = tokens.cacheRead > 0 ? ` (${formatCount(tokens.cacheRead)} cached)` : '';
+  return `${formatCount(tokens.input)} in${cache} · ${formatCount(tokens.output)} out`;
 }
