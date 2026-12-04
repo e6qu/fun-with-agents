@@ -57,7 +57,7 @@ export const Terminal: StoryObj = {
       [
         { key: '1', prompt: '$ ', source: 'mkdir -p src && echo written', output: 'written\n', end: 'exit 0', tone: 'success' },
         { key: '2', prompt: '$ ', source: 'cat src/missing.txt', output: 'cat: src/missing.txt: No such file or directory\nexit code 1\n', end: 'failed', tone: 'danger' },
-        { key: '3', prompt: 'python> ', source: 'print(sum(range(10)))', note: '(from code)', output: '45\n', end: 'outcome unknown', tone: 'warning' },
+        { key: '3', prompt: 'python> ', source: 'print(sum(range(10)))', note: 'code', output: '45\n', end: 'outcome unknown', tone: 'warning' },
       ],
       'Nothing has run yet.',
     );
@@ -68,14 +68,14 @@ export const Terminal: StoryObj = {
 export const Dialog: StoryObj = {
   render: () => {
     const said = el('p', { role: 'status' }, '');
-    const open = button('Forget stored keys…', {
+    const open = button('Rewind…', {
       onClick: () => {
         void openDialog({
-          title: 'Forget the stored keys?',
-          body: [el('p', {}, 'The agent is started again and asks for them.')],
+          title: 'Rewind to turn 1?',
+          body: [el('p', {}, 'Undoes turns 1–2.')],
           actions: [
-            { label: 'Keep them', value: 'keep' },
-            { label: 'Forget them', value: 'forget', variant: 'danger' },
+            { label: 'Cancel', value: 'cancel' },
+            { label: 'Rewind', value: 'rewind', variant: 'danger' },
           ],
         }).then((value) => {
           said.textContent = value === undefined ? 'Closed without a choice.' : `Chose: ${value}.`;

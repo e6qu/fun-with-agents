@@ -2,7 +2,7 @@
 // form field.
 
 import { rovingIndex } from '../pure/keys.ts';
-import { el, uid } from '../dom/dom.ts';
+import { el, uid, visuallyHidden } from '../dom/dom.ts';
 import type { Child } from '../dom/dom.ts';
 
 // --- the split pane ----------------------------------------------------------------------------------------
@@ -159,6 +159,8 @@ export interface Column {
   readonly key: string;
   readonly label: string;
   readonly numeric?: boolean;
+  /** The header is read and not shown, for a column whose cells say what they are, such as a bar. */
+  readonly hideLabel?: boolean;
 }
 
 export interface Row {
@@ -174,7 +176,7 @@ export function dataTable(caption: string, columns: readonly Column[], rows: rea
     'table',
     { class: 'fwa-table' },
     el('caption', options.captionHidden === true ? { class: 'fwa-visually-hidden' } : {}, caption),
-    el('thead', {}, el('tr', {}, ...columns.map((column) => el('th', { scope: 'col', class: column.numeric === true ? 'fwa-numeric' : '' }, column.label)))),
+    el('thead', {}, el('tr', {}, ...columns.map((column) => el('th', { scope: 'col', class: column.numeric === true ? 'fwa-numeric' : '' }, column.hideLabel === true ? visuallyHidden(column.label) : column.label)))),
   );
   const body = el('tbody');
   for (const row of rows) {

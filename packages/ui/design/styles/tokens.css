@@ -19,6 +19,9 @@
   --color-surface-raised: light-dark(#ffffff, #23272e);
   --color-selected: light-dark(#e6edfb, #1e2a45);
   --color-hover: light-dark(#eceef1, #2a2e35);
+  /* The workbench: the ground between its islands (the top bar, the strip, the status bar, the gaps), and the islands. */
+  --color-chrome: light-dark(#e9e9e4, #0b0d10);
+  --color-island: var(--color-surface);
 
   /* Text */
   --color-text: light-dark(#1d1f23, #e7e7e3);
@@ -118,6 +121,16 @@
   --scrim: light-dark(rgb(20 22 26 / 0.45), rgb(0 0 0 / 0.6));
 
   /* Motion: none at all when the reader asks for less (below). */
+  /* The workbench's grid: thin fixed bars, and the rest for work. */
+  --line-row: 1.75rem;
+  --gap-island: 6px;
+  --w-strip: 44px;
+  --w-left: 16rem;
+  --w-right: 18rem;
+  --h-top: 40px;
+  --h-status: 26px;
+  --h-panel: 17rem;
+
   --motion-fast: 120ms;
   --motion-normal: 200ms;
   --motion-ease: cubic-bezier(0.2, 0, 0, 1);

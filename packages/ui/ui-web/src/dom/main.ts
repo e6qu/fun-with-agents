@@ -55,7 +55,7 @@ function refused(detail: string): void {
   sessionStorage.removeItem(TOKEN_KEY);
   // The server's own words are added only when they say more than the sentence does.
   const more = /refused that token/i.test(detail) ? '' : ` (${detail})`;
-  showGate(`That token was not accepted${more}. Check the variable fwa serve named when it started.`, true);
+  showGate(`Wrong token${more}. Paste the one fwa serve printed.`, true);
 }
 
 const CHANNEL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/v${client.CLIENT_PROTOCOL_VERSION}/channel`;
@@ -88,10 +88,10 @@ async function begin(token: string, waitMs: number): Promise<void> {
     if (cause instanceof ApiError && cause.refusal === 'Unauthorized') return;
     if (cause instanceof ApiError) {
       // The server answered, and what it said will not change by asking again.
-      showGate(`The session cannot be opened: ${message(cause)}`, false);
+      showGate(`Couldn't open session: ${message(cause)}`, false);
       return;
     }
-    showGate(`Cannot reach the server. Trying again in ${Math.round(waitMs / 1000)} s.`, false);
+    showGate(`Reconnecting in ${Math.round(waitMs / 1000)} s`, false);
     setTimeout(() => {
       if (mine === attempt) void begin(token, Math.min(waitMs * 2, MOST_RETRY_MS));
     }, waitMs);

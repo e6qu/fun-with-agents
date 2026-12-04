@@ -63,8 +63,8 @@ New chunks written for a one-line edit in mid-file:
 |---|---|
 | The command line `fwa` (`host-node/src/cli/cli.ts`, `fwa help`) | `run`, `chat`, `log`, `record`, `records`, `decisions`, `serve`, `relay`, `sandbox`, `import`, `diff`, `export`, `turns`, `rewind`, `policy`, `logs`, `traces`, `metrics`, `sessions`, `rpc`, `acp`, `mcp serve`, `egress serve` |
 | Server mode and the web client (21.4): client protocol v3 over HTTP and a WebSocket at `/v3/channel`. Node and Deno | At most sixteen connections wait for their token; one more is closed with 1013. The views of 32.3 are as DESIGN 32.3 "As built" says |
-| The user's terminals (32.5, D58): tabs in the Terminal view running the sandbox's shell, `userShell` required. Node, Deno and Chromium | `evals/test/server-terminal.test.ts` (Node and Deno): a run, the refusal, the program limits, Ctrl+C, the log after a restart, and the agent's write refused after the user changed the file (PJ5). `host-node/test/realm-kill.test.ts`, `codec/test/terminal.test.ts`, `ui-web/test/terminals.test.ts`. In Chromium, `evals/test-browser/web-client-terminals.test.ts` and `host-browser/test-browser/demo-terminals.test.ts`; axe, the keyboard and the announcements in `test-a11y/web-client-terminals.test.ts` and `host-browser/test-a11y/demo-terminals.test.ts` |
-| The design system (32.1, 32.2, UI1 to UI3, D57) | Notice, empty state, tool card, chat items and the token scales each have a story. `pnpm run test:a11y` runs axe-core on every story and view in both schemes, at 1280 and 320 pixels with a tooltip, the phone's panel, dialogs and each tab open; keyboard tests; and scripted checks of target size, the focus ring's contrast, text spacing and text at 200%, in Chromium (CI `a11y`). No screen reader or real phone was used |
+| The user's shells (32.5, D58, D59): a tab group of the bottom panel, beside the agent's runs, running the sandbox's shell, `userShell` required. Node, Deno and Chromium | `evals/test/server-terminal.test.ts` (Node and Deno): a run, the refusal, the program limits, Ctrl+C, the log after a restart, and the agent's write refused after the user changed the file (PJ5). `host-node/test/realm-kill.test.ts`, `codec/test/terminal.test.ts`, `ui-web/test/terminals.test.ts`. In Chromium, `evals/test-browser/web-client-terminals.test.ts` and `host-browser/test-browser/demo-terminals.test.ts`; axe, the keyboard and the announcements in `test-a11y/web-client-terminals.test.ts` and `host-browser/test-a11y/demo-terminals.test.ts` |
+| The design system and the workbench (32.1, 32.2, UI1 to UI3, D57, D59) | Notice, empty state, tool line, chat items, the workbench's parts (strip, side bar, sections, status bar, menu button, popover, hover card, panel bar, run and shell views) and the token scales each have a story. `pnpm run test:a11y` runs axe-core on every story and view in both schemes, at 1280 and 320 pixels with a tooltip, the hover card, the usage popover, the phone's surfaces, dialogs and each tab open; keyboard tests; and scripted checks of target size, the focus ring's contrast, text spacing and text at 200%, in Chromium (CI `a11y`). No screen reader or real phone was used |
 | The site (32.4): `pnpm run storybook:build`, `demo:build`, `site:build` write `build/site` | `site/test/site.test.ts` checks every link and anchor, and every relative link in the repository's Markdown; `test-a11y/site.test.ts` runs axe at two widths and crosses the pages by keyboard. `pages.yml` deploys from `main` |
 | The demo (32.4) at `/demo`: the browser host as static files (`host-browser/src/node/static-build.ts`), a scripted demo agent or Claude or OpenAI with the visitor's key | `test-browser/demo.test.ts` serves it under `/fun-with-agents/demo/` with no header: scripted and keyed turns against a stand-in `api.anthropic.com`, a reload, the `anthropic-workspace-id` header, a clear, and a turn at 390 pixels. `test-a11y/demo.test.ts` checks the chooser (its top in reach at 1440 and 390 pixels), the buttons and the dialog ([departures](#browser-host)) |
 | `fwa mcp serve --config --role --dir [--project <dir>]` (29.3, I3): one role's tools over MCP on stdio, revision 2026-07-28 and the `initialize` of the three before it. Node | `test-node/cli-mcp.test.ts` (with containment), `test/mcp-stdio-server.test.ts` (Node and Deno), `ext/test/mcp.test.ts`. Works in a named sandbox |
@@ -311,7 +311,26 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
 
 ### Server, client protocol and web client
 
-- **The Terminal view has the agent's runs and the user's terminals (32.5, D58).** A user's command
+- **The web client is one workbench (D59)**, built to the redesign spec, with these departures:
+  - Shells are the session's, so a shell's prompt names main's tree, also from a child's chat.
+  - A failed shell line says "exit N", not "N failed": test output is not parsed. Several reads
+    are a line each, not "Read 3 files".
+  - Runs follow the open agent only: following every agent's log at once would multiply reads.
+    A run's head is "#n" and its end, with no times, which the log does not keep.
+  - The hover card has no time, and a tree row shows the role only, not time or +N −M: neither
+    is in the agent graph the tree is drawn from.
+  - The context ring measures against the agent's token limit, the only limit the page has.
+  - The composer's delivery button is named "Delivery: After step", which starts with the words
+    it shows (WCAG 2.5.3). Images go to main only, as `SendTo` carries text.
+  - Stop all stops main's turn; children stop from their row. A turn's diff opens as a diff tab
+    "turn N". The session's log is a "Session log" button under the agents tree, also in
+    Jump to and the phone's More. Centre tabs reset when another agent opens. Text wraps
+    rather than being cut with an ellipsis, but for a tool line's object, which keeps the
+    line to one row: its title holds it whole, and opening the line shows it wrapped.
+  - The breadcrumb starts at the root agent, with no crumb for the session: the session info
+    the page reads has no session name. Changes show the chat's diffs when the layer has none yet, as mid-turn.
+  - The browser host's "Forget keys" is a Keys menu (`#host-menu`) in the top bar's host slot.
+- **The bottom panel has the agent's runs and the user's shells (32.5, D58).** A user's command
   is no message to the agent: the core's messages (8.2) stay closed and A2 holds. The runs are in a
   log of their own, `terminals`, read by no model and no `self` tool.
 - **A terminal's output appears when its command ends**, as the agent's runs do; nothing streams.
@@ -323,18 +342,18 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
   for the agent's kills, which leave such a program to its hard limit as before. The next program
   starts a new realm. `host-node/test/realm-kill.test.ts` checks both modes, and that the agent is
   then held to its paths and protected files as before.
-- **The terminals' view is loaded on first use** in the page
-  (`ui-web/src/dom/views/user-terminals.ts`), so the page's first load does not grow. The session
+- **The panel is part of the page's first load** (`ui-web/src/dom/panel.ts`); it reads the shells the
+  first time it opens. Logs, Traces and Metrics are still loaded on first use. The session
   imports its terminals' module as any other and makes them on first use (`Session.terminals()`):
   in the agent's one-file Worker script a later `import()` kept nothing out and cost more heap.
 - **Hosts.** The Node and Deno servers, the browser host and the demo serve the terminals over the
   same calls and token as every other. Cloudflare answers the `Terminal` call on its socket as any
   call, but serves no web client, and no test runs a terminal there. wasmtime serves no client.
-  With `"userShell": "off"` the session answers with the reason, and "New terminal" is disabled
-  with it beside the button.
+  With `"userShell": "off"` the session answers with the reason, and the panel says it
+  when a shell is asked for.
 - **A run's output appears when the run ends**; nothing streams. The log records whether a run
   exited 0; any other ending is the first line of the output as the model saw it, shown as recorded.
-- **The file tree is read, not followed**: when the tab opens and on Refresh, a directory at a time,
+- **The file tree is read, not followed**: when the Files bar opens and on Refresh, a directory at a time,
   waiting behind a running program. Reads are not policy-checked or logged: the token's holder is
   the session's user. `/self`, `/tools` and `/memory` are listed.
 - **Client protocol v3, routes under `/v3/`**; an earlier client gets 404.
@@ -809,18 +828,18 @@ four-core machine. No budget is exceeded.
   so the store is never behind the log (K1). A session continues only when its `localStorage`
   record, the workspace and the log are all there; otherwise all is deleted, with the reason. Past
   `--stored-workspace-bytes` (64 MiB for the site) or a refusal to store, the session goes on in
-  memory until a reload, and the header says so. A hard kill of the realm ends the session in that
+  memory until a reload, and a toast says so. A hard kill of the realm ends the session in that
   tab.
-- **In the demo, Ctrl+C in a terminal can end the session in that tab.** A command still running
+- **In the demo, Ctrl+C in a shell can end the session in that tab.** A command still running
   after `processKillGraceMs` is stopped by ending the realm (32.5), and the demo's realm holds the
-  workspace in memory and is started once per page. The run says "stopped (Ctrl+C)"; every command
+  workspace in memory and is started once per page. The run says "stopped"; every command
   after it, the user's or the agent's, ends with the reason ("no realm is started again"). A reload
-  continues from the workspace stored after the last commit, with each terminal's history
+  continues from the workspace stored after the last commit, with each shell's history
   (`test-browser/demo-terminals.test.ts`).
-- **At 320 pixels the web client's layout leaves a view a short strip** under the composer, which
-  covers it; the terminal tabs pass axe there, but their buttons are pressed from the keyboard in
-  `test-a11y/demo-terminals.test.ts`. The layout is the web client's, not the terminals'.
-- **"Clear stored data" removes only the demo's entries**, since Pages shares the origin: the
+- **At 320 pixels the panel is the phone's Terminal surface**: Ctrl+` and every way of opening the
+  panel show it, and closing the panel goes back to the surface before; axe and the keyboard in
+  `test-a11y/demo-terminals.test.ts`.
+- **"Clear data" removes only the demo's entries**, since Pages shares the origin: the
   `fwa-demo` database, `fwa-demo.*` keys, `fwa-agent/`, the two key files, and `fwa-secrets/` if
   then empty. `fwa.theme` stays. The button is shown only while one of them holds something.
 - **The page ends the agent's Worker only after it answers `Close`** (or after 5 s). Each try at
@@ -829,6 +848,16 @@ four-core machine. No budget is exceeded.
   which clear a session the demo had just continued. A reload or a closed tab can still leave one.
 - **The demo's key**: the `Secrets` message says `Memory` or `Device`; the served host always says
   `Device`.
+- **The demo's chooser is two choices and Start** (redesign spec 10.3): "Scripted demo" and "Your
+  API key". The key's fields show only for the second; where the key goes is in the info button's
+  tooltip, and the workspace ID and "About the demo" are closed `<details>`. "Clear data" is one
+  button, in the card's footer, then in the session's top bar (`#app > header`, before the theme
+  button) beside a "Scripted" badge. Storage warnings are toasts. Words at 1440 by 900, by the
+  audit's count: chooser 118 to 33, key entry 240 to 45, the Clear dialog's own 71 to 12.
+- **The site's home page leads with "Try the demo"** and shows one screenshot,
+  `site/content/screenshot.png`, a stand-in from the redesign's mockup until the build takes one of
+  the web client. Each card is one sentence; the nav says "GitHub"; a diagram's text is under
+  "Source".
 - **The demo's realm is not a secure context**, so Pyodide's files are checked with the core's
   SHA-256, not Web Crypto.
 - **The demo's scripted agent** is `scriptedProvider` from `@fwa/evals` with a six-step script
@@ -1129,9 +1158,9 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
   `/fun-with-agents/demo/` with no header.
 - The demo against the real vendors; the OpenAI mode has no test.
 - The demo's origin, `e6qu.github.io`, is shared by every Pages site of the account, so their
-  scripts can read a remembered key, the log and the workspace; the page says so, untested beyond
-  its text.
-- The workspace limit reached, or a browser refusing IndexedDB; the header's message is untested.
+  scripts can read a remembered key, the log and the workspace; the key's tooltip says only to use a
+  key with a low spending limit.
+- The workspace limit reached, or a browser refusing IndexedDB; the toast is untested.
   That Anthropic reads `anthropic-workspace-id` was taken from the brief.
 
 ### The views of 32.3

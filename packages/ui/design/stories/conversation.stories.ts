@@ -1,8 +1,8 @@
-// A conversation and what a view says about itself: messages, tool cards, the
+// A conversation and what a view says about itself: messages, tool lines, the
 // turn divider, notices and the empty state.
 
 import type { Meta, StoryObj } from '@storybook/html-vite';
-import { chatMessage, codeBlock, el, emptyState, notice, toolCard, turnDivider } from '../src/index.ts';
+import { chatMessage, codeBlock, el, emptyState, iconButton, notice, toolGroup, toolLine, turnDivider } from '../src/index.ts';
 
 const meta: Meta = { title: 'Conversation' };
 export default meta;
@@ -18,12 +18,12 @@ export const Notice: StoryObj = {
     return el(
       'div',
       { class: 'story-stack' },
-      notice('Connection lost. Reconnecting…', { tone: 'info' }),
-      notice('Stopped: the token limit was reached. Raise the limit in the session settings to go on.', { tone: 'warning' }),
-      notice('The model provider refused the request: the key was not accepted.', {
+      notice('Reconnecting…', { tone: 'info' }),
+      notice('Token limit reached. Raise it in settings.', { tone: 'warning' }),
+      notice('Key rejected', {
         tone: 'error',
         more: { summary: 'Details', text: 'HTTP 401 from the provider: invalid x-api-key.' },
-        action: { label: 'Send again', onClick: () => { status.textContent = 'The message is back in the composer.'; } },
+        action: { label: 'Retry', onClick: () => { status.textContent = 'Retried'; } },
       }),
       status,
     );
@@ -47,16 +47,24 @@ export const EmptyState: StoryObj = {
   },
 };
 
-export const ToolCard: StoryObj = {
-  render: () =>
-    el(
+/** Tool calls, one line each on a rail: a click opens what the call gave; ↗ and +N −M open its run and diff. */
+export const ToolLines: StoryObj = {
+  render: () => {
+    const status = el('p', { role: 'status', class: 'story-said' });
+    const noop = (): void => {};
+    return el(
       'div',
       { class: 'story-conversation' },
-      toolCard({ title: 'Read src/add.ts', subject: 'src/add.ts', status: { text: 'Succeeded', tone: 'neutral' }, origin: 'model', open: false, body: [codeBlock('export function add(a: number, b: number): number {\n  return a + b;\n}\n', 'Contents of src/add.ts')] }),
-      toolCard({ title: 'Run python main.py', subject: 'python main.py', status: { text: 'Running', tone: 'running' }, origin: 'code', open: false, body: [el('p', { class: 'fwa-card-note' }, 'Started by a program the model ran.')] }),
-      toolCard({ title: 'Keep a snapshot of the workspace', subject: '', status: { text: 'Succeeded', tone: 'neutral' }, origin: 'system', open: false, body: [el('p', { class: 'fwa-card-note' }, 'Kept before turn 2, so that a rewind can go back to it.')] }),
-      toolCard({ title: 'Run cat src/missing.txt', subject: 'cat src/missing.txt', status: { text: 'Failed', tone: 'danger' }, origin: 'model', open: true, body: [codeBlock('cat: src/missing.txt: No such file or directory\nexit code 1\n', 'Output of cat src/missing.txt')] }),
-    ),
+      toolGroup([
+        toolLine({ verb: 'Read', object: 'src/add.ts', result: { tone: 'ok', text: '' }, expanded: false, onToggle: noop, body: () => [codeBlock('export function add(a: number, b: number): number {\n  return a + b;\n}\n', 'src/add.ts')] }),
+        toolLine({ verb: 'Edit', object: 'src/add.ts', diff: { added: 12, removed: 3, label: 'diff of src/add.ts', onOpen: () => { status.textContent = 'Opened diff'; } }, expanded: false, onToggle: noop, body: () => [] }),
+        toolLine({ verb: '$', object: 'npm test', result: { tone: 'fail', text: '1 failed' }, meta: ['4.2s'], run: { label: 'Open run: npm test', onOpen: () => { status.textContent = 'Opened run'; } }, expanded: true, onToggle: noop, body: () => [codeBlock('✗ retries on 503\n21 passed, 1 failed\n', 'Output: npm test')] }),
+        toolLine({ verb: '$', object: 'python main.py', origin: 'code', result: { tone: 'run', text: '7/20' }, run: { label: 'Open run: python main.py', onOpen: noop }, expanded: false, onToggle: noop, body: () => [] }),
+        toolLine({ verb: 'Delegate →', agent: { name: 'docs', onOpen: () => { status.textContent = 'Opened docs'; } }, result: { tone: 'ok', text: '' }, expanded: false, onToggle: noop, body: () => [el('p', {}, 'Update the README.')] }),
+      ]),
+      status,
+    );
+  },
 };
 
 export const ChatItems: StoryObj = {
@@ -74,10 +82,10 @@ export const ChatItems: StoryObj = {
     return el(
       'div',
       { class: 'story-conversation' },
-      turnDivider('Turn 1 · snapshot kept'),
+      turnDivider('Turn 1', {}, [iconButton('diff', 'Diff of turn 1'), iconButton('rewind', 'Rewind to turn 1…')]),
       chatMessage('user', [el('div', { class: 'fwa-prose' }, el('p', {}, 'Fix add.ts so that it adds, and run the tests.'))]),
       chatMessage('agent', [answer]),
-      el('p', { class: 'fwa-divider' }, el('span', { class: 'fwa-divider-text' }, 'Completed.')),
+      el('p', { class: 'fwa-divider' }, el('span', { class: 'fwa-divider-text' }, 'Done')),
     );
   },
 };

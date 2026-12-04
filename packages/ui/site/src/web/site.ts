@@ -108,7 +108,8 @@ async function drawDiagrams(renderer: Renderer, figures: readonly Element[]): Pr
       target.innerHTML = svg;
       target.setAttribute('data-diagram-status', 'drawn');
     } catch (error) {
-      target.textContent = `This diagram could not be drawn: ${error instanceof Error ? error.message : String(error)}. Its text is below.`;
+      // The reason goes to the console; the reader has the source below.
+      target.textContent = "Couldn't draw the diagram";
       target.setAttribute('data-diagram-status', 'failed');
       console.error(error);
     }
@@ -125,7 +126,7 @@ function startDiagrams(): void {
     for (const figure of figures) {
       const target = figure.querySelector('.site-diagram-drawing');
       if (target !== null) {
-        target.textContent = 'The diagrams could not be drawn: their renderer did not load. Their text is below.';
+        target.textContent = "Couldn't draw the diagram";
         target.setAttribute('data-diagram-status', 'failed');
       }
     }

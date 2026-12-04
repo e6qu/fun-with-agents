@@ -6,7 +6,7 @@
 // page's head (`THEME_BOOT_SCRIPT`) applies it before the first paint.
 
 import { THEME_KEY } from '../pure/boot.ts';
-import { isThemeChoice, nextTheme, themeButtonLabel } from '../pure/theme-cycle.ts';
+import { isThemeChoice, nextTheme, themeButtonLabel, themeWord } from '../pure/theme-cycle.ts';
 import type { ThemeChoice } from '../pure/theme-cycle.ts';
 import { button, makeIconButton } from '../components/button.ts';
 import type { IconName } from '../components/icons.ts';
@@ -85,8 +85,8 @@ function announce(text: string): void {
 /**
  * The theme button (DESIGN 32.1): one button that shows the icon of the
  * choice in force and, pressed, moves to the next choice: system, light, dark,
- * and system again. Its name and its tooltip say the choice and what a press
- * does, and the change is said politely. Every theme button on the page shows
+ * and system again. Its name and its tooltip say the choice, and the change
+ * is said politely. Every theme button on the page shows
  * the same choice.
  */
 export function themeButton(): HTMLButtonElement {
@@ -103,7 +103,7 @@ export function themeButton(): HTMLButtonElement {
   made.addEventListener('click', () => {
     const next = nextTheme(currentTheme());
     setTheme(next);
-    announce(`Theme: ${next}.`);
+    announce(`Theme: ${themeWord(next)}`);
   });
   document.addEventListener(THEME_EVENT, show);
   show();

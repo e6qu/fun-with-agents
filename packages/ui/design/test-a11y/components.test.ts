@@ -20,7 +20,7 @@ import { describe, violations } from './support/axe.ts';
 const PACKAGE = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** One story per component (DESIGN 32.1), by the name of its export. */
-const EXPECTED = ['Badges', 'Breadcrumbs', 'Buttons', 'ChatItems', 'Code', 'Colours', 'Combobox', 'Dialog', 'Diff', 'EmptyState', 'Fields', 'Graph', 'Icons', 'Meters', 'MetricTable', 'Notice', 'SkipLink', 'SplitPanes', 'Table', 'Tabs', 'Terminal', 'ThemeButton', 'Toasts', 'Tokens', 'ToolCard', 'Toolbar', 'Tooltip', 'Tree', 'UserTerminal', 'Waterfall'];
+const EXPECTED = ['ActivityStrip', 'Badges', 'Breadcrumbs', 'Buttons', 'CentreTabs', 'ChatItems', 'Code', 'Colours', 'Combobox', 'DeliveryMenu', 'Dialog', 'Diff', 'EmptyState', 'Fields', 'Graph', 'Icons', 'Meters', 'MetricTable', 'Notice', 'SideBars', 'SkipLink', 'SplitPanes', 'StateDots', 'StatusBar', 'Table', 'Tabs', 'Terminal', 'TerminalPanel', 'ThemeButton', 'Toasts', 'Tokens', 'ToolLines', 'Toolbar', 'Tooltip', 'Tree', 'Waterfall'];
 
 interface StoryModule {
   readonly default: { readonly title: string };
@@ -169,7 +169,7 @@ test('UI3: the skip link is the first stop and moves the focus to the main conte
   const page = await storyPage();
   await show(page, 'SkipLink');
   await page.keyboard.press('Tab');
-  assert.equal((await focused(page)).text, 'Skip to the main content');
+  assert.equal((await focused(page)).text, 'Skip to content');
   const box = await page.locator('.fwa-skip-link').boundingBox();
   assert.ok(box !== null && box.y >= 0, 'the link is on the screen while it has the focus');
   await page.keyboard.press('Enter');
@@ -262,12 +262,12 @@ test('UI3: Escape closes the dialog and the focus returns to the button that ope
   assert.ok(await page.evaluate(() => document.querySelector('dialog[open]')?.contains(document.activeElement) === true), 'the focus is in the dialog');
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('dialog[open]').count(), 0);
-  assert.equal((await focused(page)).text, 'Forget stored keys…', 'the focus is back on the opener');
+  assert.equal((await focused(page)).text, 'Rewind…', 'the focus is back on the opener');
   await statusIs(page, 'Closed without a choice.');
   await page.keyboard.press('Enter');
-  await page.click('dialog[open] button >> text=Forget them');
-  await statusIs(page, 'Chose: forget.');
-  assert.equal((await focused(page)).text, 'Forget stored keys…');
+  await page.click('dialog[open] button >> text=Rewind');
+  await statusIs(page, 'Chose: rewind.');
+  assert.equal((await focused(page)).text, 'Rewind…');
   await page.close();
 });
 
@@ -329,9 +329,9 @@ test('32.1, UI3: a notice says its tone in words, opens its details and runs its
   await page.keyboard.press('Enter');
   assert.equal(await page.locator('.fwa-notice-more[open]').count(), 1, 'Enter opens the details');
   await page.keyboard.press('Tab');
-  assert.equal((await focused(page)).text, 'Send again');
+  assert.equal((await focused(page)).text, 'Retry');
   await page.keyboard.press('Enter');
-  await statusIs(page, 'The message is back in the composer.');
+  await statusIs(page, 'Retried');
   await page.close();
 });
 
@@ -367,20 +367,20 @@ test('UI1, 32.1: the theme button cycles system, light, dark and system with Ent
       };
     });
   const light = await background();
-  assert.deepEqual(await state(), { name: 'Theme: system. Switch to light', tip: 'tooltip', icon: 'apple', theme: null });
+  assert.deepEqual(await state(), { name: 'Theme: System', tip: 'tooltip', icon: 'apple', theme: null });
   assert.equal(await themed.getAttribute('aria-label'), null, 'the tooltip names the button, so the name and the tooltip cannot differ');
   await themed.focus();
   await page.keyboard.press('Enter');
-  await said('Theme: light.');
-  assert.deepEqual(await state(), { name: 'Theme: light. Switch to dark', tip: 'tooltip', icon: 'sun', theme: 'light' });
+  await said('Theme: Light');
+  assert.deepEqual(await state(), { name: 'Theme: Light', tip: 'tooltip', icon: 'sun', theme: 'light' });
   await page.keyboard.press('Space');
-  await said('Theme: dark.');
-  assert.deepEqual(await state(), { name: 'Theme: dark. Switch to system', tip: 'tooltip', icon: 'moon', theme: 'dark' });
+  await said('Theme: Dark');
+  assert.deepEqual(await state(), { name: 'Theme: Dark', tip: 'tooltip', icon: 'moon', theme: 'dark' });
   assert.notEqual(await background(), light);
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark');
   assert.equal(await page.evaluate(() => localStorage.getItem('fwa.theme')), 'dark', 'the choice is kept under the same key as before');
   await page.keyboard.press('Enter');
-  await said('Theme: system.');
+  await said('Theme: System');
   assert.equal((await state()).icon, 'apple');
   assert.equal(await background(), light, 'System follows the system again');
   assert.equal(await page.evaluate(() => localStorage.getItem('fwa.theme')), null);
@@ -409,7 +409,9 @@ test('UI3, 32.1: a tooltip shows on keyboard focus and on hover, stays while the
   assert.equal(await open(), false, 'the next stop does not bring it back');
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.hover('.fwa-button--icon >> nth=0');
-  assert.equal(await open(), true, 'a hover shows it');
+  assert.equal(await open(), false, 'a pointer passing over shows nothing yet');
+  await page.waitForFunction(() => document.querySelector('.fwa-tooltip:popover-open') !== null, undefined, { timeout: 2000 });
+  assert.equal(await open(), true, 'a hover that rests shows it');
   await page.hover('.fwa-tooltip:popover-open');
   await page.waitForTimeout(600);
   assert.equal(await open(), true, 'it stays while the pointer is over it');
@@ -467,6 +469,21 @@ test('32.3 UI6: the breadcrumb is a landmark of links, the last marked as the pa
   await page.close();
 });
 
+test('32.3 UI6, 2.4.3: a crumb keeps the focus when the trail is drawn again, so Enter still opens it', async () => {
+  const page = await storyPage();
+  await show(page, 'Breadcrumbs');
+  await page.focus('nav[aria-label="Breadcrumb"] [data-key="crumb:main.w1"]');
+  // Clicked from the script, so the focus does not move to the button.
+  await page.evaluate(() => (document.getElementById('crumbs-deeper') as HTMLButtonElement).click());
+  assert.equal(await page.locator('nav[aria-label="Breadcrumb"] ol > li').count(), 4, 'the trail was drawn again');
+  assert.equal((await focused(page)).key, 'crumb:main.w1');
+  await page.evaluate(() => (document.getElementById('crumbs-deeper') as HTMLButtonElement).click());
+  assert.equal((await focused(page)).key, 'crumb:main.w1', 'a trail that has not changed is left as it is');
+  await page.keyboard.press('Enter');
+  await statusIs(page, 'Opened main.w1.');
+  await page.close();
+});
+
 test('32.3 UI6: the combobox keeps the focus in its field, moves through matches with the arrows, chooses with Enter and closes with Escape', async () => {
   const page = await storyPage();
   await show(page, 'Combobox');
@@ -513,21 +530,25 @@ test('32.3 UI6: the combobox keeps the focus in its field, moves through matches
   await page.close();
 });
 
-test('32.5, UI3: a terminal\'s prompt runs a line with Enter, steps through the history with Up and Down, and Ctrl+C stops a command; its output is not live', async () => {
+test('32.5, UI3: the terminal panel holds Runs and Shells as two tablists; a shell runs a line with Enter, steps through the history with Up and Down, queues a line typed while one runs, and Ctrl+C stops a command; its output is not live', async () => {
   const page = await storyPage();
-  await show(page, 'UserTerminal');
+  await show(page, 'TerminalPanel');
+  assert.equal(await page.locator('section[aria-label="Terminal"] [role="tablist"]').count(), 2, 'Runs and Shells are two tablists in one bar');
   await page.keyboard.press('Tab');
-  assert.equal((await focused(page)).text, 'Agent runs');
-  await page.keyboard.press('ArrowRight');
-  assert.equal((await focused(page)).text, 'Terminal 1');
-  assert.equal(await page.locator('[role="log"][aria-label="Output of Terminal 1"]').getAttribute('aria-live'), 'off', 'the output is summed up by the page, not read out line by line');
-  assert.equal(await page.locator('[role="log"][aria-label="Program runs"]').getAttribute('aria-live'), null, 'the agent\'s runs stay a polite log');
-  const stops: string[] = [];
-  for (let step = 0; step < 6 && (await focused(page)).text !== 'Command for Terminal 1'; step += 1) {
-    await page.keyboard.press('Tab');
-    stops.push((await focused(page)).text);
-  }
-  assert.deepEqual(stops.slice(-3), ['Rename', 'Close terminal', 'Command for Terminal 1'], 'Tab reaches the prompt after the panel\'s buttons');
+  assert.equal((await focused(page)).role, 'tab', 'the Runs group is one tab stop');
+  assert.match((await focused(page)).text, /npm test/);
+  await page.keyboard.press('Tab');
+  assert.match((await focused(page)).text, /sh 1/, 'Tab goes from the Runs group to the Shells group');
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('#story-run-panel').isVisible(), true, 'choosing a run shows it');
+  assert.equal(await page.getAttribute('#story-shell-tab', 'aria-selected'), 'false', 'and deselects the shell in the other group');
+  assert.match((await page.textContent('.fwa-run-which')) ?? '', /^Run 1 of 2 · exit 1$/, 'the header says which run is marked');
+  assert.equal(await page.locator('.fwa-run--marked').count(), 1);
+  assert.equal(await page.locator('[role="log"][aria-label="Output: npm test"]').getAttribute('aria-live'), null, 'the runs stay a polite log');
+  await page.click('#story-shell-tab');
+  assert.equal(await page.locator('[role="log"][aria-label="Output: sh 1"]').getAttribute('aria-live'), 'off', 'the shell\'s output is summed up by the page, not read out line by line');
+  await page.focus('.fwa-terminal-input');
   const line = (): Promise<string> => page.inputValue('.fwa-terminal-input');
   await page.keyboard.press('ArrowUp');
   assert.equal(await line(), 'cd src');
@@ -538,12 +559,89 @@ test('32.5, UI3: a terminal\'s prompt runs a line with Enter, steps through the 
   await page.keyboard.press('Enter');
   await statusIs(page, 'Ran: cd src');
   assert.ok(await page.locator('.fwa-terminal-stop').isVisible(), 'a running command shows Stop');
-  assert.equal((await focused(page)).text, 'Command for Terminal 1', 'the focus stays in the prompt');
+  assert.equal((await focused(page)).text, 'Command: sh 1', 'the focus stays in the prompt');
+  await page.keyboard.type('ls');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('.fwa-shell-line--queued', { hasText: 'queued: ls' }).count(), 1, 'a line typed while one runs is queued, not refused');
   await page.keyboard.press('Control+c');
   await statusIs(page, 'Stopped.');
   assert.ok(!(await page.locator('.fwa-terminal-stop').isVisible()));
   await page.keyboard.type('echo kept');
   await page.keyboard.press('Control+c');
   assert.equal(await line(), '', 'Ctrl+C with nothing running drops the line, as a shell does');
+  await page.close();
+});
+
+test('32.2: the centre tabs close with Delete, keep the chat pinned, and move with the arrows', async () => {
+  const page = await storyPage();
+  await show(page, 'CentreTabs');
+  await page.keyboard.press('Tab');
+  assert.match((await focused(page)).text, /^main/);
+  await page.keyboard.press('Delete');
+  assert.equal(await page.locator('[role="tab"]').count(), 3, 'the pinned chat does not close');
+  await page.keyboard.press('ArrowRight');
+  assert.match((await focused(page)).text, /retry\.ts/);
+  assert.equal(await page.getAttribute('[role="tab"][aria-selected="true"]', 'data-key'), 'diff', 'the arrows choose (automatic activation)');
+  assert.equal(await page.locator('[role="tab"] .fwa-tab-close[aria-hidden="true"]').count(), 2, 'the × is not read; Delete closes');
+  await page.keyboard.press('Delete');
+  await statusIs(page, 'Closed diff');
+  assert.equal(await page.locator('[role="tab"]').count(), 2);
+  assert.match((await focused(page)).text, /^main/, 'the focus goes back to the chat tab');
+  await page.close();
+});
+
+test('32.2: the delivery menu opens with Enter or Down, moves with the arrows, checks one item, and Escape gives the focus back', async () => {
+  const page = await storyPage();
+  await show(page, 'DeliveryMenu');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.getAttribute('.fwa-menu-button', 'aria-haspopup'), 'menu');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.getAttribute('.fwa-menu-button', 'aria-expanded'), 'true');
+  assert.equal((await focused(page)).role, 'menuitemradio');
+  assert.equal((await focused(page)).text, 'After this step', 'it opens on the item checked');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await statusIs(page, 'Delivery: now');
+  assert.equal(await page.getAttribute('[role="menuitemradio"][data-id="now"]', 'aria-checked'), 'true');
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('fwa-menu-button')), true, 'the focus is back on the button');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getAttribute('.fwa-menu-button', 'aria-expanded'), 'false');
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('fwa-menu-button')), true);
+  await page.close();
+});
+
+test('32.2: the usage popover opens from its status-bar item, takes the focus, and Escape closes it and gives the focus back', async () => {
+  const page = await storyPage();
+  await show(page, 'StatusBar');
+  const usage = page.locator('.fwa-statusbar-button', { hasText: '182k tokens' });
+  await usage.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await usage.getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('.fwa-popover').isVisible(), true);
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('fwa-popover')), true, 'the focus moves into it');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.fwa-popover').isVisible(), false);
+  assert.equal(await usage.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.includes('182k tokens')), true, 'the focus is back on the item');
+  await page.close();
+});
+
+test('32.2: a row\'s hover card shows at once on focus, describes the row, holds no control, and Escape hides it', async () => {
+  const page = await storyPage();
+  await show(page, 'SideBars');
+  await page.keyboard.press('Tab');
+  const card = page.locator('.fwa-hovercard');
+  assert.equal(await card.isVisible(), true, 'focus shows the card at once');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-describedby') === document.querySelector('.fwa-hovercard')?.id), true, 'it describes the focused item');
+  assert.equal(await card.locator('button, a, input, [tabindex]').count(), 0, 'it holds no control');
+  assert.match((await card.textContent()) ?? '', /main.*Role/);
+  await page.keyboard.press('ArrowDown');
+  assert.match((await card.textContent()) ?? '', /test-fixer/, 'it follows the focus');
+  await page.keyboard.press('Escape');
+  assert.equal(await card.isVisible(), false);
+  assert.equal((await focused(page)).role, 'treeitem', 'the focus stays');
+  await page.keyboard.press('Tab');
+  assert.equal((await focused(page)).text, 'Stop test-fixer', 'the stop on the active row is its next tab stop');
   await page.close();
 });

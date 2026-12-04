@@ -8,7 +8,7 @@
 // service is this file, answering in the browser's place for
 // api.anthropic.com; the SDK, the egress proxy and the storage are the host's
 // own. The key is kept in the agent's memory unless the visitor asks for it to
-// be remembered. "Clear stored data" removes what the demo stored, and only
+// be remembered. "Clear data" removes what the demo stored, and only
 // that: the origin is shared with other sites.
 //
 // The tests share one browser, as a visitor's visits do. Each starts by
@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import type { Page } from 'playwright';
 import { DEMO_DONE, DEMO_PROGRAM } from '../src/web/demo/script.ts';
-import { BASE_PATH, demoShown, serveDemo } from './demo-support.ts';
+import { BASE_PATH, agentRuns, clearIfStored, demoShown, serveDemo } from './demo-support.ts';
 import { KEY, send, stored } from './support.ts';
 
 const demo = await serveDemo();
@@ -69,11 +69,16 @@ function said(page: Page): string[] {
   return [...demo.console, `the page is at ${page.url()}`];
 }
 
-/** Removes what the demo stored, as a visitor does: the header's button, then the dialog's. */
+/** Removes what the demo stored, as a visitor does: "Clear data", then the dialog's Clear. */
 async function clearStored(page: Page): Promise<void> {
   await page.click('#demo-clear');
   await page.click('dialog.fwa-dialog button[data-value="clear"]');
-  await page.locator('#demo-notice', { hasText: 'was deleted' }).waitFor({ timeout: 30_000 });
+  await page.locator('#demo-notice', { hasText: 'Stored data cleared' }).waitFor({ timeout: 30_000 });
+}
+
+/** The key's fields, once the saved key has been looked for. */
+async function keyFieldsRead(page: Page): Promise<void> {
+  await page.locator('#demo-key-fields:not([hidden]):not([aria-busy])').waitFor();
 }
 
 /** Runs `script` in a page of the demo's origin that runs nothing of the demo, as another site of the origin would. */
@@ -91,8 +96,7 @@ async function inOrigin(script: string): Promise<void> {
 async function freshChooser(): Promise<Page> {
   for (const open of demo.context.pages()) await open.close();
   const page = await demo.open();
-  // "Clear stored data" is offered only when something is stored.
-  if (await page.isVisible('#demo-clear')) await clearStored(page);
+  await clearIfStored(page);
   return page;
 }
 
@@ -100,8 +104,13 @@ async function startWithKey(remember: boolean, workspace: string): Promise<Page>
   const page = await freshChooser();
   await page.check('#demo-mode-key');
   await page.selectOption('#demo-vendor', 'claude');
+  await keyFieldsRead(page);
   await page.fill('#demo-key-input', KEY);
-  if (workspace !== '') await page.fill('#demo-workspace-input', workspace);
+  if (workspace !== '') {
+    // The workspace ID is in a disclosure, closed unless an ID is remembered.
+    if (!(await page.isVisible('#demo-workspace-input'))) await page.click('#demo-workspace-field summary');
+    await page.fill('#demo-workspace-input', workspace);
+  }
   if (remember) await page.check('#demo-remember');
   await page.click('#gate button[type="submit"]');
   await demoShown(page, said(page));
@@ -121,14 +130,14 @@ test('32.4: the demo agent runs a turn to its end from the static files, under t
   assert.equal(await page.isChecked('#demo-mode-scripted'), true, 'the demo agent is the first choice');
   await page.click('#gate button[type="submit"]');
   await demoShown(page, said(page));
-  assert.match(await page.locator('#demo-scripted-label').innerText(), /not a real model/);
+  // The session's top bar says the model is scripted, and offers Clear data.
+  assert.match(await page.locator('#app > header #demo-scripted-label').innerText(), /^Scripted$/);
+  assert.equal(await page.isVisible('#app > header #demo-clear'), true);
   await send(page, 'Show me what you can do.');
   await page.locator('#items', { hasText: DEMO_DONE }).waitFor({ timeout: 180_000 });
   // The program was written, run, changed and run again, with the shell beside the second run in the same
-  // reply: the terminal view shows all three runs, in order, each with what it wrote.
-  await page.click('#tab-terminal');
-  await page.locator('#terminal-screen', { hasText: 'wc -l hello.py' }).waitFor({ timeout: 30_000 });
-  const runs = await page.locator('#terminal-screen .run').allInnerTexts();
+  // reply: the panel shows all three runs, in order, each with what it wrote.
+  const runs = await agentRuns(page);
   assert.equal(runs.length, 3, `three runs: ${JSON.stringify(runs)}`);
   assert.match(runs[0] ?? '', /Hello, browser!\n/);
   assert.match(runs[1] ?? '', /Hello, browser! \(7 letters\)/);
@@ -160,17 +169,19 @@ test('32.4, 32.2, UI3: on a phone 390 pixels wide, after a turn of the demo agen
   const done = page.locator('#items', { hasText: DEMO_DONE });
   await done.waitFor({ timeout: 180_000 });
   await page.locator('#working').waitFor({ state: 'hidden', timeout: 60_000 });
-  const spoken = await page.evaluate(() => (globalThis as unknown as Listened).fwaSaid);
   const ended = (await page.locator('#items .stopped').last().innerText()).trim();
-  assert.deepEqual(spoken, ['Message sent.', 'The agent is working.', ended], 'the message sent, the start of the turn and its end, and none of the replies as they came');
-  assert.equal(await page.isVisible('#conversation'), true);
-  for (const part of ['#body', '#conversation']) {
+  // The announcer empties its region and says the words a moment later, so that the same words are read again: wait for them.
+  await page.waitForFunction((end) => (globalThis as unknown as Listened).fwaSaid.at(-1) === end, ended, { timeout: 10_000 }).catch(() => undefined);
+  const spoken = await page.evaluate(() => (globalThis as unknown as Listened).fwaSaid);
+  assert.deepEqual(spoken, ['Message sent', 'Working', ended], 'the message sent, the start of the turn and its end, and none of the replies as they came');
+  assert.equal(await page.isVisible('#chat-scroll'), true);
+  for (const part of ['#centre', '#chat-scroll']) {
     const box = await page.locator(part).boundingBox();
     assert.ok(box !== null && box.height > 200, `${part} has room to read in: ${JSON.stringify(box)}`);
   }
-  // The page scrolls as one: the end of the conversation is reached, with the composer still in the window.
-  await page.locator('#items .item').last().scrollIntoViewIfNeeded();
-  const last = await page.locator('#items .item').last().boundingBox();
+  // The end of the conversation is reached, with the composer still in the window.
+  await page.locator('#items > *').last().scrollIntoViewIfNeeded();
+  const last = await page.locator('#items > *').last().boundingBox();
   const composer = await page.locator('#composer').boundingBox();
   assert.ok(last !== null && last.height > 0 && last.y < 800, `the last item is in the window: ${JSON.stringify(last)}`);
   assert.ok(composer !== null && composer.y >= 0 && composer.y + composer.height <= 800 + 1, `the composer is in the window: ${JSON.stringify(composer)}`);
@@ -190,13 +201,13 @@ test('32.4, K1, UI3: after a turn of the demo agent, a reload shows the same con
   // Nothing is asked: the stored session is continued with the demo agent.
   await demoShown(page, said(page));
   await page.locator('#items', { hasText: DEMO_DONE }).waitFor({ timeout: 60_000 });
-  assert.match(await page.locator('#demo-stored').innerText(), /stored in this browser/);
-  await page.click('#tab-files');
-  await page.waitForSelector(`#tree .entry-name:text-is("${DEMO_PROGRAM.path}")`, { timeout: 60_000 });
-  await page.click(`#tree .entry:has(.entry-name:text-is("${DEMO_PROGRAM.path}"))`);
-  await page.locator('#viewer-content', { hasText: DEMO_PROGRAM.after }).waitFor({ timeout: 30_000 });
+  assert.equal(await page.isVisible('#app > header #demo-clear'), true, 'Clear data is offered: the session is stored');
+  await page.click('#strip-files');
+  await page.waitForSelector(`#view-files .entry-name:text-is("${DEMO_PROGRAM.path}")`, { timeout: 60_000 });
+  await page.click(`#view-files .entry:has(.entry-name:text-is("${DEMO_PROGRAM.path}"))`);
+  await page.locator('.centre-panel:not([hidden]) .file-content', { hasText: DEMO_PROGRAM.after }).waitFor({ timeout: 30_000 });
   // The second turn is the visitor's second message of the same conversation, typed: Shift+Enter starts a new line, Enter sends.
-  await page.click('#tab-conversation');
+  await page.click('#tab-chat');
   await page.fill('#input', 'Once');
   await page.focus('#input');
   await page.keyboard.press('Shift+Enter');
@@ -205,8 +216,8 @@ test('32.4, K1, UI3: after a turn of the demo agent, a reload shows the same con
   await page.keyboard.press('Enter');
   await page.waitForFunction((done) => ((globalThis as unknown as InPage).document.querySelector('#items')?.textContent ?? '').split(done).length === 3, DEMO_DONE, { timeout: 180_000 });
   assert.equal(await page.locator('#items', { hasText: 'Show me what you can do.' }).count(), 1);
-  await page.click('#tab-terminal');
-  await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelectorAll('#terminal-screen .run').length === 6, undefined, { timeout: 30_000 });
+  await page.locator('#items .stopped').nth(1).waitFor({ timeout: 60_000 });
+  assert.equal((await agentRuns(page)).length, 6, 'the panel holds the runs of both turns');
   assert.deepEqual(demo.problems, []);
   await page.close();
 });
@@ -229,7 +240,8 @@ test('24.4 on the demo: a key given for the session goes from the browser to the
   assert.match(record ?? '', /"workspace":\{"kind":"Stored"\}/);
   // The next visit cannot continue the session without the key, and asks for it again.
   const again = await demo.open();
-  await again.locator('#demo-resume', { hasText: 'Give the key again' }).waitFor();
+  await again.locator('#demo-resume', { hasText: 'Resume with your key' }).waitFor();
+  assert.equal(await again.locator('#gate button[type="submit"]').innerText(), 'Continue');
   assert.equal(await again.isChecked('#demo-mode-key'), true);
   assert.equal(await again.isDisabled('#demo-mode-scripted'), true);
   await again.fill('#demo-key-input', KEY);
@@ -261,12 +273,16 @@ test('24.4 on the demo: a key the visitor asks to be remembered is kept in the o
   // A session that is not whole is never continued: with its record gone, the next visit deletes the rest and says so.
   await inOrigin(`localStorage.removeItem('fwa-demo.session')`);
   const last = await demo.open();
-  await last.locator('#demo-notice', { hasText: 'could not be continued' }).waitFor();
+  await last.locator('#demo-notice', { hasText: "Earlier session couldn't resume: its record is missing" }).waitFor();
   // The key is still remembered, and forgetting it from the chooser removes the file.
   await last.check('#demo-mode-key');
-  await last.locator('#demo-key-status', { hasText: 'is remembered on this device' }).waitFor();
+  await keyFieldsRead(last);
+  assert.equal(await last.getAttribute('#demo-key-input', 'placeholder'), 'Using the saved key');
   await last.click('#demo-forget');
-  await last.locator('#demo-key-status', { hasText: 'was forgotten' }).waitFor();
+  await last.locator('#demo-key-status', { hasText: 'Key forgotten' }).waitFor();
+  await keyFieldsRead(last);
+  assert.equal(await last.isVisible('#demo-forget'), false, 'nothing is left to forget');
+  assert.equal(await last.getAttribute('#demo-key-input', 'placeholder'), '');
   await last.close();
   const left = await stored(demo.context, demo.origin, KEY);
   assert.deepEqual(left.holding, []);
@@ -289,7 +305,7 @@ test('24.4 on the demo: a workspace ID given with a Claude key reaches the vendo
   assert.deepEqual(demo.problems, []);
 });
 
-test('24.4, 32.4: "Clear stored data" removes the session, the remembered key and its workspace ID, and nothing the demo did not store; the next visit is a new session', { timeout: 300_000 }, async () => {
+test('24.4, 32.4: "Clear data" removes the session, the remembered key and its workspace ID, and nothing the demo did not store; the next visit is a new session', { timeout: 300_000 }, async () => {
   const page = await startWithKey(true, WORKSPACE_ID);
   await sayHello(page, 'Say hello.');
   // What other sites of the same origin keep, and the theme the design system keeps for every page of the site.
@@ -306,7 +322,7 @@ test('24.4, 32.4: "Clear stored data" removes the session, the remembered key an
   // The dialog says what goes, and Cancel keeps it all.
   await page.click('#demo-clear');
   const dialog = page.locator('dialog.fwa-dialog');
-  assert.match(await dialog.innerText(), /remembered/);
+  assert.match(await dialog.innerText(), /Deletes the session, saved key and settings/);
   await dialog.locator('button[data-value="cancel"]').click();
   assert.equal(await page.isVisible('#app'), true, 'the session goes on');
   await clearStored(page);
@@ -323,7 +339,9 @@ test('24.4, 32.4: "Clear stored data" removes the session, the remembered key an
   assert.equal(await next.isChecked('#demo-mode-scripted'), true);
   assert.equal(await next.locator('#demo-notice, #demo-resume').count(), 0, 'nothing of an earlier session is spoken of');
   await next.check('#demo-mode-key');
-  await next.locator('#demo-key-status', { hasText: 'kept nowhere' }).waitFor();
+  await keyFieldsRead(next);
+  assert.equal(await next.isVisible('#demo-forget'), false, 'no key is saved');
+  assert.equal(await next.getAttribute('#demo-key-input', 'placeholder'), '');
   assert.equal(await next.inputValue('#demo-workspace-input'), '');
   await inOrigin(`(async () => {
     localStorage.removeItem('fwa.theme');

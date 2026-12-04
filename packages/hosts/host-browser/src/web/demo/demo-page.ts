@@ -3,15 +3,19 @@
 // gets its model, then the page supervises the agent as the shipped page does
 // (`../page/host-page.ts`):
 //
-//   the demo agent   a fixed script plays the model, with no key and no
-//                    network (`scripted-agent.ts`);
-//   your own key     the shipped agent with the vendors' SDKs, which calls
-//                    Claude or OpenAI from this browser through its egress
-//                    proxy (`key-agent.ts`).
+//   the scripted demo  a fixed script plays the model, with no key and no
+//                      network (`scripted-agent.ts`);
+//   your API key       the shipped agent with the vendors' SDKs, which calls
+//                      Claude or OpenAI from this browser through its egress
+//                      proxy (`key-agent.ts`).
+//
+// The chooser shows two choices and Start; the key's fields appear only when
+// "Your API key" is chosen, and help is in a tooltip or a `<details>`, so the
+// first screen is a choice and one button.
 //
 // A key is held as the shipped page holds one: the agent asks the page for it
 // (`NeedSecrets`) and keeps it where it is told. Here that is the agent's
-// memory unless the visitor ticks "remember", and then the app origin's
+// memory unless the visitor ticks "Remember key", and then the app origin's
 // storage, the one place the shipped page keeps keys (24.4). It is never put
 // in the address, the log or anything the page writes itself.
 //
@@ -19,10 +23,12 @@
 // workspace is in its memory (`browser.sandboxOrigin` "null"). The page keeps
 // it in this browser beside the agent's log (`demo-storage.ts`), so a reload
 // continues the session. It does so without asking when nothing has to be
-// asked: with the demo agent, or a remembered key. "Clear stored data", at the
-// top of the page, removes all of it.
+// asked: with the scripted demo, or a remembered key. "Clear data" removes all
+// of it: one button, in the chooser's footer and, while a session is shown, in
+// the session's top bar beside the "Scripted" badge. Used in a session, it
+// reloads the page once done, so the next session starts in a clean one.
 
-import { el, iconButton, notice, openDialog } from '@fwa/design';
+import { button, el, icon, iconButton, notice, openDialog, statusBadge, Toaster, tooltip } from '@fwa/design';
 import { parseJson } from '@fwa/codec';
 import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
@@ -32,13 +38,15 @@ import type { HostPage } from '../page/host-page.ts';
 import { DEMO_BOOT, DEMO_KEY_NAMES, DEMO_SCRIPTS, DEMO_VENDORS, WORKSPACE_ID_PARAMETER, demoSettings } from './boot.ts';
 import type { DemoSettings, DemoVendor } from './boot.ts';
 import { forgetEverything, forgetKey, forgetSession, holdsAnything, isRemembered, readStored, recordSession, rememberWorkspaceId, rememberedWorkspaceId, workspaceKeeper } from './demo-storage.ts';
-import type { DemoAgent, DemoKeeper, SessionRecord } from './demo-storage.ts';
+import type { DemoAgent, DemoKeeper, SessionRecord, StoreProblem } from './demo-storage.ts';
 
 const VENDOR_LABELS: { readonly [vendor in DemoVendor]: string } = { claude: 'Claude (Anthropic)', openai: 'OpenAI' };
 const API_HOSTS: { readonly [vendor in DemoVendor]: string } = { claude: 'api.anthropic.com', openai: 'api.openai.com' };
 const WORKSPACES_PAGE = 'https://platform.claude.com/settings/workspaces';
 /** The first message the empty demo session offers. */
 const SUGGESTION = 'Show me what you can do.';
+/** How long a warning that the workspace is no longer stored stays, unless the pointer or the focus holds it. */
+const STORE_WARNING_MS = 20_000;
 
 type Choice =
   | { readonly kind: 'Scripted' }
@@ -58,35 +66,53 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, properties: Part
   return made;
 }
 
-function help(id: string, ...content: (Node | string)[]): HTMLParagraphElement {
-  return element('p', { id, className: 'fwa-field-help' }, ...content);
-}
-
-/** A radio button or a check box with its label and what it means. */
-function choice(input: HTMLInputElement, label: string, meaning: HTMLParagraphElement): HTMLDivElement {
-  input.setAttribute('aria-describedby', meaning.id);
-  return element('div', { className: 'demo-choice' }, input, element('label', { htmlFor: input.id, textContent: label }), meaning);
+/** One of the two ways the agent gets its model: a radio button named by its first line and described by its second. */
+function choice(input: HTMLInputElement, name: string, meta: string): HTMLLabelElement {
+  const nameId = `${input.id}-name`;
+  const metaId = `${input.id}-meta`;
+  input.setAttribute('aria-labelledby', nameId);
+  input.setAttribute('aria-describedby', metaId);
+  return element(
+    'label',
+    { className: 'demo-choice', htmlFor: input.id },
+    input,
+    element('span', { className: 'demo-choice-text' }, element('span', { id: nameId, className: 'demo-choice-name', textContent: name }), element('span', { id: metaId, className: 'demo-choice-meta', textContent: meta })),
+  );
 }
 
 function agentOf(chosen: Choice): DemoAgent {
   return chosen.kind === 'Scripted' ? 'scripted' : chosen.vendor;
 }
 
-// --- the header: what is stored, the button that removes it, and the theme button -------------------------
+// --- Clear data: one button, in the chooser's footer or in the session's top bar ----------------------------
 
-const storedStatus = element('p', { id: 'demo-stored', className: 'demo-stored' });
-storedStatus.setAttribute('role', 'status');
 // Shown only once something is stored: before that it offers to remove nothing.
-const clearButton = iconButton('trash', 'Clear stored data', { variant: 'secondary', attributes: { id: 'demo-clear', hidden: '' } });
+const clearButton = iconButton('trash', 'Clear data', { attributes: { id: 'demo-clear', hidden: '' } });
+const toaster = new Toaster();
 
-function sayStored(text: string): void {
-  storedStatus.textContent = text;
-  if (text !== '') clearButton.hidden = false;
+/** Says that the workspace is no longer kept in this browser, or could not be. */
+function sayStoreProblem(problem: StoreProblem): void {
+  toaster.show(
+    problem.kind === 'NotStored'
+      ? { text: `Workspace not saved: ${problem.why}. A reload starts a new session.`, tone: 'warning', durationMs: STORE_WARNING_MS }
+      : { text: `Couldn't save workspace: ${problem.why}. Clear data before you reload.`, tone: 'danger' },
+  );
 }
 
-/** Shows "Clear stored data" when the demo holds anything in this browser, and hides it otherwise. */
+/** Shows "Clear data" when the demo holds anything in this browser, and hides it otherwise. */
 async function showClear(): Promise<void> {
   clearButton.hidden = !(await holdsAnything());
+}
+
+/** Puts "Clear data", and with the scripted demo its badge, in the session's top bar, before the theme button. */
+function placeInSession(scripted: boolean): void {
+  const bar = need('#app > header', HTMLElement);
+  const group = element('div', { className: 'demo-session' });
+  if (scripted) group.append(statusBadge('Scripted', 'info', { id: 'demo-scripted-label' }));
+  group.append(clearButton);
+  clearButton.hidden = false;
+  bar.querySelector(':scope > .demo-session')?.remove();
+  bar.insertBefore(group, bar.querySelector(':scope > .theme-slot'));
 }
 
 // --- the session that runs, and how it is started and ended --------------------------------------------
@@ -101,54 +127,43 @@ function showChooser(problem: string, said: string, resume: Option<Resumed>): vo
   const locked = resume.kind === 'Some' ? resume.value.record.agent : undefined;
   const scripted = element('input', { type: 'radio', name: 'demo-mode', id: 'demo-mode-scripted', value: 'scripted', checked: locked === undefined || locked === 'scripted', disabled: locked !== undefined && locked !== 'scripted' });
   const ownKey = element('input', { type: 'radio', name: 'demo-mode', id: 'demo-mode-key', value: 'key', checked: locked !== undefined && locked !== 'scripted', disabled: locked === 'scripted' });
-  const modes = element(
-    'fieldset',
-    { className: 'demo-modes' },
-    element('legend', { textContent: 'How the agent gets its model' }),
-    choice(scripted, 'Demo agent, no key', help('demo-mode-scripted-help', 'A fixed script plays the model. It is scripted, not a real model, and sends nothing anywhere. It writes a small Python program, runs it, changes it and shows the diff.')),
-    choice(ownKey, 'Your own key, for Claude or OpenAI', help('demo-mode-key-help', 'The agent calls the model you choose, from this browser, with your key.')),
-  );
+  const modes = element('fieldset', { className: 'demo-modes' }, element('legend', { className: 'fwa-visually-hidden', textContent: 'Model' }), choice(scripted, 'Scripted demo', 'No key, offline'), choice(ownKey, 'Your API key', 'Claude or OpenAI'));
 
   const vendor = element('select', { id: 'demo-vendor', className: 'fwa-select', disabled: locked !== undefined }, ...DEMO_VENDORS.map((entry) => element('option', { value: entry, textContent: VENDOR_LABELS[entry], selected: entry === locked })));
   const key = element('input', { id: 'demo-key-input', className: 'fwa-input', type: 'password', autocomplete: 'off', spellcheck: false });
-  key.setAttribute('aria-describedby', 'demo-key-status demo-key-notice');
-  const status = help('demo-key-status', '');
-  const forget = element('button', { type: 'button', id: 'demo-forget', className: 'fwa-button', textContent: 'Forget the remembered key', hidden: true });
-  const workspace = element('input', { id: 'demo-workspace-input', className: 'fwa-input', type: 'text', autocomplete: 'off', spellcheck: false });
-  workspace.setAttribute('aria-describedby', 'demo-workspace-help');
-  const workspaceField = element(
-    'div',
-    { className: 'demo-workspace-field' },
-    element('label', { htmlFor: workspace.id, className: 'fwa-field-label', textContent: 'Workspace ID (optional)' }),
-    workspace,
-    help('demo-workspace-help', "Optional. Use it to pick a workspace other than your key's default. The IDs are at ", element('a', { href: WORKSPACES_PAGE, textContent: 'platform.claude.com/settings/workspaces' }), '.'),
-  );
+  // Where the key goes is said in the info button's tooltip, which the field is described by too.
+  const info = button(icon('info'), { variant: 'quiet', attributes: { id: 'demo-key-info', 'aria-label': 'About the key' } });
+  info.classList.add('fwa-button--icon');
+  const keyHelp = tooltip(info, '', { role: 'description' });
+  const status = element('p', { id: 'demo-key-status', className: 'demo-key-status' });
+  status.setAttribute('role', 'status');
+  key.setAttribute('aria-describedby', `${keyHelp.element.id} ${status.id}`);
+  const forget = button('Forget key', { variant: 'quiet', attributes: { id: 'demo-forget', hidden: '' } });
   const remember = element('input', { type: 'checkbox', id: 'demo-remember' });
+  const rememberRow = element('div', { className: 'demo-check' }, remember, element('label', { htmlFor: remember.id, textContent: 'Remember key' }));
+  const rememberHelp = tooltip(rememberRow, 'Stored in this browser.', { role: 'description' });
+  remember.setAttribute('aria-describedby', rememberHelp.element.id);
+  const workspace = element('input', { id: 'demo-workspace-input', className: 'fwa-input', type: 'text', autocomplete: 'off', spellcheck: false });
+  workspace.setAttribute('aria-label', 'Workspace ID');
+  const workspaceField = element(
+    'details',
+    { id: 'demo-workspace-field', className: 'demo-more' },
+    element('summary', { textContent: 'Workspace ID' }),
+    element('div', { className: 'demo-more-body' }, workspace, element('a', { href: WORKSPACES_PAGE, textContent: 'Find your ID' })),
+  );
   const keyFields = element(
     'div',
     { id: 'demo-key-fields', className: 'demo-key-fields', hidden: true },
-    element('label', { htmlFor: vendor.id, className: 'fwa-field-label', textContent: 'Model provider' }),
+    element('label', { htmlFor: vendor.id, className: 'fwa-field-label', textContent: 'Provider' }),
     vendor,
-    element('label', { htmlFor: key.id, className: 'fwa-field-label', textContent: 'API key' }),
-    key,
+    element('div', { className: 'demo-label-row' }, element('label', { htmlFor: key.id, className: 'fwa-field-label', textContent: 'API key' }), info),
+    element('div', { className: 'demo-key-row' }, key, forget),
     status,
-    forget,
+    rememberRow,
     workspaceField,
-    notice(
-      `Your key is sent only to the provider's API host (${API_HOSTS.claude} or ${API_HOSTS.openai}), directly from this browser. No other server sees it. A key in a web page can be read by any script that runs in the page. This page runs only its own scripts, but use a key with low spending limits that you can revoke, not your main one.`,
-      { tone: 'warning', attributes: { id: 'demo-key-notice' } },
-    ),
-    choice(
-      remember,
-      'Remember the key on this device',
-      help(
-        'demo-remember-help',
-        `Unticked, the key is held only in this tab's memory and is gone when you reload or close it. Ticked, it is written to this site's private storage in this browser, with the workspace ID, and used again on your next visit, until you forget it here or clear the stored data. That storage is shared by every page under ${location.host}.`,
-      ),
-    ),
   );
 
-  const problemLine = element('p', { id: 'demo-problem', textContent: problem });
+  const problemLine = element('p', { id: 'demo-problem', className: 'demo-problem', textContent: problem });
   problemLine.setAttribute('role', 'alert');
   /** Says what is wrong with a field: the field is marked, and the problem line describes it (WCAG 3.3.1). */
   const wrong = (field: HTMLInputElement, text: string): void => {
@@ -171,54 +186,63 @@ function showChooser(problem: string, said: string, resume: Option<Resumed>): vo
   const refresh = async (): Promise<void> => {
     keyFields.hidden = !ownKey.checked;
     const chosen = selectedVendor(vendor);
+    keyHelp.setText(`Sent only to ${API_HOSTS[chosen]}. Use a key with a low spending limit.`);
     workspaceField.hidden = chosen !== 'claude';
     let held: boolean;
+    // Busy while the saved key is looked for: until then, Forget key and the placeholder are not yet right.
+    keyFields.setAttribute('aria-busy', 'true');
     try {
       held = await isRemembered(DEMO_KEY_NAMES[chosen]);
     } catch (cause) {
-      problemLine.textContent = `This browser's storage could not be read, and the agent keeps its session there: ${message(cause)}`;
+      problemLine.textContent = `Couldn't read browser storage: ${message(cause)}`;
       return;
+    } finally {
+      keyFields.removeAttribute('aria-busy');
     }
     forget.hidden = !held;
+    key.placeholder = held ? 'Using the saved key' : '';
     if (held && chosen === 'claude' && workspace.value === '') workspace.value = rememberedWorkspaceId();
-    status.textContent = held
-      ? `A key for ${VENDOR_LABELS[chosen]} is remembered on this device. Leave the field empty to use it, or paste another to replace it.`
-      : 'The key is used for this session and, unless you tick the box below, kept nowhere.';
+    if (workspace.value !== '') workspaceField.open = true;
   };
   scripted.addEventListener('change', () => void refresh());
   ownKey.addEventListener('change', () => void refresh());
-  vendor.addEventListener('change', () => void refresh());
+  vendor.addEventListener('change', () => {
+    status.textContent = '';
+    void refresh();
+  });
   forget.addEventListener('click', () => {
     forgetKey(selectedVendor(vendor)).then(
       () => {
-        status.textContent = 'The remembered key was forgotten.';
-        forget.hidden = true;
+        status.textContent = 'Key forgotten';
         workspace.value = '';
         key.focus();
+        void refresh();
       },
       (cause: unknown) => {
-        problemLine.textContent = `The key could not be forgotten: ${message(cause)}`;
+        problemLine.textContent = `Couldn't forget key: ${message(cause)}`;
       },
     );
   });
 
-  const lockedLabel = locked === undefined ? '' : locked === 'scripted' ? 'the demo agent' : VENDOR_LABELS[locked];
-  showGate(
-    paragraph(
-      "This page runs the agent in your browser, from static files: there is no server behind it. The session, with its files and the agent's log, is stored in this browser, so a reload continues it. The button \"Clear stored data\", at the top right of the page, removes it.",
+  const about = element(
+    'details',
+    { className: 'demo-more demo-about' },
+    element('summary', { textContent: 'About the demo' }),
+    element(
+      'div',
+      { className: 'demo-more-body' },
+      element('p', { textContent: 'Runs in your browser, with no server. The session stays here until you clear it.' }),
+      element('p', { className: 'demo-links' }, element('a', { href: '../index.html', textContent: 'Site' }), element('a', { href: '../docs/index.html', textContent: 'Docs' })),
     ),
+  );
+  showGate(
     ...(said === '' ? [] : [notice(said, { tone: 'info', attributes: { id: 'demo-notice' } })]),
-    ...(locked === undefined ? [] : [notice(`A session with ${lockedLabel} is stored in this browser. Give the key again to continue it, or clear the stored data to start a new one.`, { tone: 'info', attributes: { id: 'demo-resume' } })]),
+    ...(locked === undefined ? [] : [notice('Resume with your key, or clear data', { tone: 'info', attributes: { id: 'demo-resume' } })]),
     modes,
     keyFields,
-    element('button', { type: 'submit', className: 'fwa-button fwa-button--primary fwa-button--large', textContent: locked === undefined ? 'Start the demo' : 'Continue the session' }),
     problemLine,
-    element(
-      'nav',
-      { className: 'demo-links', ariaLabel: 'Project' },
-      element('a', { href: '../index.html', textContent: 'Project site' }),
-      element('a', { href: '../docs/index.html', textContent: 'Documentation' }),
-    ),
+    element('button', { type: 'submit', className: 'fwa-button fwa-button--primary fwa-button--large demo-start', textContent: locked === undefined ? 'Start' : 'Continue' }),
+    element('div', { className: 'demo-foot' }, about, clearButton),
   );
   void refresh();
   gateForm.onsubmit = (event) => {
@@ -232,19 +256,20 @@ function showChooser(problem: string, said: string, resume: Option<Resumed>): vo
     const id = chosen === 'claude' ? workspace.value.trim() : '';
     // A header value is one line of visible characters; the agent checks it again as it checks every configuration.
     if (!/^[\x21-\x7e]*$/.test(id)) {
-      wrong(workspace, 'A workspace ID has no spaces and only the letters, digits and signs shown on the workspaces page.');
+      workspaceField.open = true;
+      wrong(workspace, 'Workspace ID has spaces or symbols. Copy it again.');
       return;
     }
     isRemembered(DEMO_KEY_NAMES[chosen]).then(
       (held) => {
         if (typed === '' && !held) {
-          wrong(key, `Paste an API key for ${VENDOR_LABELS[chosen]}${locked === undefined ? ', or choose the demo agent' : ''}.`);
+          wrong(key, locked === undefined ? 'No API key. Paste one, or choose Scripted demo.' : 'No API key. Paste one to continue.');
           return;
         }
         begin({ kind: 'OwnKey', vendor: chosen, key: typed, remember: remember.checked || (typed === '' && held), workspace: id }, resume);
       },
       (cause: unknown) => {
-        problemLine.textContent = `This browser's storage could not be read: ${message(cause)}`;
+        problemLine.textContent = `Couldn't read browser storage: ${message(cause)}`;
       },
     );
   };
@@ -254,11 +279,6 @@ function selectedVendor(select: HTMLSelectElement): DemoVendor {
   const found = DEMO_VENDORS.find((vendor) => vendor === select.value);
   if (found === undefined) throw new Error(`the demo has no vendor ${select.value}`);
   return found;
-}
-
-/** Says in the session's sidebar that the model is a script, for as long as the session is shown. */
-function labelScripted(): void {
-  need('#identity', HTMLElement).after(notice('Scripted demo: a fixed script plays the model, not a real model.', { tone: 'info', attributes: { id: 'demo-scripted-label' } }));
 }
 
 /** The agent's script, with the vendor and the workspace ID, which are not secrets, in its address. */
@@ -273,9 +293,9 @@ async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
   const opening = el(
     'div',
     { id: 'demo-opening', class: 'demo-opening' },
-    paragraph(resume.kind === 'Some' ? 'Continuing the session stored in this browser. Loading Python and its tools can take a minute.' : 'Opening a new session. Loading Python and its tools can take a minute the first time.', 'status'),
+    paragraph('Loading Python…', 'status'),
     // No value: how far the loading is cannot be known, so the bar says only that it goes on.
-    el('progress', { 'aria-label': 'Opening the session' }),
+    el('progress', { 'aria-label': 'Loading' }),
   );
   showGate(opening);
   let record: SessionRecord;
@@ -287,14 +307,13 @@ async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
     await forgetSession();
     record = recordSession(agentOf(chosen));
   }
-  const keeper = workspaceKeeper(record, settings.storedWorkspaceBytes, resume.kind === 'Some' ? some(resume.value.database) : none, sayStored);
-  sayStored('This session is stored in this browser: a reload continues it.');
+  const keeper = workspaceKeeper(record, settings.storedWorkspaceBytes, resume.kind === 'Some' ? some(resume.value.database) : none, sayStoreProblem);
   if (chosen.kind === 'Scripted') {
     const host = startHostPage({
       agentScript: DEMO_SCRIPTS.scriptedAgent,
       keepWorkspace: some(keeper),
-      secretsAsked: (names) => showGate(paragraph(`The demo agent asked for secrets it should not need: ${names.join(', ')}`, 'alert')),
-      opened: labelScripted,
+      secretsAsked: (names) => showGate(paragraph(`Couldn't start: the scripted agent asked for ${names.join(', ')}.`, 'alert')),
+      opened: () => placeInSession(true),
       suggestion: SUGGESTION,
     });
     running = { host, keeper };
@@ -310,14 +329,14 @@ async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
     keepWorkspace: some(keeper),
     secretsAsked: (names, give) => {
       if (key === '' || names.length !== 1 || names[0] !== name) {
-        showGate(paragraph(`The agent asked for ${names.join(', ')}, and the page holds no such key. Reload the page to start again.`, 'alert'));
+        showGate(paragraph(`Couldn't start: the agent asked for ${names.join(', ')}. Reload to try again.`, 'alert'));
         return;
       }
       give([{ name, value: key }], chosen.remember ? 'Device' : 'Memory');
       // The agent holds it now, where the visitor said; the page lets go of it.
       key = '';
     },
-    opened: () => undefined,
+    opened: () => placeInSession(false),
     suggestion: SUGGESTION,
   });
   running = { host, keeper };
@@ -325,10 +344,28 @@ async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
 
 function begin(chosen: Choice, resume: Option<Resumed>): void {
   const started = start(chosen, resume).catch((cause: unknown) => {
-    sayStored('');
-    showChooser(`The demo could not start: ${message(cause)}`, '', resume);
+    showChooser(`Couldn't start: ${message(cause)}`, '', resume);
+    void showClear();
   });
   starting = started;
+}
+
+/** What a clear says, kept across the reload that follows it when a session was shown. */
+interface Cleared {
+  readonly problem: string;
+  readonly said: string;
+}
+
+/** Where the outcome of a clear waits for the reload; read once, and removed as it is read. */
+const CLEARED_KEY = 'fwa-demo.cleared';
+
+function takeCleared(): Cleared {
+  const kept = sessionStorage.getItem(CLEARED_KEY);
+  sessionStorage.removeItem(CLEARED_KEY);
+  if (kept === null) return { problem: '', said: '' };
+  const parsed: unknown = JSON.parse(kept);
+  if (typeof parsed !== 'object' || parsed === null || !('problem' in parsed) || !('said' in parsed) || typeof parsed.problem !== 'string' || typeof parsed.said !== 'string') throw new Error(`${CLEARED_KEY} is not what a clear writes`);
+  return { problem: parsed.problem, said: parsed.said };
 }
 
 /** Ends the session, removes everything the demo stored, and offers a new start. */
@@ -337,44 +374,41 @@ async function clearStored(): Promise<void> {
   const ended = running;
   running = undefined;
   // The agent is ended once it has closed: one ended while it opens its database could leave a file behind.
-  await ended?.host.stop('Deleting what this demo stored in this browser.');
+  await ended?.host.stop('Clearing…');
   // The last save is let finish, so that nothing is written after the removal.
   await ended?.keeper.close();
-  sayStored('');
+  let outcome: Cleared;
   try {
     await forgetEverything();
+    outcome = { problem: '', said: 'Stored data cleared' };
   } catch (cause) {
-    showChooser(`Not everything this demo stored could be deleted: ${message(cause)}`, '', none);
+    outcome = { problem: `Partly cleared: ${message(cause)}`, said: '' };
+  }
+  if (ended !== undefined) {
+    // The web client's page is made once per document: a second session in this one would share its
+    // controls with the first. A reload starts the next from a clean page, and says the outcome there.
+    sessionStorage.setItem(CLEARED_KEY, JSON.stringify(outcome));
+    location.reload();
     return;
   }
-  clearButton.hidden = true;
-  showChooser('', 'Everything this demo stored in this browser was deleted. A new session starts from here.', none);
+  if (outcome.problem === '') clearButton.hidden = true;
+  showChooser(outcome.problem, outcome.said, none);
 }
 
 clearButton.addEventListener('click', () => {
   void openDialog({
     title: 'Clear stored data?',
-    body: [
-      el('p', {}, 'This deletes everything this demo stored in this browser:'),
-      el(
-        'ul',
-        {},
-        el('li', {}, "the session: its conversation, the agent's log and the workspace's files;"),
-        el('li', {}, 'any API key you asked to be remembered, and its workspace ID;'),
-        el('li', {}, "the demo's own settings."),
-      ),
-      el('p', {}, 'The light or dark theme you chose is kept: the project\'s other pages share it. The session ends now, and you choose how to start a new one.'),
-    ],
+    body: [el('p', {}, 'Deletes the session, saved key and settings.')],
     actions: [
       { label: 'Cancel', value: 'cancel' },
-      { label: 'Clear stored data', value: 'clear', variant: 'danger' },
+      { label: 'Clear', value: 'clear', variant: 'danger' },
     ],
     initial: 'cancel',
   }).then((answer) => {
     if (answer !== 'clear') return;
     clearButton.disabled = true;
     clearStored()
-      .catch((cause: unknown) => showChooser(`Clearing stopped: ${message(cause)}`, '', none))
+      .catch((cause: unknown) => showChooser(`Couldn't clear: ${message(cause)}`, '', none))
       .finally(() => {
         clearButton.disabled = false;
       });
@@ -388,18 +422,19 @@ async function open(): Promise<void> {
   const parsed = parseJson(demoSettings, await response.text());
   if (!parsed.ok) throw new Error(`${DEMO_BOOT.settings} does not parse at ${parsed.error.path}`);
   settings = parsed.value;
+  const cleared = takeCleared();
   const found = await readStored();
-  // Before anything is shown, so that the header does not change under the visitor.
+  // Before anything is shown, so that the chooser does not change under the visitor.
   await showClear();
   switch (found.kind) {
     case 'Nothing':
-      showChooser('', '', none);
+      showChooser(cleared.problem, cleared.said, none);
       return;
     case 'Unusable':
       // Never a mix of two sessions: what cannot be continued whole is removed whole, and the visitor is told.
       await forgetSession();
       await showClear();
-      showChooser('', `An earlier session stored in this browser could not be continued, because ${found.why}, so it was deleted. A new session starts from here.`, none);
+      showChooser(cleared.problem, `Earlier session couldn't resume: ${found.why}`, none);
       return;
     case 'Session': {
       const resume = some({ record: found.record, database: found.database });
@@ -418,10 +453,9 @@ async function open(): Promise<void> {
   }
 }
 
-// The demo's own bar holds the theme button, beside the clear button, so the gate's and the session's places for one are not used.
-for (const slot of document.querySelectorAll('.theme-slot')) slot.remove();
-document.body.insertBefore(el('section', { class: 'demo-header', 'aria-label': 'Stored data and theme' }, storedStatus, clearButton, el('div', { class: 'theme-slot' })), need('#gate', HTMLElement));
+gateForm.classList.add('demo-card');
+document.body.append(toaster.element);
 preparePage();
 open().catch((cause: unknown) => {
-  showGate(paragraph(`The demo could not open: ${message(cause)}`, 'alert'));
+  showGate(paragraph(`Couldn't start: ${message(cause)}`, 'alert'));
 });

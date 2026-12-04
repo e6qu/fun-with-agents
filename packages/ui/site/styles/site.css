@@ -105,17 +105,19 @@ a:hover { text-decoration-thickness: 2px; }
 .site-diagram-drawing:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
 .site-diagram-drawing svg { flex: none; height: auto; }
 .site-diagram-drawing[data-diagram-status="failed"] { color: var(--color-danger); }
-.site-diagram-note { margin: 0; color: var(--color-text-muted); }
 .site-diagram-source summary { cursor: pointer; margin-top: var(--space-4); color: var(--color-text-muted); min-height: var(--target-min); }
 
 /* --- the presentation page ------------------------------------------------------------------------------- */
 
 .home-hero { padding: var(--space-7) 0 var(--space-6); }
-.home-hero h1 { font-size: var(--font-size-3xl); line-height: var(--line-height-tight); margin: 0 0 var(--space-5); }
-.home-lead { font-size: var(--font-size-lg); max-width: 46rem; color: var(--color-text); }
+.home-hero h1 { font-size: var(--font-size-3xl); line-height: var(--line-height-tight); margin: 0; }
+.home-subtitle { margin: var(--space-2) 0 0; font-size: var(--font-size-xl); color: var(--color-text-muted); }
+.home-lead { margin: var(--space-5) 0 0; font-size: var(--font-size-lg); max-width: 40rem; color: var(--color-text); }
 .home-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-6); }
 .home-actions a { text-decoration: none; }
-.home-more { margin: var(--space-4) 0 0; }
+/* Framed like a window, at its own aspect ratio so nothing shifts while it loads. */
+.home-shot { margin: 0; }
+.home-shot img { display: block; width: 100%; height: auto; border: 1px solid var(--color-border); border-radius: var(--radius-lg); }
 
 .home-section { margin: var(--space-7) 0; }
 .home-section h2 { font-size: var(--font-size-2xl); margin: 0 0 var(--space-5); }
@@ -124,10 +126,13 @@ a:hover { text-decoration-thickness: 2px; }
 .home-highlight, .home-feature { padding: var(--space-5); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
 .home-highlight { padding: var(--space-6); }
 .home-highlight h3 { margin: 0 0 var(--space-3); font-size: var(--font-size-xl); }
-.home-highlight p { margin: 0 0 var(--space-3); }
+.home-highlight p { margin: 0; }
 .home-features { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: var(--space-4); margin: 0; padding: 0; list-style: none; }
 .home-feature h3 { margin: 0 0 var(--space-2); font-size: var(--font-size-lg); }
 .home-feature p { margin: 0; }
+/* A card's title is its link: in the link colour, underlined when pointed at, so nine titles do not read as nine underlines. */
+.home-highlight h3 a, .home-feature h3 a { text-decoration: none; }
+.home-highlight h3 a:hover, .home-feature h3 a:hover { text-decoration: underline; }
 
 /* --- narrow windows (WCAG 1.4.10): one column, the documents' navigation above the text -------------------- */
 

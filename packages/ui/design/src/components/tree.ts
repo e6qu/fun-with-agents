@@ -6,6 +6,10 @@
 import { treeKey } from '../pure/keys.ts';
 import type { TreeRow } from '../pure/keys.ts';
 import { el, focusedWithin, visuallyHidden } from '../dom/dom.ts';
+import { iconButton } from './button.ts';
+import type { IconName } from './icons.ts';
+import { stateDot } from './workbench.ts';
+import type { StateKind } from './workbench.ts';
 
 export interface TreeNode {
   readonly id: string;
@@ -26,6 +30,12 @@ export interface TreeNode {
   readonly selected?: boolean;
   /** Further classes for the item's row, for a view's own styles and tests. */
   readonly className?: string;
+  /** A state dot before the label; say the state in `description` too. */
+  readonly state?: StateKind;
+  /** A mark for a kind of item: a workflow's diamond. */
+  readonly glyph?: 'workflow';
+  /** A button at the end of the row, shown on hover and focus, such as Stop. It is a tab stop only on the item that is. */
+  readonly action?: { readonly icon: IconName; readonly label: string; readonly onClick: () => void };
 }
 
 export interface TreeClasses {
@@ -42,6 +52,8 @@ export interface TreeOptions {
   /** Right or Left on a branch, or a click on its mark: the caller changes `expanded` and calls `update`. */
   readonly onToggle: (id: string, expand: boolean) => void;
   readonly classes?: TreeClasses;
+  /** Called for each item drawn, to add a hover card or a test's hook: the item, its row and its data. */
+  readonly decorate?: (item: HTMLLIElement, row: HTMLElement, node: TreeNode) => void;
 }
 
 export class TreeView {
@@ -71,7 +83,7 @@ export class TreeView {
     const selected = this.firstSelected(nodes);
     if (had === undefined && selected !== undefined) this.active = selected;
     if (this.active === undefined || !ids.includes(this.active)) this.active = selected ?? ids[0];
-    for (const item of this.items()) item.tabIndex = item.getAttribute('data-key') === this.active ? 0 : -1;
+    if (this.active !== undefined) this.makeActive(this.active);
     if (had !== undefined) this.focus(ids.includes(had) ? had : this.active);
   }
 
@@ -91,10 +103,25 @@ export class TreeView {
       'span',
       { class: `fwa-tree-row ${classes.row ?? ''} ${node.className ?? ''}`.trim() },
       el('span', { class: 'fwa-tree-twisty', 'aria-hidden': 'true' }, twisty),
+      node.glyph === 'workflow' ? el('span', { class: 'fwa-tree-glyph', 'aria-hidden': 'true' }) : '',
+      node.state === undefined ? '' : stateDot(node.state, ''),
       el('span', { class: `fwa-tree-label ${classes.label ?? ''}`.trim() }, node.label),
       node.meta === undefined ? '' : el('span', { class: `fwa-tree-meta ${classes.meta ?? ''}`.trim() }, node.meta),
       node.description === undefined ? '' : visuallyHidden(`, ${node.description}`),
     );
+    if (node.action !== undefined) {
+      const action = node.action;
+      const made = iconButton(action.icon, action.label, {
+        onClick: (event) => {
+          event.stopPropagation();
+          action.onClick();
+        },
+        attributes: { tabindex: '-1' },
+      });
+      made.classList.add('fwa-tree-action');
+      made.addEventListener('keydown', (event) => event.stopPropagation());
+      row.append(made);
+    }
     const attributes: { [name: string]: string } = { role: 'treeitem', class: `fwa-tree-item fwa-tree-item--${node.kind}`, 'data-key': node.id, 'aria-level': String(level), tabindex: '-1' };
     if (parent !== undefined) attributes['data-parent'] = parent;
     if (node.kind === 'branch') attributes['aria-expanded'] = String(node.expanded === true);
@@ -104,6 +131,7 @@ export class TreeView {
     const item = el('li', attributes, row);
     row.addEventListener('click', (event) => {
       event.stopPropagation();
+      if (event.target instanceof Element && event.target.closest('.fwa-tree-action') !== null) return;
       this.focus(node.id);
       if (node.kind === 'note') return;
       this.options.onActivate(node.id);
@@ -111,6 +139,7 @@ export class TreeView {
     if (node.kind === 'branch' && node.expanded === true && node.children !== undefined) {
       item.append(el('ul', { role: 'group', class: 'fwa-tree-group' }, ...node.children.map((child) => this.item(child, level + 1, node.id))));
     }
+    this.options.decorate?.(item, row, node);
     return item;
   }
 
@@ -159,7 +188,12 @@ export class TreeView {
 
   private makeActive(id: string): void {
     this.active = id;
-    for (const item of this.items()) item.tabIndex = item.getAttribute('data-key') === id ? 0 : -1;
+    for (const item of this.items()) {
+      const on = item.getAttribute('data-key') === id;
+      item.tabIndex = on ? 0 : -1;
+      const action = item.querySelector(':scope > .fwa-tree-row > .fwa-tree-action');
+      if (action instanceof HTMLElement) action.tabIndex = on ? 0 : -1;
+    }
   }
 
   private firstSelected(nodes: readonly TreeNode[]): string | undefined {

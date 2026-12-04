@@ -58,24 +58,24 @@ test('32.1: a tool card is titled by what it does and its subject; the snapshot 
   assert.equal(first.label, 'Turn 1');
   assert.equal(view.items[1]?.kind, 'User');
   assert.deepEqual(tools(view.items), [
-    'Run python3 lib/greet.py && echo done… | python3 lib/greet.py && echo done…',
+    '$ python3 lib/greet.py && echo done… | python3 lib/greet.py && echo done…',
     'Edit /workspace/lib/greet.py | /workspace/lib/greet.py',
     'GET https://example.com/a?b=1 | https://example.com/a?b=1',
-    'Wait for main.c1, main.c2 | main.c1, main.c2',
+    'Wait main.c1, main.c2 | main.c1, main.c2',
   ]);
   // A card names what it changed, unless its title already names the one file.
   const changed = view.items.flatMap((item) => (item.kind === 'Tool' ? [changedLine(item)] : []));
   assert.deepEqual(changed, ['Changed: /workspace/out.txt, /workspace/lib/a.py', '', '', '']);
   // The working line names the call that runs, the latest first.
-  assert.equal(currentStep(view), 'Wait for main.c1, main.c2');
+  assert.equal(currentStep(view), 'Wait main.c1, main.c2');
 });
 
 test('32.1: the working line says the agent waits for the model, or writes, when no call runs; and nothing once stopped', () => {
   const events = agentEvents(['"kind":"user_message","text":"Hi.","images":[],"priority":"Next"', call('c1', '{"kind":"Exec","tool":"shell","program":{"kind":"Shell","command":"ls"}}'), succeeded('c1', []), '"kind":"stopped","reason":{"kind":"Completed"}']);
   const waiting = foldEvents(emptyView(actor('main')), events.slice(0, 3));
   assert.equal(waiting.activity, 'Working');
-  assert.equal(currentStep(waiting), 'Waiting for the model');
-  assert.equal(currentStep(applyDelta(waiting, 'Hel')), 'Writing a reply');
+  assert.equal(currentStep(waiting), 'Thinking');
+  assert.equal(currentStep(applyDelta(waiting, 'Hel')), 'Writing');
   assert.equal(currentStep(foldEvents(waiting, events.slice(3))), '');
 });
 
@@ -91,14 +91,14 @@ test('32.1: a model provider\'s error says what happened, that the files are kep
     [
       {
         tone: 'Error',
-        text: 'The model provider returned an error (HTTP 529) three times, so this turn stopped. Your files are as the last step left them. Send the message again to retry.',
-        more: 'The provider said: overloaded',
+        text: 'Provider error (HTTP 529) ×3',
+        more: 'overloaded',
         retry: true,
       },
-      'Stopped: the model provider failed.',
+      'Stopped: provider error',
     ],
   );
-  assert.equal(view.stopped, 'Stopped: the model provider failed.');
+  assert.equal(view.stopped, 'Stopped: provider error');
   // Another failure keeps its own words and offers no retry.
   const other = foldEvents(emptyView(actor('main')), agentEvents(['"kind":"user_message","text":"Hi.","images":[],"priority":"Next"', '"kind":"stopped","reason":{"kind":"Failed","detail":"the budget ran out"}']));
   assert.equal(other.stopped, 'Stopped: the budget ran out');

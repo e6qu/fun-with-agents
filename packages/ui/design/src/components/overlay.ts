@@ -21,6 +21,8 @@ export interface DialogOptions {
   readonly actions: readonly DialogAction[];
   /** The action that has the focus when the dialog opens: the least destructive. By default the first. */
   readonly initial?: string;
+  /** A field of the body to type in, such as a name: it takes the focus instead, with its text chosen. */
+  readonly field?: HTMLInputElement;
 }
 
 /**
@@ -48,12 +50,20 @@ export function openDialog(options: DialogOptions): Promise<string | undefined> 
       el('div', { class: 'fwa-dialog-actions' }, ...actions),
     );
     dialog.addEventListener('close', () => {
+      // The browser gives the focus back as the dialog closes, and the close event comes a task later:
+      // a key pressed between them has moved the focus on, and it is not pulled back.
+      const lost = document.activeElement === null || document.activeElement === document.body || dialog.contains(document.activeElement);
       dialog.remove();
-      if (opener instanceof HTMLElement || opener instanceof SVGElement) opener.focus();
+      if (lost && (opener instanceof HTMLElement || opener instanceof SVGElement)) opener.focus();
       resolve(result);
     });
     document.body.append(dialog);
     dialog.showModal();
+    if (options.field !== undefined) {
+      options.field.focus();
+      options.field.select();
+      return;
+    }
     const first = actions.find((action) => action.getAttribute('data-value') === (options.initial ?? options.actions[0]?.value)) ?? actions[0];
     first?.focus();
   });
@@ -119,7 +129,7 @@ export class Toaster {
       toast.remove();
       if (hadFocus) this.element.focus();
     };
-    toast.append(iconButton('close', `Dismiss: ${options.text}`, { onClick: dismiss }));
+    toast.append(iconButton('close', 'Dismiss', { onClick: dismiss }));
     this.list.append(toast);
     this.announcer.say(options.text, options.tone === 'danger' ? 'assertive' : 'polite');
     const lasts = options.tone === 'danger' ? undefined : (options.durationMs ?? 6000);

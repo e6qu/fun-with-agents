@@ -37,8 +37,11 @@ interface InPageStyle {
   readonly stroke: string;
   readonly overflowX: string;
   readonly overflowY: string;
+  readonly textOverflow: string;
   readonly display: string;
   readonly visibility: string;
+  readonly position: string;
+  readonly clipPath: string;
 }
 
 interface InPage {
@@ -63,7 +66,7 @@ export const TARGET_TOUCH = 44;
  * The controls in `scope` smaller than `least` CSS pixels each way that no
  * exception of WCAG 2.5.8 covers, each said as `tag#id "text" WxH`. Controls
  * not drawn are left out, and so are those the exceptions cover: a link, or a
- * button drawn as one, inside a sentence (inline); and a target whose circle
+ * button drawn as one, inside a sentence (inline), or a link in a list item of prose (`.fwa-prose`); and a target whose circle
  * of `least` pixels, centred on it, touches no other target and no other
  * small target's circle (spacing).
  */
@@ -82,6 +85,7 @@ export async function smallTargets(page: Page, scope: string, least: number): Pr
       for (const { control, box } of all) {
         if (!isSmall(box) || !control.matches(`${selector}, ${selector} *`)) continue;
         if (control.matches('a, .fwa-button--link') && control.closest('p') !== null) continue;
+        if (control.matches('.fwa-prose li a')) continue;
         const [x, y] = centre(box);
         const crowded = all.some((other) => {
           // A control and a control inside it (an icon button and its tooltip's parts) are one target.
@@ -107,8 +111,9 @@ export async function smallTargets(page: Page, scope: string, least: number): Pr
  * the colours beside it: the first background behind the element that is not
  * transparent, and, for a ring drawn inside the element, the element's own
  * background; the lower of the two. The ring is the element's outline, or
- * that of the part that draws it (a tree's row), or the stroke of a graph
- * node's ring. `undefined` means there is no focus, or the body has it.
+ * that of the part that draws it (a tree's row, or the box around a field
+ * with no frame of its own), or the stroke of a graph node's ring.
+ * `undefined` means there is no focus, or the body has it.
  */
 export async function focusRingContrast(page: Page): Promise<{ readonly ratio: number; readonly ring: string; readonly behind: string; readonly at: string } | undefined> {
   return page.evaluate(() => {
@@ -151,6 +156,15 @@ export async function focusRingContrast(page: Page): Promise<{ readonly ratio: n
     }
     const drawn = active.querySelector(':scope > .fwa-graph-focus');
     if (ring === '' && drawn !== null) ring = window.getComputedStyle(drawn).stroke;
+    // A field drawn without a frame of its own, such as a text box inside a composer: the box around it draws the ring.
+    for (let element = active.parentElement, depth = 0; ring === '' && element !== null && depth < 3; element = element.parentElement, depth += 1) {
+      const around = window.getComputedStyle(element);
+      if (around.outlineStyle !== 'none' && parseFloat(around.outlineWidth) > 0) {
+        ring = around.outlineColor;
+        ringOwner = element;
+        inside = parseFloat(around.outlineOffset) < 0;
+      }
+    }
     const at = `${active.tagName.toLowerCase()}${active.id === '' ? '' : `#${active.id}`} "${(active.getAttribute('aria-label') ?? active.textContent ?? '').trim().slice(0, 30)}"`;
     if (ring === '') return { ratio: 0, ring: 'none', behind: '', at };
     let behind = 'rgb(255, 255, 255)';
@@ -234,10 +248,14 @@ export async function lostText(page: Page, scope: string): Promise<readonly stri
       const style = window.getComputedStyle(element);
       if (style.display === 'none' || style.visibility === 'hidden') continue;
       if (element.matches('.fwa-visually-hidden, .visually-hidden, .fwa-skip-link, svg, svg *')) continue;
+      // Hidden the same way by a rule of the page's own, such as a label kept for screen readers on a phone.
+      if (style.position === 'absolute' && element.clientWidth <= 1 && element.clientHeight <= 1 && style.clipPath === 'inset(50%)') continue;
       if (element.closest('[hidden]') !== null) continue;
       const clipsX = style.overflowX === 'hidden' || style.overflowX === 'clip';
       const clipsY = style.overflowY === 'hidden' || style.overflowY === 'clip';
-      const cut = (clipsX && element.scrollWidth > element.clientWidth + 1) || (clipsY && element.scrollHeight > element.clientHeight + 1);
+      // One line ended in an ellipsis is not a loss when the element's title holds the whole of it.
+      const titled = style.textOverflow === 'ellipsis' && (element.getAttribute('title') ?? '').trim() === (element.textContent ?? '').trim();
+      const cut = (clipsX && !titled && element.scrollWidth > element.clientWidth + 1) || (clipsY && element.scrollHeight > element.clientHeight + 1);
       if (cut && (element.textContent ?? '').trim() !== '') {
         found.push(`${element.tagName.toLowerCase()}${element.id === '' ? '' : `#${element.id}`}.${String(element.className).split(' ').join('.')} cuts its text: ${element.scrollWidth}x${element.scrollHeight} in ${element.clientWidth}x${element.clientHeight}`);
       }

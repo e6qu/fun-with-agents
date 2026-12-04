@@ -39,10 +39,10 @@ export function spanWaterfall(caption: string, rows: readonly WaterfallRow[], ax
     caption,
     [
       { key: 'name', label: 'Span' },
-      { key: 'start', label: 'Starts after', numeric: true },
-      { key: 'duration', label: 'Takes', numeric: true },
+      { key: 'start', label: 'Start', numeric: true },
+      { key: 'duration', label: 'Duration', numeric: true },
       { key: 'status', label: 'Status' },
-      { key: 'bar', label: 'Timeline' },
+      { key: 'bar', label: 'Timeline', hideLabel: true },
     ],
     rows.map((row) => {
       const name = el('span', { class: 'fwa-waterfall-name' }, row.depth > 0 ? visuallyHidden(`level ${row.depth + 1}: `) : '', row.name);

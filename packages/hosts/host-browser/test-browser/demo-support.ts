@@ -113,6 +113,38 @@ export async function serveDemo(): Promise<ServedDemo> {
   }
 }
 
+/**
+ * Removes what an earlier test stored, as a visitor does, and leaves the page on the chooser. A
+ * stored session is continued without asking, and "Clear data" is in its top bar only once it
+ * shows, so the page is let settle on the chooser or the session first.
+ */
+export async function clearIfStored(page: Page): Promise<void> {
+  await page.waitForSelector('#demo-mode-scripted, #app:not([hidden])', { timeout: 180_000 });
+  if (!(await page.isVisible('#demo-clear'))) return;
+  await page.click('#demo-clear');
+  await page.click('dialog.fwa-dialog button[data-value="clear"]');
+  await page.locator('#demo-notice', { hasText: 'Stored data cleared' }).waitFor({ timeout: 30_000 });
+}
+
+/**
+ * The agent's runs as the panel shows them, oldest first, each as its text:
+ * its number and end, its command, and what it wrote. The panel holds a tab
+ * for each command, the newest first, with that command's runs in order.
+ */
+export async function agentRuns(page: Page): Promise<readonly string[]> {
+  if ((await page.getAttribute('#app', 'data-panel')) === 'closed') await page.click('#toggle-panel');
+  const tabs = page.locator('#panel [role="tablist"][aria-label="Runs"] [role="tab"]');
+  await tabs.first().waitFor({ timeout: 30_000 });
+  const runs: string[] = [];
+  for (let index = (await tabs.count()) - 1; index >= 0; index -= 1) {
+    const tab = tabs.nth(index);
+    await tab.click();
+    await page.waitForSelector(`#run-panel[aria-labelledby="${await tab.getAttribute('id')}"] .fwa-run`, { timeout: 30_000 });
+    runs.push(...(await page.locator('#run-panel .fwa-run').allInnerTexts()));
+  }
+  return runs;
+}
+
 /** Waits until the page shows the session. Says what the page showed instead when it does not. */
 export async function demoShown(page: Page, said: readonly string[]): Promise<void> {
   try {

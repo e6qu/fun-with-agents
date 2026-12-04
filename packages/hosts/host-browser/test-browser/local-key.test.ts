@@ -96,7 +96,8 @@ test('24.4, section 11 on the browser: the key is readable on the app origin and
 });
 
 test('24.4 on the browser: the stored key can be forgotten from the page, which asks for it again and goes on with the one given (third review, G1)', { timeout: 240_000 }, async () => {
-  await page.click('#forget-secrets');
+  await page.click('#host-menu');
+  await page.click('#host-menu ~ [role="menu"] [data-id="forget"]');
   const input = page.locator('#gate input[name="ANTHROPIC_API_KEY"]');
   await input.waitFor({ timeout: 60_000 });
   // The gate puts the focus in the field it asks for, and meets WCAG 2.2 AA (A14, DESIGN 32.2).

@@ -3,6 +3,8 @@ export * from './diff.ts';
 export * from './view.ts';
 export * from './graph.ts';
 export * from './terminal.ts';
+export * from './tool-line.ts';
+export * from './terminals.ts';
 export * from './files.ts';
 export * from './agents.ts';
 export * from './workflow-dag.ts';

@@ -3,6 +3,7 @@
 // and kept in the app origin's storage, and a button that forgets them.
 
 import { none } from '@fwa/core';
+import { MenuButton, icon, tooltip } from '@fwa/design';
 import { message, need, preparePage } from '@fwa/ui-web/page';
 import { PATHS, SECRETS_DIRECTORY } from '../../messages/messages.ts';
 import { paragraph, showGate, startHostPage } from './host-page.ts';
@@ -54,12 +55,9 @@ function askForSecrets(names: readonly string[], give: (values: readonly GivenSe
   const submit = document.createElement('button');
   submit.type = 'submit';
   submit.className = 'fwa-button fwa-button--primary';
-  submit.textContent = 'Keep these and open the session';
-  showGate(
-    paragraph('This browser runs the agent itself. It needs the values below once; they are kept in this site’s own storage and are given to nothing else in the page.'),
-    ...inputs.map((entry) => entry.label),
-    submit,
-  );
+  submit.textContent = 'Open';
+  tooltip(submit, 'Stored in this browser only.', { role: 'description' });
+  showGate(...inputs.map((entry) => entry.label), submit);
   gateForm.onsubmit = (event) => {
     event.preventDefault();
     gateForm.onsubmit = null;
@@ -67,12 +65,12 @@ function askForSecrets(names: readonly string[], give: (values: readonly GivenSe
       inputs.map((entry) => ({ name: entry.name, value: entry.input.value.trim() })),
       'Device',
     );
-    showGate(paragraph('Opening the session.', 'status'));
+    showGate(paragraph('Opening…', 'status'));
   };
 }
 
 preparePage();
-showGate(paragraph('Opening the session.', 'status'));
+showGate(paragraph('Opening…', 'status'));
 const host = startHostPage({
   agentScript: PATHS.agentWorker,
   // `fwa-browser serve` gives the sandbox an origin of its own, which keeps the workspace itself.
@@ -91,12 +89,12 @@ const host = startHostPage({
  * the session from its log (K1).
  */
 async function forgetSecrets(): Promise<void> {
-  await host.stop('Forgetting the stored keys.');
+  await host.stop('Forgetting…');
   try {
     await (await navigator.storage.getDirectory()).removeEntry(SECRETS_DIRECTORY, { recursive: true });
   } catch (cause) {
     if (!(cause instanceof DOMException && cause.name === 'NotFoundError')) {
-      showGate(paragraph(`The stored keys could not be forgotten: ${message(cause)}`, 'alert'));
+      showGate(paragraph(`Couldn't forget keys: ${message(cause)}`, 'alert'));
       return;
     }
   }
@@ -104,10 +102,11 @@ async function forgetSecrets(): Promise<void> {
   host.restart();
 }
 
-const forget = document.createElement('button');
-forget.type = 'button';
-forget.id = 'forget-secrets';
-forget.className = 'fwa-button fwa-button--link';
-forget.textContent = 'Forget stored keys';
-forget.addEventListener('click', () => void forgetSecrets());
-need('#identity', HTMLElement).after(forget);
+const keys = new MenuButton({
+  content: [icon('more')],
+  name: 'Keys',
+  items: [{ id: 'forget', label: 'Forget keys' }],
+  onChoose: () => void forgetSecrets(),
+});
+keys.button.id = 'host-menu';
+need('#identity', HTMLElement).after(keys.element);

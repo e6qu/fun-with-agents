@@ -1,41 +1,62 @@
 /*
- * The demo's header, and its chooser in the web client's gate (style.css). Colours, sizes and
- * focus rings are the design system's tokens.
+ * The demo's chooser, in the web client's gate, and its group in the session's top bar. Colours,
+ * sizes and focus rings are the design system's tokens.
  */
 
-#gate-form { max-width: 36rem; }
-.demo-modes { display: grid; gap: var(--space-3); margin: 0; padding: var(--space-3) var(--space-4) var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
-.demo-modes legend { padding: 0 var(--space-1); font-weight: var(--font-weight-strong); font-size: var(--font-size-sm); }
-.demo-choice { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-2); row-gap: var(--space-1); align-items: center; }
-.demo-choice .fwa-field-help { grid-column: 2; }
-#gate-form .demo-choice label { display: block; }
-/* 24 by 24 at the least, the size of a target (WCAG 2.5.8). */
-#gate-form .demo-choice input { width: 1.5rem; height: 1.5rem; min-height: 0; margin: 0; padding: 0; accent-color: var(--color-accent); }
-#gate-form .demo-choice input:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
-.demo-key-fields { display: grid; gap: var(--space-2); }
+/* --- the card: two choices, the key's fields when asked for, Start, and a footer ------------------------- */
+
+#gate-form.demo-card { width: min(24rem, 100%); max-width: none; box-sizing: border-box; gap: var(--space-3); border-color: var(--color-border); }
+#gate-form.demo-card h1 { margin-bottom: var(--space-2); }
+#gate-form.demo-card label { display: inline; font-weight: inherit; font-size: inherit; }
+#gate-form.demo-card .fwa-field-label { font-weight: var(--font-weight-strong); font-size: var(--font-size-sm); }
+#gate-form.demo-card .demo-start { justify-self: stretch; }
+
+.demo-modes { display: grid; gap: var(--space-2); margin: 0; padding: 0; border: 0; min-width: 0; }
+#gate-form.demo-card .demo-choice { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); cursor: pointer; }
+.demo-choice:hover { background: var(--color-hover); }
+.demo-choice:has(:checked) { border-color: var(--color-accent); background: var(--color-selected); }
+.demo-choice:has(:disabled) { cursor: not-allowed; color: var(--color-text-muted); }
+.demo-choice:has(:focus-visible) { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
+/* 24 by 24 at the least, the size of a target (WCAG 2.5.8); the whole row is the label, so it is the target too. */
+#gate-form .demo-choice input { flex: none; width: 1.25rem; height: 1.25rem; min-height: 0; margin: 0.1rem 0 0; padding: 0; accent-color: var(--color-accent); }
+#gate-form .demo-choice input:focus-visible { outline: none; }
+.demo-choice-text { display: grid; gap: 0.1rem; min-width: 0; }
+.demo-choice-name { font-weight: var(--font-weight-strong); }
+.demo-choice-meta { color: var(--color-text-muted); font-size: var(--font-size-sm); }
+
+.demo-key-fields { display: grid; gap: var(--space-2); min-width: 0; }
 .demo-key-fields[hidden] { display: none; }
+.demo-label-row { display: flex; align-items: center; gap: var(--space-1); margin-top: var(--space-1); }
+.demo-label-row .fwa-button--icon { min-height: var(--target-min); min-width: var(--target-min); padding: 0; }
+.demo-key-row { display: flex; gap: var(--space-2); align-items: center; }
+.demo-key-row .fwa-input { flex: 1; min-width: 0; }
+#gate-form .demo-key-row button { flex: none; justify-self: auto; }
+.demo-key-status { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.demo-key-status:empty { display: none; }
+.demo-check { display: flex; align-items: center; gap: var(--space-2); min-height: var(--target-min); justify-self: start; }
+#gate-form .demo-check input { width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--color-accent); }
+
+.demo-more summary { display: list-item; cursor: pointer; color: var(--color-text-muted); min-height: var(--target-min); line-height: var(--target-min); }
+.demo-more summary:hover { color: var(--color-text); }
+.demo-more[hidden] { display: none; }
+.demo-more-body { display: grid; gap: var(--space-2); padding: var(--space-1) 0 var(--space-2); }
+.demo-more-body p { margin: 0; }
+.demo-about .demo-more-body { color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.demo-links { display: flex; flex-wrap: wrap; gap: var(--space-4); }
 a { color: var(--color-accent); }
+
+.demo-problem { margin: 0; color: var(--color-danger); }
+.demo-problem:empty { display: none; }
+
+.demo-foot { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); margin-top: var(--space-1); padding-top: var(--space-2); border-top: 1px solid var(--color-border); font-size: var(--font-size-sm); }
+.demo-foot .demo-about { flex: 1; min-width: 0; }
+/* As tall as the icon button beside it, so the two share a centre line while the details are closed. */
+.demo-foot .demo-about summary { line-height: 2.25rem; }
+#gate-form .demo-foot > button { flex: none; justify-self: auto; }
+
 .demo-opening { display: grid; gap: var(--space-3); }
 .demo-opening progress { inline-size: 100%; accent-color: var(--color-accent); }
-#demo-problem { min-height: 1.5em; color: var(--color-danger); }
-.demo-links { display: flex; flex-wrap: wrap; gap: var(--space-4); font-size: var(--font-size-sm); }
-.demo-workspace-field { display: grid; gap: var(--space-2); }
-.demo-workspace-field[hidden] { display: none; }
-/* The address in the help is one long word, which would push a narrow page sideways. */
-.demo-workspace-field .fwa-field-help { overflow-wrap: anywhere; }
 
-/* The bar above the gate and the session alike: what is stored, then the button that removes it and the theme button, at the top right. */
-body { display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
-#gate, #app { grid-row: 2; min-height: 0; }
-/*
- * The chooser, and the session on a phone, are as tall as what they hold, and
- * the page scrolls as one: a row held to the window's height would squeeze the
- * session's views to nothing, or put the chooser's top out of reach.
- */
-body:has(> #gate:not([hidden])) { height: auto; min-height: 100%; grid-template-rows: auto 1fr; }
-@media (max-width: 40rem) {
-  body { height: auto; min-height: 100%; grid-template-rows: auto 1fr; }
-}
-.demo-header { grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); padding: var(--space-1) var(--space-3) var(--space-1) var(--space-4); border-bottom: 1px solid var(--color-border); }
-.demo-stored { margin: 0 auto 0 0; font-size: var(--font-size-sm); }
-#demo-scripted-label { margin-top: var(--space-2); }
+/* --- in the session: the "Scripted" badge and Clear data, before the theme button ------------------------- */
+
+.demo-session { display: flex; align-items: center; gap: var(--space-2); }

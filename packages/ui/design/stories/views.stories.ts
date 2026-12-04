@@ -12,12 +12,20 @@ export const Breadcrumbs: StoryObj = {
   render: () => {
     const said = el('p', { role: 'status' }, 'Nothing opened yet.');
     const trail = new Breadcrumb({ onOpen: (id) => (said.textContent = `Opened ${id}.`) });
-    trail.update([
+    const buttons = new Breadcrumb({ label: 'Agents', buttons: true, onOpen: (id) => (said.textContent = `Opened ${id}.`) });
+    buttons.update([
+      { id: 'main', label: 'main', href: '' },
+      { id: 'test-fixer', label: 'test-fixer', href: '' },
+    ]);
+    const path = [
       { id: 'main', label: 'main', href: '#c=main' },
       { id: 'main.w1', label: 'main.w1', href: '#c=main.w1' },
       { id: 'main.w1.build', label: 'main.w1.build', href: '#c=main.w1.build' },
-    ]);
-    return el('div', {}, trail.element, said);
+    ];
+    trail.update(path);
+    // A page draws its trail again on each event; the tests use this to check the focus survives it.
+    const deeper = button('Go deeper', { attributes: { id: 'crumbs-deeper' }, onClick: () => trail.update([...path, { id: 'main.w1.build.test', label: 'main.w1.build.test', href: '#c=main.w1.build.test' }]) });
+    return el('div', {}, trail.element, buttons.element, deeper, said);
   },
 };
 
@@ -44,7 +52,7 @@ export const Combobox: StoryObj = {
 
 export const Waterfall: StoryObj = {
   render: () =>
-    spanWaterfall('One turn of main, as spans', [
+    spanWaterfall('Turn 1 spans', [
       { key: 'a', name: 'turn 1', depth: 0, start: '0 ms', duration: '1.5 s', status: 'ok', tone: 'neutral', offset: 0, width: 1 },
       { key: 'b', name: 'model call', depth: 1, start: '20 ms', duration: '900 ms', status: 'ok', tone: 'neutral', offset: 0.013, width: 0.6 },
       { key: 'c', name: button('tool call c7', { variant: 'link' }), depth: 1, start: '950 ms', duration: '30 ms', status: 'error: boom', tone: 'danger', offset: 0.633, width: 0.02 },
@@ -55,7 +63,7 @@ export const Waterfall: StoryObj = {
 export const MetricTable: StoryObj = {
   render: () =>
     metricTable(
-      'Metrics of this session',
+      'Metrics',
       [{ label: 'Kind' }, { label: 'Attributes' }, { label: 'Value', numeric: true }],
       [
         { key: 'a', name: 'gen_ai.client.token.usage', cells: ['counter', 'kind=input', '1,200 tokens in all'], value: 1200, group: 'gen_ai.client.token.usage' },

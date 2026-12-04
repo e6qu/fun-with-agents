@@ -99,6 +99,8 @@ async function writeAssets(out: string): Promise<void> {
   cpSync(join(DESIGN, 'styles', 'tokens.css'), join(assets, 'tokens.css'));
   cpSync(join(DESIGN, 'styles', 'components.css'), join(assets, 'components.css'));
   cpSync(join(PACKAGE, 'styles', 'site.css'), join(assets, 'site.css'));
+  // The web client, from its browser tests' fixture.
+  cpSync(join(PACKAGE, 'content', 'screenshot.png'), join(assets, 'screenshot.png'));
   const mermaid = createRequire(import.meta.url).resolve('mermaid/dist/mermaid.min.js');
   cpSync(mermaid, join(assets, 'mermaid.min.js'));
   const bundled = await build({
@@ -120,8 +122,8 @@ function writeHome(out: string): void {
   const main = readFileSync(join(PACKAGE, 'content', 'home.html'), 'utf8');
   const html = renderPage({
     page: 'index.html',
-    title: 'a coding agent with its own WebAssembly sandbox',
-    description: 'A general-purpose agent, strongest at coding, with its own WebAssembly sandbox, decision models, agent workflows and parts that mix and match.',
+    title: 'a coding agent in a WebAssembly sandbox',
+    description: 'A coding agent in a WebAssembly sandbox, with no network and no keys: every request leaves through a proxy that holds them.',
     section: 'home',
     main,
     aside: undefined,

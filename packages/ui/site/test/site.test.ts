@@ -79,8 +79,10 @@ test('32.4: the site has the presentation page, every document, its assets, Stor
   assert.equal(existsSync(join(out, 'demo', '.fwa-demo')), false, "the demo build's marker is not published");
 });
 
-test('32.4: the demo is linked from the presentation page and from the navigation of every document', () => {
-  assert.match(readFileSync(join(out, 'index.html'), 'utf8'), /<a class="fwa-button fwa-button--primary fwa-button--large" href="demo\/index.html">Try it in your browser<\/a>/);
+test('32.4: the demo is linked from the presentation page, as its one main action, and from the navigation of every document', () => {
+  const home = readFileSync(join(out, 'index.html'), 'utf8');
+  assert.match(home, /<a class="fwa-button fwa-button--primary fwa-button--large" href="demo\/index.html">Try the demo<\/a>/);
+  assert.equal(home.match(/fwa-button--primary/g)?.length, 1, 'one main action');
   for (const document of DOCUMENTS) {
     const html = readFileSync(join(out, document.page), 'utf8');
     const nav = /<nav class="site-nav"[\s\S]*?<\/nav>/.exec(html)?.[0] ?? '';

@@ -1,75 +1,71 @@
 <section class="home-hero" aria-labelledby="home-title">
-<h1 id="home-title">fun-with-agents: a coding agent with its own WebAssembly sandbox</h1>
-<p class="home-lead">A general-purpose agent, strongest at coding, written in TypeScript. It runs JavaScript and Python in a WebAssembly sandbox that has no network and holds no secrets. Every request it makes, model calls included, leaves through an egress proxy, the only part that holds keys. The same code runs on Node, Deno, in the browser, on Cloudflare Workers and under wasmtime.</p>
+<h1 id="home-title">fun-with-agents</h1>
+<p class="home-subtitle">A coding agent in a WebAssembly sandbox</p>
+<p class="home-lead">Its code runs with no network and no keys, and every request leaves through a proxy that holds them.</p>
 <div class="home-actions">
-<a class="fwa-button fwa-button--primary fwa-button--large" href="demo/index.html">Try it in your browser</a>
-<a class="fwa-button fwa-button--secondary fwa-button--large" href="docs/index.html">Read the documentation</a>
+<a class="fwa-button fwa-button--primary fwa-button--large" href="demo/index.html">Try the demo</a>
+<a class="fwa-button fwa-button--large" href="docs/index.html">Docs</a>
 </div>
-<p class="home-more">Or see <a href="docs/harness.html">how the parts fit together</a> and <a href="storybook/index.html">the design system in Storybook</a>.</p>
 </section>
 
+<figure class="home-shot">
+<img src="assets/screenshot.png" width="1440" height="900" alt="The web client: agents on the left, a chat with one-line tool calls, a failed run in the bottom panel, and the plan on the right.">
+</figure>
+
 <section class="home-section" aria-labelledby="home-apart">
-<h2 id="home-apart">What sets it apart</h2>
+<h2 id="home-apart">Highlights</h2>
 <ul class="home-highlights">
 <li class="home-highlight">
-<h3>Decision models</h3>
-<p>A small model answers closed yes-or-no questions with a probability, and writes no text. It screens tool calls before they run, flags fetched text that holds instructions aimed at an agent, checks an answer before the agent stops, and settles judged acceptance checks without a call to a large model. That call not made is where tokens are saved; a denial with a reason is how the agent is steered.</p>
-<p>It plugs in as a kind of hook and as the judge's first step, and it can only take something away: policy, egress rules and the sandbox stay the controls. Every point starts in shadow mode, and <code>fwa decisions</code> fits its thresholds from the log before it acts.</p>
-<p><a href="docs/design.html#27-decision-models-dm1-to-dm9">Decision models in the design</a></p>
+<h3><a href="docs/design.html#27-decision-models-dm1-to-dm9">Decision models</a></h3>
+<p>A small model answers yes-or-no questions, such as whether a tool call may run, so fewer calls go to a large one.</p>
 </li>
 <li class="home-highlight">
-<h3>Agent workflows</h3>
-<p>An agent hands a job to several subagents as a static graph of tasks: each node has a role from a fixed catalogue, a brief, and a workspace layer forked from its base; each edge carries a typed payload. Nodes run in parallel up to a limit, and acceptance checks decide whether a result is verified.</p>
-<p>The workflow is an actor with a pure state machine, so it survives a kill like the rest of the session. The web client draws each workflow with its node states.</p>
-<p><a href="docs/design.html#20-workflows">Workflows in the design</a></p>
+<h3><a href="docs/design.html#20-workflows">Agent workflows</a></h3>
+<p>Subagents work through a graph of tasks in parallel, each in its own workspace layer, and checks verify each result.</p>
 </li>
 <li class="home-highlight">
-<h3>Mix and match</h3>
-<p>The parts are packages behind ports, and several work on their own: the sandbox as an MCP server (<code>fwa mcp serve</code>), the egress proxy in front of another agent (<code>fwa egress serve</code>), the pure core under another loop, and a session driven over pi's RPC protocol or the Agent Client Protocol.</p>
-<p>pi was run against the sandbox and the proxy. The harness page says which combinations are tested, and which parts cannot be used alone yet.</p>
-<p><a href="docs/harness.html#mix-and-match">Mix and match</a></p>
+<h3><a href="docs/harness.html#mix-and-match">Mix and match</a></h3>
+<p>Use the sandbox as an MCP server, the proxy in front of another agent, or the core under your own loop.</p>
 </li>
 </ul>
 </section>
 
 <section class="home-section" aria-labelledby="home-features">
-<h2 id="home-features">Also in the box</h2>
+<h2 id="home-features">Also included</h2>
 <ul class="home-features">
 <li class="home-feature">
-<h3>Sandbox and egress proxy</h3>
-<p>QuickJS, Pyodide and WASI tools on a SQLite filesystem, in a realm with no network. Secrets are attached by destination at the proxy and redacted from what comes back. <a href="docs/harness.html#the-sandbox">The sandbox</a></p>
+<h3><a href="docs/harness.html#the-sandbox">Sandbox and proxy</a></h3>
+<p>JavaScript, Python and WASI tools run with no network; the proxy adds secrets by destination and redacts replies.</p>
 </li>
 <li class="home-feature">
-<h3>Five hosts, one codebase</h3>
-<p>Node and Deno, the browser (the sandbox on a second origin), Cloudflare (tested in local workerd) and wasmtime (two components, no programs). <a href="docs/harness.html#the-composition-root-of-each-host">Hosts</a></p>
+<h3><a href="docs/harness.html#the-composition-root-of-each-host">Five hosts</a></h3>
+<p>Node, Deno, the browser, Cloudflare Workers and wasmtime run the same code.</p>
 </li>
 <li class="home-feature">
-<h3>Snapshots and rewind</h3>
-<p>Copy-on-write layers stored as content-defined chunks. A turn can start with a snapshot, and <code>fwa rewind</code> puts the files and the conversation back. <a href="docs/usage.html#snapshots-and-rewind">Snapshots</a></p>
+<h3><a href="docs/usage.html#snapshots-and-rewind">Snapshots and rewind</a></h3>
+<p><code>fwa rewind</code> puts the files and the conversation back to an earlier turn.</p>
 </li>
 <li class="home-feature">
-<h3>Protected paths</h3>
-<p>Per project, files can be read-only to chosen roles or hidden from the agent altogether. Nothing is protected unless it is listed. <a href="docs/usage.html#protected-paths">Protected paths</a></p>
+<h3><a href="docs/usage.html#protected-paths">Protected paths</a></h3>
+<p>Files can be read-only to chosen roles, or hidden from the agent.</p>
 </li>
 <li class="home-feature">
-<h3>Observability</h3>
-<p>Logs, traces and metrics as OTLP JSON lines files, read with <code>fwa logs</code>, <code>traces</code> and <code>metrics</code>, or shipped by an OpenTelemetry Collector. <a href="docs/usage.html#reading-what-it-did">Reading what it did</a></p>
+<h3><a href="docs/usage.html#reading-what-it-did">Observability</a></h3>
+<p>Logs, traces and metrics as OTLP JSON lines, read with <code>fwa logs</code>, <code>traces</code> and <code>metrics</code>.</p>
 </li>
 <li class="home-feature">
-<h3>Accessible web client</h3>
-<p>Light and dark themes, WCAG 2.2 AA, keyboard paths through every view, checked with axe in Chromium. <a href="storybook/index.html">The design system</a></p>
+<h3><a href="storybook/index.html">Accessible client</a></h3>
+<p>Light and dark themes, a keyboard path through every view, and WCAG 2.2 AA.</p>
 </li>
 </ul>
 </section>
 
 <section class="home-section" aria-labelledby="home-start">
 <h2 id="home-start">Quick start</h2>
-<p>To try it without installing anything, <a href="demo/index.html">the demo</a> runs the agent in your browser from this site's files: a scripted demo agent that needs no key, or Claude or OpenAI with a key of your own.</p>
-<p>Node 26 and pnpm 10 are needed.</p>
+<p>Needs Node 26 and pnpm 10.</p>
 <pre class="fwa-code" tabindex="0"><code>git clone https://github.com/e6qu/fun-with-agents.git
 cd fun-with-agents
 pnpm install
 ANTHROPIC_API_KEY=... node packages/hosts/host-node/src/cli/cli.ts run \
   --config examples/config.claude.json --dir ./session "Write hello.py and run it."</code></pre>
-<p>Then <a href="docs/usage.html">Usage</a> for projects, sandboxes and the web client, <a href="docs/status.html">Status</a> for what is built and verified, and <a href="docs/contributing.html">Contributing</a> to work on it.</p>
 </section>

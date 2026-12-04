@@ -24,7 +24,7 @@ function every(kind: PairKind, foregrounds: readonly string[], backgrounds: read
   return foregrounds.flatMap((foreground) => backgrounds.map((background) => ({ foreground, background, kind })));
 }
 
-const SURFACES = ['--color-bg', '--color-surface', '--color-surface-sunken', '--color-surface-raised', '--color-selected', '--color-hover'];
+const SURFACES = ['--color-bg', '--color-surface', '--color-island', '--color-surface-sunken', '--color-surface-raised', '--color-selected', '--color-hover'];
 const TONES = ['--color-success', '--color-warning', '--color-danger', '--color-info'];
 
 export const PAIRS: readonly Pair[] = [
@@ -45,6 +45,9 @@ export const PAIRS: readonly Pair[] = [
   // The bounds of controls, focus rings and selection marks against what is around them.
   ...every('ui', ['--color-border-strong', '--color-focus', '--color-accent'], SURFACES),
   { foreground: '--color-term-focus', background: '--color-term-bg', kind: 'ui' },
+  // The workbench's chrome: the top bar, the strip and the status bar sit on it.
+  ...every('text', ['--color-text', '--color-text-muted', '--color-accent', '--color-warning', '--color-danger'], ['--color-chrome']),
+  ...every('ui', ['--color-border-strong', '--color-focus', '--color-accent', '--color-success'], ['--color-chrome']),
   { foreground: '--color-focus', background: '--color-term-bg', kind: 'ui' },
   // Graphs: a node's box, and each kind of edge, against the page and the node.
   ...every('ui', ['--color-graph-node-border'], ['--color-bg', '--color-graph-node']),

@@ -14,6 +14,8 @@ import { el, uid } from '../dom/dom.ts';
 
 /** How long a tooltip stays after the pointer leaves, so that the pointer can cross onto it. */
 const LEAVE_MS = 300;
+/** How long the pointer rests on a control before its tooltip shows. */
+const ENTER_MS = 350;
 /** How long a tooltip shown by a touch stays after the finger lifts. */
 const TOUCH_MS = 1500;
 /** The gap between the control and its tooltip, and the least distance from the window's edge. */
@@ -22,12 +24,29 @@ const GAP = 6;
 export interface TooltipOptions {
   /** `name`: the tooltip's text is the control's accessible name (an icon button). `description`: it adds to the name. */
   readonly role: 'name' | 'description';
+  /**
+   * The control whose keyboard focus shows the tooltip, when the trigger is only a label beside it
+   * (a group's name beside its tabs). The trigger is then not made a tab stop of its own.
+   */
+  readonly focus?: HTMLElement;
 }
 
 export interface Tooltip {
   readonly element: HTMLElement;
   /** Changes the text, and with it the control's name or description. */
   readonly setText: (text: string) => void;
+}
+
+const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]';
+
+/** A control, or an element given a tabindex (a roving -1 too: its widget moves the focus to it). */
+function focusable(node: HTMLElement): boolean {
+  return node.matches(FOCUSABLE);
+}
+
+/** Whether the keyboard's focus, shown, is on `node` or inside it. */
+function keyboardIn(node: HTMLElement): boolean {
+  return node.matches(':focus-visible') || node.querySelector(':focus-visible') !== null;
 }
 
 /** Gives `trigger` a tooltip saying `text`. */
@@ -55,7 +74,7 @@ export function tooltip(trigger: HTMLElement, text: string, options: TooltipOpti
     // the key is the tooltip's alone; a tooltip shown by the pointer elsewhere lets the key go on
     // to what has the focus, so that one press also closes a panel or a list there.
     hide();
-    if (trigger.contains(document.activeElement)) {
+    if (trigger.contains(document.activeElement) || options.focus?.contains(document.activeElement) === true) {
       event.preventDefault();
       event.stopPropagation();
     }
@@ -87,24 +106,43 @@ export function tooltip(trigger: HTMLElement, text: string, options: TooltipOpti
     leaving = setTimeout(() => {
       leaving = undefined;
       // The focus keeps it, as the pointer did.
-      if (!trigger.matches(':focus-visible')) hide();
+      if (!keyboardIn(trigger) && (options.focus === undefined || !keyboardIn(options.focus))) hide();
     }, ms);
   };
 
-  trigger.addEventListener('pointerenter', () => {
+  let entering: ReturnType<typeof setTimeout> | undefined;
+  trigger.addEventListener('pointerenter', (event) => {
     over = true;
-    show();
+    if (shown() || event.pointerType === 'touch') {
+      show();
+      return;
+    }
+    // A pointer passing over a bar of icons shows nothing; one that rests shows the name.
+    if (entering !== undefined) clearTimeout(entering);
+    entering = setTimeout(() => {
+      entering = undefined;
+      if (over) show();
+    }, ENTER_MS);
   });
   trigger.addEventListener('pointerleave', (event) => {
     over = false;
+    if (entering !== undefined) clearTimeout(entering);
+    entering = undefined;
     leaveLater(event.pointerType === 'touch' ? TOUCH_MS : LEAVE_MS);
   });
-  trigger.addEventListener('focus', () => {
-    if (trigger.matches(':focus-visible')) show();
-  });
-  trigger.addEventListener('blur', () => {
-    if (!over) hide();
-  });
+  // A trigger the keyboard cannot reach, such as a wrapper round some text, is made a tab stop, so that the
+  // tooltip shows on focus as it does on hover (WCAG 1.4.13). A wrapper round a control shows it when the
+  // control inside takes the focus. A label with a control of its own shows it when that control does.
+  if (options.focus === undefined && !focusable(trigger) && trigger.querySelector(FOCUSABLE) === null) trigger.tabIndex = 0;
+  for (const target of options.focus === undefined ? [trigger] : [trigger, options.focus]) {
+    target.addEventListener('focusin', () => {
+      if (keyboardIn(target)) show();
+    });
+    target.addEventListener('focusout', (event) => {
+      if (event.relatedTarget instanceof Node && target.contains(event.relatedTarget)) return;
+      if (!over) hide();
+    });
+  }
   // A click on the tooltip is not a click on its control.
   element.addEventListener('click', (event) => {
     event.preventDefault();
@@ -113,7 +151,9 @@ export function tooltip(trigger: HTMLElement, text: string, options: TooltipOpti
   return {
     element,
     setText: (next) => {
+      const keys = element.querySelector('kbd');
       element.textContent = next;
+      if (keys !== null) element.append(keys);
       if (shown()) place();
     },
   };

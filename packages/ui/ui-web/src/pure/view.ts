@@ -21,7 +21,6 @@ import type {
 import type { client } from '@fwa/codec';
 import { lineDiff } from './diff.ts';
 import type { DiffLine } from './diff.ts';
-import { formatTimes } from './format.ts';
 
 export type ToolStatus = 'Proposed' | 'Running' | 'Succeeded' | 'Failed' | 'Denied' | 'OutcomeUnknown';
 
@@ -44,6 +43,10 @@ export interface ToolCard {
   readonly call: ToolInvocation['kind'] | 'Earlier';
   /** What the call does, in words, with its subject: "Run ls -la", "Edit lib/greet.py". */
   readonly title: string;
+  /** What the call did, as its line shows it: "Edit", "$", "Delegate →". The title is the verb and the subject. */
+  readonly verb: string;
+  /** The agent or workflow a delegation started, once it has one; else empty. */
+  readonly agent: string;
   /** The part of the title a reader would copy (a path, a command, an id), set apart from the words; empty when there is none. */
   readonly subject: string;
   readonly detail: ToolDetail;
@@ -166,45 +169,57 @@ export function shortCommand(command: string): string {
   return lines.length > 1 ? `${first}…` : first;
 }
 
-function described(verb: string, subject: string, detail: ToolDetail): { readonly title: string; readonly subject: string; readonly detail: ToolDetail } {
-  return { title: subject === '' ? verb : `${verb} ${subject}`, subject, detail };
+interface Described {
+  readonly title: string;
+  readonly verb: string;
+  readonly subject: string;
+  readonly detail: ToolDetail;
 }
 
-export function describeInvocation(invocation: ToolInvocation): { readonly title: string; readonly subject: string; readonly detail: ToolDetail } {
+function described(verb: string, subject: string, detail: ToolDetail): Described {
+  return { title: subject === '' ? verb : `${verb} ${subject}`, verb, subject, detail };
+}
+
+function plural(count: number, one: string): string {
+  return `${count} ${one}${count === 1 ? '' : 's'}`;
+}
+
+/** A call as its line names it (DESIGN 32.4): a short verb and what it acted on, never a sentence. */
+export function describeInvocation(invocation: ToolInvocation): Described {
   switch (invocation.kind) {
     case 'File': {
       const op = invocation.op;
       switch (op.kind) {
         case 'Read':
-          return described('Read', op.path, plain(op.range.kind === 'Whole' ? '' : op.range.kind === 'Lines' ? `${op.range.count} lines from line ${op.range.from}` : `${op.range.length} bytes from byte ${op.range.offset}`));
+          return described('Read', op.path, plain(op.range.kind === 'Whole' ? '' : op.range.kind === 'Lines' ? `lines ${op.range.from}–${op.range.from + op.range.count - 1}` : `bytes ${op.range.offset}–${op.range.offset + op.range.length - 1}`));
         case 'Write':
           return described('Write', op.path, { kind: 'Diff', path: op.path, lines: lineDiff('', payloadText(op.content)) });
         case 'Edit':
           return described('Edit', op.path, { kind: 'Diff', path: op.path, lines: lineDiff(op.find, op.replace) });
         case 'List':
-          return described('List', op.path, plain(`to depth ${op.depth}`));
+          return described('List', op.path, plain(`depth ${op.depth}`));
         case 'Glob':
-          return described('Find files', op.pattern, plain(`under ${op.base}`));
+          return described('Find', op.pattern, plain(op.base));
         case 'Grep':
-          return described('Search for', op.pattern, plain(`under ${op.base}${op.glob.kind === 'Matching' ? `, in files matching ${op.glob.pattern}` : ''}`));
+          return described('Search', op.pattern, plain(`${op.base}${op.glob.kind === 'Matching' ? ` ${op.glob.pattern}` : ''}`));
         case 'Stat':
           return described('Stat', op.path, plain(''));
         case 'MakeDirectory':
-          return described('Make directory', op.path, plain(''));
+          return described('Mkdir', op.path, plain(''));
         case 'Remove':
-          return described('Remove', op.path, plain(op.recursive ? 'with everything under it' : ''));
+          return described(op.recursive ? 'Remove -r' : 'Remove', op.path, plain(''));
         case 'Patch':
-          return described(`Apply a patch to ${op.files.length} file${op.files.length === 1 ? '' : 's'}`, '', plain(op.files.flatMap(patchPaths).join('\n')));
+          return described('Patch', plural(op.files.length, 'file'), plain(op.files.flatMap(patchPaths).join('\n')));
         case 'Move':
-          return described(`Move ${op.from} to`, op.to, plain(''));
+          return described('Move', `${op.from} → ${op.to}`, plain(''));
         case 'Snapshot':
-          return described(`Snapshot the workspace: ${op.label}`, '', plain(''));
+          return described('Snapshot', op.label, plain(''));
         case 'Rewind':
-          return described('Rewind the workspace', '', plain(`to layer ${op.to}`));
+          return described('Rewind', '', plain(`layer ${op.to}`));
         case 'DiffChild':
-          return described(`Show what ${op.child} changed`, '', plain(''));
+          return described('Diff', op.child, plain(''));
         case 'MergeChild':
-          return described(`Merge what ${op.child} changed`, '', plain(''));
+          return described('Merge', op.child, plain(''));
       }
       break;
     }
@@ -212,23 +227,23 @@ export function describeInvocation(invocation: ToolInvocation): { readonly title
       const program = invocation.program;
       switch (program.kind) {
         case 'JavaScript':
-          return described('Run JavaScript', '', { kind: 'Terminal', language: 'JavaScript', source: program.code });
+          return described('Run JS', shortCommand(program.code), { kind: 'Terminal', language: 'JavaScript', source: program.code });
         case 'Python':
-          return described('Run Python', '', { kind: 'Terminal', language: 'Python', source: program.code });
+          return described('Run Python', shortCommand(program.code), { kind: 'Terminal', language: 'Python', source: program.code });
         case 'Shell':
-          return described('Run', shortCommand(program.command), { kind: 'Terminal', language: 'Shell', source: program.command });
+          return described('$', shortCommand(program.command), { kind: 'Terminal', language: 'Shell', source: program.command });
         case 'Plugin':
-          return described('Plugin tool', program.tool, plain(`${program.module}\n${program.input}`));
+          return described('Plugin', program.tool, plain(`${program.module}\n${program.input}`));
         case 'Wasi':
-          return described('Run', shortCommand(describeCommandLine(program.tool, program.args)), { kind: 'Terminal', language: 'Shell', source: describeCommandLine(program.tool, program.args) });
+          return described('$', shortCommand(describeCommandLine(program.tool, program.args)), { kind: 'Terminal', language: 'Shell', source: describeCommandLine(program.tool, program.args) });
         case 'Index':
-          return described(`Index ${program.files.length} ${program.language} files`, '', plain(program.files.join('\n')));
+          return described('Index', plural(program.files.length, `${program.language} file`), plain(program.files.join('\n')));
         case 'Tests':
-          return described(`Run ${program.files.length} test files`, '', plain(program.files.join('\n')));
+          return described('Test', plural(program.files.length, 'file'), plain(program.files.join('\n')));
         case 'Typecheck':
           return program.target.kind === 'Files'
-            ? described(`Type check ${program.target.files.length} files`, '', plain(program.target.files.join('\n')))
-            : described('Type check', program.target.tsconfig, plain(program.target.tsconfig));
+            ? described('Typecheck', plural(program.target.files.length, 'file'), plain(program.target.files.join('\n')))
+            : described('Typecheck', program.target.tsconfig, plain(program.target.tsconfig));
       }
       break;
     }
@@ -236,27 +251,27 @@ export function describeInvocation(invocation: ToolInvocation): { readonly title
       // The URL is held parsed; a title shows it as it is written.
       return described(invocation.method, `https://${invocation.url.host}${invocation.url.path}${invocation.url.query === '' ? '' : `?${invocation.url.query}`}`, plain(invocation.body.kind === 'Body' ? payloadText(invocation.body.payload) : ''));
     case 'Todo':
-      return described('Update the todo list', '', { kind: 'Todo', items: invocation.items });
+      return described('Plan', plural(invocation.items.length, 'item'), { kind: 'Todo', items: invocation.items });
     case 'Spawn':
-      return described(`Delegate to ${invocation.brief.role.role}`, '', plain(invocation.brief.objective));
+      return described('Delegate →', invocation.brief.role.role, plain(invocation.brief.objective));
     case 'SpawnWorkflow':
-      return described(`Start a workflow of ${invocation.workflow.nodes.length} nodes`, '', plain(invocation.workflow.nodes.map((node) => `${node.id}: ${node.brief.objective}`).join('\n')));
+      return described('Workflow', plural(invocation.workflow.nodes.length, 'node'), plain(invocation.workflow.nodes.map((node) => `${node.id}: ${node.brief.objective}`).join('\n')));
     case 'Send':
-      return described('Message to', invocation.to, plain(invocation.text));
+      return described('Message', invocation.to, plain(invocation.text));
     case 'Wait':
-      return invocation.target.kind === 'AnyChild' ? described('Wait for any child', '', plain('')) : described('Wait for', invocation.target.children.join(', '), plain(''));
+      return invocation.target.kind === 'AnyChild' ? described('Wait any', '', plain('')) : described('Wait', invocation.target.children.join(', '), plain(''));
     case 'Cancel':
       return described('Cancel', invocation.child, plain(''));
     case 'ListAgents':
       return described('List agents', '', plain(''));
     case 'Judge':
-      return described(`Acceptance check: ${invocation.name}`, '', plain(invocation.criterion));
+      return described('Check:', invocation.name, plain(invocation.criterion));
     case 'LoadTools':
-      return described(`Search tools: ${invocation.query}`, '', plain(invocation.tools.join('\n')));
+      return described('Find tools', invocation.query, plain(invocation.tools.join('\n')));
     case 'Opaque':
       return described(invocation.tool, '', plain(payloadText(invocation.args)));
     case 'Invalid':
-      return described(`${invocation.tool} (not a valid call)`, '', plain(`${invocation.problem}\n${payloadText(invocation.args)}`));
+      return described('Invalid call', invocation.tool, plain(`${invocation.problem}\n${payloadText(invocation.args)}`));
   }
   throw new Error('unreachable');
 }
@@ -264,23 +279,23 @@ export function describeInvocation(invocation: ToolInvocation): { readonly title
 function describeStop(reason: StopReason): string {
   switch (reason.kind) {
     case 'Completed':
-      return 'Completed';
+      return 'Done';
     case 'UserStopped':
-      return 'Stopped by the user';
+      return 'Stopped';
     case 'Cancelled':
       return `Cancelled by ${reason.by}`;
     case 'LimitReached':
-      return `Stopped at a limit: ${reason.bound}`;
+      return `Limit: ${reason.bound}`;
     case 'LoopDetected':
-      return `Stopped in a loop: ${reason.pattern}`;
+      return `Loop: ${reason.pattern}`;
     case 'HookFailed':
-      return `Stopped because the hook ${reason.hook} failed`;
+      return `Hook ${reason.hook} failed`;
     case 'Failed':
       return `Stopped: ${reason.detail}`;
     case 'CoreFault':
-      return `Stopped by a fault in the agent core: ${reason.detail}`;
+      return `Fault: ${reason.detail}`;
     case 'RecoveryFailed':
-      return `Could not recover: ${reason.detail}`;
+      return `Couldn't recover: ${reason.detail}`;
   }
 }
 
@@ -289,8 +304,8 @@ function errorNotice(error: AgentError): { readonly text: string; readonly more:
   if (error.kind === 'ModelFailed' && error.failure.kind === 'ProviderError') {
     const failure = error.failure;
     return {
-      text: `The model provider returned an error (HTTP ${failure.status}) ${formatTimes(failure.retried + 1)}, so this turn stopped. Your files are as the last step left them. Send the message again to retry.`,
-      more: `The provider said: ${failure.detail}`,
+      text: `Provider error (HTTP ${failure.status})${failure.retried > 0 ? ` ×${failure.retried + 1}` : ''}`,
+      more: failure.detail,
       retry: true,
     };
   }
@@ -300,31 +315,31 @@ function errorNotice(error: AgentError): { readonly text: string; readonly more:
 function describeError(error: AgentError): string {
   switch (error.kind) {
     case 'UnexpectedMessage':
-      return `Unexpected ${error.message} while ${error.phase}: ${error.detail}`;
+      return `Unexpected ${error.message} (${error.phase}): ${error.detail}`;
     case 'ModelFailed': {
       const failure = error.failure;
       switch (failure.kind) {
         case 'ProviderError':
-          return `The model provider answered ${failure.status}: ${failure.detail} (repeated ${failure.retried} times)`;
+          return `Provider ${failure.status}: ${failure.detail}${failure.retried > 0 ? ` ×${failure.retried}` : ''}`;
         case 'ResponseUnparseable':
-          return `The model's response did not parse at ${failure.path}: expected ${failure.expected}, found ${failure.found}`;
+          return `Bad model response at ${failure.path}: expected ${failure.expected}, found ${failure.found}`;
         case 'UnsupportedCapability':
-          return `The model does not support ${failure.capability}`;
+          return `Model lacks ${failure.capability}`;
       }
       break;
     }
     case 'EffectFailed':
-      return `Effect ${error.effect} failed: ${error.failure.kind === 'DeadlineExceeded' ? 'its deadline passed' : error.failure.detail}`;
+      return `${error.effect} failed: ${error.failure.kind === 'DeadlineExceeded' ? 'deadline passed' : error.failure.detail}`;
     case 'HookFailed':
-      return `The hook ${error.hook} failed: ${error.detail}`;
+      return `Hook ${error.hook} failed: ${error.detail}`;
     case 'ReplayMismatch':
-      return `A program asked for something else when replayed (call ${error.index} of ${error.execution})`;
+      return `Replay mismatch: call ${error.index} of ${error.execution}`;
     case 'LateAnswer':
-      return `An answer to ${error.effect} arrived after it stopped being awaited`;
+      return `Late answer to ${error.effect}`;
     case 'LateModelAnswer':
-      return `A model answered ${error.effect} after it stopped being awaited; its cost is counted`;
+      return `Late model answer to ${error.effect} (cost counted)`;
     case 'DecisionFailed':
-      return `The decision service gave no usable answer (${describeDecisionFailure(error.failure)}); ${error.then === 'Stopped' ? 'the turn stopped' : 'the agent went on without one'}`;
+      return `Decision failed: ${describeDecisionFailure(error.failure)}${error.then === 'Stopped' ? '' : ' (went on)'}`;
   }
   throw new Error('unreachable');
 }
@@ -337,7 +352,7 @@ function describeMail(body: MailBody): string {
       return 'Cancel.';
     case 'TaskResult':
       return body.result.outcome.kind === 'Succeeded'
-        ? `Result (${body.result.outcome.provenance.kind === 'Verified' ? `verified by ${body.result.outcome.provenance.checks.join(', ')}` : 'unverified'}): ${payloadText(body.result.outcome.output)}`
+        ? `${body.result.outcome.provenance.kind === 'Verified' ? `Verified by ${body.result.outcome.provenance.checks.join(', ')}.` : 'Not verified.'} ${payloadText(body.result.outcome.output)}`
         : `Failed: ${body.result.outcome.reason}`;
     case 'Input':
       return `Input "${body.input.name}"`;
@@ -387,7 +402,7 @@ function card(draft: Draft, seq: number, ref: CallRef, invocation: ToolInvocatio
     return;
   }
   const described = describeInvocation(invocation);
-  const made: ToolCard = { kind: 'Tool', seq, key, origin: ref.kind, tool: invocation.tool, call: invocation.kind, title: described.title, subject: described.subject, detail: described.detail, status, output: '', changed: [] };
+  const made: ToolCard = { kind: 'Tool', seq, key, origin: ref.kind, tool: invocation.tool, call: invocation.kind, title: described.title, verb: described.verb, agent: '', subject: described.subject, detail: described.detail, status, output: '', changed: [] };
   if (ref.kind === 'System' && ref.purpose === 'TurnSnapshot' && invocation.kind === 'File' && invocation.op.kind === 'Snapshot') {
     // The snapshot kept as a turn opens is housekeeping: it marks where the turn starts, before the message that opened it.
     const last = draft.items[draft.items.length - 1];
@@ -421,7 +436,7 @@ export function currentStep(view: ConversationView): string {
     if (item.kind === 'Tool' && (item.status === 'Running' || item.status === 'Proposed')) return item.title;
     if (item.kind === 'User' || item.kind === 'Stopped') break;
   }
-  return view.streaming === '' ? 'Waiting for the model' : 'Writing a reply';
+  return view.streaming === '' ? 'Thinking' : 'Writing';
 }
 
 function settle(draft: Draft, seq: number, ref: CallRef, status: ToolStatus, output: string, changed: readonly string[]): void {
@@ -433,7 +448,7 @@ function settle(draft: Draft, seq: number, ref: CallRef, status: ToolStatus, out
   }
   if (at === undefined || existing === undefined || existing.kind !== 'Tool') {
     // A range that starts after the call: the result is shown without its request.
-    draft.items.push({ kind: 'Tool', seq, key: callKey(ref), origin: ref.kind, tool: '', call: 'Earlier', title: 'A call made earlier', subject: '', detail: plain(''), status, output, changed });
+    draft.items.push({ kind: 'Tool', seq, key: callKey(ref), origin: ref.kind, tool: '', call: 'Earlier', title: 'Earlier call', verb: 'Earlier call', agent: '', subject: '', detail: plain(''), status, output, changed });
     return;
   }
   draft.items[at] = { ...existing, status, output, changed };
@@ -452,7 +467,7 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
     case 'model_call':
       draft.activity = 'Working';
       draft.streaming = '';
-      if (event.purpose !== 'Turn') notice('Info', event.purpose === 'Summary' ? 'Summarising the conversation so far…' : `Model call: ${event.purpose}`);
+      if (event.purpose !== 'Turn') notice('Info', event.purpose === 'Summary' ? 'Summarising…' : `Model call: ${event.purpose}`);
       return;
     case 'assistant_message': {
       draft.streaming = '';
@@ -505,7 +520,7 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
       }
       return;
     case 'tool_outcome_unknown':
-      settle(draft, seq, event.ref, 'OutcomeUnknown', 'The call was interrupted; whether it took effect is not known.', []);
+      settle(draft, seq, event.ref, 'OutcomeUnknown', 'Interrupted; outcome unknown', []);
       settleSide(draft, event.ref, 'OutcomeUnknown', '');
       return;
     case 'policy_denied':
@@ -521,28 +536,30 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
           : record.disposition.kind === 'Denied'
             ? describeDenial({ kind: 'Egress', denial: record.disposition.denial })
             : `failed: ${record.disposition.detail}`;
-      notice(record.disposition.kind === 'Sent' ? 'Info' : 'Warning', `Network: ${record.method} https://${record.host}${record.path} → ${outcome}${record.secret.kind === 'Attached' ? ` (credential ${record.secret.id} attached by the proxy)` : ''}`);
+      notice(record.disposition.kind === 'Sent' ? 'Info' : 'Warning', `${record.method} https://${record.host}${record.path} → ${outcome}${record.secret.kind === 'Attached' ? ` (credential ${record.secret.id})` : ''}`);
       return;
     }
     case 'limit_reached':
-      notice('Warning', `Limit reached: ${event.bound} (${event.value} of ${event.limit})`);
+      notice('Warning', `Limit: ${event.bound} (${event.value} / ${event.limit})`);
       return;
     case 'loop_detected':
       notice('Warning', `${event.stage === 'Warned' ? 'Possible loop' : 'Loop'}: ${event.pattern}, ${event.detail}`);
       return;
     case 'compaction':
-      notice('Info', `Context compacted at ${event.contextTokens} tokens`);
+      notice('Info', 'Compacted');
       return;
     case 'epoch_start':
-      notice('Info', event.reason === 'Handoff' ? 'The work was handed off to a fresh context' : event.reason === 'ModelChanged' ? `The model changed to ${event.model.provider}/${event.model.model}` : 'A new context started from the summary');
+      notice('Info', event.reason === 'Handoff' ? 'Handed off' : event.reason === 'ModelChanged' ? `Model: ${event.model.provider}/${event.model.model}` : 'New context');
       draft.todo = event.todo;
       return;
     case 'spawn': {
       // The card that asked for the child is named by it, now that it has an id.
-      const asking = draft.items.findLastIndex((item) => item.kind === 'Tool' && item.call === 'Spawn' && item.subject === '' && item.status !== 'Failed');
+      // The line that asked for the child links to it, now that it has an id; a child with no such line is said on its own.
+      const call = event.what === 'Agent' ? 'Spawn' : 'SpawnWorkflow';
+      const asking = draft.items.findLastIndex((item) => item.kind === 'Tool' && item.call === call && item.agent === '' && item.status !== 'Failed');
       const card = draft.items[asking];
-      if (event.what === 'Agent' && card !== undefined && card.kind === 'Tool') draft.items[asking] = { ...card, title: `${card.title} ${event.child}`, subject: event.child };
-      draft.items.push({ kind: 'Link', seq, label: event.what === 'Agent' ? `Delegated to ${event.role}` : 'Started a workflow', conversation: event.child, text: '' });
+      if (card !== undefined && card.kind === 'Tool') draft.items[asking] = { ...card, agent: event.child };
+      else draft.items.push({ kind: 'Link', seq, label: event.what === 'Agent' ? `Delegate → ${event.role}` : 'Workflow', conversation: event.child, text: '' });
       return;
     }
     case 'mail_in':
@@ -560,7 +577,7 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
       if (event.cause !== 'Snapshot') notice('Info', 'Workspace rewound');
       return;
     case 'process_killed':
-      notice('Warning', `A program was stopped: ${event.detail}`);
+      notice('Warning', `Stopped: ${event.detail}`);
       return;
     case 'sandbox_notice':
       notice('Info', `Sandbox: ${event.text}`);
@@ -571,19 +588,19 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
         event.move.kind === 'Imported'
           ? `Imported ${event.move.files} files from ${event.move.source}`
           : event.move.kind === 'ImportAbandoned'
-            ? `An import from ${event.move.source} was dropped: ${event.move.detail}`
-            : `Rewound to the start of turn ${event.move.turn}`,
+            ? `Import dropped: ${event.move.detail}`
+            : `Rewound to turn ${event.move.turn}`,
       );
       return;
     case 'skill_loaded':
-      notice('Info', `Skill ${event.skill} loaded${event.tools.kind === 'Only' ? `; until this turn ends only these tools may be used: ${event.tools.tools.join(', ') || 'none'}` : ''}`);
+      notice('Info', `Skill ${event.skill}${event.tools.kind === 'Only' ? ` · tools: ${event.tools.tools.join(', ') || 'none'}` : ''}`);
       return;
     case 'stopped': {
       draft.streaming = '';
       draft.activity = 'Stopped';
       // A turn the model provider failed has its notice just before, which says the rest.
       const last = draft.items[draft.items.length - 1];
-      const text = event.reason.kind === 'Failed' && last !== undefined && last.kind === 'Notice' && last.retry ? 'Stopped: the model provider failed.' : describeStop(event.reason);
+      const text = event.reason.kind === 'Failed' && last !== undefined && last.kind === 'Notice' && last.retry ? 'Stopped: provider error' : describeStop(event.reason);
       draft.stopped = text;
       draft.items.push({ kind: 'Stopped', seq, completed: event.reason.kind === 'Completed', text });
       return;
@@ -615,35 +632,35 @@ function applyWorkflow(draft: Draft, event: WorkflowEvent): void {
   switch (event.kind) {
     case 'workflow_started':
       draft.activity = 'Working';
-      draft.items.push({ kind: 'Notice', seq, tone: 'Info', text: 'The workflow started', more: '', retry: false });
+      draft.items.push({ kind: 'Notice', seq, tone: 'Info', text: 'Workflow started', more: '', retry: false });
       return;
     case 'node_preparing':
       row(event.node, { state: 'Preparing' });
       return;
     case 'node_started':
       row(event.node, { state: 'Running', agent: { kind: 'Some', value: event.agent } });
-      draft.items.push({ kind: 'Link', seq, label: `Node ${event.node} runs as`, conversation: event.agent, text: '' });
+      draft.items.push({ kind: 'Link', seq, label: `Node ${event.node}:`, conversation: event.agent, text: '' });
       return;
     case 'node_succeeded':
       row(event.node, { state: 'Succeeded', detail: `${event.provenance.kind === 'Verified' ? `verified by ${event.provenance.checks.join(', ')}` : 'unverified'}; ${event.tokens} tokens` });
-      draft.items.push({ kind: 'Notice', seq, tone: 'Info', text: `Node ${event.node} succeeded: ${payloadText(event.output)}`, more: '', retry: false });
+      draft.items.push({ kind: 'Notice', seq, tone: 'Info', text: `Node ${event.node}: succeeded`, more: payloadText(event.output), retry: false });
       return;
     case 'node_failed':
       row(event.node, { state: event.final ? 'Failed' : 'Retrying', detail: event.reason });
-      draft.items.push({ kind: 'Notice', seq, tone: event.final ? 'Error' : 'Warning', text: `Node ${event.node} failed${event.final ? '' : ' and will run again'}: ${event.reason}`, more: '', retry: false });
+      draft.items.push({ kind: 'Notice', seq, tone: event.final ? 'Error' : 'Warning', text: `Node ${event.node}: ${event.final ? 'failed' : 'retrying'}: ${event.reason}`, more: '', retry: false });
       return;
     case 'node_skipped':
       row(event.node, { state: 'Skipped' });
-      draft.items.push({ kind: 'Notice', seq, tone: 'Info', text: `Node ${event.node} was skipped`, more: '', retry: false });
+      draft.items.push({ kind: 'Notice', seq, tone: 'Info', text: `Node ${event.node}: skipped`, more: '', retry: false });
       return;
     case 'node_cancelled':
       row(event.node, { state: 'Cancelled' });
-      draft.items.push({ kind: 'Notice', seq, tone: 'Warning', text: `Node ${event.node} was cancelled`, more: '', retry: false });
+      draft.items.push({ kind: 'Notice', seq, tone: 'Warning', text: `Node ${event.node}: cancelled`, more: '', retry: false });
       return;
     case 'workflow_finished':
       draft.activity = 'Stopped';
-      draft.stopped = event.succeeded ? 'The workflow succeeded' : 'The workflow failed';
-      draft.items.push({ kind: 'Stopped', seq, completed: event.succeeded, text: event.succeeded ? 'The workflow succeeded' : 'The workflow failed' });
+      draft.stopped = event.succeeded ? 'Workflow succeeded' : 'Workflow failed';
+      draft.items.push({ kind: 'Stopped', seq, completed: event.succeeded, text: draft.stopped });
       return;
   }
 }
@@ -743,15 +760,15 @@ export function mergeStateOf(parent: ConversationView, child: ActorId): MergeSta
 export function describeMergeState(state: MergeState): string {
   switch (state.kind) {
     case 'NotReported':
-      return 'Not reported to its parent yet';
+      return 'Pending';
     case 'Reported':
-      return state.succeeded ? 'Reported to its parent; not merged' : 'Reported a failure to its parent; nothing to merge';
+      return state.succeeded ? 'Reported' : 'Failed';
     case 'Merging':
-      return 'Being merged into its parent';
+      return 'Merging';
     case 'Merged':
-      return 'Merged into its parent';
+      return 'Merged';
     case 'MergeFailed':
-      return `The merge into its parent failed: ${state.detail}`;
+      return `Merge failed: ${state.detail}`;
   }
 }
 
