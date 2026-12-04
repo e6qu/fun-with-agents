@@ -247,13 +247,13 @@ export function startHostPage(options: HostPageOptions): HostPage {
       if (worker !== started) return;
       end(`the agent was started again: ${why}`);
       if (opaqueSandbox) {
-        showGate(paragraph(`The agent stopped: ${why}. Its workspace was held in the memory of this page's sandbox, so the session cannot go on here. Reload the page.`, 'alert'));
+        showGate(paragraph(`Agent stopped: ${why}. Reload.`, 'alert'));
         return;
       }
       if (readyAt !== undefined && Date.now() - readyAt >= STEADY_MS) failedStarts = 0;
       failedStarts += 1;
       if (failedStarts > MAX_FAILED_STARTS) {
-        showGate(paragraph(`The agent failed ${failedStarts} times in a row, each before it had run for ${STEADY_MS / 1000} seconds with the session open, and is not started again. The last failure: ${why}`, 'alert'));
+        showGate(paragraph(`Agent keeps failing: ${why}`, 'alert'));
         return;
       }
       console.warn(`[agent] started again: ${why}`);
@@ -271,7 +271,7 @@ export function startHostPage(options: HostPageOptions): HostPage {
       const from = parsed.value;
       switch (from.kind) {
         case 'Refused':
-          showGate(paragraph(`The session cannot be opened: ${from.detail}`, 'alert'));
+          showGate(paragraph(`Couldn't open session: ${from.detail}`, 'alert'));
           return;
         case 'NeedSecrets':
           options.secretsAsked(from.names, (values, keep) => {
@@ -283,7 +283,7 @@ export function startHostPage(options: HostPageOptions): HostPage {
           return;
         case 'Ready':
           readyAt = Date.now();
-          openViews().then(options.opened, (cause: unknown) => showGate(paragraph(`The session opened and could not be shown: ${message(cause)}`, 'alert')));
+          openViews().then(options.opened, (cause: unknown) => showGate(paragraph(`Couldn't open session: ${message(cause)}`, 'alert')));
           return;
         case 'Reply':
           api.deliver(from.id, from.reply);
