@@ -7,7 +7,7 @@
 import { client } from '@fwa/codec';
 import { RunView, ShellView, TabStrip, el, icon, iconButton, openDialog, panelBar } from '@fwa/design';
 import type { EndTone, RunEntry, StateKind, StripTab } from '@fwa/design';
-import { describeRunEnd, groupRuns, terminalRuns } from '../pure/terminal.ts';
+import { describeRunEnd, groupRuns, splitRunOutput, terminalRuns } from '../pure/terminal.ts';
 import type { RunEnd, RunGroup, TerminalRun } from '../pure/terminal.ts';
 import { EMPTY_TERMINALS, announceEnd, cannotOpen, commandHistory, enterLine, newTerminalName, nextLine, openTerminals, readTerminals, runningRun, shellRows, stepHistory, userPrompt } from '../pure/terminals.ts';
 import type { HistoryPlace, TerminalsState, UserTerminal } from '../pure/terminals.ts';
@@ -365,7 +365,10 @@ export class Panel {
       this.runPanel.replaceChildren(el('p', { class: 'panel-empty' }, this.groups.length === 0 ? 'No runs yet' : 'Choose a run'));
     } else {
       this.runPanel.setAttribute('aria-labelledby', `run-tab-${slug(group.key)}`);
-      const runs: RunEntry[] = group.runs.map((run, index) => ({ key: run.key, head: `#${index + 1}`, end: { text: describeRunEnd(run.end, run.output), tone: endTone(run.end) }, prompt: prompt(run), output: run.output }));
+      const runs: RunEntry[] = group.runs.map((run, index) => {
+        const { out, err } = splitRunOutput(run.output);
+        return { key: run.key, head: `#${index + 1}`, end: { text: describeRunEnd(run.end, run.output), tone: endTone(run.end) }, prompt: prompt(run), output: out, errors: err };
+      });
       this.runView.update({ command: group.command, agent: this.agent, runs, ...(this.highlight === undefined ? {} : { highlight: this.highlight }), pinned: this.pinned.has(group.key) });
       if (this.runView.element.parentElement !== this.runPanel) this.runPanel.replaceChildren(this.runView.element);
     }

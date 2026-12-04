@@ -3,7 +3,7 @@
 // one of the reader's own shells, its history above and its prompt below.
 // Both share the terminal's look: mono type, `$` prompts, exit codes.
 
-import { el, uid } from '../dom/dom.ts';
+import { el, uid, visuallyHidden } from '../dom/dom.ts';
 import type { Child } from '../dom/dom.ts';
 import { iconButton } from './button.ts';
 import { TerminalPrompt } from './terminal-prompt.ts';
@@ -22,7 +22,10 @@ export interface RunEntry {
   readonly end: { readonly text: string; readonly tone: EndTone };
   /** The prompt and the command, as typed: "$ npm test". */
   readonly prompt: string;
+  /** What it wrote, without the words that say how it ended (the header says that). */
   readonly output: string;
+  /** What it wrote to its error stream, shown after the output with a red bar beside it. */
+  readonly errors?: string;
 }
 
 export interface RunViewData {
@@ -45,7 +48,8 @@ export interface RunViewOptions {
 
 /**
  * Every run of one command, stacked, under a header: the command, who ran
- * it, "Run i of n · exit", and Go to call, Pin and Copy output. The output is
+ * it, "Run i of n · exit" (only "exit" when there is one run, whose own line
+ * then is said but not shown), and Go to call, Pin and Copy output. The output is
  * a log a keyboard can scroll; the run shown is marked with a bar and a tint.
  */
 export class RunView {
@@ -63,7 +67,7 @@ export class RunView {
     this.which = el('span', { class: 'fwa-run-which' });
     const goTo = iconButton('goto', 'Go to call', { onClick: () => options.onGoToCall(this.shown()?.key ?? '') });
     this.pin = iconButton('pin', 'Pin', { onClick: () => options.onPin(), attributes: { 'aria-pressed': 'false' } });
-    const copy = iconButton('copy', 'Copy output', { onClick: () => options.onCopy(this.data?.runs.map((run) => `${run.prompt}\n${run.output}`).join('\n') ?? '') });
+    const copy = iconButton('copy', 'Copy output', { onClick: () => options.onCopy(this.data?.runs.map((run) => [run.prompt, run.output, run.errors ?? ''].filter((part) => part !== '').join('\n')).join('\n') ?? '') });
     for (const made of [goTo, this.pin, copy]) made.classList.add('fwa-run-tool');
     this.log = el('div', { class: 'fwa-run-log', role: 'log', tabindex: '0', 'aria-label': 'Output' });
     this.element = el('div', { class: 'fwa-run-view' }, el('div', { class: 'fwa-run-head' }, this.command, this.agent, this.which, el('span', { class: 'fwa-run-gap' }), goTo, this.pin, copy), this.log);
@@ -82,14 +86,23 @@ export class RunView {
         const block = el(
           'div',
           { class: `fwa-run${run.key === marked?.key ? ' fwa-run--marked' : ''}`, 'data-run': run.key },
-          el('div', { class: 'fwa-run-line' }, `${run.head} `, el('span', { class: `fwa-run-end fwa-run-end--${run.end.tone}` }, run.end.text)),
-          el('pre', {}, el('span', { class: 'fwa-run-prompt' }, run.prompt), '\n', run.output),
+          // One run: the header says how it ended, so its own line is only said.
+          el('div', { class: `fwa-run-line${data.runs.length === 1 ? ' fwa-visually-hidden' : ''}` }, `${run.head} `, el('span', { class: `fwa-run-end fwa-run-end--${run.end.tone}` }, run.end.text)),
+          el(
+            'pre',
+            {},
+            el('span', { class: 'fwa-run-prompt' }, run.prompt),
+            ...(run.output === '' ? [] : ['\n', run.output]),
+            ...(run.errors === undefined || run.errors === '' ? [] : [el('span', { class: 'fwa-run-err' }, visuallyHidden('stderr: '), run.errors)]),
+          ),
         );
         return block;
       }),
     );
     const index = marked === undefined ? -1 : data.runs.indexOf(marked);
-    this.which.textContent = marked === undefined ? '' : `Run ${index + 1} of ${data.runs.length} · ${marked.end.text}`;
+    this.which.replaceChildren(
+      ...(marked === undefined ? [] : [data.runs.length === 1 ? '' : `Run ${index + 1} of ${data.runs.length} · `, el('span', { class: `fwa-run-end--${marked.end.tone}` }, marked.end.text)]),
+    );
     if (data.highlight !== undefined) this.reveal();
     else if (pinned) this.log.scrollTop = this.log.scrollHeight;
   }

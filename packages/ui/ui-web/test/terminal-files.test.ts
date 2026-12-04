@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ActorId } from '@fwa/core';
-import { SHOWN_FILE_BYTES, describeRunEnd, describeSize, emptyView, entryName, groupRuns, nextPiece, outputTail, runLabel, runOfCall, showFile, terminalRuns, toolLineFacts } from '../src/pure/index.ts';
+import { SHOWN_FILE_BYTES, describeRunEnd, describeSize, emptyView, entryName, groupRuns, nextPiece, outputTail, runLabel, runOfCall, showFile, splitRunOutput, terminalRuns, toolLineFacts } from '../src/pure/index.ts';
 import type { ChatItem, ToolCard } from '../src/pure/index.ts';
 
 function actor(text: string): ActorId {
@@ -65,6 +65,18 @@ test('32.5: how a failed run ended is read from the first line of its output', (
   assert.equal(describeRunEnd({ kind: 'Failed' }, 'the process was ended: it exceeded its time limit of 30 s'), 'limit: time');
   assert.equal(describeRunEnd({ kind: 'Failed' }, 'the process was killed: out of memory'), 'killed');
   assert.equal(describeRunEnd({ kind: 'Failed' }, ''), 'failed');
+});
+
+test('32.5: a run shows what it wrote and its error stream apart, without the words that say how it ended', () => {
+  assert.deepEqual(splitRunOutput('exit code 1\nstdout:\nok 1\nnot ok 2\nstderr:\n1 failed\n'), { out: 'ok 1\nnot ok 2', err: '1 failed\n' });
+  assert.deepEqual(splitRunOutput('stdout:\nhello\n'), { out: 'hello\n', err: '' });
+  assert.deepEqual(splitRunOutput('exit code 2\nstderr:\nno such file'), { out: '', err: 'no such file' });
+  assert.deepEqual(splitRunOutput('(no output)'), { out: '', err: '' });
+  assert.deepEqual(splitRunOutput('exit code 3'), { out: '', err: '' });
+  assert.deepEqual(splitRunOutput('returned: 4\nstdout:\nfour'), { out: 'returned: 4\nfour', err: '' });
+  assert.deepEqual(splitRunOutput('the process was ended: it exceeded its time limit\nstdout:\npartial'), { out: 'partial', err: '' });
+  // Output in another form is kept whole.
+  assert.deepEqual(splitRunOutput('plain text\nstderr:\nnot a label here'), { out: 'plain text\nstderr:\nnot a label here', err: '' });
 });
 
 test('32.5: runs group by command line, newest first, with a short label, and a call finds its run', () => {

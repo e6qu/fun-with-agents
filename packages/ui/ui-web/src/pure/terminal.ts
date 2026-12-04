@@ -82,6 +82,39 @@ export function describeRunEnd(end: RunEnd, output = ''): string {
   }
 }
 
+/** The first line of a run's output when it says how the run ended rather than what it wrote. */
+const END_LINE = /^(?:exit code -?\d+|the process was ended: |the process was killed)/;
+
+/**
+ * A run's output as the terminal shows it: what it wrote, and what it wrote
+ * to its error stream apart. The words the runtime puts round them for the
+ * model ("exit code 1", "stdout:", "stderr:", "(no output)") are left out,
+ * since the header says how the run ended. Output in any other form is kept
+ * whole.
+ */
+export function splitRunOutput(output: string): { readonly out: string; readonly err: string } {
+  const lines = output.split('\n');
+  const rest = END_LINE.test(lines[0] ?? '') ? lines.slice(1).join('\n') : output;
+  if (rest === '(no output)' || rest === '') return { out: '', err: '' };
+  if (!/^(?:stdout:\n|stderr:\n|returned: )/.test(rest)) return { out: rest, err: '' };
+  let out = rest;
+  let err = '';
+  const errAt = out.startsWith('stderr:\n') ? 0 : out.lastIndexOf('\nstderr:\n');
+  if (errAt === 0) {
+    err = out.slice('stderr:\n'.length);
+    out = '';
+  } else if (errAt > 0) {
+    err = out.slice(errAt + '\nstderr:\n'.length);
+    out = out.slice(0, errAt);
+  }
+  if (out.startsWith('stdout:\n')) out = out.slice('stdout:\n'.length);
+  else {
+    const at = out.indexOf('\nstdout:\n');
+    if (at >= 0) out = `${out.slice(0, at)}\n${out.slice(at + '\nstdout:\n'.length)}`;
+  }
+  return { out, err };
+}
+
 // --- runs grouped by command (DESIGN 32.5): one Runs tab per command line --------------------------
 
 /** The longest a Runs tab's label is. */
