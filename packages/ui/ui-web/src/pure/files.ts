@@ -3,6 +3,7 @@
 // show it, and how its bytes are shown. Nothing here writes, and nothing in
 // the client does.
 
+import { formatBytes } from './format.ts';
 import { utf8Decode } from '@fwa/core';
 import type { ActorId, DirectoryState } from '@fwa/core';
 
@@ -55,7 +56,5 @@ export function showFile(bytes: Uint8Array, size: number): ShownFile {
 
 /** A size as a person reads it. */
 export function describeSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  return formatBytes(bytes);
 }
