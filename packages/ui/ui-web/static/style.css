@@ -213,8 +213,8 @@ body { margin: 0; background: var(--color-chrome); font-size: var(--font-size-sm
 
 .panel { overflow: visible; }
 .panel .fwa-term-panels { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
-.panel .fwa-panel-bar { flex-wrap: wrap; }
-.panel .fwa-panel-group { flex-wrap: wrap; }
+/* One row: each group's tabs scroll inside it, so the panel's tools never drop to a second line. */
+.panel .fwa-panel-group + .fwa-panel-group { flex: 0 1 auto; min-width: 0; }
 .panel .fwa-panel-tools .fwa-button--icon { min-width: 28px; min-height: 28px; }
 .panel-problem { margin: 0; padding: var(--space-1) var(--space-4); color: var(--color-term-danger); background: var(--color-term-bg); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
 .panel-problem:empty { display: none; }
