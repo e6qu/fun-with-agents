@@ -199,6 +199,11 @@ export interface ServeOptions {
   /** The environment variable that holds the token every client must present. */
   readonly tokenEnv: string;
   readonly followQueue: number;
+  /**
+   * With `--sessions`, the server keeps the sessions of the directory `--dir`, and the workspaces of
+   * `--sandboxes` when that is given (design 32.6); without it, the one session the command names.
+   */
+  readonly home: Option<{ readonly sandboxes: Option<string> }>;
 }
 
 export type ServeLine = LineBase & { readonly command: 'serve'; readonly serve: ServeOptions };
@@ -320,6 +325,7 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
         session: { type: 'string' },
         sandbox: { type: 'string' },
         sandboxes: { type: 'string' },
+        sessions: { type: 'boolean' },
         trace: { type: 'boolean' },
         events: { type: 'string' },
         'pi-session': { type: 'string' },
@@ -351,8 +357,15 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
     const problem = sessionNameProblem(values.session);
     if (problem.kind === 'Some') return wrong(`--session: ${problem.value}`);
   }
+  // A server of many sessions picks none of them, and finds its workspaces in --sandboxes; it names no one sandbox.
+  const home = values.sessions === true;
+  if (home) {
+    if (command !== 'serve') return wrong('--sessions is an option of `serve` only');
+    if (values.session !== undefined) return wrong('--sessions serves every session in --dir: it takes no --session');
+    if (values.sandbox !== undefined) return wrong('--sessions serves every workspace in --sandboxes: it takes no --sandbox');
+  }
   // A sandbox is named by both or by neither: one without the other is a mistake, not a default.
-  if ((values.sandbox === undefined) !== (values.sandboxes === undefined)) return wrong('--sandbox <name> and --sandboxes <directory> go together: give both, or neither');
+  if (!home && (values.sandbox === undefined) !== (values.sandboxes === undefined)) return wrong('--sandbox <name> and --sandboxes <directory> go together: give both, or neither');
   // Checked here, before anything is worked out from it: the Deno launcher grants the sandbox's directory, and
   // a name such as `../x` would name one outside the directory of sandboxes.
   if (values.sandbox !== undefined) {
@@ -362,7 +375,7 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
   const base: LineBase = {
     config: values.config,
     directory: values.session === undefined ? values.dir : join(values.dir, values.session),
-    sandbox: values.sandbox !== undefined && values.sandboxes !== undefined ? some({ name: values.sandbox, sandboxes: values.sandboxes }) : none,
+    sandbox: !home && values.sandbox !== undefined && values.sandboxes !== undefined ? some({ name: values.sandbox, sandboxes: values.sandboxes }) : none,
     trace: values.trace === true,
     images: values.image ?? [],
   };
@@ -380,7 +393,21 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
     if (tokenEnv === undefined) return wrong('`serve` needs --token-env <variable>');
     const followQueue = values['follow-queue'];
     if (followQueue === undefined || !COUNT.test(followQueue)) return wrong('`serve` needs --follow-queue <frames>, a whole number of at least 1');
-    return { kind: 'Line', line: { ...base, command, serve: { listen, host: (address[1] ?? '').replace(/^\[(.*)\]$/, '$1'), port, tokenEnv, followQueue: Number(followQueue) } } };
+    return {
+      kind: 'Line',
+      line: {
+        ...base,
+        command,
+        serve: {
+          listen,
+          host: (address[1] ?? '').replace(/^\[(.*)\]$/, '$1'),
+          port,
+          tokenEnv,
+          followQueue: Number(followQueue),
+          home: home ? some({ sandboxes: values.sandboxes === undefined ? none : some(values.sandboxes) }) : none,
+        },
+      },
+    };
   }
 
   const serving = (['listen', 'token-env', 'follow-queue'] as const).filter((option) => values[option] !== undefined);

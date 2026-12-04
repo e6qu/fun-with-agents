@@ -160,11 +160,17 @@ export const SERVE_USAGE = `also:
   fwa serve --config <file> --dir <session directory> --listen <host>:<port>
             --token-env <variable> --follow-queue <frames>
             [--sandbox <name> --sandboxes <directory>]
+  fwa serve --sessions --config <file> --dir <directory of sessions>
+            [--sandboxes <directory>] --listen <host>:<port>
+            --token-env <variable> --follow-queue <frames>
 
 \`serve\` runs the session behind the client protocol, over HTTP and over a
 WebSocket at /v3/channel, and the web client: the token every client must
 present is read from the environment variable named, and --follow-queue is
-how many frames may wait for one slow client before it is made to reattach.`;
+how many frames may wait for one slow client before it is made to reattach.
+With --sessions it serves every session in --dir, each at /sessions/<name>/,
+and lists them at /; the named sandboxes in --sandboxes are offered as
+workspaces that sessions share. --sessions runs on Node only.`;
 
 export const RELAY_USAGE = `also:
   fwa relay --config <file> --listen <host>:<port> --token-env <variable>

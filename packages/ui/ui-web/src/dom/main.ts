@@ -5,11 +5,18 @@
 // A server that cannot be reached is tried again with the token the tab holds;
 // a server that refuses the token, at the start or later, has the page ask for
 // it again and say why.
+//
+// A server of many sessions (design 32.6) serves each at /sessions/<name>/,
+// and at / its home: the list of its sessions. It marks the page it sends, and
+// the page knows from its address which session, if any, it shows.
 
 import { client } from '@fwa/codec';
+import { Announcer, el, themeButton } from '@fwa/design';
 import { ApiError } from './api.ts';
 import { ChannelApi } from './channel-api.ts';
+import { HttpHome, sessionOfAddress } from './home-api.ts';
 import { Page, message, need, preparePage, showScreen } from './page.ts';
+import { SessionsView } from './sessions.ts';
 
 const TOKEN_KEY = 'fwa.token';
 /** The first wait before a server that could not be reached is tried again; each failure doubles it, up to the most. */
@@ -41,6 +48,7 @@ preparePage();
 
 /** Shows the gate, with the focus in its field unless the reader is already in the gate (A14). */
 function showGate(text: string, tokenRefused: boolean): void {
+  if (homeScreen !== undefined) homeScreen.hidden = true;
   showScreen('Gate');
   problem.textContent = text;
   // The field is marked wrong only when the token was what was refused; the problem line describes it either way.
@@ -58,7 +66,37 @@ function refused(detail: string): void {
   showGate(`Wrong token${more}. Paste the one fwa serve printed.`, true);
 }
 
-const CHANNEL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/v${client.CLIENT_PROTOCOL_VERSION}/channel`;
+/** The session this page's address names on a server of many; none at /, which is either a server of one or a home. */
+const SESSION = sessionOfAddress(location.pathname);
+/** Whether the server keeps many sessions: it marks the page it sends so. */
+const HOME = document.documentElement.dataset['home'] === 'true';
+const BASE = SESSION === undefined ? '/' : `/sessions/${SESSION}/`;
+const CHANNEL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${BASE}v${client.CLIENT_PROTOCOL_VERSION}/channel`;
+/** The token the page holds now: the home is asked with it, as the channel is. */
+let currentToken = '';
+let homeScreen: HTMLElement | undefined;
+
+/** The home page: the server's sessions, full width, with nothing of any one of them. */
+function showHome(homeApi: HttpHome, home: client.Home): void {
+  if (homeScreen === undefined) {
+    const announcer = new Announcer();
+    const view = new SessionsView(homeApi, { say: (text, problem) => announcer.say(text, problem ? 'assertive' : 'polite') });
+    homeScreen = el(
+      'main',
+      { id: 'home', class: 'home' },
+      el('header', { class: 'home-top' }, el('h1', { class: 'home-title', tabindex: '-1' }, 'fun-with-agents'), el('span', { class: 'theme-slot' }, themeButton())),
+      view.element,
+    );
+    document.body.append(homeScreen, announcer.element);
+    view.show(home);
+  }
+  gate.hidden = true;
+  need('#app', HTMLElement).hidden = true;
+  homeScreen.hidden = false;
+  problem.textContent = '';
+  document.title = 'Sessions · fun-with-agents';
+  if (!homeScreen.contains(document.activeElement)) homeScreen.querySelector<HTMLElement>('.home-title')?.focus();
+}
 /** One for the life of the page: the views hold it, and a token given again is given to it. */
 let api: ChannelApi | undefined;
 let shown: { readonly page: Page; readonly info: client.SessionInfo } | undefined;
@@ -68,6 +106,30 @@ let attempt = 0;
 async function begin(token: string, waitMs: number): Promise<void> {
   attempt += 1;
   const mine = attempt;
+  currentToken = token;
+  if (SESSION === undefined && HOME) {
+    // At / of a server of many sessions: its home, and no session of its own.
+    const homeApi = new HttpHome(() => currentToken, undefined);
+    try {
+      const home = await homeApi.home();
+      if (mine === attempt) showHome(homeApi, home);
+    } catch (cause) {
+      if (mine !== attempt) return;
+      if (cause instanceof ApiError && cause.refusal === 'Unauthorized') {
+        refused(cause.message);
+        return;
+      }
+      if (cause instanceof ApiError) {
+        showGate(`Couldn't read the sessions: ${message(cause)}`, false);
+        return;
+      }
+      showGate(`Reconnecting in ${Math.round(waitMs / 1000)} s`, false);
+      setTimeout(() => {
+        if (mine === attempt) void begin(token, Math.min(waitMs * 2, MOST_RETRY_MS));
+      }, waitMs);
+    }
+    return;
+  }
   api ??= new ChannelApi(CHANNEL, token, refused);
   api.useToken(token);
   try {
@@ -80,7 +142,7 @@ async function begin(token: string, waitMs: number): Promise<void> {
     }
     showScreen('App');
     problem.textContent = '';
-    if (shown === undefined) shown = { page: new Page(api, info), info };
+    if (shown === undefined) shown = { page: new Page(api, info, SESSION === undefined ? {} : { home: new HttpHome(() => currentToken, SESSION) }), info };
     shown.page.start();
   } catch (cause) {
     if (mine !== attempt) return;

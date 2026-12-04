@@ -425,6 +425,7 @@ the agent uses one.
 | D57 | The web UI has its own small design system: tokens and components in plain TypeScript and DOM, no UI framework, shown in Storybook's HTML renderer. | A UI framework is a non-goal (section 1); tokens give both themes and contrast from one place, and Storybook documents the components without becoming a dependency of the UI. |
 | D58 | The user's terminals (32.5) run the session's sandbox shell in the main agent's working tree, as a program of the root role with no tools, under the program limits. Their commands and outcomes are kept in a log of their own, as the user's, and are never in a model's context. | The owner's request (2026-12-03): the coding environment must be usable, not crippled. Running in the realm keeps every boundary: no shell on the host, no network, the same protected paths. Keeping the runs out of the context keeps the agent's input to what the user sends it, and the agent can neither read nor drive a terminal. |
 | D59 | The web client is one workbench (32.1): the chat stays in the centre, with side bars, centre tabs, a bottom panel and a status bar docked around it. The agent's runs and the user's shells are two tab groups of one panel under the centre, and each run links to its tool call and back. Labels are one to three words; help is in tooltips. | The owner's request (2026-12-04): less text, a layout that is not splayed across pages, and terminals that fit the work. Coding agents and IDEs keep the conversation or editor in view and dock tool windows around it, so a run, a diff or a shell never hides the chat. |
+| D60 | A server can keep a directory of sessions (32.6): each served under its name and opened when first asked for, a home that lists them, and named sandboxes offered as workspaces that sessions share. Pins are the user's, kept in a file beside the sessions. | The owner's request (2026-12-04): see past sessions, pin them, and work in shared trees. A session's directory and a named sandbox already exist (28, 30.6), so the server adds places and a list, not a new kind of session. Keeping pins with the sessions makes every page of a directory agree, and the token is read before a session opens, so a page without it cannot make the server open one. |
 
 ## 5. Architecture
 
@@ -4530,3 +4531,54 @@ On a phone it is the Terminal surface.
   the command is recorded), `Wait` (answered when that run ends) and `Stop`. Over HTTP
   it is `POST /v3/terminal`, with the same token as every call. The client folds the
   log in `ui-web/src/pure/terminals.ts`.
+
+### 32.6 Sessions and workspaces (D60)
+
+`fwa serve --sessions` serves every session of a directory of sessions, the one
+`--session <name>` and `fwa sessions list` work on (30.6), rather than one session.
+With `--sandboxes <directory>` it also offers that directory's named sandboxes (28) as
+**workspaces**: a workspace is one working tree that its sessions share. Node only: the
+Deno launcher grants one session directory.
+
+- **Places.** Each session is served at `/sessions/<name>/`: its page there, its
+  protocol under `/sessions/<name>/v3/` and its WebSocket at
+  `/sessions/<name>/v3/channel`, each the same as a server of one session serves at
+  `/`. A session is opened the first time a page or a call asks for it, and stays open
+  until the server stops. At `/` the server serves the **home**: the list of its
+  sessions. The page it sends is marked `data-home`, so the page knows which it is
+  without asking.
+- **The home's protocol.** `GET /v3/home` gives the sessions and workspaces;
+  `POST /v3/home` asks for a new session (in a workspace or with a sandbox of its own),
+  a new workspace, or a pin, and answers with the home after it, or `Refused` with the
+  reason. Both need the token, as every call does (`client/home.ts`).
+- **The token comes first.** A session's WebSocket reads the token before the session
+  is opened, and a call is checked before it is, so a page without the token opens
+  nothing, and asking for a session that is not there makes none.
+- **What is listed.** Each session's name, the start of its first message, when its
+  main agent was last at work, whether it ended at rest or mid-turn (as
+  `fwa sessions list` says it), whether it is open here, in another process or
+  nowhere, and its workspace. Only the ends of the main agent's log are read, read
+  only, so a long session lists as fast as a short one. Each workspace says whether it
+  is running.
+- **Workspaces.** A new workspace is made with the realm settings of the server's
+  configuration and started, as `fwa sandbox create` does. A session made in one is
+  opened at once, so that it is recorded as one of the workspace's members before
+  anything else opens it. A stopped workspace is started when one of its sessions is
+  opened. A session made in a workspace opens only in it; on a server without
+  `--sandboxes` it is refused with that reason.
+- **Pins.** Sessions and workspaces are pinned and unpinned by the user, never by the
+  agent. Pins are kept with the sessions, in `pins.json` in their directory, written
+  whole and then moved into place, so every page of the same directory shows the same
+  ones. A file that does not parse is reported and not believed, and the next pin
+  writes it again. A pin can be taken off what is gone, but not put on what is not
+  there.
+- **The page.** The home page lists Pinned (workspaces with their sessions, then
+  sessions), the other workspaces with their sessions, then the sessions with a sandbox
+  of their own, most recent first. A session's page has the same list as the
+  **Sessions** side bar (Alt+3, and Sessions in Jump to), with its own session marked
+  as the current page. A new session or workspace is named in a dialog; Enter in the
+  name does what Create does. On a phone, Sessions in Jump to goes to the home page.
+  Each pin is a toggle button with `aria-pressed`, and what it did is said politely.
+- **Not built.** Renaming, deleting or forking a session from the page
+  (`fwa sessions fork` does the last), a session's own title, and the demo's sessions.
+

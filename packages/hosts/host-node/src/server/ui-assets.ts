@@ -58,8 +58,19 @@ function script(file: string, known: ReadonlySet<string>): Asset {
   return { contentType: 'text/javascript; charset=utf-8', body: new TextEncoder().encode(code), headers: [] };
 }
 
+/** What the page is told of the server that sends it. */
+export interface WebClientOptions {
+  /**
+   * The server keeps many sessions (design 32.6): the page is marked so, and at / it shows the home, the list of
+   * them, rather than asking for a session that is not there.
+   */
+  readonly home?: boolean;
+}
+
+const HTML_TAG = '<html lang="en">';
+
 /** Every file of the web client, by URL path. Reading them is the whole build. */
-export function webClientAssets(): ReadonlyMap<string, Asset> {
+export function webClientAssets(options: WebClientOptions = {}): ReadonlyMap<string, Asset> {
   const assets = new Map<string, Asset>();
   const known = new Set(PACKAGES.map((entry) => entry.name));
   for (const mounted of [...PACKAGES, APP]) {
@@ -75,8 +86,10 @@ export function webClientAssets(): ReadonlyMap<string, Asset> {
 
   const importMap = JSON.stringify({ imports: Object.fromEntries(PACKAGES.map((entry) => [entry.name, `${entry.mount}/${entry.entry}`])) });
   const placeholder = '<!--IMPORT_MAP-->';
-  const template = readFileSync(join(repoRoot, STATIC, 'index.html'), 'utf8');
-  if (!template.includes(placeholder)) throw new Error(`${STATIC}/index.html has no ${placeholder}`);
+  const read = readFileSync(join(repoRoot, STATIC, 'index.html'), 'utf8');
+  if (!read.includes(placeholder)) throw new Error(`${STATIC}/index.html has no ${placeholder}`);
+  if (!read.includes(HTML_TAG)) throw new Error(`${STATIC}/index.html has no ${HTML_TAG}`);
+  const template = options.home === true ? read.replace(HTML_TAG, '<html lang="en" data-home="true">') : read;
   const page: Asset = {
     contentType: 'text/html; charset=utf-8',
     body: new TextEncoder().encode(template.replace(placeholder, `<script type="importmap">${importMap}</script>`)),

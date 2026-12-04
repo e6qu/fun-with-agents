@@ -193,6 +193,20 @@ plain HTTP: put it behind TLS before listening anywhere but loopback. The sideba
 as a tree; each conversation has the Conversation, Details, Files, Terminal and Turns views, the
 session the Graph, Logs, Traces and Metrics views, each at `#c=<agent>&v=<view>`.
 
+**Many sessions.** With `--sessions`, `serve` serves every session in `--dir`, each at
+`/sessions/<name>/`, and lists them at `/`. With `--sandboxes <directory>`, its named
+sandboxes are offered as workspaces: one working tree that the sessions made in it share.
+
+```bash
+FWA_TOKEN=$(openssl rand -hex 24) ANTHROPIC_API_KEY=... fwa serve --sessions --config examples/config.claude.json --dir ./sessions --sandboxes ./workspaces --listen 127.0.0.1:8080 --token-env FWA_TOKEN --follow-queue 10000
+```
+
+The list at `/` and the **Sessions** side bar of each session's page (Alt+3) show each session's
+first message, when it was last at work, and its workspace, pinned ones first. **New session** and
+**New workspace** make one; a pin is kept in `./sessions/pins.json`, so every page shows the same
+ones. A session is opened when a page first asks for it, and a stopped workspace is started then.
+Node only.
+
 **Terminals.** In the Terminal view, **New terminal** opens a tab beside **Agent runs** where you
 type commands for the sandbox's shell, the one the agent's `shell` tool uses: the same commands,
 files and limits, and no network. Each tab keeps its own directory and variables; Up and Down step
