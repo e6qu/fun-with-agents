@@ -38,16 +38,20 @@ export function stateWord(kind: StateKind): string {
 
 // --- the count badge ---------------------------------------------------------------------------------------
 
-/** A small count on a control, such as unseen runs. Hidden at zero; the control's name says the count. */
+/**
+ * A small count on a control, such as unseen runs. Hidden at zero; the control's name says the count.
+ * The style sheet draws the number (`attr(data-count)`), so that it is not taken for part of the
+ * control's visible label (WCAG 2.5.3) when the tooltip that names the control shows beside it.
+ */
 export function countBadge(count: number): HTMLSpanElement {
-  const badge = el('span', { class: 'fwa-count', 'aria-hidden': 'true' }, String(count));
-  badge.hidden = count <= 0;
+  const badge = el('span', { class: 'fwa-count', 'aria-hidden': 'true' });
+  setCount(badge, count);
   return badge;
 }
 
 /** Sets a count badge's number, and hides it at zero. */
 export function setCount(badge: HTMLElement, count: number): void {
-  badge.textContent = count > 99 ? '99+' : String(count);
+  badge.setAttribute('data-count', count > 99 ? '99+' : String(count));
   badge.hidden = count <= 0;
 }
 

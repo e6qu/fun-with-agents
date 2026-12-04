@@ -57,10 +57,12 @@ export function makeIconButton(target: HTMLButtonElement, name: IconName, label:
 /**
  * Shows the keys of a control in its tooltip, as a `<kbd>` that is not read
  * with the name, and says them to assistive technology in `aria-keyshortcuts`
- * ("Ctrl K" becomes "Control+K").
+ * ("Ctrl K" becomes "Control+K"). The style sheet draws the keys, from
+ * `data-keys`, so that they are not taken for part of the label the tooltip
+ * shows (WCAG 2.5.3).
  */
 export function showKeys(target: HTMLElement, made: Tooltip, keys: string): void {
-  made.element.append(el('kbd', { 'aria-hidden': 'true' }, keys));
+  made.element.append(el('kbd', { 'aria-hidden': 'true', 'data-keys': keys }));
   target.setAttribute('aria-keyshortcuts', keyShortcuts(keys));
 }
 

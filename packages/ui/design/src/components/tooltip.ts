@@ -32,6 +32,13 @@ export interface Tooltip {
   readonly setText: (text: string) => void;
 }
 
+const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]';
+
+/** A control, or an element given a tabindex (a roving -1 too: its widget moves the focus to it). */
+function focusable(node: HTMLElement): boolean {
+  return node.matches(FOCUSABLE);
+}
+
 /** Gives `trigger` a tooltip saying `text`. */
 export function tooltip(trigger: HTMLElement, text: string, options: TooltipOptions): Tooltip {
   const id = uid('fwa-tooltip');
@@ -89,7 +96,7 @@ export function tooltip(trigger: HTMLElement, text: string, options: TooltipOpti
     leaving = setTimeout(() => {
       leaving = undefined;
       // The focus keeps it, as the pointer did.
-      if (!trigger.matches(':focus-visible')) hide();
+      if (!trigger.matches(':focus-visible') && trigger.querySelector(':focus-visible') === null) hide();
     }, ms);
   };
 
@@ -113,10 +120,15 @@ export function tooltip(trigger: HTMLElement, text: string, options: TooltipOpti
     entering = undefined;
     leaveLater(event.pointerType === 'touch' ? TOUCH_MS : LEAVE_MS);
   });
-  trigger.addEventListener('focus', () => {
-    if (trigger.matches(':focus-visible')) show();
+  // A trigger the keyboard cannot reach, such as a wrapper round some text, is made a tab stop, so that the
+  // tooltip shows on focus as it does on hover (WCAG 1.4.13). A wrapper round a control shows it when the
+  // control inside takes the focus.
+  if (!focusable(trigger) && trigger.querySelector(FOCUSABLE) === null) trigger.tabIndex = 0;
+  trigger.addEventListener('focusin', () => {
+    if (trigger.querySelector(':focus-visible') !== null || trigger.matches(':focus-visible')) show();
   });
-  trigger.addEventListener('blur', () => {
+  trigger.addEventListener('focusout', (event) => {
+    if (event.relatedTarget instanceof Node && trigger.contains(event.relatedTarget)) return;
     if (!over) hide();
   });
   // A click on the tooltip is not a click on its control.

@@ -137,7 +137,7 @@ export interface TabStripOptions {
   readonly onSelect: (id: string) => void;
   /** × or Delete on a closable tab. */
   readonly onClose?: (id: string) => void;
-  /** A double click on a tab. */
+  /** A double click on a tab, or F2. */
   readonly onRename?: (id: string) => void;
   readonly className?: string;
 }
@@ -153,8 +153,10 @@ export class TabStrip {
   readonly element: HTMLElement;
   private tabs: readonly StripTab[] = [];
   private selected: string | undefined;
+  private readonly renamable: boolean;
 
   constructor(options: TabStripOptions) {
+    this.renamable = options.onRename !== undefined;
     this.element = el('div', { role: 'tablist', 'aria-label': options.label, class: `fwa-tabstrip ${options.className ?? ''}`.trim() });
     this.element.addEventListener('click', (event) => {
       const target = event.target instanceof Element ? event.target : null;
@@ -165,6 +167,8 @@ export class TabStrip {
         options.onClose?.(id);
         return;
       }
+      // The second click of a double click: the tab is chosen already, and drawing it again would lose the dblclick.
+      if (event.detail > 1 && id === this.selected) return;
       options.onSelect(id);
     });
     this.element.addEventListener('dblclick', (event) => {
@@ -179,6 +183,11 @@ export class TabStrip {
       if (event.key === 'Delete' && id !== undefined && this.tabs.find((tab) => tab.id === id)?.closable === true) {
         event.preventDefault();
         options.onClose?.(id);
+        return;
+      }
+      if (event.key === 'F2' && id !== undefined && options.onRename !== undefined) {
+        event.preventDefault();
+        options.onRename(id);
         return;
       }
       const next = rovingIndex(all.length, current, event.key, 'horizontal');
@@ -223,6 +232,7 @@ export class TabStrip {
     if (tab.description !== undefined && tab.description !== '') made.append(visuallyHidden(`, ${tab.description}`));
     if (tab.pinned === true) made.append(el('span', { class: 'fwa-stab-pin' }, icon('pin')), visuallyHidden(', pinned'));
     if (tab.closable === true) made.append(el('span', { class: 'fwa-tab-close', 'aria-hidden': 'true' }, icon('close')));
+    if (this.renamable) made.setAttribute('aria-keyshortcuts', 'F2');
     if (tab.tip !== undefined) tooltip(made, tab.tip, { role: 'description' });
     return made;
   }

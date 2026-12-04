@@ -297,7 +297,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-table .fwa-numeric { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* Headers and numbers are kept whole; a table wider than its place scrolls in its box (tableScroller). */
 .fwa-table thead th, .fwa-table .fwa-button { white-space: nowrap; }
-.fwa-table-scroll { max-width: 100%; overflow-x: auto; }
+/* Positioned, so that a visually hidden part of a cell scrolls with the table and does not widen the page. */
+.fwa-table-scroll { position: relative; max-width: 100%; overflow-x: auto; }
 .fwa-table-scroll:focus-visible { outline-offset: calc(-1 * var(--focus-width)); }
 
 /* --- form fields ----------------------------------------------------------------------------------------- */
@@ -489,7 +490,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-tool-toggle[aria-expanded="true"] > .fwa-icon { transform: rotate(90deg); }
 .fwa-tool-verb { color: var(--color-text-muted); font-family: var(--font-sans); font-size: var(--font-size-sm); white-space: nowrap; }
 .fwa-tool-verb--shell { font-family: var(--font-mono); }
-.fwa-tool-object { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* It wraps rather than clipping, so that wider text spacing or 200% text loses nothing (WCAG 1.4.12). */
+.fwa-tool-object { min-width: 0; overflow-wrap: anywhere; }
 .fwa-tool-result { display: inline-flex; align-items: center; gap: var(--space-1); font-family: var(--font-sans); font-size: var(--font-size-xs); white-space: nowrap; color: var(--color-text-muted); }
 .fwa-tool-result--fail { color: var(--color-danger); font-weight: var(--font-weight-strong); }
 .fwa-tool-result--ok { color: var(--color-success); }
@@ -535,6 +537,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-state--wait::before { background: none; border: 1.5px solid var(--color-text-muted); width: 0.45rem; height: 0.45rem; }
 @media (prefers-reduced-motion: reduce) { .fwa-state--run::before { animation: none; } }
 .fwa-count { min-width: 1rem; height: 1rem; padding: 0 3px; border-radius: var(--radius-pill); background: var(--color-accent); color: var(--color-text-on-accent); font: var(--font-weight-strong) 0.6875rem/1rem var(--font-sans); text-align: center; }
+.fwa-count::after { content: attr(data-count); }
 .fwa-count[hidden] { display: none; }
 .fwa-ring { display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--target-min); padding: 0 var(--space-2); border-radius: var(--radius-md); color: var(--color-text-muted); font: var(--font-size-xs) var(--font-sans); font-variant-numeric: tabular-nums; }
 .fwa-ring svg { width: 16px; height: 16px; transform: rotate(-90deg); }
@@ -566,7 +569,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-row:hover, .fwa-row:focus-within { background: var(--color-hover); }
 .fwa-row-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2); border: 0; background: none; padding: 0; min-height: var(--target-min); cursor: pointer; text-align: left; color: inherit; font: inherit; }
 .fwa-row-name { font: 0.8125rem var(--font-mono); white-space: nowrap; }
-.fwa-row-dir, .fwa-row-text { color: var(--color-text-muted); font-size: var(--font-size-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fwa-row-dir, .fwa-row-text { color: var(--color-text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; min-width: 0; }
 .fwa-row-text { flex: 1; color: inherit; font-size: inherit; }
 .fwa-row-n { flex: none; min-width: 1.25rem; color: var(--color-text-muted); font-variant-numeric: tabular-nums; text-align: right; font-size: var(--font-size-xs); }
 .fwa-row-stat { margin-left: auto; font: var(--font-size-xs) var(--font-mono); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -683,6 +686,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-hovercard-facts dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 kbd { font: var(--font-size-xs) var(--font-mono); padding: 0 var(--space-1); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text-muted); background: var(--color-surface); }
 .fwa-tooltip kbd { margin-left: var(--space-2); background: transparent; color: inherit; border-color: currentColor; }
+.fwa-tooltip kbd::after { content: attr(data-keys); }
 .fwa-breadcrumb-button { border: 0; background: none; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); min-height: var(--target-min); cursor: pointer; font: var(--font-size-sm) var(--font-mono); color: var(--color-text-muted); }
 .fwa-breadcrumb-button:hover { background: var(--color-hover); color: var(--color-text); }
 .fwa-breadcrumb-button[aria-current="page"] { color: var(--color-text); font-weight: var(--font-weight-strong); }

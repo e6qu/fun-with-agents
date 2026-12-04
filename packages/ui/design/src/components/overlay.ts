@@ -21,6 +21,8 @@ export interface DialogOptions {
   readonly actions: readonly DialogAction[];
   /** The action that has the focus when the dialog opens: the least destructive. By default the first. */
   readonly initial?: string;
+  /** A field of the body to type in, such as a name: it takes the focus instead, with its text chosen. */
+  readonly field?: HTMLInputElement;
 }
 
 /**
@@ -54,6 +56,11 @@ export function openDialog(options: DialogOptions): Promise<string | undefined> 
     });
     document.body.append(dialog);
     dialog.showModal();
+    if (options.field !== undefined) {
+      options.field.focus();
+      options.field.select();
+      return;
+    }
     const first = actions.find((action) => action.getAttribute('data-value') === (options.initial ?? options.actions[0]?.value)) ?? actions[0];
     first?.focus();
   });

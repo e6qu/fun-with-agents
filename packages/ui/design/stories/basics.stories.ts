@@ -65,9 +65,9 @@ export const Buttons: StoryObj = {
       el(
         'div',
         { class: 'story-row' },
-        labelled('regular', button('Read the documentation')),
-        labelled('large, primary', button('Try it in your browser', { variant: 'primary', size: 'large' })),
-        labelled('large, secondary', button('Read the documentation', { size: 'large' })),
+        labelled('regular', button('Docs')),
+        labelled('large, primary', button('Try the demo', { variant: 'primary', size: 'large' })),
+        labelled('large, secondary', button('Docs', { size: 'large' })),
       ),
       el('h2', { class: 'story-heading' }, 'Icon buttons'),
       el(
