@@ -18,6 +18,8 @@ export interface ButtonOptions {
   /** Further attributes: an id, `aria-describedby`, `aria-pressed`. */
   readonly attributes?: Attributes;
   readonly onClick?: (event: MouseEvent) => void;
+  /** The keys that do the same, as shown ("Ctrl K"); an icon button shows them in its tooltip and sets `aria-keyshortcuts`. */
+  readonly keys?: string;
 }
 
 /** A button. Every variant is at least 24 by 24 pixels and shows its focus. */
@@ -35,7 +37,7 @@ export function button(content: Child | readonly Child[], options: ButtonOptions
  */
 export function iconButton(name: IconName, label: string, options: ButtonOptions = {}): HTMLButtonElement {
   const made = button([], { ...options, variant: options.variant ?? 'quiet' });
-  makeIconButton(made, name, label);
+  makeIconButton(made, name, label, options.keys);
   return made;
 }
 
@@ -43,11 +45,32 @@ export function iconButton(name: IconName, label: string, options: ButtonOptions
  * Turns a button already in the page (the web client's markup) into an icon
  * button: its content becomes the icon, and its text the tooltip that names it.
  */
-export function makeIconButton(target: HTMLButtonElement, name: IconName, label: string): Tooltip {
+export function makeIconButton(target: HTMLButtonElement, name: IconName, label: string, keys?: string): Tooltip {
   target.classList.add('fwa-button', 'fwa-button--icon');
   target.replaceChildren(icon(name));
   target.removeAttribute('aria-label');
-  return tooltip(target, label, { role: 'name' });
+  const made = tooltip(target, label, { role: 'name' });
+  if (keys !== undefined) showKeys(target, made, keys);
+  return made;
+}
+
+/**
+ * Shows the keys of a control in its tooltip, as a `<kbd>` that is not read
+ * with the name, and says them to assistive technology in `aria-keyshortcuts`
+ * ("Ctrl K" becomes "Control+K").
+ */
+export function showKeys(target: HTMLElement, made: Tooltip, keys: string): void {
+  made.element.append(el('kbd', { 'aria-hidden': 'true' }, keys));
+  target.setAttribute('aria-keyshortcuts', keyShortcuts(keys));
+}
+
+/** "Ctrl Shift `" as `aria-keyshortcuts` says it: "Control+Shift+`". */
+export function keyShortcuts(keys: string): string {
+  const names: { readonly [word: string]: string } = { Ctrl: 'Control', Esc: 'Escape', Del: 'Delete' };
+  return keys
+    .split(' / ')
+    .map((one) => one.split(' ').map((word) => names[word] ?? word).join('+'))
+    .join(' ');
 }
 
 export type Tone = 'neutral' | 'info' | 'running' | 'success' | 'warning' | 'danger';
@@ -67,7 +90,7 @@ export function tag(text: string): HTMLSpanElement {
 }
 
 /** The first stop of the page: a link past the navigation to the main content (WCAG 2.4.1). Shown when it has the focus. */
-export function skipLink(target: string, text = 'Skip to the main content'): HTMLAnchorElement {
+export function skipLink(target: string, text = 'Skip to content'): HTMLAnchorElement {
   const link = el('a', { class: 'fwa-skip-link', href: `#${target}` }, text);
   wireSkipLink(link, target);
   return link;

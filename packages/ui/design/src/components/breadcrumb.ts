@@ -18,8 +18,17 @@ export class Breadcrumb {
   private readonly list: HTMLOListElement;
   private readonly onOpen: (id: string) => void;
 
-  constructor(options: { readonly label?: string; readonly onOpen: (id: string) => void }) {
+  private readonly buttons: boolean;
+  private readonly decorate: (crumb: HTMLElement, id: string) => void;
+
+  /**
+   * `buttons`: each crumb is a button and not a link, for a trail whose places
+   * have no address of their own; `decorate` adds to each, such as a hover card.
+   */
+  constructor(options: { readonly label?: string; readonly onOpen: (id: string) => void; readonly buttons?: boolean; readonly decorate?: (crumb: HTMLElement, id: string) => void }) {
     this.onOpen = options.onOpen;
+    this.buttons = options.buttons === true;
+    this.decorate = options.decorate ?? (() => {});
     this.list = el('ol', { class: 'fwa-breadcrumb-list' });
     this.element = el('nav', { class: 'fwa-breadcrumb', 'aria-label': options.label ?? 'Breadcrumb' }, this.list);
   }
@@ -27,9 +36,10 @@ export class Breadcrumb {
   update(crumbs: readonly Crumb[]): void {
     const items = crumbs.map((crumb, index) => {
       const last = index === crumbs.length - 1;
-      const link = el('a', { href: crumb.href, class: 'fwa-breadcrumb-link', 'data-key': `crumb:${crumb.id}` }, crumb.label);
+      const link: HTMLElement = this.buttons ? el('button', { type: 'button', class: 'fwa-breadcrumb-link fwa-breadcrumb-button', 'data-key': `crumb:${crumb.id}` }, crumb.label) : el('a', { href: crumb.href, class: 'fwa-breadcrumb-link', 'data-key': `crumb:${crumb.id}` }, crumb.label);
       if (last) link.setAttribute('aria-current', 'page');
-      link.addEventListener('click', (event) => {
+      this.decorate(link, crumb.id);
+      link.addEventListener('click', (event: MouseEvent) => {
         // A click meant for a new tab or window is the browser's.
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();

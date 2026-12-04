@@ -20,13 +20,13 @@ export interface DiffLine {
  * eye; a screen reader is told "added" or "removed" in words.
  */
 export function diffBlock(path: string, lines: readonly DiffLine[]): HTMLElement {
-  const box = el('div', { class: 'fwa-diff', role: 'figure', 'aria-label': `Changes to ${path}` });
+  const box = el('div', { class: 'fwa-diff', role: 'figure', 'aria-label': path });
   for (const line of lines) {
     const mark = line.kind === 'Added' ? '+' : line.kind === 'Removed' ? '−' : ' ';
     const said = line.kind === 'Added' ? 'added: ' : line.kind === 'Removed' ? 'removed: ' : '';
     box.append(el('div', { class: `fwa-diff-line fwa-diff-${line.kind}` }, el('span', { class: 'fwa-diff-mark', 'aria-hidden': 'true' }, mark), said === '' ? '' : visuallyHidden(said), el('span', { class: 'fwa-diff-text' }, line.text)));
   }
-  scrollable(box, `Changes to ${path}`);
+  scrollable(box, path);
   return box;
 }
 

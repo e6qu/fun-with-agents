@@ -120,7 +120,7 @@ export class GraphView {
       open.addEventListener('click', () => this.options.onOpenEdge(edge.id));
       list.append(el('li', {}, el('span', { class: `fwa-graph-swatch fwa-edge-${edge.kind}`, 'aria-hidden': 'true' }), open));
     }
-    this.links.replaceChildren(el('summary', {}, `${this.options.linksLabel ?? 'The links, as a list'} (${edges.length})`), edges.length === 0 ? el('p', {}, 'There are no links.') : list);
+    this.links.replaceChildren(el('summary', {}, `${this.options.linksLabel ?? 'Links'} (${edges.length})`), edges.length === 0 ? el('p', {}, 'No links') : list);
     this.links.open = linksOpen;
     if (had !== undefined) this.focus(nodes.some((node) => node.id === had) ? had : this.active);
     if (hadLink !== undefined) {

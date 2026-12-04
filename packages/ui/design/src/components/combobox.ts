@@ -84,7 +84,7 @@ export class Combobox {
     this.draw();
     if (open) this.open();
     const count = this.shown.length;
-    this.status.textContent = count === 0 ? 'No matches.' : `${count} match${count === 1 ? '' : 'es'}. Down moves to them.`;
+    this.status.textContent = count === 0 ? 'No matches' : `${count} match${count === 1 ? '' : 'es'}`;
   }
 
   private draw(): void {

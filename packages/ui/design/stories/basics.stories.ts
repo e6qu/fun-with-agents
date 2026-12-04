@@ -25,7 +25,7 @@ function declared(name: string): HTMLElement {
 export const Colours: StoryObj = {
   render: () => {
     let names = [...new Set([...PAIRS.flatMap((pair) => [pair.foreground, pair.background]), ...DECORATIVE.keys()])].sort();
-    const section = el('section', { 'aria-label': 'Colour tokens', class: 'story-stack' }, el('p', {}, 'Each colour token by its role, with its value: the light value, then the dark. The swatch is drawn in the theme chosen in the toolbar. The pairs and their contrast are checked by the tokens test.'));
+    const section = el('section', { 'aria-label': 'Colour tokens', class: 'story-stack' }, el('p', {}, 'Light value, then dark; the swatch follows the toolbar theme.'));
     for (const [title, test] of COLOUR_GROUPS) {
       const group = names.filter((name) => test.test(name));
       names = names.filter((name) => !group.includes(name));
@@ -125,12 +125,12 @@ export const Badges: StoryObj = {
       ['Failed', 'danger'],
       ['Ready', 'info'],
     ];
-    return el('div', { class: 'story-row' }, ...tones.map(([text, tone]) => statusBadge(text, tone)), tag('from code'), tag('workflow'));
+    return el('div', { class: 'story-row' }, ...tones.map(([text, tone]) => statusBadge(text, tone)), tag('code'), tag('workflow'));
   },
 };
 
 export const ThemeButton: StoryObj = {
-  render: () => el('div', { class: 'story-row' }, themeButton(), el('p', {}, 'Each press moves to the next theme: system, light, dark. Choosing here changes the theme of this story until the toolbar is used again.')),
+  render: () => el('div', { class: 'story-row' }, themeButton()),
 };
 
 export const SkipLink: StoryObj = {
@@ -150,7 +150,7 @@ const SCALES: readonly (readonly [string, readonly string[], (sample: HTMLElemen
 
 export const Tokens: StoryObj = {
   render: () => {
-    const section = el('section', { 'aria-label': 'Size tokens', class: 'story-stack' }, el('p', {}, 'The scales in tokens.css. Read text is set in the sans face; ids, paths, commands and code in the mono face. A target is the least size of a control: 24 px for a pointer, 44 px under a coarse pointer.'));
+    const section = el('section', { 'aria-label': 'Size tokens', class: 'story-stack' }, el('p', {}, 'Sans for reading, mono for code; targets 24 px, 44 px for touch.'));
     for (const [title, names, draw] of SCALES) {
       const list = el('ul', { class: 'story-scale' });
       for (const name of names) {

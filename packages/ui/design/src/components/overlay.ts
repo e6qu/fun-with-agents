@@ -119,7 +119,7 @@ export class Toaster {
       toast.remove();
       if (hadFocus) this.element.focus();
     };
-    toast.append(iconButton('close', `Dismiss: ${options.text}`, { onClick: dismiss }));
+    toast.append(iconButton('close', 'Dismiss', { onClick: dismiss }));
     this.list.append(toast);
     this.announcer.say(options.text, options.tone === 'danger' ? 'assertive' : 'polite');
     const lasts = options.tone === 'danger' ? undefined : (options.durationMs ?? 6000);

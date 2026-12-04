@@ -23,3 +23,6 @@ export * from './components/metric-table.ts';
 export * from './components/meter.ts';
 export * from './components/notice.ts';
 export * from './components/conversation.ts';
+export * from './components/workbench.ts';
+export * from './components/menu.ts';
+export * from './components/run-view.ts';

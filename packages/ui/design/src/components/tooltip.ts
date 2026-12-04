@@ -14,6 +14,8 @@ import { el, uid } from '../dom/dom.ts';
 
 /** How long a tooltip stays after the pointer leaves, so that the pointer can cross onto it. */
 const LEAVE_MS = 300;
+/** How long the pointer rests on a control before its tooltip shows. */
+const ENTER_MS = 350;
 /** How long a tooltip shown by a touch stays after the finger lifts. */
 const TOUCH_MS = 1500;
 /** The gap between the control and its tooltip, and the least distance from the window's edge. */
@@ -91,12 +93,24 @@ export function tooltip(trigger: HTMLElement, text: string, options: TooltipOpti
     }, ms);
   };
 
-  trigger.addEventListener('pointerenter', () => {
+  let entering: ReturnType<typeof setTimeout> | undefined;
+  trigger.addEventListener('pointerenter', (event) => {
     over = true;
-    show();
+    if (shown() || event.pointerType === 'touch') {
+      show();
+      return;
+    }
+    // A pointer passing over a bar of icons shows nothing; one that rests shows the name.
+    if (entering !== undefined) clearTimeout(entering);
+    entering = setTimeout(() => {
+      entering = undefined;
+      if (over) show();
+    }, ENTER_MS);
   });
   trigger.addEventListener('pointerleave', (event) => {
     over = false;
+    if (entering !== undefined) clearTimeout(entering);
+    entering = undefined;
     leaveLater(event.pointerType === 'touch' ? TOUCH_MS : LEAVE_MS);
   });
   trigger.addEventListener('focus', () => {
@@ -113,7 +127,9 @@ export function tooltip(trigger: HTMLElement, text: string, options: TooltipOpti
   return {
     element,
     setText: (next) => {
+      const keys = element.querySelector('kbd');
       element.textContent = next;
+      if (keys !== null) element.append(keys);
       if (shown()) place();
     },
   };
