@@ -165,7 +165,7 @@ test('32.5, 32.2, UI2: axe finds no WCAG 2.2 AA violation in the panel with runs
     await settledAnimations(page);
     await noViolations(page, `a shell being renamed, ${scheme}`);
     await page.keyboard.press('Escape');
-    await page.waitForSelector('dialog[open]', { state: 'detached', timeout: WAIT_MS }).catch(() => undefined);
+    await page.waitForSelector('dialog.fwa-dialog', { state: 'detached', timeout: WAIT_MS });
     await page.setViewportSize({ width: 390, height: 800 });
     await page.click('.phonebar [data-surface="terminal"]');
     await page.waitForSelector('#panel', { state: 'visible', timeout: WAIT_MS });
@@ -204,7 +204,8 @@ test('32.5, UI3: the Shells tabs answer the arrows, Home, End and F2; Tab goes o
   await dialog.waitFor({ timeout: WAIT_MS });
   assert.equal((await focused(page)).text, 'Name', 'the focus is in the name field');
   await page.keyboard.press('Escape');
-  await dialog.waitFor({ state: 'detached', timeout: WAIT_MS }).catch(() => undefined);
+  // `[open]` goes as the dialog closes; the element goes, and the focus is given back, a task later. Wait for that.
+  await page.locator('dialog.fwa-dialog', { hasText: 'Rename shell' }).waitFor({ state: 'detached', timeout: WAIT_MS });
   assert.equal((await focused(page)).id, 'shell-tab-1', 'the focus goes back to the tab');
   // On from the tabs: New shell, the panel's tools, the shell's output, then its prompt; each shows the focus.
   const stops: string[] = [];

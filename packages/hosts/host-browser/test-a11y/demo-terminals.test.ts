@@ -68,7 +68,8 @@ test("32.5, 32.2, 32.4: the demo's shells have no WCAG 2.2 AA violation in eithe
     await page.waitForSelector('dialog.fwa-dialog[open] input:focus', { timeout: WAIT_MS });
     await noViolations(page, `a shell being renamed, ${scheme}, ${width}`);
     await page.keyboard.press('Escape');
-    await page.waitForSelector('dialog.fwa-dialog[open]', { state: 'detached', timeout: WAIT_MS });
+    // `[open]` goes as the dialog closes; the element goes, and the focus is given back, a task later.
+    await page.waitForSelector('dialog.fwa-dialog', { state: 'detached', timeout: WAIT_MS });
     assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { id: string } | null } }).document.activeElement?.id), 'shell-tab-1');
     assert.deepEqual(demo.problems, []);
     await page.close();
