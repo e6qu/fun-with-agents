@@ -424,6 +424,7 @@ the agent uses one.
 | D56 | A project on the user's machine reaches the sandbox only by copying, on the user's command, and changes come back as a patch or are applied by the CLI. | The agent never touches the host (D2, section 11). The copy and the patch are where the user decides what goes in and what comes out. |
 | D57 | The web UI has its own small design system: tokens and components in plain TypeScript and DOM, no UI framework, shown in Storybook's HTML renderer. | A UI framework is a non-goal (section 1); tokens give both themes and contrast from one place, and Storybook documents the components without becoming a dependency of the UI. |
 | D58 | The user's terminals (32.5) run the session's sandbox shell in the main agent's working tree, as a program of the root role with no tools, under the program limits. Their commands and outcomes are kept in a log of their own, as the user's, and are never in a model's context. | The owner's request (2026-12-03): the coding environment must be usable, not crippled. Running in the realm keeps every boundary: no shell on the host, no network, the same protected paths. Keeping the runs out of the context keeps the agent's input to what the user sends it, and the agent can neither read nor drive a terminal. |
+| D59 | The web client is one workbench (32.1): the chat stays in the centre, with side bars, centre tabs, a bottom panel and a status bar docked around it. The agent's runs and the user's shells are two tab groups of one panel under the centre, and each run links to its tool call and back. Labels are one to three words; help is in tooltips. | The owner's request (2026-12-04): less text, a layout that is not splayed across pages, and terminals that fit the work. Coding agents and IDEs keep the conversation or editor in view and dock tool windows around it, so a run, a diff or a shell never hides the chat. |
 
 ## 5. Architecture
 
@@ -4183,8 +4184,9 @@ As built, in `packages/ui/design` (`@fwa/design`):
 - **Theme.** The theme button (`themeButton`) moves from the system's choice to
   light, to dark and back, and shows an apple, a sun or a moon. Its name says the
   choice and what a press does ("Theme: system. Switch to light"), and a change is
-  said politely. It is at the top right of every page, and in the demo beside
-  "Clear stored data". The choice is kept
+  said politely. It is the last control of every page's top bar. A host puts its
+  own controls in the bar's `.host-slot` (the browser host's Keys menu) or in a
+  group just before the button (the demo's Scripted badge and Clear data). The choice is kept
   under `fwa.theme` in `localStorage`, inside `try`, and a choice made in another
   tab is followed. The boot script (`THEME_BOOT_SCRIPT` in `src/pure/boot.ts`) is
   inline in the head before any stylesheet, and the pages' policies name it by
@@ -4207,8 +4209,15 @@ As built, in `packages/ui/design` (`@fwa/design`):
   - An empty state (`emptyState`) says what would be there and how to start,
     with at most one action.
   - The conversation's parts (`conversation.ts`): a chat message (the person's
-    raised, the agent's plain prose), a tool card that is one line until it is
-    opened, and the divider that marks where a turn starts.
+    a bubble, the agent's plain prose), a tool line (a verb, its object in mono,
+    the result, and an arrow to its run) that opens in place, and the turn
+    divider with Diff and Rewind.
+  - The workbench's parts (`workbench.ts`, `menu.ts`, `run-view.ts`): the
+    activity strip, a side bar, sections that fold, the status bar, a state dot
+    with its state in words, a count badge, the context ring, a menu button, a
+    popover, a hover card, and the bottom panel's bar with the run and shell
+    views. A count and a tooltip's keys are drawn from data attributes, so a
+    control's name starts with the words it shows (WCAG 2.5.3).
   - Icons are inline SVG drawn with `currentColor` (`icons.ts`). An icon button
     is named by its tooltip (`tooltip.ts`, the APG tooltip pattern): it shows on
     hover and on keyboard focus, stays while the pointer is over it, hides with
@@ -4237,10 +4246,15 @@ As built, in `packages/ui/design` (`@fwa/design`):
   has one story per component, with a toolbar that chooses light, dark or the
   system's theme. `pnpm run storybook:build` writes the static build to
   `build/storybook` for the site (32.4) to publish.
-- **The web client and the browser host's pages** use the components and the
-  tokens. The tabs, the tree, the graph and the terminal are the design
-  system's; the conversation's cards, the side panel and the composer are styled
-  on the tokens in `packages/ui/ui-web/static/style.css`.
+- **The web client is one workbench** (D59), as code editors arrange tool
+  windows around the editor: a 40 pixel top bar, the activity strip, the
+  Agents or Files side bar, the centre, the Review side bar and a 26 pixel
+  status bar, as islands on a chrome ground. The centre has tabs: the chat,
+  pinned, then a diff, a file, the graph, logs, traces or metrics. The bottom
+  panel opens under the centre only. `#app`'s data attributes (`data-left`,
+  `data-right`, `data-panel`, `data-surface`, `data-density`) drive the grid
+  in `packages/ui/ui-web/static/style.css`. Labels are one to three words;
+  help is in tooltips.
 
 ### 32.2 Accessibility
 
@@ -4260,40 +4274,42 @@ As built:
   description. The links are also listed as buttons under the drawing, since a
   line cannot be reached by the keyboard. The dialog is the native `<dialog>`:
   Escape closes it and the focus returns to what opened it.
-- **Focus.** Opening a conversation from the graph, a link or a node of a
-  workflow moves the focus to its title. A redraw gives the focus back to the
-  item that had it. A composer hidden while it has the focus gives it to the
-  title. Rows in a scrolled list draw their focus ring inside, so it is never
-  cut off.
-- **Live regions.** The start of a turn and how it ended are read out politely
-  once the conversation has caught up, and failures assertively. The agent's
-  replies are not read out as they come. While a turn runs, a "Working" line
-  shows under the conversation and Stop can be used; Send waits for the
-  connection. A lost connection is said once, politely, as a passing state.
-  The terminal is a log whose runs are added, not redrawn. Only the title of the
-  file shown is live, not its text.
-- **Reflow and forced colours.** The list of agents is a sidebar at the left.
-  Below 896 pixels (56rem) the side panel is stacked under the view it is beside.
-  Below 640 pixels (40rem), or at 200% zoom, the list is a panel that the bar's button opens and
-  Escape closes. The page then scrolls as one, with the bar and the composer kept
-  in view and scroll padding that keeps the focus clear of both. With text at
-  200% the view keeps a height and the page scrolls. In forced colours the status
-  dots keep their colour and the current conversation is marked with `Highlight`.
+- **Landmarks.** The top bar is the banner, the strip a `nav` "Views", each side
+  bar an `aside` named for its view, the centre `main`, the bottom panel a
+  region "Terminal", and the status bar the content info. F6 and Shift+F6 move
+  between them.
+- **Focus.** Background work never takes the focus: a new run raises a badge.
+  Ctrl+` puts the focus in a shell's prompt, and from there closes the panel and
+  gives it back; Ctrl+Shift+` adds a shell. The arrow on a tool line focuses its
+  run's tab, and Go to call focuses the line. A redraw gives the focus back to
+  the item that had it; a view hidden while it has the focus gives it to the
+  centre's tab. Rows in a scrolled list draw their focus ring inside.
+- **Live regions.** "Message sent", "Working" and how a turn ended are said
+  politely once the conversation has caught up, and failures assertively. The
+  agent's replies are not read out as they come. A lost connection is said once.
+  Runs and shells are logs with `aria-live="off"`; a shell's command is said as
+  "sh 1: <command>, exit 0", without its output.
+- **Reflow and forced colours.** Below 72rem the side bars narrow and Review
+  starts closed. Below 40rem, or at 200% zoom, one surface shows at a time (Chat,
+  Changes, Terminal, Files or a view), chosen in a bottom bar; the agent tree and
+  More are modal sheets. In forced colours the state dots keep their colour and
+  the current item is marked with `Highlight`.
 - **Tests.** `pnpm run test:a11y` runs axe-core (pinned) against WCAG 2.0 to 2.2
   A and AA. It checks every story, and every view of the web client (the gate,
-  the conversation, the graph, the files, the terminal, a workflow, and a narrow
-  window), in the light and the dark scheme. The browser host's key gate is
-  checked in its own browser test. Keyboard tests cover:
+  the chat, each centre tab, the bottom panel with a run and a shell, the
+  usage popover, the hover card, and the phone's surfaces), in the light and
+  the dark scheme. Keyboard tests cover:
   - the tab order through each page and back, with no trap and the focus shown
     at every stop;
-  - the skip link;
-  - the arrow keys in the tabs, the tree, the graph, toolbars and split panes;
-  - Escape in the dialog, with the focus returned;
-  - the focus moving to a conversation's title when it is opened;
-  - the theme button, the tooltip and the phone's panel.
+  - the skip link and F6;
+  - the arrow keys in the tabs, the trees, the graph and the panel's two tab
+    groups, and F2 to rename a shell;
+  - Escape in the dialog and the popover, with the focus returned;
+  - Ctrl+` and the panel's buttons;
+  - the theme button, the tooltip and the phone's bottom bar.
 
-  The web client is also checked at 1280 and 320 pixels with a tooltip shown,
-  the phone's panel open and each tab open. Scripted checks
+  The web client is also checked at 1280 and 320 pixels with a tooltip shown
+  and each surface open. Scripted checks
   (`design/test-a11y/support/checks.ts`) cover target sizes, the focus ring's
   contrast of 3:1, focusable elements hidden from assistive technology, text
   spacing (WCAG 1.4.12) and text at 200%.
@@ -4336,47 +4352,38 @@ As built:
   relaxation over the edges. Its row is its place among the nodes of that column,
   in the spec's order. There is no layout library, and the same events always give
   the same picture.
-- **Agents (UI4).** The sidebar is a tree of every conversation (tree pattern),
-  each under the one that started it, the session's own log last. Each item shows
-  its role and state in words, and the one open is `aria-selected`. The Details
-  view of an agent shows:
-  - its status and core phase, role and model;
-  - its task: the root, or its brief and a link to its parent;
-  - its result;
-  - meters for tokens, spend and model turns against its limits, with the amounts
-    set aside for children;
-  - its children with their budgets, and its judges with their verdicts;
-  - its workspace layer as a diff against its base, and its parent's merge state
-    (not reported, reported, merging, merged, or failed, with the reason).
-
-  A message (`SendTo`) and a stop (`Cancel`) go through the session's own
-  functions. When they are refused, the control is `aria-disabled` and the reason
-  is written beside it. A stop is confirmed in the dialog first. Nothing on the page
-  can change a sandbox, a grant or a policy.
-- **Workflows (UI5).** The Details view of a workflow draws its nodes as a graph in
-  layers with the design system's graph. Each node's state is said in words as
-  well as in colour, and choosing a node opens its agent. A table lists each node's
-  state, the reason for it, its attempts and its agent. Each edge is listed with
-  its payload. Cancel is confirmed in the dialog.
-- **Turns, diff and rewind.** The Turns view lists the main agent's turns through the
-  session's `turns`, `turnDiff` and `rewind`, which `fwa turns` and `fwa rewind`
-  also use, over HTTP, the WebSocket and the browser host's messages alike. A
-  rewind is confirmed in the dialog, which returns the focus to its button.
+- **Agents (UI4).** The Agents side bar is a tree of every conversation (tree
+  pattern), each under the one that started it, a workflow's nodes under it, the
+  session's own log last. A row has a state dot with the state in words, the name
+  and the role; the one open is `aria-selected`. Hover or focus shows a hover
+  card: role, model, task, tokens and cost (a workflow's status). A running row
+  has a stop, confirmed in a dialog. A child's chat has its own composer, which
+  sends with `SendTo`. The usage popover in the status bar has each agent's tokens
+  and cost, a total, and meters against the limits. Review's Changes list the open
+  agent's layer against its base. Nothing on the page can change a sandbox, a
+  grant or a policy.
+- **Workflows (UI5).** The Graph tab of a workflow draws its nodes in layers with
+  the design system's graph, each state in words as well as colour; choosing a
+  node opens its agent. A table lists each node's state, attempts and agent, and
+  each edge is listed with its payload.
+- **Turns, diff and rewind.** Review's Turns list main's turns, the newest first,
+  through the session's `turns`, `turnDiff` and `rewind`, which `fwa turns` and
+  `fwa rewind` also use. A turn's divider and its row have Diff, which opens a
+  diff tab, and Rewind, confirmed in a dialog ("Rewind to turn 1?") that returns
+  the focus.
 - **Navigation (UI6).**
-  - Each conversation and view has an address, `#c=<id>&v=<view>`. Choosing a
-    conversation or a tab adds a step to the history, and Back and Forward show it
-    again with the focus on the title. Opening anything moves the focus to its title.
-  - Above the title, an APG breadcrumb runs from the root to the open conversation.
-    Its links are real addresses.
-  - In the sidebar, a jump-to box follows the APG combobox pattern (list
-    autocomplete, `aria-activedescendant`). It lists agents, workflows, workflow
-    nodes, the session's log and the files the Files view has read.
-  - Links run from parent to child, from child to parent and from node to agent,
-    and the edges are listed.
-- **Activity.** Turns, Logs, Traces and Metrics are the four parts of one
-  Activity tab, chosen by tabs of their own. Each keeps its address (`v=turns`,
-  `v=logs`, `v=traces`, `v=metrics`), so earlier links still open it, and
-  `v=activity` opens Turns.
+  - Each agent and centre tab has an address, `#agent/<id>`, then `/graph`,
+    `/logs`, `/traces`, `/metrics`, `/diff/<path>` or `/file/<path>`. Back and
+    Forward show it again. Addresses of the earlier page, `#c=<id>&v=<view>`,
+    still open: Graph, Logs, Traces and Metrics as tabs, the rest as the chat.
+  - The top bar's APG breadcrumb runs from the root to the open agent, each crumb
+    with the hover card. Alt+Up goes to the parent.
+  - Jump to (Ctrl+K) is a dialog with the APG combobox pattern. It lists agents,
+    files, views and actions with their keys.
+  - Links run from parent to child, from child to parent and from node to agent.
+- **Centre tabs.** The chat is pinned. A diff, a file, the graph, Logs, Traces
+  and Metrics open as tabs that close with their button, Delete or Alt+W; "+"
+  opens a view. They reset when another agent is opened.
 - **Observability (UI7).** The Logs, Traces and Metrics views read the session's
   signals through the server's routes. The server reads them with the same reader
   as `fwa logs|traces|metrics`, across rotated files.
@@ -4387,26 +4394,21 @@ As built:
   - A correlation id that names an agent opens it; the others filter the logs.
   - Where the host keeps its signals in memory only (`SignalSource` `Memory`, the
     browser host), the view says so and gives the reason.
-- **Loading.** The Details, Turns, Logs, Traces and Metrics views are loaded the
-  first time they are shown, by a dynamic `import()`. The servers serve them as
-  modules of their own. The browser host's bundle holds them, but their modules are
-  evaluated only on first use.
+- **Loading.** The Logs, Traces and Metrics views are loaded the first time they
+  are shown, by a dynamic `import()`. The servers serve them as modules of their
+  own. The browser host's bundle holds them, but their module is evaluated only on
+  first use.
 - **Components.** For these views the design system has a breadcrumb, a combobox, a
   span waterfall, a metric table and a usage meter. Each is its own module, with a
   story in both themes, and each honours reduced motion and forced colours. A
   tree's branch may be `aria-selected`, as an agent with children is. While the
   focus is outside a tree, its tab stop follows the selection, so Tab comes back to
   the item that is shown.
-- **Tests.** `test:a11y` runs axe on the details of an agent, a workflow and a node
-  agent, and on the turns, a turn's diff, the logs, the traces and the metrics.
-  Each runs in light and dark, and at 360 by 740. Keyboard tests cover:
-  - the agent tree;
-  - the breadcrumb;
-  - Back and Forward, and a reload of an address;
-  - the jump-to combobox, opening an agent, a workflow and a file;
-  - the workflow graph;
-  - the rewind dialog's return of the focus;
-  - the breadcrumb and combobox stories.
+- **Tests.** `test:a11y` runs axe on these views with the rest of the client
+  (32.2), in light and dark, at 1280 and 320 pixels. Keyboard tests cover the
+  agent tree, the breadcrumb, Back and Forward and a reload of an address, the
+  palette opening an agent, a workflow and a file, the workflow graph, and the
+  rewind dialog's return of the focus.
 
 ### 32.4 The site
 
@@ -4453,16 +4455,24 @@ As built, in `packages/ui/site` (`@fwa/site`):
 
 ### 32.5 Terminals (D58)
 
-The Terminal view has tabs. The first is always **Agent runs**, the view of 21.4. A
-**New terminal** button adds a terminal the user types into; each can be renamed and
-closed, and the tab list follows the APG tabs pattern (32.1).
+The bottom panel (D59) opens under the centre, so the chat stays in view above it. Its
+bar has two tab groups, each an APG tablist. **Runs** are the agent's commands of 21.4,
+read-only: a tab per command line, its runs stacked, newest tab first, each run with Go
+to call back to its tool line; a shell tool line's arrow opens its run, marked.
+**Shells** are the user's terminals, named "sh 1", "sh 2", renamed with F2 or a double
+click and closed with their ×. Ctrl+` opens the panel on a shell with the focus in its
+prompt, or a new one when there is none, and from inside it closes the panel and gives
+the focus back; Ctrl+Shift+` adds a shell. New runs raise a badge on the strip's
+Terminal button and never open the panel. The panel can be maximised over the centre.
+On a phone it is the Terminal surface.
 
 - **The shell.** A terminal runs the session's sandbox shell (7.4): the same command
   language and WASI tools as the agent's `shell` tool, in the realm, never on the
   host. It is line-oriented, not a PTY: a prompt, the command, then its output when it
   ends. Up and Down step through the terminal's history, and Ctrl+C stops the running
   command. A program that needs a real terminal (an editor, a pager, a prompt that
-  reads the keyboard) is not supported: standard input is empty, and the tab says so.
+  reads the keyboard) is not supported: standard input is empty. A line typed while a
+  command runs is shown as "queued: <line>" and runs when that command ends.
 - **Who the user is to the sandbox.** A user's command is a program of the session,
   like the agent's, with the root role's program access and no tools: every tool call
   from it is refused, so it has no network and egress never sees it. It runs under
@@ -4478,10 +4488,10 @@ closed, and the tab list follows the APG tabs pattern (32.1).
   read-only to it, as to the agent. The token holder is a client of the server, not
   the owner at their own machine, and an exported patch must not carry protected
   edits from anyone in the sandbox. The owner changes those files outside it.
-- **Each tab's state.** A tab keeps its directory and its variables. They are set
+- **Each shell's state.** A shell keeps its directory and its variables. They are set
   before each command and read back after it, behind a marker the server makes afresh
-  for each run; `exit`, a limit or a stop keeps what the tab had before. `HOME` stays
-  the directory the tab started in.
+  for each run; `exit`, a limit or a stop keeps what the shell had before. `HOME` stays
+  the directory the shell started in.
 - **Stopping.** Ctrl+C asks the realm to kill the run. One that waits its turn ends
   before it starts. The shell runs synchronously and cannot hear a kill, so one that
   runs and has not ended after `processKillGraceMs` is ended by ending the realm, as
@@ -4513,7 +4523,7 @@ closed, and the tab list follows the APG tabs pattern (32.1).
   the agent wrote, and that runs in the realm, contained, as the agent's own runs do.
 - **Setting.** `userShell`, `on` or `off`, is required and has no default. When it is
   off, or the host cannot run programs, the session answers with the reason, and the
-  New terminal button is disabled with that reason beside it.
+  panel says it when a shell is asked for.
 - **Protocol.** One call, `Terminal`, carries a `TerminalRequest`: `Log` (the shell's
   availability and a page of the log), `Open`, `Rename`, `Close`, `Run` (answered once
   the command is recorded), `Wait` (answered when that run ends) and `Stop`. Over HTTP
