@@ -22,7 +22,7 @@ for name in ["browser", "sandbox", "workspace"]:
 
 /** What the script says last, which ends the turn. */
 export const DEMO_DONE =
-  'Done. The program was written, run, changed and run again. See the files in Files and the runs in Terminal. Send any message to play it again.';
+  'Done. Send any message to replay.';
 
 /**
  * The replies for the visitor's `round`th message (from 1). Call ids are a
@@ -34,7 +34,7 @@ export function demoScript(round: number): readonly ScriptedReply[] {
   const run = `import runpy\nrunpy.run_path("/workspace/${DEMO_PROGRAM.path}")`;
   return [
     reply(
-      say('I am the demo agent: a fixed script plays the model here, not a real model, and nothing leaves this browser. I will write a small Python program, run it, change it, run it again and show the diff.'),
+      say("I'll write a Python program, run it, change it, and diff it."),
       call(id(1), 'write_file', { path: DEMO_PROGRAM.path, content: DEMO_PROGRAM.content }),
     ),
     reply(call(id(2), 'run_python', { code: run })),

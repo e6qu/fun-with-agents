@@ -67,7 +67,7 @@ function readLocal(key: string): string | null {
   try {
     return localStorage.getItem(key);
   } catch (cause) {
-    throw new Error(`this browser's local storage could not be read: ${message(cause)}`);
+    throw new Error(`couldn't read local storage: ${message(cause)}`);
   }
 }
 
@@ -76,7 +76,7 @@ function writeLocal(key: string, value: string | undefined): void {
     if (value === undefined) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
   } catch (cause) {
-    throw new Error(`this browser's local storage could not be written: ${message(cause)}`);
+    throw new Error(`couldn't write local storage: ${message(cause)}`);
   }
 }
 
@@ -144,7 +144,7 @@ async function forgetLog(): Promise<void> {
     } catch (cause) {
       if (isDomError(cause, 'NotFoundError')) return;
       if (!isDomError(cause, 'NoModificationAllowedError') && !isDomError(cause, 'InvalidModificationError')) throw cause;
-      if (Date.now() - started > LOG_WAIT_MS) throw new Error('the demo is open in another tab of this browser, which holds its session. Close that tab, then try again here');
+      if (Date.now() - started > LOG_WAIT_MS) throw new Error('the demo is open in another tab. Close it, then try again');
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
@@ -154,13 +154,13 @@ async function forgetLog(): Promise<void> {
 export async function readStored(): Promise<Found> {
   const text = readLocal(SESSION_KEY);
   const [log, workspace] = await Promise.all([hasLog(), readWorkspace()]);
-  if (text === null) return log || workspace !== undefined ? { kind: 'Unusable', why: 'parts of an earlier session were stored with no record of which session they belong to' } : { kind: 'Nothing' };
+  if (text === null) return log || workspace !== undefined ? { kind: 'Unusable', why: 'its record is missing' } : { kind: 'Nothing' };
   const parsed = parseJson(sessionRecord, text);
-  if (!parsed.ok) return { kind: 'Unusable', why: `its record does not parse at ${parsed.error.path}` };
+  if (!parsed.ok) return { kind: 'Unusable', why: `its record doesn't parse at ${parsed.error.path}` };
   const record = parsed.value;
-  if (record.workspace.kind === 'Memory') return { kind: 'Unusable', why: `its workspace was not stored: ${record.workspace.why}` };
-  if (workspace === undefined || workspace.mark !== record.mark) return { kind: 'Unusable', why: 'its workspace is not stored in this browser' };
-  if (!log) return { kind: 'Unusable', why: "the agent's log of it is not stored in this browser" };
+  if (record.workspace.kind === 'Memory') return { kind: 'Unusable', why: `its workspace wasn't saved (${record.workspace.why})` };
+  if (workspace === undefined || workspace.mark !== record.mark) return { kind: 'Unusable', why: 'its workspace is missing' };
+  if (!log) return { kind: 'Unusable', why: "the agent's log is missing" };
   return { kind: 'Session', record, database: workspace.database };
 }
 
@@ -239,14 +239,14 @@ export async function forgetEverything(): Promise<void> {
   for (const key of ours) writeLocal(key, undefined);
 }
 
-/** Whether the demo holds anything in this browser: whether "Clear stored data" has anything to remove. */
+/** Whether the demo holds anything in this browser: whether "Clear data" has anything to remove. */
 export async function holdsAnything(): Promise<boolean> {
   if ((await readStored()).kind !== 'Nothing') return true;
   for (const vendor of DEMO_VENDORS) if (await isRemembered(DEMO_KEY_NAMES[vendor])) return true;
   try {
     for (let index = 0; index < localStorage.length; index += 1) if (localStorage.key(index)?.startsWith(LOCAL_PREFIX) === true) return true;
   } catch (cause) {
-    throw new Error(`this browser's local storage could not be read: ${message(cause)}`);
+    throw new Error(`couldn't read local storage: ${message(cause)}`);
   }
   return false;
 }
@@ -254,6 +254,9 @@ export async function holdsAnything(): Promise<boolean> {
 function size(bytes: number): string {
   return `${(bytes / 1_048_576).toFixed(1)} MB`;
 }
+
+/** Why the workspace is not kept in this browser: it is no longer stored, or it could not be, nor its record changed. */
+export type StoreProblem = { readonly kind: 'NotStored'; readonly why: string } | { readonly kind: 'Failed'; readonly why: string };
 
 /** The keeper of one session's workspace, which can be closed: it then keeps nothing more, once the save under way is done. */
 export interface DemoKeeper extends WorkspaceKeeper {
@@ -266,7 +269,7 @@ export interface DemoKeeper extends WorkspaceKeeper {
  * workspace is removed, the record says why, and `say` tells the visitor: the
  * session goes on in memory, and the next visit cannot continue it.
  */
-export function workspaceKeeper(record: SessionRecord, limit: number, kept: Option<ArrayBuffer>, say: (text: string) => void): DemoKeeper {
+export function workspaceKeeper(record: SessionRecord, limit: number, kept: Option<ArrayBuffer>, say: (problem: StoreProblem) => void): DemoKeeper {
   let first = kept;
   let closed = false;
   let saving: Promise<unknown> = Promise.resolve();
@@ -274,17 +277,17 @@ export function workspaceKeeper(record: SessionRecord, limit: number, kept: Opti
     // The record first: a visit that finds it so never continues from a workspace left behind.
     writeLocal(SESSION_KEY, sessionRecord.encode({ ...record, workspace: { kind: 'Memory', why } }));
     await forgetWorkspace();
-    say(`The workspace is no longer stored in this browser: ${why}. It is kept in this tab's memory and the session goes on, but a reload will start a new one.`);
+    say({ kind: 'NotStored', why });
     return 'NotStored';
   };
   const save = async (database: ArrayBuffer): Promise<'Stored' | 'NotStored'> => {
     if (closed) return 'NotStored';
-    if (database.byteLength > limit) return notStored(`it has grown to ${size(database.byteLength)}, past this demo's limit of ${size(limit)}`);
+    if (database.byteLength > limit) return notStored(`${size(database.byteLength)}, over the ${size(limit)} limit`);
     try {
       await withDatabase('readwrite', (store) => store.put({ mark: record.mark, database }, RECORD));
       return 'Stored';
     } catch (cause) {
-      return notStored(`this browser would not store it (${message(cause)})`);
+      return notStored(`the browser refused it (${message(cause)})`);
     }
   };
   return {
@@ -295,7 +298,7 @@ export function workspaceKeeper(record: SessionRecord, limit: number, kept: Opti
     },
     save: (database) => {
       const done = save(database).catch((cause: unknown) => {
-        say(`The workspace could not be stored, nor its record changed: ${message(cause)}. Clear the stored data before you reload.`);
+        say({ kind: 'Failed', why: message(cause) });
         return 'NotStored' as const;
       });
       saving = done;
