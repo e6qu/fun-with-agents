@@ -483,15 +483,21 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 .fwa-tools { list-style: none; margin: 0; padding: 0 0 0 var(--space-3); border-left: 2px solid var(--color-border); display: grid; }
 .fwa-tool { position: relative; min-width: 0; }
-.fwa-tool-line { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-2); min-height: var(--line-row); padding: 0 var(--space-1); border-radius: var(--radius-sm); font: 0.8125rem var(--font-mono); }
+.fwa-tool-line { display: flex; flex-wrap: nowrap; align-items: center; column-gap: var(--space-2); min-height: var(--line-row); padding: 0 var(--space-1); border-radius: var(--radius-sm); font: 0.8125rem var(--font-mono); }
 .fwa-tool-line:hover { background: var(--color-hover); }
 .fwa-tool-toggle { display: inline-flex; align-items: center; gap: var(--space-2); flex: 0 1 auto; min-width: 0; max-width: 100%; min-height: var(--target-min); border: 0; background: none; padding: 0 var(--space-1); color: inherit; font: inherit; cursor: pointer; text-align: left; border-radius: var(--radius-sm); }
 .fwa-tool-toggle > .fwa-icon { width: 0.8rem; height: 0.8rem; color: var(--color-text-muted); transition: transform var(--motion-fast); flex: none; }
 .fwa-tool-toggle[aria-expanded="true"] > .fwa-icon { transform: rotate(90deg); }
-.fwa-tool-verb { color: var(--color-text-muted); font-family: var(--font-sans); font-size: var(--font-size-sm); white-space: nowrap; }
+.fwa-tool-verb { flex: none; color: var(--color-text-muted); font-family: var(--font-sans); font-size: var(--font-size-sm); white-space: nowrap; }
 .fwa-tool-verb--shell { font-family: var(--font-mono); }
-/* It wraps rather than clipping, so that wider text spacing or 200% text loses nothing (WCAG 1.4.12). */
-.fwa-tool-object { min-width: 0; overflow-wrap: anywhere; }
+/* The line stays one line, its marks on it: a long object ends in an ellipsis, its whole text in its title and,
+   once the line is opened, wrapped in full (so wider text spacing or 200% text loses nothing, WCAG 1.4.12). */
+.fwa-tool-object { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fwa-tool-line:has(> .fwa-tool-toggle[aria-expanded="true"]) { align-items: flex-start; }
+.fwa-tool-toggle[aria-expanded="true"] { align-items: baseline; padding-block: 3px; }
+.fwa-tool-toggle[aria-expanded="true"] > .fwa-icon { align-self: flex-start; margin-top: 0.35em; }
+.fwa-tool-toggle[aria-expanded="true"] .fwa-tool-object { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.fwa-tool-line > :not(.fwa-tool-toggle) { flex: none; }
 .fwa-tool-result { display: inline-flex; align-items: center; gap: var(--space-1); font-family: var(--font-sans); font-size: var(--font-size-xs); white-space: nowrap; color: var(--color-text-muted); }
 .fwa-tool-result--fail { color: var(--color-danger); font-weight: var(--font-weight-strong); }
 .fwa-tool-result--ok { color: var(--color-success); }
@@ -631,6 +637,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-panel-group + .fwa-panel-group { padding-left: var(--space-4); border-left: 1px solid var(--color-border); flex: none; }
 .fwa-panel-group-name { font-size: var(--font-size-xs); font-weight: var(--font-weight-strong); color: var(--color-text-muted); margin-right: var(--space-2); }
 .fwa-panel-group .fwa-stab { font-family: var(--font-mono); font-size: 0.8125rem; }
+/* The panel's tabs sit as close as the Runs tabs: a close mark takes room only on the tab chosen or focused. */
+.fwa-panel-group .fwa-stab:not([aria-selected="true"]):not(:focus-visible) .fwa-tab-close { display: none; }
 .fwa-panel-tools { margin-left: auto; display: flex; align-items: center; gap: 2px; }
 .fwa-term-panels { flex: 1; min-height: 0; display: flex; background: var(--color-term-bg); color: var(--color-term-text); color-scheme: dark; }
 .fwa-term-panel { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
@@ -655,6 +663,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-run-end--ok { color: var(--color-term-success); }
 .fwa-run-end--fail { color: var(--color-term-danger); }
 .fwa-run-end--warn { color: var(--color-term-warning); }
+/* The error stream: told from the output by a bar beside it and its colour, not by a label. */
+.fwa-run-err { display: block; margin-top: var(--space-1); padding-left: var(--space-2); border-left: 2px solid var(--color-term-danger); color: var(--color-term-danger); }
 .fwa-shell-view .fwa-terminal-line { margin: 0; border: 0; border-radius: 0; padding: var(--space-1) var(--space-4) var(--space-2); box-shadow: inset 0 1px 0 var(--color-term-border); }
 .fwa-shell-view .fwa-terminal-line:focus-within { box-shadow: inset 0 1px 0 var(--color-term-focus); }
 

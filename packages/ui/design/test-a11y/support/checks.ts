@@ -37,6 +37,7 @@ interface InPageStyle {
   readonly stroke: string;
   readonly overflowX: string;
   readonly overflowY: string;
+  readonly textOverflow: string;
   readonly display: string;
   readonly visibility: string;
   readonly position: string;
@@ -252,7 +253,9 @@ export async function lostText(page: Page, scope: string): Promise<readonly stri
       if (element.closest('[hidden]') !== null) continue;
       const clipsX = style.overflowX === 'hidden' || style.overflowX === 'clip';
       const clipsY = style.overflowY === 'hidden' || style.overflowY === 'clip';
-      const cut = (clipsX && element.scrollWidth > element.clientWidth + 1) || (clipsY && element.scrollHeight > element.clientHeight + 1);
+      // One line ended in an ellipsis is not a loss when the element's title holds the whole of it.
+      const titled = style.textOverflow === 'ellipsis' && (element.getAttribute('title') ?? '').trim() === (element.textContent ?? '').trim();
+      const cut = (clipsX && !titled && element.scrollWidth > element.clientWidth + 1) || (clipsY && element.scrollHeight > element.clientHeight + 1);
       if (cut && (element.textContent ?? '').trim() !== '') {
         found.push(`${element.tagName.toLowerCase()}${element.id === '' ? '' : `#${element.id}`}.${String(element.className).split(' ').join('.')} cuts its text: ${element.scrollWidth}x${element.scrollHeight} in ${element.clientWidth}x${element.clientHeight}`);
       }

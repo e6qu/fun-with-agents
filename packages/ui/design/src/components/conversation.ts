@@ -56,7 +56,7 @@ export function toolLine(options: ToolLineOptions): HTMLLIElement {
   const bodyId = uid('fwa-tool-body');
   const verb = el('span', { class: `fwa-tool-verb${options.verb === '$' ? ' fwa-tool-verb--shell' : ''}` }, options.verb);
   const toggle = el('button', { type: 'button', class: 'fwa-tool-toggle', 'aria-expanded': String(options.expanded), 'aria-controls': bodyId }, icon('chevron'), verb);
-  if (options.object !== undefined && options.object !== '') toggle.append(el('span', { class: 'fwa-tool-object' }, options.object));
+  if (options.object !== undefined && options.object !== '') toggle.append(el('span', { class: 'fwa-tool-object', title: options.object }, options.object));
   const line = el('div', { class: 'fwa-tool-line' }, toggle);
   if (options.origin === 'code' || options.origin === 'system') line.append(tag(options.origin === 'code' ? 'code' : 'core'));
   if (options.agent !== undefined) {
