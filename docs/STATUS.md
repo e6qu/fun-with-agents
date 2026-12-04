@@ -809,7 +809,7 @@ four-core machine. No budget is exceeded.
   so the store is never behind the log (K1). A session continues only when its `localStorage`
   record, the workspace and the log are all there; otherwise all is deleted, with the reason. Past
   `--stored-workspace-bytes` (64 MiB for the site) or a refusal to store, the session goes on in
-  memory until a reload, and the header says so. A hard kill of the realm ends the session in that
+  memory until a reload, and a toast says so. A hard kill of the realm ends the session in that
   tab.
 - **In the demo, Ctrl+C in a terminal can end the session in that tab.** A command still running
   after `processKillGraceMs` is stopped by ending the realm (32.5), and the demo's realm holds the
@@ -820,7 +820,7 @@ four-core machine. No budget is exceeded.
 - **At 320 pixels the web client's layout leaves a view a short strip** under the composer, which
   covers it; the terminal tabs pass axe there, but their buttons are pressed from the keyboard in
   `test-a11y/demo-terminals.test.ts`. The layout is the web client's, not the terminals'.
-- **"Clear stored data" removes only the demo's entries**, since Pages shares the origin: the
+- **"Clear data" removes only the demo's entries**, since Pages shares the origin: the
   `fwa-demo` database, `fwa-demo.*` keys, `fwa-agent/`, the two key files, and `fwa-secrets/` if
   then empty. `fwa.theme` stays. The button is shown only while one of them holds something.
 - **The page ends the agent's Worker only after it answers `Close`** (or after 5 s). Each try at
@@ -829,6 +829,16 @@ four-core machine. No budget is exceeded.
   which clear a session the demo had just continued. A reload or a closed tab can still leave one.
 - **The demo's key**: the `Secrets` message says `Memory` or `Device`; the served host always says
   `Device`.
+- **The demo's chooser is two choices and Start** (redesign spec 10.3): "Scripted demo" and "Your
+  API key". The key's fields show only for the second; where the key goes is in the info button's
+  tooltip, and the workspace ID and "About the demo" are closed `<details>`. "Clear data" is one
+  button, in the card's footer, then in the session's top bar (`#app > header`, before the theme
+  button) beside a "Scripted" badge. Storage warnings are toasts. Words at 1440 by 900, by the
+  audit's count: chooser 118 to 33, key entry 240 to 45, the Clear dialog's own 71 to 12.
+- **The site's home page leads with "Try the demo"** and shows one screenshot,
+  `site/content/screenshot.png`, a stand-in from the redesign's mockup until the build takes one of
+  the web client. Each card is one sentence; the nav says "GitHub"; a diagram's text is under
+  "Source".
 - **The demo's realm is not a secure context**, so Pyodide's files are checked with the core's
   SHA-256, not Web Crypto.
 - **The demo's scripted agent** is `scriptedProvider` from `@fwa/evals` with a six-step script
@@ -1129,9 +1139,9 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
   `/fun-with-agents/demo/` with no header.
 - The demo against the real vendors; the OpenAI mode has no test.
 - The demo's origin, `e6qu.github.io`, is shared by every Pages site of the account, so their
-  scripts can read a remembered key, the log and the workspace; the page says so, untested beyond
-  its text.
-- The workspace limit reached, or a browser refusing IndexedDB; the header's message is untested.
+  scripts can read a remembered key, the log and the workspace; the key's tooltip says only to use a
+  key with a low spending limit.
+- The workspace limit reached, or a browser refusing IndexedDB; the toast is untested.
   That Anthropic reads `anthropic-workspace-id` was taken from the brief.
 
 ### The views of 32.3

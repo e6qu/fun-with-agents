@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import type { Page } from 'playwright';
-import { demoShown, serveDemo } from './demo-support.ts';
+import { clearIfStored, demoShown, serveDemo } from './demo-support.ts';
 
 const demo = await serveDemo();
 after(() => demo.close());
@@ -80,12 +80,7 @@ async function terminalView(page: Page, tabs: number): Promise<void> {
 test('32.5, 32.4: the demo\'s terminals keep their own directories and variables, Ctrl+C stops a long command and says the realm ended, and a reload keeps both histories', { timeout: 420_000 }, async () => {
   for (const open of demo.context.pages()) await open.close();
   const page = await demo.open();
-  // "Clear stored data" is offered only when something is stored.
-  if (await page.isVisible('#demo-clear')) {
-    await page.click('#demo-clear');
-    await page.click('dialog.fwa-dialog button[data-value="clear"]');
-    await page.locator('#demo-notice', { hasText: 'was deleted' }).waitFor({ timeout: 30_000 });
-  }
+  await clearIfStored(page);
   await page.click('#gate button[type="submit"]');
   await demoShown(page, said(page));
 

@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import type { Page } from 'playwright';
 import { describe, violations } from '@fwa/design/a11y-testing';
-import { demoShown, serveDemo } from '../test-browser/demo-support.ts';
+import { clearIfStored, demoShown, serveDemo } from '../test-browser/demo-support.ts';
 
 const demo = await serveDemo();
 after(() => demo.close());
@@ -49,12 +49,7 @@ test('32.5, 32.2, 32.4: the demo\'s terminal tabs have no WCAG 2.2 AA violation 
   for (const open of demo.context.pages()) await open.close();
   for (const [scheme, width] of [['light', 1280], ['dark', 320]] as const) {
     const page = await demo.open({ colorScheme: scheme, width });
-    // "Clear stored data" is offered only when something is stored.
-    if (await page.isVisible('#demo-clear')) {
-      await page.click('#demo-clear');
-      await page.click('dialog.fwa-dialog button[data-value="clear"]');
-      await page.locator('#demo-notice', { hasText: 'was deleted' }).waitFor({ timeout: 30_000 });
-    }
+    await clearIfStored(page);
     await page.click('#gate button[type="submit"]');
     await demoShown(page, demo.console);
     await page.click('#tab-terminal');
