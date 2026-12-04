@@ -84,7 +84,7 @@ body { margin: 0; background: var(--color-chrome); font-size: var(--font-size-sm
 .jump-text { flex: 1; text-align: left; }
 .jump > .fwa-icon { width: 1rem; height: 1rem; }
 .top-actions { flex: 1 1 0; display: flex; justify-content: flex-end; align-items: center; gap: var(--space-2); }
-.top-actions .fwa-button--icon { min-width: 32px; min-height: 32px; }
+.top-actions .fwa-button--icon, .topbar > .theme-slot .fwa-button--icon { min-width: 32px; min-height: 32px; }
 .host-slot { display: inline-flex; align-items: center; gap: var(--space-2); }
 .host-slot:empty, .host-slot:has(> #identity[hidden]:only-child) { display: none; }
 #identity { color: var(--color-text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
@@ -270,7 +270,7 @@ body { margin: 0; background: var(--color-chrome); font-size: var(--font-size-sm
   .jump { position: relative; flex: none; border: 0; background: none; padding: 0; width: var(--target-touch); justify-content: center; min-height: var(--target-touch); }
   .jump-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .top-actions { flex: none; gap: 0; }
-  .top-actions .fwa-button--icon, .stop-all { min-width: var(--target-touch); min-height: var(--target-touch); }
+  .top-actions .fwa-button--icon, .topbar > .theme-slot .fwa-button--icon, .stop-all { min-width: var(--target-touch); min-height: var(--target-touch); }
   .side-left, .centre, .side-right, .panel { grid-area: body; display: none !important; }
   .shell[data-surface="chat"] .centre, .shell[data-surface="view"] .centre,
   .shell[data-surface="changes"] .side-right, .shell[data-surface="files"] .side-left,
