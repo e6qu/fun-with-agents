@@ -41,6 +41,11 @@ export function message(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+/** What the page calls a conversation: an agent by its name, the session's own log (the directory's) "Session log". */
+export function conversationName(info: { readonly directory: string }, id: string): string {
+  return id === info.directory ? 'Session log' : id;
+}
+
 /** The dot of an agent's or a node's state. States are the agents' own words, so they are matched loosely. */
 export function stateKind(state: string): StateKind {
   if (/fail|denied|error/i.test(state)) return 'fail';

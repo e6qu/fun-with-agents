@@ -4,7 +4,7 @@
 import type { ActorId } from '@fwa/core';
 import { ActorId as ActorIdBrand } from '@fwa/core';
 import type { client } from '@fwa/codec';
-import { TreeView, el, focusedWithin, iconButton, keepFocus, openDialog, sideBar } from '@fwa/design';
+import { TreeView, button, el, focusedWithin, iconButton, keepFocus, openDialog, sideBar } from '@fwa/design';
 import type { CardFacts, TreeNode } from '@fwa/design';
 import { agentTree } from '../pure/agents.ts';
 import type { AgentNode } from '../pure/agents.ts';
@@ -58,6 +58,7 @@ export class Side {
   private readonly context: ViewContext;
   private readonly hooks: SideHooks;
   private readonly agents: TreeView;
+  private readonly log: HTMLButtonElement;
   private readonly files: TreeView;
   private readonly treeBox = el('div', { class: 'side-tree' });
   private readonly closed = new Set<string>();
@@ -102,8 +103,11 @@ export class Side {
       onToggle: (id, expand) => this.toggleDirectory(id, expand),
     });
     const refresh = iconButton('refresh', 'Refresh', { attributes: { id: 'files-refresh' }, onClick: () => this.readTree() });
+    // The session's own log is not an agent: it is under the tree, not in it.
+    this.log = button('Session log', { variant: 'quiet', attributes: { id: 'open-session-log' }, onClick: () => context.open(context.info.directory) });
+    this.log.classList.add('session-log');
     need('#left', HTMLElement).replaceChildren(
-      sideBar({ title: 'Agents', body: [this.agents.element], attributes: { id: 'view-agents' } }),
+      sideBar({ title: 'Agents', body: [this.agents.element, this.log], attributes: { id: 'view-agents' } }),
       sideBar({ title: 'Files', tools: [refresh], body: [this.treeBox], attributes: { id: 'view-files' } }),
     );
   }
@@ -123,7 +127,7 @@ export class Side {
     need('#files-refresh', HTMLElement).focus();
   }
 
-  /** The agent tree: each agent under the one that started it, the open one chosen, the session's log last. */
+  /** The agent tree: each agent under the one that started it, the open one chosen. The session log is a button under it. */
   renderAgents(): void {
     const open = this.context.view().conversation;
     const graph = this.context.graph();
@@ -145,9 +149,9 @@ export class Side {
         ...(state === 'run' ? { action: { icon: 'stop' as const, label: `${workflow ? 'Cancel' : 'Stop'} ${agent.id}`, onClick: () => void confirmCancel(this.context, agent.id) } } : {}),
       };
     };
-    const directory = this.context.info.directory;
-    const log: TreeNode = { id: directory, label: directory, meta: 'log', kind: 'leaf', selected: open === directory, className: 'apart' };
-    this.agents.update([...agentTree(graph).map(node), log]);
+    this.agents.update(agentTree(graph).map(node));
+    if (open === this.context.info.directory) this.log.setAttribute('aria-current', 'page');
+    else this.log.removeAttribute('aria-current');
   }
 
   /** The files the tree has read, for the jump-to box. */

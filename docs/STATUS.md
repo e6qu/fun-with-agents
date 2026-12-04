@@ -323,10 +323,12 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
   - The composer's delivery button is named "Delivery: After step", which starts with the words
     it shows (WCAG 2.5.3). Images go to main only, as `SendTo` carries text.
   - Stop all stops main's turn; children stop from their row. A turn's diff opens as a diff tab
-    "turn N". The session's log is reached from the palette and the tree's last row. Centre tabs
-    reset when another agent opens. Text wraps rather than being cut with an ellipsis.
-  - The breadcrumb starts at the root agent, with no crumb for the session, whose name is the
-    page's `h1`. Changes show the chat's diffs when the layer has none yet, as mid-turn.
+    "turn N". The session's log is a "Session log" button under the agents tree, also in
+    Jump to and the phone's More. Centre tabs reset when another agent opens. Text wraps
+    rather than being cut with an ellipsis, but for a tool line's object, which keeps the
+    line to one row: its title holds it whole, and opening the line shows it wrapped.
+  - The breadcrumb starts at the root agent, with no crumb for the session: the session info
+    the page reads has no session name. Changes show the chat's diffs when the layer has none yet, as mid-turn.
   - The browser host's "Forget keys" is a Keys menu (`#host-menu`) in the top bar's host slot.
 - **The bottom panel has the agent's runs and the user's shells (32.5, D58).** A user's command
   is no message to the agent: the core's messages (8.2) stay closed and A2 holds. The runs are in a

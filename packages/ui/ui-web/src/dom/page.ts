@@ -35,7 +35,7 @@ import type { Surface } from './phone.ts';
 import { Review, confirmRewind } from './review.ts';
 import { Side, confirmCancel } from './side.ts';
 import { Status } from './status.ts';
-import { AgentCache, message, need, stateKind } from './views/context.ts';
+import { AgentCache, conversationName, message, need, stateKind } from './views/context.ts';
 import type { ViewContext } from './views/context.ts';
 
 export { message, need };
@@ -298,7 +298,7 @@ export class Page {
     if (conversation !== this.view.conversation || this.broken) this.open(conversation);
     this.centre.show(centre);
     if (this.app.getAttribute('data-surface') === 'chat' || this.app.getAttribute('data-surface') === 'view') this.setSurface(centre.kind === 'Chat' ? 'chat' : 'view');
-    document.title = `${conversation} · ${APP_NAME}`;
+    document.title = `${conversationName(this.info, conversation)} · ${APP_NAME}`;
   }
 
   /** Shows another agent: everything of the one before goes, and its conversation is followed afresh. */
@@ -319,8 +319,8 @@ export class Page {
     this.review.refresh();
     this.review.update(this.view);
     this.drawTop();
-    need('#chat-heading', HTMLElement).textContent = conversation;
-    document.title = `${conversation} · ${APP_NAME}`;
+    need('#chat-heading', HTMLElement).textContent = conversationName(this.info, conversation);
+    document.title = `${conversationName(this.info, conversation)} · ${APP_NAME}`;
     void this.followConversation(conversation, this.selection.signal);
   }
 
@@ -456,8 +456,8 @@ export class Page {
   private drawTop(): void {
     const path = pathTo(this.graph, this.view.conversation);
     const crumbs = path.length === 0 ? [this.view.conversation] : path;
-    this.breadcrumb.update(crumbs.map((id) => ({ id, label: id, href: formatRoute({ conversation: id, centre: CHAT }) })));
-    this.phone.setAgent(this.view.conversation);
+    this.breadcrumb.update(crumbs.map((id) => ({ id, label: conversationName(this.info, id), href: formatRoute({ conversation: id, centre: CHAT }) })));
+    this.phone.setAgent(conversationName(this.info, this.view.conversation));
     const main = this.graph.conversations.find((entry) => entry.id === this.info.main);
     const running = (main !== undefined && stateKind(main.state) === 'run') || (this.view.conversation === this.info.main && this.view.activity === 'Working');
     this.stopAll.hidden = !running;
@@ -476,7 +476,7 @@ export class Page {
       selected: agent.id === open,
       state: stateKind(agent.entry.state),
     });
-    return [...agentTree(this.graph).map(node), { id: this.info.directory, label: this.info.directory, meta: 'log', kind: 'leaf', selected: open === this.info.directory, className: 'apart' }];
+    return agentTree(this.graph).map(node);
   }
 
   /** An agent's facts, for its hover card: what the graph says now, and what it was last read to be. */

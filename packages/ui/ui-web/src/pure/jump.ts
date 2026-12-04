@@ -56,9 +56,10 @@ export function jumpEntries(
     }
     entries.push({ id: `agent:${entry.id}`, group: 'Agents', label: entry.id, detail: entry.role, keys: '', target: { kind: 'Open', conversation: entry.id, centre: { kind: 'Chat' } } });
   }
-  entries.push({ id: `log:${directory}`, group: 'Agents', label: directory, detail: 'log', keys: '', target: { kind: 'Open', conversation: directory, centre: { kind: 'Chat' } } });
   for (const path of files.paths) entries.push({ id: `file:${path}`, group: 'Files', label: path, detail: 'file', keys: '', target: { kind: 'Open', conversation: files.conversation, centre: { kind: 'File', path } } });
   for (const view of CENTRE_VIEWS) entries.push({ id: `view:${view}`, group: 'Views', label: view, detail: 'view', keys: '', target: { kind: 'Open', conversation: undefined, centre: { kind: view } } });
+  // The session's own log is not an agent: it is a view of the session.
+  entries.push({ id: `log:${directory}`, group: 'Views', label: 'Session log', detail: 'log', keys: '', target: { kind: 'Open', conversation: directory, centre: { kind: 'Chat' } } });
   for (const action of actions) entries.push({ id: `action:${action.id}`, group: 'Actions', label: action.label, detail: '', keys: action.keys, target: { kind: 'Action', action: action.id } });
   return entries;
 }

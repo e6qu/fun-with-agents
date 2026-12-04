@@ -4352,9 +4352,10 @@ As built:
   relaxation over the edges. Its row is its place among the nodes of that column,
   in the spec's order. There is no layout library, and the same events always give
   the same picture.
-- **Agents (UI4).** The Agents side bar is a tree of every conversation (tree
-  pattern), each under the one that started it, a workflow's nodes under it, the
-  session's own log last. A row has a state dot with the state in words, the name
+- **Agents (UI4).** The Agents side bar is a tree of every agent (tree
+  pattern), each under the one that started it, a workflow's nodes under it. The
+  session's own log is not an agent: a "Session log" button under the tree opens
+  it (and Jump to's Views, and More on a phone). A row has a state dot with the state in words, the name
   and the role; the one open is `aria-selected`. Hover or focus shows a hover
   card: role, model, task, tokens and cost (a workflow's status). A running row
   has a stop, confirmed in a dialog. A child's chat has its own composer, which

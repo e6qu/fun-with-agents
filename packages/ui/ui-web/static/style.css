@@ -102,8 +102,9 @@ body { margin: 0; background: var(--color-chrome); font-size: var(--font-size-sm
 .side .fwa-tree { margin: 0; }
 .side .fwa-tree-label { overflow-wrap: anywhere; }
 .side-tree { flex: 1; min-height: 0; overflow: auto; }
-/* The session's log, the last row of the agents, kept apart from them. */
-.fwa-tree-row.apart { margin-top: var(--space-2); border-top: 1px solid var(--color-border); padding-top: var(--space-1); }
+/* The session's log: not an agent, so under the tree and set off from it by a rule. */
+.session-log { justify-content: flex-start; width: 100%; margin-top: var(--space-2); border-top: 1px solid var(--color-border); border-radius: 0; }
+.session-log[aria-current="page"] { background: var(--color-selected); color: var(--color-accent); font-weight: var(--font-weight-strong); }
 /* A file the open agent changed: its name as a diff's added line. */
 .entry-modified .fwa-tree-label { color: var(--color-success); }
 #review-turns .fwa-row { align-items: baseline; padding-block: var(--space-1); }
@@ -286,11 +287,11 @@ body { margin: 0; background: var(--color-chrome); font-size: var(--font-size-sm
   /* A tool line stays one line where it can: its parts are 36px high, over the 24px minimum, and the line keeps them apart. */
   .fwa-tool-line .fwa-tool-run, .fwa-tool-stat, .fwa-tool-agent { min-width: 36px; min-height: 36px; }
   .fwa-tool-toggle { min-height: 36px; }
-  /* The message gets the whole first row; the composer's tools sit under it. */
-  .composer-box { align-items: center; }
-  #input { order: -1; flex-basis: 100%; }
-  .composer-box .prio { margin-inline-start: auto; }
-  .shell:not([data-running="true"]) #context { margin-inline-start: auto; }
+  /* One row: attach, the message, then send. While a turn runs the delivery menu takes the context ring's place
+     (Usage is in More), so the row still fits at 320px. */
+  .composer-box { flex-wrap: nowrap; }
+  #input { flex: 1 1 0; min-height: var(--target-touch); padding-block: 10px; }
+  .shell[data-running="true"] #context { display: none; }
   .panel { position: relative; }
   .panel .fwa-panel-tools { position: absolute; top: 0; right: 0; }
   .fwa-run-head .fwa-run-gap { flex: 1 0 100%; height: 0; }

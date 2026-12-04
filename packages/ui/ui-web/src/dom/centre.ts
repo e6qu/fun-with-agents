@@ -12,7 +12,7 @@ import { CENTRE_VIEWS, CHAT, centreId, centreLabel } from '../pure/route.ts';
 import type { Centre } from '../pure/route.ts';
 import { parseUnified } from '../pure/unified.ts';
 import type { LazyView, ViewContext } from './views/context.ts';
-import { message, need } from './views/context.ts';
+import { conversationName, message, need } from './views/context.ts';
 import { GraphTab } from './views/graph.ts';
 import type { SignalsKind, SignalsView } from './views/signals.ts';
 
@@ -161,7 +161,8 @@ export class CentreTabs {
 
   private draw(): void {
     const agent = this.context.view().conversation;
-    const chat: StripTab = { id: 'chat', label: agent, tabId: 'tab-chat', panelId: 'chat-panel', icon: 'chat', mono: true };
+    const log = agent === this.context.info.directory;
+    const chat: StripTab = { id: 'chat', label: conversationName(this.context.info, agent), tabId: 'tab-chat', panelId: 'chat-panel', icon: 'chat', mono: !log };
     const tabs: StripTab[] = [
       chat,
       ...this.tabs.map(

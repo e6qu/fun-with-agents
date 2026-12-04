@@ -603,12 +603,12 @@ test('21.4, A4: the web client says what failed and recovers: an unreachable ser
     wire.drop();
     await until('a new connection', () => wire.connections.length > dropped && wire.last().calls.some((sent) => sent.kind === 'Hello'));
     const opening = wire.last();
-    await page.click(agentRow(info.directory));
+    await page.click('#open-session-log');
     wire.releaseWelcomes();
     await until('the directory to be followed', () => opening.calls.some((sent) => sent.kind === 'Follow' && sent['conversation'] === info.directory));
     await page.waitForTimeout(500);
     assert.equal(mainFollow(opening), undefined, 'the conversation left while connecting was not followed');
-    assert.equal(await page.textContent('#chat-heading'), info.directory);
+    assert.equal(await page.textContent('#chat-heading'), 'Session log');
 
     // G2: the server refuses the token in the middle of the session. The page asks for it again, says why, and goes on once given it.
     wire.plan.push('Unauthorized');

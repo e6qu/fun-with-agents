@@ -96,6 +96,10 @@ export class Phone {
       entry('Files', 'files', () => hooks.surface('files')),
       ...CENTRE_VIEWS.map((view) => entry(view, VIEW_ICONS[view], () => hooks.openView(view))),
       entry('Usage', 'gauge', () => hooks.usage()),
+      entry('Session log', 'agents', () => {
+        context.open(context.info.directory);
+        hooks.surface('chat');
+      }),
     );
     this.moreSheet = sheet('More', 'sheet-more', list);
     this.more.addEventListener('click', () => {

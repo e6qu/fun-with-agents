@@ -468,7 +468,9 @@ test('32.3, UI6: the agent tree follows the tree pattern, the breadcrumb leads t
   assert.equal(await page.getAttribute(`${tree} [data-key="main.w1"]`, 'aria-expanded'), 'true');
   await page.keyboard.press('End');
   assert.equal((await focused(page)).key, await page.locator(`${tree} [role="treeitem"]`).last().getAttribute('data-key'), 'End goes to the last item');
-  assert.equal((await focused(page)).key, served.service.info().directory, "the graph's own log is last");
+  assert.notEqual((await focused(page)).key, served.service.info().directory, "the session's log is not an agent, so not in the tree");
+  // It is a button under the tree, named in words.
+  assert.equal((await page.textContent('#view-agents #open-session-log'))?.trim(), 'Session log');
   await page.keyboard.press('Home');
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('ArrowDown');
