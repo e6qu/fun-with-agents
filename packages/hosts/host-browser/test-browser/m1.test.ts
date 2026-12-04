@@ -50,7 +50,8 @@ page.on('worker', (worker) => {
 });
 
 test('M1 on the browser: the agent edits files in its sandbox, and the web client shows the session over messages (7.3, 21.4)', { timeout: 180_000 }, async () => {
-  assert.match(await page.locator('#identity').innerText(), /^fun-with-agents \S+ \([0-9a-z]+\) on browser, in its own sandbox$/);
+  // The build and the host are in the tooltip of the connection, at the left of the status bar.
+  assert.match((await page.locator('#status-connection [role="tooltip"]').textContent()) ?? '', /^v\S+ · [0-9a-z]+ · browser$/);
   assert.equal(new URL(page.url()).hash.includes('secret'), false, 'what was given in the address is taken out of it');
   const first = await requestCount();
   await send(
@@ -65,9 +66,9 @@ test('M1 on the browser: the agent edits files in its sandbox, and the web clien
   assert.deepEqual(stops(log), ['Completed']);
   assert.deepEqual(await toolResults(page, first + 2), ['Ok: added /workspace/notes.txt', 'Ok: modified /workspace/notes.txt (1 replacement)', 'Ok: hello world']);
   // The views are the web client's own, fed by the client protocol over messages instead of HTTP.
-  await page.locator('#items .item.assistant', { hasText: 'Done with the notes.' }).waitFor({ timeout: 30_000 });
-  // The status line is drawn on its own frame after the conversation: wait for it rather than read it once.
-  await page.locator('#meta', { hasText: /^lead · Completed/ }).waitFor({ timeout: 30_000 });
+  await page.locator('#items .msg-agent', { hasText: 'Done with the notes.' }).waitFor({ timeout: 30_000 });
+  // The agent tree is drawn on its own frame after the conversation: wait for its state rather than read it once.
+  await page.locator('#view-agents [role="treeitem"][aria-selected="true"] > .fwa-tree-row', { hasText: ', Completed' }).waitFor({ timeout: 30_000 });
 });
 
 test('M1 on the browser: the agent answers questions about its own build from /self (section 16)', { timeout: 180_000 }, async () => {
@@ -141,7 +142,7 @@ test('M1 on the browser, K2: the page is reloaded in the middle of a tool call, 
   assert.equal(told[0], 'Ok: added /workspace/before-reload.txt');
   assert.match(told[1] ?? '', /outcome unknown/);
   assert.equal((await toolResults(page, 1))[2], 'Ok: one', 'what was written before the reload is there after it');
-  await page.locator('#items .item.assistant', { hasText: 'Recovered after the reload.' }).waitFor({ timeout: 30_000 });
+  await page.locator('#items .msg-agent', { hasText: 'Recovered after the reload.' }).waitFor({ timeout: 30_000 });
 });
 
 test("M1 on the browser, K1, A4: the agent's Worker fails in the middle of a tool call; the page starts it again, the session resumes, and the views asked before it was open are answered", { timeout: 240_000 }, async () => {
@@ -179,7 +180,7 @@ test("M1 on the browser, K1, A4: the agent's Worker fails in the middle of a too
   assert.equal((await toolResults(page, 1))[2], 'Ok: two');
   // The page that was open all along shows the rest of the conversation: its views followed again by themselves (A4).
   // (The user's message holds the same text, in the script: only the agent's answer shows that they did.)
-  await page.locator('#items .item.assistant', { hasText: 'Recovered after the failure.' }).waitFor({ timeout: 30_000 });
+  await page.locator('#items .msg-agent', { hasText: 'Recovered after the failure.' }).waitFor({ timeout: 30_000 });
   assert.ok(host.console.some((line) => line.includes('started again')), 'the page says that it started the agent again');
   assert.equal(delayed, 1, 'the new Worker was the one made to wait');
   await host.context.unroute(boot);
@@ -227,7 +228,7 @@ test("K1 on the browser: an agent's Worker that fails each time soon after the s
         throw new Error('the test made the agent fail');
       }, 0);
     });
-    await page.locator('#gate', { hasText: /The agent failed 4 times in a row, .* and is not started again\. The last failure: .*the test made the agent fail after Ready/ }).waitFor({ timeout: 200_000 });
+    await page.locator('#gate', { hasText: /Agent keeps failing: .*the test made the agent fail after Ready/ }).waitFor({ timeout: 200_000 });
     // Three starts after the first failure, each of which opened the session and failed; none after the fourth failure.
     assert.equal(started, 3);
     await new Promise((resolve) => setTimeout(resolve, 2_000));

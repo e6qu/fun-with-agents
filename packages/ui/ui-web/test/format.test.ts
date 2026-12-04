@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { describeTokens, formatBytes, formatCount, formatDecimal, formatMs, formatNumber, formatQuantity, formatShare, formatTimes, formatUsage, metaLine } from '../src/pure/index.ts';
+import { describeTokens, formatBytes, formatCompact, formatCount, formatDecimal, formatMs, formatNumber, formatQuantity, formatShare, formatTimes, formatUsage, metaLine } from '../src/pure/index.ts';
 
 test('32.1: counts have a comma between each three digits, and a number that is not finite is refused', () => {
   assert.equal(formatCount(0), '0');
@@ -33,7 +33,10 @@ test('32.1: sizes are in bytes, KB and MB, shares say "under 1%", and repeats ar
   assert.equal(formatShare(5, 20_000_000), 'under 1%');
   assert.equal(formatShare(7, 20), '35%');
   assert.throws(() => formatShare(1, 0), /not a limit/);
-  assert.equal(formatUsage(1370, 20_000_000, 'tokens'), '1,370 of 20,000,000 tokens (under 1%)');
+  assert.equal(formatUsage(1370, 20_000_000), '1,370 / 20M');
+  assert.equal(formatCompact(182_200), '182k');
+  assert.equal(formatCompact(1_250_000), '1.3M');
+  assert.equal(formatCompact(950), '950');
   assert.deepEqual([0, 1, 2, 3, 12].map(formatTimes), ['never', 'once', 'twice', 'three times', '12 times']);
 });
 
@@ -62,6 +65,6 @@ test('32.1: the line under a conversation\'s title joins its parts with a dot an
   assert.equal(metaLine(['main', '', 'Working', '1,370 tokens in, 90 out']), 'main · Working · 1,370 tokens in, 90 out');
   assert.equal(metaLine(['', '']), '');
   assert.equal(describeTokens({ input: 0, output: 0, cacheRead: 0 }), '', 'a conversation that has used no tokens says nothing about them');
-  assert.equal(describeTokens({ input: 1370, output: 90, cacheRead: 0 }), '1,370 tokens in, 90 out');
-  assert.equal(describeTokens({ input: 1370, output: 90, cacheRead: 1000 }), '1,370 tokens in (1,000 from the cache), 90 out');
+  assert.equal(describeTokens({ input: 1370, output: 90, cacheRead: 0 }), '1,370 in · 90 out');
+  assert.equal(describeTokens({ input: 1370, output: 90, cacheRead: 1000 }), '1,370 in (1,000 cached) · 90 out');
 });

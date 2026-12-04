@@ -80,7 +80,7 @@ test('a conversation view pairs each call with its result, whatever order they f
   assert.equal(streaming.streaming, 'Almost');
 
   const whole = foldEvents(streaming, events.slice(3));
-  assert.deepEqual(summary(whole), ['User: Read both.', 'Assistant: Reading.', 'Read /workspace/a [Succeeded] alpha', 'Read /workspace/b [Failed] no such file', 'Stopped Stopped by the user']);
+  assert.deepEqual(summary(whole), ['User: Read both.', 'Assistant: Reading.', 'Read /workspace/a [Succeeded] alpha', 'Read /workspace/b [Failed] no such file', 'Stopped Stopped']);
   assert.equal(whole.activity, 'Stopped');
   assert.equal(whole.streaming, '');
   assert.deepEqual(whole.tokens, { input: 10, output: 5, cacheRead: 4, cacheWrite: 0 });
@@ -93,7 +93,7 @@ test('a conversation view pairs each call with its result, whatever order they f
   assert.throws(() => foldEvents(partway, events.slice(4)), /expected event 3, was given event 4/);
   // A range read from the middle shows a result whose call it did not see.
   const tail = foldEvents(viewFrom(main, 4), events.slice(4));
-  assert.deepEqual(summary(tail), ['A call made earlier [Failed] no such file', 'A call made earlier [Succeeded] alpha', 'Stopped Stopped by the user']);
+  assert.deepEqual(summary(tail), ['Earlier call [Failed] no such file', 'Earlier call [Succeeded] alpha', 'Stopped Stopped']);
 });
 
 function record(state: DirectoryState, body: string): { readonly state: DirectoryState; readonly event: DirectoryEvent } {

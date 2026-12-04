@@ -21,6 +21,9 @@ import {
   readTerminals,
   runningRun,
   stepHistory,
+  enterLine,
+  nextLine,
+  shellRows,
   userPrompt,
   userRunOutput,
 } from '../src/pure/terminals.ts';
@@ -37,8 +40,8 @@ function events(...bodies: readonly client.TerminalEventBody[]): client.Terminal
 }
 
 const LOG = events(
-  { kind: 'Opened', terminal: 1, name: 'Terminal 1', cwd: path('/workspace') },
-  { kind: 'Opened', terminal: 2, name: 'Terminal 2', cwd: path('/workspace') },
+  { kind: 'Opened', terminal: 1, name: 'sh 1', cwd: path('/workspace') },
+  { kind: 'Opened', terminal: 2, name: 'sh 2', cwd: path('/workspace') },
   { kind: 'Started', terminal: 1, run: 1, command: 'cd src', cwd: path('/workspace') },
   { kind: 'Ended', terminal: 1, run: 1, end: { kind: 'Exited', code: 0 }, stopped: false, stdout: '', stderr: '', cwd: path('/workspace/src'), env: [] },
   { kind: 'Started', terminal: 2, run: 2, command: 'ls', cwd: path('/workspace') },
@@ -59,7 +62,7 @@ test('32.5: the fold gives each terminal its name, its directory and its runs, a
   assert.deepEqual(
     openTerminals(state).map((one) => [one.terminal, one.name, one.cwd]),
     [
-      [1, 'Terminal 1', '/workspace/src'],
+      [1, 'sh 1', '/workspace/src'],
       [2, 'docs', '/workspace'],
     ],
   );
@@ -70,7 +73,7 @@ test('32.5: the fold gives each terminal its name, its directory and its runs, a
     [3, '/workspace/src', 'exit 1'],
   ]);
   assert.equal(userRunOutput(terminal(state, 1).runs[1]?.end ?? { kind: 'Running' }), 'partial\ncat: missing: not found\n', 'the errors follow the output on a line of their own');
-  assert.equal(userPrompt(terminal(state, 1).cwd), '/workspace/src $ ');
+  assert.equal(userPrompt(terminal(state, 1).cwd, 'main'), 'main /workspace/src $');
 });
 
 test('32.5: reading the log again from an earlier place changes nothing; a gap in it is an error; a close takes the terminal out of the tabs', () => {
@@ -82,16 +85,16 @@ test('32.5: reading the log again from an earlier place changes nothing; a gap i
   const closed = foldTerminals(whole, [{ seq: LOG.length, at: 2000, by: 'User', body: { kind: 'Closed', terminal: 2 } }]);
   assert.deepEqual(openTerminals(closed).map((one) => one.terminal), [1]);
   assert.equal(closed.terminals.length, 2, 'a closed terminal stays in the log');
-  assert.equal(newTerminalName(closed), 'Terminal 3', 'a new terminal is not named as one the session had');
+  assert.equal(newTerminalName(closed), 'sh 3', 'a new shell is not named as one the session had');
 });
 
 test('32.5, D58: whether a terminal can be opened, and why not: the log not yet read, the shell refused with its reason, or too many open', () => {
-  assert.match(cannotOpen(EMPTY_TERMINALS, 16) ?? '', /^Reading/);
+  assert.equal(cannotOpen(EMPTY_TERMINALS, 16), 'Loading…');
   const refused = readTerminals(EMPTY_TERMINALS, { kind: 'Log', shell: { kind: 'Refused', reason: 'the session\'s configuration sets "userShell" to "off"' }, events: [], end: 0 });
-  assert.equal(cannotOpen(refused, 16), 'Terminals are off: the session\'s configuration sets "userShell" to "off"');
+  assert.equal(cannotOpen(refused, 16), 'Shells off: the session\'s configuration sets "userShell" to "off"');
   const allowed = readTerminals(EMPTY_TERMINALS, { kind: 'Log', shell: { kind: 'Allowed' }, events: LOG, end: LOG.length });
   assert.equal(cannotOpen(allowed, 16), undefined);
-  assert.match(cannotOpen(allowed, 2) ?? '', /At most 2 terminals/);
+  assert.equal(cannotOpen(allowed, 2), 'Max 2 shells');
 });
 
 test('32.5: Up steps back through a terminal\'s commands and Down forward to the line being typed, which is kept', () => {
@@ -118,18 +121,44 @@ test('32.5: Up steps back through a terminal\'s commands and Down forward to the
 
 test('32.5: a run\'s end is described in words with a tone, and announced in one short sentence without its output', () => {
   const ended = (end: ProcessEnd, stopped = false) => ({ kind: 'Ended' as const, end, stopped, stdout: 'secret output', stderr: '' });
-  assert.deepEqual(describeUserRun({ kind: 'Running' }), { text: 'running…', tone: 'neutral' });
+  assert.deepEqual(describeUserRun({ kind: 'Running' }), { text: 'running', tone: 'neutral' });
   assert.deepEqual(describeUserRun(ended({ kind: 'Exited', code: 0 })), { text: 'exit 0', tone: 'success' });
   assert.deepEqual(describeUserRun(ended({ kind: 'Exited', code: 2 })), { text: 'exit 2', tone: 'danger' });
-  assert.deepEqual(describeUserRun(ended({ kind: 'Killed', detail: 'stopped by the user' }, true)), { text: 'stopped (Ctrl+C)', tone: 'warning' });
-  assert.match(describeUserRun(ended({ kind: 'LimitExceeded', limit: 'Output' })).text, /output limit; the directory and variables are as before/);
+  assert.deepEqual(describeUserRun(ended({ kind: 'Killed', detail: 'stopped by the user' }, true)), { text: 'stopped', tone: 'warning' });
+  assert.equal(describeUserRun(ended({ kind: 'LimitExceeded', limit: 'Output' })).text, 'limit: output');
   assert.match(describeUserRun(ended({ kind: 'Killed', detail: 'the server stopped before the command ended' })).text, /^ended: the server stopped/);
   const state = foldTerminals(EMPTY_TERMINALS, LOG);
   const one = terminal(state, 1);
   const run = one.runs[1];
   assert.ok(run !== undefined);
-  assert.equal(announceEnd(one, run), 'Terminal 1: cat missing: exit 1.');
+  assert.equal(announceEnd(one, run), 'sh 1: cat missing, exit 1');
   const long = { ...run, command: 'x'.repeat(200) };
   assert.ok(announceEnd(one, long).length < 100, 'a long command is cut short');
   assert.doesNotMatch(announceEnd(one, run), /partial|not found/, 'the output is not read out');
+});
+
+test('32.5: a line typed while a command runs waits in the queue, shows as queued, and runs when the shell is free', () => {
+  const state = foldTerminals(EMPTY_TERMINALS, LOG);
+  const busy = terminal(state, 2);
+  const free = terminal(state, 1);
+  assert.deepEqual(enterLine(free, [], 'ls', false), { kind: 'Run', command: 'ls', queue: [] }, 'a free shell runs the line at once');
+  assert.deepEqual(enterLine(free, [], '  ', false), { kind: 'Wait', queue: [] }, 'a blank line is dropped');
+  assert.deepEqual(enterLine(free, [], 'ls', true), { kind: 'Wait', queue: ['ls'] }, 'a start not yet in the log keeps the shell busy');
+  const first = enterLine(busy, [], 'npm test', false);
+  assert.deepEqual(first, { kind: 'Wait', queue: ['npm test'] });
+  const second = enterLine(busy, first.queue, 'git status', false);
+  assert.deepEqual(second.queue, ['npm test', 'git status'], 'lines wait in the order typed');
+  assert.deepEqual(nextLine(busy, second.queue, false), { kind: 'Wait', queue: ['npm test', 'git status'] }, 'nothing runs while one runs');
+  assert.deepEqual(nextLine(free, second.queue, false), { kind: 'Run', command: 'npm test', queue: ['git status'] });
+  assert.deepEqual(nextLine(free, [], false), { kind: 'Wait', queue: [] });
+  const rows = shellRows(free, ['git status'], 'main');
+  assert.deepEqual(rows, [
+    { kind: 'command', prompt: 'main /workspace $', command: 'cd src' },
+    { kind: 'end', text: 'exit 0', tone: 'ok' },
+    { kind: 'command', prompt: 'main /workspace/src $', command: 'cat missing' },
+    { kind: 'output', text: 'partial\ncat: missing: not found' },
+    { kind: 'end', text: 'exit 1', tone: 'fail' },
+    { kind: 'queued', command: 'git status' },
+  ]);
+  assert.deepEqual(shellRows(busy, [], 'main').at(-1), { kind: 'end', text: 'running', tone: 'run' });
 });

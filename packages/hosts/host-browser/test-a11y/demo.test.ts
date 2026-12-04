@@ -201,7 +201,7 @@ test('32.2: the demo is chosen and started with the keyboard alone, with the foc
   const theme = await page.locator('#app > header .fwa-theme-button').boundingBox();
   assert.ok(clear !== null && theme !== null && Math.abs(clear.y + clear.height / 2 - (theme.y + theme.height / 2)) < 4 && theme.x - (clear.x + clear.width) < 24 && theme.x > clear.x, `Clear is beside the theme button: ${JSON.stringify({ clear, theme })}`);
   // The empty session says what to do and offers the first message, with no violation either.
-  await page.locator('#empty', { hasText: 'No messages yet.' }).waitFor({ timeout: 60_000 });
+  await page.locator('#empty', { hasText: 'No messages yet' }).waitFor({ timeout: 60_000 });
   assert.equal(await page.locator('#suggestion').innerText(), 'Show me what you can do');
   const found = await violations(page);
   assert.deepEqual(found, [], describe(found));

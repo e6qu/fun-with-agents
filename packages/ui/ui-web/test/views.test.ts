@@ -6,8 +6,11 @@ import { ActorId, Count, MicroUsd, NodeId, RoleName, SpanId, TokenCount, TraceId
 import type { Brief, BrandError, DirectoryState, LogLevel, MetricPoint, Result, Signal, SignalAttribute, SignalComponent, SpanStatus, Workflow, WorkflowEvent, WorkflowNode } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import {
-  ACTIVITY_VIEWS,
+  CENTRE_VIEWS,
   EMPTY_GRAPH,
+  centreId,
+  centreLabel,
+  centreOf,
   agentTree,
   childrenOf,
   describeMergeState,
@@ -17,7 +20,7 @@ import {
   foldGraph,
   formatMs,
   formatRoute,
-  isActivityView,
+  formatRunRoute,
   jumpEntries,
   logRows,
   matchJump,
@@ -29,7 +32,6 @@ import {
   pathTo,
   signalTarget,
   spanRows,
-  topView,
   workflowDag,
 } from '../src/pure/index.ts';
 
@@ -77,46 +79,68 @@ test('32.3 UI4, UI6: the agents are a tree of who started whom, and each has a t
   assert.deepEqual(childrenOf(SESSION, actor('main')).map((child) => child.id), ['main.w1', 'main.1']);
 });
 
-test('32.3 UI6: the address names the conversation and the view, and reads back the same', () => {
-  assert.deepEqual(parseRoute('#c=main.w1&v=details'), { conversation: 'main.w1', view: 'Details' });
-  assert.deepEqual(parseRoute(''), { conversation: undefined, view: 'Conversation' });
-  assert.deepEqual(parseRoute('#c=main&v=nonsense'), { conversation: 'main', view: 'Conversation' });
-  assert.deepEqual(parseRoute('#c=%E0%A4'), { conversation: undefined, view: 'Conversation' });
-  for (const view of ['Conversation', 'Details', 'Graph', 'Files', 'Terminal', 'Turns', 'Logs', 'Traces', 'Metrics'] as const) {
-    assert.deepEqual(parseRoute(formatRoute({ conversation: 'main.w1.plan', view })), { conversation: 'main.w1.plan', view });
+test('32.3 UI6: the address names the agent and the centre tab, and reads back the same', () => {
+  const chat = { kind: 'Chat' } as const;
+  assert.deepEqual(parseRoute('#agent/main.w1'), { conversation: 'main.w1', centre: chat, run: undefined });
+  assert.deepEqual(parseRoute(''), { conversation: undefined, centre: chat, run: undefined });
+  assert.deepEqual(parseRoute('#agent/main/nonsense'), { conversation: 'main', centre: chat, run: undefined });
+  assert.deepEqual(parseRoute('#agent/%E0%A4'), { conversation: undefined, centre: chat, run: undefined });
+  assert.deepEqual(parseRoute('#agent/main/diff/src/retry.ts'), { conversation: 'main', centre: { kind: 'Diff', path: '/src/retry.ts' }, run: undefined });
+  const centres = [chat, { kind: 'Diff', path: '/workspace/src/a b.ts' }, { kind: 'File', path: '/workspace/notes.txt' }, { kind: 'Graph' }, { kind: 'Logs' }, { kind: 'Traces' }, { kind: 'Metrics' }] as const;
+  for (const centre of centres) {
+    assert.deepEqual(parseRoute(formatRoute({ conversation: 'main.w1.plan', centre })), { conversation: 'main.w1.plan', centre, run: undefined });
+    assert.deepEqual(centreOf(centreId(centre)), centre, 'a tab id names its tab');
   }
-  assert.equal(formatRoute({ conversation: 'main', view: 'Conversation' }), '#c=main');
+  assert.equal(formatRoute({ conversation: 'main', centre: chat }), '#agent/main');
+  assert.equal(formatRoute({ conversation: 'main', centre: { kind: 'Diff', path: '/workspace/src/retry.ts' } }), '#agent/main/diff/workspace/src/retry.ts');
+  assert.equal(centreLabel({ kind: 'Diff', path: '/workspace/src/retry.ts' }, 'main'), 'retry.ts');
+  assert.equal(centreLabel(chat, 'test-fixer'), 'test-fixer');
 });
 
-test('UI6, 32.3: Turns, Logs, Traces and Metrics are the parts of one Activity tab, and the addresses made before still open each part', () => {
-  assert.deepEqual(ACTIVITY_VIEWS, ['Turns', 'Logs', 'Traces', 'Metrics']);
-  for (const view of ACTIVITY_VIEWS) {
-    assert.equal(topView(view), 'Activity');
-    assert.equal(isActivityView(view), true);
-    assert.deepEqual(parseRoute(`#c=main&v=${view.toLowerCase()}`), { conversation: 'main', view }, 'an address from before the grouping');
+test('UI6, 32.5: the panel has an address for one run; the addresses of the earlier page still open', () => {
+  assert.equal(formatRunRoute('call/7'), '#panel/run/call%2F7');
+  assert.deepEqual(parseRoute(formatRunRoute('call/7')), { conversation: undefined, centre: { kind: 'Chat' }, run: 'call/7' });
+  assert.deepEqual(parseRoute('#panel/run/'), { conversation: undefined, centre: { kind: 'Chat' }, run: undefined });
+  for (const view of CENTRE_VIEWS) {
+    assert.deepEqual(parseRoute(`#c=main&v=${view.toLowerCase()}`), { conversation: 'main', centre: { kind: view }, run: undefined }, 'an address from before the redesign');
   }
-  for (const view of ['Conversation', 'Details', 'Graph', 'Files', 'Terminal'] as const) {
-    assert.equal(topView(view), view);
-    assert.equal(isActivityView(view), false);
+  for (const view of ['conversation', 'details', 'files', 'terminal', 'turns', 'activity', 'nonsense']) {
+    assert.deepEqual(parseRoute(`#c=main.w1&v=${view}`), { conversation: 'main.w1', centre: { kind: 'Chat' }, run: undefined });
   }
-  assert.deepEqual(parseRoute('#c=main&v=activity'), { conversation: 'main', view: 'Turns' }, 'the tab itself opens its first part');
-  assert.deepEqual(parseRoute('#c=main&v=Activity'), { conversation: 'main', view: 'Turns' });
-  assert.equal(formatRoute({ conversation: 'main', view: 'Traces' }), '#c=main&v=traces');
+  assert.deepEqual(parseRoute('#c=%E0%A4'), { conversation: undefined, centre: { kind: 'Chat' }, run: undefined });
 });
 
-test('32.3 UI6: jump-to finds agents, workflows, nodes, the log and files, names that start with the text first', () => {
-  const entries = jumpEntries(SESSION, actor('directory'), { conversation: actor('main'), paths: ['/workspace/plan.md', '/workspace/notes.txt'] });
+test('32.3 UI6: the palette finds agents, workflows, nodes, the log, files, views and actions, names that start with the text first, in groups', () => {
+  const entries = jumpEntries(SESSION, actor('directory'), { conversation: actor('main'), paths: ['/workspace/plan.md', '/workspace/notes.txt'] }, [{ id: 'panel', label: 'Toggle terminal', keys: 'Ctrl+`' }]);
   assert.deepEqual(
-    entries.map((e) => `${e.kind} ${e.label}`),
-    ['Agent main', 'Workflow main.w1', 'Node plan in main.w1', 'Agent main.w1.plan', 'Agent main.1', 'Agent main.1.1', 'Log directory', 'File /workspace/plan.md', 'File /workspace/notes.txt'],
+    entries.map((e) => `${e.group} ${e.detail} ${e.label}`),
+    [
+      'Agents r main',
+      'Agents workflow main.w1',
+      'Agents node main.w1 › plan',
+      'Agents r main.1',
+      'Agents r main.1.1',
+      'Agents log directory',
+      'Files file /workspace/plan.md',
+      'Files file /workspace/notes.txt',
+      'Views view Graph',
+      'Views view Logs',
+      'Views view Traces',
+      'Views view Metrics',
+      'Actions  Toggle terminal',
+    ],
   );
   assert.deepEqual(
     matchJump(entries, 'PLAN', 10).map((e) => e.id),
-    ['node:main.w1.plan', 'file:/workspace/plan.md', 'agent:main.w1.plan'],
+    ['node:main.w1.plan', 'file:/workspace/plan.md'],
+    'grouped: agents before files',
   );
+  assert.deepEqual(matchJump(entries, 'logs', 10)[0]?.target, { kind: 'Open', conversation: undefined, centre: { kind: 'Logs' } }, 'Ctrl+K, "logs", Enter opens Logs');
   assert.equal(matchJump(entries, '', 3).length, 3);
-  const file = matchJump(entries, 'notes', 1)[0];
-  assert.deepEqual(file === undefined ? undefined : { view: file.view, path: file.path, conversation: file.conversation }, { view: 'Files', path: '/workspace/notes.txt', conversation: 'main' });
+  assert.deepEqual(matchJump(entries, 'notes', 1)[0]?.target, { kind: 'Open', conversation: 'main', centre: { kind: 'File', path: '/workspace/notes.txt' } });
+  assert.deepEqual(matchJump(entries, 'workflow', 1)[0]?.target, { kind: 'Open', conversation: 'main.w1', centre: { kind: 'Graph' } }, 'a workflow opens its graph');
+  const action = matchJump(entries, 'terminal', 5)[0];
+  assert.deepEqual([action?.keys, action?.target], ['Ctrl+`', { kind: 'Action', action: 'panel' }]);
 });
 
 function brief(objective: string): Brief {
@@ -169,7 +193,7 @@ test('32.3 UI5: a workflow is laid out in layers by its longest paths, the same 
   assert.equal(before.rows, 2);
   assert.deepEqual(workflowDag(workflow, []), before);
   assert.deepEqual(before.supplied, [{ node: 'note', input: 'topic', text: 'cats' }]);
-  assert.equal(describeNodeState(before.nodes[3]!.state).detail, 'waiting for build-a, build-b');
+  assert.equal(describeNodeState(before.nodes[3]!.state).detail, 'waiting');
 
   const events = workflowEvents([
     '"kind":"workflow_started"',
@@ -185,7 +209,7 @@ test('32.3 UI5: a workflow is laid out in layers by its longest paths, the same 
   assert.equal(during.status, 'Running');
   const plan = during.nodes[0]!;
   assert.deepEqual([plan.state.kind, plan.attempts, plan.agents], ['Succeeded', 2, ['main.w1.plan', 'main.w1.plan-r1']]);
-  assert.equal(describeNodeState(plan.state).detail, 'verified by ok');
+  assert.equal(describeNodeState(plan.state).detail, 'verified');
   assert.deepEqual(during.nodes.map((n) => n.state.kind), ['Succeeded', 'Preparing', 'Ready', 'Blocked', 'Ready']);
   assert.deepEqual(during.edges.map((e) => `${e.id} ${e.payload.kind === 'Carried' ? e.payload.text : '…'}`), ['plan->build-a:plan the plan', 'plan->build-b:plan the plan', 'build-a->check:a …', 'build-b->check:b …']);
   assert.equal(during.tokens, 15);
@@ -221,8 +245,8 @@ test('32.3 UI4: an agent\'s view holds its judges, its children\'s reports, its 
   assert.deepEqual(midway.judgments.map((j) => `${j.name} ${j.status} ${j.verdict}`), ['ok Succeeded PASS: it is']);
   assert.deepEqual(midway.reports.map((r) => `${r.child} ${r.succeeded} ${r.text}`), ['main.1 true child done', 'main.2 false no luck']);
   assert.equal(midway.reply, 'Done: 42');
-  assert.equal(midway.stopped, 'Completed');
-  assert.equal(describeMergeState(mergeStateOf(midway, actor('main.1'))), 'Being merged into its parent');
+  assert.equal(midway.stopped, 'Done');
+  assert.equal(describeMergeState(mergeStateOf(midway, actor('main.1'))), 'Merging');
   assert.deepEqual(mergeStateOf(midway, actor('main.2')), { kind: 'Reported', succeeded: false });
   assert.deepEqual(mergeStateOf(midway, actor('main.3')), { kind: 'NotReported' });
   const merged = foldEvents(midway, [
@@ -230,7 +254,7 @@ test('32.3 UI4: an agent\'s view holds its judges, its children\'s reports, its 
   ]);
   assert.deepEqual(mergeStateOf(merged, actor('main.1')), { kind: 'MergeFailed', detail: 'conflict in a.txt' });
   // A merge's call is shown as a card with its title, not refused.
-  assert.ok(merged.items.some((item) => item.kind === 'Tool' && item.title === 'Merge what main.1 changed' && item.status === 'Failed'));
+  assert.ok(merged.items.some((item) => item.kind === 'Tool' && item.title === 'Merge main.1' && item.status === 'Failed'));
 });
 
 test('32.3: a unified diff reads back into files and lines, a binary file named', () => {

@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import type { Page } from 'playwright';
 import { DEMO_DONE, DEMO_PROGRAM } from '../src/web/demo/script.ts';
-import { BASE_PATH, clearIfStored, demoShown, serveDemo } from './demo-support.ts';
+import { BASE_PATH, agentRuns, clearIfStored, demoShown, serveDemo } from './demo-support.ts';
 import { KEY, send, stored } from './support.ts';
 
 const demo = await serveDemo();
@@ -136,10 +136,8 @@ test('32.4: the demo agent runs a turn to its end from the static files, under t
   await send(page, 'Show me what you can do.');
   await page.locator('#items', { hasText: DEMO_DONE }).waitFor({ timeout: 180_000 });
   // The program was written, run, changed and run again, with the shell beside the second run in the same
-  // reply: the terminal view shows all three runs, in order, each with what it wrote.
-  await page.click('#tab-terminal');
-  await page.locator('#terminal-screen', { hasText: 'wc -l hello.py' }).waitFor({ timeout: 30_000 });
-  const runs = await page.locator('#terminal-screen .run').allInnerTexts();
+  // reply: the panel shows all three runs, in order, each with what it wrote.
+  const runs = await agentRuns(page);
   assert.equal(runs.length, 3, `three runs: ${JSON.stringify(runs)}`);
   assert.match(runs[0] ?? '', /Hello, browser!\n/);
   assert.match(runs[1] ?? '', /Hello, browser! \(7 letters\)/);
@@ -173,15 +171,15 @@ test('32.4, 32.2, UI3: on a phone 390 pixels wide, after a turn of the demo agen
   await page.locator('#working').waitFor({ state: 'hidden', timeout: 60_000 });
   const spoken = await page.evaluate(() => (globalThis as unknown as Listened).fwaSaid);
   const ended = (await page.locator('#items .stopped').last().innerText()).trim();
-  assert.deepEqual(spoken, ['Message sent.', 'The agent is working.', ended], 'the message sent, the start of the turn and its end, and none of the replies as they came');
-  assert.equal(await page.isVisible('#conversation'), true);
-  for (const part of ['#body', '#conversation']) {
+  assert.deepEqual(spoken, ['Message sent', 'Working', ended], 'the message sent, the start of the turn and its end, and none of the replies as they came');
+  assert.equal(await page.isVisible('#chat-scroll'), true);
+  for (const part of ['#centre', '#chat-scroll']) {
     const box = await page.locator(part).boundingBox();
     assert.ok(box !== null && box.height > 200, `${part} has room to read in: ${JSON.stringify(box)}`);
   }
-  // The page scrolls as one: the end of the conversation is reached, with the composer still in the window.
-  await page.locator('#items .item').last().scrollIntoViewIfNeeded();
-  const last = await page.locator('#items .item').last().boundingBox();
+  // The end of the conversation is reached, with the composer still in the window.
+  await page.locator('#items > *').last().scrollIntoViewIfNeeded();
+  const last = await page.locator('#items > *').last().boundingBox();
   const composer = await page.locator('#composer').boundingBox();
   assert.ok(last !== null && last.height > 0 && last.y < 800, `the last item is in the window: ${JSON.stringify(last)}`);
   assert.ok(composer !== null && composer.y >= 0 && composer.y + composer.height <= 800 + 1, `the composer is in the window: ${JSON.stringify(composer)}`);
@@ -202,12 +200,12 @@ test('32.4, K1, UI3: after a turn of the demo agent, a reload shows the same con
   await demoShown(page, said(page));
   await page.locator('#items', { hasText: DEMO_DONE }).waitFor({ timeout: 60_000 });
   assert.equal(await page.isVisible('#app > header #demo-clear'), true, 'Clear data is offered: the session is stored');
-  await page.click('#tab-files');
-  await page.waitForSelector(`#tree .entry-name:text-is("${DEMO_PROGRAM.path}")`, { timeout: 60_000 });
-  await page.click(`#tree .entry:has(.entry-name:text-is("${DEMO_PROGRAM.path}"))`);
-  await page.locator('#viewer-content', { hasText: DEMO_PROGRAM.after }).waitFor({ timeout: 30_000 });
+  await page.click('#strip-files');
+  await page.waitForSelector(`#view-files .entry-name:text-is("${DEMO_PROGRAM.path}")`, { timeout: 60_000 });
+  await page.click(`#view-files .entry:has(.entry-name:text-is("${DEMO_PROGRAM.path}"))`);
+  await page.locator('.centre-panel:not([hidden]) .file-content', { hasText: DEMO_PROGRAM.after }).waitFor({ timeout: 30_000 });
   // The second turn is the visitor's second message of the same conversation, typed: Shift+Enter starts a new line, Enter sends.
-  await page.click('#tab-conversation');
+  await page.click('#tab-chat');
   await page.fill('#input', 'Once');
   await page.focus('#input');
   await page.keyboard.press('Shift+Enter');
@@ -216,8 +214,8 @@ test('32.4, K1, UI3: after a turn of the demo agent, a reload shows the same con
   await page.keyboard.press('Enter');
   await page.waitForFunction((done) => ((globalThis as unknown as InPage).document.querySelector('#items')?.textContent ?? '').split(done).length === 3, DEMO_DONE, { timeout: 180_000 });
   assert.equal(await page.locator('#items', { hasText: 'Show me what you can do.' }).count(), 1);
-  await page.click('#tab-terminal');
-  await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelectorAll('#terminal-screen .run').length === 6, undefined, { timeout: 30_000 });
+  await page.locator('#items .stopped').nth(1).waitFor({ timeout: 60_000 });
+  assert.equal((await agentRuns(page)).length, 6, 'the panel holds the runs of both turns');
   assert.deepEqual(demo.problems, []);
   await page.close();
 });
