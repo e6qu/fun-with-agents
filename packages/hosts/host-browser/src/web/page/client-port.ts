@@ -26,8 +26,12 @@ export class PortApi implements ClientApi {
   private nextId = 1;
 
   /** `post` sends one call to the agent's Worker, whichever Worker that is at the time. */
-  constructor(post: (id: number, call: ClientCall) => void) {
+  /** Told each message the agent accepted from the page, after it did. */
+  private readonly sent: (text: string) => void;
+
+  constructor(post: (id: number, call: ClientCall) => void, sent: (text: string) => void = () => undefined) {
     this.post = post;
+    this.sent = sent;
   }
 
   /** One reply from the agent. */
@@ -84,6 +88,7 @@ export class PortApi implements ClientApi {
 
   readonly send = async (text: string, images: readonly Uint8Array[], priority: Priority): Promise<void> => {
     await this.ask({ kind: 'Send', body: client.sendRequest.encode({ text, images, priority, trace: none }) });
+    this.sent(text);
   };
 
   readonly stop = async (): Promise<void> => {

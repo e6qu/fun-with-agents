@@ -1,7 +1,8 @@
 // `apply`: how the agent's state evolves with each event (8.2). It decides
 // nothing; every decision was made by `step` and recorded in the event.
 
-import { EventSeq } from '../base/brand.ts';
+import { EventSeq, MicroUsd, TokenCount } from '../base/brand.ts';
+import { shareOf } from '../delegation/plan.ts';
 import type { Millis } from '../base/brand.ts';
 import type { AgentEvent } from './events.ts';
 import { assistantText } from './context.ts';
@@ -15,7 +16,7 @@ import { judgeHookAnswer } from '../control/hooks.ts';
 import type { HookAnswer, HookJudgement, HookRef } from '../control/hooks.ts';
 import { callKey } from './protocol.ts';
 import type { CallRef } from './protocol.ts';
-import { invocationHash } from './render.ts';
+import { briefHash, invocationHash } from './render.ts';
 import { isNonEmpty, none, some } from '../base/result.ts';
 import type { NonEmptyArray } from '../base/result.ts';
 import type { AgentState, ChildRecord, Counters, Fingerprint, LoopState, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
@@ -59,6 +60,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     },
     loop: emptyLoopState,
     todo: [],
+    plan: none,
     loadedTools: [],
     children: [],
     recentRounds: [],
@@ -214,6 +216,19 @@ function noteUnseen(state: AgentState, seq: EventSeq): AgentState['unseen'] {
 
 // --- apply ------------------------------------------------------------------------
 
+/** A reservation changed by `delta`, never below nothing. */
+function addTokens(value: TokenCount, delta: number): TokenCount {
+  const next = TokenCount.parse(Math.max(0, value + delta));
+  if (next.ok) return next.value;
+  throw new Error(`not a token count: ${value + delta}`);
+}
+
+function addSpend(value: MicroUsd, delta: number): MicroUsd {
+  const next = MicroUsd.parse(Math.max(0, value + delta));
+  if (next.ok) return next.value;
+  throw new Error(`not an amount: ${value + delta}`);
+}
+
 export function applyEvent(parameters: AgentParameters, state: AgentState, event: AgentEvent): AgentState {
   if (event.kind === 'checkpoint') {
     // A checkpoint holds the folded state (K8), so folding may start from it.
@@ -286,12 +301,37 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
           };
         }
       }
+      let plan = state.plan;
+      if (event.body.kind === 'PlanTask' && plan.kind === 'Some') {
+        const report = event.body.report;
+        const known = plan.value;
+        // A task of the plan's own workflow reports once (20.8). What it used moves from the plan's reservation to what was spent.
+        if (known.workflow.kind === 'Some' && known.workflow.value === event.body.workflow && !known.reports.some((entry) => entry.task === report.task)) {
+          plan = some({ ...known, reports: [...known.reports, report] });
+          // The task's reservation is released, and what it used is counted.
+          const share = shareOf(known.plan, report.task);
+          const workflow = known.workflow.value;
+          children = children.map((child) => (child.id === workflow ? { ...child, budget: { ...child.budget, tokens: addTokens(child.budget.tokens, -share.tokens), spend: addSpend(child.budget.spend, -share.spend) } } : child));
+          settled = {
+            ...settled,
+            reservedTokens: Math.max(0, settled.reservedTokens - share.tokens),
+            reservedSpend: Math.max(0, settled.reservedSpend - share.spend),
+            tokens: settled.tokens + report.tokens,
+            spend: settled.spend + report.spend,
+          };
+          if (report.end === 'Failed') {
+            const task = known.plan.tasks.find((entry) => entry.id === report.task);
+            if (task !== undefined && task.work.kind === 'Delegated') loop = { ...loop, failedBriefs: [...loop.failedBriefs, briefHash(task.work.brief)] };
+          }
+        }
+      }
       if (atRest(state.phase)) {
         // A report to an agent that will not run again is still accounted for; it opens no turn.
-        if (!mailOpensTurn(parameters, state)) return { ...next, children, counters: settled, loop };
+        if (!mailOpensTurn(parameters, state)) return { ...next, children, plan, counters: settled, loop };
         return {
           ...next,
           children,
+          plan,
           phase: { kind: 'Ready' },
           completion: 'Open',
           unseen: noneUnseen,
@@ -299,7 +339,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
           loop: { ...loop, warned: [], polls: [], roundsWithoutProgress: 0, progressThisRound: true },
         };
       }
-      return { ...next, children, counters: settled, unseen: noteUnseen(state, event.seq), loop: { ...loop, progressThisRound: true } };
+      return { ...next, children, plan, counters: settled, unseen: noteUnseen(state, event.seq), loop: { ...loop, progressThisRound: true } };
     }
 
     case 'model_call': {
@@ -499,6 +539,23 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         recentRounds: [],
         phase: state.phase.kind === 'Compacting' ? { kind: 'Ready' } : state.phase,
       };
+
+    case 'plan_changed': {
+      const known = state.plan.kind === 'Some' ? state.plan.value : undefined;
+      return { ...next, plan: some({ plan: event.plan, workflow: known?.workflow ?? none, released: known?.released ?? [], reports: known?.reports ?? [] }) };
+    }
+
+    case 'plan_released': {
+      if (state.plan.kind === 'None') return next;
+      const known = state.plan.value;
+      // What the tasks handed on may use is reserved until each reports (9.1); the workflow's record holds what is outstanding.
+      return {
+        ...next,
+        plan: some({ ...known, workflow: some(event.workflow), released: [...known.released, ...event.tasks] }),
+        children: state.children.map((entry) => (entry.id === event.workflow ? { ...entry, budget: { ...entry.budget, tokens: addTokens(entry.budget.tokens, event.reserved.tokens), spend: addSpend(entry.budget.spend, event.reserved.spend) } } : entry)),
+        counters: { ...next.counters, reservedTokens: next.counters.reservedTokens + event.reserved.tokens, reservedSpend: next.counters.reservedSpend + event.reserved.spend },
+      };
+    }
 
     case 'spawn':
       return {

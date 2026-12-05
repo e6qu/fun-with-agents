@@ -27,6 +27,7 @@ function step(id: string, overrides: Partial<WorkflowNode> = {}): WorkflowNode {
 /** plan -> (build-a, build-b in parallel) -> check */
 function threeStage(overrides: Partial<WorkflowSpec> = {}): WorkflowSpec {
   return {
+    plan: false,
     nodes: [
       step('plan'),
       step('build-a', { inputs: ['plan'], brief: brief({ boundaries: { kind: 'WriteScope', paths: [path('/workspace/a')] } }) }),

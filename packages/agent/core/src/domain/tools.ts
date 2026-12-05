@@ -11,6 +11,7 @@ import type { EditOccurrence, GrepLimits, Program, ReadRange, WriteMode } from '
 import type { FilePatch } from './patch.ts';
 import type { Brief } from '../delegation/brief.ts';
 import type { Workflow } from '../delegation/workflow.ts';
+import type { Plan } from '../delegation/plan.ts';
 
 export type ToolAccess = 'ReadOnly' | 'Mutating';
 
@@ -97,6 +98,8 @@ export type ToolInvocation =
     }
   | { readonly kind: 'Todo'; readonly tool: ToolName; readonly items: readonly TodoItem[] }
   | { readonly kind: 'Spawn'; readonly tool: ToolName; readonly brief: Brief }
+  /** The whole plan, written again (20.8): own tasks, and delegated ones handed on as their turn comes. */
+  | { readonly kind: 'Plan'; readonly tool: ToolName; readonly plan: Plan }
   | { readonly kind: 'SpawnWorkflow'; readonly tool: ToolName; readonly workflow: Workflow }
   | { readonly kind: 'Send'; readonly tool: ToolName; readonly to: ActorId; readonly text: string }
   | { readonly kind: 'Wait'; readonly tool: ToolName; readonly target: WaitTarget }

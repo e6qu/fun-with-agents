@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { ActorId, directoryActor } from '@fwa/core';
 import type { DirectoryEvent, DirectoryState } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
-import { EMPTY_GRAPH, applyDelta, emptyView, foldEvents, foldFrames, foldGraph, layoutGraph, lineDiff, sseFeed, viewFrom, workspaceOf } from '../src/pure/index.ts';
+import { EMPTY_GRAPH, applyDelta, describeInvocation, emptyView, foldEvents, foldFrames, foldGraph, layoutGraph, lineDiff, planRows, sseFeed, viewFrom, workspaceOf } from '../src/pure/index.ts';
 
 function actor(text: string): ActorId {
   if (!ActorId.is(text)) throw new Error(`not an actor id: ${text}`);
@@ -185,4 +185,39 @@ test('5.1, 21.4: the Files tab reads a workspace for every conversation but the 
   // A child spawned a moment ago, before the graph's event for it reached the page: the server is asked.
   assert.equal(workspaceOf(graph, directory, actor('main.c9')), 'Read');
   assert.equal(workspaceOf(EMPTY_GRAPH, directory, actor('main')), 'Read');
+});
+
+test('20.8: a plan folds into the view with what was handed on and how it ended, and its graph is drawn by stage', () => {
+  const brief = (role: string): string =>
+    `{"role":{"role":"${role}","withoutTools":[],"extraInstructions":""},"objective":"Do it.","context":[{"kind":"Note","text":"A task."}],"boundaries":{"kind":"ReadOnly"},"output":{"kind":"String"},"acceptance":[{"kind":"ModelJudged","name":"ok","criterion":"Done."}],"stepCap":5,"budget":{"tokens":1000,"spend":1000,"wallMs":60000}}`;
+  const delegated = (id: string, role: string, after: string): string =>
+    `{"id":"${id}","text":"Do ${id}.","after":[${after}],"work":{"kind":"Delegated","brief":${brief(role)},"base":{"kind":"Planner"},"retries":0}}`;
+  const plan = (design: string): string =>
+    `{"tasks":[${delegated('survey', 'reader', '')},{"id":"design","text":"Do design.","after":["survey"],"work":{"kind":"Own","status":"${design}"}},${delegated('build', 'implementer', '"design"')},${delegated('lint', 'reviewer', '')}],"concurrency":2,"budget":{"tokens":5000,"spend":5000,"wallMs":60000}}`;
+  const report = (task: string, end: string): string =>
+    `{"workflow":"main.w1","report":{"task":"${task}","end":"${end}","detail":"","provenance":{"kind":"Unverified"},"tokens":10,"spend":10}}`;
+  const events = agentEvents([
+    `"kind":"plan_changed","plan":${plan('Pending')}`,
+    '"kind":"plan_released","workflow":"main.w1","tasks":[{"task":"survey","base":{"kind":"Start"}},{"task":"lint","base":{"kind":"Start"}}],"reserved":{"tokens":2000,"spend":2000}',
+    `"kind":"mail_in","from":"main.w1","body":{"kind":"PlanTask",${report('survey', 'Succeeded').slice(1, -1)}}`,
+    `"kind":"mail_in","from":"main.w1","body":{"kind":"PlanTask",${report('lint', 'Failed').slice(1, -1)}}`,
+    `"kind":"plan_changed","plan":${plan('Done')}`,
+  ]);
+  const view = foldEvents(emptyView(actor('main')), events);
+  assert.ok(view.plan !== undefined);
+  assert.equal(view.plan.workflow.kind, 'Some');
+  assert.deepEqual(view.plan.reports.map((entry) => `${entry.task}:${entry.end}`), ['survey:Succeeded', 'lint:Failed']);
+  // Stages follow the longest chain before each task; within one, the plan's order.
+  assert.deepEqual(
+    planRows(view.plan).map((row) => `${row.stage} ${row.id} ${row.who} ${row.said}${row.after.length === 0 ? '' : ` after ${row.after.join(',')}`}`),
+    ['0 survey reader Succeeded', '0 lint reviewer Failed', '1 design yours Done after survey', '2 build implementer Waiting after design'],
+  );
+  // Folding in two steps gives the same plan, and the call that wrote it reads as a plan.
+  assert.deepEqual(foldEvents(foldEvents(emptyView(actor('main')), events.slice(0, 2)), events.slice(2)).plan, view.plan);
+  assert.equal(emptyView(actor('main')).plan, undefined);
+  const written = parseJson(client.conversationEvent, `{"kind":"Agent","event":{"seq":0,"at":1,"kind":"tool_call","effect":"e1","ref":{"kind":"Model","call":"c1"},"invocation":{"kind":"Plan","tool":"plan","plan":${plan('Pending')}}}}`);
+  assert.ok(written.ok && written.value.kind === 'Agent' && written.value.event.kind === 'tool_call');
+  const said = describeInvocation(written.value.event.invocation);
+  assert.equal(said.title, 'Plan 4 tasks');
+  assert.match(said.detail.kind === 'Plain' ? said.detail.text : '', /^build \[implementer\] after design: Do build\.$/m);
 });

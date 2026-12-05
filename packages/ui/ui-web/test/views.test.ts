@@ -161,6 +161,7 @@ function step(id: string, inputs: readonly string[]): WorkflowNode {
 }
 function diamond(): Workflow {
   const parsed = parseWorkflow({
+    plan: false,
     nodes: [step('plan', []), step('build-a', ['plan']), step('build-b', ['plan']), step('check', ['a', 'b']), step('note', ['topic'])],
     edges: [
       { from: node('plan'), to: node('build-a'), input: 'plan' },

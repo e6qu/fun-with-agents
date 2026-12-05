@@ -26,6 +26,7 @@ import type { TodoItem, ToolDescriptor } from '../domain/tools.ts';
 import type { WorkspaceMove } from '../domain/workspace.ts';
 import type { ToolName } from '../base/brand.ts';
 import { instructionLabel } from '../domain/project.ts';
+import { renderPlan } from '../delegation/plan.ts';
 
 /** The system prompt carries the agent's identity and a pointer to `/self`, not its self-knowledge (X4). */
 export function systemPrompt(parameters: AgentParameters): string {
@@ -162,6 +163,8 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
         const items: ContextItem[] = [];
         if (event.summary !== '') items.push({ kind: 'Note', text: epochLead(parameters, event.summary) });
         if (event.todo.length > 0) items.push({ kind: 'Note', text: renderTodo(event.todo) });
+        // The plan survives compaction as the todo list does (C6, 20.8).
+        if (event.plan.kind === 'Some') items.push({ kind: 'Note', text: renderPlan(event.plan.value) });
         lead = items;
         break;
       }
@@ -213,6 +216,18 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
             }
             break;
           }
+          case 'PlanTask': {
+            const report = event.body.report;
+            if (report.end === 'Succeeded' && report.output.kind === 'Some') {
+              const provenance = report.provenance.kind === 'Verified' ? `verified by: ${report.provenance.checks.join(', ')}` : 'UNVERIFIED: no executable check passed; verify before relying on it';
+              const layer = report.layer.kind === 'Some' ? `; its changes are in layer ${report.layer.value}` : '';
+              items.push({ kind: 'Data', label: `Task "${report.task}" of your plan succeeded (${provenance})${layer}`, content: report.output.value });
+            } else {
+              items.push({ kind: 'Note', text: `Task "${report.task}" of your plan ${report.end.toLowerCase()}${report.detail === '' ? '' : `: ${report.detail}`}. Write the plan again to decide what follows.` });
+            }
+            break;
+          }
+          case 'PlanGrow':
           case 'Cancel':
             break;
         }

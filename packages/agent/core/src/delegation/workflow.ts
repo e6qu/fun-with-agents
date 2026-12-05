@@ -12,6 +12,8 @@ import type { Effect, EffectFailure, Priority, Provenance, TaskResult } from '..
 import { err, isNonEmpty, none, ok, some } from '../base/result.ts';
 import type { NonEmptyArray, Option, Result } from '../base/result.ts';
 import type { FsReply } from '../domain/workspace.ts';
+import { briefHash } from '../agent/render.ts';
+import type { PlanTaskReport } from './plan.ts';
 
 export type NodeId = Brand<string, 'NodeId'>;
 
@@ -26,8 +28,12 @@ export const NodeId = {
   },
 };
 
-/** The one base a node's workspace layer forks from (D27). */
-export type NodeBase = { readonly kind: 'Start' } | { readonly kind: 'Node'; readonly node: NodeId };
+/**
+ * The one base a node's workspace layer forks from (D27): the workflow's
+ * starting snapshot, an upstream node's sealed layer, or, for a task a plan
+ * hands on after the workflow started (20.8), the planner's layer sealed then.
+ */
+export type NodeBase = { readonly kind: 'Start' } | { readonly kind: 'Node'; readonly node: NodeId } | { readonly kind: 'Layer'; readonly layer: LayerId };
 
 export interface WorkflowNode {
   readonly id: NodeId;
@@ -65,6 +71,11 @@ export interface WorkflowSpec {
   readonly concurrency: Count;
   /** The workflow's share of the spawning agent's budget. The nodes' shares may not exceed it (20.5). */
   readonly budget: BudgetShare;
+  /**
+   * Whether this is a plan's workflow (20.8, D61): it grows as the plan does,
+   * reports each node as it ends, and a failure skips only what depends on it.
+   */
+  readonly plan: boolean;
 }
 
 /** A specification whose graph has been checked. Only `parseWorkflow` makes one. */
@@ -191,7 +202,11 @@ export function parseWorkflow(spec: WorkflowSpec): Result<Workflow, WorkflowErro
   if (tokens > spec.budget.tokens) return err({ kind: 'BudgetOverAllocated', budget: 'Tokens', allocated: tokens, available: spec.budget.tokens });
   if (spend > spec.budget.spend) return err({ kind: 'BudgetOverAllocated', budget: 'Spend', allocated: spend, available: spec.budget.spend });
 
-  // MA14: two nodes can run at the same time when neither is upstream of the other.
+  // MA14: two nodes can run at the same time when neither is upstream of the other. A plan's are
+  // checked by the plan itself, which also orders tasks through the planner's own (20.8).
+  if (spec.plan) {
+    if (isWorkflow(spec, true)) return ok(spec);
+  }
   const ancestors = new Map<string, ReadonlySet<string>>();
   for (const node of spec.nodes) ancestors.set(node.id, ancestorsOf(spec, node, byId));
   for (let i = 0; i < spec.nodes.length; i++) {
@@ -211,6 +226,42 @@ export function parseWorkflow(spec: WorkflowSpec): Result<Workflow, WorkflowErro
 
   if (isWorkflow(spec, true)) return ok(spec);
   throw new Error('unreachable');
+}
+
+/**
+ * Whether `next` is `current` grown (20.8): every node of `current` is in it as
+ * it was, fed as it was, and the rest is new. The concurrency limit stays; the
+ * budget can only grow.
+ */
+export function growWorkflow(current: Workflow, next: Workflow): Result<true, string> {
+  if (!current.plan || !next.plan) return err('only a plan\'s workflow grows');
+  if (next.concurrency !== current.concurrency) return err('the concurrency limit of a plan cannot change once its first task is handed on');
+  if (next.budget.tokens < current.budget.tokens || next.budget.spend < current.budget.spend || next.budget.wallMs < current.budget.wallMs) return err('the budget of a plan can grow but not shrink');
+  for (const node of current.nodes) {
+    const now = next.nodes.find((candidate) => candidate.id === node.id);
+    if (now === undefined) return err(`task "${node.id}" has been handed on and cannot be removed`);
+    if (now.brief !== node.brief && briefKey(now.brief) !== briefKey(node.brief)) return err(`task "${node.id}" has been handed on and cannot change`);
+    if (now.retries !== node.retries || !sameBase(now.base, node.base) || now.inputs.join('\n') !== node.inputs.join('\n')) return err(`task "${node.id}" has been handed on and cannot change`);
+    const feeds = (spec: Workflow): string =>
+      spec.edges
+        .filter((edge) => edge.to === node.id)
+        .map((edge) => `${edge.from}>${edge.input}`)
+        .sort()
+        .join(',');
+    if (feeds(next) !== feeds(current)) return err(`task "${node.id}" has been handed on and what it waits for cannot change`);
+  }
+  return ok(true);
+}
+
+function sameBase(a: NodeBase, b: NodeBase): boolean {
+  if (a.kind === 'Start' || b.kind === 'Start') return a.kind === b.kind;
+  if (a.kind === 'Node') return b.kind === 'Node' && a.node === b.node;
+  return b.kind === 'Layer' && a.layer === b.layer;
+}
+
+/** A brief, as one text, to tell two apart. The shape of its output and its checks are part of it. */
+function briefKey(brief: Brief): string {
+  return briefHash(brief);
 }
 
 // --- the workflow actor (20.3) ----------------------------------------------------------
@@ -243,6 +294,8 @@ export interface WorkflowState {
   readonly nodes: readonly NodeProgress[];
   readonly tokens: number;
   readonly spend: number;
+  /** A plan's workflow as it last grew (20.8); none while it is as it was spawned. */
+  readonly grown: Option<Workflow>;
 }
 
 export interface WorkflowParameters {
@@ -261,6 +314,8 @@ export type WorkflowMessage =
   | { readonly kind: 'NodeReported'; readonly at: Millis; readonly from: ActorId; readonly result: TaskResult }
   | { readonly kind: 'LayerForked'; readonly at: Millis; readonly effect: EffectId; readonly reply: FsReply }
   | { readonly kind: 'CancelRequested'; readonly at: Millis; readonly by: ActorId }
+  /** The planner handed on more of its plan (20.8). */
+  | { readonly kind: 'Grown'; readonly at: Millis; readonly workflow: Workflow }
   | { readonly kind: 'EffectFailed'; readonly at: Millis; readonly effect: EffectId; readonly failure: EffectFailure };
 
 interface Base {
@@ -277,7 +332,9 @@ export type WorkflowEventBody =
   | { readonly kind: 'node_failed'; readonly node: NodeId; readonly reason: string; readonly final: boolean; readonly tokens: number; readonly spend: number }
   | { readonly kind: 'node_skipped'; readonly node: NodeId }
   | { readonly kind: 'node_cancelled'; readonly node: NodeId }
-  | { readonly kind: 'workflow_finished'; readonly succeeded: boolean };
+  | { readonly kind: 'workflow_finished'; readonly succeeded: boolean }
+  /** A plan's workflow grew to `workflow` (20.8): its new nodes wait on theirs, and a finished workflow runs again. */
+  | { readonly kind: 'workflow_grown'; readonly workflow: Workflow };
 
 export type WorkflowEvent = WorkflowEventBody & Base;
 
@@ -313,6 +370,22 @@ function initialNodes(workflow: Workflow): readonly NodeProgress[] {
     const waiting = upstreamOf(workflow, node);
     return { id: node.id, attempts: 0, state: isNonEmpty(waiting) ? { kind: 'Blocked', waiting } : { kind: 'Ready' } };
   });
+}
+
+/** The nodes of a grown workflow: those there were as they are, the new ones waiting on what upstream has not succeeded. */
+function grownNodes(state: WorkflowState, workflow: Workflow): readonly NodeProgress[] {
+  const added = workflow.nodes
+    .filter((node) => !state.nodes.some((known) => known.id === node.id))
+    .map((node): NodeProgress => {
+      const waiting = upstreamOf(workflow, node).filter((id) => state.nodes.find((known) => known.id === id)?.state.kind !== 'Succeeded');
+      return { id: node.id, attempts: 0, state: isNonEmpty(waiting) ? { kind: 'Blocked', waiting } : { kind: 'Ready' } };
+    });
+  return [...state.nodes, ...added];
+}
+
+/** The workflow as it is now: as spawned, or as it last grew. */
+export function currentWorkflow(spawned: Workflow, state: WorkflowState): Workflow {
+  return state.grown.kind === 'Some' ? state.grown.value : spawned;
 }
 
 function setNode(state: WorkflowState, id: NodeId, change: (node: NodeProgress) => NodeProgress): readonly NodeProgress[] {
@@ -354,19 +427,22 @@ export function applyWorkflowEvent(state: WorkflowState, event: WorkflowEvent): 
       return { ...next, nodes: setNode(state, event.node, (node) => ({ ...node, state: { kind: 'Cancelled' } })) };
     case 'workflow_finished':
       return { ...next, status: 'Finished' };
+    case 'workflow_grown':
+      return { ...next, status: state.status === 'NotStarted' ? 'NotStarted' : 'Running', grown: some(event.workflow), nodes: grownNodes(state, event.workflow) };
   }
 }
 
 
 /** A workflow's state before its first event: each node Ready, or Blocked on the nodes upstream of it. */
 export function initialWorkflowState(workflow: Workflow): WorkflowState {
-  return { seq: seqOf(0), status: 'NotStarted', nodes: initialNodes(workflow), tokens: 0, spend: 0 };
+  return { seq: seqOf(0), status: 'NotStarted', nodes: initialNodes(workflow), tokens: 0, spend: 0, grown: none };
 }
 
 export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowState, WorkflowMessage, WorkflowEvent, Effect> {
-  const { self, workflow } = parameters;
-  const specOf = (id: NodeId): WorkflowNode => {
-    const found = workflow.nodes.find((node) => node.id === id);
+  const { self } = parameters;
+  const plan = parameters.workflow.plan;
+  const specIn = (state: WorkflowState, id: NodeId): WorkflowNode => {
+    const found = currentWorkflow(parameters.workflow, state).nodes.find((node) => node.id === id);
     if (found === undefined) throw new Error(`workflow has no node "${id}"`);
     return found;
   };
@@ -399,12 +475,13 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
 
   function layerOf(state: WorkflowState, base: NodeBase): Option<LayerId> {
     if (base.kind === 'Start') return some(parameters.start);
+    if (base.kind === 'Layer') return some(base.layer);
     const node = state.nodes.find((candidate) => candidate.id === base.node);
     return node !== undefined && node.state.kind === 'Succeeded' ? some(node.state.layer) : none;
   }
 
   function fork(tx: Tx, node: NodeProgress): void {
-    const base = layerOf(tx.state, specOf(node.id).base);
+    const base = layerOf(tx.state, specIn(tx.state, node.id).base);
     if (base.kind === 'None') throw new Error(`node "${node.id}" is ready but its base layer is not`);
     const id = effectId(tx.state.seq, 'fork');
     emit(tx, { kind: 'node_preparing', node: node.id, effect: id });
@@ -421,7 +498,7 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
     if (tx.state.status !== 'Running') return;
     for (;;) {
       const active = tx.state.nodes.filter((node) => node.state.kind === 'Preparing' || node.state.kind === 'Running').length;
-      if (active >= workflow.concurrency) return;
+      if (active >= parameters.workflow.concurrency) return;
       const ready = tx.state.nodes
         .filter((node) => node.state.kind === 'Ready')
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
@@ -435,7 +512,7 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
   }
 
   /** Every node downstream of a failed one is skipped. */
-  function skipDownstream(tx: Tx, failed: NodeId): void {
+  function skipDownstream(tx: Tx, failed: NodeId | undefined): void {
     for (;;) {
       const next = tx.state.nodes.find((node) => node.state.kind === 'Blocked' && node.state.waiting.some((id) => id === failed || tx.state.nodes.some((other) => other.id === id && (other.state.kind === 'Skipped' || other.state.kind === 'Failed' || other.state.kind === 'Cancelled'))));
       if (next === undefined) return;
@@ -459,6 +536,12 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
     if (tx.state.status !== 'Running' || !tx.state.nodes.every((node) => isFinal(node.state))) return;
     const succeeded = tx.state.nodes.every((node) => node.state.kind === 'Succeeded');
     const finished = emit(tx, { kind: 'workflow_finished', succeeded });
+    if (plan) {
+      // A plan's tasks were reported one by one as they ended; the plan may grow again.
+      detached(tx, finished.seq, 'state', { kind: 'RecordLink', record: { kind: 'State', id: self, state: succeeded ? 'Completed' : 'Failed', at: tx.at } });
+      return;
+    }
+    const workflow = parameters.workflow;
     const results: WorkflowResult['results'][number][] = [];
     for (const id of workflow.results) {
       const node = tx.state.nodes.find((candidate) => candidate.id === id);
@@ -486,6 +569,7 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
 
   function step(state: WorkflowState, message: WorkflowMessage): Decision<WorkflowEvent, Effect> {
     const tx: Tx = { state, at: message.at, events: [], effects: [] };
+    const workflow = currentWorkflow(parameters.workflow, state);
     switch (message.kind) {
       case 'Resumed': {
         if (state.status === 'NotStarted') {
@@ -496,7 +580,7 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
         for (const id of message.unanswered) {
           const node = state.nodes.find((candidate) => candidate.state.kind === 'Preparing' && candidate.state.effect === id);
           if (node === undefined) continue;
-          const base = layerOf(state, specOf(node.id).base);
+          const base = layerOf(state, specIn(tx.state, node.id).base);
           if (base.kind === 'None') continue;
           tx.effects.push({ id, mode: 'Awaited', deadlineMs: parameters.deadlines.workspaceOp, body: { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Fork', base: base.value, label: `${self}.${node.id}`, key: id }, render: 'ForModel' } } });
         }
@@ -511,7 +595,7 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
           onFailure(tx, node.id);
           break;
         }
-        const spec = specOf(node.id);
+        const spec = specIn(tx.state, node.id);
         const agent = agentFor(node);
         const started = emit(tx, { kind: 'node_started', node: node.id, agent, layer: message.reply.opened });
         // The inputs this node was promised: supplied ones, and the outputs of its upstream nodes (MA8).
@@ -558,8 +642,9 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
             });
           break;
         }
-        // Once the workflow has failed (MA10), a node finishing under finish_running is not run again.
-        const retry = node.attempts <= specOf(node.id).retries && !state.nodes.some((other) => other.state.kind === 'Failed');
+        // Once the workflow has failed (MA10), a node finishing under finish_running is not run again. A plan's failure is
+        // its task's alone, and the planner decides what follows.
+        const retry = node.attempts <= specIn(tx.state, node.id).retries && (plan || !state.nodes.some((other) => other.state.kind === 'Failed'));
         emit(tx, { kind: 'node_failed', node: node.id, reason: result.outcome.reason, final: !retry, tokens: result.tokens, spend: result.spend });
         // MA15: the retry repeats the identical node on the same model. After that it has failed.
         if (!retry) onFailure(tx, node.id);
@@ -570,6 +655,26 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
         if (state.status === 'Running') cancelRunning(tx);
         break;
 
+      case 'Grown': {
+        // Checked by the planner before it was sent; checked again, so that a workflow never runs a graph it did not grow into.
+        if (!plan || !growWorkflow(currentWorkflow(parameters.workflow, state), message.workflow).ok) break;
+        const before = currentWorkflow(parameters.workflow, state);
+        const grown = emit(tx, { kind: 'workflow_grown', workflow: message.workflow });
+        // A new edge from a task that has already succeeded delivers its output now: the link is recorded with the growth (21.2).
+        message.workflow.edges
+          .filter((edge) => !before.edges.some((old) => old.from === edge.from && old.to === edge.to && old.input === edge.input))
+          .forEach((edge, index) => {
+            const source = state.nodes.find((candidate) => candidate.id === edge.from);
+            const target = `${self}.${edge.to}`;
+            if (source?.state.kind === 'Succeeded' && ActorId.is(target)) {
+              detached(tx, grown.seq, `data${index}`, { kind: 'RecordLink', record: { kind: 'Link', link: 'data', source: agentFor(source), target, event: { actor: self, seq: grown.seq }, detail: `${edge.from}.${edge.input}` } });
+            }
+          });
+        // A new task that waits on one that did not succeed will not run.
+        skipDownstream(tx, undefined);
+        break;
+      }
+
       case 'EffectFailed': {
         const node = state.nodes.find((candidate) => candidate.state.kind === 'Preparing' && candidate.state.effect === message.effect);
         if (node !== undefined) {
@@ -579,15 +684,46 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
         break;
       }
     }
+    if (plan) report(tx, state);
     schedule(tx);
     finishIfDone(tx);
     return { events: tx.events, effects: tx.effects };
   }
 
+  /** A plan's workflow tells the planner of each task as it ends (20.8), so that it can plan again. */
+  function report(tx: Tx, before: WorkflowState): void {
+    for (const node of tx.state.nodes) {
+      if (!isFinal(node.state)) continue;
+      const was = before.nodes.find((candidate) => candidate.id === node.id);
+      if (was !== undefined && isFinal(was.state)) continue;
+      const last = tx.events.at(-1);
+      const seq = last === undefined ? tx.state.seq : last.seq;
+      const used = tx.events.find((event) => (event.kind === 'node_succeeded' || event.kind === 'node_failed') && event.node === node.id);
+      const tokens = used !== undefined && (used.kind === 'node_succeeded' || used.kind === 'node_failed') ? used.tokens : 0;
+      const spend = used !== undefined && (used.kind === 'node_succeeded' || used.kind === 'node_failed') ? used.spend : 0;
+      const state = node.state;
+      const ended: PlanTaskReport =
+        state.kind === 'Succeeded'
+          ? { task: node.id, end: 'Succeeded', detail: '', output: some(state.output), provenance: state.provenance, layer: some(state.layer), tokens, spend }
+          : {
+              task: node.id,
+              end: state.kind === 'Failed' ? 'Failed' : state.kind === 'Skipped' ? 'Skipped' : 'Cancelled',
+              detail: state.kind === 'Failed' ? state.reason : state.kind === 'Skipped' ? 'a task it waits for did not succeed' : '',
+              output: none,
+              provenance: { kind: 'Unverified' },
+              layer: none,
+              tokens,
+              spend,
+            };
+      detached(tx, seq, `report-${node.id}`, { kind: 'SendMail', to: parameters.spawner, body: { kind: 'PlanTask', workflow: self, report: ended } });
+    }
+  }
+
   /** MA10: a node failure fails the workflow; what happens to running nodes is declared. */
   function onFailure(tx: Tx, failed: NodeId): void {
     skipDownstream(tx, failed);
-    if (workflow.onFailure === 'cancel_running') cancelRunning(tx);
+    if (plan) return;
+    if (parameters.workflow.onFailure === 'cancel_running') cancelRunning(tx);
     else {
       // Nodes not yet started (one whose fork is still outstanding included) will not start; those running finish.
       for (const node of tx.state.nodes) if (node.state.kind === 'Ready' || node.state.kind === 'Blocked' || node.state.kind === 'Preparing') emit(tx, { kind: 'node_cancelled', node: node.id });
@@ -595,7 +731,7 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
   }
 
   return {
-    initial: initialWorkflowState(workflow),
+    initial: initialWorkflowState(parameters.workflow),
     step,
     apply: applyWorkflowEvent,
     accepts: (_state: WorkflowState, _priority: Priority) => true,

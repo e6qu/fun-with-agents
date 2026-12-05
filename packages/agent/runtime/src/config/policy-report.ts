@@ -14,7 +14,7 @@ import type { EgressBudget, EgressRule, HookFilter, PathRule, RoleDefinition, Ro
 import type { Config } from './config.ts';
 
 /** The tools that start another agent. A role that holds neither starts none. */
-const SPAWN_TOOLS: readonly string[] = ['spawn', 'spawn_workflow'];
+const SPAWN_TOOLS: readonly string[] = ['spawn', 'spawn_workflow', 'plan'];
 
 /** Whatever any role's path rules say, these are never written (section 11). */
 const NEVER_WRITTEN: readonly string[] = ['/self', '/tools', '/.agent'];
@@ -101,7 +101,7 @@ function mayStart(role: RoleDefinition): boolean {
 
 /** What `parent` may start another role with (L4): that role's tools and paths narrowed to its own. */
 function childLines(config: Config, parent: RoleDefinition): readonly string[] {
-  if (!mayStart(parent)) return ['  starts no other agent: it holds neither spawn nor spawn_workflow'];
+  if (!mayStart(parent)) return ['  starts no other agent: it holds none of spawn, spawn_workflow and plan'];
   const lines = [`  may start, with ${parent.tools.filter((tool) => SPAWN_TOOLS.includes(tool)).join(' and ')} (each child holds no more than this role and its own; a brief can only narrow it further):`];
   for (const child of config.roles) {
     const tools = child.tools.filter((tool) => parent.tools.includes(tool));

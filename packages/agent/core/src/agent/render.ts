@@ -240,6 +240,12 @@ export function invocationHash(invocation: ToolInvocation): Sha256 {
       return hashText(`Spawn|${briefHash(invocation.brief)}`);
     case 'SpawnWorkflow':
       return hashText(`SpawnWorkflow|${invocation.workflow.nodes.map((node) => `${node.id}:${briefHash(node.brief)}`).join(',')}|${invocation.workflow.edges.map((edge) => `${edge.from}>${edge.to}.${edge.input}`).join(',')}`);
+    case 'Plan':
+      return hashText(
+        `Plan|${invocation.plan.tasks
+          .map((task) => `${task.id}<${task.after.join('+')}:${task.work.kind === 'Own' ? task.work.status : `${briefHash(task.work.brief)}@${task.work.base.kind === 'Task' ? task.work.base.task : ''}*${task.work.retries}`}`)
+          .join(',')}`,
+      );
     case 'Send':
       return hashText(`Send|${invocation.to}|${hashText(invocation.text)}`);
     case 'Wait':

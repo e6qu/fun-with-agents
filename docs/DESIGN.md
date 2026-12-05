@@ -425,6 +425,7 @@ the agent uses one.
 | D57 | The web UI has its own small design system: tokens and components in plain TypeScript and DOM, no UI framework, shown in Storybook's HTML renderer. | A UI framework is a non-goal (section 1); tokens give both themes and contrast from one place, and Storybook documents the components without becoming a dependency of the UI. |
 | D58 | The user's terminals (32.5) run the session's sandbox shell in the main agent's working tree, as a program of the root role with no tools, under the program limits. Their commands and outcomes are kept in a log of their own, as the user's, and are never in a model's context. | The owner's request (2026-12-03): the coding environment must be usable, not crippled. Running in the realm keeps every boundary: no shell on the host, no network, the same protected paths. Keeping the runs out of the context keeps the agent's input to what the user sends it, and the agent can neither read nor drive a terminal. |
 | D59 | The web client is one workbench (32.1): the chat stays in the centre, with side bars, centre tabs, a bottom panel and a status bar docked around it. The agent's runs and the user's shells are two tab groups of one panel under the centre, and each run links to its tool call and back. Labels are one to three words; help is in tooltips. | The owner's request (2026-12-04): less text, a layout that is not splayed across pages, and terminals that fit the work. Coding agents and IDEs keep the conversation or editor in view and dock tool windows around it, so a run, a diff or a shell never hides the chat. |
+| D61 | A plan is a workflow that grows (20.8). The lead writes its plan as a graph of tasks with one `plan` tool; the tasks it keeps are its own, and each task it delegates names a catalogue role and is a node of one workflow, handed on once the own tasks it waits for are done. A plan written again may add tasks and change those not yet begun, never those handed on or done. Which role does a task is the lead's choice, task by task. | The owner's request (2026-12-05): break a problem into a graph that changes as work is done, run its parts in smaller contexts, and give each part to a weaker, specialised or skilled agent as it needs. A plan that is a workflow keeps D26's checks (a graph that parses, MA14, MA15) on every version, and keeps one record of what ran. D46, MA15 and MA16 stand: no router picks a model, a failure is not retried on a stronger one, and the role is named in the brief. `spawn_workflow` stays as it is (D26) for a graph fixed in advance. |
 | D60 | A server can keep a directory of sessions (32.6): each served under its name and opened when first asked for, a home that lists them, and named sandboxes offered as workspaces that sessions share. Pins are the user's, kept in a file beside the sessions. | The owner's request (2026-12-04): see past sessions, pin them, and work in shared trees. A session's directory and a named sandbox already exist (28, 30.6), so the server adds places and a list, not a new kind of session. Keeping pins with the sessions makes every page of a directory agree, and the token is read before a session opens, so a page without it cannot make the server open one. |
 
 ## 5. Architecture
@@ -473,7 +474,7 @@ flowchart TB
 | `host-cloudflare` | Agent Durable Object, workspace facet, egress Worker, the relay for browser deployments, hibernating WebSockets, alarms |
 | `host-wasmtime` | Stretch: the agent and its realm as a component under wasmtime, with a Python host for SQLite |
 | `runtime` | Imperative shell shared by every host: the ports, the actor runner (durable mailbox, transactional outbox, deadlines, recovery), the session that performs effects, the configuration parser, and the protocol of the workspace channel |
-| `tools` | Built-in tools: file ops, shell, `run_code`, todo, memory, `recall`, `self`, `facts`, `install`, git over HTTPS, web fetch, and the agent tools `spawn`, `spawn_workflow`, `send`, `wait`, `cancel`, `list` |
+| `tools` | Built-in tools: file ops, shell, `run_code`, todo, memory, `recall`, `self`, `facts`, `install`, git over HTTPS, web fetch, and the agent tools `spawn`, `spawn_workflow`, `plan`, `send`, `wait`, `cancel`, `list` |
 | `ext` | MCP client, skills loader, hook runner, wasm tool plugins |
 | `ui-web` | Chat, tool cards, diff view, file tree, terminal, agent tree |
 | `evals` | Scripted-model fixtures, task suite, resumption, containment and budget tests |
@@ -1073,8 +1074,8 @@ counted, because they were spent.
 
 ### 9.1 Multi-agent
 
-- Tools: `spawn`, `spawn_workflow`, `send`, `wait`, `cancel`, `list`. Workflows are
-  section 20.
+- Tools: `spawn`, `spawn_workflow`, `plan`, `send`, `wait`, `cancel`, `list`. Workflows
+  and plans are section 20.
 - A child has its own log, context, mailbox and workspace layer. It inherits narrowed
   policy grants and an explicit share of the parent's token, turn and time budget.
   Tokens and spend given to a child are set aside and count against the parent's bounds
@@ -2133,8 +2134,9 @@ state:
 
 ### 20.5 Limits and non-goals
 
-- The graph is static (D26): no conditions, loops or dynamic fan-out. The spawning agent
-  can read a workflow's result and spawn another.
+- The graph of `spawn_workflow` is static (D26): no conditions, loops or dynamic fan-out.
+  The spawning agent can read a workflow's result and spawn another, or write a plan
+  (20.8), whose workflow grows as the plan does.
 - Nodes cannot message each other outside the edges (MA8), nor the spawning agent
   except through their output.
 - Nesting counts against the configured depth limit.
@@ -2200,6 +2202,65 @@ catalogue: author, then parallel reviewers, then claims audit, then the submissi
 - **Pairings by evidence (MA16).** The evaluation suite runs each task type as a single
   agent, with delegation, and as a workflow, and reports cost per solved task and
   wall-clock time per role and model. The configured pairings cite those results.
+
+### 20.8 Plans (D61)
+
+A plan is how a lead breaks a problem into parts that change as the work is done. It
+calls `plan` with the whole plan each time; the tool replaces the plan it had.
+
+- **Tasks.** Each task has an id, a line of text, and the tasks it comes after. A task
+  is either the lead's own, with a status (`Pending`, `InProgress`, `Done`), or
+  delegated, with a brief (20.7), a workspace base and a retry count. The brief names
+  the catalogue role that does it: a reader or searcher for a part an economy model
+  can do in a small context, a role whose instructions or skills fit the part, a lead
+  tier role for a part that needs judgement. The lead chooses for each task (D46).
+- **Bases.** A delegated task starts from the lead's layer as it was when the task was
+  handed on, or from the layer of a delegated task it comes after.
+- **Checks.** The plan must be a graph of known tasks with no cycle; an own task cannot
+  be done before what it comes after; delegated tasks keep to the lead's authority,
+  depth and spawn limits; and two delegated tasks may share a write scope only when one
+  comes after the other, through any task (MA14). A plan written again keeps every task
+  handed on and every own task done as it was, may raise its budget but not lower it,
+  and keeps its concurrency once a task has been handed on. A plan that fails a check
+  is not changed, and the tool says why.
+- **Handing on.** A delegated task is handed on once every own task it comes after is
+  done. The first ones start the plan's workflow, a child of the lead with the role
+  `plan`; later ones grow it (`PlanGrow` mail, the workflow's `Grown` message), which
+  is checked again so that the workflow never runs a graph it did not grow into. The
+  workflow runs as in 20.3, with these differences:
+  - it reports each task as it ends (`PlanTask` mail), not one result at the end;
+  - a failure skips only the tasks that come after it; the rest run, and the lead
+    decides what follows by writing the plan again;
+  - an edge added by a growth, from a task that has already succeeded, still delivers
+    that task's output when the task it leads to starts; its link (21.2) is recorded
+    with the growth.
+- **Budget.** Each task's share (its brief's budget, times its retries plus one) is set
+  aside from the lead's budget when it is handed on, and released when its report
+  comes, with what it used counted as spent. The plan's budget bounds what its tasks
+  may be given in all.
+- **Waiting.** A report opens a turn when the lead has stopped. `wait` on the plan's
+  workflow ends when no task handed on is still running, and `wait` for any child ends
+  with the next report.
+- **Context.** Each report reaches the lead's context as it comes: a task's output as
+  labelled data with its provenance (MA13) and its layer, or why it did not succeed. A
+  new epoch begins with the plan as it stands.
+- **The UI.** The Review side bar's Plan shows the graph by stage: the tasks of a stage
+  come after none of one another, and each says how it stands, who does it and what
+  it comes after. An agent with no plan shows its todo list there, as before.
+
+```mermaid
+flowchart LR
+  accTitle: A plan, with the lead's own task between delegated ones
+  accDescr {
+    An example. The lead plans four tasks. "survey", delegated to a reader, is handed on at once and starts from the lead's layer.
+    "design" is the lead's own and comes after survey. "build", delegated to an implementer, comes after design, so it is handed on only when the lead marks design done, and starts from the lead's layer as it is then.
+    "check", delegated to a reviewer, comes after build and starts from build's layer. Each delegated task's end is reported to the lead as it comes.
+  }
+  survey["survey: reader"] -- "reported to the lead" --> design["design: the lead's own"]
+  design -- "handed on when done" --> build["build: implementer, base: the lead's layer then"]
+  survey -- "output" --> build
+  build -- "output, base" --> check["check: reviewer, base: build"]
+```
 
 ## 21. Conversations and their dependencies
 
@@ -4579,6 +4640,17 @@ Deno launcher grants one session directory.
   as the current page. A new session or workspace is named in a dialog; Enter in the
   name does what Create does. On a phone, Sessions in Jump to goes to the home page.
   Each pin is a toggle button with `aria-pressed`, and what it did is said politely.
+- **The demo.** The demo keeps many sessions in the browser, each with its own log
+  directory in the origin private file system (`fwa-agent` for the first, called
+  `main`, and `fwa-agent-<name>` for each other) and its own record of the stored
+  workspace. It has no workspaces: a sandbox that sessions share is not built in the
+  browser (28.9), so the list says so and a pin can only be put on a session. The page
+  answers the same home protocol itself, from a list kept in `localStorage`, and the
+  Sessions side bar is the same. `?session=<name>` opens a session, a visit without
+  it opens the one opened last, and `?sessions` shows the list alone, as on a phone. A
+  new session is listed empty, and the chooser starts it as it starts the first. A
+  session that cannot be resumed is removed whole and taken off the list. "Clear data"
+  removes every session.
 - **Not built.** Renaming, deleting or forking a session from the page
-  (`fwa sessions fork` does the last), a session's own title, and the demo's sessions.
+  (`fwa sessions fork` does the last), and a session's own title.
 

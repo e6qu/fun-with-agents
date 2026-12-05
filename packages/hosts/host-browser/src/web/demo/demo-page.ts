@@ -27,18 +27,43 @@
 // of it: one button, in the chooser's footer and, while a session is shown, in
 // the session's top bar beside the "Scripted" badge. Used in a session, it
 // reloads the page once done, so the next session starts in a clean one.
+//
+// The demo keeps many sessions (design 32.6), each with a workspace of its own
+// (28.9): `?session=<name>` opens one, and a visit without it opens the one
+// opened last. The Sessions side bar lists them, pins them and makes new ones;
+// `?sessions` lists them alone, as a phone shows them. A session is made empty,
+// and the chooser starts it as it starts the first.
 
 import { button, el, icon, iconButton, notice, openDialog, statusBadge, Toaster, tooltip } from '@fwa/design';
-import { parseJson } from '@fwa/codec';
+import { client, parseJson } from '@fwa/codec';
 import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
-import { message, need, preparePage } from '@fwa/ui-web/page';
+import { SessionsView, message, need, preparePage } from '@fwa/ui-web/page';
+import type { HomeApi } from '@fwa/ui-web/page';
 import { paragraph, showGate, startHostPage } from '../page/host-page.ts';
 import type { HostPage } from '../page/host-page.ts';
-import { DEMO_BOOT, DEMO_KEY_NAMES, DEMO_SCRIPTS, DEMO_VENDORS, WORKSPACE_ID_PARAMETER, demoSettings } from './boot.ts';
+import { DEMO_BOOT, DEMO_KEY_NAMES, DEMO_SCRIPTS, DEMO_VENDORS, LOG_PARAMETER, WORKSPACE_ID_PARAMETER, demoSettings } from './boot.ts';
 import type { DemoSettings, DemoVendor } from './boot.ts';
-import { forgetEverything, forgetKey, forgetSession, holdsAnything, isRemembered, readStored, recordSession, rememberWorkspaceId, rememberedWorkspaceId, workspaceKeeper } from './demo-storage.ts';
-import type { DemoAgent, DemoKeeper, SessionRecord, StoreProblem } from './demo-storage.ts';
+import {
+  FIRST_SESSION,
+  changeListed,
+  forgetEverything,
+  forgetKey,
+  forgetSession,
+  holdsAnything,
+  isRemembered,
+  lastOpened,
+  placeOf,
+  readListed,
+  readStored,
+  recordSession,
+  rememberWorkspaceId,
+  rememberedWorkspaceId,
+  setLastOpened,
+  unlist,
+  workspaceKeeper,
+} from './demo-storage.ts';
+import type { DemoAgent, DemoKeeper, SessionPlace, SessionRecord, StoreProblem } from './demo-storage.ts';
 
 const VENDOR_LABELS: { readonly [vendor in DemoVendor]: string } = { claude: 'Claude (Anthropic)', openai: 'OpenAI' };
 const API_HOSTS: { readonly [vendor in DemoVendor]: string } = { claude: 'api.anthropic.com', openai: 'api.openai.com' };
@@ -59,6 +84,92 @@ interface Resumed {
 }
 
 const gateForm = need('#gate-form', HTMLFormElement);
+
+// --- which session, and the list of them (design 32.6) -------------------------------------------------------
+
+const ADDRESS = new URLSearchParams(location.search);
+/** `?sessions`: the list alone, with no session started. */
+const LISTING = ADDRESS.has('sessions');
+/** The session this page shows: the one its address names, or else the one opened last. */
+const CURRENT = ADDRESS.get('session') ?? lastOpened();
+/** Where it is kept. Worked out at the start, so that a name no session can have stops the page before anything is stored. */
+let place: SessionPlace | undefined;
+
+function here(): SessionPlace {
+  place ??= placeOf(CURRENT);
+  return place;
+}
+
+function sessionAddress(name: string): string {
+  return `?session=${encodeURIComponent(name)}`;
+}
+
+/** The start of a message as a session's title: one line, cut at the length the list shows. */
+function titleOf(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length <= client.MAX_SESSION_TITLE ? flat : `${flat.slice(0, client.MAX_SESSION_TITLE - 1)}…`;
+}
+
+/** The sessions this browser keeps, as the Sessions side bar and `?sessions` show them. Each has a workspace of its own. */
+const demoHome: HomeApi = {
+  current: LISTING ? undefined : CURRENT,
+  homeAddress: '?sessions',
+  home: () => Promise.resolve(listedHome()),
+  ask: (request) => Promise.resolve(askHome(request)),
+  open: (name) => location.assign(sessionAddress(name)),
+};
+
+function listedHome(): client.Home {
+  return {
+    sessions: readListed().map((entry) => ({
+      name: entry.name,
+      open: !LISTING && entry.name === CURRENT ? 'Here' : 'Closed',
+      atRest: true,
+      lastAt: entry.lastAt,
+      title: entry.title,
+      workspace: none,
+      pinned: entry.pinned,
+    })),
+    workspaces: { kind: 'NotOffered', reason: 'each session in the demo has a workspace of its own' },
+  };
+}
+
+function askHome(request: client.HomeRequest): client.HomeAnswer {
+  const refused = (reason: string): client.HomeAnswer => ({ kind: 'Refused', reason });
+  try {
+    switch (request.kind) {
+      case 'NewSession': {
+        const problem = client.homeNameProblem('session', request.name);
+        if (problem.kind === 'Some') return refused(problem.value);
+        if (request.workspace.kind === 'Some') return refused('each session in the demo has a workspace of its own');
+        if (readListed().some((entry) => entry.name === request.name)) return refused(`there is already a session called ${request.name}`);
+        // Listed now, empty: the chooser starts it when it is opened.
+        changeListed(request.name, (entry) => entry);
+        break;
+      }
+      case 'NewWorkspace':
+        return refused('each session in the demo has a workspace of its own');
+      case 'Pin': {
+        const { target, pinned } = request;
+        if (target.kind !== 'Session') return refused('the demo has no workspaces to pin');
+        if (!readListed().some((entry) => entry.name === target.name)) return refused(`there is no session called ${target.name}`);
+        changeListed(target.name, (entry) => ({ ...entry, pinned }));
+        break;
+      }
+    }
+  } catch (cause) {
+    return refused(message(cause));
+  }
+  return { kind: 'Done', home: listedHome() };
+}
+
+/** `?sessions`: the list, alone in the gate, with "Clear data" below it. */
+function showSessions(): void {
+  const view = new SessionsView(demoHome, { say: (text, problem) => toaster.show({ text, tone: problem ? 'danger' : 'info' }) });
+  view.show(listedHome());
+  showGate(view.element, element('div', { className: 'demo-foot' }, element('a', { href: './', textContent: 'Back to the demo' }), clearButton));
+  document.title = 'Sessions · fun-with-agents demo';
+}
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, properties: Partial<HTMLElementTagNameMap[K]>, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
   const made = Object.assign(document.createElement(tag), properties);
@@ -235,14 +346,16 @@ function showChooser(problem: string, said: string, resume: Option<Resumed>): vo
       element('p', { className: 'demo-links' }, element('a', { href: '../index.html', textContent: 'Site' }), element('a', { href: '../docs/index.html', textContent: 'Docs' })),
     ),
   );
+  const named = CURRENT !== FIRST_SESSION || readListed().length > 1;
   showGate(
+    ...(named ? [element('p', { id: 'demo-session-line', className: 'demo-session-line', textContent: `Session ${CURRENT}` })] : []),
     ...(said === '' ? [] : [notice(said, { tone: 'info', attributes: { id: 'demo-notice' } })]),
     ...(locked === undefined ? [] : [notice('Resume with your key, or clear data', { tone: 'info', attributes: { id: 'demo-resume' } })]),
     modes,
     keyFields,
     problemLine,
     element('button', { type: 'submit', className: 'fwa-button fwa-button--primary fwa-button--large demo-start', textContent: locked === undefined ? 'Start' : 'Continue' }),
-    element('div', { className: 'demo-foot' }, about, clearButton),
+    element('div', { className: 'demo-foot' }, about, ...(readListed().length > 0 ? [element('a', { href: '?sessions', id: 'demo-all-sessions', textContent: 'All sessions' })] : []), clearButton),
   );
   void refresh();
   gateForm.onsubmit = (event) => {
@@ -285,7 +398,14 @@ function selectedVendor(select: HTMLSelectElement): DemoVendor {
 function keyAgentScript(vendor: DemoVendor, workspace: string): string {
   const query = new URLSearchParams({ vendor });
   if (workspace !== '') query.set(WORKSPACE_ID_PARAMETER, workspace);
-  return `${DEMO_SCRIPTS.keyAgent}?${query.toString()}`;
+  return withLog(DEMO_SCRIPTS.keyAgent, query);
+}
+
+/** An agent's script with its session's log directory in its address; the first session's is the one an agent has without. */
+function withLog(script: string, query: URLSearchParams): string {
+  if (here().name !== FIRST_SESSION) query.set(LOG_PARAMETER, here().logDirectory);
+  const search = query.toString();
+  return search === '' ? script : `${script}?${search}`;
 }
 
 async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
@@ -304,14 +424,28 @@ async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
     record = resume.value.record;
   } else {
     // A new session starts from nothing: whatever an earlier one left is removed before its record is written.
-    await forgetSession();
-    record = recordSession(agentOf(chosen));
+    await forgetSession(here());
+    record = recordSession(here(), agentOf(chosen));
   }
-  const keeper = workspaceKeeper(record, settings.storedWorkspaceBytes, resume.kind === 'Some' ? some(resume.value.database) : none, sayStoreProblem);
+  changeListed(CURRENT, (entry) => entry);
+  setLastOpened(CURRENT);
+  const kept = workspaceKeeper(here(), record, settings.storedWorkspaceBytes, resume.kind === 'Some' ? some(resume.value.database) : none, sayStoreProblem);
+  // A workspace kept is the session at work: the list says when it last was.
+  const keeper: DemoKeeper = {
+    ...kept,
+    save: async (database) => {
+      const saved = await kept.save(database);
+      if (saved === 'Stored') changeListed(CURRENT, (entry) => ({ ...entry, lastAt: some(Date.now()) }));
+      return saved;
+    },
+  };
+  const sent = (text: string): void => changeListed(CURRENT, (entry) => ({ ...entry, title: entry.title === '' ? titleOf(text) : entry.title, lastAt: some(Date.now()) }));
   if (chosen.kind === 'Scripted') {
     const host = startHostPage({
-      agentScript: DEMO_SCRIPTS.scriptedAgent,
+      agentScript: withLog(DEMO_SCRIPTS.scriptedAgent, new URLSearchParams()),
       keepWorkspace: some(keeper),
+      home: demoHome,
+      sent,
       secretsAsked: (names) => showGate(paragraph(`Couldn't start: the scripted agent asked for ${names.join(', ')}.`, 'alert')),
       opened: () => placeInSession(true),
       suggestion: SUGGESTION,
@@ -338,6 +472,8 @@ async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
     },
     opened: () => placeInSession(false),
     suggestion: SUGGESTION,
+    home: demoHome,
+    sent,
   });
   running = { host, keeper };
 }
@@ -384,11 +520,12 @@ async function clearStored(): Promise<void> {
   } catch (cause) {
     outcome = { problem: `Partly cleared: ${message(cause)}`, said: '' };
   }
-  if (ended !== undefined) {
+  if (ended !== undefined || location.search !== '') {
     // The web client's page is made once per document: a second session in this one would share its
-    // controls with the first. A reload starts the next from a clean page, and says the outcome there.
+    // controls with the first. A new page starts the next from a clean one, and says the outcome there.
+    // It is the demo's own address: the session or list this one named is gone.
     sessionStorage.setItem(CLEARED_KEY, JSON.stringify(outcome));
-    location.reload();
+    location.replace(location.pathname);
     return;
   }
   if (outcome.problem === '') clearButton.hidden = true;
@@ -398,7 +535,7 @@ async function clearStored(): Promise<void> {
 clearButton.addEventListener('click', () => {
   void openDialog({
     title: 'Clear stored data?',
-    body: [el('p', {}, 'Deletes the session, saved key and settings.')],
+    body: [el('p', {}, 'Deletes every session, saved key and setting.')],
     actions: [
       { label: 'Cancel', value: 'cancel' },
       { label: 'Clear', value: 'clear', variant: 'danger' },
@@ -423,7 +560,12 @@ async function open(): Promise<void> {
   if (!parsed.ok) throw new Error(`${DEMO_BOOT.settings} does not parse at ${parsed.error.path}`);
   settings = parsed.value;
   const cleared = takeCleared();
-  const found = await readStored();
+  if (LISTING) {
+    await showClear();
+    showSessions();
+    return;
+  }
+  const found = await readStored(here());
   // Before anything is shown, so that the chooser does not change under the visitor.
   await showClear();
   switch (found.kind) {
@@ -432,7 +574,10 @@ async function open(): Promise<void> {
       return;
     case 'Unusable':
       // Never a mix of two sessions: what cannot be continued whole is removed whole, and the visitor is told.
-      await forgetSession();
+      await forgetSession(here());
+      // Nothing of it is left to list, nor to open first.
+      unlist(CURRENT);
+      setLastOpened(FIRST_SESSION);
       await showClear();
       showChooser(cleared.problem, `Earlier session couldn't resume: ${found.why}`, none);
       return;

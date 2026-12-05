@@ -3,7 +3,7 @@
 // Consecutive tool calls share one rail; a block is drawn again only when an
 // item in it changed, and the focus stays on the control that had it (A3).
 
-import type { ActorId, Priority } from '@fwa/core';
+import type { ActorId, Priority, TaskStanding } from '@fwa/core';
 import { ActorId as ActorIdBrand, userLine } from '@fwa/core';
 import { MenuButton, button, chatMessage, contextRing, diffBlock, el, emptyState, focusedWithin, icon, iconButton, makeIconButton, notice, scrollable, stateDot, toolGroup, toolLine, turnDivider } from '@fwa/design';
 import type { CardFacts, NoticeTone, StateKind, Tooltip } from '@fwa/design';
@@ -14,7 +14,7 @@ import { formatCompact } from '../pure/format.ts';
 import { runLabel } from '../pure/terminal.ts';
 import { outputTail, toolLineFacts } from '../pure/tool-line.ts';
 import { changedLine, currentStep } from '../pure/view.ts';
-import type { ChatItem, ConversationView, ToolCard } from '../pure/view.ts';
+import type { ChatItem, ConversationView, PlanRow, ToolCard } from '../pure/view.ts';
 import { composerKey } from './composer-key.ts';
 import { markdown } from './markdown.ts';
 import { limited, message, need } from './views/context.ts';
@@ -45,6 +45,57 @@ export function planList(items: readonly { readonly text: string; readonly statu
       const now = item.status === 'Done' ? 'fwa-plan-done' : item.status === 'InProgress' ? 'fwa-plan-now' : 'fwa-plan-todo';
       return el('li', { class: now }, stateDot(state.kind, state.said), el('span', {}, item.text));
     }),
+  );
+}
+
+const STANDINGS: { readonly [standing in TaskStanding]: StateKind } = {
+  Pending: 'idle',
+  InProgress: 'run',
+  Done: 'ok',
+  Waiting: 'wait',
+  Running: 'run',
+  Succeeded: 'ok',
+  Failed: 'fail',
+  Skipped: 'idle',
+  Cancelled: 'idle',
+};
+
+/**
+ * A plan's graph (20.8): its tasks by stage, each with a dot that says how it
+ * stands, who does it, and what it waits for. The tasks of a stage wait for
+ * none of one another.
+ */
+export function planGraph(rows: readonly PlanRow[]): HTMLElement {
+  const stages = [...new Set(rows.map((row) => row.stage))];
+  return el(
+    'ol',
+    { class: 'plan-graph' },
+    ...stages.map((stage) =>
+      el(
+        'li',
+        { class: 'plan-stage', 'data-stage': String(stage + 1) },
+        el('span', { class: 'plan-stage-name' }, `Stage ${stage + 1}`),
+        el(
+          'ul',
+          { class: 'fwa-plan plan-list' },
+          ...rows
+            .filter((row) => row.stage === stage)
+            .map((row) =>
+              el(
+                'li',
+                { 'data-task': row.id, class: row.standing === 'Done' || row.standing === 'Succeeded' ? 'fwa-plan-done' : row.standing === 'InProgress' || row.standing === 'Running' ? 'fwa-plan-now' : 'fwa-plan-todo' },
+                stateDot(STANDINGS[row.standing], row.said),
+                el(
+                  'span',
+                  { class: 'plan-task' },
+                  el('span', {}, row.text),
+                  el('span', { class: 'plan-who' }, ` ${row.id} · ${row.who}${row.after.length === 0 ? '' : ` · after ${row.after.join(', ')}`}`),
+                ),
+              ),
+            ),
+        ),
+      ),
+    ),
   );
 }
 

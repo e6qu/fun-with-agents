@@ -12,7 +12,8 @@ import type { Payload } from '../base/payload.ts';
 import type { Denial } from '../control/policy-types.ts';
 import type { CallRef, EffectFailure, MailBody, MessageKind, Priority } from './protocol.ts';
 import type { AgentState } from './state.ts';
-import type { NonEmptyArray } from '../base/result.ts';
+import type { NonEmptyArray, Option } from '../base/result.ts';
+import type { Plan, PlanRecord, ReleasedTask } from '../delegation/plan.ts';
 import type { TodoItem, ToolInvocation } from '../domain/tools.ts';
 import type { FileChange, FileSeen, WorkspaceMove } from '../domain/workspace.ts';
 import type { ImageRef } from '../domain/images.ts';
@@ -184,7 +185,17 @@ export type AgentEventBody =
       readonly summary: string;
       /** The todo list at the moment of compaction, so it survives (C6). */
       readonly todo: readonly TodoItem[];
+      /** The plan at the same moment (20.8). None in a log written before plans. */
+      readonly plan: Option<PlanRecord>;
     }
+  /** The agent's plan, as the `plan` tool wrote it and it was found valid (20.8). */
+  | { readonly kind: 'plan_changed'; readonly plan: Plan }
+  /**
+   * Delegated tasks of the plan handed on to its workflow (20.8), each with the
+   * base its layer forks from. `reserved` is what they may use, with their
+   * retries: reserved until each reports (9.1).
+   */
+  | { readonly kind: 'plan_released'; readonly workflow: ActorId; readonly tasks: readonly ReleasedTask[]; readonly reserved: { readonly tokens: number; readonly spend: number } }
   | {
       readonly kind: 'spawn';
       readonly child: ActorId;

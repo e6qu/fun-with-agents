@@ -40,6 +40,11 @@ export interface AgentOptions {
    * that one, or with what a person gave the page (the demo's workspace ID).
    */
   readonly configure: (config: Config) => Config;
+  /**
+   * The directory of the app origin's private files the agent's databases are in: one per session. None is
+   * `fwa-agent`, the shipped page's one session and the demo's first.
+   */
+  readonly logDirectory?: string;
   /** Told the session and its workspace once it is open. The shipped entry does nothing with them; a test reads the event log, or runs the workspace's conformance suite, through them. */
   readonly opened: (session: Session, workspace: Workspace) => void;
 }
@@ -330,7 +335,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   const telemetry = observed(browserTelemetry(), config.observability, await browserRedactor(config, browser));
   const log = observer(telemetry, 'host', browserTimers.now).with([['fwa.session', boot.session]]);
 
-  const pool = await openSqlitePool({ wasm: await ownBytes(PATHS.sqliteWasm), name: 'fwa-agent', files: 6, log: log.as('store') });
+  const pool = await openSqlitePool({ wasm: await ownBytes(PATHS.sqliteWasm), name: options.logDirectory ?? 'fwa-agent', files: 6, log: log.as('store') });
   const store = sqlStore(storeConnection(pool.open('session.sqlite')), 'session.sqlite');
   // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
   const facts = factStore(pool.open('facts.sqlite'));

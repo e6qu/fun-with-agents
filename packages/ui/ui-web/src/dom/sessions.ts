@@ -18,6 +18,8 @@ export interface HomeApi {
   readonly open: (name: string) => void;
   /** The session this page shows, if it shows one. */
   readonly current: string | undefined;
+  /** The page that lists the sessions alone, where a phone, which has no side bar beside the chat, goes for them. */
+  readonly homeAddress: string;
 }
 
 export interface SessionsHooks {
@@ -47,6 +49,11 @@ export class SessionsView {
   private home: client.Home | undefined;
   private generation = 0;
   private focusWanted = false;
+
+  /** Where the page that lists the sessions alone is. */
+  get homeAddress(): string {
+    return this.homeApi.homeAddress;
+  }
 
   constructor(homeApi: HomeApi, hooks: SessionsHooks) {
     this.homeApi = homeApi;

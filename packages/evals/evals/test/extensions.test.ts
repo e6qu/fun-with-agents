@@ -248,7 +248,7 @@ test('E2, E11: a role no egress rule lets reach the server is denied the call, a
   // such a configuration is refused (L4).
   const config = trackerConfig('implementer');
   const lead = config.roles.find((role: { name: string }) => role.name === 'lead');
-  lead.tools = lead.tools.filter((tool: string) => tool !== 'spawn' && tool !== 'spawn_workflow');
+  lead.tools = lead.tools.filter((tool: string) => tool !== 'spawn' && tool !== 'spawn_workflow' && tool !== 'plan');
   const opened = await open(tempDirectory('mcp-denied'), JSON.stringify(config), scripted.provider, server.fetch, ENVIRONMENT);
   try {
     const listing = server.seen.length;

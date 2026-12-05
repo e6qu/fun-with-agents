@@ -180,6 +180,12 @@ body { margin: 0; background: var(--color-chrome); font-size: var(--font-size-sm
 .plan-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: var(--font-size-sm); }
 .plan-list li { display: flex; gap: var(--space-2); align-items: baseline; }
 .plan-list .fwa-state { transform: translateY(2px); }
+.plan-graph { list-style: none; margin: 0; padding: 0 var(--space-2); display: grid; gap: var(--space-2); }
+.plan-stage { display: grid; gap: 2px; }
+.plan-stage-name { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.plan-graph .plan-list { padding: 0 0 0 var(--space-2); border-left: 1px solid var(--color-border); }
+.plan-task { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.plan-who { color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: normal; }
 .fwa-tool-note { margin: var(--space-1) 0 0; color: var(--color-text-muted); font-size: var(--font-size-xs); }
 .shell:not([data-density="verbose"]) .verbose-only { display: none; }
 .shell:not([data-density="verbose"]) .fwa-tool-peek { display: none; }

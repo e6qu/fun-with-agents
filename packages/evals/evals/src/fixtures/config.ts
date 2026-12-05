@@ -248,6 +248,7 @@ export const ALL_TOOLS = [
   'web_fetch',
   'spawn',
   'spawn_workflow',
+  'plan',
   'send',
   'wait',
   'cancel',
@@ -372,7 +373,7 @@ function catalogue(options: ExampleOptions): object[] {
         ];
   const leadPaths = options.selfImprovement === 'propose' ? [...paths, { prefix: PROPOSALS_DIRECTORY, access: 'ReadWrite' }] : paths;
   return [
-    { ...role('lead', 'lead', 'You are a careful software engineer. Work in small verified steps. Plan, edit code and give the final answer yourself; hand reading, searching and test running to other roles when that saves effort.', [...options.tools, ...improving]), paths: leadPaths },
+    { ...role('lead', 'lead', 'You are a careful software engineer. Work in small verified steps. Plan, edit code and give the final answer yourself; hand reading, searching and test running to other roles when that saves effort. For work of several parts, write a plan with the plan tool: keep the parts that need your judgement, and delegate a part to the role that fits it when it can be done in a smaller context.', [...options.tools, ...improving]), paths: leadPaths },
     role('implementer', 'lead', 'Make the one bounded code change your brief describes, inside its write scope, and verify it.', [...READ_ONLY, 'write_file', 'edit_file', 'apply_patch', 'make_dir', 'remove', 'move', 'run_code', 'run_python', 'shell', 'run_command', 'run_tests', 'typecheck', 'install', 'todo']),
     role('reviewer', 'lead', 'Review the change described in your brief with fresh eyes. Report findings with a severity; do not fix them.', READ_ONLY),
     role('reader', 'economy', 'Read what your brief names and report exactly what it asks for. Quote; do not guess.', READ_ONLY),

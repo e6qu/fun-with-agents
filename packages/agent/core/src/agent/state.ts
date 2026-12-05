@@ -13,6 +13,7 @@ import type { CallRef } from './protocol.ts';
 import type { NonEmptyArray, Option } from '../base/result.ts';
 import type { TodoItem, ToolInvocation } from '../domain/tools.ts';
 import type { SkillScope } from '../domain/project.ts';
+import type { PlanRecord } from '../delegation/plan.ts';
 
 /** One hook being awaited, and those still to run after it. */
 export interface Gate {
@@ -162,6 +163,8 @@ export interface AgentState {
   readonly counters: Counters;
   readonly loop: LoopState;
   readonly todo: readonly TodoItem[];
+  /** The plan the agent wrote with the `plan` tool, and how its delegated tasks stand (20.8). Kept across compaction (C6). */
+  readonly plan: Option<PlanRecord>;
   readonly loadedTools: readonly ToolName[];
   readonly children: readonly ChildRecord[];
   /** Sequence numbers of the most recent model-call events, oldest first; compaction keeps a tail from one of them. */

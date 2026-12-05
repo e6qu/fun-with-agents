@@ -3,10 +3,16 @@
 // what the demo writes is removed, each thing by its name, and never the whole
 // origin's storage.
 //
-//   the session      localStorage `fwa-demo.session`: which agent it runs, the
-//                    mark its workspace carries, and whether that is stored
-//   the workspace    IndexedDB `fwa-demo`: the realm's database and the mark
-//   the agent's log  the app origin's private files, `fwa-agent/` (`agent.ts`)
+//   the sessions     localStorage `fwa-demo.home`: each session's name, the
+//                    start of its first message, when it was last at work,
+//                    and whether it is pinned (design 32.6)
+//   a session        localStorage `fwa-demo.session`, and `fwa-demo.session.<name>`
+//                    for each but the first: which agent it runs, the mark its
+//                    workspace carries, and whether that is stored
+//   its workspace    IndexedDB `fwa-demo`, record `current`, or `session:<name>`:
+//                    the realm's database and the mark
+//   its agent's log  the app origin's private files, `fwa-agent/`, or
+//                    `fwa-agent-<name>/` (`agent.ts`)
 //   the keys         `fwa-secrets/<name>` when "remember" was ticked
 //                    (`secrets.ts`), and the workspace ID that goes with a
 //                    Claude key, in localStorage `fwa-demo.workspace-id`
@@ -19,10 +25,15 @@
 // after a crash of a realm on any host (K1, K2). A session is continued only
 // when its record, a workspace with its mark and the log are all there.
 // Anything else is removed whole, and the page says so.
+//
+// Each session has a sandbox of its own, as every session in the browser does
+// (design 28.9): two sessions never share a workspace, so each one's workspace
+// agrees with its own log as above. The first session keeps the names the demo
+// had when it kept one session, so a session stored then is continued.
 
 import { none } from '@fwa/core';
 import type { Option } from '@fwa/core';
-import { fields, oneOf, parseJson, string, tagged } from '@fwa/codec';
+import { boolean, client, fields, list, oneOf, optional, integer, parseJson, string, tagged } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { message } from '@fwa/ui-web/page';
 import { SECRETS_DIRECTORY } from '../../messages/messages.ts';
@@ -35,10 +46,34 @@ const AGENT_DIRECTORY = 'fwa-agent';
 /** Every key the demo writes to localStorage starts with this. */
 const LOCAL_PREFIX = 'fwa-demo.';
 const SESSION_KEY = `${LOCAL_PREFIX}session`;
+const HOME_KEY = `${LOCAL_PREFIX}home`;
+const CURRENT_KEY = `${LOCAL_PREFIX}current`;
 const WORKSPACE_ID_KEY = `${LOCAL_PREFIX}workspace-id`;
 const DATABASE = 'fwa-demo';
 const STORE = 'workspace';
 const RECORD = 'current';
+
+/** The demo's first session: the one it kept when it kept one. */
+export const FIRST_SESSION = 'main';
+
+/** Where one session is kept. */
+export interface SessionPlace {
+  readonly name: string;
+  /** Its record in localStorage. */
+  readonly recordKey: string;
+  /** Its agent's databases, in the app origin's private files. */
+  readonly logDirectory: string;
+  /** Its workspace's record in IndexedDB. */
+  readonly workspaceRecord: string;
+}
+
+/** Where the session called `name` is kept. The name is checked first: it is part of each of these names. */
+export function placeOf(name: string): SessionPlace {
+  const problem = client.homeNameProblem('session', name);
+  if (problem.kind === 'Some') throw new Error(problem.value);
+  if (name === FIRST_SESSION) return { name, recordKey: SESSION_KEY, logDirectory: AGENT_DIRECTORY, workspaceRecord: RECORD };
+  return { name, recordKey: `${SESSION_KEY}.${name}`, logDirectory: `${AGENT_DIRECTORY}-${name}`, workspaceRecord: `session:${name}` };
+}
 /** How long the agent's files are waited for after its Worker was ended: they are let go a moment later. */
 const LOG_WAIT_MS = 6000;
 
@@ -106,17 +141,27 @@ async function withDatabase<T>(mode: IDBTransactionMode, use: (store: IDBObjectS
   }
 }
 
-async function readWorkspace(): Promise<{ readonly mark: string; readonly database: ArrayBuffer } | undefined> {
+async function readWorkspace(place: SessionPlace): Promise<{ readonly mark: string; readonly database: ArrayBuffer } | undefined> {
   const databases = await indexedDB.databases();
   if (!databases.some((entry) => entry.name === DATABASE)) return undefined;
-  const value: unknown = await withDatabase('readonly', (store) => store.get(RECORD));
+  const value: unknown = await withDatabase('readonly', (store) => store.get(place.workspaceRecord));
   if (typeof value !== 'object' || value === null) return undefined;
   const mark: unknown = Reflect.get(value, 'mark');
   const database: unknown = Reflect.get(value, 'database');
   return typeof mark === 'string' && database instanceof ArrayBuffer ? { mark, database } : undefined;
 }
 
-async function forgetWorkspace(): Promise<void> {
+/** Removes one session's workspace, and leaves the others'. */
+async function forgetWorkspace(place: SessionPlace): Promise<void> {
+  const databases = await indexedDB.databases();
+  if (!databases.some((entry) => entry.name === DATABASE)) return;
+  await withDatabase('readwrite', (store) => store.delete(place.workspaceRecord));
+  // The last session's going takes the database with it: the demo leaves nothing it does not use.
+  if ((await withDatabase('readonly', (store) => store.count())) === 0) await forgetWorkspaces();
+}
+
+/** Removes every session's workspace: the whole database. */
+async function forgetWorkspaces(): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const deleting = indexedDB.deleteDatabase(DATABASE);
     deleting.onsuccess = () => resolve();
@@ -124,9 +169,9 @@ async function forgetWorkspace(): Promise<void> {
   });
 }
 
-async function hasLog(): Promise<boolean> {
+async function hasLog(place: SessionPlace): Promise<boolean> {
   try {
-    await (await navigator.storage.getDirectory()).getDirectoryHandle(AGENT_DIRECTORY);
+    await (await navigator.storage.getDirectory()).getDirectoryHandle(place.logDirectory);
     return true;
   } catch (cause) {
     if (isDomError(cause, 'NotFoundError')) return false;
@@ -135,25 +180,25 @@ async function hasLog(): Promise<boolean> {
 }
 
 /** Removes the agent's databases. An agent's Worker holds them open while it runs; one just ended lets go of them a moment later. */
-async function forgetLog(): Promise<void> {
+async function forgetLog(place: SessionPlace): Promise<void> {
   const started = Date.now();
   for (;;) {
     try {
-      await (await navigator.storage.getDirectory()).removeEntry(AGENT_DIRECTORY, { recursive: true });
+      await (await navigator.storage.getDirectory()).removeEntry(place.logDirectory, { recursive: true });
       return;
     } catch (cause) {
       if (isDomError(cause, 'NotFoundError')) return;
       if (!isDomError(cause, 'NoModificationAllowedError') && !isDomError(cause, 'InvalidModificationError')) throw cause;
-      if (Date.now() - started > LOG_WAIT_MS) throw new Error('the demo is open in another tab. Close it, then try again');
+      if (Date.now() - started > LOG_WAIT_MS) throw new Error(`session ${place.name} is open in another tab. Close it, then try again`);
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
 }
 
-/** What this browser holds of the demo's session. */
-export async function readStored(): Promise<Found> {
-  const text = readLocal(SESSION_KEY);
-  const [log, workspace] = await Promise.all([hasLog(), readWorkspace()]);
+/** What this browser holds of a session. */
+export async function readStored(place: SessionPlace): Promise<Found> {
+  const text = readLocal(place.recordKey);
+  const [log, workspace] = await Promise.all([hasLog(place), readWorkspace(place)]);
   if (text === null) return log || workspace !== undefined ? { kind: 'Unusable', why: 'its record is missing' } : { kind: 'Nothing' };
   const parsed = parseJson(sessionRecord, text);
   if (!parsed.ok) return { kind: 'Unusable', why: `its record doesn't parse at ${parsed.error.path}` };
@@ -165,16 +210,16 @@ export async function readStored(): Promise<Found> {
 }
 
 /** Removes the session: its log first, which fails while another tab runs it, then its record and its workspace. Keys stay. */
-export async function forgetSession(): Promise<void> {
-  await forgetLog();
-  writeLocal(SESSION_KEY, undefined);
-  await forgetWorkspace();
+export async function forgetSession(place: SessionPlace): Promise<void> {
+  await forgetLog(place);
+  writeLocal(place.recordKey, undefined);
+  await forgetWorkspace(place);
 }
 
 /** Records a new session of `agent`, with a mark its workspace will carry. Any earlier one must have been forgotten. */
-export function recordSession(agent: DemoAgent): SessionRecord {
+export function recordSession(place: SessionPlace, agent: DemoAgent): SessionRecord {
   const record: SessionRecord = { mark: crypto.randomUUID(), agent, workspace: { kind: 'Stored' } };
-  writeLocal(SESSION_KEY, sessionRecord.encode(record));
+  writeLocal(place.recordKey, sessionRecord.encode(record));
   return record;
 }
 
@@ -223,7 +268,9 @@ export function rememberWorkspaceId(id: string): void {
 
 /** Removes everything the demo stored in this browser, and nothing else. The agent must have been ended first. */
 export async function forgetEverything(): Promise<void> {
-  await forgetSession();
+  // Each session's log first: one open in another tab cannot be removed, and the clear stops there.
+  for (const name of storedNames()) await forgetLog(placeOf(name));
+  await forgetWorkspaces();
   for (const vendor of DEMO_VENDORS) await forgetKey(vendor);
   // The directory the agent made for keys goes too, when nothing else is in it.
   try {
@@ -241,7 +288,7 @@ export async function forgetEverything(): Promise<void> {
 
 /** Whether the demo holds anything in this browser: whether "Clear data" has anything to remove. */
 export async function holdsAnything(): Promise<boolean> {
-  if ((await readStored()).kind !== 'Nothing') return true;
+  for (const name of storedNames()) if ((await readStored(placeOf(name))).kind !== 'Nothing') return true;
   for (const vendor of DEMO_VENDORS) if (await isRemembered(DEMO_KEY_NAMES[vendor])) return true;
   try {
     for (let index = 0; index < localStorage.length; index += 1) if (localStorage.key(index)?.startsWith(LOCAL_PREFIX) === true) return true;
@@ -269,14 +316,14 @@ export interface DemoKeeper extends WorkspaceKeeper {
  * workspace is removed, the record says why, and `say` tells the visitor: the
  * session goes on in memory, and the next visit cannot continue it.
  */
-export function workspaceKeeper(record: SessionRecord, limit: number, kept: Option<ArrayBuffer>, say: (problem: StoreProblem) => void): DemoKeeper {
+export function workspaceKeeper(place: SessionPlace, record: SessionRecord, limit: number, kept: Option<ArrayBuffer>, say: (problem: StoreProblem) => void): DemoKeeper {
   let first = kept;
   let closed = false;
   let saving: Promise<unknown> = Promise.resolve();
   const notStored = async (why: string): Promise<'NotStored'> => {
     // The record first: a visit that finds it so never continues from a workspace left behind.
-    writeLocal(SESSION_KEY, sessionRecord.encode({ ...record, workspace: { kind: 'Memory', why } }));
-    await forgetWorkspace();
+    writeLocal(place.recordKey, sessionRecord.encode({ ...record, workspace: { kind: 'Memory', why } }));
+    await forgetWorkspace(place);
     say({ kind: 'NotStored', why });
     return 'NotStored';
   };
@@ -284,7 +331,7 @@ export function workspaceKeeper(record: SessionRecord, limit: number, kept: Opti
     if (closed) return 'NotStored';
     if (database.byteLength > limit) return notStored(`${size(database.byteLength)}, over the ${size(limit)} limit`);
     try {
-      await withDatabase('readwrite', (store) => store.put({ mark: record.mark, database }, RECORD));
+      await withDatabase('readwrite', (store) => store.put({ mark: record.mark, database }, place.workspaceRecord));
       return 'Stored';
     } catch (cause) {
       return notStored(`the browser refused it (${message(cause)})`);
@@ -309,4 +356,58 @@ export function workspaceKeeper(record: SessionRecord, limit: number, kept: Opti
       await saving;
     },
   };
+}
+
+// --- the list of sessions (design 32.6) ---------------------------------------------------------------------
+
+/** What the list says of a session: what its log holds is the agent's, and the page does not read it. */
+export interface ListedSession {
+  readonly name: string;
+  /** The start of the first message the visitor sent it, or empty. */
+  readonly title: string;
+  /** When the visitor last sent it a message, or its workspace was last kept. */
+  readonly lastAt: Option<number>;
+  readonly pinned: boolean;
+}
+
+const listedSession: Codec<ListedSession> = fields<ListedSession>({ name: string, title: string, lastAt: optional(integer), pinned: boolean });
+const listed: Codec<{ readonly sessions: readonly ListedSession[] }> = fields({ sessions: list(listedSession) });
+
+/** The sessions the list holds, and the first session when only its record is there (a session kept before the list was). */
+export function readListed(): readonly ListedSession[] {
+  const text = readLocal(HOME_KEY);
+  const parsed = text === null ? undefined : parseJson(listed, text);
+  // A list that does not parse is not believed: the sessions are still there, and the next change writes it anew.
+  const sessions = parsed?.ok === true ? parsed.value.sessions.filter((entry) => client.homeNameProblem('session', entry.name).kind === 'None') : [];
+  if (!sessions.some((entry) => entry.name === FIRST_SESSION) && readLocal(SESSION_KEY) !== null) return [{ name: FIRST_SESSION, title: '', lastAt: none, pinned: false }, ...sessions];
+  return sessions;
+}
+
+/** Changes the list's entry for `name`, made empty first when there is none. */
+export function changeListed(name: string, change: (entry: ListedSession) => ListedSession): void {
+  const sessions = readListed();
+  const known = sessions.find((entry) => entry.name === name) ?? { name, title: '', lastAt: none, pinned: false };
+  const others = sessions.filter((entry) => entry.name !== name);
+  writeLocal(HOME_KEY, listed.encode({ sessions: [...others, change(known)] }));
+}
+
+/** Takes `name` off the list; with none left, the list itself goes. */
+export function unlist(name: string): void {
+  const sessions = readListed().filter((entry) => entry.name !== name);
+  writeLocal(HOME_KEY, sessions.length === 0 ? undefined : listed.encode({ sessions }));
+}
+
+/** Every session this browser may hold something of: those listed, and the first. */
+function storedNames(): readonly string[] {
+  return [...new Set([FIRST_SESSION, ...readListed().map((entry) => entry.name)])];
+}
+
+/** The session a visit without one in its address opens: the one opened last, or the first. */
+export function lastOpened(): string {
+  const name = readLocal(CURRENT_KEY);
+  return name !== null && client.homeNameProblem('session', name).kind === 'None' ? name : FIRST_SESSION;
+}
+
+export function setLastOpened(name: string): void {
+  writeLocal(CURRENT_KEY, name === FIRST_SESSION ? undefined : name);
 }

@@ -118,6 +118,8 @@ export function describeInvocation(invocation: ToolInvocation): string {
       return renderBrief(invocation.brief);
     case 'SpawnWorkflow':
       return `a workflow of ${invocation.workflow.nodes.length} tasks`;
+    case 'Plan':
+      return invocation.plan.tasks.map((task) => `- ${task.id} [${task.work.kind === 'Own' ? task.work.status : `delegated to ${task.work.brief.role.role}`}] ${task.text}`).join('\n');
     case 'Send':
       return `to ${invocation.to}:\n${invocation.text}`;
     case 'Wait':

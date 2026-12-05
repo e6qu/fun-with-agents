@@ -3,7 +3,7 @@
 // later, and events arriving live: the view is a fold over the log, so a
 // reloaded tab shows what the tab before it showed (A3).
 
-import { callKey, describeCommandLine, describeDecisionFailure, describeDenial, err, ok, patchPaths, utf8Decode } from '@fwa/core';
+import { callKey, describeCommandLine, describeDecisionFailure, describeDenial, describeStanding, err, none, ok, patchPaths, some, standing, utf8Decode } from '@fwa/core';
 import type {
   ActorId,
   AgentError,
@@ -12,8 +12,10 @@ import type {
   DirectoryEvent,
   MailBody,
   Payload,
+  PlanRecord,
   Result,
   StopReason,
+  TaskStanding,
   TodoItem,
   ToolInvocation,
   WorkflowEvent,
@@ -117,6 +119,8 @@ export interface ConversationView {
   readonly streaming: string;
   readonly activity: 'Idle' | 'Working' | 'Stopped';
   readonly todo: readonly TodoItem[];
+  /** The agent's plan (20.8), with what it handed on and how each of those ended; none while it has written none. */
+  readonly plan: PlanRecord | undefined;
   readonly nodes: readonly WorkflowNodeRow[];
   readonly tokens: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number };
   readonly judgments: readonly Judgment[];
@@ -164,6 +168,53 @@ export function fileChanges(edits: readonly FileEdit[]): readonly { readonly pat
   return [...files.entries()].map(([path, known]) => ({ path, lines: known.kind === 'Content' ? lineDiff('', known.text) : known.lines }));
 }
 
+/** A task of a plan as its graph shows it (20.8). */
+export interface PlanRow {
+  readonly id: string;
+  readonly text: string;
+  /** The longest chain of tasks before this one, from 0: the tasks of a stage do not wait for one another. */
+  readonly stage: number;
+  /** "yours", or the role the task was delegated to. */
+  readonly who: string;
+  readonly standing: TaskStanding;
+  /** How the standing reads, with a capital. */
+  readonly said: string;
+  readonly after: readonly string[];
+}
+
+/** A plan's tasks by stage, in the order the plan gives them within a stage. */
+export function planRows(record: PlanRecord): readonly PlanRow[] {
+  const tasks = record.plan.tasks;
+  const stages = new Map<string, number>();
+  const stageOf = (id: string, seen: ReadonlySet<string>): number => {
+    const known = stages.get(id);
+    if (known !== undefined) return known;
+    const task = tasks.find((candidate) => candidate.id === id);
+    // A plan is a graph (checked when it was written); a cycle here would be a bad log, and is not followed.
+    const before = task === undefined || seen.has(id) ? [] : task.after.map((upstream) => stageOf(upstream, new Set([...seen, id])) + 1);
+    const stage = Math.max(0, ...before);
+    stages.set(id, stage);
+    return stage;
+  };
+  const rows = tasks.map((task, index) => {
+    const now = standing(record, task);
+    const said = describeStanding(now);
+    return {
+      index,
+      row: {
+        id: task.id,
+        text: task.text,
+        stage: stageOf(task.id, new Set()),
+        who: task.work.kind === 'Own' ? 'yours' : task.work.brief.role.role,
+        standing: now,
+        said: `${said.slice(0, 1).toUpperCase()}${said.slice(1)}`,
+        after: task.after,
+      },
+    };
+  });
+  return rows.sort((a, b) => a.row.stage - b.row.stage || a.index - b.index).map((entry) => entry.row);
+}
+
 export function emptyView(conversation: ActorId): ConversationView {
   return {
     conversation,
@@ -172,6 +223,7 @@ export function emptyView(conversation: ActorId): ConversationView {
     streaming: '',
     activity: 'Idle',
     todo: [],
+    plan: undefined,
     nodes: [],
     tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     judgments: [],
@@ -288,6 +340,12 @@ export function describeInvocation(invocation: ToolInvocation): Described {
       return described(invocation.method, `https://${invocation.url.host}${invocation.url.path}${invocation.url.query === '' ? '' : `?${invocation.url.query}`}`, plain(invocation.body.kind === 'Body' ? payloadText(invocation.body.payload) : ''));
     case 'Todo':
       return described('Plan', plural(invocation.items.length, 'item'), { kind: 'Todo', items: invocation.items });
+    case 'Plan':
+      return described(
+        'Plan',
+        plural(invocation.plan.tasks.length, 'task'),
+        plain(invocation.plan.tasks.map((task) => `${task.id} [${task.work.kind === 'Own' ? 'yours' : task.work.brief.role.role}]${task.after.length === 0 ? '' : ` after ${task.after.join(', ')}`}: ${task.text}`).join('\n')),
+      );
     case 'Spawn':
       return described('Delegate →', invocation.brief.role.role, plain(invocation.brief.objective));
     case 'SpawnWorkflow':
@@ -394,6 +452,12 @@ function describeMail(body: MailBody): string {
       return `Input "${body.input.name}"`;
     case 'WorkflowResult':
       return `Workflow ${body.result.succeeded ? 'succeeded' : 'failed'}: ${body.result.nodes.map((node) => `${node.node} ${node.state}`).join(', ')}`;
+    case 'PlanGrow':
+      return `Hand on ${body.workflow.nodes.map((node) => node.id).join(', ')}`;
+    case 'PlanTask':
+      return body.report.end === 'Succeeded' && body.report.output.kind === 'Some'
+        ? `Task ${body.report.task} succeeded. ${body.report.provenance.kind === 'Verified' ? `Verified by ${body.report.provenance.checks.join(', ')}.` : 'Not verified.'} ${payloadText(body.report.output.value)}`
+        : `Task ${body.report.task} ${body.report.end.toLowerCase()}${body.report.detail === '' ? '' : `: ${body.report.detail}`}`;
   }
 }
 
@@ -405,6 +469,7 @@ interface Draft {
   streaming: string;
   activity: ConversationView['activity'];
   todo: readonly TodoItem[];
+  plan: PlanRecord | undefined;
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number };
   readonly judgments: Judgment[];
   readonly reports: Report[];
@@ -623,6 +688,14 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
     case 'epoch_start':
       notice('Info', event.reason === 'Handoff' ? 'Handed off' : event.reason === 'ModelChanged' ? `Model: ${event.model.provider}/${event.model.model}` : 'New context');
       draft.todo = event.todo;
+      draft.plan = event.plan.kind === 'Some' ? event.plan.value : undefined;
+      return;
+    case 'plan_changed':
+      // What was handed on, and how it ended, is kept: a plan written again changes only what is to come.
+      draft.plan = { plan: event.plan, workflow: draft.plan?.workflow ?? none, released: draft.plan?.released ?? [], reports: draft.plan?.reports ?? [] };
+      return;
+    case 'plan_released':
+      if (draft.plan !== undefined) draft.plan = { ...draft.plan, workflow: some(event.workflow), released: [...draft.plan.released, ...event.tasks] };
       return;
     case 'spawn': {
       // The card that asked for the child is named by it, now that it has an id.
@@ -639,6 +712,11 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
       if (event.body.kind === 'TaskResult') {
         const outcome = event.body.result.outcome;
         draft.reports.push({ seq, child: event.body.result.child, succeeded: outcome.kind === 'Succeeded', text: outcome.kind === 'Succeeded' ? payloadText(outcome.output) : outcome.reason });
+      }
+      if (event.body.kind === 'PlanTask') {
+        const report = event.body.report;
+        const plan = draft.plan;
+        if (plan !== undefined && !plan.reports.some((known) => known.task === report.task)) draft.plan = { ...plan, reports: [...plan.reports, report] };
       }
       return;
     case 'mail_out':
@@ -767,6 +845,7 @@ export function foldEvents(view: ConversationView, events: readonly client.Conve
     streaming: view.streaming,
     activity: view.activity,
     todo: view.todo,
+    plan: view.plan,
     tokens: view.tokens,
     judgments: [...view.judgments],
     reports: [...view.reports],
@@ -800,6 +879,7 @@ export function foldEvents(view: ConversationView, events: readonly client.Conve
     streaming: draft.streaming,
     activity: draft.activity,
     todo: draft.todo,
+    plan: draft.plan,
     nodes: [...draft.nodes.values()],
     tokens: draft.tokens,
     judgments: draft.judgments,

@@ -34,6 +34,7 @@ async function answer<T>(response: Response, codec: Codec<T>): Promise<T> {
 
 export class HttpHome implements HomeApi {
   readonly current: string | undefined;
+  readonly homeAddress = '/';
   private readonly token: () => string;
 
   /** `token` is read for each request, so that a token given again is used. */
