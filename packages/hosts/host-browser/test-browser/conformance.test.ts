@@ -1,5 +1,5 @@
 // The conformance suites of the ports (13, 17.1) against the browser host's
-// implementations, in Chromium: in the agent's Worker on the app origin (the
+// implementations, in the browser engine FWA_BROWSER names: in the agent's Worker on the app origin (the
 // Store and the fact store on OPFS, the timers, telemetry, the secrets in the
 // app origin's storage, the hook runner, the decision service's adapter, and
 // the workspace realm as the session reaches it) and in the realm's Worker on
@@ -22,7 +22,11 @@ const names = (worker: Worker): Promise<string[]> => worker.evaluate(() => (glob
 function define(where: string, worker: () => Worker, name: string): void {
   test(`${name} [browser, ${where}]`, { timeout: 180_000 }, async () => {
     const failure = await worker().evaluate((one) => (globalThis as unknown as { fwaConformance: ConformanceHooks }).fwaConformance.run(one), name);
-    if (failure !== '') throw new Error(failure);
+    if (failure !== '') {
+      // What SQLite's file system said on the page's consoles, which its error code alone does not say.
+      const said = host.console.filter((line) => /sqlite|opfs|sahpool|DOMException|NotReadable|Quota/i.test(line)).slice(-20);
+      throw new Error(said.length === 0 ? failure : `${failure}\nThe consoles said:\n${said.join('\n')}`);
+    }
   });
 }
 
