@@ -158,6 +158,7 @@ export async function startHost(options: HostOptions): Promise<Host> {
         const page = await context.newPage();
         page.on('console', (message) => console.push(`${message.type()}: ${message.text()}`));
         page.on('pageerror', (error) => console.push(`uncaught: ${error.message}`));
+        consoleOf.set(page, console);
         await page.goto(`${app}/#${secret}`);
         await shown(page, console);
         return page;
@@ -203,13 +204,19 @@ export async function events(page: Page): Promise<LoggedEvent[]> {
   }
 }
 
+/** What each page opened by a host wrote to its consoles, to say more when a wait fails. */
+const consoleOf = new WeakMap<Page, readonly string[]>();
+
 /** Waits until the log satisfies `done`, and returns it. Fails loudly, with the kinds of the events there are. */
 export async function logWhen(page: Page, what: string, done: (log: readonly LoggedEvent[]) => boolean, timeoutMs = 120_000): Promise<LoggedEvent[]> {
   const started = Date.now();
   for (;;) {
     const log = await events(page);
     if (done(log)) return log;
-    if (Date.now() - started > timeoutMs) throw new Error(`${what} did not happen within ${timeoutMs} ms; the log holds: ${log.map((event) => event.kind).join(' ')}`);
+    if (Date.now() - started > timeoutMs) {
+      const lines = consoleOf.get(page)?.slice(-40).join('\n') ?? '';
+      throw new Error(`${what} did not happen within ${timeoutMs} ms; the log holds: ${log.map((event) => event.kind).join(' ')}\nThe consoles' last lines:\n${lines}`);
+    }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }

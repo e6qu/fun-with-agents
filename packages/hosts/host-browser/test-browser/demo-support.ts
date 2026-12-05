@@ -84,8 +84,9 @@ export async function serveDemo(): Promise<ServedDemo> {
     closing.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
     const { context, close: closeBrowser } = await openContext();
     closing.push(closeBrowser);
-    // Nothing leaves this machine but what a test routes itself.
-    await context.route((url) => url.hostname !== '127.0.0.1', (route) => {
+    // Nothing leaves this machine but what a test routes itself. A blob or data address is the page's own: WebKit
+    // routes those too.
+    await context.route((url) => (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname !== '127.0.0.1', (route) => {
       problems.push(`a request left the machine unrouted: ${route.request().url()}`);
       return route.abort();
     });

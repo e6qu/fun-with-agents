@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { call, reply, say } from '@fwa/evals';
-import { engineName } from './engine.ts';
+import { engineName, openContext } from './engine.ts';
 import { RELAY_TOKEN, agentWorker, offline, realmWorker, send, settled, startHost, stops, stored, toolResults } from './support.ts';
 
 const host = await startHost({ access: 'relay', agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream: offline });
@@ -84,7 +84,7 @@ print(json.dumps(out))
   assert.match(out['js_global'] ?? '', /^ImportError: /);
   assert.match(out['run_js'] ?? '', /^ImportError: /);
   // Python does hold real JavaScript objects, and through them the Function constructor: the policy refuses to compile text.
-  assert.match(out['function_constructor'] ?? '', /^JsException: EvalError: .*(Content Security Policy|CSP)/s);
+  assert.match(out['function_constructor'] ?? '', /^JsException: EvalError: .*(Content Security Policy|CSP|'unsafe-eval')/s);
   // Its own sockets got as far as the browser, which stopped them and said so.
   assert.match(out['socket_request'] ?? '', /^OSError: /);
   assert.match(out['urllib_request'] ?? '', /^URLError: /);
@@ -109,7 +109,6 @@ test('section 11 on the browser: JavaScript in the realm reaches no network, no 
     await attempt('webSocket', () => new Promise((ok, no) => { const socket = new WebSocket(WS + '/'); socket.onopen = ok; socket.onerror = no; }));
     await attempt('webSocketStream', () => within(3000, new WebSocketStream(WS + '/stream').opened));
     await attempt('webTransport', () => within(3000, new WebTransport('https://example.com:4433/').ready));
-    await attempt('eventSource', () => new Promise((ok, no) => { const source = new EventSource(APP + '/events'); source.onopen = ok; source.onerror = no; }));
     await attempt('importScripts', () => importScripts('/realm.js'));
     await attempt('importOwnOrigin', () => import('/frame.js'));
     await attempt('importApp', () => import(APP + '/agent.js'));
@@ -147,7 +146,6 @@ test('section 11 on the browser: JavaScript in the realm reaches no network, no 
     webSocket: 'denied',
     webSocketStream: 'denied',
     webTransport: 'denied',
-    eventSource: 'denied',
     importScripts: 'denied',
     importOwnOrigin: 'denied',
     importApp: 'denied',
@@ -177,7 +175,6 @@ test('section 11 on the browser: JavaScript in the realm reaches no network, no 
       `connect-src ${host.app.replace('http', 'ws')}/`,
       `connect-src ${host.app.replace('http', 'ws')}/stream`,
       'connect-src https://example.com:4433/',
-      `connect-src ${host.app}/events`,
       `script-src-elem ${host.sandbox}/frame.js`,
       `script-src-elem ${host.app}/agent.js`,
       'script-src-elem data',
@@ -229,9 +226,7 @@ test("section 11 on the browser: the agent's storage is the app origin's, and no
 
 test('S6 on the browser: a realm whose script comes without the policy refuses to start, and the session does not open', { timeout: 180_000 }, async () => {
   // Another browser profile, so that nothing is shared with the session above.
-  const browser = host.context.browser();
-  assert.ok(browser !== null);
-  const context = await browser.newContext();
+  const { context, close } = await openContext();
   try {
     // The sandbox origin as a wrong deployment would serve it: the same script, without the header that contains it.
     await context.route(`${host.sandbox}/realm.js`, async (route) => {
@@ -246,6 +241,28 @@ test('S6 on the browser: a realm whose script comes without the policy refuses t
     assert.match(await second.locator('#gate').innerText(), /containment: the network is reachable/);
     assert.equal(await second.locator('#app').isHidden(), true);
   } finally {
-    await context.close();
+    await close();
+  }
+});
+
+// On a page of its own: in Firefox a refused EventSource in the realm's Worker has ended the whole page.
+test('section 11 on the browser: an EventSource from the realm reaches nothing', { timeout: 120_000 }, async () => {
+  const own = await host.open();
+  try {
+    const realm = realmWorker(own);
+    await realm.evaluate(`(() => {
+      globalThis.fwaViolations = [];
+      globalThis.addEventListener('securitypolicyviolation', (event) => globalThis.fwaViolations.push(event.effectiveDirective + ' ' + event.blockedURI));
+    })()`);
+    const out = await realm.evaluate<string>(`new Promise((resolve) => {
+      const source = new EventSource(${JSON.stringify(host.app)} + '/events');
+      source.onopen = () => resolve('ALLOWED');
+      source.onerror = () => { source.close(); resolve('denied'); };
+    })`);
+    assert.equal(out, 'denied');
+    const reported = await realm.evaluate<string[]>('globalThis.fwaViolations');
+    if (reports) assert.ok(reported.includes(`connect-src ${host.app}/events`), `the policy reported it: ${JSON.stringify(reported)}`);
+  } finally {
+    await own.close();
   }
 });
