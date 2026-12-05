@@ -2,8 +2,11 @@
 // names Firefox or WebKit (the engine of Safari). CI runs the tests in all
 // three; each is the build the Playwright version in the lockfile is made for.
 
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright';
-import type { BrowserType } from 'playwright';
+import type { BrowserContext, BrowserType } from 'playwright';
 
 const ENGINES: { readonly [name: string]: BrowserType } = { chromium, firefox, webkit };
 
@@ -13,3 +16,31 @@ const chosen = ENGINES[engineName];
 if (chosen === undefined) throw new Error(`FWA_BROWSER names no engine: "${engineName}"; it is one of ${Object.keys(ENGINES).join(', ')}`);
 
 export const engine: BrowserType = chosen;
+
+/** A context of the engine, and how to close it with its browser. */
+export interface OpenedContext {
+  readonly context: BrowserContext;
+  readonly close: () => Promise<void>;
+}
+
+/**
+ * A new browser context. WebKit's are opened with a profile on disk: in an
+ * ephemeral one, as a private window is, WebKit refuses the origin private
+ * file system and IndexedDB that the host keeps its session in.
+ */
+export async function openContext(): Promise<OpenedContext> {
+  if (engineName === 'webkit') {
+    const profile = mkdtempSync(join(tmpdir(), 'fwa-webkit-'));
+    const context = await engine.launchPersistentContext(profile);
+    return {
+      context,
+      close: async () => {
+        await context.close();
+        rmSync(profile, { recursive: true, force: true });
+      },
+    };
+  }
+  const browser = await engine.launch();
+  const context = await browser.newContext();
+  return { context, close: () => browser.close() };
+}

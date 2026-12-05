@@ -8,7 +8,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { engine } from './engine.ts';
+import { openContext } from './engine.ts';
 import type { Browser, BrowserContext, Page, Worker } from 'playwright';
 import { DEFAULT_EXAMPLE, exampleConfig, sectionsOf } from '@fwa/evals';
 import { RELAY_SECTIONS, observer } from '@fwa/runtime';
@@ -141,9 +141,8 @@ export async function startHost(options: HostOptions): Promise<Host> {
       });
       closing.push(() => relaying.close());
     }
-    const browser: Browser = await engine.launch();
-    closing.push(() => browser.close());
-    const context = await browser.newContext();
+    const { context, close: closeBrowser } = await openContext();
+    closing.push(closeBrowser);
     const console: string[] = [];
     const variable = options.provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY';
     // What a person would type once. The page takes it out of the address at once and keeps it in the app origin's storage.
@@ -181,7 +180,8 @@ export async function shown(page: Page, console: readonly string[] = []): Promis
 }
 
 function worker(page: Page, script: string): Worker {
-  const found = page.workers().find((candidate) => new URL(candidate.url()).pathname === script);
+  // Firefox gives a Worker's address as the page wrote it, relative to the page.
+  const found = page.workers().find((candidate) => new URL(candidate.url(), page.url()).pathname === script);
   if (found === undefined) throw new Error(`the page has no Worker running ${script}`);
   return found;
 }
