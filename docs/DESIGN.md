@@ -1139,6 +1139,18 @@ counted, because they were spent.
   append-only, stable-prefix rule (C1, C5) serves both.
 - Provider and model are set per role in configuration. Only the user can change either
   mid-session, which starts a new epoch from a summary. The agent cannot (A8).
+  - The choices are the models the roles name, of any provider this host has an adapter
+    for and that the main agent's role may reach: an egress rule must let it POST to that
+    vendor's address. A model it may not reach is not offered, and a switch to it is
+    refused with the reason. A switch reaches no host the role's rules do not allow.
+  - A choice is named by its model name, or as `provider/model` when two providers have a
+    model of that name. A name that still matches two settings is refused as unclear.
+  - The model in use writes the summary, over its own conversation and reasoning. The new
+    model starts from the summary and is sent nothing the old one said. Context assembly
+    also drops any reasoning part of another vendor, whatever the log holds.
+  - The `ModelChanged` epoch carries the whole model: provider, name, limits and prices.
+    It replays on reopening. Calls are priced at the model that made them, so the new
+    prices apply from the switch.
 - A decision model (section 27) is not a provider. It produces no message, and nothing
   it answers chooses a provider or a model.
 
@@ -3591,8 +3603,9 @@ line in a channel call (`client.channelCall`), each line out a channel reply
 - A line that does not parse is refused with id 0 and the reason, and reading goes on.
 - The end of standard input ends the process once the running turn has stopped.
 - `Models` lists the main agent's model and those it can switch to (the models the
-  roles name for the same provider); `ChangeModel` switches between turns (30.6). Both
-  were added within version 3, as `Turns` was.
+  roles name, of any provider its role may reach, 9.3); `ChangeModel` switches between
+  turns (30.6), to a model named bare or as `provider/model`. Both were added within
+  version 3, as `Turns` was.
 
 An exchange, start-up events left out (`>` a line in, `<` a line out):
 
@@ -4020,16 +4033,17 @@ As built:
   Input that is not a terminal is a script: each line waits for the turn before it.
   These names, with `/model` and `/usage`, belong to the command line: a prompt template
   with one of them is not reachable from `chat`.
-- **`/model`** names the main agent's model and those the roles name for the same
-  provider, so a switch never reaches an unconfigured model. A change of provider,
-  which 9.3 allows, is not built.
+- **`/model`** names the main agent's model and those the roles name, of any provider
+  its role may reach (9.3), so a switch never reaches an unconfigured model or host. It
+  also lists the models the roles name that are not offered, and why.
   - `/model <name>` calls `Session.changeModel`, which only the user reaches, no tool
-    (A8). It is refused while a turn runs.
+    (A8). It is refused while a turn runs. `/model <provider>/<name>` names a model two
+    providers have.
   - Before the first turn it is an `epoch_start` at once; after one, the core summarizes
     the conversation for the new model (the `ModelChanged` epoch of 9.3) and the next
     line waits for that. Either way the switch is logged and replays on reopening.
-  - It changes the model only: role, tools, instructions, grants and sandbox stay. No
-    event's shape changes.
+  - It changes the model, and maybe its provider, only: role, tools, instructions,
+    grants, egress rules and sandbox stay. No event's shape changes.
 - **The cost line.** After each turn, `chat` writes to standard error the tokens of the
   turn's model calls (in, out, and cache when any) and their cost, then the same for the
   session, from the logged usage priced at each call's model: `# turn: 20 in, 4 out

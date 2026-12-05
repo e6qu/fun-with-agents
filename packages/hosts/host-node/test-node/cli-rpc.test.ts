@@ -142,6 +142,11 @@ test('29.5, 9.3, F3: --dialect pi switches the model with set_model and answers 
   const settled = (): number => piClient.lines().filter((message) => message['type'] === 'agent_settled').length;
   piClient.send({ id: 'p1', type: 'prompt', message: 'First.' });
   await piClient.next((message) => message['type'] === 'agent_settled', 'the end of the first prompt');
+  // A model is named with its provider: the same name for another provider is not a choice, and the session says so.
+  piClient.send({ id: 'm0', type: 'set_model', provider: 'openai', modelId: SMALL });
+  const elsewhere = await piClient.next((message) => message['id'] === 'm0', 'the response to set_model for another provider');
+  assert.equal(elsewhere['success'], false);
+  assert.match(String(elsewhere['error']), new RegExp(`names no model "openai/${SMALL}"`));
   piClient.send({ id: 'm1', type: 'set_model', provider: 'anthropic', modelId: SMALL });
   const changed = await piClient.next((message) => message['id'] === 'm1', 'the response to set_model');
   assert.equal(changed['success'], true, JSON.stringify(changed));

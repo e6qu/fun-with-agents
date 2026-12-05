@@ -293,8 +293,16 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
 - **`/model` and `ChangeModel` are refused while a turn runs** (the core answers a mid-turn
   `ModelChanged` with an error). A switch after the first turn costs one summary call, shown as a
   turn. No version changed.
-- **`Session.changeModel` offers only models the roles name**, for the main agent's provider; one
-  named with two settings is refused as unclear. Changing provider (9.3) is not built.
+- **`Session.changeModel` offers only models the roles name**, of providers this host has an
+  adapter for and the main agent's role may reach under its egress rules. One it may not reach is
+  refused with the reason. A name two providers have is given as `provider/model`; one named with
+  two settings is refused as unclear. A key bound to the vendor is not checked: a switch to a
+  vendor with none fails at its first call.
+- **A change of provider is summarized by the old model**, which is sent its own reasoning; the new
+  model is sent the summary and nothing the old one said. Context assembly also drops another
+  vendor's reasoning parts. The client protocol, pi's dialect and the event schema keep their
+  versions: `ChangeModel` takes `provider/model` as a name, and pi's `set_model` sends it so.
+  The web UI has no model picker; it shows the switch's `provider/model` in the conversation.
 - **pi's dialect**: `Model` has no `baseUrl`, `contextWindow` or `reasoning`; `get_state` reports
   `autoCompactionEnabled: true` and no `sessionFile`; `get_session_stats` has no `contextUsage`;
   effort `max` is reported as `xhigh`.
