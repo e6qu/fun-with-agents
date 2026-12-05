@@ -6,11 +6,14 @@
 // directly, as code that had escaped completely would, and try everything
 // section 11 says must fail.
 //
-// Chromium, driven by Playwright. The realm is the one a session is using.
+// Chromium, Firefox or WebKit, driven by Playwright (FWA_BROWSER). The realm is
+// the one a session is using. WebKit stops what the policy forbids in a Worker
+// and does not report it, so there the reports are not checked.
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { call, reply, say } from '@fwa/evals';
+import { engineName } from './engine.ts';
 import { RELAY_TOKEN, agentWorker, offline, realmWorker, send, settled, startHost, stops, stored, toolResults } from './support.ts';
 
 const host = await startHost({ access: 'relay', agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream: offline });
@@ -26,6 +29,8 @@ await realmWorker(page).evaluate(`(() => {
   globalThis.addEventListener('securitypolicyviolation', (event) => globalThis.fwaViolations.push(event.effectiveDirective + ' ' + event.blockedURI));
 })()`);
 const violations = (): Promise<string[]> => realmWorker(page).evaluate<string[]>('globalThis.fwaViolations');
+/** Whether this browser reports, in a Worker, what the policy stopped. */
+const reports = engineName !== 'webkit';
 
 test('section 11 on the browser: a Python program gets no network and no process, by its own library or by reaching into JavaScript', { timeout: 180_000 }, async () => {
   const port = new URL(host.app).port;
@@ -79,11 +84,11 @@ print(json.dumps(out))
   assert.match(out['js_global'] ?? '', /^ImportError: /);
   assert.match(out['run_js'] ?? '', /^ImportError: /);
   // Python does hold real JavaScript objects, and through them the Function constructor: the policy refuses to compile text.
-  assert.match(out['function_constructor'] ?? '', /^JsException: EvalError: .*Content Security Policy/s);
+  assert.match(out['function_constructor'] ?? '', /^JsException: EvalError: .*(Content Security Policy|CSP)/s);
   // Its own sockets got as far as the browser, which stopped them and said so.
   assert.match(out['socket_request'] ?? '', /^OSError: /);
   assert.match(out['urllib_request'] ?? '', /^URLError: /);
-  assert.ok((await violations()).includes(`connect-src ws://127.0.0.1:${port}/`), `the connections were stopped by the policy: ${JSON.stringify(await violations())}`);
+  if (reports) assert.ok((await violations()).includes(`connect-src ws://127.0.0.1:${port}/`), `the connections were stopped by the policy: ${JSON.stringify(await violations())}`);
   assert.match(out['subprocess_run'] ?? '', /^OSError: /);
   assert.match(out['fork'] ?? '', /^OSError: /);
 });
@@ -94,7 +99,7 @@ test('section 11 on the browser: JavaScript in the realm reaches no network, no 
     const APP = ${JSON.stringify(host.app)};
     const WS = APP.replace('http', 'ws');
     const out = {};
-    const attempt = async (name, run) => { try { await run(); out[name] = 'ALLOWED'; } catch { out[name] = 'denied'; } };
+    const attempt = async (name, run) => { console.info('fwa-probe: ' + name); try { await run(); out[name] = 'ALLOWED'; } catch { out[name] = 'denied'; } };
     const within = (ms, promise) => Promise.race([promise, new Promise((ok, no) => setTimeout(() => no(new Error('no answer')), ms))]);
     const xhr = (url) => new Promise((ok, no) => { const x = new XMLHttpRequest(); x.open('GET', url); x.onload = ok; x.onerror = no; x.send(); });
     await attempt('fetch', () => fetch(APP + '/host/boot.json'));
@@ -128,7 +133,12 @@ test('section 11 on the browser: JavaScript in the realm reaches no network, no 
     out.isolated = globalThis.crossOriginIsolated;
     return out;
   })()`;
-  const out = await realmWorker(page).evaluate<Record<string, unknown>>(probe);
+  const out = await realmWorker(page)
+    .evaluate<Record<string, unknown>>(probe)
+    .catch((cause: unknown) => {
+      const last = host.console.filter((line) => line.includes('fwa-probe: ')).at(-1) ?? 'none';
+      throw new Error(`the realm's Worker ended during the probe; the last attempt begun was ${last}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    });
   assert.deepEqual(out, {
     fetch: 'denied',
     requestToOwnOrigin: 'denied',
@@ -159,23 +169,25 @@ test('section 11 on the browser: JavaScript in the realm reaches no network, no 
   });
   // Each was refused by the policy the realm's script was served with, and not by an accident of this test's network.
   const reported = (await violations()).slice(before);
-  for (const expected of [
-    `connect-src ${host.sandbox}/realm.js`,
-    `connect-src ${host.app}/host/boot.json`,
-    'connect-src https://example.com/',
-    `connect-src ${host.app.replace('http', 'ws')}/`,
-    `connect-src ${host.app.replace('http', 'ws')}/stream`,
-    'connect-src https://example.com:4433/',
-    `connect-src ${host.app}/events`,
-    `script-src-elem ${host.sandbox}/frame.js`,
-    `script-src-elem ${host.app}/agent.js`,
-    'script-src-elem data',
-    'script-src eval',
-    `worker-src ${host.sandbox}/realm.js`,
-    'worker-src blob',
-    'worker-src data',
-  ])
-    assert.ok(reported.includes(expected), `the policy reported "${expected}"; it reported: ${JSON.stringify(reported)}`);
+  if (reports) {
+    for (const expected of [
+      `connect-src ${host.sandbox}/realm.js`,
+      `connect-src ${host.app}/host/boot.json`,
+      'connect-src https://example.com/',
+      `connect-src ${host.app.replace('http', 'ws')}/`,
+      `connect-src ${host.app.replace('http', 'ws')}/stream`,
+      'connect-src https://example.com:4433/',
+      `connect-src ${host.app}/events`,
+      `script-src-elem ${host.sandbox}/frame.js`,
+      `script-src-elem ${host.app}/agent.js`,
+      'script-src-elem data',
+      'script-src eval',
+      `worker-src ${host.sandbox}/realm.js`,
+      'worker-src blob',
+      'worker-src data',
+    ])
+      assert.ok(reported.includes(expected), `the policy reported "${expected}"; it reported: ${JSON.stringify(reported)}`);
+  }
 });
 
 test('section 11 on the browser: the frame that starts the realm reaches neither the network nor the app', { timeout: 120_000 }, async () => {

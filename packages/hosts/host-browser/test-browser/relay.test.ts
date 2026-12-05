@@ -118,6 +118,8 @@ async function turnThroughRelay(vendor: Vendor): Promise<Ran> {
     host.context.on('requestfinished', (request) => {
       const read = request.response().then(async (response) => {
         if (response === null) throw new Error(`${request.url()} was not answered`);
+        // A revalidated copy (Firefox asks again for what it cached) and a redirect carry no body.
+        if (response.status() >= 300 && response.status() < 400) return '';
         return (await response.body()).toString('latin1');
       });
       // Looked at below, where a failure to read names the request.

@@ -1255,8 +1255,10 @@ The browser, as built:
 - **A Worker is governed by the policy its own script was served with**, not the frame's
   (observed in Chromium), so the realm's containment is on the response carrying its
   script. The realm checks this before opening anything (S6): it requests its own
-  origin and starts only if the browser stopped the request and reported the policy as
-  the reason.
+  origin and tries to turn text into code, and starts only if the browser stopped both
+  and reported the policy as the reason. WebKit stops both in a Worker and reports
+  neither; where the browser reports neither, the two refusals are taken as the
+  policy's, since turning text into code needs no network to fail.
 - **The app origin's policy.** Script and Workers from itself only, no text turned into
   code, frames from the sandbox origin only, and connections to itself and the relay
   (`relay`), or to itself and the egress rules' hosts (`local-key`).

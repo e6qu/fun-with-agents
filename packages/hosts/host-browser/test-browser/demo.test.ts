@@ -94,7 +94,7 @@ async function inOrigin(script: string): Promise<void> {
 
 /** The demo's chooser, with nothing stored. A page a failed test left open would hold its session, so none is left. */
 async function freshChooser(): Promise<Page> {
-  for (const open of demo.context.pages()) await open.close();
+  await demo.closePages();
   const page = await demo.open();
   await clearIfStored(page);
   return page;

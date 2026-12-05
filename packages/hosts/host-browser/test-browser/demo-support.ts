@@ -41,6 +41,11 @@ export interface ServedDemo {
   /** Every path asked of the server. */
   readonly asked: string[];
   readonly open: (options?: { readonly colorScheme: 'light' | 'dark'; readonly width: number }) => Promise<Page>;
+  /**
+   * Closes every page the demo has open, leaving a blank one: WebKit's
+   * browser, whose context keeps a profile on disk, quits with its last page.
+   */
+  readonly closePages: () => Promise<void>;
   readonly close: () => Promise<void>;
 }
 
@@ -103,6 +108,10 @@ export async function serveDemo(): Promise<ServedDemo> {
         // The choice, or, when a stored session is continued without asking, the session opening.
         await page.waitForSelector('#demo-mode-scripted, #demo-opening', { state: 'attached' });
         return page;
+      },
+      closePages: async () => {
+        const blank = await context.newPage();
+        for (const page of context.pages()) if (page !== blank) await page.close();
       },
       close,
     };
