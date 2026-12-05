@@ -185,7 +185,8 @@ Asked for work of several parts, the lead writes a plan with the `plan` tool: a 
 its own or delegated to a role of the catalogue (`reader`, `searcher`, `test-runner` on the economy
 model; `implementer`, `reviewer` on the lead's; or a role of your own in `roles`). A delegated task is
 handed on once the lead's own tasks before it are done, and each one's end comes back to the lead as
-it happens; the lead writes the plan again to add or change what is still to come. The Review side
+it happens; the lead writes the plan again to add or change what is still to come, or to cancel a task that is running
+and hand its work to another. The Review side
 bar shows the plan by stage. A role that should not delegate leaves `plan` out of its tools, as it
 does `spawn` and `spawn_workflow`.
 

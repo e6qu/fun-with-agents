@@ -425,7 +425,7 @@ the agent uses one.
 | D57 | The web UI has its own small design system: tokens and components in plain TypeScript and DOM, no UI framework, shown in Storybook's HTML renderer. | A UI framework is a non-goal (section 1); tokens give both themes and contrast from one place, and Storybook documents the components without becoming a dependency of the UI. |
 | D58 | The user's terminals (32.5) run the session's sandbox shell in the main agent's working tree, as a program of the root role with no tools, under the program limits. Their commands and outcomes are kept in a log of their own, as the user's, and are never in a model's context. | The owner's request (2026-12-03): the coding environment must be usable, not crippled. Running in the realm keeps every boundary: no shell on the host, no network, the same protected paths. Keeping the runs out of the context keeps the agent's input to what the user sends it, and the agent can neither read nor drive a terminal. |
 | D59 | The web client is one workbench (32.1): the chat stays in the centre, with side bars, centre tabs, a bottom panel and a status bar docked around it. The agent's runs and the user's shells are two tab groups of one panel under the centre, and each run links to its tool call and back. Labels are one to three words; help is in tooltips. | The owner's request (2026-12-04): less text, a layout that is not splayed across pages, and terminals that fit the work. Coding agents and IDEs keep the conversation or editor in view and dock tool windows around it, so a run, a diff or a shell never hides the chat. |
-| D61 | A plan is a workflow that grows (20.8). The lead writes its plan as a graph of tasks with one `plan` tool; the tasks it keeps are its own, and each task it delegates names a catalogue role and is a node of one workflow, handed on once the own tasks it waits for are done. A plan written again may add tasks and change those not yet begun, never those handed on or done. Which role does a task is the lead's choice, task by task. | The owner's request (2026-12-05): break a problem into a graph that changes as work is done, run its parts in smaller contexts, and give each part to a weaker, specialised or skilled agent as it needs. A plan that is a workflow keeps D26's checks (a graph that parses, MA14, MA15) on every version, and keeps one record of what ran. D46, MA15 and MA16 stand: no router picks a model, a failure is not retried on a stronger one, and the role is named in the brief. `spawn_workflow` stays as it is (D26) for a graph fixed in advance. |
+| D61 | A plan is a workflow that grows (20.8). The lead writes its plan as a graph of tasks with one `plan` tool; the tasks it keeps are its own, and each task it delegates names a catalogue role and is a node of one workflow, handed on once the own tasks it waits for are done. A plan written again may add tasks and change those not yet begun, never those handed on or done, save that a task handed on may be cancelled while it runs. Which role does a task is the lead's choice, task by task. | The owner's request (2026-12-05): break a problem into a graph that changes as work is done, run its parts in smaller contexts, and give each part to a weaker, specialised or skilled agent as it needs. A plan that is a workflow keeps D26's checks (a graph that parses, MA14, MA15) on every version, and keeps one record of what ran. D46, MA15 and MA16 stand: no router picks a model, a failure is not retried on a stronger one, and the role is named in the brief. `spawn_workflow` stays as it is (D26) for a graph fixed in advance. |
 | D60 | A server can keep a directory of sessions (32.6): each served under its name and opened when first asked for, a home that lists them, and named sandboxes offered as workspaces that sessions share. Pins are the user's, kept in a file beside the sessions. | The owner's request (2026-12-04): see past sessions, pin them, and work in shared trees. A session's directory and a named sandbox already exist (28, 30.6), so the server adds places and a list, not a new kind of session. Keeping pins with the sessions makes every page of a directory agree, and the token is read before a session opens, so a page without it cannot make the server open one. |
 
 ## 5. Architecture
@@ -2223,6 +2223,14 @@ calls `plan` with the whole plan each time; the tool replaces the plan it had.
   handed on and every own task done as it was, may raise its budget but not lower it,
   and keeps its concurrency once a task has been handed on. A plan that fails a check
   is not changed, and the tool says why.
+- **Cancelling.** A delegated task that has been handed on and has not ended can be
+  stopped: the lead writes the plan with that task's status `Cancelled`. It stays in
+  the plan, cancelled for good, and no task still to come may wait for it, so the lead
+  makes those wait for the task that replaces it. A task not yet handed on is taken
+  out instead. The workflow stops the task's run (`PlanCancel` mail, the workflow's
+  `CancelNodes` message), skips the tasks handed on that wait for it, and reports it
+  `Cancelled`. A run stopped this way counts its whole share as used, since what it
+  used is never reported (9.1).
 - **Handing on.** A delegated task is handed on once every own task it comes after is
   done. The first ones start the plan's workflow, a child of the lead with the role
   `plan`; later ones grow it (`PlanGrow` mail, the workflow's `Grown` message), which
@@ -2236,7 +2244,7 @@ calls `plan` with the whole plan each time; the tool replaces the plan it had.
     with the growth.
 - **Budget.** Each task's share (its brief's budget, times its retries plus one) is set
   aside from the lead's budget when it is handed on, and released when its report
-  comes, with what it used counted as spent. The plan's budget bounds what its tasks
+  comes, with what every attempt used counted as spent. The plan's budget bounds what its tasks
   may be given in all.
 - **Waiting.** A report opens a turn when the lead has stopped. `wait` on the plan's
   workflow ends when no task handed on is still running, and `wait` for any child ends

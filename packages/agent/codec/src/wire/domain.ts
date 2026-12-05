@@ -590,7 +590,7 @@ const planTask: Codec<PlanTask> = fields<PlanTask>({
   after: list(nodeId),
   work: tagged<PlanWork, 'kind'>('kind', {
     Own: { status: oneOf(['Pending', 'InProgress', 'Done']) },
-    Delegated: { brief, base: tagged<PlanBase, 'kind'>('kind', { Planner: {}, Task: { task: nodeId } }), retries: count },
+    Delegated: { brief, base: tagged<PlanBase, 'kind'>('kind', { Planner: {}, Task: { task: nodeId } }), retries: count, cancelled: withDefault(boolean, false) },
   }),
 });
 
@@ -938,6 +938,7 @@ export const mailBody: Codec<MailBody> = tagged<MailBody, 'kind'>('kind', {
   Input: { input: taskInput },
   WorkflowResult: { result: workflowResult },
   PlanGrow: { workflow },
+  PlanCancel: { tasks: list(nodeId) },
   PlanTask: { workflow: actorId, report: planTaskReport },
 });
 
@@ -1528,7 +1529,7 @@ const nodeState: Codec<NodeState> = tagged<NodeState, 'kind'>('kind', {
   Cancelled: {},
 });
 
-const nodeProgress: Codec<NodeProgress> = fields<NodeProgress>({ id: nodeId, state: nodeState, attempts: integer });
+const nodeProgress: Codec<NodeProgress> = fields<NodeProgress>({ id: nodeId, state: nodeState, attempts: integer, tokens: withDefault(integer, 0), spend: withDefault(integer, 0) });
 
 export const workflowState: Codec<WorkflowState> = fields<WorkflowState>({
   seq: eventSeq,
@@ -1546,7 +1547,7 @@ export const workflowEvent: Codec<WorkflowEvent> = tagged<WorkflowEvent, 'kind'>
   node_succeeded: { ...base, node: nodeId, output: payload, layer: layerId, provenance, tokens: integer, spend: integer },
   node_failed: { ...base, node: nodeId, reason: string, final: boolean, tokens: integer, spend: integer },
   node_skipped: { ...base, node: nodeId },
-  node_cancelled: { ...base, node: nodeId },
+  node_cancelled: { ...base, node: nodeId, tokens: withDefault(integer, 0), spend: withDefault(integer, 0) },
   workflow_finished: { ...base, succeeded: boolean },
   workflow_grown: { ...base, workflow },
 });
@@ -1557,5 +1558,6 @@ export const workflowMessage: Codec<WorkflowMessage> = tagged<WorkflowMessage, '
   LayerForked: { at: millis, effect: effectId, reply: fsReply },
   CancelRequested: { at: millis, by: actorId },
   Grown: { at: millis, workflow },
+  CancelNodes: { at: millis, nodes: list(nodeId) },
   EffectFailed: { at: millis, effect: effectId, failure: effectFailure },
 });

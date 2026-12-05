@@ -525,6 +525,7 @@ export class Session {
       else if (mail.kind === 'TaskResult') message = { kind: 'NodeReported', at, from, result: this.checked(from, mail.result) };
       // Only the planner grows its plan's workflow (20.8).
       else if (mail.kind === 'PlanGrow' && from === workflow.parameters.spawner) message = { kind: 'Grown', at, workflow: mail.workflow };
+      else if (mail.kind === 'PlanCancel' && from === workflow.parameters.spawner) message = { kind: 'CancelNodes', at, nodes: mail.tasks };
       else throw new Error(`a workflow cannot be sent ${mail.kind}: nodes exchange data only along declared edges (MA8)`);
       store.transaction(() => {
         workflow.runner.post(message);
