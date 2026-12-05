@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
+import { engine } from './engine.ts';
 import { observer } from '@fwa/runtime';
 import { nodeHost, stderrTelemetry } from '@fwa/host-node';
 import { ENTRIES, startBrowserHost } from '../src/node/index.ts';
@@ -26,7 +26,7 @@ test('section 11 on the browser: served from an origin other than the one the co
     commit: nodeHost().commit,
     log: observer(stderrTelemetry((line) => process.stderr.write(line), false), 'server', Date.now),
   });
-  const browser = await chromium.launch();
+  const browser = await engine.launch();
   try {
     const page = await browser.newPage();
     await page.goto(`${origin(served)}/`);

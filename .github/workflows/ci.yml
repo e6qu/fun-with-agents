@@ -124,6 +124,29 @@ jobs:
         run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
       - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test:browser
 
+  # The same browser tests in the two other engines: Firefox, and WebKit, the
+  # engine of Safari (M1). Each is the build the pinned Playwright is made for,
+  # on Linux; Safari itself runs only on Apple's systems.
+  browser-engines:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [firefox, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install the ${{ matrix.engine }} that the pinned Playwright runs, and the system libraries it needs
+        run: pnpm --filter @fwa/host-browser exec playwright install --with-deps ${{ matrix.engine }}
+      - name: Fetch the wheels the Python tests install
+        run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
+      - run: FWA_BROWSER=${{ matrix.engine }} FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test:browser
+
   # Accessibility (design 32.2): axe-core, pinned in the lockfile, on every view
   # of the web client and every story of the design system, in the light and
   # the dark scheme, and the keyboard paths through each pattern, in the same

@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
-import { chromium } from 'playwright';
+import { engine } from './engine.ts';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { nodeHost } from '@fwa/host-node';
 import { buildStaticDemo } from '../src/node/static-build.ts';
@@ -77,7 +77,7 @@ export async function serveDemo(): Promise<ServedDemo> {
       server.listen(port, '127.0.0.1', resolve);
     });
     closing.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-    const browser: Browser = await chromium.launch();
+    const browser: Browser = await engine.launch();
     closing.push(() => browser.close());
     const context = await browser.newContext();
     // Nothing leaves this machine but what a test routes itself.

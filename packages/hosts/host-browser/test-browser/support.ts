@@ -8,7 +8,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+import { engine } from './engine.ts';
 import type { Browser, BrowserContext, Page, Worker } from 'playwright';
 import { DEFAULT_EXAMPLE, exampleConfig, sectionsOf } from '@fwa/evals';
 import { RELAY_SECTIONS, observer } from '@fwa/runtime';
@@ -141,7 +141,7 @@ export async function startHost(options: HostOptions): Promise<Host> {
       });
       closing.push(() => relaying.close());
     }
-    const browser: Browser = await chromium.launch();
+    const browser: Browser = await engine.launch();
     closing.push(() => browser.close());
     const context = await browser.newContext();
     const console: string[] = [];

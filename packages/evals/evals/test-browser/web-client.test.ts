@@ -11,7 +11,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
+import { engine } from './engine.ts';
 import type { Page, WebSocketRoute } from 'playwright';
 import { hashBytes, none } from '@fwa/core';
 import type { ImageRef } from '@fwa/core';
@@ -90,7 +90,7 @@ test('5.1, 21.4, 32.4, 32.5, UI3: the web client shows the runs in the panel and
     reply(say('Again.')),
   ]);
   const served = await serve('web-client', scripted.provider);
-  const browser = await chromium.launch();
+  const browser = await engine.launch();
   try {
     const sent = await fetch(`${served.base}/v3/messages`, {
       method: 'POST',
@@ -226,7 +226,7 @@ function workbenchProvider(): ModelProvider {
 
 test('32.3: the centre\'s tabs open a diff and a view beside the chat, each with an address, and close with Alt+W; the usage popover and the hover card show what the session spent and who an agent is', async () => {
   const served = await serve('web-workbench', workbenchProvider());
-  const browser = await chromium.launch();
+  const browser = await engine.launch();
   try {
     const sent = await fetch(`${served.base}/v3/messages`, {
       method: 'POST',
@@ -365,7 +365,7 @@ test('PJ3, 21.4: the web client attaches images by the file picker and by paste,
     },
   };
   const served = await serve('web-client-images', provider);
-  const browser = await chromium.launch();
+  const browser = await engine.launch();
   try {
     const page = await browser.newPage();
     const problems: string[] = [];
@@ -520,7 +520,7 @@ const FILE_META = '.centre-panel:not([hidden]) .view-meta';
 test('21.4, A4: the web client says what failed and recovers: an unreachable server, a refused token, a tree that cannot be read, a file read while the tree is read afresh, a graph that stopped, an abort while connecting, events out of order (third review, B1 to B3, B5, B6, G2)', async () => {
   const scripted = scriptedProvider('anthropic', [reply(call('c1', 'shell', { command: 'mkdir -p src && printf "alpha\\n" > src/a.txt' })), reply(say('Done.'))]);
   const served = await serve('web-client-failures', scripted.provider);
-  const browser = await chromium.launch();
+  const browser = await engine.launch();
   try {
     const sent = await fetch(`${served.base}/v3/messages`, {
       method: 'POST',
@@ -668,7 +668,7 @@ test('32.4, UI3: an empty conversation says so; the agent\'s Markdown is drawn a
   // One reply only: the second message finds the script at its end, and the provider fails it.
   const scripted = scriptedProvider('anthropic', [reply(say(PROSE))]);
   const served = await serve('web-prose', scripted.provider);
-  const browser = await chromium.launch();
+  const browser = await engine.launch();
   try {
     const page = await browser.newPage();
     const problems: string[] = [];

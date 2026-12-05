@@ -253,8 +253,10 @@ ANTHROPIC_API_KEY=... python3 packages/hosts/host-wasmtime/host/host.py session 
 
 https://e6qu.github.io/fun-with-agents/demo/ runs the browser host from static files.
 
-- **Demo agent.** A fixed script, not a model, with no key and no network: it writes `hello.py`,
-  runs it with Python and the shell, edits it and shows the diff.
+- **Demo agent.** A fixed script, not a model, with no key and no network: it writes `hello.py`
+  and runs it, then works through a plan. A reader subagent reads the program, the agent edits it
+  itself, and a reviewer subagent checks the change; the Review side bar's Plan shows the graph.
+  It runs the program again with the shell beside it and shows the diff.
 - **Your own key.** Claude or OpenAI through their official SDKs; the key goes to
   `api.anthropic.com` or `api.openai.com` only. It is held in memory, or in the origin private file
   system if "remember on this device" is ticked. Any script the page runs can read it: use a key
