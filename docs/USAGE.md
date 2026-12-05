@@ -35,7 +35,7 @@ In `chat`:
 | `/interrupt <text>` | Steers it, and skips the tool calls the turn has not run yet |
 | `/later <text>` | Waits for the turn to end, then starts the next |
 | `/stop` | Stops the turn |
-| `/model <name>` | Switches to another model the configuration names, between turns |
+| `/model <name>` | Switches to another model the configuration names, of any provider the role may reach, between turns. `/model <provider>/<name>` when two providers have the name |
 | `/usage` | Tokens and cost so far; `chat` also writes them after each turn |
 | Ctrl-C | Stops the turn; a second ends the process. At the prompt, ends the chat |
 

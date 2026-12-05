@@ -367,7 +367,8 @@ export class PiRpc {
     // Waited for from before the switch is asked for: the summary can end before the answer is read.
     const switched = summarizes ? new Promise<void>((resolve) => this.switched.push(resolve)) : Promise.resolve();
     try {
-      const answer = await this.ask((id) => ({ kind: 'ChangeModel', id, model: model.model }));
+      // Named as provider/model: pi names a model with its provider, and a bare name could be another provider's too.
+      const answer = await this.ask((id) => ({ kind: 'ChangeModel', id, model: `${model.provider}/${model.model}` }));
       if (answer.kind !== 'ModelChanging') throw new Error(`ChangeModel was answered ${answer.kind}`);
       await switched;
       return piModel(answer.model);
@@ -464,13 +465,18 @@ export class PiRpc {
         const modelId = textField(command, 'modelId');
         const choices = await this.models();
         const chosen = choices.choices.find((choice) => choice.provider === provider && choice.model === modelId);
-        if (chosen === undefined) refuse(`the configuration names no model "${modelId}" for provider ${provider}; get_available_models lists those it names`);
+        if (chosen === undefined) {
+          // The choices do not change while the session is open, so the session refuses it too, and says why:
+          // no role names the model, or the main agent's role may not reach its provider.
+          await this.ask((id) => ({ kind: 'ChangeModel', id, model: `${provider}/${modelId}` }));
+          refuse(`the configuration offers no model "${modelId}" for provider ${provider}; get_available_models lists those it offers`);
+        }
         return this.changeModel(chosen);
       }
       case 'cycle_model': {
         const choices = await this.models();
         if (choices.choices.length < 2) return null;
-        const at = choices.choices.findIndex((choice) => choice.model === choices.current.model);
+        const at = choices.choices.findIndex((choice) => choice.provider === choices.current.provider && choice.model === choices.current.model);
         const next = choices.choices[(at + 1) % choices.choices.length];
         if (next === undefined) return null;
         const model = await this.changeModel(next);

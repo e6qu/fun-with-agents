@@ -444,8 +444,10 @@ export const commandSent: Codec<CommandSent> = fields<CommandSent>({ name: strin
 
 /**
  * The model the main agent works with, and the models it may be switched to:
- * those the configuration's roles name, for the same provider. A switch
- * changes the model and nothing else: not the role, its grants or its sandbox.
+ * those the configuration's roles name, of any provider the main agent's role
+ * may reach. `ChangeModel` names one by its model name, or as `provider/model`
+ * when two providers have a model of that name. A switch changes the model and
+ * its provider and nothing else: not the role, its grants or its sandbox.
  */
 export interface ModelChoices {
   readonly current: ModelRef;
@@ -600,8 +602,9 @@ export type ChannelCall =
   | { readonly kind: 'Signals'; readonly id: number; readonly query: SignalQuery }
   | { readonly kind: 'Models'; readonly id: number }
   /**
-   * Switches the main agent to `model`, one of the `Models` choices, by name.
-   * The switch waits for the running turn to end, and is an event in the log.
+   * Switches the main agent to `model`, one of the `Models` choices, by its
+   * model name or as `provider/model`. It is refused while a turn runs, and
+   * is an event in the log.
    */
   | { readonly kind: 'ChangeModel'; readonly id: number; readonly model: string }
   /** What one agent or workflow is (32.3). */
