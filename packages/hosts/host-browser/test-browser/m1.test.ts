@@ -86,7 +86,7 @@ test('M1 on the browser: the agent answers questions about its own build from /s
   assert.equal(summary.identity.name, 'fun-with-agents');
   assert.equal(summary.identity.host, 'browser');
   // P7: the manifest lists what this host can run, and the realm's Worker runs the WASI tools too (D5).
-  assert.deepEqual(summary.executors.map((executor) => executor.name), ['quickjs', 'pyodide', 'awk', 'sqlite3']);
+  assert.deepEqual(summary.executors.map((executor) => executor.name), ['quickjs', 'pyodide', 'awk', 'diff', 'sqlite3']);
   assert.ok(summary.tools.includes('read_file'));
   assert.equal(summary.full, '/self/manifest.json');
   assert.match(results[1] ?? '', /"name": "fun-with-agents"/);

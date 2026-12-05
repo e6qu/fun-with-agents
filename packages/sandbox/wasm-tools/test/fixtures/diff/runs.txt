@@ -1,0 +1,34 @@
+identical unified -u a b
+identical normal a b
+identical missing -u a nope
+identical missing-as-empty -uN a nope
+add-end unified -u a b
+add-end normal a b
+delete-start unified -u a b
+delete-start normal a b
+change-start unified -u a b
+change-end unified -u a b
+change-middle unified -u a b
+change-middle context-1 -U 1 a b
+change-middle context-0 -U0 a b
+change-middle normal a b
+change-middle brief -q a b
+moved unified -u a b
+moved normal a b
+no-newline-a unified -u a b
+no-newline-a normal a b
+no-newline-b unified -u a b
+no-newline-both unified -u a b
+no-newline-context unified -u a b
+empty-a unified -u a b
+empty-a normal a b
+empty-b unified -u a b
+binary default a b
+binary unified -u a b
+binary brief -q a b
+tree top-level a b
+tree recursive -ru a b
+tree recursive-normal -r a b
+tree recursive-brief -rq a b
+tree recursive-new-file -ruN a b
+tree file-and-directory -u a/common.txt b

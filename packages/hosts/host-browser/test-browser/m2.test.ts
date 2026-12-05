@@ -95,7 +95,7 @@ test("D5 on the browser: awk and sqlite3 run in the realm's Worker, directly and
   assert.equal((await toolResults(page, first + 2))[1], 'Ok: stdout:\n8 4\n');
   assert.equal((await toolResults(page, first + 4))[3], 'Ok: stdout:\ntop north\n');
   // P7: a command this host does not have is refused by name, with the ones it has.
-  assert.match((await toolResults(page, first + 5))[4] ?? '', /cc.*awk, sqlite3/s);
+  assert.match((await toolResults(page, first + 5))[4] ?? '', /cc.*awk, diff, sqlite3/s);
 });
 
 test("30.3 on the browser: typecheck runs the compiler in the realm's Worker, with its library files, and returns the diagnostics as data", { timeout: 240_000 }, async () => {

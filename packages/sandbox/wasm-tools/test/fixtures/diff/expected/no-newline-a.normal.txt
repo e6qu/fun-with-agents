@@ -1,0 +1,6 @@
+3c3
+< 3
+\ No newline at end of file
+---
+> 3
+[exit 1]
