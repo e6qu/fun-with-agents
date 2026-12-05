@@ -9,7 +9,7 @@ import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { startAgent } from '../agent.ts';
 import { workerScope } from '../worker-api.ts';
-import { DEMO_BOOT, DEMO_KEY_NAMES, WORKSPACE_ID_PARAMETER, vendorIn } from './boot.ts';
+import { DEMO_BOOT, DEMO_KEY_NAMES, WORKSPACE_ID_PARAMETER, logDirectoryIn, vendorIn } from './boot.ts';
 import { withWorkspaceId } from './workspace-id.ts';
 
 const address = new URL(workerScope().location.href);
@@ -20,6 +20,7 @@ if (workspace !== null && vendor !== 'claude') throw new Error('a workspace ID g
 startAgent({
   providers: [anthropicProvider(), openaiProvider()],
   boot: DEMO_BOOT[vendor],
+  logDirectory: logDirectoryIn(address.search),
   configure: (config) => (workspace === null ? config : withWorkspaceId(config, DEMO_KEY_NAMES.claude, workspace)),
   opened: () => undefined,
 });

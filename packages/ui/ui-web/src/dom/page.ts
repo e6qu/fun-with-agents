@@ -41,6 +41,8 @@ import { AgentCache, conversationName, message, need, stateKind } from './views/
 import type { ViewContext } from './views/context.ts';
 
 export { message, need };
+export { SessionsView } from './sessions.ts';
+export type { HomeApi } from './sessions.ts';
 
 const RETRY_MS = 1000;
 const RECONNECTING = 'Reconnecting…';
@@ -366,7 +368,7 @@ export class Page {
         break;
       case 'sessions':
         // A phone has no side bar beside the conversation: its sessions are the home page's.
-        if (window.matchMedia(PHONE).matches) location.assign('/');
+        if (window.matchMedia(PHONE).matches && this.sessions !== undefined) location.assign(this.sessions.homeAddress);
         else this.toggleLeft('sessions', true);
         break;
       case 'right':

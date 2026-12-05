@@ -44,5 +44,19 @@ export interface DemoSettings {
 
 export const demoSettings: Codec<DemoSettings> = fields<DemoSettings>({ storedWorkspaceBytes: integer });
 
+/** The parameter of an agent's address that names its session's log directory, when the session is not the first. */
+export const LOG_PARAMETER = 'log';
+
+/** A session's log directory: `fwa-agent` for the first, and `fwa-agent-<name>` for each other. */
+const LOG_DIRECTORY = /^fwa-agent(-[A-Za-z0-9][A-Za-z0-9_-]{0,63})?$/;
+
+/** The log directory an agent's address names, checked, or the first session's: no address can name a directory but a session's. */
+export function logDirectoryIn(search: string): string {
+  const named = new URLSearchParams(search).get(LOG_PARAMETER);
+  if (named === null) return 'fwa-agent';
+  if (!LOG_DIRECTORY.test(named)) throw new Error(`"${named}" is not the log directory of a demo session`);
+  return named;
+}
+
 /** The parameter of the key agent's address that holds the workspace ID given with a Claude key, when one was. */
 export const WORKSPACE_ID_PARAMETER = 'workspace';

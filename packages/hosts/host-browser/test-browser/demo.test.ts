@@ -238,9 +238,11 @@ test('24.4 on the demo: a key given for the session goes from the browser to the
   const kept = await stored(demo.context, demo.origin, KEY);
   assert.ok(kept.files.some((file) => file.startsWith('/fwa-agent/')), 'the agent kept its log in the origin');
   assert.deepEqual(kept.holding, [], 'nothing the origin keeps holds the key');
-  // Beside the log, the demo keeps the session's record and its workspace, and nothing else.
-  const [record, workspace, ...rest] = kept.other;
-  assert.deepEqual([workspace, rest], ['indexedDB fwa-demo', []], JSON.stringify(kept.other));
+  // Beside the log, the demo keeps the list of sessions, the session's record and its workspace, and nothing else.
+  const local = kept.other.filter((entry) => entry.startsWith('localStorage '));
+  assert.deepEqual(kept.other.filter((entry) => !local.includes(entry)), ['indexedDB fwa-demo'], JSON.stringify(kept.other));
+  assert.deepEqual(local.map((entry) => entry.slice(0, entry.indexOf('='))).sort(), ['localStorage fwa-demo.home', 'localStorage fwa-demo.session'], JSON.stringify(kept.other));
+  const record = local.find((entry) => entry.startsWith('localStorage fwa-demo.session='));
   assert.match(record ?? '', /^localStorage fwa-demo\.session=\{.*"agent":"claude"/);
   assert.match(record ?? '', /"workspace":\{"kind":"Stored"\}/);
   // The next visit cannot continue the session without the key, and asks for it again.
@@ -327,7 +329,7 @@ test('24.4, 32.4: "Clear data" removes the session, the remembered key and its w
   // The dialog says what goes, and Cancel keeps it all.
   await page.click('#demo-clear');
   const dialog = page.locator('dialog.fwa-dialog');
-  assert.match(await dialog.innerText(), /Deletes the session, saved key and settings/);
+  assert.match(await dialog.innerText(), /Deletes every session, saved key and setting/);
   await dialog.locator('button[data-value="cancel"]').click();
   assert.equal(await page.isVisible('#app'), true, 'the session goes on');
   await clearStored(page);

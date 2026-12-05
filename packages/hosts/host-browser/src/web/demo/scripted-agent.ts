@@ -8,7 +8,8 @@ import { scriptedProvider } from '@fwa/evals';
 import type { ModelRequest } from '@fwa/core';
 import type { ModelProvider } from '@fwa/ports';
 import { startAgent } from '../agent.ts';
-import { DEMO_BOOT } from './boot.ts';
+import { DEMO_BOOT, logDirectoryIn } from './boot.ts';
+import { workerScope } from '../worker-api.ts';
 import { demoScript } from './script.ts';
 
 /** The request from the visitor's last message on, and which of their messages that is. */
@@ -32,4 +33,4 @@ const provider: ModelProvider = {
   },
 };
 
-startAgent({ providers: [provider], boot: DEMO_BOOT.scripted, configure: (config) => config, opened: () => undefined });
+startAgent({ providers: [provider], boot: DEMO_BOOT.scripted, logDirectory: logDirectoryIn(new URL(workerScope().location.href).search), configure: (config) => config, opened: () => undefined });

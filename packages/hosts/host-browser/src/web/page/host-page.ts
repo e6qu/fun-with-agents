@@ -17,6 +17,7 @@
 import type { Option } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { Page, message, need, showScreen } from '@fwa/ui-web/page';
+import type { HomeApi } from '@fwa/ui-web/page';
 import { PATHS, fromAgent, readWorkspaceSave, toAgent } from '../../messages/messages.ts';
 import type { SecretKeeping, ToAgent, WorkspaceSaved } from '../../messages/messages.ts';
 import { PortApi } from './client-port.ts';
@@ -89,6 +90,10 @@ export interface HostPageOptions {
   readonly opened: () => void;
   /** A first message the empty session offers as a button (the demo's); none when absent. */
   readonly suggestion?: string;
+  /** The sessions this page's session is one of (the demo's), shown in the Sessions side bar; none when absent. */
+  readonly home?: HomeApi;
+  /** Told each message the visitor sent that the agent accepted. */
+  readonly sent?: (text: string) => void;
 }
 
 export interface HostPage {
@@ -115,7 +120,7 @@ export function startHostPage(options: HostPageOptions): HostPage {
     worker?.postMessage(toAgent.encode(to), transfer);
   }
 
-  const api = new PortApi((id, call) => tell({ kind: 'Call', id, call }));
+  const api = new PortApi((id, call) => tell({ kind: 'Call', id, call }), options.sent);
 
   /**
    * What the frame is handed with its port: nothing more, or, in an opaque
@@ -197,7 +202,7 @@ export function startHostPage(options: HostPageOptions): HostPage {
     // After the agent was started again the views are already there, and follow again by themselves (A4).
     if (shown !== undefined) return;
     const info = await api.session();
-    shown = new Page(api, info, options.suggestion === undefined ? {} : { suggestion: options.suggestion });
+    shown = new Page(api, info, { ...(options.suggestion === undefined ? {} : { suggestion: options.suggestion }), ...(options.home === undefined ? {} : { home: options.home }) });
     shown.start();
   }
 

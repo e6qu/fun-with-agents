@@ -4579,6 +4579,17 @@ Deno launcher grants one session directory.
   as the current page. A new session or workspace is named in a dialog; Enter in the
   name does what Create does. On a phone, Sessions in Jump to goes to the home page.
   Each pin is a toggle button with `aria-pressed`, and what it did is said politely.
+- **The demo.** The demo keeps many sessions in the browser, each with its own log
+  directory in the origin private file system (`fwa-agent` for the first, called
+  `main`, and `fwa-agent-<name>` for each other) and its own record of the stored
+  workspace. It has no workspaces: a sandbox that sessions share is not built in the
+  browser (28.9), so the list says so and a pin can only be put on a session. The page
+  answers the same home protocol itself, from a list kept in `localStorage`, and the
+  Sessions side bar is the same. `?session=<name>` opens a session, a visit without
+  it opens the one opened last, and `?sessions` shows the list alone, as on a phone. A
+  new session is listed empty, and the chooser starts it as it starts the first. A
+  session that cannot be resumed is removed whole and taken off the list. "Clear data"
+  removes every session.
 - **Not built.** Renaming, deleting or forking a session from the page
-  (`fwa sessions fork` does the last), a session's own title, and the demo's sessions.
+  (`fwa sessions fork` does the last), and a session's own title.
 

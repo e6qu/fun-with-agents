@@ -94,7 +94,7 @@ for (const [scheme, width] of [['light', 1280], ['dark', 320]] as const) {
     await page.keyboard.press('Enter');
     const dialog = page.locator('dialog.fwa-dialog');
     await dialog.waitFor();
-    assert.match(await dialog.innerText(), /Clear stored data\?[\s\S]*Deletes the session, saved key and settings\./);
+    assert.match(await dialog.innerText(), /Clear stored data\?[\s\S]*Deletes every session, saved key and setting\./);
     assert.deepEqual(await focused(page), { id: '', tag: 'button', text: 'Cancel', shown: true });
     // The dialog fades in; its colours are checked once it has. Part way in, its text is fainter than it is shown to be read.
     await page.waitForFunction(() => (globalThis as unknown as InPage).document.querySelector('dialog[open]')?.getAnimations().every((animation) => animation.playState === 'finished') === true, undefined, { timeout: 30_000 });
@@ -208,3 +208,34 @@ test('32.2: the demo is chosen and started with the keyboard alone, with the foc
   assert.deepEqual(demo.problems, []);
   await page.close();
 });
+
+for (const [scheme, width] of [['light', 1280], ['dark', 390]] as const) {
+  test(`32.6, 32.2 on the demo: the list of sessions (\`?sessions\`) has no WCAG 2.2 AA violation in the ${scheme} theme at ${width} pixels, and the keyboard reaches each session, its pin, and the way back`, { timeout: 300_000 }, async () => {
+    const page = await demo.open({ colorScheme: scheme, width });
+    await clearIfStored(page);
+    await page.click('#gate button[type="submit"]');
+    await demoShown(page, demo.console);
+    await page.goto(`${demo.url}?sessions`);
+    await page.waitForSelector('#gate .session-row[data-session="main"]', { timeout: 60_000 });
+    const found = await violations(page);
+    assert.deepEqual(found, [], describe(found));
+    const stops: string[] = [];
+    await page.focus('#sessions-new');
+    for (let step = 0; step < 5; step += 1) {
+      await page.keyboard.press('Tab');
+      const now = await focused(page);
+      assert.equal(now.shown, true, `the focus is shown on ${JSON.stringify(now)}`);
+      stops.push(now.id !== '' ? `#${now.id}` : `${now.tag}:${now.text}`);
+    }
+    // The session's row reads its name, then when it was last at work.
+    assert.deepEqual(stops.map((stop) => (stop.startsWith('button:main') ? 'button:main' : stop)), ['#sessions-refresh', 'button:main', 'button:Pin main', 'a:Back to the demo', '#demo-clear'], stops.join(', '));
+    const overflow = await page.evaluate<number>('document.documentElement.scrollWidth - document.documentElement.clientWidth');
+    assert.equal(overflow, 0, 'the page does not scroll sideways');
+    // Clear data, under the list, leaves the demo's chooser with nothing stored.
+    await page.click('#demo-clear');
+    await page.click('dialog.fwa-dialog button[data-value="clear"]');
+    await page.locator('#demo-notice', { hasText: 'Stored data cleared' }).waitFor({ timeout: 60_000 });
+    assert.deepEqual(demo.problems, []);
+    await page.close();
+  });
+}

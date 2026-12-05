@@ -251,7 +251,10 @@ https://e6qu.github.io/fun-with-agents/demo/ runs the browser host from static f
   (https://platform.claude.com/settings/workspaces) is sent as the `anthropic-workspace-id` header.
 - A reload continues the session, asking for the key again unless it is remembered. Past the stored
   workspace's size limit the page says so and goes on in memory until the next reload. "Clear stored
-  data", top right, deletes the session, keys and settings after asking.
+  data", top right, deletes every session, keys and settings after asking.
+- **Sessions.** The Sessions side bar (Alt+3) lists the sessions kept in this browser, pins them and
+  makes a new one, each with a workspace of its own. `?session=<name>` opens one, and `?sessions`
+  lists them. Shared workspaces need `fwa serve --sessions --sandboxes`.
 - Static hosting cannot send headers, so the sandbox is an opaque frame on the same site, not a
   second origin, the page stores the workspace, and the policy is a `<meta>` tag, which cannot stop
   other sites from framing the page.
