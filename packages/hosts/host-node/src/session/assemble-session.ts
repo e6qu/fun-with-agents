@@ -95,6 +95,7 @@ const EXEC_TOOLS = [
   'git_push',
   'spawn',
   'spawn_workflow',
+  'plan',
   'send',
   'wait',
   'cancel',

@@ -6,8 +6,9 @@ import { collapsibleSection, el, iconButton, keepFocus, openDialog, sideBar } fr
 import type { DiffLine } from '@fwa/design';
 import { parseUnified, turnsChanges } from '../pure/unified.ts';
 import type { UnifiedFile } from '../pure/unified.ts';
+import { planRows } from '../pure/view.ts';
 import type { ConversationView } from '../pure/view.ts';
-import { planList } from './chat.ts';
+import { planGraph, planList } from './chat.ts';
 import { message, need } from './views/context.ts';
 import type { ViewContext } from './views/context.ts';
 
@@ -157,6 +158,14 @@ export class Review {
 
   /** The plan, as the conversation folds. */
   update(view: ConversationView): void {
+    // A plan, once written, is the agent's plan; an agent without one may keep a list.
+    if (view.plan !== undefined) {
+      const rows = planRows(view.plan);
+      const done = rows.filter((row) => row.standing === 'Done' || row.standing === 'Succeeded').length;
+      this.plan.setMeta(`${done}/${rows.length}`);
+      keepFocus(this.plan.body, () => this.plan.body.replaceChildren(planGraph(rows)));
+      return;
+    }
     const done = view.todo.filter((item) => item.status === 'Done').length;
     this.plan.setMeta(view.todo.length === 0 ? '' : `${done}/${view.todo.length}`);
     keepFocus(this.plan.body, () => this.plan.body.replaceChildren(view.todo.length === 0 ? el('p', { class: 'fwa-side-empty' }, 'No plan') : planList(view.todo)));

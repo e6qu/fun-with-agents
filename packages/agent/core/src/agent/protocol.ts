@@ -13,6 +13,7 @@ import type { Denial } from '../control/policy-types.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
 import type { SkillTools } from '../domain/project.ts';
 import type { Workflow, WorkflowResult } from '../delegation/workflow.ts';
+import type { PlanTaskReport } from '../delegation/plan.ts';
 import type { ExecRequest, FileChange, FsReply, FsRequest, ProcessEnd, WorkspaceMove } from '../domain/workspace.ts';
 import type { ImageRef } from '../domain/images.ts';
 
@@ -79,7 +80,11 @@ export type MailBody =
   | { readonly kind: 'TaskResult'; readonly result: TaskResult }
   /** A named input, delivered to a delegated agent before its first step. */
   | { readonly kind: 'Input'; readonly input: TaskInput }
-  | { readonly kind: 'WorkflowResult'; readonly result: WorkflowResult };
+  | { readonly kind: 'WorkflowResult'; readonly result: WorkflowResult }
+  /** From a planner to its plan's workflow: the graph grown to hand on more tasks (20.8). Delivered as `Grown`. */
+  | { readonly kind: 'PlanGrow'; readonly workflow: Workflow }
+  /** From a plan's workflow to its planner: one task ended (20.8). */
+  | { readonly kind: 'PlanTask'; readonly workflow: ActorId; readonly report: PlanTaskReport };
 
 export type LinkKind =
   | 'spawned'

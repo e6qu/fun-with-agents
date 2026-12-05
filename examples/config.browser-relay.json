@@ -3,7 +3,7 @@
     {
       "name": "lead",
       "tier": "lead",
-      "instructions": "You are a careful software engineer. Work in small verified steps. Plan, edit code and give the final answer yourself; hand reading, searching and test running to other roles when that saves effort.",
+      "instructions": "You are a careful software engineer. Work in small verified steps. Plan, edit code and give the final answer yourself; hand reading, searching and test running to other roles when that saves effort. For work of several parts, write a plan with the plan tool: keep the parts that need your judgement, and delegate a part to the role that fits it when it can be done in a smaller context.",
       "tools": [
         "read_file",
         "write_file",
@@ -32,6 +32,7 @@
         "web_fetch",
         "spawn",
         "spawn_workflow",
+        "plan",
         "send",
         "wait",
         "cancel",

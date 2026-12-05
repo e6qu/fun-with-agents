@@ -16,6 +16,7 @@ DESIGN says how each part works.
 | The turn loop: model and tool calls under policy, hooks, run bounds, loop checks, compaction, checkpoints, recovery | Works |
 | Subagents (20.7): briefs, forked layers, narrowed tools, paths and budget, mail; wait, send, cancel, list, diff, merge | Executable acceptance checks run in the sandbox; model-judged ones go to a judge on the lead-tier role, which sees the files the task changed and must give an exact verdict line |
 | Workflows (20) | Works |
+| Plans (20.8, D61): a graph of the lead's own and delegated tasks, run as a workflow that grows as the plan is written again; each task's end reported as it comes; drawn by stage in Review | Works. A task's role is the lead's choice; nothing routes by difficulty |
 | Memory, compaction and handoff (22) | Works |
 | The fact graph (22.7, F7, F8), `facts_index` with the TypeScript compiler in QuickJS or Python's parser in Pyodide | The system graph is answered read-only from the logs; a write naming its predicates is refused |
 | Extensions (A5, D21): MCP over Streamable HTTP through the proxy, skills, Wasm tool plugins, `tool_search` | A skill or plugin needing more than the loading agent's policy is denied, also when written during the session |

@@ -185,6 +185,21 @@ export function optional<T>(inner: Codec<T>): Codec<Option<T>> {
   return codec;
 }
 
+/**
+ * A field that may be missing, read as `fallback` when it is: for a field
+ * added to a shape that is already stored, whose older values meant the
+ * fallback. It is always written.
+ */
+export function withDefault<T>(inner: Codec<T>, fallback: T): Codec<T> {
+  const codec: Codec<T> = {
+    shape: inner.shape,
+    read: (input, path) => (input === undefined || input === null ? ok(fallback) : inner.read(input, path)),
+    encode: (value) => inner.encode(value),
+  };
+  optionals.add(codec);
+  return codec;
+}
+
 export type FieldCodecs<T> = { readonly [K in keyof T]-?: Codec<T[K]> };
 
 export type FieldDocs<T> = { readonly [K in keyof T]?: string };

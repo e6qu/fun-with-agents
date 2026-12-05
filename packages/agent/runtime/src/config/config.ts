@@ -956,7 +956,7 @@ function pathCovers(outer: RulePath, inner: RulePath): boolean {
  */
 function checkDelegatedEgress(config: Config): readonly string[] {
   const problems: string[] = [];
-  const spawners = config.roles.filter((role) => role.tools.some((tool) => tool === 'spawn' || tool === 'spawn_workflow'));
+  const spawners = config.roles.filter((role) => role.tools.some((tool) => tool === 'spawn' || tool === 'spawn_workflow' || tool === 'plan'));
   for (const parent of spawners) {
     for (const child of config.roles) {
       if (child.name === parent.name || !child.tools.some((tool) => parent.tools.includes(tool))) continue;

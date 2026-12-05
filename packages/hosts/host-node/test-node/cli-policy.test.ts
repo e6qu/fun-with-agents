@@ -52,7 +52,7 @@ test('Y2, 30.7: `fwa policy` prints every role, every egress rule and every secr
   for (const source of config.value.secrets.names) assert.ok(!ran.stdout.includes(source.variable), `the variable ${source.variable} is not shown`);
   // What a child is given is its role narrowed to its parent's: the reviewer starts with read-only tools.
   assert.match(ran.stdout, /^ {4}"reviewer": tools read_file, list_dir, glob, grep, stat, /m);
-  assert.match(ran.stdout, /^ {2}starts no other agent: it holds neither spawn nor spawn_workflow$/m);
+  assert.match(ran.stdout, /^ {2}starts no other agent: it holds none of spawn, spawn_workflow and plan$/m);
   // 30.1: the project's protected paths, each with what it means; nothing else is protected.
   assert.match(ran.stdout, /^ {2}protected paths of the project \(project\.protectedPaths, relative to \/workspace; nothing else is protected\):$/m);
   assert.match(ran.stdout, /^ {4}"CODEOWNERS": read-only for every role: no tool or program they run may write, rename, remove or chmod it$/m);

@@ -117,6 +117,7 @@ export function invocationAccess(parameters: AgentParameters, invocation: ToolIn
     case 'Todo':
     case 'Spawn':
     case 'SpawnWorkflow':
+    case 'Plan':
     case 'Send':
     case 'Cancel':
       return 'Mutating';
@@ -189,6 +190,7 @@ export function authorize(parameters: AgentParameters, invocation: ToolInvocatio
       case 'Exec':
       case 'Spawn':
       case 'SpawnWorkflow':
+      case 'Plan':
       case 'Send':
       case 'Wait':
       case 'Cancel':
@@ -228,6 +230,7 @@ export function authorize(parameters: AgentParameters, invocation: ToolInvocatio
     case 'ListAgents':
     case 'Spawn':
     case 'SpawnWorkflow':
+    case 'Plan':
     case 'Judge':
       return ok(true);
   }

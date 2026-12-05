@@ -3,7 +3,7 @@
 // brief missing one does not parse.
 
 import { ActorId, Count, MicroUsd, NodeId, RoleName, TokenCount, ToolName, WorkspacePath, describeWorkflowError, err, isNonEmpty, ok, parseWorkflow, textPayload } from '@fwa/core';
-import type { AcceptanceCheck, Boundaries, Brief, BriefContext, NonEmptyArray, Option, Result, SuppliedInput, TypeShape, WorkflowEdge, WorkflowNode } from '@fwa/core';
+import type { AcceptanceCheck, Boundaries, Brief, BriefContext, NonEmptyArray, Option, PlanBase, PlanTask, Result, SuppliedInput, TypeShape, WorkflowEdge, WorkflowNode } from '@fwa/core';
 import { fields, integer, list, nonEmptyList, oneOf, optional, parseJsonSchema, string, tagged } from '@fwa/codec';
 import type { FieldCodecs, FieldDocs } from '@fwa/codec';
 import { coreTool, describe } from '../registry/definition.ts';
@@ -336,9 +336,112 @@ const spawnWorkflow = coreTool<WorkflowInput>(
     const wallMs = Count.parse(input.budget.wall_ms);
     if (!concurrency.ok || !tokens.ok || !spend.ok || !wallMs.ok) return err('concurrency and budget: expected non-negative integers');
     // MA7: a specification that is not a valid graph is a parse error, returned to the agent that wrote it.
-    const workflow = parseWorkflow({ nodes, edges, inputs, results, onFailure: input.on_failure, concurrency: concurrency.value, budget: { tokens: tokens.value, spend: spend.value, wallMs: wallMs.value } });
+    const workflow = parseWorkflow({ nodes, edges, inputs, results, onFailure: input.on_failure, concurrency: concurrency.value, budget: { tokens: tokens.value, spend: spend.value, wallMs: wallMs.value }, plan: false });
     return workflow.ok ? ok({ kind: 'SpawnWorkflow', tool, workflow: workflow.value }) : err(`not a valid workflow: ${describeWorkflowError(workflow.error)}`);
   },
 );
 
-export const delegationTools: readonly CoreTool[] = [spawn, spawnWorkflow, send, wait, cancel, listAgents, diffChild, mergeChild];
+// --- plan (20.8, D61) -------------------------------------------------------------------------------
+
+interface DelegateInput extends SpawnInput {
+  readonly base: Option<string>;
+  readonly retries: Option<number>;
+}
+
+interface PlanTaskInput {
+  readonly id: string;
+  readonly text: string;
+  readonly after: Option<readonly string[]>;
+  readonly status: Option<'Pending' | 'InProgress' | 'Done'>;
+  readonly delegate: Option<DelegateInput>;
+}
+
+interface PlanInput {
+  readonly tasks: NonEmptyArray<PlanTaskInput>;
+  readonly concurrency: Option<number>;
+  readonly budget: Option<{ readonly tokens: number; readonly spend_micro_usd: number; readonly wall_ms: number }>;
+}
+
+const delegateInput = fields<DelegateInput>(
+  { ...briefCodecs, base: optional(string), retries: optional(integer) },
+  {
+    ...briefDocs,
+    base: 'A delegated task this one waits for, whose files it starts from. Omit to start from your files as they are when it is handed on.',
+    retries: 'How many times the identical task may be run again if it fails. 0 when omitted.',
+  },
+);
+
+const planInput = fields<PlanInput>(
+  {
+    tasks: nonEmptyList(
+      fields<PlanTaskInput>(
+        { id: string, text: string, after: optional(list(string)), status: optional(oneOf(['Pending', 'InProgress', 'Done'])), delegate: optional(delegateInput) },
+        {
+          id: 'A name for the task, unique in the plan: lower-case letters, digits and hyphens.',
+          text: 'One line saying what the task is.',
+          after: 'The tasks this one waits for. A delegated task gets the output of each delegated task it waits for as an input named after it.',
+          status: 'For a task of your own: Pending, InProgress or Done. Pending when omitted. Not for a delegated task.',
+          delegate: 'Give the task to a subagent with this brief, instead of doing it yourself.',
+        },
+      ),
+    ),
+    concurrency: optional(integer),
+    budget: optional(fields({ tokens: integer, spend_micro_usd: integer, wall_ms: integer })),
+  },
+  {
+    tasks: 'Every task of the plan, each time: yours and delegated ones.',
+    concurrency: 'How many delegated tasks may run at once. 2 when omitted. It cannot change once a task has been handed on.',
+    budget: 'The share of your budget all delegated tasks may use. Required when a task is delegated; it can grow later, not shrink.',
+  },
+);
+
+const plan = coreTool<PlanInput>(
+  describe(
+    'plan',
+    'Mutating',
+    'Write your plan as a graph of tasks, the whole plan each time. A task is yours, with a status you keep, or delegated to a subagent with a brief, for work that fits a role and a smaller context. A delegated task is handed on as soon as every task of yours it waits for is done, and runs beside others that do not wait for each other; its end arrives as mail. Grow and change the plan as you learn, but a task handed on or done stays as it is: add a new one instead. For a short list of your own steps, use todo.',
+  ),
+  planInput,
+  (input, context, tool) => {
+    const tasks: PlanTask[] = [];
+    for (const entry of input.tasks) {
+      const id = nodeNamed(entry.id, 'tasks.id');
+      if (!id.ok) return id;
+      const after: NodeId[] = [];
+      for (const text of entry.after.kind === 'Some' ? entry.after.value : []) {
+        const named = nodeNamed(text, `task "${entry.id}" after`);
+        if (!named.ok) return named;
+        after.push(named.value);
+      }
+      if (entry.delegate.kind === 'None') {
+        tasks.push({ id: id.value, text: entry.text, after, work: { kind: 'Own', status: entry.status.kind === 'Some' ? entry.status.value : 'Pending' } });
+        continue;
+      }
+      if (entry.status.kind === 'Some') return err(`task "${entry.id}": a delegated task has no status of yours; its end is reported`);
+      const delegate = entry.delegate.value;
+      const brief = toBrief(delegate, context);
+      if (!brief.ok) return err(`task "${entry.id}": ${brief.error}`);
+      let base: PlanBase = { kind: 'Planner' };
+      if (delegate.base.kind === 'Some') {
+        const named = nodeNamed(delegate.base.value, `task "${entry.id}" base`);
+        if (!named.ok) return named;
+        base = { kind: 'Task', task: named.value };
+      }
+      const retries = Count.parse(delegate.retries.kind === 'Some' ? delegate.retries.value : 0);
+      if (!retries.ok) return err(`task "${entry.id}" retries: expected a non-negative integer`);
+      tasks.push({ id: id.value, text: entry.text, after, work: { kind: 'Delegated', brief: brief.value, base, retries: retries.value } });
+    }
+    if (!isNonEmpty(tasks)) return err('tasks: expected at least one');
+    const delegated = tasks.some((task) => task.work.kind === 'Delegated');
+    if (delegated && input.budget.kind === 'None') return err('budget: required when a task is delegated');
+    const given = input.budget.kind === 'Some' ? input.budget.value : { tokens: 0, spend_micro_usd: 0, wall_ms: 0 };
+    const concurrency = Count.parse(input.concurrency.kind === 'Some' ? input.concurrency.value : 2);
+    const tokens = TokenCount.parse(given.tokens);
+    const spend = MicroUsd.parse(given.spend_micro_usd);
+    const wallMs = Count.parse(given.wall_ms);
+    if (!concurrency.ok || !tokens.ok || !spend.ok || !wallMs.ok) return err('concurrency and budget: expected non-negative integers');
+    return ok({ kind: 'Plan', tool, plan: { tasks, concurrency: concurrency.value, budget: { tokens: tokens.value, spend: spend.value, wallMs: wallMs.value } } });
+  },
+);
+
+export const delegationTools: readonly CoreTool[] = [spawn, spawnWorkflow, plan, send, wait, cancel, listAgents, diffChild, mergeChild];

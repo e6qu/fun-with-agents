@@ -211,7 +211,7 @@ export const INTEROP_USAGE = `for another agent (section 29 of the design):
 started it, and offers it the tools of one role of the configuration. Each
 call is checked against that role's policy, hooks and bounds, run in the
 session's sandbox, and written to the session's log, as a call by a model of
-this agent would be. The role may not hold \`spawn\` or \`spawn_workflow\`:
+this agent would be. The role may not hold \`spawn\`, \`spawn_workflow\` or \`plan\`:
 there is no model here to run a child agent. --project imports a directory
 into the session before the first call, once; \`fwa export --to\` takes the
 changes back.

@@ -1,7 +1,7 @@
 // `step`: every decision the agent makes (8.2, 8.4). Pure and synchronous:
 // state and a message in, events and effects out. Time and ids arrive as data.
 
-import { ActorId, Count, EffectId, ToolName, WorkspacePath } from '../base/brand.ts';
+import { ActorId, Count, EffectId, MicroUsd, TokenCount, ToolName, WorkspacePath } from '../base/brand.ts';
 import type { Millis } from '../base/brand.ts';
 import type { AcceptanceCheck, Brief, Goal } from '../delegation/brief.ts';
 import type { Actor, Decision } from './actor.ts';
@@ -31,7 +31,9 @@ import { callKey } from './protocol.ts';
 import type { AgentMessage, CallRef, Effect, EffectBody, EffectMode, HostCallResult, MailBody, Priority, Provenance, TaskOutcome } from './protocol.ts';
 import { briefHash, describeFsError, invocationHash, renderBrief, renderLoadedTools } from './render.ts';
 import { RoleName } from '../base/brand.ts';
-import type { Workflow } from '../delegation/workflow.ts';
+import type { NodeBase, Workflow } from '../delegation/workflow.ts';
+import { baseOf, checkPlan, planWorkflow, releasable, renderPlan, sharesOf } from '../delegation/plan.ts';
+import type { Plan, PlanRecord, ReleasedTask } from '../delegation/plan.ts';
 import { absurd, err, nonEmpty, none, ok, some } from '../base/result.ts';
 import type { NonEmptyArray, Option, Result } from '../base/result.ts';
 import type { AgentState, Aside, Gate, Slot } from './state.ts';
@@ -663,6 +665,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         completeSlot(tx, slot, textPayload(`todo list updated: ${invocation.items.length} items`), true, [], 0);
         return;
       }
+      case 'Plan':
+        beginPlan(tx, slot, invocation.plan);
+        return;
       case 'File': {
         const id = effectId(seq, 'fs');
         const request = fsRequestFor(tx.state, invocation.op, id);
@@ -770,6 +775,14 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
           completeSlot(tx, slot, textPayload('there are no children to wait for'), false, [], 0);
           return;
         }
+        // A plan's workflow is never done: waiting on it waits for its next task to end, and there must be one.
+        const others = tx.state.children.filter((child) => !isPlanWorkflow(tx.state, child.id));
+        const forPlan = target.kind === 'AnyChild' ? others.every((child) => child.status.kind !== 'Running' && child.status.kind !== 'Cancelling') : target.children.some((id) => isPlanWorkflow(tx.state, id));
+        if (forPlan && !waitOver(tx.state, target) && planOutstanding(tx.state) === 0) {
+          // What ended before the wait is in the conversation already.
+          completeSlot(tx, slot, textPayload(`nothing to wait for: every task handed on has ended, and no other child is running.\n${planNow(tx.state)}`), true, [], 0);
+          return;
+        }
         if (waitOver(tx.state, target)) {
           completeSlot(tx, slot, textPayload(describeChildren(tx.state)), true, [], 0);
           return;
@@ -794,7 +807,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     // A child being cancelled has not reported yet; its report settles what it used.
     const reported = (child: AgentState['children'][number]): boolean => child.status.kind === 'Finished' || child.status.kind === 'Cancelled';
     const finished = (id: ActorId): boolean => state.children.some((child) => child.id === id && reported(child));
-    return target.kind === 'AnyChild' ? state.children.some(reported) : target.children.every(finished);
+    // Waiting on a plan's workflow by name waits until every task handed on has ended (20.8).
+    return target.kind === 'AnyChild' ? state.children.some(reported) : target.children.every((id) => (isPlanWorkflow(state, id) ? planOutstanding(state) === 0 : finished(id)));
   }
 
   function describeChildren(state: AgentState): string {
@@ -811,6 +825,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
                 : child.status.succeeded
                   ? 'finished'
                   : 'failed';
+        if (isPlanWorkflow(state, child.id)) return `${child.id}: the plan's workflow; ${planOutstanding(state)} of its tasks running`;
         return `${child.id}: ${status}; its changes are in layer ${child.layer}`;
       })
       .join('\n');
@@ -1008,6 +1023,133 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       record: { kind: 'Link', link: 'spawned', source: self, target: child, event: { actor: self, seq: spawned.seq }, detail: 'workflow' },
     });
     completeSlot(tx, slot, textPayload(`spawned workflow ${child} with ${workflow.nodes.length} nodes. It runs in the background; its one result arrives as mail. Use wait to block until it reports.`), true, [], 0);
+  }
+
+  // --- plans (20.8, D61) --------------------------------------------------------------------------
+
+  /**
+   * The plan is checked whole. Delegated tasks whose turn has come are handed
+   * on once this agent's layer is sealed, so that they start from its files:
+   * the first ones spawn the plan's workflow, and later ones grow it.
+   */
+  function beginPlan(tx: Tx, slot: Slot, plan: Plan): void {
+    const checked = checkPlan(tx.state.plan, plan);
+    if (!checked.ok) {
+      completeSlot(tx, slot, textPayload(`the plan was not changed: ${checked.error}`), false, [], 0);
+      return;
+    }
+    const known = tx.state.plan.kind === 'Some' ? tx.state.plan.value : undefined;
+    const record: PlanRecord = { plan, workflow: known?.workflow ?? none, released: known?.released ?? [], reports: known?.reports ?? [] };
+    const handing = releasable(record);
+    if (handing.length > 0) {
+      if (record.workflow.kind === 'None') {
+        // The workflow is one level of nesting and its tasks another (20.5).
+        if (depthOf() + 2 > parameters.bounds.spawnDepth) {
+          hitBound(tx, { bound: 'SpawnDepth', limit: parameters.bounds.spawnDepth, value: depthOf() + 2 });
+          return;
+        }
+        if (tx.state.counters.spawns >= parameters.bounds.spawnsPerAgent) {
+          hitBound(tx, { bound: 'SpawnsPerAgent', limit: parameters.bounds.spawnsPerAgent, value: tx.state.counters.spawns + 1 });
+          return;
+        }
+      }
+      // What the tasks handed on now may use is reserved from what this agent has left, until each reports.
+      const shares = sharesOf(plan, handing);
+      const fits = fitsWhatIsLeft(tx, `the tasks handed on (${handing.join(', ')})`, { tokens: shares.tokens, spend: shares.spend, wallMs: 0, modelTurns: 0 });
+      if (!fits.ok) {
+        denySlot(tx, slot, fits.error);
+        return;
+      }
+      for (const id of handing) {
+        const task = plan.tasks.find((candidate) => candidate.id === id);
+        if (task === undefined || task.work.kind !== 'Delegated') continue;
+        const what = `task "${id}"`;
+        const within = briefWithinAuthority(what, task.work.brief, slot.ref);
+        const fits = within.ok ? fitsWhatIsLeft(tx, what, { tokens: task.work.brief.budget.tokens, spend: task.work.brief.budget.spend, wallMs: task.work.brief.budget.wallMs, modelTurns: task.work.brief.stepCap }) : within;
+        if (!fits.ok) {
+          denySlot(tx, slot, fits.error);
+          return;
+        }
+      }
+    }
+    const id = effectId(tx.state.seq, handing.length > 0 ? 'fs' : 'plan');
+    emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation: slot.invocation });
+    emit(tx, { kind: 'plan_changed', plan });
+    if (handing.length === 0) {
+      completeSlot(tx, slot, textPayload(planNow(tx.state)), true, [], 0);
+      return;
+    }
+    push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Snapshot', layer: tx.state.layer, label: `before handing on ${handing.join(', ')}`, key: id }, render: 'ForModel' } });
+  }
+
+  function planNow(state: AgentState): string {
+    return state.plan.kind === 'Some' ? renderPlan(state.plan.value) : 'no plan';
+  }
+
+  /** With this agent's layer sealed, the tasks whose turn has come are handed on: in a new workflow, or by growing the one there is. */
+  function onPlanSnapshot(tx: Tx, slot: Slot, reply: FsReply): void {
+    if (reply.kind !== 'Snapshotted' || tx.state.plan.kind === 'None') {
+      completeSlot(tx, slot, textPayload(`the plan was changed, but no task could be handed on: this agent's layer could not be sealed (${reply.kind}). Write the plan again to try once more.`), false, [], 0);
+      return;
+    }
+    emit(tx, { kind: 'layer_changed', layer: reply.opened, sealed: reply.sealed, cause: 'Snapshot' });
+    const record = tx.state.plan.value;
+    const plan = record.plan;
+    const handing = releasable(record);
+    const start = record.workflow.kind === 'None';
+    // The first tasks start from the workflow's start, which is this layer; later ones from this layer by name.
+    const planner: NodeBase = start ? { kind: 'Start' } : { kind: 'Layer', layer: reply.sealed };
+    const tasks: ReleasedTask[] = [];
+    for (const id of handing) {
+      const task = plan.tasks.find((candidate) => candidate.id === id);
+      if (task !== undefined) tasks.push({ task: id, base: baseOf(task, planner) });
+    }
+    const spec = planWorkflow(plan, [...record.released, ...tasks]);
+    if (!spec.ok) {
+      completeSlot(tx, slot, textPayload(`the plan was changed, but its tasks could not be handed on: ${spec.error}`), false, [], 0);
+      return;
+    }
+    if (record.workflow.kind === 'None') {
+      const child = workflowIdFor(tx.state);
+      // Nothing is reserved for the workflow itself: each task's share is, as it is handed on.
+      const spawned = emit(tx, { kind: 'spawn', child, what: 'Workflow', role: PLAN_ROLE, briefHash: invocationHash(slot.invocation), layer: reply.sealed, base: reply.sealed, budget: { ...plan.budget, tokens: NO_TOKENS, spend: NO_SPEND } });
+      push(tx, effectId(spawned.seq, 'spawn'), 'Detached', { kind: 'SpawnAgent', child, layer: reply.sealed, depth: depthOf() + 1, what: { kind: 'Workflow', workflow: spec.value } });
+      push(tx, effectId(spawned.seq, 'link0'), 'Detached', {
+        kind: 'RecordLink',
+        record: { kind: 'Link', link: 'spawned', source: self, target: child, event: { actor: self, seq: spawned.seq }, detail: 'plan' },
+      });
+      emit(tx, { kind: 'plan_released', workflow: child, tasks, reserved: sharesOf(plan, handing) });
+    } else {
+      const workflow = record.workflow.value;
+      emit(tx, { kind: 'plan_released', workflow, tasks, reserved: sharesOf(plan, handing) });
+      const mail = effectId(tx.state.seq, 'mail');
+      const body: MailBody = { kind: 'PlanGrow', workflow: spec.value };
+      emit(tx, { kind: 'mail_out', effect: mail, to: workflow, body });
+      push(tx, mail, 'Detached', { kind: 'SendMail', to: workflow, body });
+    }
+    completeSlot(tx, slot, textPayload(`${planNow(tx.state)}\nHanded on: ${handing.join(', ')}. Each task's end arrives as mail; it opens a turn when you have stopped, and ends a wait.`), true, [], 0);
+  }
+
+  /** How many tasks of the plan have been handed on and have not ended. */
+  function planOutstanding(state: AgentState): number {
+    if (state.plan.kind === 'None') return 0;
+    const record = state.plan.value;
+    return record.released.filter((entry) => !record.reports.some((report) => report.task === entry.task)).length;
+  }
+
+  function isPlanWorkflow(state: AgentState, id: ActorId): boolean {
+    return state.plan.kind === 'Some' && state.plan.value.workflow.kind === 'Some' && state.plan.value.workflow.value === id;
+  }
+
+  /** A task of the plan ended: a wait for any child is answered, and a wait on the plan's workflow once nothing of it runs. */
+  function settlePlanWaits(tx: Tx): void {
+    for (const slot of topSlots(tx.state)) {
+      if (slot.invocation.kind !== 'Wait' || slot.stage.kind !== 'Running') continue;
+      const target = slot.invocation.target;
+      if (target.kind === 'AnyChild' || waitOver(tx.state, target)) {
+        completeSlot(tx, slot, textPayload(`${planNow(tx.state)}\n${describeChildren(tx.state)}`), true, [], 0);
+      }
+    }
   }
 
   /** Answers every wait whose children have now reported. */
@@ -1283,6 +1425,10 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
             }
             if (slot.invocation.kind === 'SpawnWorkflow') {
               onWorkflowSnapshot(tx, slot, slot.invocation.workflow, body.reply);
+              return;
+            }
+            if (slot.invocation.kind === 'Plan') {
+              onPlanSnapshot(tx, slot, body.reply);
               return;
             }
             if (body.reply.kind === 'Snapshotted') {
@@ -1710,6 +1856,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         tailFrom,
         summary,
         todo: tx.state.todo,
+        plan: tx.state.plan,
       });
       // 26.4: what these hooks add is in the new epoch, before its first model call.
       startAside(tx, 'AfterCompaction', { point: 'AfterCompaction', agent: self, role: role.name, epoch, reason }, { kind: 'Note' });
@@ -1943,7 +2090,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         }
         const resting = state.phase.kind === 'Idle' || state.phase.kind === 'Stopped';
         const opening = resting && mailOpensTurn(parameters, state);
-        const report = message.body.kind === 'TaskResult' || message.body.kind === 'WorkflowResult';
+        const report = message.body.kind === 'TaskResult' || message.body.kind === 'WorkflowResult' || message.body.kind === 'PlanTask';
         if (resting && !opening && !report) {
           unexpected(tx, message, 'this agent has stopped and takes no more mail');
           break;
@@ -1953,6 +2100,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         if (opening) openConversation(tx);
         emit(tx, { kind: 'mail_in', from: message.from, body: message.body });
         settleWaits(tx);
+        if (message.body.kind === 'PlanTask') settlePlanWaits(tx);
         if (opening) startTurn(tx, first);
         // 26.4: the parent's hooks are told that a child has ended, once its report is in the log.
         if (message.body.kind === 'TaskResult') {
@@ -1979,7 +2127,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'ModelChanged': {
         // 9.3: only the user changes the model, and doing so starts a new epoch from a summary.
         if (state.phase.kind === 'Idle') {
-          emit(tx, { kind: 'epoch_start', epoch: state.epoch.index + 1, reason: 'ModelChanged', model: message.model, tailFrom: tx.state.seq, summary: '', todo: state.todo });
+          emit(tx, { kind: 'epoch_start', epoch: state.epoch.index + 1, reason: 'ModelChanged', model: message.model, tailFrom: tx.state.seq, summary: '', todo: state.todo, plan: state.plan });
         } else if (state.phase.kind === 'Stopped' && resumable(state)) {
           issueSummaryCall(tx, { kind: 'SwitchTo', model: message.model });
         } else {
@@ -2101,6 +2249,17 @@ function roleNamed(name: string): RoleName {
 
 /** What a spawn event records as the role of a workflow, which has none of its own. */
 const WORKFLOW_ROLE = roleNamed('workflow');
+
+/** The same for a plan's workflow (20.8). */
+const PLAN_ROLE = roleNamed('plan');
+
+const NO_TOKENS = mustParse(TokenCount.parse(0));
+const NO_SPEND = mustParse(MicroUsd.parse(0));
+
+function mustParse<T>(parsed: Result<T, unknown>): T {
+  if (parsed.ok) return parsed.value;
+  throw new Error('not a valid constant');
+}
 
 function toolName(name: string): ToolName {
   if (ToolName.is(name)) return name;

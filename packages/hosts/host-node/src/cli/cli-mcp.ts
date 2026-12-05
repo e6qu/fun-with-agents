@@ -40,7 +40,7 @@ import { INTEROP_USAGE, parsedArguments } from './usage.ts';
 const ROLE_FILE = 'mcp-serve-role';
 
 /** Tools that start another agent, which would need a model to run: a role holding one is not served. */
-const SPAWNING = ['spawn', 'spawn_workflow'];
+const SPAWNING = ['spawn', 'spawn_workflow', 'plan'];
 
 /**
  * The configuration with `role` as its root role. Every other check is the

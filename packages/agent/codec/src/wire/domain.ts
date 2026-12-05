@@ -52,6 +52,14 @@ import type {
   WorkflowNode,
   WorkflowResult,
   WorkflowResultNode,
+  NodeBase,
+  Plan,
+  PlanBase,
+  PlanRecord,
+  PlanTask,
+  PlanTaskReport,
+  PlanWork,
+  ReleasedTask,
   WorkflowSpec,
   WorkflowState,
   AcceptanceCheck,
@@ -183,6 +191,7 @@ import {
   refine,
   string,
   tagged,
+  withDefault,
 } from '../combinators/codec.ts';
 import type { Codec } from '../combinators/codec.ts';
 import { parseError } from '../combinators/codec.ts';
@@ -533,11 +542,13 @@ export const brief: Codec<Brief> = fields<Brief>({
 
 export const nodeId = brandedText(NodeId);
 
+const nodeBase: Codec<NodeBase> = tagged<NodeBase, 'kind'>('kind', { Start: {}, Node: { node: nodeId }, Layer: { layer: layerId } });
+
 const workflowNode: Codec<WorkflowNode> = fields<WorkflowNode>({
   id: nodeId,
   brief,
   inputs: list(string),
-  base: tagged<WorkflowNode['base'], 'kind'>('kind', { Start: {}, Node: { node: nodeId } }),
+  base: nodeBase,
   retries: count,
 });
 
@@ -552,6 +563,8 @@ const workflowSpec: Codec<WorkflowSpec> = fields<WorkflowSpec>({
   onFailure: oneOf(['cancel_running', 'finish_running']),
   concurrency: count,
   budget: budgetShare,
+  // A workflow stored before plans (20.8) is not a plan's.
+  plan: withDefault(boolean, false),
 });
 
 /** MA7: a workflow that is not a valid graph does not parse. */
@@ -568,6 +581,22 @@ export const workflow: Codec<Workflow> = {
 };
 
 const taskInput: Codec<TaskInput> = fields<TaskInput>({ name: string, from: string, content: payload });
+
+// --- plans (20.8) -------------------------------------------------------------------------------
+
+const planTask: Codec<PlanTask> = fields<PlanTask>({
+  id: nodeId,
+  text: string,
+  after: list(nodeId),
+  work: tagged<PlanWork, 'kind'>('kind', {
+    Own: { status: oneOf(['Pending', 'InProgress', 'Done']) },
+    Delegated: { brief, base: tagged<PlanBase, 'kind'>('kind', { Planner: {}, Task: { task: nodeId } }), retries: count },
+  }),
+});
+
+export const plan: Codec<Plan> = fields<Plan>({ tasks: nonEmptyList(planTask), concurrency: count, budget: budgetShare });
+
+const releasedTask: Codec<ReleasedTask> = fields<ReleasedTask>({ task: nodeId, base: nodeBase });
 
 // --- tools -------------------------------------------------------------------------------
 
@@ -603,6 +632,7 @@ export const toolInvocation: Codec<ToolInvocation> = tagged<ToolInvocation, 'kin
   Todo: { tool: toolName, items: list(todoItem) },
   Spawn: { tool: toolName, brief },
   SpawnWorkflow: { tool: toolName, workflow },
+  Plan: { tool: toolName, plan },
   Send: { tool: toolName, to: actorId, text: string },
   Wait: { tool: toolName, target: waitTarget },
   Cancel: { tool: toolName, child: actorId },
@@ -888,12 +918,27 @@ const workflowResult: Codec<WorkflowResult> = fields<WorkflowResult>({
   spend: integer,
 });
 
+export const planTaskReport: Codec<PlanTaskReport> = fields<PlanTaskReport>({
+  task: nodeId,
+  end: oneOf(['Succeeded', 'Failed', 'Skipped', 'Cancelled']),
+  detail: string,
+  output: optional(payload),
+  provenance,
+  layer: optional(layerId),
+  tokens: integer,
+  spend: integer,
+});
+
+export const planRecord: Codec<PlanRecord> = fields<PlanRecord>({ plan, workflow: optional(actorId), released: list(releasedTask), reports: list(planTaskReport) });
+
 export const mailBody: Codec<MailBody> = tagged<MailBody, 'kind'>('kind', {
   Text: { text: string },
   Cancel: {},
   TaskResult: { result: taskResult },
   Input: { input: taskInput },
   WorkflowResult: { result: workflowResult },
+  PlanGrow: { workflow },
+  PlanTask: { workflow: actorId, report: planTaskReport },
 });
 
 export const linkKind = oneOf([
@@ -1216,6 +1261,8 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   counters,
   loop: loopState,
   todo: list(todoItem),
+  // A state folded before plans (20.8) has none.
+  plan: optional(planRecord),
   loadedTools: list(toolName),
   children: list(childRecord),
   recentRounds: list(eventSeq),
@@ -1264,7 +1311,10 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
     tailFrom: eventSeq,
     summary: string,
     todo: list(todoItem),
+    plan: optional(planRecord),
   },
+  plan_changed: { ...base, plan },
+  plan_released: { ...base, workflow: actorId, tasks: list(releasedTask), reserved: fields({ tokens: integer, spend: integer }) },
   spawn: { ...base, child: actorId, what: oneOf(['Agent', 'Workflow']), role: roleName, briefHash: sha256, layer: layerId, base: layerId, budget: budgetShare },
   mail_in: { ...base, from: actorId, body: mailBody },
   mail_out: { ...base, effect: effectId, to: actorId, body: mailBody },
@@ -1486,6 +1536,7 @@ export const workflowState: Codec<WorkflowState> = fields<WorkflowState>({
   nodes: list(nodeProgress),
   tokens: integer,
   spend: integer,
+  grown: optional(workflow),
 });
 
 export const workflowEvent: Codec<WorkflowEvent> = tagged<WorkflowEvent, 'kind'>('kind', {
@@ -1497,6 +1548,7 @@ export const workflowEvent: Codec<WorkflowEvent> = tagged<WorkflowEvent, 'kind'>
   node_skipped: { ...base, node: nodeId },
   node_cancelled: { ...base, node: nodeId },
   workflow_finished: { ...base, succeeded: boolean },
+  workflow_grown: { ...base, workflow },
 });
 
 export const workflowMessage: Codec<WorkflowMessage> = tagged<WorkflowMessage, 'kind'>('kind', {
@@ -1504,5 +1556,6 @@ export const workflowMessage: Codec<WorkflowMessage> = tagged<WorkflowMessage, '
   NodeReported: { at: millis, from: actorId, result: taskResult },
   LayerForked: { at: millis, effect: effectId, reply: fsReply },
   CancelRequested: { at: millis, by: actorId },
+  Grown: { at: millis, workflow },
   EffectFailed: { at: millis, effect: effectId, failure: effectFailure },
 });

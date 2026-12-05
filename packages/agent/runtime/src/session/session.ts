@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, utf8Decode, haltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   InjectedData,
   MailBody,
@@ -523,6 +523,8 @@ export class Session {
       let message: WorkflowMessage;
       if (mail.kind === 'Cancel') message = { kind: 'CancelRequested', at, by: from };
       else if (mail.kind === 'TaskResult') message = { kind: 'NodeReported', at, from, result: this.checked(from, mail.result) };
+      // Only the planner grows its plan's workflow (20.8).
+      else if (mail.kind === 'PlanGrow' && from === workflow.parameters.spawner) message = { kind: 'Grown', at, workflow: mail.workflow };
       else throw new Error(`a workflow cannot be sent ${mail.kind}: nodes exchange data only along declared edges (MA8)`);
       store.transaction(() => {
         workflow.runner.post(message);
@@ -933,9 +935,11 @@ export class Session {
       const event = entry.event;
       if (event.kind === 'node_succeeded') succeeded.set(event.node, event.layer);
       if (event.kind === 'node_started' && event.agent === actor) {
-        const spec = workflow.parameters.workflow.nodes.find((node) => node.id === event.node);
+        // A plan's workflow may have grown since it was spawned (20.8): the node is in the graph as it is now.
+        const spec = currentWorkflow(workflow.parameters.workflow, workflow.runner.state).nodes.find((node) => node.id === event.node);
         if (spec === undefined) throw new Error(`workflow ${task.parent} started ${actor} for a node it does not have, "${event.node}"`);
         if (spec.base.kind === 'Start') return ok(workflow.parameters.start);
+        if (spec.base.kind === 'Layer') return ok(spec.base.layer);
         const base = succeeded.get(spec.base.node);
         return base === undefined ? err(`node ${event.node} was started before its base node ${spec.base.node} succeeded`) : ok(base);
       }
