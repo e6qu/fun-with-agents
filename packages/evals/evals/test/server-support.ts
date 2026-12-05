@@ -9,11 +9,13 @@ import process from 'node:process';
 import type { Socket } from 'node:net';
 import { none } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
-import { ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler } from '@fwa/runtime';
+import { ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler, observer } from '@fwa/runtime';
 import type { ModelProvider } from '@fwa/ports';
 import { hostUnderTest } from '@fwa/host-node/testing';
-import { openNodeSession, startServer, stderrTelemetry, webClientAssets } from '@fwa/host-node';
+import { SessionsHome, openNodeSession, startServer, stderrTelemetry, webClientAssets } from '@fwa/host-node';
 import type { NodeSession, RunningServer } from '@fwa/host-node';
+import type { NamedSandbox } from '@fwa/host-node/sandbox';
+import type { Option } from '@fwa/core';
 import { DEFAULT_EXAMPLE, exampleConfig } from '../src/index.ts';
 import { offline, tempDirectory } from './support.ts';
 
@@ -75,6 +77,69 @@ export async function serve(
     close: async () => {
       await server.close();
       await opened.workspace.terminate();
+    },
+  };
+}
+
+export interface ServedHome {
+  readonly home: SessionsHome;
+  readonly server: RunningServer;
+  readonly base: string;
+  /** The directory of sessions. */
+  readonly directory: string;
+  readonly close: () => Promise<void>;
+}
+
+/**
+ * A server of many sessions, as `fwa serve --sessions` serves it (design 32.6), each session answered by
+ * `provider`. Workspaces are offered when `sandboxes` is given; making and starting one are the test's.
+ */
+export async function serveHome(
+  name: string,
+  provider: ModelProvider,
+  workspaces: { readonly sandboxes: Option<string>; readonly make: (sandbox: NamedSandbox) => Promise<void>; readonly start: (sandbox: NamedSandbox) => Promise<void> } = {
+    sandboxes: none,
+    make: () => Promise.reject(new Error('no workspaces here')),
+    start: () => Promise.reject(new Error('no workspaces here')),
+  },
+  configText: string = exampleConfig(DEFAULT_EXAMPLE),
+): Promise<ServedHome> {
+  const directory = tempDirectory(name);
+  const log = stderrTelemetry((text) => process.stderr.write(text), false);
+  const serverLog = observer(log, 'server', () => Date.now());
+  const home = new SessionsHome({
+    sessions: directory,
+    sandboxes: workspaces.sandboxes,
+    token: TOKEN,
+    followQueue: 10_000,
+    log: serverLog,
+    openSession: (sessionDirectory, sandbox, notify) => {
+      if (sandbox.kind === 'Some') return Promise.reject(new Error('the tests open no session in a workspace'));
+      return openNodeSession({ host: hostUnderTest(), directory: sessionDirectory, session: 'test', configText, environment: {}, fetch: offline, providers: [provider], telemetry: log, evaluation: none, notify });
+    },
+    makeWorkspace: workspaces.make,
+    startWorkspace: workspaces.start,
+  });
+  const server = await startServer({
+    host: '127.0.0.1',
+    port: 0,
+    api: (request) => home.handle(request),
+    channel: (carrier) => {
+      carrier.close({ kind: 'PolicyViolation', reason: 'no session here' });
+      return { receive: () => undefined, closed: () => undefined };
+    },
+    sessions: { api: (session, request) => home.api(session, request), channel: (session, carrier) => home.channel(session, carrier) },
+    assets: webClientAssets({ home: true }),
+    log: serverLog,
+  });
+  return {
+    home,
+    server,
+    base: `http://127.0.0.1:${server.port}`,
+    directory,
+    close: async () => {
+      await server.close();
+      await home.close();
     },
   };
 }

@@ -1,0 +1,136 @@
+// A server of many sessions (design 32.6), as `fwa serve --sessions` serves
+// it: the home's protocol, each session's routes under /sessions/<name>/, and
+// the pins kept with the sessions.
+
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { none } from '@fwa/core';
+import { client, parseJson } from '@fwa/codec';
+import { summariseSession } from '@fwa/host-node';
+import { reply, say, scriptedProvider } from '../src/index.ts';
+import { TOKEN, openChannel, serveHome, welcomedChannel } from './server-support.ts';
+
+const auth = { authorization: `Bearer ${TOKEN}` };
+
+async function readHome(base: string): Promise<client.Home> {
+  const response = await fetch(`${base}/v3/home`, { headers: auth });
+  assert.equal(response.status, 200);
+  const parsed = parseJson(client.home, await response.text());
+  assert.ok(parsed.ok);
+  return parsed.value;
+}
+
+async function ask(base: string, request: client.HomeRequest): Promise<client.HomeAnswer> {
+  const response = await fetch(`${base}/v3/home`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: client.homeRequest.encode(request) });
+  assert.equal(response.status, 200);
+  const parsed = parseJson(client.homeAnswer, await response.text());
+  assert.ok(parsed.ok);
+  return parsed.value;
+}
+
+test('32.6: a session is opened only for a page with the token; one that is not there is not made by asking for it', async () => {
+  const served = await serveHome('home-token', scriptedProvider('anthropic', []).provider);
+  try {
+    mkdirSync(join(served.directory, 'kept'));
+    // A directory with no session in it is not one: it is neither listed nor opened.
+    assert.deepEqual((await readHome(served.base)).sessions, []);
+    const absent = await openChannel(`ws://127.0.0.1:${served.server.port}/sessions/kept/v3/channel`);
+    absent.send({ kind: 'Hello', token: TOKEN });
+    const refusal = await absent.take((answer) => answer.kind === 'Refused');
+    assert.equal(refusal.kind === 'Refused' ? refusal.error.kind : '', 'NotFound');
+    assert.equal(existsSync(join(served.directory, 'kept', 'session.sqlite')), false);
+
+  } finally {
+    await served.close();
+  }
+});
+
+test('32.6: the home refuses a wrong token, a name that could leave the directory, a session that exists, a workspace without --sandboxes, and a pin on what is not there; a pin is kept in pins.json and survives a file that does not parse', async () => {
+  const served = await serveHome('home-refusals', scriptedProvider('anthropic', []).provider);
+  try {
+    assert.equal((await fetch(`${served.base}/v3/home`)).status, 401);
+    assert.equal((await fetch(`${served.base}/v3/home`, { headers: { authorization: 'Bearer nope' } })).status, 401);
+    assert.equal((await fetch(`${served.base}/v3/session`, { headers: auth })).status, 404, 'the home is no session');
+    assert.equal((await fetch(`${served.base}/v3/home`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{"kind":"Frob"}' })).status, 400);
+
+    const reasons = async (request: client.HomeRequest): Promise<string> => {
+      const answer = await ask(served.base, request);
+      return answer.kind === 'Refused' ? answer.reason : 'done';
+    };
+    assert.match(await reasons({ kind: 'NewSession', name: '../up', workspace: none }), /a session's name is 1 to 64 letters/);
+    assert.equal(await reasons({ kind: 'NewSession', name: 'a', workspace: none }), 'done');
+    assert.match(await reasons({ kind: 'NewSession', name: 'a', workspace: none }), /there is already a session called a/);
+    assert.match(await reasons({ kind: 'NewSession', name: 'b', workspace: { kind: 'Some', value: 'w' } }), /keeps no workspaces/);
+    assert.equal(existsSync(join(served.directory, 'b')), false, 'a session that could not be made leaves nothing');
+    assert.match(await reasons({ kind: 'NewWorkspace', name: 'w' }), /keeps no workspaces: start it with --sandboxes/);
+    assert.match(await reasons({ kind: 'Pin', target: { kind: 'Session', name: 'nobody' }, pinned: true }), /there is no session called nobody/);
+    assert.equal(await reasons({ kind: 'Pin', target: { kind: 'Session', name: 'nobody' }, pinned: false }), 'done', 'a pin may be taken off what is gone');
+
+    const pinned = await ask(served.base, { kind: 'Pin', target: { kind: 'Session', name: 'a' }, pinned: true });
+    assert.equal(pinned.kind === 'Done' ? pinned.home.sessions.find((entry) => entry.name === 'a')?.pinned : undefined, true);
+    assert.deepEqual(JSON.parse(readFileSync(join(served.directory, 'pins.json'), 'utf8')), { sessions: ['a'], workspaces: [] });
+    const home = await readHome(served.base);
+    assert.deepEqual(home.workspaces, { kind: 'NotOffered', reason: 'the server was started without --sandboxes' });
+    assert.equal(home.sessions[0]?.open, 'Here', 'a session made here is open here');
+
+    writeFileSync(join(served.directory, 'pins.json'), '{not json');
+    assert.equal((await readHome(served.base)).sessions[0]?.pinned, false, 'pins that do not parse are not believed');
+    assert.equal((await ask(served.base, { kind: 'Pin', target: { kind: 'Session', name: 'a' }, pinned: true })).kind, 'Done', 'and the next pin writes the file anew');
+    assert.equal((await readHome(served.base)).sessions[0]?.pinned, true);
+  } finally {
+    await served.close();
+  }
+});
+
+test('32.6, 21.4: each session has its page, protocol and channel under /sessions/<name>/, the token checked before it is opened', async () => {
+  const served = await serveHome('home-routes', scriptedProvider('anthropic', [reply(say('Hello.'))]).provider);
+  try {
+    assert.equal((await ask(served.base, { kind: 'NewSession', name: 'work', workspace: none })).kind, 'Done');
+    const bare = await fetch(`${served.base}/sessions/work`, { redirect: 'manual' });
+    assert.equal(bare.status, 308);
+    assert.equal(bare.headers.get('location'), '/sessions/work/');
+    const page = await fetch(`${served.base}/sessions/work/`);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-type') ?? '', /^text\/html/);
+    assert.match(page.headers.get('content-security-policy') ?? '', /default-src 'none'/);
+    assert.equal((await fetch(`${served.base}/sessions/work/elsewhere`)).status, 404);
+    assert.equal((await fetch(`${served.base}/sessions/work/v3/session`)).status, 401);
+
+    const info = await fetch(`${served.base}/sessions/work/v3/session`, { headers: auth });
+    assert.equal(info.status, 200);
+    const sent = await fetch(`${served.base}/sessions/work/v3/messages`, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: client.sendRequest.encode({ text: 'Say hello\nplease', images: [], priority: 'Next', trace: none }),
+    });
+    assert.equal(sent.status, 204);
+
+    const wrong = await openChannel(`ws://127.0.0.1:${served.server.port}/sessions/work/v3/channel`);
+    wrong.send({ kind: 'Hello', token: 'not the token' });
+    const refused = await wrong.take((answer) => answer.kind === 'Refused');
+    assert.equal(refused.kind === 'Refused' ? refused.error.kind : '', 'Unauthorized');
+    assert.equal((await wrong.closed).code, 1008);
+    const { channel, info: welcomed } = await welcomedChannel(`ws://127.0.0.1:${served.server.port}/sessions/work/v3/channel`);
+    assert.equal(welcomed.protocol, client.CLIENT_PROTOCOL_VERSION);
+    channel.socket.close();
+
+    // The home's own channel is no session's.
+    const none_ = await openChannel(`ws://127.0.0.1:${served.server.port}/v3/channel`);
+    assert.equal((await none_.closed).code, 1008);
+
+    // The summary reads the first message as one line, and the end of the log.
+    for (let tries = 0; tries < 100; tries += 1) {
+      if (summariseSession(join(served.directory, 'work'), 120).atRest && summariseSession(join(served.directory, 'work'), 120).title !== '') break;
+      await new Promise((done) => setTimeout(done, 50));
+    }
+    const summary = summariseSession(join(served.directory, 'work'), 120);
+    assert.equal(summary.title, 'Say hello please');
+    assert.equal(summary.lastAt.kind, 'Some');
+    assert.equal(summary.sandbox.kind, 'None');
+    assert.equal(summariseSession(join(served.directory, 'work'), 6).title, 'Say h…');
+  } finally {
+    await served.close();
+  }
+});

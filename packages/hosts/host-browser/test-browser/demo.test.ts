@@ -142,6 +142,11 @@ test('32.4: the demo agent runs a turn to its end from the static files, under t
   assert.match(runs[0] ?? '', /Hello, browser!\n/);
   assert.match(runs[1] ?? '', /Hello, browser! \(7 letters\)/);
   assert.match(runs[2] ?? '', /3:\s+return f"Hello, \{name\}! \(\{len\(name\)\} letters\)"/);
+  // Review's Changes are the turn's net change: hello.py was written, then edited, and is one new file.
+  const lines = DEMO_PROGRAM.content.split('\n').length - 1;
+  await page.locator('#right #review-changes .fwa-section-meta', { hasText: `1 · +${lines} −0` }).waitFor({ timeout: 30_000 });
+  // The memory index the agent reads first does not exist yet: nothing remembered, not a failed step.
+  assert.doesNotMatch(await page.locator('#items .fwa-tool-line', { hasText: 'MEMORY.md' }).innerText(), /failed/i);
   assert.ok(demo.asked.every((path) => path.startsWith(BASE_PATH) || path.startsWith('/fwa-test-')), `every file was asked for under the base path: ${demo.asked.filter((path) => !path.startsWith(BASE_PATH)).join(', ')}`);
   assert.deepEqual(vendor, [], 'no model was called');
   assert.deepEqual(demo.problems, []);

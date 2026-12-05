@@ -22,7 +22,25 @@ export function openSqliteStoreForReading(file: string): Store {
   return openStore(file, 'ReadOnly');
 }
 
+/**
+ * Reads the store of a session as `openSqliteStoreForReading` does, and closes it after: for a reader that
+ * looks at many sessions, often, such as a server's list of sessions, which would otherwise hold a file open
+ * for each until it is collected.
+ */
+export function readSqliteStore<T>(file: string, read: (store: Store) => T): T {
+  const opened = openConnection(file, 'ReadOnly');
+  try {
+    return read(opened.store);
+  } finally {
+    opened.db.close();
+  }
+}
+
 function openStore(file: string, mode: 'ReadWrite' | 'ReadOnly'): Store {
+  return openConnection(file, mode).store;
+}
+
+function openConnection(file: string, mode: 'ReadWrite' | 'ReadOnly'): { readonly store: Store; readonly db: DatabaseSync } {
   if (file === ':memory:' || file === '') throw new Error('the store needs a file: there is no in-memory mode');
   const db = new DatabaseSync(file, { readOnly: mode === 'ReadOnly' });
   if (mode === 'ReadWrite') db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
@@ -55,5 +73,5 @@ function openStore(file: string, mode: 'ReadWrite' | 'ReadOnly'): Store {
             if (transactions.layoutVersion() !== version) throw new Error(`the store at ${file} holds no session`);
           },
   };
-  return sqlStore(connection, file);
+  return { store: sqlStore(connection, file), db };
 }

@@ -16,3 +16,4 @@ export * from './attachments.ts';
 export * from './composer-key.ts';
 export * from './markdown.ts';
 export * from './format.ts';
+export * from './home.ts';

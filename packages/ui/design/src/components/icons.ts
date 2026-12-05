@@ -98,6 +98,10 @@ const ICONS = {
   restore: [{ d: 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5' }],
   /** A speech bubble with a line: go to the call. */
   goto: [{ d: 'M4 5h16v11H9.5L5 20v-4H4z' }, { d: 'M9 10.5h6' }],
+  /** A clock with an arrow back round it: past sessions. */
+  sessions: [{ d: 'M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4 4v3.5h3.5' }, { d: 'M12 8v4l2.5 2' }],
+  /** A box: a workspace, the working tree its sessions share. */
+  workspace: [{ d: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9' }],
 } as const satisfies { readonly [name: string]: readonly Shape[] };
 
 export type IconName = keyof typeof ICONS;
@@ -105,7 +109,7 @@ export type IconName = keyof typeof ICONS;
 export const ICON_NAMES: readonly IconName[] = [
   'attach', 'send', 'stop', 'close', 'trash', 'refresh', 'panel', 'chevron', 'info', 'warning', 'error', 'copy', 'sun', 'moon', 'apple',
   'agents', 'files', 'terminal', 'search', 'panelRight', 'external', 'rewind', 'diff', 'file', 'pin', 'plus', 'more', 'chat', 'density',
-  'queue', 'graph', 'logs', 'pulse', 'bars', 'gauge', 'maximize', 'restore', 'goto',
+  'queue', 'graph', 'logs', 'pulse', 'bars', 'gauge', 'maximize', 'restore', 'goto', 'sessions', 'workspace',
 ];
 
 /** An icon, hidden from assistive technology: what it means is said by the control it is in. */

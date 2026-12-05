@@ -2,16 +2,23 @@
 // WebSocket, with the web client (21.4). Both entry points, Node's and Deno's,
 // pass this to the command line.
 
+import { readFileSync } from 'node:fs';
 import process from 'node:process';
+import { environmentSecrets, signalRedactor } from '@fwa/egress';
 import { ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler } from '@fwa/runtime';
 import { openForCommandLine } from './cli-main.ts';
 import { policyHeader } from './cli-policy.ts';
 import type { ServeLine } from './cli-main.ts';
+import type { Option } from '@fwa/core';
 import type { HarnessLauncher } from '../evaluation/local.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import { startServer } from '../server/server.ts';
-import { sampleMemoryEvery } from '../observability/process-signals.ts';
+import { buildVersion, openProcessSignals, sampleMemoryEvery, stderrTelemetry } from '../observability/process-signals.ts';
 import { webClientAssets } from '../server/ui-assets.ts';
+import { SessionsHome } from '../server/home.ts';
+import { makeSandbox, startSandbox } from '../sandbox/sandbox-launch.ts';
+import { sandboxSettingsOf } from '../sandbox/sandbox-client.ts';
+import { parseSessionConfig } from '../session/assemble-session.ts';
 
 /** How long a WebSocket client has to present the token. A fixed part of the protocol's service, not a setting. */
 const HELLO_DEADLINE_MS = 10_000;
@@ -27,6 +34,7 @@ export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line
   const { host, port, tokenEnv, followQueue } = line.serve;
   const token = process.env[tokenEnv];
   if (token === undefined || token === '') throw new Error(`the environment variable ${tokenEnv}, named by --token-env, is not set`);
+  if (line.serve.home.kind === 'Some') return serveHome(runtime, harness, line, token, line.serve.home.value.sandboxes);
 
   const fanout = new NoticeFanout();
   const opened = await openForCommandLine(
@@ -61,5 +69,70 @@ export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line
   stopSampling();
   await server.close();
   await opened.workspace.terminate();
+  return 0;
+}
+
+/** `serve --sessions`: every session of the directory, each opened when a page first asks for it (design 32.6). */
+async function serveHome(runtime: RuntimeHost, harness: HarnessLauncher, line: ServeLine, token: string, sandboxes: Option<string>): Promise<number> {
+  const { host, port, followQueue } = line.serve;
+  if (runtime.name !== 'node') throw new Error('`serve --sessions` runs on Node: the Deno launcher grants one session directory, and a server of many opens and makes them by name');
+  const configText = readFileSync(line.config, 'utf8');
+  const config = parseSessionConfig(configText);
+  // The server's own signals, beside each session's: what failed while no session was being answered is logged here.
+  const signals = openProcessSignals({
+    settings: config.observability,
+    base: line.directory,
+    role: 'serve',
+    redact: await signalRedactor(
+      config.secrets.names.map((source) => source.id),
+      environmentSecrets(config.secrets.names, process.env),
+    ),
+    also: stderrTelemetry((text) => process.stderr.write(text), line.trace),
+    version: buildVersion(runtime),
+    attributes: [['fwa.server.protocol', 'client']],
+    now: () => Date.now(),
+  });
+  const log = signals.observer('server');
+  const home = new SessionsHome({
+    sessions: line.directory,
+    sandboxes,
+    token,
+    followQueue,
+    log,
+    openSession: (directory, sandbox, notify) => openForCommandLine(runtime, harness, line.config, directory, sandbox, notify, line.trace),
+    makeWorkspace: async (sandbox) => {
+      // A workspace is made with the realm settings of the configuration its sessions are opened with, so they can join it.
+      makeSandbox(sandbox, sandboxSettingsOf(config), config.sandboxIdleStopMs, config.observability);
+      await startSandbox(runtime, sandbox, 'Detached');
+    },
+    startWorkspace: async (sandbox) => {
+      await startSandbox(runtime, sandbox, 'Detached');
+    },
+  });
+  const server = await startServer({
+    host,
+    port,
+    api: (request) => home.handle(request),
+    // The home has no WebSocket of its own: each session's is under its name.
+    channel: (carrier) => {
+      carrier.close({ kind: 'PolicyViolation', reason: 'this server keeps many sessions: each one is at /sessions/<name>/v3/channel' });
+      return { receive: () => undefined, closed: () => undefined };
+    },
+    sessions: { api: (name, request) => home.api(name, request), channel: (name, carrier) => home.channel(name, carrier) },
+    assets: webClientAssets({ home: true }),
+    log,
+  });
+  process.stderr.write(policyHeader(line.config));
+  const stopSampling = sampleMemoryEvery(signals.observer('host'));
+  const where = sandboxes.kind === 'Some' ? `, with the workspaces in ${sandboxes.value},` : '';
+  process.stderr.write(`serving the sessions in ${line.directory}${where} at http://${host.includes(':') ? `[${host}]` : host}:${server.port}/ (the token is in ${line.serve.tokenEnv})\n`);
+
+  await new Promise<void>((resolve) => {
+    process.once('SIGINT', resolve);
+    process.once('SIGTERM', resolve);
+  });
+  stopSampling();
+  await server.close();
+  await home.close();
   return 0;
 }

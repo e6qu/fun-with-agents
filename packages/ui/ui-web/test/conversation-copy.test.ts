@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ActorId } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
-import { applyDelta, changedLine, currentStep, emptyView, foldEvents, shortCommand } from '../src/pure/index.ts';
+import { applyDelta, changedLine, currentStep, emptyView, fileChanges, foldEvents, shortCommand } from '../src/pure/index.ts';
 import type { ChatItem } from '../src/pure/index.ts';
 
 function actor(text: string): ActorId {
@@ -68,6 +68,63 @@ test('32.1: a tool card is titled by what it does and its subject; the snapshot 
   assert.deepEqual(changed, ['Changed: /workspace/out.txt, /workspace/lib/a.py', '', '', '']);
   // The working line names the call that runs, the latest first.
   assert.equal(currentStep(view), 'Wait main.c1, main.c2');
+});
+
+test('32.1, C6: a memory index that does not exist yet is shown as no notes, not a failed step; any other failed read still fails', () => {
+  const read = (index: number, path: string): string =>
+    `"kind":"tool_call","effect":"e${index}","ref":{"kind":"System","purpose":"${index === 0 ? 'MemoryIndex' : 'ProjectInstructions'}","index":0},"invocation":{"kind":"File","tool":"read_file","op":{"kind":"Read","path":"${path}","range":{"kind":"Whole"}}}`;
+  const failed = (index: number, text: string): string =>
+    `"kind":"tool_result","ref":{"kind":"System","purpose":"${index === 0 ? 'MemoryIndex' : 'ProjectInstructions'}","index":0},"outcome":{"kind":"Failed","content":${payload(text)}}`;
+  const view = foldEvents(
+    emptyView(actor('main')),
+    agentEvents([
+      read(0, '/memory/MEMORY.md'),
+      failed(0, 'no such file or directory: /memory/MEMORY.md'),
+      read(1, '/workspace/AGENTS.md'),
+      failed(1, 'no such file or directory: /workspace/AGENTS.md'),
+    ]),
+  );
+  const cards = view.items.flatMap((item) => (item.kind === 'Tool' ? [`${item.subject}: ${item.status}, ${item.output}`] : []));
+  assert.deepEqual(cards, ['/memory/MEMORY.md: Succeeded, No notes yet', '/workspace/AGENTS.md: Failed, no such file or directory: /workspace/AGENTS.md']);
+});
+
+test('32.3: what a file became is worked out from the calls that succeeded: written then edited is one new file, and a failed edit changes nothing', () => {
+  const write = (path: string, content: string): string => `{"kind":"File","tool":"write_file","op":{"kind":"Write","path":"${path}","content":${payload(content)},"mode":"CreateOrOverwrite"}}`;
+  const edit = (path: string, find: string, replace: string): string =>
+    `{"kind":"File","tool":"edit_file","op":{"kind":"Edit","path":"${path}","find":${JSON.stringify(find)},"replace":${JSON.stringify(replace)},"occurrence":"ExactlyOne"}}`;
+  // A model's calls come in its message; a call can also be seen first as it starts.
+  const asked = (effect: string, calls: readonly (readonly [string, string])[]): string =>
+    `"kind":"assistant_message","effect":"${effect}","message":{"parts":[${calls.map(([call, invocation]) => `{"kind":"ToolUse","call":"${call}","name":"tool","args":${payload('{}')},"invocation":${invocation}}`).join(',')}],"stop":{"kind":"ToolUse"},"usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0}}`;
+  const started = (call: string, invocation: string): string => `"kind":"tool_call","effect":"e${call}","ref":{"kind":"Model","call":"${call}"},"invocation":${invocation}`;
+  const failed = (call: string): string => `"kind":"tool_result","ref":{"kind":"Model","call":"${call}"},"outcome":{"kind":"Failed","content":${payload('no match')}}`;
+  const events = agentEvents([
+    asked('m1', [['c1', write('/workspace/hello.py', 'def greet(name):\n    return f"Hello, {name}!"\n')]]),
+    succeeded('c1', [added('/workspace/hello.py')]),
+    asked('m2', [
+      ['c2', edit('/workspace/hello.py', 'Hello, {name}!', 'Hi, {name}!')],
+      ['c3', edit('/workspace/hello.py', 'missing', 'x')],
+    ]),
+    started('c2', edit('/workspace/hello.py', 'Hello, {name}!', 'Hi, {name}!')),
+    succeeded('c2', [modified('/workspace/hello.py')]),
+    failed('c3'),
+    started('c4', edit('/workspace/old.txt', 'a', 'b')),
+    succeeded('c4', [modified('/workspace/old.txt')]),
+  ]);
+  // The results come in a second batch, as they do when a page reads a conversation in parts.
+  const view = foldEvents(foldEvents(emptyView(actor('main')), events.slice(0, 2)), events.slice(2));
+  assert.deepEqual(view.pendingEdits, []);
+  const shown = fileChanges(view.fileEdits).map((file) => `${file.path}|${file.lines.map((line) => `${line.kind[0]}${line.text}`).join(',')}`);
+  assert.deepEqual(shown, ['/workspace/hello.py|Adef greet(name):,A    return f"Hi, {name}!"', '/workspace/old.txt|Ra,Ab']);
+});
+
+test('32.3: edits to a file whose content is not known are shown one after another, and "$&" in a replacement stays as written', () => {
+  const shown = fileChanges([
+    { kind: 'Edit', path: 'a.txt', find: 'one', replace: 'two', all: false },
+    { kind: 'Edit', path: 'a.txt', find: 'three', replace: 'four', all: false },
+    { kind: 'Write', path: 'b.txt', content: 'x x\n' },
+    { kind: 'Edit', path: 'b.txt', find: 'x', replace: '$&y', all: true },
+  ]).map((file) => `${file.path}|${file.lines.map((line) => `${line.kind[0]}${line.text}`).join(',')}`);
+  assert.deepEqual(shown, ['a.txt|Rone,Atwo,Rthree,Afour', 'b.txt|A$&y $&y']);
 });
 
 test('32.1: the working line says the agent waits for the model, or writes, when no call runs; and nothing once stopped', () => {

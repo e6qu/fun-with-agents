@@ -128,6 +128,40 @@ export interface ConversationView {
   readonly stopped: string;
   /** A workflow's own events, which its graph is folded from (32.3). */
   readonly workflow: readonly WorkflowEvent[];
+  /** The writes and edits the agent's calls made, in order, to work out what each file became (`fileChanges`). */
+  readonly fileEdits: readonly FileEdit[];
+  /** Writes and edits asked for whose result has not come yet, by call. */
+  readonly pendingEdits: readonly { readonly key: string; readonly edit: FileEdit }[];
+}
+
+/** A whole-file write or a find-and-replace edit that one of the agent's calls made. */
+export type FileEdit =
+  | { readonly kind: 'Write'; readonly path: string; readonly content: string }
+  | { readonly kind: 'Edit'; readonly path: string; readonly find: string; readonly replace: string; readonly all: boolean };
+
+/**
+ * What each file the agent wrote or edited became, as one diff per file: a file
+ * written and then edited is shown as written with the edits in it, not as its
+ * last edit. A write is shown against nothing, as its call's card shows it; edits
+ * to a file whose content is not known are shown one after another.
+ */
+export function fileChanges(edits: readonly FileEdit[]): readonly { readonly path: string; readonly lines: readonly DiffLine[] }[] {
+  type Known = { readonly kind: 'Content'; readonly text: string } | { readonly kind: 'Edits'; readonly lines: readonly DiffLine[] };
+  const files = new Map<string, Known>();
+  for (const edit of edits) {
+    const was = files.get(edit.path);
+    if (edit.kind === 'Write') {
+      files.set(edit.path, { kind: 'Content', text: edit.content });
+    } else if (was?.kind === 'Content' && edit.find !== '' && was.text.includes(edit.find)) {
+      // A function as the replacement, so that "$&" and the like in the new text stay as they are.
+      const text = edit.all ? was.text.split(edit.find).join(edit.replace) : was.text.replace(edit.find, () => edit.replace);
+      files.set(edit.path, { kind: 'Content', text });
+    } else {
+      const before = was === undefined ? [] : was.kind === 'Content' ? lineDiff('', was.text) : was.lines;
+      files.set(edit.path, { kind: 'Edits', lines: [...before, ...lineDiff(edit.find, edit.replace)] });
+    }
+  }
+  return [...files.entries()].map(([path, known]) => ({ path, lines: known.kind === 'Content' ? lineDiff('', known.text) : known.lines }));
 }
 
 export function emptyView(conversation: ActorId): ConversationView {
@@ -146,6 +180,8 @@ export function emptyView(conversation: ActorId): ConversationView {
     reply: '',
     stopped: '',
     workflow: [],
+    fileEdits: [],
+    pendingEdits: [],
   };
 }
 
@@ -376,6 +412,26 @@ interface Draft {
   reply: string;
   stopped: string;
   readonly workflow: WorkflowEvent[];
+  readonly fileEdits: FileEdit[];
+  pendingEdits: readonly { readonly key: string; readonly edit: FileEdit }[];
+}
+
+/** The write or edit a call asks for, if it is one. */
+function fileEditOf(invocation: ToolInvocation): FileEdit | undefined {
+  if (invocation.kind !== 'File') return undefined;
+  const op = invocation.op;
+  if (op.kind === 'Write') return { kind: 'Write', path: op.path, content: payloadText(op.content) };
+  if (op.kind === 'Edit') return { kind: 'Edit', path: op.path, find: op.find, replace: op.replace, all: op.occurrence === 'All' };
+  return undefined;
+}
+
+/** Takes a call's write or edit off the pending list, and keeps it if the call succeeded. */
+function settleEdit(draft: Draft, ref: CallRef, succeeded: boolean): void {
+  const key = callKey(ref);
+  const pending = draft.pendingEdits.find((entry) => entry.key === key);
+  if (pending === undefined) return;
+  draft.pendingEdits = draft.pendingEdits.filter((entry) => entry.key !== key);
+  if (succeeded) draft.fileEdits.push(pending.edit);
 }
 
 /** Settles the judgment or the merge that a tool call's result answers, if it is one. */
@@ -391,6 +447,9 @@ function settleSide(draft: Draft, ref: CallRef, status: ToolStatus, output: stri
 
 function card(draft: Draft, seq: number, ref: CallRef, invocation: ToolInvocation, status: ToolStatus): void {
   const key = callKey(ref);
+  // A model's call is first seen in its message, a system call as it starts: either way it waits for its result.
+  const edit = fileEditOf(invocation);
+  if (edit !== undefined && !draft.pendingEdits.some((entry) => entry.key === key)) draft.pendingEdits = [...draft.pendingEdits, { key, edit }];
   const at = draft.cards.get(key);
   const existing = at === undefined ? undefined : draft.items[at];
   if (at !== undefined && existing !== undefined && existing.kind === 'Tool') {
@@ -413,6 +472,11 @@ function card(draft: Draft, seq: number, ref: CallRef, invocation: ToolInvocatio
   }
   draft.cards.set(key, draft.items.length);
   draft.items.push(made);
+}
+
+/** Whether a failed result is the core's read of a memory index that does not exist yet. */
+function noNotesYet(ref: CallRef, output: string): boolean {
+  return ref.kind === 'System' && ref.purpose === 'MemoryIndex' && output.startsWith('no such file or directory:');
 }
 
 function capitalised(text: string): string {
@@ -500,7 +564,7 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
       if (judgment !== undefined) draft.judgments[at] = { ...judgment, verdict: said };
       return;
     }
-    case 'tool_call':
+    case 'tool_call': {
       card(draft, seq, event.ref, event.invocation, 'Running');
       if (event.invocation.kind === 'Todo') draft.todo = event.invocation.items;
       if (event.invocation.kind === 'Judge') {
@@ -510,20 +574,28 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
         draft.merges.push({ key: callKey(event.ref), child: event.invocation.op.child, status: 'Running', output: '' });
       }
       return;
+    }
     case 'tool_result':
+      settleEdit(draft, event.ref, event.outcome.kind === 'Succeeded');
       if (event.outcome.kind === 'Succeeded') {
         settle(draft, seq, event.ref, 'Succeeded', payloadText(event.outcome.content), event.outcome.changes.map((change) => change.path));
         settleSide(draft, event.ref, 'Succeeded', payloadText(event.outcome.content));
+      } else if (noNotesYet(event.ref, payloadText(event.outcome.content))) {
+        // C6: a workspace with no memory index has remembered nothing yet, an ordinary state the core
+        // reads at the start of every epoch, so it is not shown as a failed step.
+        settle(draft, seq, event.ref, 'Succeeded', 'No notes yet', []);
       } else {
         settle(draft, seq, event.ref, 'Failed', payloadText(event.outcome.content), []);
         settleSide(draft, event.ref, 'Failed', payloadText(event.outcome.content));
       }
       return;
     case 'tool_outcome_unknown':
+      settleEdit(draft, event.ref, false);
       settle(draft, seq, event.ref, 'OutcomeUnknown', 'Interrupted; outcome unknown', []);
       settleSide(draft, event.ref, 'OutcomeUnknown', '');
       return;
     case 'policy_denied':
+      settleEdit(draft, event.ref, false);
       settle(draft, seq, event.ref, 'Denied', describeDenial(event.denial), []);
       settleSide(draft, event.ref, 'Denied', describeDenial(event.denial));
       return;
@@ -702,6 +774,8 @@ export function foldEvents(view: ConversationView, events: readonly client.Conve
     reply: view.reply,
     stopped: view.stopped,
     workflow: [...view.workflow],
+    fileEdits: [...view.fileEdits],
+    pendingEdits: view.pendingEdits,
   };
   let next = view.next;
   for (const entry of events) {
@@ -734,6 +808,8 @@ export function foldEvents(view: ConversationView, events: readonly client.Conve
     reply: draft.reply,
     stopped: draft.stopped,
     workflow: draft.workflow,
+    fileEdits: draft.fileEdits,
+    pendingEdits: draft.pendingEdits,
   };
 }
 

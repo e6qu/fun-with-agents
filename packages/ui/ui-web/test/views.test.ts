@@ -29,6 +29,7 @@ import {
   parentOf,
   parseRoute,
   parseUnified,
+  turnsChanges,
   pathTo,
   signalTarget,
   spanRows,
@@ -283,6 +284,19 @@ test('32.3: a unified diff reads back into files and lines, a binary file named'
     ['a.txt||S@@ -1,2 +1,2 @@,Skeep,Rold,Anew', 'img.png|A binary file: its change is not shown.|', 'gone.txt||S@@ -1 +0,0 @@,Rbye'],
   );
   assert.deepEqual(parseUnified(''), []);
+});
+
+test('32.3: main\'s changes are its turns\' net diffs: a file written then edited in one turn is one change, and a file changed in two turns shows each under its turn', () => {
+  const file = (path: string, hunk: string, ...lines: string[]): string => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, hunk, ...lines].join('\n');
+  const files = turnsChanges([
+    { turn: 2, diff: file('hello.py', '@@ -3 +3 @@', '-    return 1', '+    return 2') },
+    { turn: 1, diff: [file('hello.py', '@@ -0,0 +1,2 @@', '+def f():', '+    return 1'), file('notes.md', '@@ -0,0 +1 @@', '+hi')].join('\n') },
+  ]);
+  assert.deepEqual(
+    files.map((f) => `${f.path}|${f.lines.map((l) => `${l.kind[0]}${l.text}`).join(',')}`),
+    ['hello.py|STurn 1,S@@ -0,0 +1,2 @@,Adef f():,A    return 1,STurn 2,S@@ -3 +3 @@,R    return 1,A    return 2', 'notes.md|S@@ -0,0 +1 @@,Ahi'],
+  );
+  assert.deepEqual(turnsChanges([]), []);
 });
 
 function hex<T>(is: (text: string) => text is T & string, text: string): T & string {

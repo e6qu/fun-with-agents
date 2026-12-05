@@ -544,6 +544,8 @@ test('32.2, UI3, A3: the file tree follows the tree pattern: arrows, Home, type-
 test('32.3, UI5: a workflow\'s graph is its nodes in layers, moved through by the keyboard, each opening its agent, with the focus on the tab shown', async () => {
   const { page, problems } = await clientPage('light', OPENED);
   await openView(page, 'main.w1', 'graph', '.fwa-graph-node');
+  // The nodes are drawn as soon as the graph is read, and their states follow it: what they ended as can come a moment later.
+  await page.locator(`${SHOWN_PANEL} table .fwa-badge`, { hasText: 'Succeeded' }).first().waitFor({ timeout: WAIT_MS });
   const words = await page.locator(`${SHOWN_PANEL} table .fwa-badge`).allTextContents();
   assert.ok(words.includes('Succeeded'), `the nodes' states are said in words: ${words.join(', ')}`);
   assert.equal(await page.locator(`${SHOWN_PANEL} details.edge`).count(), 1, 'the edge is listed with what it carries');

@@ -33,6 +33,27 @@ export interface ServerOptions {
   readonly assets: ReadonlyMap<string, Asset>;
   /** Where a request that failed is logged. */
   readonly log: Observer;
+  /** A home of many sessions (design 32.6): each session's page, protocol and WebSocket under `/sessions/<name>/`. */
+  readonly sessions?: SessionRoutes;
+}
+
+/** How a server of many sessions reaches each one, by name. */
+export interface SessionRoutes {
+  /** A request to the session's protocol, its URL without `/sessions/<name>`. */
+  readonly api: (name: string, request: Request) => Promise<Response>;
+  /** The session's WebSocket: called once for each connection. */
+  readonly channel: (name: string, carrier: ChannelCarrier) => ChannelEnd;
+}
+
+/** A session's place on a server of many: its name, and the rest of the path, if any. */
+const SESSION_PATH = /^\/sessions\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(\/.*)?$/;
+
+/** The same request at `path`: what a session's handler is given, which knows its own paths and nothing of where it is mounted. */
+function moved(request: Request, path: string): Request {
+  const url = new URL(request.url);
+  url.pathname = path;
+  if (request.body === null) return new Request(url, { method: request.method, headers: request.headers, signal: request.signal });
+  return new Request(url, { method: request.method, headers: request.headers, body: request.body, duplex: 'half', signal: request.signal });
 }
 
 export interface RunningServer {
@@ -203,6 +224,18 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
     handler: async (request) => {
       const path = new URL(request.url).pathname;
       if (path.startsWith(CLIENT_API_PREFIX)) return options.api(request);
+      const session = options.sessions === undefined ? null : SESSION_PATH.exec(path);
+      if (options.sessions !== undefined && session !== null) {
+        const name = session[1] ?? '';
+        const rest = session[2];
+        // The page's addresses are relative to the session's: without the last "/", they would be the home's.
+        if (rest === undefined) return new Response(null, { status: 308, headers: { location: `/sessions/${name}/` } });
+        if (rest.startsWith(CLIENT_API_PREFIX)) return options.sessions.api(name, moved(request, rest));
+        const page = rest === '/' || rest === '/index.html' ? options.assets.get('/') : undefined;
+        if (page === undefined) return new Response(`there is nothing at ${path}\n`, { status: 404, headers: plain });
+        if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(`${path} is read with GET\n`, { status: 405, headers: plain });
+        return assetResponse(page, request.method);
+      }
       const asset = options.assets.get(path);
       if (asset === undefined) return new Response(`there is nothing at ${path}\n`, { status: 404, headers: plain });
       if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(`${path} is read with GET\n`, { status: 405, headers: plain });
@@ -220,7 +253,15 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
       return;
     }
     const path = url.value.pathname;
-    if (path !== CLIENT_CHANNEL_PATH) {
+    const session = options.sessions === undefined ? null : SESSION_PATH.exec(path);
+    const sessions = options.sessions;
+    const route: ((carrier: ChannelCarrier) => ChannelEnd) | undefined =
+      path === CLIENT_CHANNEL_PATH
+        ? options.channel
+        : sessions !== undefined && session !== null && session[2] === CLIENT_CHANNEL_PATH
+          ? (carrier) => sessions.channel(session[1] ?? '', carrier)
+          : undefined;
+    if (route === undefined) {
       socket.end(`HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nthere is no WebSocket at ${path}\n`);
       return;
     }
@@ -228,7 +269,7 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
       maxMessageBytes: MAX_CHANNEL_MESSAGE_BYTES,
       open: (connection) => {
         upgraded.set(socket, connection.close);
-        const end = options.channel({ send: connection.send, close: (close) => connection.close(closeCode(close), close.reason) });
+        const end = route({ send: connection.send, close: (close) => connection.close(closeCode(close), close.reason) });
         return {
           message: end.receive,
           ended: () => {

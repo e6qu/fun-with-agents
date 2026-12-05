@@ -22,7 +22,7 @@ import { jumpEntries } from '../pure/jump.ts';
 import type { JumpEntry } from '../pure/jump.ts';
 import { CHAT, formatRoute, parseRoute } from '../pure/route.ts';
 import type { Centre, CentreViewName } from '../pure/route.ts';
-import { emptyView, foldFrames } from '../pure/view.ts';
+import { emptyView, fileChanges, foldFrames } from '../pure/view.ts';
 import type { ConversationView } from '../pure/view.ts';
 import { ApiError } from './api.ts';
 import type { ClientApi } from './api.ts';
@@ -33,6 +33,8 @@ import { Panel } from './panel.ts';
 import { Phone } from './phone.ts';
 import type { Surface } from './phone.ts';
 import { Review, confirmRewind } from './review.ts';
+import { SessionsView } from './sessions.ts';
+import type { HomeApi } from './sessions.ts';
 import { Side, confirmCancel } from './side.ts';
 import { Status } from './status.ts';
 import { AgentCache, conversationName, message, need, stateKind } from './views/context.ts';
@@ -71,6 +73,13 @@ const ACTIONS = [
   { id: 'right', label: 'Toggle Review', keys: 'Ctrl Alt B' },
   { id: 'density', label: 'Toggle verbose', keys: 'Ctrl O' },
 ] as const;
+
+/** Offered when the page is part of a home of sessions. */
+const SESSIONS_ACTION = { id: 'sessions', label: 'Sessions', keys: 'Alt 3' } as const;
+
+type Left = 'agents' | 'files' | 'sessions';
+
+const LEFT_LABELS: { readonly [left in Left]: string } = { agents: 'Agents', files: 'Files', sessions: 'Sessions' };
 
 function samePath(a: string, b: string): boolean {
   const x = a.replace(/^\/+/, '');
@@ -127,9 +136,15 @@ export class Page {
   private readonly stopAll = need('#stop-all', HTMLButtonElement);
   private readonly density = need('#density', HTMLButtonElement);
 
-  constructor(api: ClientApi, info: client.SessionInfo, options: { readonly suggestion?: string } = {}) {
+  /** The sessions of the home this page is part of; none when its server keeps one session. */
+  private readonly sessions: SessionsView | undefined;
+  /** The end of the tab's title: the session's name, on a server of many, before the app's. */
+  private readonly titleEnd: string;
+
+  constructor(api: ClientApi, info: client.SessionInfo, options: { readonly suggestion?: string; readonly home?: HomeApi } = {}) {
     this.api = api;
     this.info = info;
+    this.titleEnd = options.home?.current === undefined ? APP_NAME : `${options.home.current} · ${APP_NAME}`;
     this.view = emptyView(info.main);
     this.agents = new AgentCache(api);
     document.body.append(this.announcer.element, this.card.element);
@@ -174,7 +189,9 @@ export class Page {
     );
     this.centre = new CentreTabs(this.context, {
       select: (centre) => this.navigate(this.view.conversation, centre),
-      cardDiff: (path) => this.cardDiffs().find((diff) => samePath(diff.path, path))?.lines,
+      // What the file became, from main's turns or from the calls that succeeded; else what the last call on it asked, as its card shows.
+      cardDiff: (path) =>
+        (this.review.turnDiffs().find((file) => samePath(file.path, path)) ?? this.cardDiffs().find((diff) => samePath(diff.path, path)) ?? this.askedDiffs().find((diff) => samePath(diff.path, path)))?.lines,
     });
     this.panel = new Panel(this.context, {
       goToCall: (key) => this.goToCall(key),
@@ -238,13 +255,16 @@ export class Page {
       views: [
         { id: 'agents', icon: 'agents', label: 'Agents', keys: 'Alt 1' },
         { id: 'files', icon: 'files', label: 'Files', keys: 'Alt 2' },
+        ...(options.home === undefined ? [] : [{ id: 'sessions', icon: 'sessions' as const, label: 'Sessions', keys: 'Alt 3' }]),
       ],
       bottom: [{ id: 'terminal', icon: 'terminal', label: 'Terminal', keys: 'Ctrl `' }],
       onPress: (id) => {
         if (id === 'terminal') this.panel.toggleFromStrip();
-        else this.toggleLeft(id === 'files' ? 'files' : 'agents', false);
+        else this.toggleLeft(id === 'files' || id === 'sessions' ? id : 'agents', false);
       },
     });
+    this.sessions = options.home === undefined ? undefined : new SessionsView(options.home, { say: (text, problem) => this.announcer.say(text, problem ? 'assertive' : 'polite') });
+    if (this.sessions !== undefined) need('#left', HTMLElement).append(this.sessions.element);
     this.strip = strip.buttons;
     for (const [id, button] of strip.buttons) button.button.id = id === 'terminal' ? 'toggle-panel' : `strip-${id}`;
     need('#strip-slot', HTMLElement).replaceChildren(strip.element);
@@ -298,7 +318,7 @@ export class Page {
     if (conversation !== this.view.conversation || this.broken) this.open(conversation);
     this.centre.show(centre);
     if (this.app.getAttribute('data-surface') === 'chat' || this.app.getAttribute('data-surface') === 'view') this.setSurface(centre.kind === 'Chat' ? 'chat' : 'view');
-    document.title = `${conversationName(this.info, conversation)} · ${APP_NAME}`;
+    document.title = `${conversationName(this.info, conversation)} · ${this.titleEnd}`;
   }
 
   /** Shows another agent: everything of the one before goes, and its conversation is followed afresh. */
@@ -320,12 +340,12 @@ export class Page {
     this.review.update(this.view);
     this.drawTop();
     need('#chat-heading', HTMLElement).textContent = conversationName(this.info, conversation);
-    document.title = `${conversationName(this.info, conversation)} · ${APP_NAME}`;
+    document.title = `${conversationName(this.info, conversation)} · ${this.titleEnd}`;
     void this.followConversation(conversation, this.selection.signal);
   }
 
   private jumpEntries(): readonly JumpEntry[] {
-    return jumpEntries(this.graph, this.info.directory, { conversation: this.view.conversation, paths: this.side.filePaths() }, ACTIONS);
+    return jumpEntries(this.graph, this.info.directory, { conversation: this.view.conversation, paths: this.side.filePaths() }, this.sessions === undefined ? ACTIONS : [...ACTIONS, SESSIONS_ACTION]);
   }
 
   private jump(entry: JumpEntry): void {
@@ -342,7 +362,12 @@ export class Page {
         void this.panel.newShell();
         break;
       case 'left':
-        this.toggleLeft(this.app.getAttribute('data-left') === 'files' ? 'files' : 'agents', true);
+        this.toggleLeft(this.lastShownLeft(), true);
+        break;
+      case 'sessions':
+        // A phone has no side bar beside the conversation: its sessions are the home page's.
+        if (window.matchMedia(PHONE).matches) location.assign('/');
+        else this.toggleLeft('sessions', true);
         break;
       case 'right':
         this.toggleRight();
@@ -388,16 +413,24 @@ export class Page {
     if (surface === 'chat' && this.centre.current().kind !== 'Chat') this.navigate(this.view.conversation, CHAT);
   }
 
-  private toggleLeft(which: 'agents' | 'files', focus: boolean): void {
+  private toggleLeft(which: Left, focus: boolean): void {
     const now = this.app.getAttribute('data-left');
     const next = now === which && !focus ? 'none' : which;
     this.app.setAttribute('data-left', next);
     this.drawLeft();
     if (next === 'files') this.side.readTree();
+    if (next === 'sessions') this.sessions?.refresh();
     if (focus || next !== 'none') {
       if (next === 'agents') this.side.focusAgents();
       if (next === 'files') this.side.focusFiles();
+      if (next === 'sessions') this.sessions?.focus();
     }
+  }
+
+  /** The side bar shown now, or the one shown last when none is. */
+  private lastShownLeft(): Left {
+    const now = this.app.getAttribute('data-left');
+    return now === 'files' || now === 'agents' || (now === 'sessions' && this.sessions !== undefined) ? now : this.lastLeft;
   }
 
   /** Ctrl+B: hides the side bar, or shows the one last shown. */
@@ -405,19 +438,19 @@ export class Page {
     const now = this.app.getAttribute('data-left');
     if (now === 'none') this.toggleLeft(this.lastLeft, true);
     else {
-      this.lastLeft = now === 'files' ? 'files' : 'agents';
+      this.lastLeft = now === 'files' || now === 'sessions' ? now : 'agents';
       this.app.setAttribute('data-left', 'none');
       this.drawLeft();
       this.chat.focusInput();
     }
   }
 
-  private lastLeft: 'agents' | 'files' = 'agents';
+  private lastLeft: Left = 'agents';
 
   private drawLeft(): void {
     const left = this.app.getAttribute('data-left');
-    for (const id of ['agents', 'files']) this.strip.get(id)?.button.setAttribute('aria-pressed', String(left === id));
-    need('#left', HTMLElement).setAttribute('aria-label', left === 'files' ? 'Files' : 'Agents');
+    for (const id of ['agents', 'files', 'sessions']) this.strip.get(id)?.button.setAttribute('aria-pressed', String(left === id));
+    need('#left', HTMLElement).setAttribute('aria-label', left === 'files' || left === 'sessions' ? LEFT_LABELS[left] : LEFT_LABELS.agents);
   }
 
   private toggleRight(): void {
@@ -498,7 +531,13 @@ export class Page {
     return { title: id, badge: { text: entry.state, tone: STATE_TONES[stateKind(entry.state)] }, facts };
   }
 
+  /** What each file the open agent wrote or edited became, from its calls: what Changes shows when no layer diff can. */
   private cardDiffs(): readonly { readonly path: string; readonly lines: readonly DiffLine[] }[] {
+    return fileChanges(this.view.fileEdits);
+  }
+
+  /** The last diff each file's cards show, whether or not the call succeeded: what a card's +N −M opens when nothing changed. */
+  private askedDiffs(): readonly { readonly path: string; readonly lines: readonly DiffLine[] }[] {
     const byPath = new Map<string, readonly DiffLine[]>();
     for (const item of this.view.items) if (item.kind === 'Tool' && item.detail.kind === 'Diff') byPath.set(item.detail.path, item.detail.lines);
     return [...byPath.entries()].map(([path, lines]) => ({ path, lines }));
@@ -526,9 +565,9 @@ export class Page {
     } else if (ctrl && !event.altKey && !event.shiftKey && event.code === 'KeyO') {
       event.preventDefault();
       this.toggleDensity();
-    } else if (event.altKey && !ctrl && (event.code === 'Digit1' || event.code === 'Digit2')) {
+    } else if (event.altKey && !ctrl && (event.code === 'Digit1' || event.code === 'Digit2' || (event.code === 'Digit3' && this.sessions !== undefined))) {
       event.preventDefault();
-      this.toggleLeft(event.code === 'Digit1' ? 'agents' : 'files', true);
+      this.toggleLeft(event.code === 'Digit1' ? 'agents' : event.code === 'Digit2' ? 'files' : 'sessions', true);
     } else if (event.altKey && !ctrl && event.code === 'KeyW') {
       event.preventDefault();
       this.centre.closeShown();
