@@ -1,0 +1,9 @@
+--- a
++++ b
+@@ -1,4 +1,4 @@
+-old first
++new first
+ 2
+ 3
+ 4
+[exit 1]

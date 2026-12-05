@@ -50,7 +50,7 @@ test('M1: the agent answers questions about its own build and state from /self',
     const asked = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' });
     assert.equal(summary.identity.commit, asked.status === 0 ? asked.stdout.trim() : 'unversioned');
     // The WASI tools are part of what this build runs, so they are in its description of itself (D5, section 16).
-    assert.deepEqual(summary.executors.map((executor: { name: string }) => executor.name), ['quickjs', 'pyodide', 'awk', 'sqlite3']);
+    assert.deepEqual(summary.executors.map((executor: { name: string }) => executor.name), ['quickjs', 'pyodide', 'awk', 'diff', 'sqlite3']);
     assert.ok(summary.tools.includes('read_file'));
     assert.equal(summary.full, '/self/manifest.json');
     // The file is large, so the tool result is a preview with the path of the whole output (C4).

@@ -34,7 +34,7 @@ DESIGN says how each part works.
 |---|---|
 | The workspace realm in a confined child process: SQLite filesystem with layers, QuickJS, Pyodide, limits, hard kill | Works |
 | The shell: pipes, redirections, here-documents, variables, command substitution, about forty built-ins | Works |
-| WASI tools (D5): `awk` and `sqlite3`. Node, Deno, Chromium | Pinned in `sandbox/wasm-tools/pins.json`, rebuilt bit for bit by `sandbox/wasm-tools/build/wasi/build.sh`, hashes checked in CI and at realm start ([departures](#wasi-tools)) |
+| WASI tools (D5): `awk`, `diff` and `sqlite3`. Node, Deno, Chromium | Pinned in `sandbox/wasm-tools/pins.json`, rebuilt bit for bit by `sandbox/wasm-tools/build/wasi/build.sh`, hashes checked in CI and at realm start ([departures](#wasi-tools)) |
 | Python packages: `install` from the pinned Pyodide lock file. Node, Deno, Chromium | End to end with real wheels: numpy; scipy's `scipy.linalg.solve`; libopenblas through `ctypes` ([departures](#python-and-wheels)) |
 | Git over HTTPS (7.5): `git_fetch`, `git_push` | Against the system's `git upload-pack` and `receive-pack` under the real proxy, checked with `git fsck`, `log`, `show`; `BranchNotCreatedHere` (L1) in `evals/test/git.test.ts` |
 | Named sandboxes (28, D49): `fwa sandbox create`, `start`, `stop`, `status`, `list`, `verify`; `--sandbox <name> --sandboxes <directory>` on every session command. Node and Deno | Socket directory check (C1): `test-node/sandbox-socket.test.ts`. Scenarios, each in its own process (`evals/test/sandbox-shared.test.ts`): two sessions opened at once, a rewind announced, a hard kill with two sessions' programs queued, the sandbox SIGKILLed and restarted, the refusals. Command line: `test-node/cli-sandbox.test.ts`, `test-deno/sandbox-cli.test.ts` |
@@ -714,12 +714,24 @@ A design revision at the owner's request (3.16, D48, 27). Not verified:
 ### WASI tools
 
 - **Which tools**: `awk` (the One True Awk, second edition, 20251225, permissive, over gawk and
-  mawk, GPL) and `sqlite3` (the SQLite shell 3.54.1, public domain, with FTS5 and math functions).
-  **A diff tool is still missing**: OpenBSD's `diffreg.c` has the four-clause BSD advertising
-  clause, read as outside "permissive licences only", and `git diff` starts processes.
+  mawk, GPL), `diff` (our own, MIT) and `sqlite3` (the SQLite shell 3.54.1, public domain, with
+  FTS5 and math functions).
+- **`diff` is written here** (`build/wasi/diff.c`, about 900 lines of C, MIT like the rest of the
+  repository). No existing one qualified: GNU diffutils is GPL, OpenBSD's `diffreg.c` has the
+  four-clause BSD advertising clause, and `git diff` starts processes. It takes `-u`, `-U n`, `-r`,
+  `-q` and `-N`, prints the normal format by default, and exits 0, 1 or 2. The `---` and `+++`
+  lines carry no timestamps. A file with a NUL in its first 4096 bytes is binary. Not offered:
+  context format, ignoring white space or case, side by side, `-x`.
+- **`diff` takes GNU diff's steps to find changes**: Myers' algorithm in linear space, after lines
+  without an equal in the other file are set aside, then runs of changes slid to the same places.
+  The rules are GNU's; the code is new. So its output is GNU's byte for byte in ordinary cases: the
+  tests hold it to GNU diffutils 3.10 on 34 runs, and it matched GNU on all 534 changed files in this
+  repository's history and on 8,000 random edits, tried by hand. Past 4096 edits between two files
+  it stops looking for the shortest script in its own way, so there its output can differ from
+  GNU's (still correct, slightly longer).
 - **`awk` is pinned from Debian's snapshot archive**, since upstream's host was unreachable here.
-- **Rebuilding needs `bison` 3.8.2 exactly** and a host C compiler, besides wasi-sdk. CI checks
-  hashes only.
+- **Rebuilding needs `bison` 3.8.2 exactly** and a host C compiler, besides wasi-sdk, for `awk`;
+  `build.sh diff` builds one tool alone and needs neither. CI checks hashes only.
 - **What WASI 0.1 cannot do fails with the reason**: `awk`'s `system()`, `cmd | getline` and `print
   | cmd`; `sqlite3`'s `.shell`, `.system` and other process starts (compiled out), extensions and
   interrupt. `.timer` gives wall time only.

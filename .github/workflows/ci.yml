@@ -27,7 +27,7 @@ jobs:
         run: sha256sum --check quickjs.wasm.sha256
         working-directory: packages/sandbox/wasm-tools/dist
       - name: Check that the committed WASI tool binaries match their pins
-        run: sha256sum --check awk.wasm.sha256 sqlite3.wasm.sha256
+        run: sha256sum --check awk.wasm.sha256 diff.wasm.sha256 sqlite3.wasm.sha256
         working-directory: packages/sandbox/wasm-tools/dist
       - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test
       # Startup heap and recovery are measured on Deno and in Chromium as well as on Node.

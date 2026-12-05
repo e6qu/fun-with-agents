@@ -98,13 +98,13 @@ async function read(name: string): Promise<string> {
 }
 
 test('7.4: a command that is not built in is a tool of the host, and the shell says which is which', async () => {
-  assert.equal(await out('which awk sqlite3 cat'), 'awk\nsqlite3\ncat\n');
+  assert.equal(await out('which awk diff sqlite3 cat'), 'awk\ndiff\nsqlite3\ncat\n');
   assert.equal(await out('type awk'), 'awk is a WebAssembly tool of the sandbox\n');
   assert.equal(await out('type cat'), 'cat is a shell builtin\n');
-  assert.match(await out('help'), /Tools, each a WebAssembly program[^\n]*\n {2}awk foreign-import imported-memory no-start probe probe-large sqlite3 wrong-type\n/);
-  const missing = await shell('diff a b');
+  assert.match(await out('help'), /Tools, each a WebAssembly program[^\n]*\n {2}awk diff foreign-import imported-memory no-start probe probe-large sqlite3 wrong-type\n/);
+  const missing = await shell('patch a b');
   assert.deepEqual(missing.end, { kind: 'Exited', code: 127 });
-  assert.match(text(missing.stderr), /^diff: command not found/);
+  assert.match(text(missing.stderr), /^patch: command not found/);
   // A file in the workspace is never run because of its name.
   await write('/workspace/mytool', 'not a program');
   for (const name of ['mytool', './mytool']) {
@@ -172,9 +172,9 @@ test('D5: a tool runs as a program of its own, with its arguments as given and i
   const inDeep = await tool('sqlite3', ['er/new.db', 'create table t(a); insert into t values (1);'], '', { cwd: '/workspace/deep' });
   assert.deepEqual(inDeep.end, { kind: 'Exited', code: 0 }, text(inDeep.stderr));
   assert.deepEqual(inDeep.changes.map((change) => [change.kind, change.path]), [['Added', '/workspace/deep/er/new.db']]);
-  const unknown = await tool('diff', ['a', 'b']);
+  const unknown = await tool('patch', ['a', 'b']);
   assert.deepEqual(unknown.end, { kind: 'Exited', code: 127 });
-  assert.match(text(unknown.stderr), /^diff: no such tool\. The tools are: awk, .*sqlite3/);
+  assert.match(text(unknown.stderr), /^patch: no such tool\. The tools are: awk, diff, .*sqlite3/);
 });
 
 test('D5: the clock and the random numbers a tool sees come from the seed of the run', async () => {
@@ -333,7 +333,7 @@ test('S8: a realm does not start with a tool binary that is not the pinned one',
 
 test('S8: each shipped tool is the binary its pin and its recipe name', () => {
   const pins: unknown = JSON.parse(readFileSync(join(repoRoot, 'packages/sandbox/wasm-tools/pins.json'), 'utf8'));
-  assert.deepEqual(wasiToolPins.map((pin) => pin.name), ['awk', 'sqlite3']);
+  assert.deepEqual(wasiToolPins.map((pin) => pin.name), ['awk', 'diff', 'sqlite3']);
   for (const pin of wasiToolPins) {
     const actual = sha256Hex(readFileSync(join(repoRoot, `packages/sandbox/wasm-tools/dist/${pin.name}.wasm`)));
     assert.equal(actual, pin.sha256, pin.name);

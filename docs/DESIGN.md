@@ -887,7 +887,8 @@ start-up error.
   - The table is fixed by the build: each binary is built from pinned source by a recipe
     in the repository, committed with its hash (S8), named in the manifest (section 16),
     and checked against its hash when the realm starts; a mismatch stops the realm. The
-    agent cannot add to it. v1 ships `awk` and `sqlite3`.
+    agent cannot add to it. v1 ships `awk`, `diff` and `sqlite3`. `diff` is written in
+    this repository, since no diff under a permissive licence was found that runs on WASI.
   - A tool gets the command's arguments, the shell's variables with `PWD` as its
     environment, standard input and both output streams, so it fits in a pipeline or
     under a redirection like a built-in. It runs to its end before the shell goes on.

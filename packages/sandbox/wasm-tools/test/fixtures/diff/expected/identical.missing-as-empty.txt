@@ -1,0 +1,7 @@
+--- a
++++ nope
+@@ -1,3 +0,0 @@
+-alpha
+-beta
+-gamma
+[exit 1]

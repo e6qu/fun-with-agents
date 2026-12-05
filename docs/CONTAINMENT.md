@@ -42,7 +42,7 @@ run:
 
 - the workspace filesystem, a SQLite database with layers;
 - code mode (JavaScript and TypeScript in QuickJS), Python (Pyodide), the shell and its built-in
-  commands, and the WASI tools (`awk`, `sqlite3`);
+  commands, and the WASI tools (`awk`, `diff`, `sqlite3`);
 - the files a fetched git directory or an installed Python package wrote into the workspace.
 
 A program in the realm reaches anything outside only by asking the agent's process for a tool call,
