@@ -350,7 +350,7 @@ interface InPagePaste {
   readonly document: { querySelector(selector: string): { dispatchEvent(event: unknown): boolean } | null };
   readonly DataTransfer: new () => { readonly items: { add(file: unknown): void } };
   readonly File: new (parts: readonly unknown[], name: string, options: { readonly type: string }) => unknown;
-  readonly ClipboardEvent: new (type: string, init: { readonly clipboardData: unknown; readonly bubbles: boolean; readonly cancelable: boolean }) => unknown;
+  readonly ClipboardEvent: new (type: string, init: { readonly bubbles: boolean; readonly cancelable: boolean }) => object;
 }
 
 test('PJ3, 21.4: the web client attaches images by the file picker and by paste, refuses what the limits do not take, and sends the rest with the message to the session', async () => {
@@ -392,7 +392,10 @@ test('PJ3, 21.4: the web client attaches images by the file picker and by paste,
       const window = globalThis as unknown as InPagePaste;
       const data = new window.DataTransfer();
       data.items.add(new window.File([Uint8Array.from(bytes)], 'pasted.jpg', { type: 'image/jpeg' }));
-      window.document.querySelector('#input')?.dispatchEvent(new window.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      // Firefox's constructor copies only the text of the data it is given; a paste's data is set on the event itself.
+      const event = new window.ClipboardEvent('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', { value: data });
+      window.document.querySelector('#input')?.dispatchEvent(event);
     }, [...JPEG]);
     await page.locator('#attachments .attachment', { hasText: `pasted.jpg, JPEG, ${JPEG.length} B` }).waitFor({ timeout: WAIT_MS });
     // The thumbnail is drawn from the image's own bytes, under the page's policy.
