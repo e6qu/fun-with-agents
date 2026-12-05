@@ -31,7 +31,7 @@ async function listed(page: Page, part: '#sessions-pinned' | '#sessions-all'): P
 }
 
 test('32.6, 28.9 on the demo: a second session is made from the side bar and started in a workspace of its own; each continues where it was, pins are kept, the last opened opens first, and Clear data removes every one', { timeout: 600_000 }, async () => {
-  for (const open of demo.context.pages()) await open.close();
+  await demo.closePages();
   const page = await demo.open();
   await clearIfStored(page);
   // With one session, the chooser names none and offers no list.

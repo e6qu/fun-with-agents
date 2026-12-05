@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
 #
 # Builds the WASI tools in packages/sandbox/wasm-tools/dist from pinned sources
-# (requirement S8): awk.wasm and sqlite3.wasm.
+# (requirement S8): awk.wasm, diff.wasm and sqlite3.wasm.
 #
 #   build/wasi/build.sh                 build and check the results against pins.json
 #   build/wasi/build.sh --update-pins   build and record the results in pins.json,
 #                                       dist/<tool>.wasm.sha256 and src/wasi/wasi-tools-pin.ts
+#   build/wasi/build.sh [--update-pins] <tool>...
+#                                       the same for the tools named only (e.g.
+#                                       diff); the pins of the others stay as they are
 #
 # Inputs, all pinned in ../../pins.json and verified before use:
-#   - each tool's source archive (sha256 of the archive)
+#   - each tool's source archive (sha256 of the archive); diff has none, its
+#     source is diff.c next to this script (sha256)
 #   - the wasi-sdk release for x86_64 Linux, the one pinned for QuickJS
 #     (sha256 of the tarball; and of the unpacked tree)
 #   - each tool's patch for WASI and cwd.c, next to this script (sha256)
-#   - bison, by exact version: awk's grammar is compiled with it and its
-#     output is part of the build
+#   - bison, by exact version, when awk is built: awk's grammar is compiled
+#     with it and its output is part of the build
 #
 # Where inputs are looked for, in order:
 #   1. $FWA_TOOLCHAINS_DIR (default: <repo>/.toolchains). Downloads go here.
@@ -38,18 +42,34 @@ pins="$package/pins.json"
 cache="${FWA_TOOLCHAINS_DIR:-$repo/.toolchains}"
 system_cache="/opt/toolchains"
 
+all_tools=(awk diff sqlite3)
+
 mode="check"
-case "${1:-}" in
-  "") ;;
-  --update-pins) mode="update" ;;
-  *) echo "usage: $0 [--update-pins]" >&2; exit 2 ;;
-esac
+if [ "${1:-}" = "--update-pins" ]; then
+  mode="update"
+  shift
+fi
+tools=()
+for tool in "$@"; do
+  case " ${all_tools[*]} " in
+    *" $tool "*) tools+=("$tool") ;;
+    *) echo "usage: $0 [--update-pins] [${all_tools[*]}]..." >&2; exit 2 ;;
+  esac
+done
+[ "${#tools[@]}" -gt 0 ] || tools=("${all_tools[@]}")
+builds_awk=false
+case " ${tools[*]} " in *" awk "*) builds_awk=true ;; esac
 
 fail() { echo "build.sh: $*" >&2; exit 1; }
 
-for tool in curl tar gzip unzip patch sha256sum find sort node bison cc; do
+for tool in curl tar gzip unzip patch sha256sum find sort node; do
   command -v "$tool" >/dev/null || fail "required tool not found: $tool"
 done
+if $builds_awk; then
+  for tool in bison cc; do
+    command -v "$tool" >/dev/null || fail "required tool not found: $tool"
+  done
+fi
 
 # Reads one string from pins.json, e.g. `pin wasi.tools.awk.source.sha256`.
 pin() {
@@ -105,8 +125,6 @@ source_archive() {
 # Pins
 # ---------------------------------------------------------------------------
 
-tools=(awk sqlite3)
-
 sdk_version="$(pin quickjs.toolchain.version)"
 sdk_url="$(pin quickjs.toolchain.url)"
 sdk_sha256="$(pin quickjs.toolchain.sha256)"
@@ -117,14 +135,25 @@ bison_version="$(pin wasi.hostTools.bison)"
 [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ] ||
   fail "only the x86_64 Linux wasi-sdk is pinned; this host is $(uname -s)-$(uname -m)"
 
-actual_bison="$(bison --version | sed -n '1s/.* //p')"
-[ "$actual_bison" = "$bison_version" ] ||
-  fail "bison $bison_version is pinned (its output is compiled into awk); this host has $actual_bison"
+if $builds_awk; then
+  actual_bison="$(bison --version | sed -n '1s/.* //p')"
+  [ "$actual_bison" = "$bison_version" ] ||
+    fail "bison $bison_version is pinned (its output is compiled into awk); this host has $actual_bison (build the other tools by name)"
+fi
+
+# The file of a tool next to this script that its pin records: its patch for
+# WASI, or for diff, which is written here, its source.
+own_file() {
+  if [ "$1" = "diff" ]; then echo "$here/diff.c"; else echo "$here/$1-wasi.patch"; fi
+}
+own_pin() {
+  if [ "$1" = "diff" ]; then echo "wasi.tools.diff.source.sha256"; else echo "wasi.tools.$1.patch.sha256"; fi
+}
 
 if [ "$mode" = "check" ]; then
   verify_file "$here/cwd.c" "$(pin wasi.shim.sha256)"
   for tool in "${tools[@]}"; do
-    verify_file "$here/$tool-wasi.patch" "$(pin "wasi.tools.$tool.patch.sha256")"
+    verify_file "$(own_file "$tool")" "$(pin "$(own_pin "$tool")")"
   done
 fi
 
@@ -273,6 +302,23 @@ sqlite3_cflags=(
 sqlite3_ldflags=("${common_ldflags[@]}" -lm)
 
 # ---------------------------------------------------------------------------
+# diff: written for this repository (diff.c, MIT like the rest of it)
+# ---------------------------------------------------------------------------
+
+build_diff() {
+  mkdir "$work/diff"
+  cp "$here/diff.c" "$here/cwd.c" "$work/diff/"
+  (
+    cd "$work/diff"
+    compile_and_link diff
+  )
+}
+
+diff_sources=(diff.c cwd.c)
+diff_cflags=("${common_cflags[@]}" -Os -Wall -Wextra -Wno-sign-compare)
+diff_ldflags=("${common_ldflags[@]}")
+
+# ---------------------------------------------------------------------------
 # Build, check each module's surface, and compare with or record the pins
 # ---------------------------------------------------------------------------
 
@@ -331,7 +377,7 @@ for tool in "${tools[@]}"; do
     cp "$built" "$package/dist/$tool.wasm"
     chmod 644 "$package/dist/$tool.wasm"
     echo "$output_sha256  $tool.wasm" > "$package/dist/$tool.wasm.sha256"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$tool" "$(sha256_of "$here/$tool-wasi.patch")" \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$tool" "$(sha256_of "$(own_file "$tool")")" \
       "${sources[*]}" "${cflags[*]}" "${ldflags[*]}" "$imports" "$output_sha256" "$output_bytes" "$output_gzip_bytes" >> "$record"
   fi
 done
@@ -343,19 +389,22 @@ node --input-type=commonjs -e '
   const [file, shimSha, record, pinModule] = process.argv.slice(1);
   const pins = JSON.parse(fs.readFileSync(file, "utf8"));
   pins.wasi.shim.sha256 = shimSha;
-  const lines = [];
   for (const line of fs.readFileSync(record, "utf8").split("\n")) {
     if (line === "") continue;
-    const [tool, patchSha, sources, cflags, ldflags, imports, sha256, bytes, gzipBytes] = line.split("\t");
+    const [tool, ownSha, sources, cflags, ldflags, imports, sha256, bytes, gzipBytes] = line.split("\t");
     const entry = pins.wasi.tools[tool];
-    entry.patch.sha256 = patchSha;
+    // The file of the tool next to build.sh: its patch, or its source when it has none.
+    (entry.patch ?? entry.source).sha256 = ownSha;
     entry.build = { target: "wasm32-wasip1", execModel: "command", sources, cflags, ldflags, imports };
     entry.output = { file: `dist/${tool}.wasm`, sha256, bytes: Number(bytes), gzipBytes: Number(gzipBytes) };
-    // Quoted as JSON, then with single quotes. This script sits in a single-quoted
-    // shell string, so it cannot contain that character itself.
-    const quoted = (text) => JSON.stringify(text).replaceAll(String.fromCharCode(34), String.fromCharCode(39));
-    lines.push(`  { name: ${quoted(tool)}, version: ${quoted(entry.source.version)}, sha256: ${quoted(sha256)} },`);
   }
+  // Quoted as JSON, then with single quotes. This script sits in a single-quoted
+  // shell string, so it cannot contain that character itself.
+  const quoted = (text) => JSON.stringify(text).replaceAll(String.fromCharCode(34), String.fromCharCode(39));
+  // Every tool of pins.json, in its order, whether built this time or not.
+  const lines = Object.entries(pins.wasi.tools).map(
+    ([tool, entry]) => `  { name: ${quoted(tool)}, version: ${quoted(entry.source.version)}, sha256: ${quoted(entry.output.sha256)} },`,
+  );
   fs.writeFileSync(file, JSON.stringify(pins, null, 2) + "\n");
   fs.writeFileSync(
     pinModule,

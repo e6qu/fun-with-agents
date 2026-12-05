@@ -97,6 +97,20 @@ export interface StreamingEgressProxy extends EgressProxy {
   readonly open: OpenEgress;
 }
 
+/**
+ * The body of a request a fetch was asked for. Where the browser does not
+ * give a request's body as a stream (Firefox has no `Request.body`), a GET or
+ * HEAD has none, and an empty one read from any other method counts as none.
+ */
+async function bodyOf(prepared: Request, headers: readonly HttpHeader[]): Promise<EgressRequest['body']> {
+  const stream: ReadableStream<Uint8Array> | null | undefined = prepared.body;
+  if (stream === null) return { kind: 'NoBody' };
+  if (stream === undefined && (prepared.method === 'GET' || prepared.method === 'HEAD')) return { kind: 'NoBody' };
+  const bytes = new Uint8Array(await prepared.arrayBuffer());
+  if (stream === undefined && bytes.length === 0) return { kind: 'NoBody' };
+  return { kind: 'Body', payload: { mediaType: mediaTypeOf(headers), bytes } };
+}
+
 /** What `fetchFor`'s fetch rejects with, and what its body fails with, when the proxy says no. */
 export class EgressDeniedError extends Error {
   readonly denial: EgressDenial;
@@ -290,10 +304,7 @@ export function egressOver(open: OpenEgress, unroutable: (hop: Extract<Hop, { re
         method: method.value,
         url: url.value,
         headers,
-        body:
-          prepared.body === null
-            ? { kind: 'NoBody' }
-            : { kind: 'Body', payload: { mediaType: mediaTypeOf(headers), bytes: new Uint8Array(await prepared.arrayBuffer()) } },
+        body: await bodyOf(prepared, headers),
       };
       const { signal } = prepared;
       const failure = (detail: string): unknown => (signal.aborted ? signal.reason : new EgressTransportError(detail));

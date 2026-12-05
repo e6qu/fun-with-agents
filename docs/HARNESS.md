@@ -173,8 +173,8 @@ flowchart TB
 - **The realm** is the containment boundary (D10), with only its own database; where it runs on
   each host is in the table above. A program's `fetch` goes through the agent's egress proxy.
 - **Executors** (D8, D9, D12): the shell's built-ins, JavaScript in QuickJS, Python in Pyodide (a
-  fresh interpreter for every run, D11), and WASI tools (`awk`, `sqlite3`), on one synchronous
-  filesystem over the SQLite handle of the realm's thread (D4).
+  fresh interpreter for every run, D11), and WASI tools (`awk`, `diff`, `sqlite3`), on one
+  synchronous filesystem over the SQLite handle of the realm's thread (D4).
 - **Layers** (section 6): stored as content-defined chunks, so a snapshot after a small edit stores
   only the chunks around it. A subagent's merge fails rather than merging in part. `fwa rewind <n>`
   restores files and conversation to turn `n`'s snapshot; retention thins old snapshots.

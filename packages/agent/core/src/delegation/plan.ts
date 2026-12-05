@@ -4,7 +4,8 @@
 // tasks are handed on to the plan's workflow (section 20) once every own task
 // they wait for is done, and run there as its nodes; the workflow reports each
 // as it ends. The planner writes the whole plan each time, so it grows and
-// changes as the work does, but what was handed on or done stays as it was.
+// changes as the work does, but what was handed on or done stays as it was,
+// save that a task handed on can be cancelled while it runs.
 
 import type { ActorId, Count, LayerId } from '../base/brand.ts';
 import { WorkspacePath } from '../base/brand.ts';
@@ -24,8 +25,11 @@ export type PlanBase = { readonly kind: 'Planner' } | { readonly kind: 'Task'; r
 
 export type PlanWork =
   | { readonly kind: 'Own'; readonly status: OwnStatus }
-  /** `retries` repeats the identical task on the same model (MA15). */
-  | { readonly kind: 'Delegated'; readonly brief: Brief; readonly base: PlanBase; readonly retries: Count };
+  /**
+   * `retries` repeats the identical task on the same model (MA15). `cancelled`: the planner stopped it after it was
+   * handed on; it stays in the plan, cancelled, and tasks still to come cannot wait for it.
+   */
+  | { readonly kind: 'Delegated'; readonly brief: Brief; readonly base: PlanBase; readonly retries: Count; readonly cancelled: boolean };
 
 export interface PlanTask {
   readonly id: NodeId;
@@ -82,8 +86,10 @@ export function standing(record: PlanRecord, task: PlanTask): TaskStanding {
   if (task.work.kind === 'Own') return task.work.status;
   const report = record.reports.find((entry) => entry.task === task.id);
   if (report !== undefined) return report.end;
+  if (task.work.cancelled) return 'Cancelled';
   return record.released.some((entry) => entry.task === task.id) ? 'Running' : 'Waiting';
 }
+
 
 function isDone(record: PlanRecord, task: PlanTask): boolean {
   const now = standing(record, task);
@@ -159,10 +165,15 @@ export function checkPlan(record: Option<PlanRecord>, next: Plan): Result<true, 
     for (const released of previous.released) {
       const now = byId.get(released.task);
       const was = previous.plan.tasks.find((task) => task.id === released.task);
-      if (now === undefined) return err(`task "${released.task}" has been handed on and cannot be removed`);
+      if (now === undefined) return err(`task "${released.task}" has been handed on and cannot be removed; to stop it, mark it cancelled`);
       if (was !== undefined && (!sameWork(was.work, now.work) || !sameTasks(was.after, now.after))) {
         return err(`task "${released.task}" has been handed on and cannot change; add a new task instead`);
       }
+      const wasCancelled = was !== undefined && was.work.kind === 'Delegated' && was.work.cancelled;
+      const nowCancelled = now.work.kind === 'Delegated' && now.work.cancelled;
+      if (wasCancelled && !nowCancelled) return err(`task "${released.task}" was cancelled and stays cancelled; add a new task instead`);
+      const ended = previous.reports.find((report) => report.task === released.task);
+      if (!wasCancelled && nowCancelled && ended !== undefined) return err(`task "${released.task}" has already ended (${ended.end.toLowerCase()}) and cannot be cancelled`);
     }
     for (const was of previous.plan.tasks) {
       if (was.work.kind !== 'Own' || was.work.status !== 'Done') continue;
@@ -178,8 +189,25 @@ export function checkPlan(record: Option<PlanRecord>, next: Plan): Result<true, 
     }
   }
 
+  // Only a task that has been handed on can be cancelled; one that has not is taken out of the plan instead.
+  for (const task of next.tasks) {
+    if (task.work.kind === 'Delegated' && task.work.cancelled && previous?.released.some((entry) => entry.task === task.id) !== true) {
+      return err(`task "${task.id}" has not been handed on: take it out of the plan instead of cancelling it`);
+    }
+  }
+
   // An own task starts only when what it waits for is done.
   const after: PlanRecord = { plan: next, workflow: previous?.workflow ?? { kind: 'None' }, released: previous?.released ?? [], reports: previous?.reports ?? [] };
+  // A task still to come cannot wait for one that was cancelled: it would never run.
+  for (const task of next.tasks) {
+    const begun = task.work.kind === 'Own' ? task.work.status === 'Done' : after.released.some((entry) => entry.task === task.id);
+    if (begun) continue;
+    const cancelled = task.after.filter((id) => {
+      const upstream = byId.get(id);
+      return upstream !== undefined && upstream.work.kind === 'Delegated' && upstream.work.cancelled;
+    });
+    if (cancelled.length > 0) return err(`task "${task.id}" waits for ${cancelled.map((id) => `"${id}"`).join(', ')}, which is cancelled, so it would never run; make it wait for the task that replaces it`);
+  }
   for (const task of next.tasks) {
     if (task.work.kind !== 'Own' || task.work.status === 'Pending') continue;
     const open = task.after.filter((id) => {

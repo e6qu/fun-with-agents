@@ -1075,6 +1075,19 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     const id = effectId(tx.state.seq, handing.length > 0 ? 'fs' : 'plan');
     emit(tx, { kind: 'tool_call', effect: id, ref: slot.ref, invocation: slot.invocation });
     emit(tx, { kind: 'plan_changed', plan });
+    // The tasks this plan cancels that are still running are stopped; each one's end is reported as any other's.
+    const stopping = plan.tasks.flatMap((task) => {
+      if (task.work.kind !== 'Delegated' || !task.work.cancelled || record.reports.some((report) => report.task === task.id)) return [];
+      const was = known?.plan.tasks.find((candidate) => candidate.id === task.id);
+      return was !== undefined && was.work.kind === 'Delegated' && was.work.cancelled ? [] : [task.id];
+    });
+    if (stopping.length > 0 && record.workflow.kind === 'Some') {
+      const workflow = record.workflow.value;
+      const mail = effectId(tx.state.seq, 'mail');
+      const body: MailBody = { kind: 'PlanCancel', tasks: stopping };
+      emit(tx, { kind: 'mail_out', effect: mail, to: workflow, body });
+      push(tx, mail, 'Detached', { kind: 'SendMail', to: workflow, body });
+    }
     if (handing.length === 0) {
       completeSlot(tx, slot, textPayload(planNow(tx.state)), true, [], 0);
       return;

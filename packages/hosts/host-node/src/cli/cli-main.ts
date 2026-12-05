@@ -13,10 +13,10 @@ import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { client, parseJson } from '@fwa/codec';
 import { decisionsReport, describeDecisionFailure, describeDenial, err, none, ok, renderDecisionsReport, some, userLine, utf8Decode } from '@fwa/core';
-import type { AgentEvent, DecisionRecord, Option, Priority, Result, StopReason, WorkspaceMove } from '@fwa/core';
+import type { AgentEvent, DecisionRecord, ModelRef, Option, Priority, Result, StopReason, WorkspaceMove } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
-import { MAIN_AGENT, expandUserCommand } from '@fwa/runtime';
+import { MAIN_AGENT, chooseModel, expandUserCommand, modelChoiceName } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
 import { noticeTurnEnd } from './turn-end.ts';
 import { INTERRUPTED, NONCONFORMING_ANSWER, POLICY_USAGE, SANDBOX_USAGE, USAGE, parsedArguments } from './usage.ts';
@@ -832,17 +832,26 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
       const asked = own.value;
       switch (asked.kind) {
         case 'Models': {
-          const { current, choices } = opened.session.modelChoices();
-          const others = choices.filter((choice) => choice.model !== current.model).map((choice) => choice.model);
-          process.stderr.write(`# model: ${current.model} (${current.provider}); it can be switched to: ${others.join(', ') || 'no other, as the configuration names no other'}\n`);
+          const current = opened.session.stateOf(MAIN_AGENT).model;
+          const { choices, notOffered } = opened.session.modelOffer();
+          // A choice is said by the name `/model` takes; one of another provider says which.
+          const said = (choice: ModelRef): string => {
+            const name = modelChoiceName(choices, choice);
+            return choice.provider === current.provider || name.includes('/') ? name : `${name} (${choice.provider})`;
+          };
+          const others = choices.filter((choice) => choice.provider !== current.provider || choice.model !== current.model).map(said);
+          const barred = notOffered.map((entry) => `${entry.model.provider}/${entry.model.model} (${entry.reason})`);
+          process.stderr.write(
+            `# model: ${current.model} (${current.provider}); it can be switched to: ${others.join(', ') || 'no other, as the configuration names no other'}${barred.length === 0 ? '' : `; not offered: ${barred.join(', ')}`}\n`,
+          );
           break;
         }
         case 'ChangeModel': {
-          const known = opened.session.modelChoices().choices.some((choice) => choice.model === asked.name);
+          const known = chooseModel(opened.session.modelOffer(), asked.name).ok;
           if (running !== undefined || !known || opened.session.stateOf(MAIN_AGENT).phase.kind !== 'Stopped') {
             // Refused (the session says why), or before the first turn, when there is nothing to summarize and the switch is at once.
             const changed = opened.session.changeModel(asked.name);
-            process.stderr.write(changed.ok ? `# the main agent is on ${changed.value.model}\n` : `! ${changed.error}\n`);
+            process.stderr.write(changed.ok ? `# the main agent is on ${changed.value.model} (${changed.value.provider})\n` : `! ${changed.error}\n`);
             break;
           }
           // After a turn the conversation is summarized for the new model first: the next line waits for that to end.

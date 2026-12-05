@@ -1,0 +1,21 @@
+Only in b: added
+diff -ru a/common.txt b/common.txt
+--- a/common.txt
++++ b/common.txt
+@@ -1,3 +1,3 @@
+ one
+-two
++2
+ three
+Only in a: gone
+Only in a: only-a.txt
+Only in b: only-b.txt
+Only in b/sub/deep: new.txt
+diff -ru a/sub/g.txt b/sub/g.txt
+--- a/sub/g.txt
++++ b/sub/g.txt
+@@ -1 +1 @@
+-g
++G
+File a/x is a directory while file b/x is a regular file
+[exit 1]

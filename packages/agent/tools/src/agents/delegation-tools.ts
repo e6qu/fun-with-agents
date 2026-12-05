@@ -352,7 +352,7 @@ interface PlanTaskInput {
   readonly id: string;
   readonly text: string;
   readonly after: Option<readonly string[]>;
-  readonly status: Option<'Pending' | 'InProgress' | 'Done'>;
+  readonly status: Option<'Pending' | 'InProgress' | 'Done' | 'Cancelled'>;
   readonly delegate: Option<DelegateInput>;
 }
 
@@ -375,12 +375,12 @@ const planInput = fields<PlanInput>(
   {
     tasks: nonEmptyList(
       fields<PlanTaskInput>(
-        { id: string, text: string, after: optional(list(string)), status: optional(oneOf(['Pending', 'InProgress', 'Done'])), delegate: optional(delegateInput) },
+        { id: string, text: string, after: optional(list(string)), status: optional(oneOf(['Pending', 'InProgress', 'Done', 'Cancelled'])), delegate: optional(delegateInput) },
         {
           id: 'A name for the task, unique in the plan: lower-case letters, digits and hyphens.',
           text: 'One line saying what the task is.',
           after: 'The tasks this one waits for. A delegated task gets the output of each delegated task it waits for as an input named after it.',
-          status: 'For a task of your own: Pending, InProgress or Done. Pending when omitted. Not for a delegated task.',
+          status: 'For a task of your own: Pending, InProgress or Done; Pending when omitted. For a delegated task: omit it, or Cancelled to stop it once it has been handed on.',
           delegate: 'Give the task to a subagent with this brief, instead of doing it yourself.',
         },
       ),
@@ -399,7 +399,7 @@ const plan = coreTool<PlanInput>(
   describe(
     'plan',
     'Mutating',
-    'Write your plan as a graph of tasks, the whole plan each time. A task is yours, with a status you keep, or delegated to a subagent with a brief, for work that fits a role and a smaller context. A delegated task is handed on as soon as every task of yours it waits for is done, and runs beside others that do not wait for each other; its end arrives as mail. Grow and change the plan as you learn, but a task handed on or done stays as it is: add a new one instead. For a short list of your own steps, use todo.',
+    'Write your plan as a graph of tasks, the whole plan each time. A task is yours, with a status you keep, or delegated to a subagent with a brief, for work that fits a role and a smaller context. A delegated task is handed on as soon as every task of yours it waits for is done, and runs beside others that do not wait for each other; its end arrives as mail. Grow and change the plan as you learn, but a task handed on or done stays as it is: add a new one instead. To stop a delegated task that is running, keep it in the plan with the status Cancelled, and add a task that replaces it if one is needed. For a short list of your own steps, use todo.',
   ),
   planInput,
   (input, context, tool) => {
@@ -414,10 +414,13 @@ const plan = coreTool<PlanInput>(
         after.push(named.value);
       }
       if (entry.delegate.kind === 'None') {
-        tasks.push({ id: id.value, text: entry.text, after, work: { kind: 'Own', status: entry.status.kind === 'Some' ? entry.status.value : 'Pending' } });
+        const status = entry.status.kind === 'Some' ? entry.status.value : 'Pending';
+        if (status === 'Cancelled') return err(`task "${entry.id}": a task of yours is not cancelled; take it out of the plan`);
+        tasks.push({ id: id.value, text: entry.text, after, work: { kind: 'Own', status } });
         continue;
       }
-      if (entry.status.kind === 'Some') return err(`task "${entry.id}": a delegated task has no status of yours; its end is reported`);
+      const cancelled = entry.status.kind === 'Some' && entry.status.value === 'Cancelled';
+      if (entry.status.kind === 'Some' && !cancelled) return err(`task "${entry.id}": a delegated task has no status of yours; its end is reported (it can only be Cancelled)`);
       const delegate = entry.delegate.value;
       const brief = toBrief(delegate, context);
       if (!brief.ok) return err(`task "${entry.id}": ${brief.error}`);
@@ -429,7 +432,7 @@ const plan = coreTool<PlanInput>(
       }
       const retries = Count.parse(delegate.retries.kind === 'Some' ? delegate.retries.value : 0);
       if (!retries.ok) return err(`task "${entry.id}" retries: expected a non-negative integer`);
-      tasks.push({ id: id.value, text: entry.text, after, work: { kind: 'Delegated', brief: brief.value, base, retries: retries.value } });
+      tasks.push({ id: id.value, text: entry.text, after, work: { kind: 'Delegated', brief: brief.value, base, retries: retries.value, cancelled } });
     }
     if (!isNonEmpty(tasks)) return err('tasks: expected at least one');
     const delegated = tasks.some((task) => task.work.kind === 'Delegated');

@@ -35,7 +35,7 @@ In `chat`:
 | `/interrupt <text>` | Steers it, and skips the tool calls the turn has not run yet |
 | `/later <text>` | Waits for the turn to end, then starts the next |
 | `/stop` | Stops the turn |
-| `/model <name>` | Switches to another model the configuration names, between turns |
+| `/model <name>` | Switches to another model the configuration names, of any provider the role may reach, between turns. `/model <provider>/<name>` when two providers have the name |
 | `/usage` | Tokens and cost so far; `chat` also writes them after each turn |
 | Ctrl-C | Stops the turn; a second ends the process. At the prompt, ends the chat |
 
@@ -185,7 +185,8 @@ Asked for work of several parts, the lead writes a plan with the `plan` tool: a 
 its own or delegated to a role of the catalogue (`reader`, `searcher`, `test-runner` on the economy
 model; `implementer`, `reviewer` on the lead's; or a role of your own in `roles`). A delegated task is
 handed on once the lead's own tasks before it are done, and each one's end comes back to the lead as
-it happens; the lead writes the plan again to add or change what is still to come. The Review side
+it happens; the lead writes the plan again to add or change what is still to come, or to cancel a task that is running
+and hand its work to another. The Review side
 bar shows the plan by stage. A role that should not delegate leaves `plan` out of its tools, as it
 does `spawn` and `spawn_workflow`.
 
@@ -252,8 +253,10 @@ ANTHROPIC_API_KEY=... python3 packages/hosts/host-wasmtime/host/host.py session 
 
 https://e6qu.github.io/fun-with-agents/demo/ runs the browser host from static files.
 
-- **Demo agent.** A fixed script, not a model, with no key and no network: it writes `hello.py`,
-  runs it with Python and the shell, edits it and shows the diff.
+- **Demo agent.** A fixed script, not a model, with no key and no network: it writes `hello.py`
+  and runs it, then works through a plan. A reader subagent reads the program, the agent edits it
+  itself, and a reviewer subagent checks the change; the Review side bar's Plan shows the graph.
+  It runs the program again with the shell beside it and shows the diff.
 - **Your own key.** Claude or OpenAI through their official SDKs; the key goes to
   `api.anthropic.com` or `api.openai.com` only. It is held in memory, or in the origin private file
   system if "remember on this device" is ticked. Any script the page runs can read it: use a key

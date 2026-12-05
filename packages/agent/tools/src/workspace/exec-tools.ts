@@ -41,7 +41,7 @@ export const shell = coreTool<ShellInput>(
   describe(
     'shell',
     'Mutating',
-    'Run a command line in the sandbox shell: built-in commands (cat, ls, grep, find, sed, sort, head, wc and the like) and the WebAssembly tools awk and sqlite3; `help` lists them all. With pipes, redirections, && and ||, variables and $(...). There are no loops, no conditions and no native binaries: use run_code or run_python for those. A tool cannot start another program (no system(), no pipes to commands from inside awk, no .shell in sqlite3). The time limit of a command line cannot stop a tool once it runs: one that never ends is ended with the whole sandbox a while after the limit, and the call is reported as killed.',
+    'Run a command line in the sandbox shell: built-in commands (cat, ls, grep, find, sed, sort, head, wc and the like) and the WebAssembly tools awk, diff and sqlite3; `help` lists them all. With pipes, redirections, && and ||, variables and $(...). There are no loops, no conditions and no native binaries: use run_code or run_python for those. A tool cannot start another program (no system(), no pipes to commands from inside awk, no .shell in sqlite3). The time limit of a command line cannot stop a tool once it runs: one that never ends is ended with the whole sandbox a while after the limit, and the call is reported as killed.',
   ),
   fields<ShellInput>({ command: string }),
   (input, _context, tool) => ok({ kind: 'Exec', tool, program: { kind: 'Shell', command: input.command } }),
@@ -58,11 +58,11 @@ export const runCommand = coreTool<CommandInput>(
   describe(
     'run_command',
     'Mutating',
-    'Run one of the sandbox\'s WebAssembly command-line tools directly, without the shell: awk (the one true awk) or sqlite3 (the SQLite shell). Each argument reaches the tool exactly as given, so an awk program or an SQL statement needs no shell quoting. The tool runs in the working directory and sees the workspace files you may see. It cannot start another program, and it has no time limit it can be made to check: one that never ends is ended with the whole sandbox a while after the time limit of a program, and the call is reported as killed.',
+    'Run one of the sandbox\'s WebAssembly command-line tools directly, without the shell: awk (the one true awk), diff (compares two files, or two directories with -r; -u for unified output) or sqlite3 (the SQLite shell). Each argument reaches the tool exactly as given, so an awk program or an SQL statement needs no shell quoting. The tool runs in the working directory and sees the workspace files you may see. It cannot start another program, and it has no time limit it can be made to check: one that never ends is ended with the whole sandbox a while after the time limit of a program, and the call is reported as killed.',
   ),
   fields<CommandInput>(
     { command: string, args: list(string), stdin: optional(string) },
-    { command: 'The tool: awk or sqlite3.', args: 'Its arguments, one per element, without the tool\'s name.', stdin: 'What the tool reads as standard input. Empty when omitted.' },
+    { command: 'The tool: awk, diff or sqlite3.', args: 'Its arguments, one per element, without the tool\'s name.', stdin: 'What the tool reads as standard input. Empty when omitted.' },
   ),
   (input, _context, tool) =>
     ok({ kind: 'Exec', tool, program: { kind: 'Wasi', tool: input.command, args: input.args, stdin: input.stdin.kind === 'Some' ? input.stdin.value : '' } }),

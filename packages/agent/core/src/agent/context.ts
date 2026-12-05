@@ -6,11 +6,13 @@ import type { CallId, EffectId } from '../base/brand.ts';
 import type { AgentEvent, ToolOutcome } from './events.ts';
 import type {
   AssistantMessage,
+  AssistantPart,
   CallPurpose,
   ContextItem,
   InjectedData,
   ModelRef,
   ModelRequest,
+  ProviderName,
   ToolDefinition,
   ToolResultItem,
 } from './model.ts';
@@ -110,6 +112,16 @@ function epochLead(parameters: AgentParameters, summary: string): string {
     return `Earlier work was handed off: its history is not shown to you. The plan written at the handoff is in ${planFilePath(parameters.compaction.planDirectory, parameters.self)} and reads:\n\n${summary}\n\nKeep that file current as the work goes on: the next handoff starts from what it then says.`;
   }
   return `Earlier history was compacted. Summary of it:\n\n${summary}\n\nThe full history is still stored; search it with the recall tool if you need a detail.`;
+}
+
+/**
+ * A message as `provider` is sent it: vendor reasoning goes back only to the
+ * vendor that produced it (9.3). A switch of provider starts a new epoch, so
+ * this drops nothing in an ordinary session; it holds whatever the log says.
+ */
+function forVendor(message: AssistantMessage, provider: ProviderName): AssistantMessage {
+  const foreign = (part: AssistantPart): boolean => part.kind === 'Reasoning' && part.provider !== provider;
+  return message.parts.some(foreign) ? { ...message, parts: message.parts.filter((part) => !foreign(part)) } : message;
 }
 
 export const HANDOFF_INSTRUCTION = [
@@ -234,7 +246,7 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
         break;
       case 'assistant_message': {
         if (summaryCalls.has(event.effect)) break;
-        items.push({ kind: 'Assistant', message: event.message });
+        items.push({ kind: 'Assistant', message: forVendor(event.message, input.model.provider) });
         const answered = toolResultsFor(event.message, results);
         if (isNonEmpty(answered)) items.push({ kind: 'ToolResults', results: answered });
         break;

@@ -90,7 +90,7 @@ async function openPanel(page: Page, shells: number): Promise<void> {
 }
 
 test("32.5, 32.4: the demo's shells keep their own directories and variables, Ctrl+C stops a long command and says the realm ended, and a reload keeps both histories", { timeout: 420_000 }, async () => {
-  for (const open of demo.context.pages()) await open.close();
+  await demo.closePages();
   const page = await demo.open();
   await clearIfStored(page);
   await page.click('#gate button[type="submit"]');

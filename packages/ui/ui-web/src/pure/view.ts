@@ -344,7 +344,7 @@ export function describeInvocation(invocation: ToolInvocation): Described {
       return described(
         'Plan',
         plural(invocation.plan.tasks.length, 'task'),
-        plain(invocation.plan.tasks.map((task) => `${task.id} [${task.work.kind === 'Own' ? 'yours' : task.work.brief.role.role}]${task.after.length === 0 ? '' : ` after ${task.after.join(', ')}`}: ${task.text}`).join('\n')),
+        plain(invocation.plan.tasks.map((task) => `${task.id} [${task.work.kind === 'Own' ? 'yours' : `${task.work.brief.role.role}${task.work.cancelled ? ', cancelled' : ''}`}]${task.after.length === 0 ? '' : ` after ${task.after.join(', ')}`}: ${task.text}`).join('\n')),
       );
     case 'Spawn':
       return described('Delegate →', invocation.brief.role.role, plain(invocation.brief.objective));
@@ -454,6 +454,8 @@ function describeMail(body: MailBody): string {
       return `Workflow ${body.result.succeeded ? 'succeeded' : 'failed'}: ${body.result.nodes.map((node) => `${node.node} ${node.state}`).join(', ')}`;
     case 'PlanGrow':
       return `Hand on ${body.workflow.nodes.map((node) => node.id).join(', ')}`;
+    case 'PlanCancel':
+      return `Cancel ${body.tasks.join(', ')}`;
     case 'PlanTask':
       return body.report.end === 'Succeeded' && body.report.output.kind === 'Some'
         ? `Task ${body.report.task} succeeded. ${body.report.provenance.kind === 'Verified' ? `Verified by ${body.report.provenance.checks.join(', ')}.` : 'Not verified.'} ${payloadText(body.report.output.value)}`

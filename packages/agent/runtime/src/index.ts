@@ -7,6 +7,7 @@ export * from './decisions/ask.ts';
 export * from './session/session.ts';
 export * from './session/usage.ts';
 export * from './session/actor-spec.ts';
+export * from './session/model-choice.ts';
 export * from './session/install.ts';
 export * from './client/client.ts';
 export * from './client/client-http.ts';

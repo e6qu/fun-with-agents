@@ -1,0 +1,12 @@
+Only in b: added
+diff a/common.txt b/common.txt
+2c2
+< two
+---
+> 2
+Only in a: gone
+Only in a: only-a.txt
+Only in b: only-b.txt
+Common subdirectories: a/sub and b/sub
+File a/x is a directory while file b/x is a regular file
+[exit 1]

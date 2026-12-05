@@ -7,7 +7,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ActorId } from '@fwa/core';
-import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProviderByAgent } from '../src/index.ts';
+import { err } from '@fwa/core';
+import type { ModelProvider } from '@fwa/ports';
+import { DEFAULT_EXAMPLE, agentNamedIn, call, exampleConfig, reply, say, scriptedProviderByAgent } from '../src/index.ts';
 import { open, settled, tempDirectory, text, toolResults } from './support.ts';
 
 const config = exampleConfig(DEFAULT_EXAMPLE);
@@ -97,5 +99,75 @@ test('20.8: a plan hands on its delegated tasks as the lead\'s own work allows; 
     assert.ok(links.includes('workspace_base:main.w1.check>main.w1.build'));
   } finally {
     await opened.workspace.terminate();
+  }
+});
+
+test('20.8: the lead cancels a task while it runs and hands its work to another; the run stops, its share is counted as used, and the plan goes on', async () => {
+  const slow = { id: 'slow', text: 'Read everything.', delegate: { ...brief, role: 'reader', objective: 'Read every file.', boundaries: { kind: 'ReadOnly' }, output: { kind: 'Text' } } };
+  const quick = { id: 'quick', text: 'Read one file.', delegate: { ...brief, role: 'reader', objective: 'Read out/one.txt.', boundaries: { kind: 'ReadOnly' }, output: { kind: 'Text' } } };
+  const scripted = scriptedProviderByAgent('anthropic', {
+    main: [
+      reply(call('m1', 'plan', { tasks: [slow, { id: 'use', text: 'Use what was read.', after: ['slow'] }], budget })),
+      reply(
+        // An own task cannot go on waiting for a task that is cancelled; one not handed on is taken out, not cancelled.
+        call('m2', 'plan', { tasks: [{ ...slow, status: 'Cancelled' }, { id: 'use', text: 'Use what was read.', after: ['slow'] }], budget }),
+        call('m3', 'plan', { tasks: [slow, { ...quick, status: 'Cancelled' }, { id: 'use', text: 'Use what was read.', after: ['slow'] }], budget }),
+        call('m4', 'plan', { tasks: [{ ...slow, status: 'Cancelled' }, quick, { id: 'use', text: 'Use what was read.', after: ['quick'] }], budget }),
+      ),
+      reply(call('m5', 'wait', { children: ['main.w1'] })),
+      reply(say('Read, by the quick task.')),
+    ],
+    'main.w1.quick': [reply(say('One file, read.'))],
+  });
+  // The slow task's model call answers only when it is stopped; the lead's second turn comes once that call is open.
+  let opened = (): void => undefined;
+  const slowAsked = new Promise<void>((resolve) => {
+    opened = resolve;
+  });
+  const provider: ModelProvider = {
+    name: scripted.provider.name,
+    call: async (request, context) => {
+      const agent = agentNamedIn(request.system);
+      if (agent === 'main.w1.slow') {
+        opened();
+        return new Promise((resolve) => {
+          const stop = (): void => resolve(err({ kind: 'ProviderError', status: 499, detail: 'stopped', retried: 0 }));
+          if (context.signal.aborted) stop();
+          else context.signal.addEventListener('abort', stop);
+        });
+      }
+      if (agent === 'main' && scripted.requestsOf('main').length === 1) await slowAsked;
+      return scripted.provider.call(request, context);
+    },
+  };
+  const session = await open(tempDirectory('plan-cancel'), config, provider);
+  try {
+    session.session.send('Read what is needed, with a plan.', 'Next');
+    const state = await settled(session, 120_000);
+    assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const main = scripted.requestsOf('main');
+    const results = toolResults(main[2]!.items).slice(-3);
+    assert.match(results[0]!, /^Error: the plan was not changed: task "use" waits for "slow", which is cancelled, so it would never run/);
+    assert.match(results[1]!, /^Error: the plan was not changed: task "quick" has not been handed on: take it out of the plan instead/);
+    assert.match(results[2]!, /- slow \[reader, cancelled/);
+    assert.match(results[2]!, /Handed on: quick\./);
+
+    // The lead heard of both ends; the cancelled one says so.
+    assert.ok(state.plan.kind === 'Some');
+    assert.deepEqual(state.plan.value.reports.map((report) => `${report.task}:${report.end}`).sort(), ['quick:Succeeded', 'slow:Cancelled']);
+    const stopped = state.plan.value.reports.find((report) => report.task === 'slow');
+    assert.deepEqual([stopped?.tokens, stopped?.spend, stopped?.detail], [20000, 500000, 'you cancelled it'], 'the run was stopped while it ran: its whole share is counted');
+    assert.equal(state.counters.reservedTokens, 0, 'nothing is left set aside');
+    assert.ok(main[3]!.items.some((item) => item.kind === 'Note' && item.text.includes('"slow"') && item.text.includes('cancelled')));
+
+    // The slow task's agent stopped; the workflow records it cancelled and the quick one succeeded.
+    const id = ActorId.parse('main.w1');
+    assert.ok(id.ok);
+    assert.deepEqual(session.session.workflowState(id.value).nodes.map((node) => `${node.id}:${node.state.kind}`), ['slow:Cancelled', 'quick:Succeeded']);
+    const slowId = ActorId.parse('main.w1.slow');
+    assert.ok(slowId.ok);
+    assert.equal(session.session.stateOf(slowId.value).phase.kind, 'Stopped');
+  } finally {
+    await session.workspace.terminate();
   }
 });

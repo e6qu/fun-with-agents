@@ -44,9 +44,9 @@ const page = await host.open();
 /** How many requests the model has had from the agent's Worker that runs now. */
 const requestCount = (): Promise<number> => agentWorker(page).evaluate(() => (globalThis as unknown as { fwaTest: TestHooks }).fwaTest.requestCount());
 /** How many times the page has started a Worker for the realm. */
-let realmsStarted = page.workers().filter((worker) => worker.url().endsWith('/realm.js')).length;
+let realmsStarted = page.workers().filter((worker) => new URL(worker.url(), host.sandbox).pathname === '/realm.js').length;
 page.on('worker', (worker) => {
-  if (worker.url().endsWith('/realm.js')) realmsStarted += 1;
+  if (new URL(worker.url(), host.sandbox).pathname === '/realm.js') realmsStarted += 1;
 });
 
 test('M1 on the browser: the agent edits files in its sandbox, and the web client shows the session over messages (7.3, 21.4)', { timeout: 180_000 }, async () => {
@@ -86,7 +86,7 @@ test('M1 on the browser: the agent answers questions about its own build from /s
   assert.equal(summary.identity.name, 'fun-with-agents');
   assert.equal(summary.identity.host, 'browser');
   // P7: the manifest lists what this host can run, and the realm's Worker runs the WASI tools too (D5).
-  assert.deepEqual(summary.executors.map((executor) => executor.name), ['quickjs', 'pyodide', 'awk', 'sqlite3']);
+  assert.deepEqual(summary.executors.map((executor) => executor.name), ['quickjs', 'pyodide', 'awk', 'diff', 'sqlite3']);
   assert.ok(summary.tools.includes('read_file'));
   assert.equal(summary.full, '/self/manifest.json');
   assert.match(results[1] ?? '', /"name": "fun-with-agents"/);
@@ -219,7 +219,7 @@ test("K1 on the browser: an agent's Worker that fails each time soon after the s
   });
   let started = 0;
   const counting = (worker: { url: () => string }): void => {
-    if (new URL(worker.url()).pathname === '/agent.js') started += 1;
+    if (new URL(worker.url(), page.url()).pathname === '/agent.js') started += 1;
   };
   page.on('worker', counting);
   try {

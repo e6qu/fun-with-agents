@@ -270,7 +270,10 @@ export class Chat {
       void this.attach(files);
     });
     this.input.addEventListener('paste', (event) => {
-      const files = [...(event.clipboardData?.files ?? [])];
+      const data = event.clipboardData;
+      if (data === null) return;
+      // Some browsers list a pasted file only among the items, not in `files`.
+      const files = data.files.length > 0 ? [...data.files] : [...data.items].flatMap((item) => (item.kind === 'file' ? [item.getAsFile()].filter((file) => file !== null) : []));
       if (files.length > 0) void this.attach(files);
     });
   }

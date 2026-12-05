@@ -16,7 +16,7 @@ DESIGN says how each part works.
 | The turn loop: model and tool calls under policy, hooks, run bounds, loop checks, compaction, checkpoints, recovery | Works |
 | Subagents (20.7): briefs, forked layers, narrowed tools, paths and budget, mail; wait, send, cancel, list, diff, merge | Executable acceptance checks run in the sandbox; model-judged ones go to a judge on the lead-tier role, which sees the files the task changed and must give an exact verdict line |
 | Workflows (20) | Works |
-| Plans (20.8, D61): a graph of the lead's own and delegated tasks, run as a workflow that grows as the plan is written again; each task's end reported as it comes; drawn by stage in Review | Works. A task's role is the lead's choice; nothing routes by difficulty |
+| Plans (20.8, D61): a graph of the lead's own and delegated tasks, run as a workflow that grows as the plan is written again; each task's end reported as it comes; a task handed on cancelled while it runs; drawn by stage in Review | Works. A task's role is the lead's choice; nothing routes by difficulty |
 | Memory, compaction and handoff (22) | Works |
 | The fact graph (22.7, F7, F8), `facts_index` with the TypeScript compiler in QuickJS or Python's parser in Pyodide | The system graph is answered read-only from the logs; a write naming its predicates is refused |
 | Extensions (A5, D21): MCP over Streamable HTTP through the proxy, skills, Wasm tool plugins, `tool_search` | A skill or plugin needing more than the loading agent's policy is denied, also when written during the session |
@@ -34,7 +34,7 @@ DESIGN says how each part works.
 |---|---|
 | The workspace realm in a confined child process: SQLite filesystem with layers, QuickJS, Pyodide, limits, hard kill | Works |
 | The shell: pipes, redirections, here-documents, variables, command substitution, about forty built-ins | Works |
-| WASI tools (D5): `awk` and `sqlite3`. Node, Deno, Chromium | Pinned in `sandbox/wasm-tools/pins.json`, rebuilt bit for bit by `sandbox/wasm-tools/build/wasi/build.sh`, hashes checked in CI and at realm start ([departures](#wasi-tools)) |
+| WASI tools (D5): `awk`, `diff` and `sqlite3`. Node, Deno, Chromium | Pinned in `sandbox/wasm-tools/pins.json`, rebuilt bit for bit by `sandbox/wasm-tools/build/wasi/build.sh`, hashes checked in CI and at realm start ([departures](#wasi-tools)) |
 | Python packages: `install` from the pinned Pyodide lock file. Node, Deno, Chromium | End to end with real wheels: numpy; scipy's `scipy.linalg.solve`; libopenblas through `ctypes` ([departures](#python-and-wheels)) |
 | Git over HTTPS (7.5): `git_fetch`, `git_push` | Against the system's `git upload-pack` and `receive-pack` under the real proxy, checked with `git fsck`, `log`, `show`; `BranchNotCreatedHere` (L1) in `evals/test/git.test.ts` |
 | Named sandboxes (28, D49): `fwa sandbox create`, `start`, `stop`, `status`, `list`, `verify`; `--sandbox <name> --sandboxes <directory>` on every session command. Node and Deno | Socket directory check (C1): `test-node/sandbox-socket.test.ts`. Scenarios, each in its own process (`evals/test/sandbox-shared.test.ts`): two sessions opened at once, a rewind announced, a hard kill with two sessions' programs queued, the sandbox SIGKILLed and restarted, the refusals. Command line: `test-node/cli-sandbox.test.ts`, `test-deno/sandbox-cli.test.ts` |
@@ -68,7 +68,7 @@ New chunks written for a one-line edit in mid-file:
 | The user's shells (32.5, D58, D59): a tab group of the bottom panel, beside the agent's runs, running the sandbox's shell, `userShell` required. Node, Deno and Chromium | `evals/test/server-terminal.test.ts` (Node and Deno): a run, the refusal, the program limits, Ctrl+C, the log after a restart, and the agent's write refused after the user changed the file (PJ5). `host-node/test/realm-kill.test.ts`, `codec/test/terminal.test.ts`, `ui-web/test/terminals.test.ts`. In Chromium, `evals/test-browser/web-client-terminals.test.ts` and `host-browser/test-browser/demo-terminals.test.ts`; axe, the keyboard and the announcements in `test-a11y/web-client-terminals.test.ts` and `host-browser/test-a11y/demo-terminals.test.ts` |
 | The design system and the workbench (32.1, 32.2, UI1 to UI3, D57, D59) | Notice, empty state, tool line, chat items, the workbench's parts (strip, side bar, sections, status bar, menu button, popover, hover card, panel bar, run and shell views) and the token scales each have a story. `pnpm run test:a11y` runs axe-core on every story and view in both schemes, at 1280 and 320 pixels with a tooltip, the hover card, the usage popover, the phone's surfaces, dialogs and each tab open; keyboard tests; and scripted checks of target size, the focus ring's contrast, text spacing and text at 200%, in Chromium (CI `a11y`). No screen reader or real phone was used |
 | The site (32.4): `pnpm run storybook:build`, `demo:build`, `site:build` write `build/site` | `site/test/site.test.ts` checks every link and anchor, and every relative link in the repository's Markdown; `test-a11y/site.test.ts` runs axe at two widths and crosses the pages by keyboard. `pages.yml` deploys from `main` |
-| The demo (32.4) at `/demo`: the browser host as static files (`host-browser/src/node/static-build.ts`), a scripted demo agent or Claude or OpenAI with the visitor's key | `test-browser/demo.test.ts` serves it under `/fun-with-agents/demo/` with no header: scripted and keyed turns against a stand-in `api.anthropic.com`, a reload, the `anthropic-workspace-id` header, a clear, and a turn at 390 pixels. `test-a11y/demo.test.ts` checks the chooser (its top in reach at 1440 and 390 pixels), the buttons and the dialog ([departures](#browser-host)) |
+| The demo (32.4) at `/demo`: the browser host as static files (`host-browser/src/node/static-build.ts`), a scripted demo agent, whose turn works through a plan with two subagents, or Claude or OpenAI with the visitor's key | `test/demo-script.test.ts` plays the script twice in a Node session. `test-browser/demo.test.ts` serves it under `/fun-with-agents/demo/` with no header: scripted turns, with the plan drawn in Review, and keyed turns against a stand-in `api.anthropic.com`, a reload, the `anthropic-workspace-id` header, a clear, and a turn at 390 pixels. `test-a11y/demo.test.ts` checks the chooser (its top in reach at 1440 and 390 pixels), the buttons and the dialog ([departures](#browser-host)) |
 | `fwa mcp serve --config --role --dir [--project <dir>]` (29.3, I3): one role's tools over MCP on stdio, revision 2026-07-28 and the `initialize` of the three before it. Node | `test-node/cli-mcp.test.ts` (with containment), `test/mcp-stdio-server.test.ts` (Node and Deno), `ext/test/mcp.test.ts`. Works in a named sandbox |
 | `fwa egress serve` (29.4, I5): a loopback proxy for `POST /anthropic/v1/messages` and `/openai/v1/responses` under the role's rules, hooks, budgets and key, with a ledger a restart continues. Node | `egress/test/edge.test.ts`, `egress/test/output-limit.test.ts`, `test-node/cli-egress.test.ts` |
 | `examples/interop/` for pi, Claude Code, opencode, Qwen Code and Codex CLI ([INTEROP.md](INTEROP.md)) | On 2026-12-03 `try.sh` passed with Claude Code 2.1.335, pi 1.7.0 (both routes), opencode 1.19.6, Qwen Code 0.29.3 and Codex CLI 0.173.0, each importing its project through `--project` and exporting it back. Codex used the OpenAI route with no shim: the proxy inserted `max_output_tokens`. Fake vendors only |
@@ -293,8 +293,16 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
 - **`/model` and `ChangeModel` are refused while a turn runs** (the core answers a mid-turn
   `ModelChanged` with an error). A switch after the first turn costs one summary call, shown as a
   turn. No version changed.
-- **`Session.changeModel` offers only models the roles name**, for the main agent's provider; one
-  named with two settings is refused as unclear. Changing provider (9.3) is not built.
+- **`Session.changeModel` offers only models the roles name**, of providers this host has an
+  adapter for and the main agent's role may reach under its egress rules. One it may not reach is
+  refused with the reason. A name two providers have is given as `provider/model`; one named with
+  two settings is refused as unclear. A key bound to the vendor is not checked: a switch to a
+  vendor with none fails at its first call.
+- **A change of provider is summarized by the old model**, which is sent its own reasoning; the new
+  model is sent the summary and nothing the old one said. Context assembly also drops another
+  vendor's reasoning parts. The client protocol, pi's dialect and the event schema keep their
+  versions: `ChangeModel` takes `provider/model` as a name, and pi's `set_model` sends it so.
+  The web UI has no model picker; it shows the switch's `provider/model` in the conversation.
 - **pi's dialect**: `Model` has no `baseUrl`, `contextWindow` or `reasoning`; `get_state` reports
   `autoCompactionEnabled: true` and no `sessionFile`; `get_session_stats` has no `contextUsage`;
   effort `max` is reported as `xhigh`.
@@ -706,12 +714,24 @@ A design revision at the owner's request (3.16, D48, 27). Not verified:
 ### WASI tools
 
 - **Which tools**: `awk` (the One True Awk, second edition, 20251225, permissive, over gawk and
-  mawk, GPL) and `sqlite3` (the SQLite shell 3.54.1, public domain, with FTS5 and math functions).
-  **A diff tool is still missing**: OpenBSD's `diffreg.c` has the four-clause BSD advertising
-  clause, read as outside "permissive licences only", and `git diff` starts processes.
+  mawk, GPL), `diff` (our own, MIT) and `sqlite3` (the SQLite shell 3.54.1, public domain, with
+  FTS5 and math functions).
+- **`diff` is written here** (`build/wasi/diff.c`, about 900 lines of C, MIT like the rest of the
+  repository). No existing one qualified: GNU diffutils is GPL, OpenBSD's `diffreg.c` has the
+  four-clause BSD advertising clause, and `git diff` starts processes. It takes `-u`, `-U n`, `-r`,
+  `-q` and `-N`, prints the normal format by default, and exits 0, 1 or 2. The `---` and `+++`
+  lines carry no timestamps. A file with a NUL in its first 4096 bytes is binary. Not offered:
+  context format, ignoring white space or case, side by side, `-x`.
+- **`diff` takes GNU diff's steps to find changes**: Myers' algorithm in linear space, after lines
+  without an equal in the other file are set aside, then runs of changes slid to the same places.
+  The rules are GNU's; the code is new. So its output is GNU's byte for byte in ordinary cases: the
+  tests hold it to GNU diffutils 3.10 on 34 runs, and it matched GNU on all 534 changed files in this
+  repository's history and on 8,000 random edits, tried by hand. Past 4096 edits between two files
+  it stops looking for the shortest script in its own way, so there its output can differ from
+  GNU's (still correct, slightly longer).
 - **`awk` is pinned from Debian's snapshot archive**, since upstream's host was unreachable here.
-- **Rebuilding needs `bison` 3.8.2 exactly** and a host C compiler, besides wasi-sdk. CI checks
-  hashes only.
+- **Rebuilding needs `bison` 3.8.2 exactly** and a host C compiler, besides wasi-sdk, for `awk`;
+  `build.sh diff` builds one tool alone and needs neither. CI checks hashes only.
 - **What WASI 0.1 cannot do fails with the reason**: `awk`'s `system()`, `cmd | getline` and `print
   | cmd`; `sqlite3`'s `.shell`, `.system` and other process starts (compiled out), extensions and
   interrupt. `.timer` gives wall time only.

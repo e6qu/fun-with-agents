@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
-import { chromium } from 'playwright';
+import { openContext } from './engine.ts';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { nodeHost } from '@fwa/host-node';
 import { buildStaticDemo } from '../src/node/static-build.ts';
@@ -41,6 +41,11 @@ export interface ServedDemo {
   /** Every path asked of the server. */
   readonly asked: string[];
   readonly open: (options?: { readonly colorScheme: 'light' | 'dark'; readonly width: number }) => Promise<Page>;
+  /**
+   * Closes every page the demo has open, leaving a blank one: WebKit's
+   * browser, whose context keeps a profile on disk, quits with its last page.
+   */
+  readonly closePages: () => Promise<void>;
   readonly close: () => Promise<void>;
 }
 
@@ -77,9 +82,8 @@ export async function serveDemo(): Promise<ServedDemo> {
       server.listen(port, '127.0.0.1', resolve);
     });
     closing.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-    const browser: Browser = await chromium.launch();
-    closing.push(() => browser.close());
-    const context = await browser.newContext();
+    const { context, close: closeBrowser } = await openContext();
+    closing.push(closeBrowser);
     // Nothing leaves this machine but what a test routes itself.
     await context.route((url) => url.hostname !== '127.0.0.1', (route) => {
       problems.push(`a request left the machine unrouted: ${route.request().url()}`);
@@ -104,6 +108,10 @@ export async function serveDemo(): Promise<ServedDemo> {
         // The choice, or, when a stored session is continued without asking, the session opening.
         await page.waitForSelector('#demo-mode-scripted, #demo-opening', { state: 'attached' });
         return page;
+      },
+      closePages: async () => {
+        const blank = await context.newPage();
+        for (const page of context.pages()) if (page !== blank) await page.close();
       },
       close,
     };
