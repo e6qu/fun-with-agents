@@ -211,7 +211,8 @@ const consoleOf = new WeakMap<Page, readonly string[]>();
 export async function logWhen(page: Page, what: string, done: (log: readonly LoggedEvent[]) => boolean, timeoutMs = 120_000): Promise<LoggedEvent[]> {
   const started = Date.now();
   for (;;) {
-    const log = await events(page);
+    // A Worker that does not answer is asked again: the wait still ends, and says so.
+    const log = await Promise.race([events(page), new Promise<LoggedEvent[]>((resolve) => setTimeout(() => resolve([]), 5000))]);
     if (done(log)) return log;
     if (Date.now() - started > timeoutMs) {
       const lines = consoleOf.get(page)?.slice(-40).join('\n') ?? '';
