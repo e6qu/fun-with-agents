@@ -135,7 +135,7 @@ test('M1 on the browser, K2: the page is reloaded in the middle of a tool call, 
   assert.deepEqual(stops(log), ['Completed', 'Completed', 'Completed', 'Completed']);
   const kinds = log.map((event) => event.kind);
   const interrupted = log.findIndex((event) => event.kind === 'tool_call' && JSON.stringify(event).includes('"r2"'));
-  assert.ok(kinds.slice(interrupted).includes('tool_outcome_unknown'), 'the interrupted call is on record as outcome unknown');
+  assert.ok(interrupted >= 0 && kinds.slice(interrupted).includes('tool_outcome_unknown'), `the interrupted call is on record as outcome unknown; after it the log holds: ${interrupted < 0 ? 'no such call' : log.slice(interrupted).map((event) => JSON.stringify(event).slice(0, 300)).join('\n')}`);
   assert.deepEqual(asked.filter((path) => path === '/slow/reload'), ['/slow/reload'], 'the request whose outcome is unknown is not sent again');
   // The Worker that runs now began with the recovered session: its first request tells the model what happened.
   const told = await toolResults(page, 0);

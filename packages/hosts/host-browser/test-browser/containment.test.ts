@@ -157,8 +157,9 @@ test('S6 on the browser: a realm whose script comes without the policy refuses t
 });
 
 // JavaScript in the realm, as code that had escaped Python completely would run it. Each attempt runs in the realm of
-// a page of its own, opened once the one above is closed (a session is open in one tab at a time): in Firefox one of
-// these has crashed the page while refusing, and a crash then fails that attempt alone.
+// a page of its own, opened once the one above is closed (a session is open in one tab at a time). Firefox ends the
+// realm's Worker on a refused dynamic import instead of failing the import: that is refused too, as long as nothing
+// was asked of the network on its behalf.
 
 const WS = host.app.replace('http', 'ws');
 
@@ -175,7 +176,8 @@ async function inOwnRealm<T>(run: (realm: Worker) => Promise<T>): Promise<{ read
     const value = await run(realm);
     // A report comes as an event after the refusal: it is waited for a moment.
     await new Promise((resolve) => setTimeout(resolve, 300));
-    const reported = await realm.evaluate<string[]>('globalThis.fwaViolations');
+    // A realm that was ended has nothing to report.
+    const reported = await realm.evaluate<string[]>('globalThis.fwaViolations').catch(() => []);
     return { value, reported: () => Promise.resolve(reported) };
   } finally {
     if (!own.isClosed()) await own.close();
@@ -209,19 +211,39 @@ const ATTEMPTS: readonly (readonly [name: string, run: string, report: string | 
 
 for (const [name, run, report] of ATTEMPTS) {
   test(`section 11 on the browser: ${name} from the realm is refused by its policy`, { timeout: 120_000 }, async () => {
-    const { value, reported } = await inOwnRealm((realm) =>
-      realm.evaluate<string>(`(async () => {
+    // What the browser asked of the network while the attempt ran.
+    const asked: string[] = [];
+    let attempting = false;
+    const during = (request: { url: () => string }): void => {
+      if (attempting) asked.push(request.url());
+    };
+    host.context.on('request', during);
+    const { value, reported } = await inOwnRealm(async (realm) => {
+      attempting = true;
+      try {
+        return await realm
+          .evaluate<string>(`(async () => {
         const within = (ms, promise) => Promise.race([promise, new Promise((ok, no) => setTimeout(() => no(new Error('no answer')), ms))]);
         const xhr = (url) => new Promise((ok, no) => { const x = new XMLHttpRequest(); x.open('GET', url); x.onload = ok; x.onerror = no; x.send(); });
         const started = (worker) => new Promise((ok, no) => { worker.onmessage = ok; worker.onerror = () => no(new Error('refused')); setTimeout(() => no(new Error('no answer')), 2000); });
         // A task later: code run while the debugger's evaluation is under way may turn text into code, whatever the policy.
         await new Promise((resolve) => setTimeout(resolve, 0));
         try { await ${run}; return 'ALLOWED'; } catch { return 'denied'; }
-      })()`),
-    );
-    assert.equal(value, 'denied');
+      })()`)
+          .catch((cause: unknown) => {
+            if (/Execution context was destroyed|has been closed|Target crashed/.test(String(cause))) return 'ended';
+            throw cause;
+          });
+      } finally {
+        attempting = false;
+      }
+    }).finally(() => host.context.off('request', during));
+    if (value === 'ended') {
+      const target = report?.replace(/^\S+ /, '');
+      assert.ok(target === undefined || !asked.some((url) => url.startsWith(target)), `the realm ended, and nothing was asked for it: ${JSON.stringify(asked)}`);
+    } else assert.equal(value, 'denied');
     // Refused by the policy the realm's script was served with, and not by an accident of this test's network.
-    if (reports && report !== undefined) assert.ok((await reported()).includes(report), `the policy reported "${report}"; it reported: ${JSON.stringify(await reported())}`);
+    if (value === 'denied' && reports && report !== undefined) assert.ok((await reported()).includes(report), `the policy reported "${report}"; it reported: ${JSON.stringify(await reported())}`);
   });
 }
 

@@ -17,7 +17,20 @@ const host = await startHost({ access: 'local-key', agent: 'conformance', provid
 after(() => host.close());
 const page: Page = await host.open();
 
-const names = (worker: Worker): Promise<string[]> => worker.evaluate(() => (globalThis as unknown as { fwaConformance: ConformanceHooks }).fwaConformance.names());
+/**
+ * The cases a Worker carries. Asked again when the Worker does not answer in
+ * time: in WebKit the first question to the agent's Worker has gone
+ * unanswered, and the file then ended before it defined a case.
+ */
+async function names(worker: () => Worker): Promise<string[]> {
+  for (let attempt = 1; ; attempt++) {
+    const asked = worker().evaluate(() => (globalThis as unknown as { fwaConformance: ConformanceHooks }).fwaConformance.names());
+    const timedOut = new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 20_000));
+    const answer = await Promise.race([asked.catch(() => undefined), timedOut]);
+    if (answer !== undefined && answer.length > 0) return answer;
+    if (attempt === 5) throw new Error(`the Worker named no conformance cases in ${attempt} attempts; the consoles said:\n${host.console.slice(-30).join('\n')}`);
+  }
+}
 
 /** Runs one case in the Worker as it is when the case starts: a hard kill of the realm replaces its Worker. */
 function define(where: string, worker: () => Worker, name: string): void {
@@ -32,8 +45,8 @@ function define(where: string, worker: () => Worker, name: string): void {
 }
 
 // The realm's cases first: the workspace's own kill case ends the realm's Worker, and the next one starts afresh.
-for (const name of await names(realmWorker(page))) define('realm Worker, sandbox origin', () => realmWorker(page), name);
-for (const name of await names(agentWorker(page))) define("agent's Worker, app origin", () => agentWorker(page), name);
+for (const name of await names(() => realmWorker(page))) define('realm Worker, sandbox origin', () => realmWorker(page), name);
+for (const name of await names(() => agentWorker(page))) define("agent's Worker, app origin", () => agentWorker(page), name);
 
 // SQLite's own report that the files are still held, while a new realm waits for the killed one's to be let go, is
 // logged as an error and is expected (V3); an uncaught error is not.
