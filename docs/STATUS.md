@@ -103,8 +103,8 @@ Parts that still cannot be used alone:
 - **Budgets (3.8)**: `pnpm run budgets`, on every push ([figures](#budgets)).
 - **Conformance (13, 17.1)**: suites in `@fwa/runtime/conformance` and the BlockStore suite in
   `@fwa/workspace-host`, against every implementation on Node, Deno
-  (`evals/test/conformance.test.ts`, `workspace-host/test/node.test.ts`) and Chromium
-  (`host-browser/test-browser/conformance.test.ts`). Which ports have none: [conformance
+  (`evals/test/conformance.test.ts`, `workspace-host/test/node.test.ts`), Chromium and Firefox
+  (`host-browser/test-browser/conformance.test.ts`), and WebKit but for the BlockStore suite on OPFS. Which ports have none: [conformance
   suites](#conformance-suites).
 - **Observability (31, OB1 to OB6)**: OTLP/JSON lines by our own encoder (`@fwa/codec` `otlp`);
   readers `fwa logs`, `traces`, `metrics`, `POST /v3/signals`, the channel's `Signals`,
@@ -127,6 +127,12 @@ Parts that still cannot be used alone:
   mid-tool-call; a second tab is refused. `pnpm run test:browser`, after `pnpm --filter
   @fwa/host-browser exec playwright install --only-shell chromium`. The serving commands
   ([USAGE.md](USAGE.md#other-hosts)) answered as expected; no session against a real model was run.
+- **Firefox and WebKit**: the same tests, `FWA_BROWSER=firefox` or `webkit`, in the CI job
+  `browser-engines` with the builds the pinned Playwright installs. Firefox runs every test. WebKit,
+  the engine of Safari, skips with the reason the tests that keep more in the sandbox origin's
+  private files than its quota allows: the BlockStore suite on OPFS, scipy, the shared-library
+  wheel and T6's replay ([open items](#the-browser-host)). Where an engine differs, the tests say
+  how ([departures](#browser-engines)).
 
 ### Examples and keys
 
@@ -186,7 +192,7 @@ review](SECURITY-REVIEW.md), have regression tests. What remains:
 |---|---|---|
 | V1 | Decided; tested in local workerd | Durable Object SQLite runs the filesystem; with no commit, the store keeps a journal and a restart undoes what was not committed (owner, 2026-12-01; S4 as written). An object aborted at each of 40 steps keeps its last commit, where a store without the journal keeps uncommitted writes; the runtime killed under four programs at three moments leaves each at a commit (`host-cloudflare/test-workerd/journal.test.ts`). Replication, latency and size limits cannot be seen locally |
 | V2 | Size measured; CPU and memory not | QuickJS runs in the built host's workspace facet on its SQLite. Within 10 MB of workspace code with numpy ([budgets](#budgets)). Local workerd enforces no limit; the facet shares its object's thread ([departures](#cloudflare-host)) |
-| V3 | Chromium only | SQLite 3.54 on OPFS (pool of access handles) in a Worker in a frame on a second origin, no cross-origin isolation, persists across loads; the app passes in the binary since the CSP blocks the Worker's fetch. The pool deletes its files when an open fails unless told to keep them, and an open fails while another Worker holds them, so the host keeps them and retries for a bounded time; one tab per session. First open 10 to 12 s (mostly Pyodide), reload recovery about 1.5 s. `host-browser/spike/v3-opfs.ts`. Firefox and Safari untested |
+| V3 | Chromium only | SQLite 3.54 on OPFS (pool of access handles) in a Worker in a frame on a second origin, no cross-origin isolation, persists across loads; the app passes in the binary since the CSP blocks the Worker's fetch. The pool deletes its files when an open fails unless told to keep them, and an open fails while another Worker holds them, so the host keeps them and retries for a bounded time; one tab per session. First open 10 to 12 s (mostly Pyodide), reload recovery about 1.5 s. `host-browser/spike/v3-opfs.ts`. Firefox runs the same suites; WebKit refuses the sandbox origin's writes beyond a small quota (QuotaExceededError) |
 | V4 | Confirmed | Deno 2.9.6's SQLite passes the workspace tests, in the `deno` CI job |
 | V5 | Node | 10,000 files, 50 MiB: grep in about 0.4 s cold, cache at 8 MiB. Process RSS is not bounded by the cache budget (SQLite and V8 allocate per read); to re-check on Cloudflare. `workspace-host/bench/v5.ts` |
 | V6 | Size confirmed; Cloudflare heap not measured | Core 46.6 KB of 150 KB; agent Worker 667.6 KB (browser) and 330.4 KB (Cloudflare) of 1 MB ([budgets](#budgets)) |
@@ -206,13 +212,13 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
 | # | State |
 |---|---|
 | M0 | Repo and CI in place; spikes for every assumption as above. CI runs seven jobs on every push and pull request: check, deno, cloudflare, evaluation, browser, a11y, wasmtime |
-| M1 | Node and Chromium with a scripted model: edits files, answers from `/self`, survives `SIGKILL` (Node) or a killed realm Worker, a reload and a failed agent Worker (Chromium) mid-tool-call. The relay; both SDKs through it from the Worker. **Not done:** live models; Firefox and Safari |
+| M1 | Node and Chromium with a scripted model: edits files, answers from `/self`, survives `SIGKILL` (Node) or a killed realm Worker, a reload and a failed agent Worker (Chromium) mid-tool-call. The relay; both SDKs through it from the Worker. Firefox and WebKit run the same tests in CI, WebKit skipping what its storage quota cannot hold. **Not done:** live models; Safari itself |
 | M2 | Node and Chromium: QuickJS, Pyodide, limits, code mode with replay, hooks, snapshots and rewind, the shell, `install` of numpy. WASI tools and wheels with shared libraries on Node, Deno and Chromium. Cloudflare (local): compiled packages bundled at build (7.2), numpy installed and used; platform limits untested |
 | M3 | Node: both compaction modes, offload, memory, injected fact queries (F7), the fact graph, the two indexers, the system graph (F8). **Not done:** prompt-cache measurements. The with/without-facts comparison exists as two arms, run with scripted replies only |
 | M4 | Node, scripted: subagents, mail, briefs, tiers, write scopes, acceptance and output-shape checks, workflows. A three-stage workflow with a parallel middle completes; invalid graphs, incomplete briefs and overlapping write scopes are refused at parse; a workflow killed at each of twelve points finishes with every node run once. **Not done:** a judge on a real model; MA16's comparison exists as three arms, run with scripted replies only |
 | M5 | Node: server, client protocol, web client, CLI; the exit criterion is a test (every conversation and link read through the protocol after a workflow). Terminal and file tree driven in Chromium (`evals/test-browser/web-client.test.ts`); the WebSocket against a real server (`evals/test/server-channel.test.ts`). Deno: the agent and its confined realm through the launcher, `pnpm run test:deno`. Cloudflare (local workerd, outside the tested scope): end-to-end tests pass. **Not done:** a deployment |
 | M6 | Node: MCP servers, skills, wasm plugins, runtime extensions. Exit criterion tested: a wasm tool not written here runs sandboxed on its declared paths, and a crash or a module that will not stop is a failed call (`evals/test/extensions.test.ts`). No real MCP server was called |
-| M7 | WASI tools: two shipped from one recipe ([departures](#wasi-tools)). Conformance: every port but Egress, Transport and the PackageInstaller, on Node, Deno and Chromium. wasmtime: a spike that holds. Security review done ([open items](#review)). The exit criterion holds for Node, Deno and Chromium; wasmtime for the workspace suite only; Cloudflare only through its own tests and the BlockStore suite. Firefox and Safari not run |
+| M7 | WASI tools: two shipped from one recipe ([departures](#wasi-tools)). Conformance: every port but Egress, Transport and the PackageInstaller, on Node, Deno and Chromium. wasmtime: a spike that holds. Security review done ([open items](#review)). The exit criterion holds for Node, Deno and Chromium; wasmtime for the workspace suite only; Cloudflare only through its own tests and the BlockStore suite. Firefox runs the browser's suites; WebKit all but the BlockStore suite on OPFS |
 | M8 | Node (flow tests also on Deno), scripted, with a stand-in repository host: records, modes, proposals, self-review, the protected-path check. Exit criterion tested: a seeded fault is recorded and a pull request reviewed by four reviewers opened; a seeded change to the evaluator ends the proposal. `GitHubActions` tested against a stand-in Actions API; `Local` end to end. `run_tests` runs the pure packages' suites in the sandbox (219 of 220). **Not done:** a live model; a real repository host or Actions run (`evaluate.yml` has never run); the repository's suites in `/self` |
 
 ## Departures from the design, and decisions it left open
@@ -908,6 +914,36 @@ four-core machine. No budget is exceeded.
 - **After a reload an interrupted program is replayed; an interrupted request is not**, as on Node.
 - **`typecheck`**: the library files are fetched as one file at start and handed to the realm.
 
+### Browser engines
+
+What Firefox and WebKit do differently, found by running the browser tests in each, and what the
+host or the tests do about it:
+
+- **Firefox has no `Request.body`.** The egress proxy read every request as having a body, and
+  sent a GET with an empty one, which Firefox refuses: installing a wheel failed. A GET or HEAD
+  now has none, and an empty body read from another method counts as none.
+- **WebKit reports nothing its policy stops in a Worker.** The realm's own check (S6) waited for
+  the report of its refused request, and in WebKit no session opened. The realm now also tries to
+  turn text into code, which needs no network; where neither refusal is reported, both are taken
+  as the policy's. In WebKit the check is that much weaker.
+- **Firefox ends the realm's Worker on a refused dynamic import**, where Chromium and WebKit fail
+  the import. The containment test counts a realm that ended as refused when the browser asked
+  nothing of the network for the attempt. Each attempt runs in the realm of a page of its own.
+- **Firefox does not report every refusal** (an EventSource's, for one), and WebKit reports none:
+  the policy's reports are checked in Chromium; the refusals themselves in every engine.
+- **WebKit keeps an embedded origin's storage apart for each site that embeds it**, so the tests
+  read the sandbox origin's files in a frame of an app-origin page, as the realm is.
+- **WebKit gives a Worker `navigator.serviceWorker`**; the test checks that registering one fails.
+- **WebKit's quota** for the sandbox origin's private files is a few megabytes; what needs more is
+  skipped there, saying so ([open item](#the-browser-host)).
+- **On a reload, WebKit fails the page's open requests** and the old agent Worker records that: an
+  interrupted call is then a failure on record rather than an outcome unknown (K2).
+- **In WebKit the demo's realm hears Ctrl+C** before its kill is due, so it is not ended.
+- Tests only: Firefox gives a Worker's address relative to the page, revalidates a cached file (a
+  304 with no body), and drops files from a `ClipboardEvent` it is given; WebKit routes blob
+  addresses through the test's route, and quits its browser with the last page of a context kept
+  on disk.
+
 ### Images
 
 - **Event schema 5** brought images. Older logs and messages are upgraded
@@ -1158,7 +1194,11 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
 
 ### The browser host
 
-- Firefox and Safari; only Chrome Headless Shell 153 (CI) and 158 (here) were run.
+- Safari itself: only WebKit as Playwright builds it was run, and Firefox as it builds it.
+- WebKit refuses the sandbox origin's OPFS writes beyond a small quota (QuotaExceededError), so a
+  workspace of more than a few megabytes cannot be kept there; the host does not ask for more.
+- Firefox, once in CI: the agent's event log on OPFS reported "database disk image is malformed"
+  on an insert, and the session stalled. Not seen again, nor in Chromium.
 - The vendors' real services: that Anthropic accepts a direct call from a page with the transport's
   header, and that OpenAI accepts one at all.
 - A relay on another machine behind TLS.
@@ -1180,7 +1220,7 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
   upload-artifact 7.0.2, setup-python 7.1.0; new upload-pages-artifact 5.0.0 and deploy-pages
   5.0.1), pinned by commit, have not run. upload-pages-artifact drops hidden files; the only one is
   `.fwa-site`.
-- Browsers other than Chromium.
+- The demo in Safari itself; it runs in Firefox and in WebKit as Playwright builds them.
 - The demo on Pages itself (caching, content types); it was served here under
   `/fun-with-agents/demo/` with no header.
 - The demo against the real vendors; the OpenAI mode has no test.
