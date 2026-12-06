@@ -18,9 +18,9 @@ or a scripted demo agent with no key.
 ## What it does
 
 - **A sandbox with one way out.** Tools and programs run in a WebAssembly realm on a copy-on-write
-  SQLite filesystem: QuickJS, Pyodide, `awk`, `sqlite3`, a shell and git over HTTPS. Its only way to
-  the network is the egress proxy, which applies per-role rules and budgets and is the only place
-  secrets are attached. See [the sandbox](docs/HARNESS.md#the-sandbox) and [the egress
+  SQLite filesystem: QuickJS, Pyodide, `awk`, `diff`, `sqlite3`, a shell and git over HTTPS. Its
+  only way to the network is the egress proxy, which applies per-role rules and budgets and is the
+  only place secrets are attached. See [the sandbox](docs/HARNESS.md#the-sandbox) and [the egress
   proxy](docs/DESIGN.md#24-egress-proxy).
 - **Decision models.** A small model answers closed questions with a probability per option, in one
   pass, writing no text. It can deny a tool call, add a notice to a tool's output, send the agent

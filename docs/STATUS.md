@@ -16,7 +16,7 @@ DESIGN says how each part works.
 | The turn loop: model and tool calls under policy, hooks, run bounds, loop checks, compaction, checkpoints, recovery | Works |
 | Subagents (20.7): briefs, forked layers, narrowed tools, paths and budget, mail; wait, send, cancel, list, diff, merge | Executable acceptance checks run in the sandbox; model-judged ones go to a judge on the lead-tier role, which sees the files the task changed and must give an exact verdict line |
 | Workflows (20) | Works |
-| Plans (20.8, D61): a graph of the lead's own and delegated tasks, run as a workflow that grows as the plan is written again; each task's end reported as it comes; drawn by stage in Review | Works. A task's role is the lead's choice; nothing routes by difficulty |
+| Plans (20.8, D61): a graph of the lead's own and delegated tasks, run as a workflow that grows as the plan is written again; each task's end reported as it comes; a task handed on cancelled while it runs; drawn by stage in Review | Works. A task's role is the lead's choice; nothing routes by difficulty |
 | Memory, compaction and handoff (22) | Works |
 | The fact graph (22.7, F7, F8), `facts_index` with the TypeScript compiler in QuickJS or Python's parser in Pyodide | The system graph is answered read-only from the logs; a write naming its predicates is refused |
 | Extensions (A5, D21): MCP over Streamable HTTP through the proxy, skills, Wasm tool plugins, `tool_search` | A skill or plugin needing more than the loading agent's policy is denied, also when written during the session |
@@ -34,7 +34,7 @@ DESIGN says how each part works.
 |---|---|
 | The workspace realm in a confined child process: SQLite filesystem with layers, QuickJS, Pyodide, limits, hard kill | Works |
 | The shell: pipes, redirections, here-documents, variables, command substitution, about forty built-ins | Works |
-| WASI tools (D5): `awk` and `sqlite3`. Node, Deno, Chromium | Pinned in `sandbox/wasm-tools/pins.json`, rebuilt bit for bit by `sandbox/wasm-tools/build/wasi/build.sh`, hashes checked in CI and at realm start ([departures](#wasi-tools)) |
+| WASI tools (D5): `awk`, `diff` and `sqlite3`. Node, Deno, Chromium | Pinned in `sandbox/wasm-tools/pins.json`, rebuilt bit for bit by `sandbox/wasm-tools/build/wasi/build.sh`, hashes checked in CI and at realm start ([departures](#wasi-tools)) |
 | Python packages: `install` from the pinned Pyodide lock file. Node, Deno, Chromium | End to end with real wheels: numpy; scipy's `scipy.linalg.solve`; libopenblas through `ctypes` ([departures](#python-and-wheels)) |
 | Git over HTTPS (7.5): `git_fetch`, `git_push` | Against the system's `git upload-pack` and `receive-pack` under the real proxy, checked with `git fsck`, `log`, `show`; `BranchNotCreatedHere` (L1) in `evals/test/git.test.ts` |
 | Named sandboxes (28, D49): `fwa sandbox create`, `start`, `stop`, `status`, `list`, `verify`; `--sandbox <name> --sandboxes <directory>` on every session command. Node and Deno | Socket directory check (C1): `test-node/sandbox-socket.test.ts`. Scenarios, each in its own process (`evals/test/sandbox-shared.test.ts`): two sessions opened at once, a rewind announced, a hard kill with two sessions' programs queued, the sandbox SIGKILLed and restarted, the refusals. Command line: `test-node/cli-sandbox.test.ts`, `test-deno/sandbox-cli.test.ts` |
@@ -68,7 +68,7 @@ New chunks written for a one-line edit in mid-file:
 | The user's shells (32.5, D58, D59): a tab group of the bottom panel, beside the agent's runs, running the sandbox's shell, `userShell` required. Node, Deno and Chromium | `evals/test/server-terminal.test.ts` (Node and Deno): a run, the refusal, the program limits, Ctrl+C, the log after a restart, and the agent's write refused after the user changed the file (PJ5). `host-node/test/realm-kill.test.ts`, `codec/test/terminal.test.ts`, `ui-web/test/terminals.test.ts`. In Chromium, `evals/test-browser/web-client-terminals.test.ts` and `host-browser/test-browser/demo-terminals.test.ts`; axe, the keyboard and the announcements in `test-a11y/web-client-terminals.test.ts` and `host-browser/test-a11y/demo-terminals.test.ts` |
 | The design system and the workbench (32.1, 32.2, UI1 to UI3, D57, D59) | Notice, empty state, tool line, chat items, the workbench's parts (strip, side bar, sections, status bar, menu button, popover, hover card, panel bar, run and shell views) and the token scales each have a story. `pnpm run test:a11y` runs axe-core on every story and view in both schemes, at 1280 and 320 pixels with a tooltip, the hover card, the usage popover, the phone's surfaces, dialogs and each tab open; keyboard tests; and scripted checks of target size, the focus ring's contrast, text spacing and text at 200%, in Chromium (CI `a11y`). No screen reader or real phone was used |
 | The site (32.4): `pnpm run storybook:build`, `demo:build`, `site:build` write `build/site` | `site/test/site.test.ts` checks every link and anchor, and every relative link in the repository's Markdown; `test-a11y/site.test.ts` runs axe at two widths and crosses the pages by keyboard. `pages.yml` deploys from `main` |
-| The demo (32.4) at `/demo`: the browser host as static files (`host-browser/src/node/static-build.ts`), a scripted demo agent or Claude or OpenAI with the visitor's key | `test-browser/demo.test.ts` serves it under `/fun-with-agents/demo/` with no header: scripted and keyed turns against a stand-in `api.anthropic.com`, a reload, the `anthropic-workspace-id` header, a clear, and a turn at 390 pixels. `test-a11y/demo.test.ts` checks the chooser (its top in reach at 1440 and 390 pixels), the buttons and the dialog ([departures](#browser-host)) |
+| The demo (32.4) at `/demo`: the browser host as static files (`host-browser/src/node/static-build.ts`), a scripted demo agent, whose turn works through a plan with two subagents, or Claude or OpenAI with the visitor's key | `test/demo-script.test.ts` plays the script twice in a Node session. `test-browser/demo.test.ts` serves it under `/fun-with-agents/demo/` with no header: scripted turns, with the plan drawn in Review, and keyed turns against a stand-in `api.anthropic.com`, a reload, the `anthropic-workspace-id` header, a clear, and a turn at 390 pixels. `test-a11y/demo.test.ts` checks the chooser (its top in reach at 1440 and 390 pixels), the buttons and the dialog ([departures](#browser-host)) |
 | `fwa mcp serve --config --role --dir [--project <dir>]` (29.3, I3): one role's tools over MCP on stdio, revision 2026-07-28 and the `initialize` of the three before it. Node | `test-node/cli-mcp.test.ts` (with containment), `test/mcp-stdio-server.test.ts` (Node and Deno), `ext/test/mcp.test.ts`. Works in a named sandbox |
 | `fwa egress serve` (29.4, I5): a loopback proxy for `POST /anthropic/v1/messages` and `/openai/v1/responses` under the role's rules, hooks, budgets and key, with a ledger a restart continues. Node | `egress/test/edge.test.ts`, `egress/test/output-limit.test.ts`, `test-node/cli-egress.test.ts` |
 | `examples/interop/` for pi, Claude Code, opencode, Qwen Code and Codex CLI ([INTEROP.md](INTEROP.md)) | On 2026-12-03 `try.sh` passed with Claude Code 2.1.335, pi 1.7.0 (both routes), opencode 1.19.6, Qwen Code 0.29.3 and Codex CLI 0.173.0, each importing its project through `--project` and exporting it back. Codex used the OpenAI route with no shim: the proxy inserted `max_output_tokens`. Fake vendors only |
@@ -103,8 +103,8 @@ Parts that still cannot be used alone:
 - **Budgets (3.8)**: `pnpm run budgets`, on every push ([figures](#budgets)).
 - **Conformance (13, 17.1)**: suites in `@fwa/runtime/conformance` and the BlockStore suite in
   `@fwa/workspace-host`, against every implementation on Node, Deno
-  (`evals/test/conformance.test.ts`, `workspace-host/test/node.test.ts`) and Chromium
-  (`host-browser/test-browser/conformance.test.ts`). Which ports have none: [conformance
+  (`evals/test/conformance.test.ts`, `workspace-host/test/node.test.ts`), Chromium and Firefox
+  (`host-browser/test-browser/conformance.test.ts`), and WebKit but for the BlockStore suite on OPFS. Which ports have none: [conformance
   suites](#conformance-suites).
 - **Observability (31, OB1 to OB6)**: OTLP/JSON lines by our own encoder (`@fwa/codec` `otlp`);
   readers `fwa logs`, `traces`, `metrics`, `POST /v3/signals`, the channel's `Signals`,
@@ -127,6 +127,12 @@ Parts that still cannot be used alone:
   mid-tool-call; a second tab is refused. `pnpm run test:browser`, after `pnpm --filter
   @fwa/host-browser exec playwright install --only-shell chromium`. The serving commands
   ([USAGE.md](USAGE.md#other-hosts)) answered as expected; no session against a real model was run.
+- **Firefox and WebKit**: the same tests, `FWA_BROWSER=firefox` or `webkit`, in the CI job
+  `browser-engines` with the builds the pinned Playwright installs. Firefox runs every test. WebKit,
+  the engine of Safari, skips with the reason the tests that keep more in the sandbox origin's
+  private files than its quota allows: the BlockStore suite on OPFS, scipy, the shared-library
+  wheel and T6's replay ([open items](#the-browser-host)). Where an engine differs, the tests say
+  how ([departures](#browser-engines)).
 
 ### Examples and keys
 
@@ -186,7 +192,7 @@ review](SECURITY-REVIEW.md), have regression tests. What remains:
 |---|---|---|
 | V1 | Decided; tested in local workerd | Durable Object SQLite runs the filesystem; with no commit, the store keeps a journal and a restart undoes what was not committed (owner, 2026-12-01; S4 as written). An object aborted at each of 40 steps keeps its last commit, where a store without the journal keeps uncommitted writes; the runtime killed under four programs at three moments leaves each at a commit (`host-cloudflare/test-workerd/journal.test.ts`). Replication, latency and size limits cannot be seen locally |
 | V2 | Size measured; CPU and memory not | QuickJS runs in the built host's workspace facet on its SQLite. Within 10 MB of workspace code with numpy ([budgets](#budgets)). Local workerd enforces no limit; the facet shares its object's thread ([departures](#cloudflare-host)) |
-| V3 | Chromium only | SQLite 3.54 on OPFS (pool of access handles) in a Worker in a frame on a second origin, no cross-origin isolation, persists across loads; the app passes in the binary since the CSP blocks the Worker's fetch. The pool deletes its files when an open fails unless told to keep them, and an open fails while another Worker holds them, so the host keeps them and retries for a bounded time; one tab per session. First open 10 to 12 s (mostly Pyodide), reload recovery about 1.5 s. `host-browser/spike/v3-opfs.ts`. Firefox and Safari untested |
+| V3 | Chromium only | SQLite 3.54 on OPFS (pool of access handles) in a Worker in a frame on a second origin, no cross-origin isolation, persists across loads; the app passes in the binary since the CSP blocks the Worker's fetch. The pool deletes its files when an open fails unless told to keep them, and an open fails while another Worker holds them, so the host keeps them and retries for a bounded time; one tab per session. First open 10 to 12 s (mostly Pyodide), reload recovery about 1.5 s. `host-browser/spike/v3-opfs.ts`. Firefox runs the same suites; WebKit refuses the sandbox origin's writes beyond a small quota (QuotaExceededError) |
 | V4 | Confirmed | Deno 2.9.6's SQLite passes the workspace tests, in the `deno` CI job |
 | V5 | Node | 10,000 files, 50 MiB: grep in about 0.4 s cold, cache at 8 MiB. Process RSS is not bounded by the cache budget (SQLite and V8 allocate per read); to re-check on Cloudflare. `workspace-host/bench/v5.ts` |
 | V6 | Size confirmed; Cloudflare heap not measured | Core 46.6 KB of 150 KB; agent Worker 667.6 KB (browser) and 330.4 KB (Cloudflare) of 1 MB ([budgets](#budgets)) |
@@ -206,13 +212,13 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
 | # | State |
 |---|---|
 | M0 | Repo and CI in place; spikes for every assumption as above. CI runs seven jobs on every push and pull request: check, deno, cloudflare, evaluation, browser, a11y, wasmtime |
-| M1 | Node and Chromium with a scripted model: edits files, answers from `/self`, survives `SIGKILL` (Node) or a killed realm Worker, a reload and a failed agent Worker (Chromium) mid-tool-call. The relay; both SDKs through it from the Worker. **Not done:** live models; Firefox and Safari |
+| M1 | Node and Chromium with a scripted model: edits files, answers from `/self`, survives `SIGKILL` (Node) or a killed realm Worker, a reload and a failed agent Worker (Chromium) mid-tool-call. The relay; both SDKs through it from the Worker. Firefox and WebKit run the same tests in CI, WebKit skipping what its storage quota cannot hold. **Not done:** live models; Safari itself |
 | M2 | Node and Chromium: QuickJS, Pyodide, limits, code mode with replay, hooks, snapshots and rewind, the shell, `install` of numpy. WASI tools and wheels with shared libraries on Node, Deno and Chromium. Cloudflare (local): compiled packages bundled at build (7.2), numpy installed and used; platform limits untested |
 | M3 | Node: both compaction modes, offload, memory, injected fact queries (F7), the fact graph, the two indexers, the system graph (F8). **Not done:** prompt-cache measurements. The with/without-facts comparison exists as two arms, run with scripted replies only |
 | M4 | Node, scripted: subagents, mail, briefs, tiers, write scopes, acceptance and output-shape checks, workflows. A three-stage workflow with a parallel middle completes; invalid graphs, incomplete briefs and overlapping write scopes are refused at parse; a workflow killed at each of twelve points finishes with every node run once. **Not done:** a judge on a real model; MA16's comparison exists as three arms, run with scripted replies only |
 | M5 | Node: server, client protocol, web client, CLI; the exit criterion is a test (every conversation and link read through the protocol after a workflow). Terminal and file tree driven in Chromium (`evals/test-browser/web-client.test.ts`); the WebSocket against a real server (`evals/test/server-channel.test.ts`). Deno: the agent and its confined realm through the launcher, `pnpm run test:deno`. Cloudflare (local workerd, outside the tested scope): end-to-end tests pass. **Not done:** a deployment |
 | M6 | Node: MCP servers, skills, wasm plugins, runtime extensions. Exit criterion tested: a wasm tool not written here runs sandboxed on its declared paths, and a crash or a module that will not stop is a failed call (`evals/test/extensions.test.ts`). No real MCP server was called |
-| M7 | WASI tools: two shipped from one recipe ([departures](#wasi-tools)). Conformance: every port but Egress, Transport and the PackageInstaller, on Node, Deno and Chromium. wasmtime: a spike that holds. Security review done ([open items](#review)). The exit criterion holds for Node, Deno and Chromium; wasmtime for the workspace suite only; Cloudflare only through its own tests and the BlockStore suite. Firefox and Safari not run |
+| M7 | WASI tools: two shipped from one recipe ([departures](#wasi-tools)). Conformance: every port but Egress, Transport and the PackageInstaller, on Node, Deno and Chromium. wasmtime: a spike that holds. Security review done ([open items](#review)). The exit criterion holds for Node, Deno and Chromium; wasmtime for the workspace suite only; Cloudflare only through its own tests and the BlockStore suite. Firefox runs the browser's suites; WebKit all but the BlockStore suite on OPFS |
 | M8 | Node (flow tests also on Deno), scripted, with a stand-in repository host: records, modes, proposals, self-review, the protected-path check. Exit criterion tested: a seeded fault is recorded and a pull request reviewed by four reviewers opened; a seeded change to the evaluator ends the proposal. `GitHubActions` tested against a stand-in Actions API; `Local` end to end. `run_tests` runs the pure packages' suites in the sandbox (219 of 220). **Not done:** a live model; a real repository host or Actions run (`evaluate.yml` has never run); the repository's suites in `/self` |
 
 ## Departures from the design, and decisions it left open
@@ -293,8 +299,16 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
 - **`/model` and `ChangeModel` are refused while a turn runs** (the core answers a mid-turn
   `ModelChanged` with an error). A switch after the first turn costs one summary call, shown as a
   turn. No version changed.
-- **`Session.changeModel` offers only models the roles name**, for the main agent's provider; one
-  named with two settings is refused as unclear. Changing provider (9.3) is not built.
+- **`Session.changeModel` offers only models the roles name**, of providers this host has an
+  adapter for and the main agent's role may reach under its egress rules. One it may not reach is
+  refused with the reason. A name two providers have is given as `provider/model`; one named with
+  two settings is refused as unclear. A key bound to the vendor is not checked: a switch to a
+  vendor with none fails at its first call.
+- **A change of provider is summarized by the old model**, which is sent its own reasoning; the new
+  model is sent the summary and nothing the old one said. Context assembly also drops another
+  vendor's reasoning parts. The client protocol, pi's dialect and the event schema keep their
+  versions: `ChangeModel` takes `provider/model` as a name, and pi's `set_model` sends it so.
+  The web UI has no model picker; it shows the switch's `provider/model` in the conversation.
 - **pi's dialect**: `Model` has no `baseUrl`, `contextWindow` or `reasoning`; `get_state` reports
   `autoCompactionEnabled: true` and no `sessionFile`; `get_session_stats` has no `contextUsage`;
   effort `max` is reported as `xhigh`.
@@ -706,12 +720,24 @@ A design revision at the owner's request (3.16, D48, 27). Not verified:
 ### WASI tools
 
 - **Which tools**: `awk` (the One True Awk, second edition, 20251225, permissive, over gawk and
-  mawk, GPL) and `sqlite3` (the SQLite shell 3.54.1, public domain, with FTS5 and math functions).
-  **A diff tool is still missing**: OpenBSD's `diffreg.c` has the four-clause BSD advertising
-  clause, read as outside "permissive licences only", and `git diff` starts processes.
+  mawk, GPL), `diff` (our own, MIT) and `sqlite3` (the SQLite shell 3.54.1, public domain, with
+  FTS5 and math functions).
+- **`diff` is written here** (`build/wasi/diff.c`, about 900 lines of C, MIT like the rest of the
+  repository). No existing one qualified: GNU diffutils is GPL, OpenBSD's `diffreg.c` has the
+  four-clause BSD advertising clause, and `git diff` starts processes. It takes `-u`, `-U n`, `-r`,
+  `-q` and `-N`, prints the normal format by default, and exits 0, 1 or 2. The `---` and `+++`
+  lines carry no timestamps. A file with a NUL in its first 4096 bytes is binary. Not offered:
+  context format, ignoring white space or case, side by side, `-x`.
+- **`diff` takes GNU diff's steps to find changes**: Myers' algorithm in linear space, after lines
+  without an equal in the other file are set aside, then runs of changes slid to the same places.
+  The rules are GNU's; the code is new. So its output is GNU's byte for byte in ordinary cases: the
+  tests hold it to GNU diffutils 3.10 on 34 runs, and it matched GNU on all 534 changed files in this
+  repository's history and on 8,000 random edits, tried by hand. Past 4096 edits between two files
+  it stops looking for the shortest script in its own way, so there its output can differ from
+  GNU's (still correct, slightly longer).
 - **`awk` is pinned from Debian's snapshot archive**, since upstream's host was unreachable here.
-- **Rebuilding needs `bison` 3.8.2 exactly** and a host C compiler, besides wasi-sdk. CI checks
-  hashes only.
+- **Rebuilding needs `bison` 3.8.2 exactly** and a host C compiler, besides wasi-sdk, for `awk`;
+  `build.sh diff` builds one tool alone and needs neither. CI checks hashes only.
 - **What WASI 0.1 cannot do fails with the reason**: `awk`'s `system()`, `cmd | getline` and `print
   | cmd`; `sqlite3`'s `.shell`, `.system` and other process starts (compiled out), extensions and
   interrupt. `.timer` gives wall time only.
@@ -887,6 +913,36 @@ four-core machine. No budget is exceeded.
   opening); on Node whoever runs the process restarts it.
 - **After a reload an interrupted program is replayed; an interrupted request is not**, as on Node.
 - **`typecheck`**: the library files are fetched as one file at start and handed to the realm.
+
+### Browser engines
+
+What Firefox and WebKit do differently, found by running the browser tests in each, and what the
+host or the tests do about it:
+
+- **Firefox has no `Request.body`.** The egress proxy read every request as having a body, and
+  sent a GET with an empty one, which Firefox refuses: installing a wheel failed. A GET or HEAD
+  now has none, and an empty body read from another method counts as none.
+- **WebKit reports nothing its policy stops in a Worker.** The realm's own check (S6) waited for
+  the report of its refused request, and in WebKit no session opened. The realm now also tries to
+  turn text into code, which needs no network; where neither refusal is reported, both are taken
+  as the policy's. In WebKit the check is that much weaker.
+- **Firefox ends the realm's Worker on a refused dynamic import**, where Chromium and WebKit fail
+  the import. The containment test counts a realm that ended as refused when the browser asked
+  nothing of the network for the attempt. Each attempt runs in the realm of a page of its own.
+- **Firefox does not report every refusal** (an EventSource's, for one), and WebKit reports none:
+  the policy's reports are checked in Chromium; the refusals themselves in every engine.
+- **WebKit keeps an embedded origin's storage apart for each site that embeds it**, so the tests
+  read the sandbox origin's files in a frame of an app-origin page, as the realm is.
+- **WebKit gives a Worker `navigator.serviceWorker`**; the test checks that registering one fails.
+- **WebKit's quota** for the sandbox origin's private files is a few megabytes; what needs more is
+  skipped there, saying so ([open item](#the-browser-host)).
+- **On a reload, WebKit fails the page's open requests** and the old agent Worker records that: an
+  interrupted call is then a failure on record rather than an outcome unknown (K2).
+- **In WebKit the demo's realm hears Ctrl+C** before its kill is due, so it is not ended.
+- Tests only: Firefox gives a Worker's address relative to the page, revalidates a cached file (a
+  304 with no body), and drops files from a `ClipboardEvent` it is given; WebKit routes blob
+  addresses through the test's route, and quits its browser with the last page of a context kept
+  on disk.
 
 ### Images
 
@@ -1138,7 +1194,11 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
 
 ### The browser host
 
-- Firefox and Safari; only Chrome Headless Shell 153 (CI) and 158 (here) were run.
+- Safari itself: only WebKit as Playwright builds it was run, and Firefox as it builds it.
+- WebKit refuses the sandbox origin's OPFS writes beyond a small quota (QuotaExceededError), so a
+  workspace of more than a few megabytes cannot be kept there; the host does not ask for more.
+- Firefox, once in CI: the agent's event log on OPFS reported "database disk image is malformed"
+  on an insert, and the session stalled. Not seen again, nor in Chromium.
 - The vendors' real services: that Anthropic accepts a direct call from a page with the transport's
   header, and that OpenAI accepts one at all.
 - A relay on another machine behind TLS.
@@ -1160,7 +1220,7 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
   upload-artifact 7.0.2, setup-python 7.1.0; new upload-pages-artifact 5.0.0 and deploy-pages
   5.0.1), pinned by commit, have not run. upload-pages-artifact drops hidden files; the only one is
   `.fwa-site`.
-- Browsers other than Chromium.
+- The demo in Safari itself; it runs in Firefox and in WebKit as Playwright builds them.
 - The demo on Pages itself (caching, content types); it was served here under
   `/fun-with-agents/demo/` with no header.
 - The demo against the real vendors; the OpenAI mode has no test.

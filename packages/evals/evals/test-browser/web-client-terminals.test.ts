@@ -1,5 +1,5 @@
 // The reader's shells in the bottom panel of the web client as `fwa serve`
-// sends it (design 32.5, D58, D59), driven in Chromium against a real server:
+// sends it (design 32.5, D58, D59), driven in Chromium (or the engine FWA_BROWSER names) against a real server:
 // Ctrl+` opens the panel on a shell and gives the focus back when it closes;
 // two shells keep their own directories and variables; Up steps back through
 // a shell's commands; Ctrl+C stops a command the shell cannot hear; a shell is
@@ -9,7 +9,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
+import { engine } from './engine.ts';
 import type { Page } from 'playwright';
 import type { ModelProvider } from '@fwa/ports';
 import { DEFAULT_EXAMPLE, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
@@ -91,7 +91,7 @@ async function openApp(page: Page, base: string): Promise<void> {
 
 test('32.5, D58, D59: Ctrl+` opens the panel on a shell and gives the focus back; two shells keep their own directories and variables, Ctrl+C stops a long command, a shell is renamed and closed, and a reload keeps both histories', async () => {
   const served = await serve('web-terminals', scriptedProvider('anthropic', []).provider);
-  const browser = await chromium.launch();
+  const browser = await engine.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const problems: string[] = [];
@@ -231,7 +231,7 @@ test('D59: a shell runs while the agent works; Escape in the panel does not stop
     },
   };
   const served = await serve('web-terminals-busy', provider);
-  const browser = await chromium.launch();
+  const browser = await engine.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const problems: string[] = [];
@@ -270,7 +270,7 @@ test('32.5, D58: with "userShell" off, the panel says why and opens no shell', a
   const config: { [key: string]: unknown } = JSON.parse(exampleConfig(DEFAULT_EXAMPLE));
   config['userShell'] = 'off';
   const served = await serve('web-terminals-off', scriptedProvider('anthropic', []).provider, undefined, JSON.stringify(config));
-  const browser = await chromium.launch();
+  const browser = await engine.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     await openApp(page, served.base);

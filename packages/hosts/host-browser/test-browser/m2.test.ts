@@ -4,7 +4,7 @@
 // libraries it carries, from wheels that came through the relay; and a program that was running when the page was reloaded resumes by
 // replay.
 //
-// Chromium, driven by Playwright. The model is scripted, and the network beyond
+// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted, and the network beyond
 // the relay is a function of this file that knows the wheels named below.
 
 import assert from 'node:assert/strict';
@@ -12,6 +12,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { call, reply, say } from '@fwa/evals';
+import { largeStorageSkip } from './engine.ts';
 import { agentWorker, logWhen, send, settled, shown, startHost, stops, toolResults } from './support.ts';
 import type { LoggedEvent } from './support.ts';
 import type { TestHooks } from './web/hooks.ts';
@@ -95,7 +96,7 @@ test("D5 on the browser: awk and sqlite3 run in the realm's Worker, directly and
   assert.equal((await toolResults(page, first + 2))[1], 'Ok: stdout:\n8 4\n');
   assert.equal((await toolResults(page, first + 4))[3], 'Ok: stdout:\ntop north\n');
   // P7: a command this host does not have is refused by name, with the ones it has.
-  assert.match((await toolResults(page, first + 5))[4] ?? '', /cc.*awk, sqlite3/s);
+  assert.match((await toolResults(page, first + 5))[4] ?? '', /cc.*awk, diff, sqlite3/s);
 });
 
 test("30.3 on the browser: typecheck runs the compiler in the realm's Worker, with its library files, and returns the diagnostics as data", { timeout: 240_000 }, async () => {
@@ -167,7 +168,7 @@ test('M2, S10 on the browser: numpy is installed from a wheel fetched through th
   assert.deepEqual(records.map((record) => [record.host, record.rule]), [['cdn.jsdelivr.net', { kind: 'Matched', id: 'python-wheels' }]]);
 });
 
-test("M2, S10 on the browser: scipy is installed through the relay, and its compiled modules load the OpenBLAS its wheel carries in the realm's Worker", { timeout: 300_000 }, async () => {
+test("M2, S10 on the browser: scipy is installed through the relay, and its compiled modules load the OpenBLAS its wheel carries in the realm's Worker", { timeout: 300_000, skip: largeStorageSkip }, async () => {
   // numpy is installed already, by the test above.
   const program = [
     'import numpy as np, scipy.linalg',
@@ -182,7 +183,7 @@ test("M2, S10 on the browser: scipy is installed through the relay, and its comp
   assert.deepEqual(asked.slice(before), [`GET ${BASE}${SCIPY}`]);
 });
 
-test("S10 on the browser: a wheel the lock file marks as a shared library is installed, and the realm's linker finds it by name", { timeout: 180_000 }, async () => {
+test("S10 on the browser: a wheel the lock file marks as a shared library is installed, and the realm's linker finds it by name", { timeout: 180_000, skip: largeStorageSkip }, async () => {
   const program = ['import ctypes', 'lib = ctypes.CDLL("libopenblas.so")', 'lib.cblas_ddot.restype = ctypes.c_double', 'x = (ctypes.c_double * 3)(1, 2, 3)', 'print(lib.cblas_ddot(3, x, 1, x, 1))'].join('\n');
   const before = asked.length;
   const { first } = await run([reply(call('l1', 'install', { packages: ['libopenblas'] })), reply(call('l2', 'run_python', { code: program })), reply(say('Done.'))]);
@@ -203,7 +204,7 @@ test('24.4 on the browser: a request the rules do not allow is denied by the rel
   assert.equal(record.disposition.denial?.kind, 'NoRule');
 });
 
-test('M2, T6 on the browser: a program that was running when the page was reloaded resumes by replay, without repeating applied effects', { timeout: 300_000 }, async () => {
+test('M2, T6 on the browser: a program that was running when the page was reloaded resumes by replay, without repeating applied effects', { timeout: 300_000, skip: largeStorageSkip }, async () => {
   const program = [
     'await tools.write_file({ path: "first.txt", content: "one" });',
     // Long enough for the page to be reloaded while it runs.

@@ -425,7 +425,7 @@ the agent uses one.
 | D57 | The web UI has its own small design system: tokens and components in plain TypeScript and DOM, no UI framework, shown in Storybook's HTML renderer. | A UI framework is a non-goal (section 1); tokens give both themes and contrast from one place, and Storybook documents the components without becoming a dependency of the UI. |
 | D58 | The user's terminals (32.5) run the session's sandbox shell in the main agent's working tree, as a program of the root role with no tools, under the program limits. Their commands and outcomes are kept in a log of their own, as the user's, and are never in a model's context. | The owner's request (2026-12-03): the coding environment must be usable, not crippled. Running in the realm keeps every boundary: no shell on the host, no network, the same protected paths. Keeping the runs out of the context keeps the agent's input to what the user sends it, and the agent can neither read nor drive a terminal. |
 | D59 | The web client is one workbench (32.1): the chat stays in the centre, with side bars, centre tabs, a bottom panel and a status bar docked around it. The agent's runs and the user's shells are two tab groups of one panel under the centre, and each run links to its tool call and back. Labels are one to three words; help is in tooltips. | The owner's request (2026-12-04): less text, a layout that is not splayed across pages, and terminals that fit the work. Coding agents and IDEs keep the conversation or editor in view and dock tool windows around it, so a run, a diff or a shell never hides the chat. |
-| D61 | A plan is a workflow that grows (20.8). The lead writes its plan as a graph of tasks with one `plan` tool; the tasks it keeps are its own, and each task it delegates names a catalogue role and is a node of one workflow, handed on once the own tasks it waits for are done. A plan written again may add tasks and change those not yet begun, never those handed on or done. Which role does a task is the lead's choice, task by task. | The owner's request (2026-12-05): break a problem into a graph that changes as work is done, run its parts in smaller contexts, and give each part to a weaker, specialised or skilled agent as it needs. A plan that is a workflow keeps D26's checks (a graph that parses, MA14, MA15) on every version, and keeps one record of what ran. D46, MA15 and MA16 stand: no router picks a model, a failure is not retried on a stronger one, and the role is named in the brief. `spawn_workflow` stays as it is (D26) for a graph fixed in advance. |
+| D61 | A plan is a workflow that grows (20.8). The lead writes its plan as a graph of tasks with one `plan` tool; the tasks it keeps are its own, and each task it delegates names a catalogue role and is a node of one workflow, handed on once the own tasks it waits for are done. A plan written again may add tasks and change those not yet begun, never those handed on or done, save that a task handed on may be cancelled while it runs. Which role does a task is the lead's choice, task by task. | The owner's request (2026-12-05): break a problem into a graph that changes as work is done, run its parts in smaller contexts, and give each part to a weaker, specialised or skilled agent as it needs. A plan that is a workflow keeps D26's checks (a graph that parses, MA14, MA15) on every version, and keeps one record of what ran. D46, MA15 and MA16 stand: no router picks a model, a failure is not retried on a stronger one, and the role is named in the brief. `spawn_workflow` stays as it is (D26) for a graph fixed in advance. |
 | D60 | A server can keep a directory of sessions (32.6): each served under its name and opened when first asked for, a home that lists them, and named sandboxes offered as workspaces that sessions share. Pins are the user's, kept in a file beside the sessions. | The owner's request (2026-12-04): see past sessions, pin them, and work in shared trees. A session's directory and a named sandbox already exist (28, 30.6), so the server adds places and a list, not a new kind of session. Keeping pins with the sessions makes every page of a directory agree, and the token is read before a session opens, so a page without it cannot make the server open one. |
 
 ## 5. Architecture
@@ -887,7 +887,8 @@ start-up error.
   - The table is fixed by the build: each binary is built from pinned source by a recipe
     in the repository, committed with its hash (S8), named in the manifest (section 16),
     and checked against its hash when the realm starts; a mismatch stops the realm. The
-    agent cannot add to it. v1 ships `awk` and `sqlite3`.
+    agent cannot add to it. v1 ships `awk`, `diff` and `sqlite3`. `diff` is written in
+    this repository, since no diff under a permissive licence was found that runs on WASI.
   - A tool gets the command's arguments, the shell's variables with `PWD` as its
     environment, standard input and both output streams, so it fits in a pipeline or
     under a redirection like a built-in. It runs to its end before the shell goes on.
@@ -1139,6 +1140,18 @@ counted, because they were spent.
   append-only, stable-prefix rule (C1, C5) serves both.
 - Provider and model are set per role in configuration. Only the user can change either
   mid-session, which starts a new epoch from a summary. The agent cannot (A8).
+  - The choices are the models the roles name, of any provider this host has an adapter
+    for and that the main agent's role may reach: an egress rule must let it POST to that
+    vendor's address. A model it may not reach is not offered, and a switch to it is
+    refused with the reason. A switch reaches no host the role's rules do not allow.
+  - A choice is named by its model name, or as `provider/model` when two providers have a
+    model of that name. A name that still matches two settings is refused as unclear.
+  - The model in use writes the summary, over its own conversation and reasoning. The new
+    model starts from the summary and is sent nothing the old one said. Context assembly
+    also drops any reasoning part of another vendor, whatever the log holds.
+  - The `ModelChanged` epoch carries the whole model: provider, name, limits and prices.
+    It replays on reopening. Calls are priced at the model that made them, so the new
+    prices apply from the switch.
 - A decision model (section 27) is not a provider. It produces no message, and nothing
   it answers chooses a provider or a model.
 
@@ -1242,8 +1255,10 @@ The browser, as built:
 - **A Worker is governed by the policy its own script was served with**, not the frame's
   (observed in Chromium), so the realm's containment is on the response carrying its
   script. The realm checks this before opening anything (S6): it requests its own
-  origin and starts only if the browser stopped the request and reported the policy as
-  the reason.
+  origin and tries to turn text into code, and starts only if the browser stopped both
+  and reported the policy as the reason. WebKit stops both in a Worker and reports
+  neither; where the browser reports neither, the two refusals are taken as the
+  policy's, since turning text into code needs no network to fail.
 - **The app origin's policy.** Script and Workers from itself only, no text turned into
   code, frames from the sandbox origin only, and connections to itself and the relay
   (`relay`), or to itself and the egress rules' hosts (`local-key`).
@@ -2223,6 +2238,14 @@ calls `plan` with the whole plan each time; the tool replaces the plan it had.
   handed on and every own task done as it was, may raise its budget but not lower it,
   and keeps its concurrency once a task has been handed on. A plan that fails a check
   is not changed, and the tool says why.
+- **Cancelling.** A delegated task that has been handed on and has not ended can be
+  stopped: the lead writes the plan with that task's status `Cancelled`. It stays in
+  the plan, cancelled for good, and no task still to come may wait for it, so the lead
+  makes those wait for the task that replaces it. A task not yet handed on is taken
+  out instead. The workflow stops the task's run (`PlanCancel` mail, the workflow's
+  `CancelNodes` message), skips the tasks handed on that wait for it, and reports it
+  `Cancelled`. A run stopped this way counts its whole share as used, since what it
+  used is never reported (9.1).
 - **Handing on.** A delegated task is handed on once every own task it comes after is
   done. The first ones start the plan's workflow, a child of the lead with the role
   `plan`; later ones grow it (`PlanGrow` mail, the workflow's `Grown` message), which
@@ -2236,7 +2259,7 @@ calls `plan` with the whole plan each time; the tool replaces the plan it had.
     with the growth.
 - **Budget.** Each task's share (its brief's budget, times its retries plus one) is set
   aside from the lead's budget when it is handed on, and released when its report
-  comes, with what it used counted as spent. The plan's budget bounds what its tasks
+  comes, with what every attempt used counted as spent. The plan's budget bounds what its tasks
   may be given in all.
 - **Waiting.** A report opens a turn when the lead has stopped. `wait` on the plan's
   workflow ends when no task handed on is still running, and `wait` for any child ends
@@ -3591,8 +3614,9 @@ line in a channel call (`client.channelCall`), each line out a channel reply
 - A line that does not parse is refused with id 0 and the reason, and reading goes on.
 - The end of standard input ends the process once the running turn has stopped.
 - `Models` lists the main agent's model and those it can switch to (the models the
-  roles name for the same provider); `ChangeModel` switches between turns (30.6). Both
-  were added within version 3, as `Turns` was.
+  roles name, of any provider its role may reach, 9.3); `ChangeModel` switches between
+  turns (30.6), to a model named bare or as `provider/model`. Both were added within
+  version 3, as `Turns` was.
 
 An exchange, start-up events left out (`>` a line in, `<` a line out):
 
@@ -4020,16 +4044,17 @@ As built:
   Input that is not a terminal is a script: each line waits for the turn before it.
   These names, with `/model` and `/usage`, belong to the command line: a prompt template
   with one of them is not reachable from `chat`.
-- **`/model`** names the main agent's model and those the roles name for the same
-  provider, so a switch never reaches an unconfigured model. A change of provider,
-  which 9.3 allows, is not built.
+- **`/model`** names the main agent's model and those the roles name, of any provider
+  its role may reach (9.3), so a switch never reaches an unconfigured model or host. It
+  also lists the models the roles name that are not offered, and why.
   - `/model <name>` calls `Session.changeModel`, which only the user reaches, no tool
-    (A8). It is refused while a turn runs.
+    (A8). It is refused while a turn runs. `/model <provider>/<name>` names a model two
+    providers have.
   - Before the first turn it is an `epoch_start` at once; after one, the core summarizes
     the conversation for the new model (the `ModelChanged` epoch of 9.3) and the next
     line waits for that. Either way the switch is logged and replays on reopening.
-  - It changes the model only: role, tools, instructions, grants and sandbox stay. No
-    event's shape changes.
+  - It changes the model, and maybe its provider, only: role, tools, instructions,
+    grants, egress rules and sandbox stay. No event's shape changes.
 - **The cost line.** After each turn, `chat` writes to standard error the tokens of the
   turn's model calls (in, out, and cache when any) and their cost, then the same for the
   session, from the logged usage priced at each call's model: `# turn: 20 in, 4 out

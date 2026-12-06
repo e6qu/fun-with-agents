@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
+import { engine } from './engine.ts';
 import { none } from '@fwa/core';
 import { client } from '@fwa/codec';
 import { reply, say, scriptedProvider } from '../src/index.ts';
@@ -25,7 +25,7 @@ async function ask(base: string, request: client.HomeRequest): Promise<client.Ho
 test('32.6: the home page lists the sessions, pins one so that every page shows it first, makes a new one and opens it; a session page has the Sessions side bar, which opens another', async () => {
   const scripted = scriptedProvider('anthropic', [reply(say('An answer.')), reply(say('An answer.'))]);
   const served = await serveHome('sessions-home', scripted.provider);
-  const browser = await chromium.launch();
+  const browser = await engine.launch();
   try {
     // Two sessions, made and spoken to through the protocol.
     for (const name of ['alpha', 'beta']) {

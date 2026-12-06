@@ -70,7 +70,8 @@ import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, ren
 import type { CallContext, DiffHost, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry, TypecheckHost } from '@fwa/tools';
 import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
-import { chooseModel, modelChoicesOf } from './model-choice.ts';
+import { chooseModel, modelOffer } from './model-choice.ts';
+import type { ModelOffer } from './model-choice.ts';
 import { agentParameters, decideFirstThresholds, publicConfigJson } from '../config/config.ts';
 import type { Config, DecisionHookConfig } from '../config/config.ts';
 import { askYesNo } from '../decisions/ask.ts';
@@ -525,6 +526,7 @@ export class Session {
       else if (mail.kind === 'TaskResult') message = { kind: 'NodeReported', at, from, result: this.checked(from, mail.result) };
       // Only the planner grows its plan's workflow (20.8).
       else if (mail.kind === 'PlanGrow' && from === workflow.parameters.spawner) message = { kind: 'Grown', at, workflow: mail.workflow };
+      else if (mail.kind === 'PlanCancel' && from === workflow.parameters.spawner) message = { kind: 'CancelNodes', at, nodes: mail.tasks };
       else throw new Error(`a workflow cannot be sent ${mail.kind}: nodes exchange data only along declared edges (MA8)`);
       store.transaction(() => {
         workflow.runner.post(message);
@@ -960,26 +962,36 @@ export class Session {
     return ok({ kind: 'Diff', conversation: actor, layer, base: base.value, diff: complete ? diff.value : diff.value.slice(0, client.MAX_TURN_DIFF_CHARS), complete });
   }
 
-  /** The main agent's model, and those it may be switched to: the ones the roles name for its provider (9.3). */
+  /**
+   * The main agent's model, and those it may be switched to (9.3): the ones the
+   * roles name, of any provider this host has an adapter for and the main
+   * agent's role may reach under its egress rules.
+   */
   modelChoices(): { readonly current: ModelRef; readonly choices: readonly ModelRef[] } {
-    const current = this.stateOf(MAIN_AGENT).model;
-    return { current, choices: modelChoicesOf(this.deps.config.roles, current.provider) };
+    return { current: this.stateOf(MAIN_AGENT).model, choices: this.modelOffer().choices };
+  }
+
+  /** The models the roles name, split by whether the main agent may be switched to each, with the reason when not. */
+  modelOffer(): ModelOffer {
+    const { config, providers } = this.deps;
+    return modelOffer(config.roles, { adapters: providers.map((provider) => provider.name), role: this.agent(MAIN_AGENT).parameters.role.name, rules: config.egress.rules });
   }
 
   /**
-   * Switches the main agent to the model the configuration names `name` (9.3).
-   * Only the user can: no tool reaches this. It is made between turns, and is
-   * an event in the agent's log, so it replays. It changes the model and
-   * nothing else: the role, its grants and its sandbox stay. A switch after the
-   * first turn summarizes the conversation for the new model, a model call that
-   * ends with a stop of its own.
+   * Switches the main agent to the model the configuration names `name`, by its
+   * bare name or as `provider/model` (9.3). Only the user can: no tool reaches
+   * this. It is made between turns, and is an event in the agent's log, so it
+   * replays. It changes the model, and with it maybe the provider, and nothing
+   * else: the role, its grants, its egress rules and its sandbox stay. A switch
+   * after the first turn has the model in use summarize the conversation, a
+   * model call that ends with a stop of its own. The new model starts from that
+   * summary and is sent nothing its predecessor said, reasoning included.
    */
   changeModel(name: string): Result<ModelRef, string> {
     // The core refuses a switch while a turn runs with an error in the log; refused here, the user is told why instead.
     const phase = this.stateOf(MAIN_AGENT).phase.kind;
     if (phase !== 'Idle' && phase !== 'Stopped') return err('the model can be changed only between turns: wait for this one to end, or stop it');
-    const { current, choices } = this.modelChoices();
-    const chosen = chooseModel(choices, current.provider, name);
+    const chosen = chooseModel(this.modelOffer(), name);
     if (!chosen.ok) return chosen;
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'ModelChanged', at: this.deps.timers.now(), model: chosen.value });
     return chosen;

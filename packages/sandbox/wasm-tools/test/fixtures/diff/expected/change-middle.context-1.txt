@@ -1,0 +1,16 @@
+--- a
++++ b
+@@ -7,3 +7,3 @@
+ line 7
+-line 8
++line 8, changed
+ line 9
+@@ -20,2 +20,3 @@
+ line 20
++inserted after line 20
+ line 21
+@@ -25,3 +26,2 @@
+ line 25
+-line 26
+ line 27
+[exit 1]

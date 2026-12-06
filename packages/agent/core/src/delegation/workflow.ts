@@ -286,6 +286,9 @@ export interface NodeProgress {
   readonly state: NodeState;
   /** How many times the node has been started. */
   readonly attempts: number;
+  /** What its runs used, all attempts together, as their reports said; a run stopped by a cancellation counts its whole share. */
+  readonly tokens: number;
+  readonly spend: number;
 }
 
 export interface WorkflowState {
@@ -316,6 +319,8 @@ export type WorkflowMessage =
   | { readonly kind: 'CancelRequested'; readonly at: Millis; readonly by: ActorId }
   /** The planner handed on more of its plan (20.8). */
   | { readonly kind: 'Grown'; readonly at: Millis; readonly workflow: Workflow }
+  /** The planner cancelled some of its tasks (20.8). */
+  | { readonly kind: 'CancelNodes'; readonly at: Millis; readonly nodes: readonly NodeId[] }
   | { readonly kind: 'EffectFailed'; readonly at: Millis; readonly effect: EffectId; readonly failure: EffectFailure };
 
 interface Base {
@@ -331,7 +336,13 @@ export type WorkflowEventBody =
   /** `final` is false when the node will be run again (its retries are not used up). */
   | { readonly kind: 'node_failed'; readonly node: NodeId; readonly reason: string; readonly final: boolean; readonly tokens: number; readonly spend: number }
   | { readonly kind: 'node_skipped'; readonly node: NodeId }
-  | { readonly kind: 'node_cancelled'; readonly node: NodeId }
+  | {
+      readonly kind: 'node_cancelled';
+      readonly node: NodeId;
+      /** A run stopped while it ran counts its whole share as used: what it used is not reported to the workflow. */
+      readonly tokens: number;
+      readonly spend: number;
+    }
   | { readonly kind: 'workflow_finished'; readonly succeeded: boolean }
   /** A plan's workflow grew to `workflow` (20.8): its new nodes wait on theirs, and a finished workflow runs again. */
   | { readonly kind: 'workflow_grown'; readonly workflow: Workflow };
@@ -368,7 +379,7 @@ function isFinal(state: NodeState): boolean {
 function initialNodes(workflow: Workflow): readonly NodeProgress[] {
   return workflow.nodes.map((node) => {
     const waiting = upstreamOf(workflow, node);
-    return { id: node.id, attempts: 0, state: isNonEmpty(waiting) ? { kind: 'Blocked', waiting } : { kind: 'Ready' } };
+    return { id: node.id, attempts: 0, tokens: 0, spend: 0, state: isNonEmpty(waiting) ? { kind: 'Blocked', waiting } : { kind: 'Ready' } };
   });
 }
 
@@ -378,7 +389,7 @@ function grownNodes(state: WorkflowState, workflow: Workflow): readonly NodeProg
     .filter((node) => !state.nodes.some((known) => known.id === node.id))
     .map((node): NodeProgress => {
       const waiting = upstreamOf(workflow, node).filter((id) => state.nodes.find((known) => known.id === id)?.state.kind !== 'Succeeded');
-      return { id: node.id, attempts: 0, state: isNonEmpty(waiting) ? { kind: 'Blocked', waiting } : { kind: 'Ready' } };
+      return { id: node.id, attempts: 0, tokens: 0, spend: 0, state: isNonEmpty(waiting) ? { kind: 'Blocked', waiting } : { kind: 'Ready' } };
     });
   return [...state.nodes, ...added];
 }
@@ -407,7 +418,7 @@ export function applyWorkflowEvent(state: WorkflowState, event: WorkflowEvent): 
       return { ...next, nodes: setNode(state, event.node, (node) => ({ ...node, state: { kind: 'Running', agent: event.agent, layer: event.layer } })) };
     case 'node_succeeded': {
       // A node becomes ready when every upstream node has succeeded.
-      const nodes = setNode(state, event.node, (node) => ({ ...node, state: { kind: 'Succeeded', output: event.output, layer: event.layer, provenance: event.provenance } })).map((node): NodeProgress => {
+      const nodes = setNode(state, event.node, (node) => ({ ...node, tokens: node.tokens + event.tokens, spend: node.spend + event.spend, state: { kind: 'Succeeded', output: event.output, layer: event.layer, provenance: event.provenance } })).map((node): NodeProgress => {
         if (node.state.kind !== 'Blocked') return node;
         const waiting = node.state.waiting.filter((id) => id !== event.node);
         return { ...node, state: isNonEmpty(waiting) ? { kind: 'Blocked', waiting } : { kind: 'Ready' } };
@@ -419,12 +430,17 @@ export function applyWorkflowEvent(state: WorkflowState, event: WorkflowEvent): 
         ...next,
         tokens: state.tokens + event.tokens,
         spend: state.spend + event.spend,
-        nodes: setNode(state, event.node, (node) => ({ ...node, state: event.final ? { kind: 'Failed', reason: event.reason } : { kind: 'Ready' } })),
+        nodes: setNode(state, event.node, (node) => ({ ...node, tokens: node.tokens + event.tokens, spend: node.spend + event.spend, state: event.final ? { kind: 'Failed', reason: event.reason } : { kind: 'Ready' } })),
       };
     case 'node_skipped':
       return { ...next, nodes: setNode(state, event.node, (node) => ({ ...node, state: { kind: 'Skipped' } })) };
     case 'node_cancelled':
-      return { ...next, nodes: setNode(state, event.node, (node) => ({ ...node, state: { kind: 'Cancelled' } })) };
+      return {
+        ...next,
+        tokens: state.tokens + event.tokens,
+        spend: state.spend + event.spend,
+        nodes: setNode(state, event.node, (node) => ({ ...node, tokens: node.tokens + event.tokens, spend: node.spend + event.spend, state: { kind: 'Cancelled' } })),
+      };
     case 'workflow_finished':
       return { ...next, status: 'Finished' };
     case 'workflow_grown':
@@ -524,10 +540,10 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
     for (const node of tx.state.nodes) {
       if (node.state.kind === 'Running') {
         const agent = node.state.agent;
-        const cancelled = emit(tx, { kind: 'node_cancelled', node: node.id });
+        const cancelled = emit(tx, { kind: 'node_cancelled', node: node.id, tokens: 0, spend: 0 });
         detached(tx, cancelled.seq, 'cancel', { kind: 'SendMail', to: agent, body: { kind: 'Cancel' } });
       } else if (node.state.kind === 'Preparing' || node.state.kind === 'Ready' || node.state.kind === 'Blocked') {
-        emit(tx, { kind: 'node_cancelled', node: node.id });
+        emit(tx, { kind: 'node_cancelled', node: node.id, tokens: 0, spend: 0 });
       }
     }
   }
@@ -675,6 +691,26 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
         break;
       }
 
+      case 'CancelNodes': {
+        // Only a plan's tasks are cancelled one by one; the planner decides what follows.
+        if (!plan) break;
+        for (const id of message.nodes) {
+          const node = tx.state.nodes.find((candidate) => candidate.id === id);
+          if (node === undefined) continue;
+          if (node.state.kind === 'Running') {
+            // The run is stopped; what it used is not reported here, so its whole share counts as used (9.1).
+            const share = specIn(tx.state, node.id).brief.budget;
+            const agent = node.state.agent;
+            const cancelled = emit(tx, { kind: 'node_cancelled', node: node.id, tokens: share.tokens, spend: share.spend });
+            detached(tx, cancelled.seq, 'cancel', { kind: 'SendMail', to: agent, body: { kind: 'Cancel' } });
+          } else if (node.state.kind === 'Preparing' || node.state.kind === 'Ready' || node.state.kind === 'Blocked') {
+            emit(tx, { kind: 'node_cancelled', node: node.id, tokens: 0, spend: 0 });
+          }
+        }
+        skipDownstream(tx, undefined);
+        break;
+      }
+
       case 'EffectFailed': {
         const node = state.nodes.find((candidate) => candidate.state.kind === 'Preparing' && candidate.state.effect === message.effect);
         if (node !== undefined) {
@@ -698,9 +734,9 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
       if (was !== undefined && isFinal(was.state)) continue;
       const last = tx.events.at(-1);
       const seq = last === undefined ? tx.state.seq : last.seq;
-      const used = tx.events.find((event) => (event.kind === 'node_succeeded' || event.kind === 'node_failed') && event.node === node.id);
-      const tokens = used !== undefined && (used.kind === 'node_succeeded' || used.kind === 'node_failed') ? used.tokens : 0;
-      const spend = used !== undefined && (used.kind === 'node_succeeded' || used.kind === 'node_failed') ? used.spend : 0;
+      // Every attempt's use, a retried one's included.
+      const tokens = node.tokens;
+      const spend = node.spend;
       const state = node.state;
       const ended: PlanTaskReport =
         state.kind === 'Succeeded'
@@ -708,7 +744,7 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
           : {
               task: node.id,
               end: state.kind === 'Failed' ? 'Failed' : state.kind === 'Skipped' ? 'Skipped' : 'Cancelled',
-              detail: state.kind === 'Failed' ? state.reason : state.kind === 'Skipped' ? 'a task it waits for did not succeed' : '',
+              detail: state.kind === 'Failed' ? state.reason : state.kind === 'Skipped' ? 'a task it waits for did not succeed' : 'you cancelled it',
               output: none,
               provenance: { kind: 'Unverified' },
               layer: none,
@@ -726,7 +762,7 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
     if (parameters.workflow.onFailure === 'cancel_running') cancelRunning(tx);
     else {
       // Nodes not yet started (one whose fork is still outstanding included) will not start; those running finish.
-      for (const node of tx.state.nodes) if (node.state.kind === 'Ready' || node.state.kind === 'Blocked' || node.state.kind === 'Preparing') emit(tx, { kind: 'node_cancelled', node: node.id });
+      for (const node of tx.state.nodes) if (node.state.kind === 'Ready' || node.state.kind === 'Blocked' || node.state.kind === 'Preparing') emit(tx, { kind: 'node_cancelled', node: node.id, tokens: 0, spend: 0 });
     }
   }
 

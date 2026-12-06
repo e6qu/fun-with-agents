@@ -56,23 +56,47 @@ const opaque = self.location.origin === 'null';
  * runs under, the browser stops it before it leaves and says so. Anything
  * else, a response or a failure the policy did not cause, means the realm is
  * not contained. Returns what is wrong, or nothing.
+ *
+ * Text run as code is tried next. It needs no network, so its refusal is the
+ * policy's alone, and it shows whether this browser reports what its policy
+ * stops in a Worker at all: WebKit stops both and reports neither. There the
+ * refused request is taken as the policy's, since text was refused too.
  */
 async function uncontained(appOrigin: string): Promise<Option<string>> {
   if (self.location.origin === appOrigin) return some("the realm is on the agent's own origin");
   if (self.crossOriginIsolated) return some('the realm is cross-origin isolated, which this design does not ask for');
-  const reported = new Promise<boolean>((resolve) => {
-    self.addEventListener('securitypolicyviolation', (event) => {
-      if (event.effectiveDirective === 'connect-src') resolve(true);
-    });
-    setTimeout(() => resolve(false), POLICY_REPORT_MS);
+  const directives: string[] = [];
+  const seen: (() => void)[] = [];
+  self.addEventListener('securitypolicyviolation', (event) => {
+    directives.push(event.effectiveDirective);
+    for (const notify of seen) notify();
   });
+  /** Whether the policy reported a stop of this kind, waiting a while for it. */
+  const reported = (directive: string): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      const check = (): void => {
+        if (directives.some((found) => found === directive || found.startsWith(`${directive}-`))) resolve(true);
+      };
+      seen.push(check);
+      check();
+      setTimeout(() => resolve(false), POLICY_REPORT_MS);
+    });
   const target = opaque ? new URL(PATHS.realmWorker, `${appOrigin}/`).href : PATHS.realmWorker;
   const reached = await fetch(target, { method: 'HEAD', cache: 'no-store' }).then(
     () => true,
     () => false,
   );
   if (reached) return some('the network is reachable: a request to this origin was answered');
-  if (!(await reported)) return some('a request failed, but not because the content security policy forbids connections');
+  let ranText = true;
+  try {
+    // A deliberate attempt: the policy must refuse it.
+    new Function('return 1')();
+  } catch {
+    ranText = false;
+  }
+  if (ranText) return some('the policy lets text run as code');
+  const reports = await reported('script-src');
+  if (reports && !(await reported('connect-src'))) return some('a request failed, but not because the content security policy forbids connections');
   return none;
 }
 

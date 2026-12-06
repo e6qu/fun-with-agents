@@ -4,7 +4,7 @@
 // tests look for the key everywhere a browser keeps or carries anything, and
 // try the relay as callers it must refuse.
 //
-// Chromium, driven by Playwright. The vendors' services are a function of this
+// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The vendors' services are a function of this
 // file under the relay; everything in the browser is the host as it is served,
 // SDKs included.
 
@@ -118,6 +118,8 @@ async function turnThroughRelay(vendor: Vendor): Promise<Ran> {
     host.context.on('requestfinished', (request) => {
       const read = request.response().then(async (response) => {
         if (response === null) throw new Error(`${request.url()} was not answered`);
+        // A revalidated copy (Firefox asks again for what it cached) and a redirect carry no body.
+        if (response.status() >= 300 && response.status() < 400) return '';
         return (await response.body()).toString('latin1');
       });
       // Looked at below, where a failure to read names the request.
@@ -202,7 +204,7 @@ async function turnThroughRelay(vendor: Vendor): Promise<Ran> {
     // Storage, of both origins, once the page has let go of it:
     await page.close();
     assert.deepEqual((await stored(host.context, host.app, KEY)).holding, [], "the app origin's storage does not hold the key");
-    assert.deepEqual((await stored(host.context, host.sandbox, KEY)).holding, [], "the sandbox origin's storage does not hold the key");
+    assert.deepEqual((await stored(host.context, host.sandbox, KEY, host.app)).holding, [], "the sandbox origin's storage does not hold the key");
     return { host, upstream, relayCall: calls[0] ?? '' };
   } catch (cause) {
     await host.close();

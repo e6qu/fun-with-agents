@@ -1,7 +1,7 @@
 // The demo (DESIGN 32.4, 7.3, 24.4): the browser host as static files, built
 // as `pnpm run demo:build` builds it and served under a base path with no
-// header of its own, as GitHub Pages serves it. Chromium, driven by
-// Playwright.
+// header of its own, as GitHub Pages serves it. Chromium, Firefox or
+// WebKit (FWA_BROWSER), driven by Playwright.
 //
 // With the demo agent a whole turn runs, with no key and no request beyond
 // the site, and a reload continues the session. With a key, Anthropic's
@@ -94,7 +94,7 @@ async function inOrigin(script: string): Promise<void> {
 
 /** The demo's chooser, with nothing stored. A page a failed test left open would hold its session, so none is left. */
 async function freshChooser(): Promise<Page> {
-  for (const open of demo.context.pages()) await open.close();
+  await demo.closePages();
   const page = await demo.open();
   await clearIfStored(page);
   return page;
@@ -145,6 +145,10 @@ test('32.4: the demo agent runs a turn to its end from the static files, under t
   // Review's Changes are the turn's net change: hello.py was written, then edited, and is one new file.
   const lines = DEMO_PROGRAM.content.split('\n').length - 1;
   await page.locator('#right #review-changes .fwa-section-meta', { hasText: `1 · +${lines} −0` }).waitFor({ timeout: 30_000 });
+  // Review's Plan draws the plan by stage: the reader, the agent's own change, then the reviewer, all done.
+  await page.locator('#right #review-plan .fwa-section-meta', { hasText: '3/3' }).waitFor({ timeout: 30_000 });
+  const stages = await page.locator('#right #review-plan .plan-stage').evaluateAll((items) => items.map((item) => [...item.querySelectorAll('[data-task]')].map((row) => row.getAttribute('data-task')).join(',')));
+  assert.deepEqual(stages, ['read-1', 'edit-1', 'check-1']);
   // The memory index the agent reads first does not exist yet: nothing remembered, not a failed step.
   assert.doesNotMatch(await page.locator('#items .fwa-tool-line', { hasText: 'MEMORY.md' }).innerText(), /failed/i);
   assert.ok(demo.asked.every((path) => path.startsWith(BASE_PATH) || path.startsWith('/fwa-test-')), `every file was asked for under the base path: ${demo.asked.filter((path) => !path.startsWith(BASE_PATH)).join(', ')}`);

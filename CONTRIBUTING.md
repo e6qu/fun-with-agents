@@ -10,7 +10,7 @@
 | Node | 26 or newer | Everything. Node runs the `.ts` files directly, by type stripping |
 | pnpm | 10.28.0 (`packageManager` in `package.json`) | Installing; `corepack enable` gives the pinned one |
 | Deno | 2.9.6 | `pnpm run test:deno` and `pnpm run budgets` (on `PATH`) |
-| Chromium | The build the pinned Playwright runs | `test:browser`, `test:a11y`, `budgets` |
+| Chromium | The build the pinned Playwright runs | `test:browser`, `test:a11y`, `budgets`. `FWA_BROWSER=firefox` or `webkit` runs `test:browser` in that engine, after `pnpm exec playwright install firefox` (or `webkit`) |
 | Python | 3.13 | `test:wasmtime` |
 
 ```bash
@@ -98,6 +98,7 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 | `pnpm run test:cloudflare` | The Cloudflare host in local workerd | `cloudflare` |
 | The scripted evaluation | Every task under every arm once, with a scripted model; must solve 19 of 19 | `evaluation` |
 | `pnpm run test:browser` | The browser host in Chromium: the agent and the realm in Workers on two origins | `browser` |
+| `FWA_BROWSER=firefox pnpm run test:browser`, and `webkit` | The same tests in Firefox and in WebKit, the engine of Safari. WebKit skips, saying why, the tests its storage quota cannot hold | `browser-engines` |
 | `pnpm run storybook:build`, `demo:build`, `site:build`, `test:a11y` | Storybook, the demo and the site (built, not deployed), and the accessibility tests (below) | `a11y` |
 | `pnpm run test:wasmtime` | The wasmtime host's components under the Python host | `wasmtime` |
 

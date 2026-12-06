@@ -3,7 +3,7 @@
 // private files, and the proxy attaches it to the one request the rules allow.
 // The sandbox origin is another origin: nothing there can read the key.
 //
-// Chromium, driven by Playwright. Anthropic's service is this file, answering
+// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. Anthropic's service is this file, answering
 // in the browser's place for api.anthropic.com; the SDK, the proxy and the
 // storage are the host's own.
 
@@ -124,7 +124,7 @@ test('24.4 on the browser: the key is asked for once; after a reload the session
   await page.close();
   const app = await stored(host.context, host.app, KEY);
   assert.deepEqual(app.holding, ['/fwa-secrets/ANTHROPIC_API_KEY'], "the key is in one file of the app origin, and not in the event log's database or anywhere else there");
-  const sandbox = await stored(host.context, host.sandbox, KEY);
+  const sandbox = await stored(host.context, host.sandbox, KEY, host.app);
   assert.ok(sandbox.files.length > 0, 'the sandbox origin holds the workspace');
   assert.deepEqual(sandbox.holding, [], 'nothing the sandbox origin keeps holds the key');
 });

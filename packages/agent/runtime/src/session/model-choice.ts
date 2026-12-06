@@ -1,10 +1,13 @@
 // Which models the user may switch the main agent to (9.3). The configuration
-// is the list: a model is one of the choices when a role names it, for the
-// provider the agent uses now. Nothing else is read, so a switch can name no
-// model, provider or key the configuration does not already hold.
+// is the list: a model is one of the choices when a role names it, for a
+// provider this host has an adapter for and whose address the main agent's
+// role may reach under its egress rules. Nothing else is read, so a switch can
+// name no model, provider or key the configuration does not already hold, and
+// reaches no host the role's rules do not allow.
 
 import { err, ok } from '@fwa/core';
-import type { ModelRef, NonEmptyArray, ProviderName, Result, RoleDefinition } from '@fwa/core';
+import type { EgressRule, ModelRef, NonEmptyArray, ProviderName, Result, RoleDefinition, RoleName } from '@fwa/core';
+import { EDGE_TARGETS, pathAllowed } from '@fwa/egress';
 
 function sameModel(a: ModelRef, b: ModelRef): boolean {
   return (
@@ -19,27 +22,80 @@ function sameModel(a: ModelRef, b: ModelRef): boolean {
   );
 }
 
-/** The distinct models the roles name for `provider`, in the order the roles name them. */
-export function modelChoicesOf(roles: NonEmptyArray<RoleDefinition>, provider: ProviderName): readonly ModelRef[] {
+/** A model the roles name that the main agent may not be switched to, and why. */
+export interface ModelNotOffered {
+  readonly model: ModelRef;
+  readonly reason: string;
+}
+
+/** The models a switch may name, and those the roles name that it may not. */
+export interface ModelOffer {
+  readonly choices: readonly ModelRef[];
+  readonly notOffered: readonly ModelNotOffered[];
+}
+
+/** What decides the offer: the roles, the adapters this host has, and the main agent's role and its egress rules. */
+export interface OfferLimits {
+  readonly adapters: readonly ProviderName[];
+  readonly role: RoleName;
+  readonly rules: readonly EgressRule[];
+}
+
+/** Whether `role`'s rules let it send a model call to `provider`'s one address, as the egress proxy decides it (E2). */
+export function roleReachesProvider(rules: readonly EgressRule[], role: RoleName, provider: ProviderName): boolean {
+  const target = EDGE_TARGETS[provider];
+  return rules.some((rule) => rule.roles.includes(role) && rule.host === target.host && rule.methods.includes('POST') && pathAllowed(target.path, rule.path));
+}
+
+/** The distinct models the roles name, in the order the roles name them, split by whether the main agent may be switched to each. */
+export function modelOffer(roles: NonEmptyArray<RoleDefinition>, limits: OfferLimits): ModelOffer {
   const choices: ModelRef[] = [];
+  const notOffered: ModelNotOffered[] = [];
   for (const role of roles) {
-    if (role.model.provider === provider && !choices.some((known) => sameModel(known, role.model))) choices.push(role.model);
+    const model = role.model;
+    if (choices.some((known) => sameModel(known, model)) || notOffered.some((known) => sameModel(known.model, model))) continue;
+    const target = EDGE_TARGETS[model.provider];
+    if (!limits.adapters.includes(model.provider)) notOffered.push({ model, reason: `this host has no adapter for provider ${model.provider}` });
+    else if (!roleReachesProvider(limits.rules, limits.role, model.provider)) {
+      notOffered.push({ model, reason: `no egress rule lets role "${limits.role}" send to ${model.provider} (POST https://${target.host}${target.path})` });
+    } else choices.push(model);
   }
-  return choices;
+  return { choices, notOffered };
+}
+
+/** `provider/model`. */
+export function qualifiedName(model: ModelRef): string {
+  return `${model.provider}/${model.model}`;
+}
+
+/** What a choice is called: its bare model name, or `provider/model` when another provider among the choices has a model of that name. */
+export function modelChoiceName(choices: readonly ModelRef[], model: ModelRef): string {
+  return choices.some((other) => other.provider !== model.provider && other.model === model.model) ? qualifiedName(model) : model.model;
+}
+
+function named(model: ModelRef, name: string): boolean {
+  return model.model === name || qualifiedName(model) === name;
 }
 
 /**
- * The model named `name` among the choices. Refused when no role names it for
- * the provider, and when roles name it with different settings: which one was
- * meant would be a guess.
+ * The model named `name` among the choices, by its bare name or as
+ * `provider/model`. Refused when no choice has the name (with the reason when
+ * the roles name it and it is not offered), and when it names more than one:
+ * which was meant would be a guess.
  */
-export function chooseModel(choices: readonly ModelRef[], provider: ProviderName, name: string): Result<ModelRef, string> {
-  const named = choices.filter((choice) => choice.model === name);
-  const [only, ...more] = named;
+export function chooseModel(offer: ModelOffer, name: string): Result<ModelRef, string> {
+  const matching = offer.choices.filter((choice) => named(choice, name));
+  const [only, ...more] = matching;
   if (only === undefined) {
-    const names = [...new Set(choices.map((choice) => choice.model))];
-    return err(`the configuration names no model "${name}" for provider ${provider}; it names ${names.map((known) => `"${known}"`).join(', ')}`);
+    const barred = offer.notOffered.find((entry) => named(entry.model, name));
+    if (barred !== undefined) return err(`model "${name}" is not offered: ${barred.reason}`);
+    const names = [...new Set(offer.choices.map((choice) => modelChoiceName(offer.choices, choice)))];
+    return err(`the configuration names no model "${name}" that can be chosen; it offers ${names.length === 0 ? 'none' : names.map((known) => `"${known}"`).join(', ')}`);
   }
-  if (more.length > 0) return err(`the configuration's roles name model "${name}" with ${named.length} different settings (output tokens, effort or pricing), so which one is meant is not clear`);
+  if (more.some((other) => other.provider !== only.provider)) {
+    const providers = [...new Set(matching.map((choice) => choice.provider))];
+    return err(`model "${name}" is named for ${providers.join(' and ')}: say which, as ${providers.map((provider) => `"${provider}/${name}"`).join(' or ')}`);
+  }
+  if (more.length > 0) return err(`the configuration's roles name model "${name}" with ${matching.length} different settings (output tokens, effort or pricing), so which one is meant is not clear`);
   return ok(only);
 }

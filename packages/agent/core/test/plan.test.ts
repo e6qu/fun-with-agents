@@ -34,7 +34,7 @@ function own(name: string, status: 'Pending' | 'InProgress' | 'Done', after: rea
 }
 
 function delegated(name: string, after: readonly string[] = [], overrides: Partial<Brief> = {}, base?: string): PlanTask {
-  return { id: id(name), text: `Hand on ${name}.`, after: after.map(id), work: { kind: 'Delegated', brief: brief(overrides), base: base === undefined ? { kind: 'Planner' } : { kind: 'Task', task: id(base) }, retries: count(0) } };
+  return { id: id(name), text: `Hand on ${name}.`, after: after.map(id), work: { kind: 'Delegated', brief: brief(overrides), base: base === undefined ? { kind: 'Planner' } : { kind: 'Task', task: id(base) }, retries: count(0), cancelled: false } };
 }
 
 function plan(tasks: readonly PlanTask[], budget = 10_000): Plan {
@@ -209,4 +209,66 @@ test('20.8: a plan\'s workflow grows: a finished one runs again, a new task wait
   assert.equal(run.state, before);
   // The state is the fold of the log.
   assert.deepEqual(fold(run.actor.apply, run.actor.initial, run.log), run.state);
+});
+
+function cancelled(task: PlanTask): PlanTask {
+  if (task.work.kind !== 'Delegated') throw new Error('only a delegated task is cancelled');
+  return { ...task, work: { ...task.work, cancelled: true } };
+}
+
+const ended = (task: string, end: 'Succeeded' | 'Cancelled'): PlanRecord['reports'][number] => ({ task: id(task), end, detail: '', output: none, provenance: { kind: 'Unverified' }, layer: none, tokens: 1, spend: 1 });
+
+test('20.8: a task handed on can be cancelled while it runs, and stays cancelled; what is still to come cannot wait for it', () => {
+  const first = plan([delegated('slow'), delegated('done'), own('use', 'Pending', ['slow'])], 20_000);
+  const handed = record(first, ['slow', 'done'], [ended('done', 'Succeeded')]);
+  // Cancelled, with what waited for it now waiting for its replacement.
+  const replaced = plan([cancelled(delegated('slow')), delegated('done'), delegated('quick'), own('use', 'Pending', ['quick'])], 20_000);
+  assert.equal(refusal(handed, replaced), 'ok');
+  assert.match(refusal(handed, plan([cancelled(delegated('slow')), delegated('done'), own('use', 'Pending', ['slow'])], 20_000)), /"use" waits for "slow", which is cancelled, so it would never run/);
+  assert.match(refusal(handed, plan([delegated('slow'), cancelled(delegated('done')), own('use', 'Pending', ['slow'])], 20_000)), /"done" has already ended \(succeeded\) and cannot be cancelled/);
+  assert.match(refusal(handed, plan([delegated('slow'), delegated('done'), cancelled(delegated('later')), own('use', 'Pending', ['slow'])], 20_000)), /"later" has not been handed on: take it out of the plan instead/);
+  // Once cancelled, it stays so, and its report does not undo it.
+  const after = record(replaced, ['slow', 'done'], [ended('done', 'Succeeded'), ended('slow', 'Cancelled')]);
+  assert.match(refusal(after, plan([delegated('slow'), delegated('done'), delegated('quick'), own('use', 'Pending', ['quick'])], 20_000)), /"slow" was cancelled and stays cancelled/);
+  assert.equal(refusal(after, replaced), 'ok', 'a task cancelled and reported may stay in the plan as it is');
+  // It reads as cancelled before its report comes, and is not handed on again.
+  const stopping = record(replaced, ['slow', 'done'], [ended('done', 'Succeeded')]);
+  assert.match(renderPlan(stopping), /- slow \[implementer, cancelled\]/);
+  assert.deepEqual(releasable(stopping), ['quick']);
+});
+
+test('20.8: a plan\'s workflow cancels one task: the run is stopped, its whole share is counted as used, and what waits for it is skipped', () => {
+  const written = plan([delegated('a'), delegated('b'), delegated('c', ['a'])]);
+  const workflow = built(planWorkflow(written, ['a', 'b', 'c'].map((task) => ({ task: id(task), base: { kind: 'Start' } }))));
+  const run = new PlanRun(workflow);
+  run.forkAll(run.send({ kind: 'Resumed', at: run.at(), unanswered: [] }));
+  assert.equal(run.states(), 'a:Running b:Running c:Blocked');
+  const effects = run.send({ kind: 'CancelNodes', at: run.at(), nodes: [id('a')] });
+  assert.deepEqual(reports(effects), ['main<a:Cancelled', 'main<c:Skipped']);
+  assert.ok(effects.some((effect) => effect.body.kind === 'SendMail' && effect.body.to === 'main.w1.a' && effect.body.body.kind === 'Cancel'), 'the run is told to stop');
+  const report = effects.find((effect) => effect.body.kind === 'SendMail' && effect.body.body.kind === 'PlanTask' && effect.body.body.report.task === 'a');
+  assert.ok(report?.body.kind === 'SendMail' && report.body.body.kind === 'PlanTask');
+  assert.deepEqual([report.body.body.report.tokens, report.body.body.report.spend, report.body.body.report.detail], [1000, 1000, 'you cancelled it']);
+  // Its late report changes nothing; b runs on.
+  assert.deepEqual(reports(run.report('main.w1.a', 'ok')), []);
+  assert.equal(run.states(), 'a:Cancelled b:Running c:Skipped');
+  // A workflow that is not a plan's is not cancelled task by task.
+  const whole = new PlanRun({ ...workflow, plan: false });
+  whole.forkAll(whole.send({ kind: 'Resumed', at: whole.at(), unanswered: [] }));
+  assert.deepEqual(whole.send({ kind: 'CancelNodes', at: whole.at(), nodes: [id('a')] }), []);
+  assert.equal(whole.states(), 'a:Running b:Running c:Blocked');
+});
+
+test('20.8: a task\'s report counts every attempt\'s use, a retried one\'s included', () => {
+  const written = plan([delegated('a', [], {})]);
+  const once = written.tasks[0];
+  if (once.work.kind !== 'Delegated') throw new Error('delegated');
+  const retried = plan([{ ...once, work: { ...once.work, retries: count(1) } }]);
+  const run = new PlanRun(built(planWorkflow(retried, [{ task: id('a'), base: { kind: 'Start' } }])));
+  run.forkAll(run.send({ kind: 'Resumed', at: run.at(), unanswered: [] }));
+  assert.deepEqual(reports(run.forkAll(run.report('main.w1.a', 'fail'))), [], 'not final: it runs again');
+  const done = run.report('main.w1.a-r1', 'ok');
+  const mail = done.find((effect) => effect.body.kind === 'SendMail' && effect.body.body.kind === 'PlanTask');
+  assert.ok(mail?.body.kind === 'SendMail' && mail.body.body.kind === 'PlanTask');
+  assert.deepEqual([mail.body.body.report.end, mail.body.body.report.tokens, mail.body.body.report.spend], ['Succeeded', 200, 20]);
 });

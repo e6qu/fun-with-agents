@@ -77,8 +77,9 @@ At a terminal, a line typed while a turn runs goes into that turn (steering);
 not run; \`/later <text>\` waits for the turn to end and starts the next one;
 \`/stop\` stops the turn. Input that is not a terminal is a script: each line
 waits for the turn before it. \`/model\` names the model and the ones the
-configuration's roles name for the same provider, and \`/model <name>\`
-switches the main agent to one of them once no turn is running. After each
+configuration's roles name, of any provider the main agent's role may reach,
+and \`/model <name>\` switches the main agent to one of them once no turn is
+running (\`/model <provider>/<name>\` when two providers have that name). After each
 turn a line says the tokens it used and what they cost, and the session's
 totals; \`/usage\` says the same at any time. These names are the command
 line's own: a prompt template with one of them is not reachable from \`chat\`.

@@ -1,9 +1,9 @@
-// Memory (C6), handoff compaction (9.2) and configured fact injection (F7), in the core.
+// Memory (C6), handoff compaction (9.2), configured fact injection (F7) and vendor reasoning (9.3), in the core.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { HANDOFF_INSTRUCTION, assembleRequest, hashText, textPayload, utf8Decode } from '../src/index.ts';
-import type { ContextItem, Effect, FsReply, InjectedData, ModelRequest } from '../src/index.ts';
+import type { AssistantPart, ContextItem, Effect, FsReply, InjectedData, ModelRequest } from '../src/index.ts';
 import { Driver, count, lookup, parameters, path, statted, text, tokens, use } from './support.ts';
 
 function request(driver: Driver, injected: readonly InjectedData[] = []): ModelRequest {
@@ -126,4 +126,29 @@ test('F7: injected results follow the conversation in a turn request, and a summ
   assert.deepEqual(turn.items.map((item) => item.kind), ['User'], 'they are not among the items the prefix is made of');
   fillContext(driver);
   assert.deepEqual(request(driver, injected).injected, []);
+});
+
+test('9.3: vendor reasoning in the log is replayed only to the vendor that produced it', () => {
+  const driver = new Driver(parameters());
+  driver.user('go');
+  const anthropic: AssistantPart = { kind: 'Reasoning', provider: 'anthropic', content: textPayload('{"type":"thinking","thinking":"","signature":"sig"}') };
+  const openai: AssistantPart = { kind: 'Reasoning', provider: 'openai', content: textPayload('{"type":"reasoning","id":"rs_1"}') };
+  driver.reply([anthropic, openai, use('c1', lookup('one'))]);
+  toolResult(driver, 'first result');
+  const asked = request(driver);
+  const replayed = (sent: ModelRequest): readonly string[] =>
+    sent.items.flatMap((item) => (item.kind === 'Assistant' ? item.message.parts.map((part) => (part.kind === 'Reasoning' ? `Reasoning ${part.provider}` : part.kind)) : []));
+  assert.deepEqual(replayed(asked), [`Reasoning ${asked.model.provider}`, 'ToolUse']);
+  const call = driver.last('CallModel');
+  if (call.body.kind !== 'CallModel') throw new Error('not a model call');
+  const { fromSeq, throughSeq } = call.body;
+  const other = asked.model.provider === 'anthropic' ? 'openai' : 'anthropic';
+  const elsewhere = assembleRequest(driver.params, {
+    purpose: 'Turn',
+    model: { ...call.body.model, provider: other },
+    loadedTools: driver.state.loadedTools,
+    events: driver.log.filter((event) => event.seq >= fromSeq && event.seq <= throughSeq),
+    injected: [],
+  });
+  assert.deepEqual(replayed(elsewhere), [`Reasoning ${other}`, 'ToolUse']);
 });

@@ -1,6 +1,6 @@
 // What the browser tests share: the host served on two origins of this
-// machine, the relay when the test uses one, and Chromium driven by
-// Playwright. Everything is real except the model and the network beyond the
+// machine, the relay when the test uses one, and a browser driven by
+// Playwright (Chromium, or the engine FWA_BROWSER names). Everything is real except the model and the network beyond the
 // relay, which the test supplies.
 
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -8,8 +8,8 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
-import type { Browser, BrowserContext, Page, Worker } from 'playwright';
+import { openContext } from './engine.ts';
+import type { Browser, BrowserContext, Frame, Page, Worker } from 'playwright';
 import { DEFAULT_EXAMPLE, exampleConfig, sectionsOf } from '@fwa/evals';
 import { RELAY_SECTIONS, observer } from '@fwa/runtime';
 import { nodeHost, stderrTelemetry } from '@fwa/host-node';
@@ -141,9 +141,8 @@ export async function startHost(options: HostOptions): Promise<Host> {
       });
       closing.push(() => relaying.close());
     }
-    const browser: Browser = await chromium.launch();
-    closing.push(() => browser.close());
-    const context = await browser.newContext();
+    const { context, close: closeBrowser } = await openContext();
+    closing.push(closeBrowser);
     const console: string[] = [];
     const variable = options.provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY';
     // What a person would type once. The page takes it out of the address at once and keeps it in the app origin's storage.
@@ -159,6 +158,7 @@ export async function startHost(options: HostOptions): Promise<Host> {
         const page = await context.newPage();
         page.on('console', (message) => console.push(`${message.type()}: ${message.text()}`));
         page.on('pageerror', (error) => console.push(`uncaught: ${error.message}`));
+        consoleOf.set(page, console);
         await page.goto(`${app}/#${secret}`);
         await shown(page, console);
         return page;
@@ -181,7 +181,8 @@ export async function shown(page: Page, console: readonly string[] = []): Promis
 }
 
 function worker(page: Page, script: string): Worker {
-  const found = page.workers().find((candidate) => new URL(candidate.url()).pathname === script);
+  // Firefox gives a Worker's address as the page wrote it, relative to the page.
+  const found = page.workers().find((candidate) => new URL(candidate.url(), page.url()).pathname === script);
   if (found === undefined) throw new Error(`the page has no Worker running ${script}`);
   return found;
 }
@@ -203,13 +204,20 @@ export async function events(page: Page): Promise<LoggedEvent[]> {
   }
 }
 
+/** What each page opened by a host wrote to its consoles, to say more when a wait fails. */
+const consoleOf = new WeakMap<Page, readonly string[]>();
+
 /** Waits until the log satisfies `done`, and returns it. Fails loudly, with the kinds of the events there are. */
 export async function logWhen(page: Page, what: string, done: (log: readonly LoggedEvent[]) => boolean, timeoutMs = 120_000): Promise<LoggedEvent[]> {
   const started = Date.now();
   for (;;) {
-    const log = await events(page);
+    // A Worker that does not answer is asked again: the wait still ends, and says so.
+    const log = await Promise.race([events(page), new Promise<LoggedEvent[]>((resolve) => setTimeout(() => resolve([]), 5000))]);
     if (done(log)) return log;
-    if (Date.now() - started > timeoutMs) throw new Error(`${what} did not happen within ${timeoutMs} ms; the log holds: ${log.map((event) => event.kind).join(' ')}`);
+    if (Date.now() - started > timeoutMs) {
+      const lines = consoleOf.get(page)?.slice(-40).join('\n') ?? '';
+      throw new Error(`${what} did not happen within ${timeoutMs} ms; the log holds: ${log.map((event) => event.kind).join(' ')}\nThe consoles' last lines:\n${lines}`);
+    }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
@@ -246,11 +254,30 @@ export interface Stored {
  * pages that hold the databases open must be closed first: an open database is
  * locked, and reading waits for the lock to go.
  */
-export async function stored(context: BrowserContext, origin: string, needle: string): Promise<Stored> {
+/**
+ * What `origin` keeps. With `within`, it is read in a frame of a page of that
+ * origin, as the realm's frame is in the app's page: WebKit keeps an embedded
+ * origin's storage apart for each site that embeds it, so a page of the
+ * sandbox origin opened on its own would see none of what the realm kept.
+ */
+export async function stored(context: BrowserContext, origin: string, needle: string, within?: string): Promise<Stored> {
   const page = await context.newPage();
   try {
     // A path neither origin serves: the answer is a 404, and a document of the origin all the same.
-    await page.goto(`${origin}/fwa-test-nothing-here`);
+    let target: Page | Frame = page;
+    if (within === undefined) await page.goto(`${origin}/fwa-test-nothing-here`);
+    else {
+      await page.goto(`${within}/fwa-test-nothing-here`);
+      const element = await page.evaluateHandle(`new Promise((resolve) => {
+        const frame = document.createElement('iframe');
+        frame.onload = () => resolve(frame);
+        frame.src = ${JSON.stringify(`${origin}/fwa-test-nothing-here`)};
+        document.body.append(frame);
+      })`);
+      const frame = await element.asElement()?.contentFrame();
+      if (frame === null || frame === undefined) throw new Error(`no frame of ${origin} opened within ${within}`);
+      target = frame;
+    }
     const read = `(async () => {
       const needle = ${JSON.stringify(needle)};
       const files = [];
@@ -289,7 +316,7 @@ export async function stored(context: BrowserContext, origin: string, needle: st
     const started = Date.now();
     for (;;) {
       try {
-        return await page.evaluate<Stored>(read);
+        return await target.evaluate<Stored>(read);
       } catch (cause) {
         if (Date.now() - started > 20_000) throw cause;
         await new Promise((resolve) => setTimeout(resolve, 200));
