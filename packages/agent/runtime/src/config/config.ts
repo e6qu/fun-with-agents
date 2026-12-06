@@ -69,12 +69,12 @@ import type { DecisionsConfig, HookConfig } from './decisions-config.ts';
 import { observabilityConfig } from './observability-config.ts';
 import type { ObservabilitySettings } from './observability-config.ts';
 
-export type { DecisionHookConfig, DecisionService, DecisionsConfig, HookConfig, ProgramHookConfig } from './decisions-config.ts';
+export type { DecisionApi, DecisionHookConfig, DecisionService, DecisionsConfig, HookConfig, ProgramHookConfig } from './decisions-config.ts';
 import { NO_HOOKS_FILE, checkCommandHook, hooksFileSetting, withHooksFile } from './hooks-config.ts';
 import type { HooksFileReader, HooksFileSetting } from './hooks-config.ts';
 export { NO_HOOKS_FILE, hooksFromFile } from './hooks-config.ts';
 export type { CommandHookConfig, CommandTimeout, HooksFileReader, HooksFileSetting } from './hooks-config.ts';
-export { SYSTEM_ONE_PATH, checkDecisionHook, decideFirstThresholds, decisionEndpoint, decisionService, longestDecisionMs } from './decisions-config.ts';
+export { DECISION_APIS, SYSTEM_ONE_PATH, checkDecisionHook, decisionApiPath, decideFirstThresholds, decisionEndpoint, decisionService, longestDecisionMs } from './decisions-config.ts';
 export type { ComponentLevels, ObservabilityConfig, ObservabilitySettings, Switch } from './observability-config.ts';
 
 export interface SecretSource {

@@ -27,15 +27,57 @@ import type { Config } from './config.ts';
 import { commandTimeout } from './hooks-config.ts';
 import type { CommandHookConfig } from './hooks-config.ts';
 
-/** The path of the one request a decision service is sent, under the base URL's path. */
+/**
+ * The format a decision service speaks, and so the one request it is sent (27.2):
+ *
+ * - `SystemOne`: `POST /v1/systemone`, a decision model's own format (the hosted
+ *   Jev, and open servers that speak it).
+ * - `OpenAIDecisions`: OpenAI's `POST /v1/decisions`, typed answers from a
+ *   decision model.
+ * - `ZeroShotClassification`: a Hugging Face zero-shot classifier,
+ *   `POST /models/<model>`, as the Inference Providers router serves one. It
+ *   scores how far the state entails each meaning; it reads no instructions.
+ * - `AnthropicMessages`, `OpenAIResponses`, `ChatCompletions`: a language
+ *   model told to answer in a JSON schema, a probability for each question
+ *   (`POST /v1/messages`, `/v1/responses`, `/v1/chat/completions`; the last is
+ *   also what the Hugging Face router and open servers speak). The
+ *   probability is what the model writes, not one the service measures.
+ */
+export const DECISION_APIS = ['SystemOne', 'OpenAIDecisions', 'ZeroShotClassification', 'AnthropicMessages', 'OpenAIResponses', 'ChatCompletions'] as const;
+export type DecisionApi = (typeof DECISION_APIS)[number];
+
+/** The path of the one request a System One service is sent, under the base URL's path. */
 export const SYSTEM_ONE_PATH = '/v1/systemone';
+
+/** The path of each format's one request, under the base URL's path. A zero-shot classifier's names its model. */
+export function decisionApiPath(api: DecisionApi, model: string): string {
+  switch (api) {
+    case 'SystemOne':
+      return SYSTEM_ONE_PATH;
+    case 'OpenAIDecisions':
+      return '/v1/decisions';
+    case 'ZeroShotClassification':
+      return `/models/${model}`;
+    case 'AnthropicMessages':
+      return '/v1/messages';
+    case 'OpenAIResponses':
+      return '/v1/responses';
+    case 'ChatCompletions':
+      return '/v1/chat/completions';
+  }
+}
+
+/** A model name that is a path under `/models/`: an owner and a name, or a name, of letters, digits, `.`, `_` and `-`. */
+const MODEL_PATH = /^(?:[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 export interface DecisionService {
   /** The name each decision point asks it by. */
   readonly name: DecisionServiceName;
+  /** The format it speaks, and so the request it is sent. */
+  readonly api: DecisionApi;
   /** Where the service is: the hosted one, or an open server that speaks the same format. */
   readonly baseUrl: HttpsUrl;
-  /** The model asked for. An answer that names another is refused. */
+  /** The model asked for. An answer that names another is refused (a zero-shot classifier's answer names none: its address does). */
   readonly model: string;
   /**
    * The role the session asks as. It holds no tools, so no agent can be it
@@ -89,14 +131,15 @@ export function decideFirstThresholds(setting: Extract<DecideFirst, { kind: 'On'
 /** The host and path of the service's one endpoint. */
 export function decisionEndpoint(service: DecisionService): { readonly host: HostName; readonly path: string } {
   const base = service.baseUrl.path.endsWith('/') ? service.baseUrl.path.slice(0, -1) : service.baseUrl.path;
-  return { host: service.baseUrl.host, path: `${base}${SYSTEM_ONE_PATH}` };
+  return { host: service.baseUrl.host, path: `${base}${decisionApiPath(service.api, service.model)}` };
 }
 
-const pricing: Codec<DecisionPricing> = fields<DecisionPricing>({ inputPerMillion: wire.microUsd, outputPerMillion: wire.microUsd });
+const pricing: Codec<DecisionPricing> = fields<DecisionPricing>({ inputPerMillion: wire.microUsd, outputPerMillion: wire.microUsd, perAnswer: wire.microUsd });
 
 export function decisionsCodec(httpsUrl: Codec<HttpsUrl>): Codec<DecisionsConfig> {
   const service = fields<DecisionService>({
     name: wire.decisionServiceName,
+    api: oneOf(DECISION_APIS),
     baseUrl: httpsUrl,
     model: string,
     role: wire.roleName,
@@ -149,6 +192,10 @@ export function checkDecisionHook(decisions: DecisionsConfig, hook: DecisionHook
     if (text.trim() === '') problems.push(`${at}: question.${key} is empty; a question states its instructions and both meanings in words`);
   }
   if ((hook.onYes.kind === 'Deny' ? hook.onYes.reason : hook.onYes.text).trim() === '') problems.push(`${at}: onYes has no text for the model`);
+  // A zero-shot classifier is given the two meanings as its labels and scores each: two equal labels are one, and nothing can tell them apart.
+  if (decisionService(decisions, hook.service)?.api === 'ZeroShotClassification' && hook.question.yes.trim() === hook.question.no.trim()) {
+    problems.push(`${at}: question.yes and question.no are the same text, and the zero-shot classifier "${hook.service}" scores the state against each of them`);
+  }
   const thresholds = yesNoThresholdsProblem(hook.thresholds);
   if (thresholds.kind === 'Some') problems.push(`${at}: thresholds: ${thresholds.value}`);
   return problems;
@@ -159,6 +206,8 @@ function checkServiceSettings(config: Config, service: DecisionService): readonl
   const problems: string[] = [];
   const at = `decisions service "${service.name}"`;
   if (service.model.trim() === '') problems.push(`${at}: model is empty`);
+  // The model is part of the address: it may only name a model, never another path.
+  else if (service.api === 'ZeroShotClassification' && !MODEL_PATH.test(service.model)) problems.push(`${at}: model "${service.model}" is not a model name that can be part of the address (an owner and a name, of letters, digits, ".", "_" and "-")`);
   if (service.baseUrl.query !== '') problems.push(`${at}: baseUrl may not have a query`);
   if (service.maxStateBytes < 1) problems.push(`${at}: maxStateBytes must be at least 1`);
   if (service.deadlineMs < 1) problems.push(`${at}: deadlineMs must be at least 1`);
@@ -172,9 +221,13 @@ function checkServiceSettings(config: Config, service: DecisionService): readonl
 
 /**
  * DM3: each service is reached by a role that holds no tools, at one exact
- * path. An agent's role is never allowed at a service's host, so nothing an
- * agent sends can carry a service's key or be answered by it. Services share a
- * role only when they share the endpoint, so a role still makes one request.
+ * path, and its key is carried by such roles alone. So no agent can ask as a
+ * service's role or send its key. An agent's role may be allowed at a
+ * service's host with a key of its own (a model vendor's host serves the
+ * agents' model and a decision model alike); what it sends there is its own
+ * request, on its own key and budget, and no decision is made of it. Services
+ * share a role only when they share the endpoint, so a role still makes one
+ * request.
  */
 function checkServices(config: Config, services: NonEmptyArray<DecisionService>): readonly string[] {
   const problems: string[] = [];
@@ -195,13 +248,13 @@ function checkServices(config: Config, services: NonEmptyArray<DecisionService>)
     if (known === undefined) endpointOf.set(service.role, where(service));
     else if (known !== where(service)) problems.push(`decisions service "${service.name}" is asked as role "${service.role}" at ${where(service)}, and that role asks another service at ${known}; services share a role only when they share the endpoint`);
   }
+  const decisionRoles = new Set<string>(services.map((service) => service.role));
   const hosts = new Set(services.map((service) => decisionEndpoint(service).host));
-  const rolesAt = (host: string): readonly string[] => services.filter((service) => decisionEndpoint(service).host === host).map((service) => service.role);
   for (const rule of config.egress.rules) {
-    if (hosts.has(rule.host)) {
-      for (const name of rule.roles) {
-        if (!rolesAt(rule.host).includes(name)) problems.push(`egress rule "${rule.id}" allows role "${name}" at the decision service host ${rule.host}; only the roles of the decision services there may be allowed there`);
-      }
+    // A rule that lets a decision service's role through is that role's alone: an agent's role at the same host has a rule of its own.
+    const mixed = rule.roles.filter((role) => !decisionRoles.has(role));
+    if (rule.roles.some((role) => decisionRoles.has(role)) && mixed.length > 0) {
+      problems.push(`egress rule "${rule.id}" allows decision service roles and also role${mixed.length > 1 ? 's' : ''} ${mixed.map((role) => `"${role}"`).join(', ')}; a decision service's role has a rule of its own`);
     }
     for (const [role, endpoint] of endpointOf) {
       if (!rule.roles.includes(role)) continue;
@@ -213,23 +266,17 @@ function checkServices(config: Config, services: NonEmptyArray<DecisionService>)
     const reaches = config.egress.rules.some((rule) => rule.roles.includes(role) && rule.path.kind === 'Exact' && `${rule.host}${rule.path.path}` === endpoint);
     if (!reaches) problems.push(`no egress rule lets decision service role "${role}" POST on exactly ${endpoint} (a rule with pathExact)`);
   }
-  for (const binding of config.egress.bindings) {
-    for (const host of binding.hosts) {
-      if (!hosts.has(host)) continue;
-      for (const name of binding.roles) {
-        if (!rolesAt(host).includes(name)) problems.push(`secret "${binding.secret}" is bound to role "${name}" at the decision service host ${host}; only the roles of the decision services there may carry a secret there`);
-      }
-    }
-  }
   for (const service of services) {
     const host = decisionEndpoint(service).host;
     const bound = config.egress.bindings.some((binding) => binding.hosts.includes(host) && binding.roles.includes(service.role));
     if (!bound) problems.push(`no secret is bound to role "${service.role}" at ${host} for decisions service "${service.name}": the service's key is attached by the egress proxy or not at all`);
   }
-  // A service's key is the decision services' alone: a binding of the same secret to any other host would carry it elsewhere.
-  const keys = new Set(config.egress.bindings.filter((binding) => binding.hosts.some((host) => hosts.has(host))).map((binding) => binding.secret));
+  // A service's key is the decision services' alone: bound to their roles, at their hosts, and to nothing else.
+  const keys = new Set(config.egress.bindings.filter((binding) => binding.roles.some((role) => decisionRoles.has(role))).map((binding) => binding.secret));
   for (const binding of config.egress.bindings) {
     if (!keys.has(binding.secret)) continue;
+    const others = binding.roles.filter((role) => !decisionRoles.has(role));
+    if (others.length > 0) problems.push(`secret "${binding.secret}" is a decision service's key and is also bound to role${others.length > 1 ? 's' : ''} ${others.map((role) => `"${role}"`).join(', ')}; a decision service's key is carried by decision service roles alone, so a service on a host the agents also use needs a key of its own`);
     const elsewhere = binding.hosts.filter((host) => !hosts.has(host));
     if (elsewhere.length > 0) problems.push(`secret "${binding.secret}" is a decision service's key and is also bound to ${elsewhere.join(', ')}; it may be bound to decision service hosts alone`);
   }

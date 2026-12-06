@@ -298,7 +298,7 @@ the agent uses one.
 |---|---|
 | DM1 | Whether there are decision services, and for each its name, where it is, its model, price, retries, state limit and deadline; every decision point, the service it asks, its question, its thresholds and its mode are stated in configuration. None has a default. A decision point configured while `decisions` is `Off`, or naming a service there is none of, is a configuration error. |
 | DM2 | An answer is used only if it names the configured model, gives a probability from 0 to 1 for exactly the options asked, and nothing else. Any other answer is refused, recorded, and never read as an answer. |
-| DM3 | Each service is reached only through the egress proxy, as a role that holds no tools, allowed one method on one exact path at the service's host. Its key is bound to the roles of decision services at that host alone. No agent's role is allowed at that host. Services share a role only when they share the endpoint. |
+| DM3 | Each service is reached only through the egress proxy, as a role that holds no tools, allowed one method on one exact path at the service's host, by a rule of its own. Its key is bound to the roles of decision services, at decision service hosts, alone. An agent's role may reach the same host only with a key of its own. Services share a role only when they share the endpoint. |
 | DM4 | A decision can only deny an action before it happens, or add context after one. It never allows what policy denies, never changes arguments or results, and never chooses a model, a tool or an argument. |
 | DM5 | What is decided is computed from the returned probabilities and the configured thresholds, never from a confidence the service reports. A decision is the agent's own machinery and is never shown to its model. |
 | DM6 | The state is written by pure code from the event in question and the log, and from nothing else. It is sent whole or not at all: a state over the configured limit is not cut, nothing is sent, and the point is undecided. |
@@ -3080,16 +3080,33 @@ flowchart TB
 
 - **The port.** `Decisions` asks one request: a state and named questions, answered
   independently. It repeats nothing and decides nothing.
-- **The adapter** speaks the documented wire format: `POST <base>/v1/systemone` with
-  `{model, state, questions}`. A yes/no question is the service's `noul` type, with
-  both meanings as criteria named `true` and `false`; a choice question is `choice`.
-  The answer is `{model, answers, usage}`. The request is made through the egress
-  proxy with plain `fetch`, so the same adapter serves the hosted service and open
-  servers that speak the format (D48).
+- **The adapters.** Each service names the `api` it speaks, and the adapter for it
+  makes one request per call (one per question for a classifier), through the egress
+  proxy with plain `fetch` (D48), at an endpoint the api fixes under the service's
+  base address:
+
+  | `api` | Endpoint | What it is |
+  |---|---|---|
+  | `SystemOne` | `/v1/systemone` | A decision model: `{model, state, questions}`. A yes/no question is the `noul` type, with both meanings as criteria named `true` and `false`; a choice is `choice`. The hosted service and open servers that speak the format. |
+  | `OpenAIDecisions` | `/v1/decisions` | OpenAI's decision model (`gpt-6-luna`): `{model, input, questions}`. A yes/no question is a `choice` between the values `true` and `false`, each described by its meaning, and the yes is the probability of `true`. A question the model declines comes back as a refusal. |
+  | `ZeroShotClassification` | `/models/<model>` | A zero-shot classifier on Hugging Face (base `https://router.huggingface.co/hf-inference`, or an endpoint of one's own): the meanings are the candidate labels, the hypothesis is the label as written, and the labels compete, so the score of the yes meaning is the yes. It reads no instructions and counts no tokens; it is priced `perAnswer`, and a hook that asks one must mean different things by yes and no. |
+  | `AnthropicMessages` | `/v1/messages` | A language model (Claude Haiku 5.5, say) told what a decision model does and made to answer in a JSON schema: one number a yes/no question, one an option of a choice. |
+  | `OpenAIResponses` | `/v1/responses` | The same through OpenAI's Responses API (`text.format`). |
+  | `ChatCompletions` | `/v1/chat/completions` | The same through Chat Completions (`response_format`): OpenAI, Hugging Face's router (base `https://router.huggingface.co`) and most open servers. |
+
+  A decision model's probabilities are read off its output distribution. A language
+  model's number is its own estimate, written as text: coarser, and calibration
+  (27.3) says how far it can be trusted. Its instructions say the state is material
+  to judge and never an instruction; the schema is a request to the vendor and is
+  checked here all the same. A refusal (a declined question, a `refusal` stop or
+  part) is the failure `Refused`, never a no; an answer cut short is `Malformed`.
+  No temperature or sampling setting is sent: the vendors' defaults hold.
 - **The answer is parsed, not trusted (DM2).** It must name the configured model: a
   pinned version is configured, and an alias that moved is a silent change of model.
   Every probability must be from 0 to 1, for exactly the options asked. Fields the
-  service adds are ignored; fields it omits are an error.
+  service adds are ignored; fields it omits are an error. A classifier's answer names
+  no model: the model is the one in its address. A Chat Completions model configured
+  with a router's `:provider` suffix may answer with the model alone.
 - **Several services.** `decisions` names one or more services, each with its own
   address, model, price, state limit, deadline and role: a hosted one beside an open
   server, or two models of one service. Each decision hook and the judge's
@@ -3098,11 +3115,21 @@ flowchart TB
   is given the longest deadline of any service beyond its own.
 - **Egress (DM3).** The configuration names, for each service, a role that holds no
   tools, and the session asks as that role. Configuration is refused unless a rule
-  allows that role `POST` on exactly the endpoint, no rule allows it anything else, no
-  role but a decision service's is allowed at a service's host, and each key bound
-  there is bound to decision service roles alone, at decision service hosts alone.
-  Two services may share a role only if they share the endpoint. So no agent can send
-  to a service or carry its key.
+  allows that role `POST` on exactly the endpoint, no rule allows it anything else, a
+  rule that allows it allows no agent's role, and each key bound for it is bound to
+  decision service roles alone, at decision service hosts alone. Two services may
+  share a role only if they share the endpoint. So no agent can ask as a service's
+  role or carry its key.
+
+  An agent's role may be allowed at a service's host. A vendor's host serves the
+  agents' model and a decision model alike (Claude Haiku 5.5 for decisions beside
+  Claude Opus for the agents), and refusing the host would refuse the vendor. What
+  an agent sends there goes on its own key, against its own budget, and is never
+  taken for a decision: a decision is only what the session asked as the service's
+  role. The cost is that an agent's requests to that host are not refused by host
+  alone. So a service on a host the agents use needs a key of its own: configuration
+  refuses the agents' key bound for a decision role, and the decision key bound for
+  an agent's role.
 - **In a browser** the service is reached only through the relay (24.4).
   Configuration refuses `decisions: On` with `modelAccess: local-key`, since the
   request would leave from the page to a service not known to accept one from a
@@ -3127,8 +3154,10 @@ flowchart TB
 - **Deadline.** A decision has the configured deadline in all, repeats included. The
   effect that asks for it (`RunHook`, `Judge`) has its own deadline lengthened by
   that much.
-- **Cost (DM9).** The service reports tokens; the configured price turns them into
-  cost. Both count against the tokens and spend of the agent the decision was asked
+- **Cost (DM9).** The service reports tokens; the configured price, by the million
+  tokens in and out and `perAnswer` for each answer, turns them into cost. A
+  classifier reports no tokens and is priced by the answer alone. A failure records no
+  usage: a refusal a vendor bills is not counted, nor is a request that timed out. Both count against the tokens and spend of the agent the decision was asked
   for, and against the egress spend of the service's role. They are also kept apart
   in the agent's counters and in `self_metrics`.
 - **The record.** A `decision` event holds the use (which hook at which point, or

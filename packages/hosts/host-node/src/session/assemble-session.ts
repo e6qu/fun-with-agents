@@ -15,7 +15,7 @@ import { PositiveInt, ProjectMemory } from '@fwa/facts';
 import type { SqlStore } from '@fwa/facts';
 import { PYODIDE_PINS, parsePyodideLock } from '@fwa/python/install';
 import type { PyodideLock } from '@fwa/python/install';
-import { DIRECTORY, Session, TraceBook, configCodec, correlation, observer, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedUsage, systemGraphs, systemOneDecisions } from '@fwa/runtime';
+import { DIRECTORY, Session, TraceBook, configCodec, correlation, observer, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedUsage, systemGraphs, decisionsFor } from '@fwa/runtime';
 import type { CompiledPackages, Config, EvaluationPort, Observer, OpenedRealm, RealmClient, SessionNotice, SessionToolHost } from '@fwa/runtime';
 import type { Hooks, ModelProvider, Store, Telemetry, Timers } from '@fwa/ports';
 import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
@@ -412,7 +412,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
     workspace: opened.workspace,
     hooks,
     // 27.2: each decision service is asked through the same proxy as everything else, as its own role.
-    decisions: new Map(config.decisions.kind === 'On' ? config.decisions.services.map((service) => [service.name, systemOneDecisions(egress, service)] as const) : []),
+    decisions: new Map(config.decisions.kind === 'On' ? config.decisions.services.map((service) => [service.name, decisionsFor(egress, service)] as const) : []),
     egress,
     providers: options.providers,
     tools,

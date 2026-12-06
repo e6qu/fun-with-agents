@@ -4,8 +4,8 @@
 // tested.
 
 import { REALM_SECTIONS, RELAY_SECTIONS } from '@fwa/runtime';
-import { DEFAULT_EXAMPLE, EXTENSION_TOOLS, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisionHooks, exampleSections } from './config.ts';
-import type { ExampleDecisionMode } from './config.ts';
+import { DEFAULT_EXAMPLE, EXTENSION_TOOLS, HOSTED_DECISION_SERVICE, OTHER_DECISION_SERVICES, exampleConfig, exampleDecisionHooks, exampleSections } from './config.ts';
+import type { ExampleDecisionMode, ExampleDecisions } from './config.ts';
 import { EXAMPLE_HOOKS } from './example-hooks.ts';
 
 export interface ExampleFile {
@@ -60,6 +60,9 @@ export function exampleFiles(): readonly ExampleFile[] {
         },
       }),
     ],
+    // Every kind of decision service (27.2), each asked by some hook: System One, OpenAI's Decisions API, Claude Haiku 5.5 told
+    // to answer in the decision schema, a zero-shot classifier and an open model on Hugging Face's router. All in "Shadow".
+    ['config.decision-models.json', exampleConfig({ ...shipped, decisions: everyDecisionModel(shadow) })],
     ['config.browser-relay.json', exampleConfig(browserRelay)],
     ['config.browser-local-key.json', exampleConfig({ ...inBrowser, browser: { kind: 'Browser', ...origins, modelAccess: { kind: 'local-key' } } })],
     // The parts used alone (29.2), each with its own sections only: what `fwa sandbox create` makes a named sandbox with,
@@ -68,4 +71,12 @@ export function exampleFiles(): readonly ExampleFile[] {
     ['relay.json', exampleSections(browserRelay, RELAY_SECTIONS)],
   ];
   return files.map(([name, text]) => ({ name, text: `${text}\n` }));
+}
+
+/** The decision hooks, each asking another kind of service, and the judge's first question asking OpenAI's decision model. */
+function everyDecisionModel(mode: ExampleDecisionMode): ExampleDecisions {
+  const services = [HOSTED_DECISION_SERVICE, ...OTHER_DECISION_SERVICES];
+  const askedBy: { readonly [hook: string]: string } = { 'destructive-command': 'haiku', 'instruction-screen': 'nli', 'answer-check': 'luna', 'request-reach': 'open', 'report-check': HOSTED_DECISION_SERVICE.name };
+  const hooks = exampleDecisionHooks(mode, ['web_fetch', 'git_fetch']).map((hook) => ({ ...hook, service: askedBy[hook.name] ?? HOSTED_DECISION_SERVICE.name }));
+  return { kind: 'On', services, hooks, decideFirst: { kind: 'On', service: 'luna', passAtLeast: 0.9, failAtMost: 0.1, mode } };
 }
