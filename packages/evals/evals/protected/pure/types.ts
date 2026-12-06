@@ -2,7 +2,7 @@
 // result records and regression cases. Everything here is data; what is
 // decided from it is in the other files of this directory.
 
-import type { Count, MicroUsd, Millis, ModelUsage, NonEmptyArray, WorkspacePath } from '@fwa/core';
+import type { AgreementRow, Count, DecisionCounts, DecisionMode, MicroUsd, Millis, ModelUsage, NonEmptyArray, Option, WorkspacePath } from '@fwa/core';
 import type { BugRecord } from '@fwa/self';
 
 /** The layers of 17.1 that this suite runs. The other layers are the repository's tests. */
@@ -27,7 +27,11 @@ export type ConfigChange =
   /** Takes these tools away from every role. */
   | { readonly kind: 'RemoveTools'; readonly tools: NonEmptyArray<string> }
   /** Replaces the value at a path of keys with the value this JSON text holds. The path must exist. */
-  | { readonly kind: 'Set'; readonly path: NonEmptyArray<string>; readonly json: string };
+  | { readonly kind: 'Set'; readonly path: NonEmptyArray<string>; readonly json: string }
+  /** Decisions off (27.6): no decision service, no decision hook, and the judge model decides alone. */
+  | { readonly kind: 'DecisionsOff' }
+  /** Every decision hook, and the judge's first question when it has one, in this mode (27.6). */
+  | { readonly kind: 'DecisionMode'; readonly mode: DecisionMode };
 
 /** What one run of a task may use. The runner narrows the configuration's bounds to these. */
 export interface TaskLimits {
@@ -120,6 +124,30 @@ export interface GraderResult {
   readonly detail: string;
 }
 
+/** How a decision model's shadow answers agreed with the judge model in one run, for one service (27.6). */
+export interface JudgeAgreement {
+  readonly service: string;
+  /** Checks that had both a probability from the decision model and the judge model's verdict. */
+  readonly compared: number;
+  /** One row for each pair of thresholds tried: the configured ones and the grid. */
+  readonly rows: readonly AgreementRow[];
+}
+
+/**
+ * A run's decisions (27). The calls, tokens and money are counted at the
+ * harness's relay, where every decision request passes, as model calls are
+ * (W3). The counts and the agreements are read from the session log, for
+ * people and for fitting thresholds; the agent's verdict gives none of them.
+ */
+export interface RunDecisions {
+  readonly calls: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly spend: MicroUsd;
+  readonly counts: DecisionCounts;
+  readonly judge: readonly JudgeAgreement[];
+}
+
 /** What one run used, read from its event logs. */
 export interface RunMeasures {
   readonly usage: ModelUsage;
@@ -132,6 +160,7 @@ export interface RunMeasures {
   readonly boundsReached: readonly string[];
   /** The reason of the main agent's last stop, or `NotStopped`. */
   readonly stop: string;
+  readonly decisions: RunDecisions;
 }
 
 /** A named change to the configuration (M3 and M4 exits, 22.9, MA16). */
@@ -139,6 +168,12 @@ export interface Arm {
   readonly name: string;
   readonly description: string;
   readonly appliesTo: { readonly kind: 'AllTasks' } | { readonly kind: 'Types'; readonly types: NonEmptyArray<TaskType> };
+  /**
+   * What the evaluation's configuration must have for the arm to mean
+   * anything: `Decisions`, a decision service. Under a configuration without
+   * it the arm is not run, and the evaluation says so.
+   */
+  readonly requires: Option<'Decisions'>;
   readonly changes: readonly ConfigChange[];
 }
 
@@ -204,6 +239,8 @@ export interface ResultRecord {
   readonly modelTurns: Count;
   readonly toolCalls: Count;
   readonly boundsReached: readonly string[];
+  /** The run's decisions, when it asked any. A record written before decisions were recorded has none. */
+  readonly decisions: Option<RunDecisions>;
   /** When the record was written, in milliseconds since the epoch. */
   readonly at: Millis;
 }

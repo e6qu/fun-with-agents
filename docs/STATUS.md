@@ -23,6 +23,7 @@ DESIGN says how each part works.
 | Project files (30.2, PJ2): `AGENTS.md`, skills that are only a `SKILL.md`, prompt templates as `/name args` | `evals/test/project.test.ts` |
 | The hooks of 26.4 (D51, D52): `UserPromptSubmit`, `SubagentStop`, `AfterCompaction`, `SessionEnd`, `Notification`, matchers, program and command hooks, the hooks file | `evals/test/hook-points.test.ts`, `hook-config.test.ts`, `core/test/hook-points.test.ts`. `examples/config.decisions.json` has one hook of each kind |
 | Decision models (27) and `fwa decisions` | Against a stand-in service behind the real proxy, both `whenUnavailable` settings, DM1 and DM3, two services each with its own key, role and model: `evals/test/decisions.test.ts`, `core/test/decisions.test.ts` |
+| Decision models in the evaluation harness (27.6): the arms `decisions-off`, `decisions-shadow`, `decisions-act` and the comparison `decision-models`; decision requests counted and priced at the relay; the judge's thresholds fitted per arm | A scripted evaluation under the three arms, and the arms skipped without a service: `evals/test/eval-runner.test.ts`; the live relay with the service's key: `test-node/eval-live.test.ts`; the changes, the report and the fit: `eval-codecs.test.ts`, `eval-report.test.ts`, `core/test/decisions.test.ts` |
 | A session's decisions changed by the user (27.7): `/decisions` in `fwa chat`, the web UI's Decisions view, `GET`/`POST /v3/decisions`, `Decisions`/`ChangeDecisions` on the channel | Turned off and on, changed to shadow, a question of the user's own asked of a child spawned after it, refusals, kept when the session is opened again: `evals/test/decision-settings.test.ts`; HTTP and channel: `agents-api.test.ts`; `/decisions` lines: `host-node/test/decisions-command.test.ts` |
 | Goals (30.4): `fwa run --goal <file>` | `evals/test/goal.test.ts` |
 | `fwa run --json-schema <file>` (30.5) | A non-conforming answer exits 11 (`test-node/cli-run.test.ts`) |
@@ -610,6 +611,8 @@ A design revision at the owner's request (3.16, D48, 27). Not verified:
 - No request to the hosted service or an open server: the wire format and the stand-in are from the
   vendor's documentation of 2026-11-30.
 - No threshold fitted on real runs; the example's 0.9 and 0.1 are placeholders, all in shadow mode.
+  The harness fits them per arm (27.6), but the decision arms have run scripted only: no live
+  evaluation has had a decision service and its key.
 - No saving measured. Published figures are modest (14% from answering only when sure, arXiv
   2610.21412); larger ones are the vendor's.
 - Not tested: a decision hook or `decideFirst` through the browser's relay, and a real kill between

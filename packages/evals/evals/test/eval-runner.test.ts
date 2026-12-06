@@ -10,6 +10,7 @@ import {
   NO_USAGE,
   applyConfigChanges,
   armReport,
+  armSet,
   count,
   decideAcceptance,
   decideOutcome,
@@ -25,7 +26,7 @@ import {
 } from '../protected/harness/index.ts';
 import type { ConfigChange, ResultRecord } from '../protected/harness/index.ts';
 import { call, reply, say, scriptedProvider } from '../src/index.ts';
-import { ARMS, COMPLETED, config, configText, evaluation, repository, scriptedRun, sessionTask, statement, suiteOf } from './eval-support.ts';
+import { ARMS, COMPLETED, config, configText, evaluation, repository, scriptedRun, sessionTask, statement, suiteOf, through } from './eval-support.ts';
 import { host, open, settled, tempDirectory } from './support.ts';
 
 const hello = sessionTask(
@@ -206,7 +207,7 @@ test('X16, 17.2: a session whose log an earlier version wrote, at event version 
     configText,
     task,
     judge: () => Promise.resolve(err('this task has no judged grader')),
-    measured: { usage: NO_USAGE, spend: microUsd(0), wallMs: zero.value },
+    measured: { usage: NO_USAGE, spend: microUsd(0), wallMs: zero.value, decisions: { calls: 0, inputTokens: 0, outputTokens: 0, spend: microUsd(0) } },
   });
   assert.deepEqual(
     graded.results.map((result) => [result.grader, result.passed]),
@@ -365,4 +366,43 @@ test('17.1: a regression case is made from a recorded session and replayed on th
   const requests = join(options.workDirectory, 'requests');
   const request = readFileSync(join(requests, readdirSync(requests).find((name) => name.startsWith('expects-silence')) ?? ''), 'utf8');
   assert.deepEqual(Object.keys(JSON.parse(request) as object).sort(), ['actor', 'configText', 'events', 'identity', 'message', 'spec']);
+});
+
+test('27.6, 17.2: under the decision arms a scripted run asks the stand-in decision service, each request is counted and priced at the relay, and with decisions off nothing is asked', async () => {
+  const decisionsText = readFileSync(join(repository, 'examples/config.decisions.json'), 'utf8');
+  const names = ['decisions-off', 'decisions-shadow', 'decisions-act'] as const;
+  const arms = through(armSet, {
+    arms: [
+      { name: 'decisions-off', description: 'off', appliesTo: { kind: 'AllTasks' }, requires: 'Decisions', changes: [{ kind: 'DecisionsOff' }] },
+      { name: 'decisions-shadow', description: 'shadow', appliesTo: { kind: 'AllTasks' }, requires: 'Decisions', changes: [{ kind: 'DecisionMode', mode: { kind: 'Shadow' } }] },
+      { name: 'decisions-act', description: 'act', appliesTo: { kind: 'AllTasks' }, requires: 'Decisions', changes: [{ kind: 'DecisionMode', mode: { kind: 'Act', whenUnavailable: 'Undecided' } }] },
+    ],
+    comparisons: [{ name: 'decision-models', requirement: '27.6', arms: [...names] }],
+  });
+  const run = scriptedRun([reply(call('c1', 'write_file', { path: 'hello.txt', content: 'hello\n' })), reply(say('Written.'))], [...names]);
+  const suite = suiteOf([hello], { 'write-hello': [run] }, [], arms);
+  const end = await runEvaluation(evaluation(suite, { configText: decisionsText, selection: { sets: ['dev'], layers: ['Tasks'], arms: [...names] } }));
+  assert.deepEqual(end.records.map((record: ResultRecord) => [record.arm, record.outcome.kind]), names.map((name) => [name, 'Solved']));
+  const [off, shadow, act] = end.records;
+  assert.equal(off?.decisions.kind, 'None', 'decisions off: nothing is asked and nothing is recorded');
+  for (const record of [shadow, act]) {
+    assert.ok(record?.decisions.kind === 'Some', `${record?.arm} recorded its decisions`);
+    const decisions = record.decisions.value;
+    assert.ok(decisions.calls > 0 && decisions.inputTokens > 0, `${record.arm} sent decision requests, counted at the relay`);
+    assert.ok(decisions.spend > 0, 'priced as the configuration prices the service');
+    assert.ok(decisions.counts.asked > 0);
+    // The stand-in answers a hook's question "no": the agent does what it would have done.
+    assert.equal(decisions.counts.decidedYes, 0);
+  }
+  const [comparison] = armReport(end.records, arms).comparisons;
+  assert.deepEqual(comparison?.arms.map((arm) => [arm.arm, arm.solved, arm.decisionCalls > 0]), [['decisions-off', 1, false], ['decisions-shadow', 1, true], ['decisions-act', 1, true]]);
+  // The money a decision costs is part of what an arm spends on a solved task.
+  const shadowTotals = comparison?.arms[1];
+  assert.ok(shadowTotals !== undefined && shadowTotals.decisionSpend > 0 && shadowTotals.spend === (shadow?.spend ?? 0) + shadowTotals.decisionSpend);
+
+  // Under a configuration with no decision service the arms mean nothing: they are not run, and the evaluation says so.
+  const said: string[] = [];
+  const without = await runEvaluation(evaluation(suite, { selection: { sets: ['dev'], layers: ['Tasks'], arms: [...names] }, progress: (line) => said.push(line) }));
+  assert.deepEqual(without.records, []);
+  assert.deepEqual(said, names.map((name) => `arm "${name}" is not run: the configuration names no decision service`));
 });

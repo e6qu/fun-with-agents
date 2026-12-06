@@ -10,11 +10,12 @@ import process from 'node:process';
 import { test } from 'node:test';
 import { usageCost } from '@fwa/core';
 import { anthropicProvider } from '@fwa/provider-anthropic';
+import { decisionEndpoint } from '@fwa/runtime';
 import { openaiProvider } from '@fwa/provider-openai';
 import { readResults, runEvaluation, startRelay } from '../protected/harness/index.ts';
 import type { LiveAccess } from '../protected/harness/index.ts';
 import { RELAY_METHOD, RELAY_PLACEHOLDER, RELAY_TARGET, RELAY_TOKEN } from '../src/index.ts';
-import { COMPLETED, config, evaluation, sessionTask, statement, suiteOf } from '../test/eval-support.ts';
+import { COMPLETED, config, evaluation, repository, sessionTask, statement, suiteOf } from '../test/eval-support.ts';
 
 const SECRET = 'sk-ant-evaluation-7c1e9a4d2b6f';
 
@@ -67,7 +68,7 @@ function filesUnder(directory: string): string[] {
 
 test('17.2: the relay attaches the evaluation credential itself, to requests the rules allow, and serves nothing without the run\'s token', async () => {
   const seen: Seen[] = [];
-  const relay = await startRelay(config(), access(seen));
+  const relay = await startRelay(config(), access(seen), { kind: 'Off' });
   try {
     const ask = (target: string, token: string): Promise<Response> =>
       fetch(relay.url, {
@@ -149,7 +150,7 @@ test('W3, 17.2: the relay counts what each model call used from the vendor\'s ow
     () => new Response('{"type":"error"}', { status: 529, headers: { 'content-type': 'application/json' } }),
     () => new Response('not what the vendor documents', { status: 200, headers: { 'content-type': 'application/json' } }),
   ];
-  const relay = await startRelay(config(), answering(answers));
+  const relay = await startRelay(config(), answering(answers), { kind: 'Off' });
   const ask = (target: string, body: string): Promise<Response> =>
     fetch(relay.url, { method: 'POST', headers: { [RELAY_TARGET]: target, [RELAY_METHOD]: 'POST', [RELAY_TOKEN]: relay.token, 'content-type': 'application/json' }, body });
   try {
@@ -186,7 +187,7 @@ test('W3, 17.2: the relay counts what each model call used from the vendor\'s ow
 test('17.2: a request the agent\'s process stops waiting for, or one still open when the run ends, is ended at the vendor too: nothing paid for goes on unread', async () => {
   const ended = { count: 0 };
   let arrivals = 0;
-  const relay = await startRelay(config(), waitingVendor(() => (arrivals += 1), ended));
+  const relay = await startRelay(config(), waitingVendor(() => (arrivals += 1), ended), { kind: 'Off' });
   try {
     const gaveUp = new AbortController();
     const first = relayed(relay, gaveUp.signal);
@@ -224,7 +225,7 @@ test('17.2: a vendor answer that fails part way through reaches the agent\'s pro
     },
     providers: [anthropicProvider(), openaiProvider()],
   };
-  const relay = await startRelay(config(), failing);
+  const relay = await startRelay(config(), failing, { kind: 'Off' });
   try {
     // Whether the status line had left yet or not, what the agent's process reads fails.
     await assert.rejects(relayed(relay).then((answer) => answer.text()));
@@ -290,4 +291,44 @@ test('17.2: a live evaluation without the credential, or with the harness\'s env
   await assert.rejects(runEvaluation(shared), /a live evaluation must give the agent's process an environment of its own/);
   assert.deepEqual(seen, [], 'nothing was sent');
   for (const options of [noKey, emptyKey, shared]) assert.throws(() => readFileSync(options.resultsFile), /ENOENT/, 'no record was made');
+});
+
+test('27.2, 27.3, W3: the relay sends a decision request as the service\'s own role with the service\'s key, and counts what the answer says it used apart from model calls', async () => {
+  const decisionsText = readFileSync(join(repository, 'examples/config.decisions.json'), 'utf8');
+  const made = config(decisionsText);
+  if (made.decisions.kind !== 'On') throw new Error('the example has no decision service');
+  const [service] = made.decisions.services;
+  if (service === undefined) throw new Error('the example has no decision service');
+  const DECISIONS_SECRET = 'sk-decisions-evaluation-4e2a9c';
+  const seen: Seen[] = [];
+  const answering: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    seen.push({ url: request.url, authorization: request.headers.get('authorization') });
+    return new Response(JSON.stringify({ model: service.model, answers: { q: { type: 'noul', noul: 0.2 } }, usage: { input_tokens: 1200, output_tokens: 4 }, echo: DECISIONS_SECRET }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const relay = await startRelay(made, { environment: { ANTHROPIC_API_KEY: SECRET, FWA_DECISIONS_KEY: DECISIONS_SECRET }, fetch: answering, providers: [anthropicProvider(), openaiProvider()] }, made.decisions);
+  const endpoint = decisionEndpoint(service);
+  const target = `https://${endpoint.host}${endpoint.path}`;
+  try {
+    const sent = await fetch(relay.url, {
+      method: 'POST',
+      headers: { [RELAY_TARGET]: target, [RELAY_METHOD]: 'POST', [RELAY_TOKEN]: relay.token, authorization: `Bearer ${RELAY_PLACEHOLDER}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: service.model, questions: [] }),
+    });
+    const text = await sent.text();
+    assert.equal(sent.status, 200, text);
+    assert.deepEqual(seen, [{ url: target, authorization: `Bearer ${DECISIONS_SECRET}` }], 'the service\'s own key, attached by the proxy');
+    assert.equal(text.includes(DECISIONS_SECRET), false, 'the key is not handed back to the agent\'s process');
+    // The same request by GET is not a decision request: no rule of the run lets it through.
+    const other = await fetch(relay.url, { method: 'POST', headers: { [RELAY_TARGET]: target, [RELAY_METHOD]: 'GET', [RELAY_TOKEN]: relay.token } });
+    assert.equal(other.status, 403);
+    await other.text();
+  } finally {
+    await relay.close();
+  }
+  const measured = relay.measured();
+  assert.equal(measured.decisions.calls, 1);
+  assert.deepEqual([measured.decisions.inputTokens, measured.decisions.outputTokens], [1200, 4]);
+  assert.equal(measured.decisions.spend, Math.ceil((1200 * service.pricing.inputPerMillion + 4 * service.pricing.outputPerMillion) / 1_000_000));
+  assert.equal(measured.usage.input + measured.usage.output, 0, 'not counted as a model call');
 });

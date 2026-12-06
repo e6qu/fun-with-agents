@@ -186,6 +186,59 @@ export function decisionsReport(events: readonly AgentEvent[]): DecisionsReport 
   };
 }
 
+/** The agreement a fit asks for unless told otherwise: the decision model agrees with the judge model on at least this share of what it settles. */
+export const FIT_AGREEMENT = 0.95;
+
+/** Fewer compared checks than this, and a fit is shown as a guess. */
+export const FIT_FEWEST_CHECKS = 30;
+
+/** The thresholds a fit chooses, and how much the evidence holds. */
+export type JudgeFit =
+  | { readonly kind: 'NoEvidence' }
+  /** No row of the grid agrees often enough on what it settles. */
+  | { readonly kind: 'NoneAgrees'; readonly compared: number; readonly agreement: number }
+  | { readonly kind: 'Fitted'; readonly row: AgreementRow; readonly compared: number; readonly agreement: number; readonly enough: boolean };
+
+/** Agreement rows of several runs, summed threshold by threshold: rows of one pair of thresholds are added, in the order first seen. */
+export function sumAgreement(rows: readonly AgreementRow[]): readonly AgreementRow[] {
+  const out: AgreementRow[] = [];
+  for (const row of rows) {
+    const at = out.findIndex((known) => known.passAtLeast === row.passAtLeast && known.failAtMost === row.failAtMost);
+    const known = out[at];
+    if (known === undefined) out.push(row);
+    else out[at] = { ...known, settled: known.settled + row.settled, agreed: known.agreed + row.agreed, disagreed: known.disagreed + row.disagreed };
+  }
+  return out;
+}
+
+/**
+ * Fits the judge's `decideFirst` thresholds from shadow answers (27.6): of the
+ * rows that agree with the judge model on at least `agreement` of what they
+ * settle, the one that settles most, which saves the most judge calls; on a
+ * tie, the one that agrees more. A fit on fewer than `FIT_FEWEST_CHECKS`
+ * compared checks is a guess, and says so.
+ */
+export function fitJudgeThresholds(rows: readonly AgreementRow[], compared: number, agreement: number = FIT_AGREEMENT): JudgeFit {
+  if (compared === 0) return { kind: 'NoEvidence' };
+  const share = (row: AgreementRow): number => (row.settled === 0 ? 0 : row.agreed / row.settled);
+  const good = rows.filter((row) => row.settled > 0 && share(row) >= agreement);
+  if (good.length === 0) return { kind: 'NoneAgrees', compared, agreement };
+  const best = good.reduce((chosen, row) => (row.settled > chosen.settled || (row.settled === chosen.settled && share(row) > share(chosen)) ? row : chosen));
+  return { kind: 'Fitted', row: best, compared, agreement, enough: compared >= FIT_FEWEST_CHECKS };
+}
+
+/** A fit in words, for the command line and the evaluation's report. */
+export function describeJudgeFit(fit: JudgeFit): string {
+  switch (fit.kind) {
+    case 'NoEvidence':
+      return 'no shadow answer to fit thresholds to';
+    case 'NoneAgrees':
+      return `no thresholds tried agree with the judge model on ${Math.round(fit.agreement * 100)}% of what they settle, over ${fit.compared} checks: keep this point in shadow`;
+    case 'Fitted':
+      return `pass at ${fit.row.passAtLeast} or above, fail at ${fit.row.failAtMost} or below: settles ${fit.row.settled} of ${fit.compared}, agreeing on ${fit.row.agreed}${fit.enough ? '' : ` (a guess: fewer than ${FIT_FEWEST_CHECKS} checks compared)`}`;
+  }
+}
+
 function usd(microUsd: number): string {
   return `${(microUsd / 1_000_000).toFixed(6)} USD`;
 }
@@ -225,6 +278,7 @@ export function renderDecisionsReport(report: DecisionsReport): string {
     for (const row of shadow.configured) lines.push(agreementText(row, shadow.compared));
     lines.push(' at other thresholds:');
     for (const row of shadow.grid) lines.push(agreementText(row, shadow.compared));
+    lines.push(` fitted: ${describeJudgeFit(fitJudgeThresholds([...shadow.configured, ...shadow.grid], shadow.compared))}`);
   }
   return lines.join('\n');
 }

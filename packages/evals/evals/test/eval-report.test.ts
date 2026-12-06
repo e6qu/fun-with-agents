@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SCRIPTED_NOTE, armReport, armSet, armTotals, renderArmReport, renderTotals } from '../src/index.ts';
+import { some } from '@fwa/core';
+import type { AgreementRow } from '@fwa/core';
+import { SCRIPTED_NOTE, armReport, armSet, armTotals, judgeFits, renderArmReport, renderTotals } from '../src/index.ts';
+import type { ResultRecord } from '../src/index.ts';
 import { record, runsOf, through } from './eval-support.ts';
 
 const arms = through(armSet, {
@@ -78,5 +81,40 @@ test('22.9: a report over scripted runs says that its numbers are the scripts\' 
 });
 
 test('22.9: totals of an arm with no run have no cost per solved task', () => {
-  assert.deepEqual(armTotals('nobody', []), { arm: 'nobody', runs: 0, solved: 0, spend: 0, tokens: 0, toolCalls: 0, wallMs: 0, costPerSolved: { kind: 'None' }, tokensPerSolved: { kind: 'None' }, toolCallsPerSolved: { kind: 'None' } });
+  assert.deepEqual(armTotals('nobody', []), { arm: 'nobody', runs: 0, solved: 0, spend: 0, decisionSpend: 0, decisionCalls: 0, decisionsAsked: 0, decidedYes: 0, tokens: 0, toolCalls: 0, wallMs: 0, costPerSolved: { kind: 'None' }, tokensPerSolved: { kind: 'None' }, toolCallsPerSolved: { kind: 'None' } });
+});
+
+const COUNTS = { asked: 4, decidedYes: 1, decidedNo: 3, undecided: 0, tooLarge: 0, unavailable: 0, inputTokens: 400, outputTokens: 8, cost: 17 };
+
+function decided(arm: string, compared: number, rows: readonly AgreementRow[]): ResultRecord {
+  return { ...record({ arm, spend: 1000 }), decisions: some({ calls: 2, inputTokens: 400, outputTokens: 8, spend: 17 as never, counts: COUNTS, judge: [{ service: 'jev', compared, rows }] }) };
+}
+
+test('27.6: an arm\'s decision requests are part of what it spends, and the judge\'s thresholds are fitted over all its runs', () => {
+  const row = (passAtLeast: number, failAtMost: number, settled: number, agreed: number): AgreementRow => ({ passAtLeast, failAtMost, settled, agreed, disagreed: settled - agreed });
+  // Over the two runs: at 0.9/0.1, 30 settled and all agree; at 0.8/0.2, 36 settled and 33 agree (92%, under 95%).
+  const records = [
+    decided('decisions-shadow', 20, [row(0.9, 0.1, 15, 15), row(0.8, 0.2, 18, 17)]),
+    decided('decisions-shadow', 20, [row(0.9, 0.1, 15, 15), row(0.8, 0.2, 18, 16)]),
+    decided('decisions-act', 3, [row(0.9, 0.1, 2, 1)]),
+    { ...record({ arm: 'decisions-off', spend: 1000 }) },
+  ];
+  const totals = armTotals('decisions-shadow', records.slice(0, 2));
+  assert.deepEqual([totals.spend, totals.decisionSpend, totals.decisionCalls, totals.decisionsAsked, totals.decidedYes], [2034, 34, 4, 8, 2]);
+  assert.deepEqual(armTotals('decisions-off', records.slice(3)).decisionSpend, 0);
+
+  const fits = judgeFits(records);
+  assert.deepEqual(fits.map((fit) => [fit.arm, fit.service, fit.fit.kind]), [['decisions-shadow', 'jev', 'Fitted'], ['decisions-act', 'jev', 'NoneAgrees']]);
+  const [shadow] = fits;
+  assert.ok(shadow?.fit.kind === 'Fitted');
+  assert.deepEqual([shadow.fit.row.passAtLeast, shadow.fit.row.settled, shadow.fit.compared, shadow.fit.enough], [0.9, 30, 40, true]);
+
+  const decisionArms = through(armSet, {
+    arms: ['decisions-off', 'decisions-shadow', 'decisions-act'].map((name) => ({ name, description: '', appliesTo: { kind: 'AllTasks' }, requires: 'Decisions', changes: [] })),
+    comparisons: [{ name: 'decision-models', requirement: '27.6', arms: ['decisions-off', 'decisions-shadow', 'decisions-act'] }],
+  });
+  const text = renderArmReport(armReport(records, decisionArms));
+  assert.match(text, /decisions-shadow: solved 2 of 2; micro-dollars per solved task 1017; .*; decisions 8 \(yes 2\), 4 request\(s\), 34 micro-dollars/);
+  assert.match(text, /judge thresholds for "jev" under decisions-shadow \(27\.6\): pass at 0\.9 or above, fail at 0\.1 or below: settles 30 of 40, agreeing on 30/);
+  assert.match(text, /judge thresholds for "jev" under decisions-act \(27\.6\): no thresholds tried agree/);
 });

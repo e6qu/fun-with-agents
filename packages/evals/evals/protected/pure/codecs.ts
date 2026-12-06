@@ -3,8 +3,8 @@
 // lines. Every file the harness reads is parsed here before it is used.
 
 import { err, ok } from '@fwa/core';
-import type { BrandError, ModelUsage, Result } from '@fwa/core';
-import { fields, integer, list, nonEmptyList, oneOf, parseJson, refine, string, tagged, wire } from '@fwa/codec';
+import type { AgreementRow, BrandError, DecisionCounts, DecisionMode, ModelUsage, Result } from '@fwa/core';
+import { fields, integer, list, nonEmptyList, number, oneOf, optional, parseJson, refine, string, tagged, wire } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
 import { bugRecordCodec } from '@fwa/self';
 import { LAYERS, TASK_TYPES } from './types.ts';
@@ -21,6 +21,7 @@ import type {
   RecordedEvent,
   RegressionCase,
   ResultRecord,
+  RunDecisions,
   StartingFile,
   StdoutExpectation,
   TaskGraders,
@@ -38,6 +39,8 @@ const name: Codec<string> = refine(
 export const configChange: Codec<ConfigChange> = tagged<ConfigChange, 'kind'>('kind', {
   RemoveTools: { tools: nonEmptyList(string) },
   Set: { path: nonEmptyList(string), json: string },
+  DecisionsOff: {},
+  DecisionMode: { mode: wire.decisionMode },
 });
 
 const startingFile: Codec<StartingFile> = tagged<StartingFile, 'kind'>('kind', {
@@ -84,6 +87,7 @@ const arm: Codec<Arm> = fields<Arm>({
   name,
   description: string,
   appliesTo: tagged<Arm['appliesTo'], 'kind'>('kind', { AllTasks: {}, Types: { types: nonEmptyList(oneOf(TASK_TYPES)) } }),
+  requires: optional(oneOf<'Decisions'>(['Decisions'])),
   changes: list(configChange),
 });
 
@@ -106,6 +110,29 @@ const versionOne: Codec<1> = refine(
   (value): Result<1, BrandError> => (value === 1 ? ok(1) : err({ brand: 'RecordVersion', expected: 'record version 1', found: String(value) })),
   (value) => value,
 );
+
+const decisionCounts: Codec<DecisionCounts> = fields<DecisionCounts>({
+  asked: integer,
+  decidedYes: integer,
+  decidedNo: integer,
+  undecided: integer,
+  tooLarge: integer,
+  unavailable: integer,
+  inputTokens: integer,
+  outputTokens: integer,
+  cost: integer,
+});
+
+const agreementRow: Codec<AgreementRow> = fields<AgreementRow>({ passAtLeast: number, failAtMost: number, settled: integer, agreed: integer, disagreed: integer });
+
+export const runDecisions: Codec<RunDecisions> = fields<RunDecisions>({
+  calls: integer,
+  inputTokens: integer,
+  outputTokens: integer,
+  spend: wire.microUsd,
+  counts: decisionCounts,
+  judge: list(fields({ service: string, compared: integer, rows: list(agreementRow) })),
+});
 
 export const resultRecord: Codec<ResultRecord> = fields<ResultRecord>({
   version: versionOne,
@@ -130,6 +157,7 @@ export const resultRecord: Codec<ResultRecord> = fields<ResultRecord>({
   modelTurns: wire.count,
   toolCalls: wire.count,
   boundsReached: list(string),
+  decisions: optional(runDecisions),
   at: wire.millis,
 });
 
@@ -220,6 +248,34 @@ function removeTools(value: unknown, tools: readonly string[]): Result<unknown, 
   return ok({ ...value, roles });
 }
 
+function isDecisionHook(hook: unknown): boolean {
+  return isBag(hook) && hook['kind'] === 'Decision';
+}
+
+function decisionsOff(value: unknown): Result<unknown, string> {
+  if (!isBag(value)) return err('the configuration is not an object');
+  const hooks: unknown = value['hooks'];
+  const judge: unknown = value['acceptanceJudge'];
+  return ok({
+    ...value,
+    decisions: { kind: 'Off' },
+    ...(Array.isArray(hooks) ? { hooks: hooks.filter((hook: unknown) => !isDecisionHook(hook)) } : {}),
+    ...(isBag(judge) ? { acceptanceJudge: { ...judge, decideFirst: { kind: 'Off' } } } : {}),
+  });
+}
+
+function decisionMode(value: unknown, mode: DecisionMode): Result<unknown, string> {
+  if (!isBag(value)) return err('the configuration is not an object');
+  const hooks: unknown = value['hooks'];
+  const judge: unknown = value['acceptanceJudge'];
+  const first: unknown = isBag(judge) ? judge['decideFirst'] : undefined;
+  return ok({
+    ...value,
+    ...(Array.isArray(hooks) ? { hooks: hooks.map((hook: unknown) => (isDecisionHook(hook) && isBag(hook) ? { ...hook, mode } : hook)) } : {}),
+    ...(isBag(judge) && isBag(first) && first['kind'] === 'On' ? { acceptanceJudge: { ...judge, decideFirst: { ...first, mode } } } : {}),
+  });
+}
+
 /**
  * Applies changes to configuration text, in order, and returns the new text.
  * The result is not checked here: the session parses it as it parses any
@@ -231,6 +287,10 @@ export function applyConfigChanges(configText: string, changes: readonly ConfigC
     if (!current.ok) return current;
     if (change.kind === 'RemoveTools') {
       current = removeTools(current.value, change.tools);
+    } else if (change.kind === 'DecisionsOff') {
+      current = decisionsOff(current.value);
+    } else if (change.kind === 'DecisionMode') {
+      current = decisionMode(current.value, change.mode);
     } else {
       const replacement = parseText(change.json, `the value for ${change.path.join('.')}`);
       if (!replacement.ok) return replacement;

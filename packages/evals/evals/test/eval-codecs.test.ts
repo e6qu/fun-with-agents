@@ -158,6 +158,32 @@ test('22.9, MA16: an arm is a change to the configuration, applied as data; a ch
   assert.equal(applyConfigChanges('not json', []).ok, false);
 });
 
+test('27.6: the decision arms change the configuration\'s decisions as data: off takes every decision hook, the service and the judge\'s first question away; a mode is set on each', () => {
+  const decisionsText = readFileSync(join(repository, 'examples/config.decisions.json'), 'utf8');
+  const given = config(decisionsText);
+  const decisionHooks = (made: typeof given) => made.hooks.flatMap((hook) => (hook.kind === 'Decision' ? [hook] : []));
+  assert.ok(decisionHooks(given).length > 0 && given.decisions.kind === 'On');
+
+  const off = applyConfigChanges(decisionsText, [{ kind: 'DecisionsOff' }]);
+  assert.ok(off.ok);
+  const offConfig = config(off.value);
+  assert.equal(offConfig.decisions.kind, 'Off');
+  assert.deepEqual(decisionHooks(offConfig), []);
+  assert.deepEqual(offConfig.acceptanceJudge.decideFirst, { kind: 'Off' });
+  assert.equal(offConfig.hooks.length, given.hooks.length - decisionHooks(given).length, 'the hooks of other kinds stay');
+
+  const act = applyConfigChanges(decisionsText, [{ kind: 'DecisionMode', mode: { kind: 'Act', whenUnavailable: 'Stop' } }]);
+  assert.ok(act.ok);
+  const actConfig = config(act.value);
+  assert.deepEqual([...new Set(decisionHooks(actConfig).map((hook) => JSON.stringify(hook.mode)))], ['{"kind":"Act","whenUnavailable":"Stop"}']);
+  assert.ok(actConfig.acceptanceJudge.decideFirst.kind === 'On' && actConfig.acceptanceJudge.decideFirst.mode.kind === 'Act');
+  // A configuration without decisions keeps its judge as it is: there is no first question to change.
+  const plain = applyConfigChanges(configText, [{ kind: 'DecisionMode', mode: { kind: 'Shadow' } }]);
+  assert.ok(plain.ok);
+  assert.deepEqual(config(plain.value).acceptanceJudge.decideFirst, config().acceptanceJudge.decideFirst);
+  assert.equal(parseJson(configChange, '{"kind":"DecisionMode","mode":{"kind":"Sometimes"}}').ok, false);
+});
+
 test('17.2: a run is held to the smaller of the configured bound, the task limit and what is left of the budget', () => {
   const limits = statement('limits').limits;
   const narrowed = narrowBounds(configText, limits, 300_000);
@@ -179,14 +205,14 @@ test('17.2: what the agent side is handed round-trips, and holds no grader', () 
     files: [{ path: '/workspace/a.txt', content: 'a' }],
     prompts: ['one', 'two'],
     wallMsPerPrompt: 1000,
-    provider: { kind: 'Scripted', relay: 'http://127.0.0.1:1/', token: 't' },
+    provider: { kind: 'Scripted', relay: 'http://127.0.0.1:1/', token: 't', secretVariables: [] },
   });
   assert.deepEqual(parseJson(driverRequest, driverRequest.encode(request)), { ok: true, value: request });
   const live = through(driverRequest, { ...JSON.parse(driverRequest.encode(request)), provider: { kind: 'Live', relay: 'http://127.0.0.1:1/', token: 't', secretVariables: ['ANTHROPIC_API_KEY'] } });
   assert.deepEqual(parseJson(driverRequest, driverRequest.encode(live)), { ok: true, value: live });
   assert.deepEqual(Object.keys(JSON.parse(driverRequest.encode(request)) as object).sort(), ['configText', 'directory', 'files', 'host', 'prompts', 'provider', 'wallMsPerPrompt']);
   // A scripted run's process is not handed the script: it asks the harness for each reply (W3).
-  assert.deepEqual(Object.keys(request.provider).sort(), ['kind', 'relay', 'token']);
+  assert.deepEqual(Object.keys(request.provider).sort(), ['kind', 'relay', 'secretVariables', 'token']);
   const ask = through(scriptedAsk, { provider: 'anthropic', model: 'claude-opus-5-5', purpose: 'Turn', agent: 'main', turn: 2, compacted: false });
   assert.deepEqual(parseJson(scriptedAsk, scriptedAsk.encode(ask)), { ok: true, value: ask });
   const answer = through(scriptedAnswer, { kind: 'Reply', parts: [{ say: 'hi' }, { call: 'c1', tool: 'read_file', args: '{"path":"a.txt"}' }], usage: { input: 100, output: 10 } });

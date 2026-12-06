@@ -114,6 +114,52 @@
           ]
         }
       ]
+    },
+    {
+      "name": "decisions-off",
+      "description": "Decisions off: no decision service is asked, no decision hook runs, and the judge model decides alone.",
+      "appliesTo": {
+        "kind": "AllTasks"
+      },
+      "requires": "Decisions",
+      "changes": [
+        {
+          "kind": "DecisionsOff"
+        }
+      ]
+    },
+    {
+      "name": "decisions-shadow",
+      "description": "Every decision hook, and the judge's first question, asked and recorded only: the agent does what it would have done.",
+      "appliesTo": {
+        "kind": "AllTasks"
+      },
+      "requires": "Decisions",
+      "changes": [
+        {
+          "kind": "DecisionMode",
+          "mode": {
+            "kind": "Shadow"
+          }
+        }
+      ]
+    },
+    {
+      "name": "decisions-act",
+      "description": "Every decision hook, and the judge's first question, followed when the service answers; without an answer the agent goes on as without the hook.",
+      "appliesTo": {
+        "kind": "AllTasks"
+      },
+      "requires": "Decisions",
+      "changes": [
+        {
+          "kind": "DecisionMode",
+          "mode": {
+            "kind": "Act",
+            "whenUnavailable": "Undecided"
+          }
+        }
+      ]
     }
   ],
   "comparisons": [
@@ -132,6 +178,15 @@
         "single",
         "delegated",
         "workflow"
+      ]
+    },
+    {
+      "name": "decision-models",
+      "requirement": "27.6",
+      "arms": [
+        "decisions-off",
+        "decisions-shadow",
+        "decisions-act"
       ]
     }
   ]

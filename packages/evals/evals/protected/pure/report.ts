@@ -3,8 +3,8 @@
 // The numbers of a scripted run are those of its script. They show that the
 // suite works; they are not measurements of a model, and every report says so.
 
-import { none, some, usageTotal } from '@fwa/core';
-import type { Option } from '@fwa/core';
+import { describeJudgeFit, fitJudgeThresholds, none, some, sumAgreement, usageTotal } from '@fwa/core';
+import type { JudgeFit, Option } from '@fwa/core';
 import { count } from './grade.ts';
 import type { ArmSet, FailureSummary, ResultRecord } from './types.ts';
 
@@ -12,8 +12,14 @@ export interface ArmTotals {
   readonly arm: string;
   readonly runs: number;
   readonly solved: number;
-  /** Micro-dollars over every run of the arm, failed ones included. */
+  /** Micro-dollars over every run of the arm, failed ones included: the agent's model calls and its decision requests. */
   readonly spend: number;
+  /** Of `spend`, what the decision requests cost (27.3), counted at the relay. */
+  readonly decisionSpend: number;
+  readonly decisionCalls: number;
+  /** Decisions recorded, sent or not, and of those the ones a service answered "yes". */
+  readonly decisionsAsked: number;
+  readonly decidedYes: number;
   readonly tokens: number;
   readonly toolCalls: number;
   readonly wallMs: number;
@@ -35,6 +41,14 @@ export interface ArmReport {
   /** `Scripted` when any record came from a scripted run: the numbers are then not measurements. */
   readonly provider: 'Scripted' | 'Live';
   readonly comparisons: readonly ComparisonReport[];
+  /** For each arm and decision service the judge put checks to first in shadow, the thresholds its answers agree with the judge model at (27.6). */
+  readonly judgeFits: readonly JudgeFitReport[];
+}
+
+export interface JudgeFitReport {
+  readonly arm: string;
+  readonly service: string;
+  readonly fit: JudgeFit;
 }
 
 function perSolved(total: number, solved: number): Option<number> {
@@ -44,7 +58,8 @@ function perSolved(total: number, solved: number): Option<number> {
 export function armTotals(arm: string, records: readonly ResultRecord[]): ArmTotals {
   const solved = records.filter((record) => record.outcome.kind === 'Solved').length;
   const sum = (of: (record: ResultRecord) => number): number => records.reduce((total, record) => total + of(record), 0);
-  const spend = sum((record) => record.spend);
+  const decisionSpend = sum((record) => (record.decisions.kind === 'Some' ? record.decisions.value.spend : 0));
+  const spend = sum((record) => record.spend) + decisionSpend;
   const tokens = sum((record) => usageTotal(record.usage));
   const toolCalls = sum((record) => record.toolCalls);
   return {
@@ -52,6 +67,10 @@ export function armTotals(arm: string, records: readonly ResultRecord[]): ArmTot
     runs: records.length,
     solved,
     spend,
+    decisionSpend,
+    decisionCalls: sum((record) => (record.decisions.kind === 'Some' ? record.decisions.value.calls : 0)),
+    decisionsAsked: sum((record) => (record.decisions.kind === 'Some' ? record.decisions.value.counts.asked : 0)),
+    decidedYes: sum((record) => (record.decisions.kind === 'Some' ? record.decisions.value.counts.decidedYes : 0)),
     tokens,
     toolCalls,
     wallMs: sum((record) => record.wallMs),
@@ -84,7 +103,30 @@ export function armReport(records: readonly ResultRecord[], arms: ArmSet): ArmRe
       ),
     };
   });
-  return { provider: records.some((record) => record.provider === 'Scripted') ? 'Scripted' : 'Live', comparisons };
+  return { provider: records.some((record) => record.provider === 'Scripted') ? 'Scripted' : 'Live', comparisons, judgeFits: judgeFits(records) };
+}
+
+/**
+ * The judge's thresholds fitted to an arm's runs (27.6): the agreement rows of
+ * every run, summed by service, and the pair that settles the most checks
+ * while agreeing with the judge model often enough. Only runs whose judge
+ * asked a service first in shadow have rows.
+ */
+export function judgeFits(records: readonly ResultRecord[]): readonly JudgeFitReport[] {
+  const out: JudgeFitReport[] = [];
+  const keys: { readonly arm: string; readonly service: string }[] = [];
+  for (const record of records) {
+    if (record.decisions.kind === 'None') continue;
+    for (const agreement of record.decisions.value.judge) {
+      if (!keys.some((key) => key.arm === record.arm && key.service === agreement.service)) keys.push({ arm: record.arm, service: agreement.service });
+    }
+  }
+  for (const key of keys) {
+    const agreements = records.flatMap((record) => (record.arm === key.arm && record.decisions.kind === 'Some' ? record.decisions.value.judge.filter((one) => one.service === key.service) : []));
+    const compared = agreements.reduce((total, one) => total + one.compared, 0);
+    out.push({ ...key, fit: fitJudgeThresholds(sumAgreement(agreements.flatMap((one) => one.rows)), compared) });
+  }
+  return out;
 }
 
 export const SCRIPTED_NOTE =
@@ -102,11 +144,13 @@ export function renderArmReport(report: ArmReport): string {
     }
     lines.push(`${comparison.name} (${comparison.requirement}), over ${comparison.tasks.length} task(s): ${comparison.tasks.join(', ')}`);
     for (const arm of comparison.arms) {
+      const decided = arm.decisionsAsked === 0 ? '' : `; decisions ${arm.decisionsAsked} (yes ${arm.decidedYes}), ${arm.decisionCalls} request(s), ${arm.decisionSpend} micro-dollars`;
       lines.push(
-        `  ${arm.arm}: solved ${arm.solved} of ${arm.runs}; micro-dollars per solved task ${shown(arm.costPerSolved)}; tokens per solved task ${shown(arm.tokensPerSolved)}; tool calls per solved task ${shown(arm.toolCallsPerSolved)}`,
+        `  ${arm.arm}: solved ${arm.solved} of ${arm.runs}; micro-dollars per solved task ${shown(arm.costPerSolved)}; tokens per solved task ${shown(arm.tokensPerSolved)}; tool calls per solved task ${shown(arm.toolCallsPerSolved)}${decided}`,
       );
     }
   }
+  for (const fit of report.judgeFits) lines.push(`judge thresholds for "${fit.service}" under ${fit.arm} (27.6): ${describeJudgeFit(fit.fit)}`);
   return lines.join('\n');
 }
 

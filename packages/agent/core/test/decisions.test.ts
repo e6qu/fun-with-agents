@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import {
   AGREEMENT_GRID,
   CONFIGURED_DECISIONS,
+  FIT_FEWEST_CHECKS,
   DecisionServiceName,
   HookName,
   MicroUsd,
@@ -19,8 +20,10 @@ import {
   decisionHookAnswer,
   decisionRetryable,
   decisionsReport,
+  describeJudgeFit,
   effectiveDecideFirst,
   effectiveHooks,
+  fitJudgeThresholds,
   fitState,
   hookDecisionState,
   judgeStep,
@@ -29,9 +32,10 @@ import {
   renderDecisionsReport,
   sameDecisionSettings,
   some,
+  sumAgreement,
   yesNoThresholdsProblem,
 } from '../src/index.ts';
-import type { AgentEvent, DecisionHookSpec, DecisionSettings, DecisionMode, DecisionOutcome, DecisionRecord, HookEvent, OptionProbability, YesNoThresholds } from '../src/index.ts';
+import type { AgentEvent, AgreementRow, DecisionHookSpec, DecisionSettings, DecisionMode, DecisionOutcome, DecisionRecord, HookEvent, OptionProbability, YesNoThresholds } from '../src/index.ts';
 
 function p(value: number): Probability {
   const parsed = Probability.parse(value);
@@ -256,4 +260,24 @@ test('27.7: the hooks an agent runs are the configuration\'s less those turned o
   assert.ok(!sameDecisionSettings(settings, { ...settings, hooks: [spec('mine', ['BeforeStop']), { ...spec('gate', ['BeforeStop']), mode: ACT_GO_ON }] }));
   assert.ok(!sameDecisionSettings(settings, { ...settings, judge: some(first) }));
   assert.ok(!sameDecisionSettings(CONFIGURED_DECISIONS, { ...CONFIGURED_DECISIONS, off: [hook('gate')] }));
+});
+
+test('27.6: the judge\'s thresholds are fitted to the shadow answers: rows of several runs are summed, and the pair that settles the most while agreeing often enough is chosen', () => {
+  const row = (passAtLeast: number, failAtMost: number, settled: number, agreed: number): AgreementRow => ({ passAtLeast, failAtMost, settled, agreed, disagreed: settled - agreed });
+  const summed = sumAgreement([row(0.9, 0.1, 10, 10), row(0.8, 0.2, 14, 13), row(0.9, 0.1, 12, 12), row(0.8, 0.2, 14, 14)]);
+  assert.deepEqual(summed, [row(0.9, 0.1, 22, 22), row(0.8, 0.2, 28, 27)]);
+  // 27 of 28 is 96%: it agrees often enough, and settles more than 0.9/0.1.
+  const fit = fitJudgeThresholds(summed, 40);
+  assert.ok(fit.kind === 'Fitted');
+  assert.deepEqual([fit.row.passAtLeast, fit.row.failAtMost, fit.compared, fit.enough], [0.8, 0.2, 40, true]);
+  assert.match(describeJudgeFit(fit), /^pass at 0\.8 or above, fail at 0\.2 or below: settles 28 of 40, agreeing on 27$/);
+  // Asked for more agreement, only the stricter pair is left.
+  const strict = fitJudgeThresholds(summed, 40, 0.99);
+  assert.ok(strict.kind === 'Fitted' && strict.row.passAtLeast === 0.9);
+  // Too few checks compared: a fit, said to be a guess.
+  const few = fitJudgeThresholds([row(0.9, 0.1, 3, 3)], 5);
+  assert.ok(few.kind === 'Fitted' && !few.enough);
+  assert.match(describeJudgeFit(few), new RegExp(`a guess: fewer than ${FIT_FEWEST_CHECKS} checks compared`));
+  assert.deepEqual(fitJudgeThresholds([row(0.9, 0.1, 10, 5)], 10), { kind: 'NoneAgrees', compared: 10, agreement: 0.95 });
+  assert.deepEqual(fitJudgeThresholds([], 0), { kind: 'NoEvidence' });
 });

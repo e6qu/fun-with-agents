@@ -13,10 +13,11 @@ import type { IncomingMessage } from 'node:http';
 import { TokenCount } from '@fwa/core';
 import type { ModelUsage } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import type { Config } from '@fwa/runtime';
-import { RELAY_TOKEN, scriptedAnswer, scriptedAsk } from '../../src/drivers/driver-request.ts';
+import type { Config, DecisionsConfig } from '@fwa/runtime';
+import { RELAY_METHOD, RELAY_TARGET, RELAY_TOKEN, scriptedAnswer, scriptedAsk } from '../../src/drivers/driver-request.ts';
 import type { DriverScript, ScriptedAnswer, ScriptedAsk } from '../../src/drivers/driver-request.ts';
 import { PASSING_JUDGE, SCRIPTED_SUMMARY, SCRIPTED_USAGE, replyAt } from '../../src/scripted/scripted.ts';
+import { decisionServiceAt, scriptedDecisionAnswer } from './decision-relay.ts';
 import { priceOf, tally } from './measured.ts';
 import type { Relay } from './live.ts';
 
@@ -50,7 +51,7 @@ async function text(incoming: IncomingMessage): Promise<string> {
 }
 
 /** Starts the scripted model for one run. It answers only asks that carry the run's token. */
-export async function startScriptedRelay(config: Config, script: DriverScript): Promise<Relay> {
+export async function startScriptedRelay(config: Config, script: DriverScript, decisions: DecisionsConfig): Promise<Relay> {
   const token = randomUUID();
   let requests = 0;
   const used = tally();
@@ -61,6 +62,21 @@ export async function startScriptedRelay(config: Config, script: DriverScript): 
         return;
       }
       requests += 1;
+      const target = incoming.headers[RELAY_TARGET];
+      if (typeof target === 'string') {
+        // 27.2: a scripted run reaches no network. A decision request is answered by the stand-in, and counted as a live one is.
+        const method = incoming.headers[RELAY_METHOD];
+        const service = decisionServiceAt(decisions, typeof method === 'string' ? method : '', target);
+        const sent = new TextEncoder().encode(await text(incoming));
+        if (service === undefined) {
+          outgoing.writeHead(403).end(`a scripted run does not reach the network: ${target} is not a decision service of this run`);
+          return;
+        }
+        const answer = scriptedDecisionAnswer(service, sent);
+        if (answer.used !== undefined) used.addDecision(answer.used, service.pricing);
+        outgoing.writeHead(answer.status, { 'content-type': 'application/json' }).end(answer.body);
+        return;
+      }
       const ask = parseJson(scriptedAsk, await text(incoming));
       if (!ask.ok) {
         outgoing.writeHead(400).end(`the ask does not parse at ${ask.error.path}: expected ${ask.error.expected}`);

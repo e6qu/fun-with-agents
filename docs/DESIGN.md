@@ -3213,6 +3213,24 @@ each decision point and mode:
 This is how thresholds are fitted before a point moves from `Shadow` to `Act`, and
 refitted when the model, the decision model or the work changes.
 
+The evaluation harness (17) measures the same over its tasks. A run's decision requests
+pass through the harness's relay like its model calls, and are counted and priced there
+from the service's answer and the configuration, never from the session log (W3); the
+log gives the counts and the judge's agreement rows. Three arms change the decisions of
+a configuration that has a decision service, and are skipped, said so, under one that
+has none:
+
+- `decisions-off`: no service, no decision hook, the judge model alone;
+- `decisions-shadow`: every decision hook and the judge's first question in `Shadow`;
+- `decisions-act`: the same in `Act` with `whenUnavailable: Undecided`.
+
+The comparison `decision-models` reports each arm's cost per solved task with the
+decision requests included, and for each arm the judge's thresholds fitted over all its
+runs: of the pairs that agree with the judge model on at least 95% of what they settle,
+the one that settles the most, called a guess under 30 compared checks. A scripted run
+answers decision requests with a stand-in at its relay, which says "yes" to a judged
+check and "no" to any other question; its numbers test the plumbing and measure nothing.
+
 ### 27.7 Changing a session's decisions
 
 The user changes a session's decisions while it runs, from `fwa chat` (`/decisions`),
