@@ -10,7 +10,7 @@
 //
 // Addresses of the earlier page, `#c=<conversation>&v=<view>`, still open.
 
-export const CENTRE_VIEWS = ['Graph', 'Logs', 'Traces', 'Metrics'] as const;
+export const CENTRE_VIEWS = ['Graph', 'Logs', 'Traces', 'Metrics', 'Decisions'] as const;
 
 /** A centre tab with no subject of its own: opened from "+" (Open view) or the palette. */
 export type CentreViewName = (typeof CENTRE_VIEWS)[number];

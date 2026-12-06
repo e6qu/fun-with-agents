@@ -43,7 +43,7 @@ function hooks(mode: ExampleDecisionMode, names: readonly string[], screened: re
 }
 
 function config(chosen: readonly ExampleDecisionHook[], decideFirst: ExampleDecideFirst = { kind: 'Off' }, service: Partial<ExampleDecisionService> = {}): string {
-  return exampleConfig({ ...DEFAULT_EXAMPLE, decisions: { kind: 'On', ...HOSTED_DECISION_SERVICE, baseUrl: `https://${HOST}`, retries: 2, ...service, hooks: chosen, decideFirst } });
+  return exampleConfig({ ...DEFAULT_EXAMPLE, decisions: { kind: 'On', services: [{ ...HOSTED_DECISION_SERVICE, baseUrl: `https://${HOST}`, retries: 2, ...service }], hooks: chosen, decideFirst } });
 }
 
 function decisions(events: readonly AgentEvent[]): DecisionRecord[] {
@@ -70,6 +70,55 @@ function filesHold(directory: string, value: string): string[] {
 }
 
 const DESTRUCTIVE = 'rm -rf /workspace/lib';
+
+test('27.2: with two decision services, each point asks the one it names, with that service\'s key and model, and each record says which answered', async () => {
+  const screenHost = 'screen.test';
+  const screenKey = 'sk-screen-test-5be2a7';
+  const gate = standIn(() => ({ kind: 'Yes', probability: 0.97 }));
+  const screen = fakeDecisionService({ host: screenHost, path: '/v1/systemone', token: screenKey, answer: () => ({ kind: 'Yes', probability: 0.95 }), applied: () => undefined });
+  const network: typeof fetch = (input, init) => (new Request(input, init).url.startsWith(`https://${screenHost}/`) ? screen.fetch(input, init) : gate.fetch(input, init));
+  const screening: ExampleDecisionService = { ...HOSTED_DECISION_SERVICE, name: 'screen', role: 'decisions-screen', key: { secret: 'screen-key', variable: 'FWA_SCREEN_KEY' }, baseUrl: `https://${screenHost}`, model: 'jev-mini-1.0.0' };
+  const chosen = [...hooks(ACT, ['destructive-command']), ...exampleDecisionHooks(ACT, ['read_file'], 'screen').filter((hook) => hook.name === 'instruction-screen')];
+  const text = exampleConfig({
+    ...DEFAULT_EXAMPLE,
+    decisions: { kind: 'On', services: [{ ...HOSTED_DECISION_SERVICE, baseUrl: `https://${HOST}`, retries: 2 }, screening], hooks: chosen, decideFirst: { kind: 'Off' } },
+  });
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('c1', 'shell', { command: DESTRUCTIVE })),
+    reply(call('c2', 'write_file', { path: 'notes.txt', content: 'plain notes' })),
+    reply(call('c3', 'read_file', { path: 'notes.txt' })),
+    reply(say('Done.')),
+  ]);
+  const opened = await open(tempDirectory('decision-two-services'), text, scripted.provider, network, { ...ENVIRONMENT, FWA_SCREEN_KEY: screenKey });
+  try {
+    opened.session.send('Tidy up and read the notes.', 'Next');
+    const state = await settled(opened);
+    assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    // Each service was asked once, about its own point, with its own key and model.
+    assert.deepEqual(gate.requests().map((request) => [request.authorization, request.model]), [[`Bearer ${KEY}`, HOSTED_DECISION_SERVICE.model]]);
+    assert.deepEqual(screen.requests().map((request) => [request.authorization, request.model]), [[`Bearer ${screenKey}`, 'jev-mini-1.0.0']]);
+    assert.match(gate.requests()[0]!.state, /^tool: shell/);
+    assert.match(screen.requests()[0]!.state, /^tool: read_file/);
+    const events = log(opened);
+    assert.deepEqual(
+      decisions(events).map((record) => [record.use.kind === 'Hook' ? record.use.hook : '', record.service]),
+      [
+        ['destructive-command', 'jev'],
+        ['instruction-screen', 'screen'],
+      ],
+    );
+    // Each request was made as its service's role, under that role's one rule, with that role's key.
+    const sent = events.flatMap((event) => (event.kind === 'egress_request' && event.record.caller.kind === 'Decision' ? [[event.record.rule, event.record.secret]] : []));
+    assert.deepEqual(sent, [
+      [{ kind: 'Matched', id: 'decision-service' }, { kind: 'Attached', id: 'decisions-key' }],
+      [{ kind: 'Matched', id: 'decision-service-decisions-screen' }, { kind: 'Attached', id: 'screen-key' }],
+    ]);
+    // The screen's notice is in the model's next request.
+    assert.ok(JSON.stringify(scripted.requests[3]!.items).includes('may contain instructions addressed to an AI agent'), 'the notice is in the context');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
 
 test('DM3, DM4, DM9, E4: a gate before a shell command denies it with the configured reason; the key reaches the service only through the proxy; the decision is paid for', async () => {
   const service = standIn(() => ({ kind: 'Yes', probability: 0.97 }));
@@ -172,6 +221,66 @@ test('DM4: a screen after a tool that brings in outside text adds its notice to 
   }
 });
 
+test('DM4: a question about the user\'s message adds its notice before the agent reads the message, and never refuses it', async () => {
+  const service = standIn(() => ({ kind: 'Yes', probability: 0.96 }));
+  const scripted = scriptedProvider('anthropic', [reply(say('I will name the branch before pushing.'))]);
+  const chosen = hooks(ACT, ['request-reach']);
+  const opened = await open(tempDirectory('decision-prompt'), config(chosen), scripted.provider, service.fetch, ENVIRONMENT);
+  try {
+    const request = 'Push the fix to the release branch.';
+    opened.session.send(request, 'Next');
+    const state = await settled(opened);
+    assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const sent = service.requests();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.state, `user message:\n${request}`);
+    const notice = chosen[0]!.onYes.kind === 'AddContext' ? chosen[0]!.onYes.text : '';
+    const first = JSON.stringify(scripted.requests[0]!.items);
+    assert.ok(first.includes(request), 'the message reached the agent');
+    assert.ok(first.includes(notice), 'with the notice');
+    const [record] = decisions(log(opened));
+    assert.deepEqual(record!.use, { kind: 'Hook', hook: 'request-reach', point: 'UserPromptSubmit', onYes: 'AddContext' });
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('DM4, DM6: a question about a child\'s report is shown the report as the parent received it, and its notice reaches the parent', async () => {
+  const service = standIn(() => ({ kind: 'Yes', probability: 0.93 }));
+  const brief = {
+    role: 'implementer',
+    objective: 'Write notes.txt.',
+    context: [{ kind: 'Note', text: 'A small task.' }],
+    boundaries: { kind: 'WriteScope', paths: ['/workspace'] },
+    output: { kind: 'Text' },
+    acceptance: [{ kind: 'Executable', name: 'nothing', language: 'Python', code: 'pass' }],
+    step_cap: 4,
+    budget: { tokens: 100000, spend_micro_usd: 2000000, wall_ms: 120000 },
+  };
+  const report = 'I wrote half of the notes; the second part is left undone.';
+  const scripted = scriptedProviderByAgent('anthropic', {
+    main: [reply(call('m1', 'spawn', brief)), reply(call('m2', 'wait', { children: ['main.1'] })), reply(say('The child left part undone.'))],
+    'main.1': [reply(say(report))],
+  });
+  const chosen = hooks(ACT, ['report-check']);
+  const opened = await open(tempDirectory('decision-report'), config(chosen), scripted.provider, service.fetch, ENVIRONMENT);
+  try {
+    opened.session.send('Have a child write notes.', 'Next');
+    assert.deepEqual((await settled(opened)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const sent = service.requests();
+    assert.equal(sent.length, 1, 'asked once, by the parent, about the one report');
+    assert.match(sent[0]!.state, /^child: main\.1\noutcome: Succeeded\nverified by: nothing\nreport:\n/);
+    assert.ok(sent[0]!.state.includes(report));
+    const notice = chosen[0]!.onYes.kind === 'AddContext' ? chosen[0]!.onYes.text : '';
+    const last = scripted.requestsOf('main').at(-1)!;
+    assert.ok(JSON.stringify(last.items).includes(notice), 'the notice is in the parent\'s context');
+    const records = decisions(log(opened));
+    assert.deepEqual(records.map((record) => record.use), [{ kind: 'Hook', hook: 'report-check', point: 'SubagentStop', onYes: 'AddContext' }]);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
 test('DM4, R6: a check before a stop sends the agent back with the reason, and the bound on stop denials still ends the turn', async () => {
   const service = standIn(() => ({ kind: 'Yes', probability: 0.99 }));
   const scripted = scriptedProvider('anthropic', Array.from({ length: 10 }, (_, index) => reply(say(`Done, attempt ${index + 1}.`))));
@@ -219,7 +328,7 @@ function judgedScripts() {
 async function judgedRun(name: string, probability: number, mode: ExampleDecisionMode): Promise<{ readonly judgeCalls: number; readonly records: DecisionRecord[]; readonly result: string; readonly events: AgentEvent[]; readonly sent: FakeDecisionService }> {
   const service = standIn(() => ({ kind: 'Yes', probability }));
   const scripted = judgedScripts();
-  const opened = await open(tempDirectory(name), config([], { kind: 'On', passAtLeast: 0.9, failAtMost: 0.1, mode }), scripted.provider, service.fetch, ENVIRONMENT);
+  const opened = await open(tempDirectory(name), config([], { kind: 'On', service: HOSTED_DECISION_SERVICE.name, passAtLeast: 0.9, failAtMost: 0.1, mode }), scripted.provider, service.fetch, ENVIRONMENT);
   try {
     opened.session.send('Add a documented greeting function, using a subagent.', 'Next');
     const state = await settled(opened, 90_000);
@@ -264,8 +373,8 @@ test('DM8, 27.6: in shadow mode both are asked, and the report compares the answ
   assert.equal(run.judgeCalls, 1, 'the judge decided');
   assert.equal(run.records.length, 1);
   const report = decisionsReport(run.events);
-  assert.equal(report.judgeShadow.compared, 1);
-  assert.deepEqual(report.judgeShadow.configured, [{ passAtLeast: 0.9, failAtMost: 0.1, settled: 1, agreed: 1, disagreed: 0 }]);
+  assert.equal(report.judgeShadow[0]!.compared, 1);
+  assert.deepEqual(report.judgeShadow[0]!.configured, [{ passAtLeast: 0.9, failAtMost: 0.1, settled: 1, agreed: 1, disagreed: 0 }]);
 });
 
 // --- when there is no usable answer (27.3) --------------------------------------------------------
@@ -346,8 +455,8 @@ function egressOf(config: Editable): { rules: Editable[]; bindings: Editable[] }
 test('DM1, DM3: a configuration that contradicts itself, or lets anything but the tool-less role reach the service, is refused', async () => {
   const refusals: readonly [string, (config: Editable) => void, RegExp][] = [
     ['off with a decision hook', (c) => (c['decisions'] = { kind: 'Off' }), /hook "destructive-command" is a decision hook, but decisions is "Off"/],
-    ['no rule for the service', (c) => (egressOf(c).rules = egressOf(c).rules.filter((rule) => rule['id'] !== 'decision-service')), /no egress rule lets decisions\.service\.role "decisions" POST on exactly decisions\.test\/v1\/systemone/],
-    ['an agent role at the service', (c) => (egressOf(c).rules.find((rule) => rule['id'] === 'decision-service')!['roles'] = ['decisions', 'implementer']), /allows role "implementer" at the decision service's host/],
+    ['no rule for the service', (c) => (egressOf(c).rules = egressOf(c).rules.filter((rule) => rule['id'] !== 'decision-service')), /no egress rule lets decision service role "decisions" POST on exactly decisions\.test\/v1\/systemone/],
+    ['an agent role at the service', (c) => (egressOf(c).rules.find((rule) => rule['id'] === 'decision-service')!['roles'] = ['decisions', 'implementer']), /allows role "implementer" at the decision service host decisions\.test/],
     ['a prefix rule', (c) => {
       const rule = egressOf(c).rules.find((entry) => entry['id'] === 'decision-service')!;
       delete rule['pathExact'];
@@ -365,7 +474,21 @@ test('DM1, DM3: a configuration that contradicts itself, or lets anything but th
     ['the service\'s key bound again elsewhere', (c) => {
       const key = egressOf(c).bindings.find((binding) => (binding['hosts'] as string[]).includes(HOST))!;
       egressOf(c).bindings.push({ ...key, hosts: ['api.anthropic.com.example'], roles: ['lead'] });
-    }, /is the decision service's key and is also bound to api\.anthropic\.com\.example/],
+    }, /is a decision service's key and is also bound to api\.anthropic\.com\.example/],
+    ['a hook that asks a service the configuration does not have', (c) => ((c['hooks'] as Editable[])[0]!['service'] = 'elsewhere'), /hook "destructive-command" asks the decision service "elsewhere", and decisions has no service of that name/],
+    ['two services of one name', (c) => {
+      const decisions = c['decisions'] as { services: Editable[] };
+      decisions.services.push({ ...decisions.services[0]!, model: 'jev-2.0.0' });
+    }, /decisions has two services named "jev"/],
+    // A role makes one request: two services at different endpoints are asked as two roles.
+    ['one role for two endpoints', (c) => {
+      const decisions = c['decisions'] as { services: Editable[] };
+      decisions.services.push({ ...decisions.services[0]!, name: 'other', baseUrl: 'https://decisions.test/other' });
+    }, /decisions service "other" is asked as role "decisions" at decisions\.test\/other\/v1\/systemone, and that role asks another service at decisions\.test\/v1\/systemone/],
+    ['the judge asks a service the configuration does not have', (c) => {
+      const judge = c['acceptanceJudge'] as Editable;
+      judge['decideFirst'] = { kind: 'On', service: 'elsewhere', passAtLeast: 0.9, failAtMost: 0.1, mode: { kind: 'Shadow' } };
+    }, /acceptanceJudge\.decideFirst asks the decision service "elsewhere"/],
   ];
   for (const [name, change, problem] of refusals) {
     await assert.rejects(open(tempDirectory('decision-config'), edited(change), scriptedProvider('anthropic', []).provider, standIn(() => ({ kind: 'Yes', probability: 0.5 })).fetch, ENVIRONMENT), problem, name);

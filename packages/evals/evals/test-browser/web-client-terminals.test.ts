@@ -4,7 +4,8 @@
 // two shells keep their own directories and variables; Up steps back through
 // a shell's commands; Ctrl+C stops a command the shell cannot hear; a shell is
 // renamed and closed; a reload shows each shell's history again; a shell runs
-// while the agent works, and nothing typed in it reaches the model. With
+// while the agent works, and nothing typed in it reaches the model; a shell
+// opened while the conversation moves is the one shown. With
 // "userShell" off, the panel says why.
 
 import assert from 'node:assert/strict';
@@ -259,6 +260,59 @@ test('D59: a shell runs while the agent works; Escape in the panel does not stop
     await page.waitForSelector('#app[data-running="false"]', { timeout: WAIT_MS });
     assert.equal(scripted.requests.length, 1);
     assert.doesNotMatch(JSON.stringify(scripted.requests), /SHELL-ONLY-7731/, 'the shell is the reader\'s, not the agent\'s');
+    assert.deepEqual(problems, []);
+  } finally {
+    await browser.close();
+    await served.close();
+  }
+});
+
+test('32.5: a shell opened while the conversation moves is the one shown, with the focus at its prompt', { timeout: 120_000 }, async () => {
+  const served = await serve('web-terminals-moving', scriptedProvider('anthropic', [reply(say('Moved on.'))]).provider);
+  const browser = await engine.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const problems: string[] = [];
+    page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
+
+    // The shells are read again only once the conversation has moved: the shell is open, and the page has not yet read it.
+    let opened = false;
+    let readHeld = (): void => {};
+    const held = new Promise<void>((resolve) => {
+      readHeld = resolve;
+    });
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.routeWebSocket(/\/v3\/channel$/, (socket) => {
+      const server = socket.connectToServer();
+      socket.onMessage((text) => {
+        const call = JSON.parse(String(text)) as { readonly kind: string; readonly request?: { readonly kind: string } };
+        if (call.kind === 'Terminal' && call.request?.kind === 'Open') opened = true;
+        else if (opened && call.kind === 'Terminal' && call.request?.kind === 'Log') {
+          readHeld();
+          void gate.then(() => server.send(text));
+          return;
+        }
+        server.send(text);
+      });
+      server.onMessage((text) => socket.send(text));
+    });
+    await openApp(page, served.base);
+
+    await page.fill('#input', 'Move on.');
+    await page.keyboard.press('Control+`');
+    await held;
+    // The focus is still in the composer: Enter sends, and the agent's answer is drawn while the read is held.
+    await page.keyboard.press('Enter');
+    await page.locator('#items .msg-agent', { hasText: 'Moved on.' }).waitFor({ timeout: WAIT_MS });
+    release();
+
+    await promptFocused(page);
+    assert.deepEqual(await tabNames(page), ['sh 1']);
+    assert.equal(await page.getAttribute('#shell-tab-1', 'aria-selected'), 'true');
+    assert.equal(await page.isVisible('#shell-panel'), true);
     assert.deepEqual(problems, []);
   } finally {
     await browser.close();

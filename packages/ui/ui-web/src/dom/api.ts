@@ -75,6 +75,10 @@ export interface ClientApi {
   readonly signals: (query: client.SignalQuery) => Promise<client.SignalList>;
   /** Where the signals are kept (31). */
   readonly signalSource: () => Promise<client.SignalSource>;
+  /** The session's decisions (27.7), as `/decisions` shows them. */
+  readonly decisions: () => Promise<client.DecisionsView>;
+  /** A change to them, made by the user. A refusal is thrown, with the reason. */
+  readonly changeDecisions: (change: client.DecisionChange) => Promise<client.DecisionsView>;
   /** A request of the user's terminals (32.5). A refusal is thrown, with the reason. */
   readonly terminal: (request: client.TerminalRequest) => Promise<client.TerminalAnswer>;
 }
@@ -201,6 +205,14 @@ export class Api implements ClientApi {
 
   signalSource(): Promise<client.SignalSource> {
     return this.read(`${PREFIX}signals/source`, client.signalSource);
+  }
+
+  decisions(): Promise<client.DecisionsView> {
+    return this.read(`${PREFIX}decisions`, client.decisionsView);
+  }
+
+  changeDecisions(change: client.DecisionChange): Promise<client.DecisionsView> {
+    return this.post(`${PREFIX}decisions`, client.decisionChange.encode(change), client.decisionsView);
   }
 
   terminal(request: client.TerminalRequest): Promise<client.TerminalAnswer> {

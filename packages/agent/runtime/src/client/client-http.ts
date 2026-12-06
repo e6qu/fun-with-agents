@@ -26,6 +26,8 @@
 //   GET  /v3/turns/<n>/diff                            one turn's diff, as `fwa turns <n>`
 //   POST /v3/turns/<n>/rewind                          rewinds to the start of turn n, as `fwa rewind`
 //   POST /v3/terminal                                  a request of the user's terminals (32.5); its answer
+//   GET  /v3/decisions                                 the session's decisions (27.7)
+//   POST /v3/decisions                                 a change to them, made by the user; the decisions with it made
 //
 // A message's trace may also come as a W3C `traceparent` header, as an
 // instrumented HTTP client sends it; the body's, when it has one, is used.
@@ -246,6 +248,16 @@ export async function clientHttpHandler(service: ClientService, token: string): 
       }
       case 'GET signals/source':
         return reply(client.signalSource, service.signalSource());
+      case 'GET decisions':
+        return reply(client.decisionsView, service.decisions());
+      case 'POST decisions': {
+        const text = await bodyText(request);
+        if (text === undefined) return refuse({ kind: 'BadRequest', detail: `the body must be UTF-8 text of at most ${MAX_BODY_BYTES} bytes` });
+        const parsed = parseJson(client.decisionChange, text);
+        if (!parsed.ok) return refuse({ kind: 'BadRequest', detail: `the body does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` });
+        const changed = service.changeDecisions(parsed.value);
+        return changed.ok ? reply(client.decisionsView, changed.value) : refuse(changed.error);
+      }
       case 'GET conversations/*/agent': {
         const info = service.agent(conversationId(segments[1]));
         return info.ok ? reply(client.agentInfo, info.value) : refuse(info.error);

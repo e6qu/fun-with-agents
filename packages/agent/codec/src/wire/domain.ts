@@ -16,6 +16,7 @@ import {
   EventSeq,
   HOOK_POINTS,
   HTTP_METHODS,
+  DecisionServiceName,
   HookName,
   HostName,
   LayerId,
@@ -80,7 +81,13 @@ import type {
   Continuation,
   Counters,
   DecisionFailure,
+  DecideFirst,
+  DecisionHookEffect,
+  DecisionHookSpec,
   DecisionMode,
+  DecisionSettings,
+  HookFilter,
+  Scope,
   DecisionOutcome,
   DecisionRecord,
   DecisionReport,
@@ -208,6 +215,7 @@ export const toolPattern = brandedText(ToolPattern);
 export const toolSource = brandedText(ToolSource);
 export const roleName = brandedText(RoleName);
 export const hookName = brandedText(HookName);
+export const decisionServiceName = brandedText(DecisionServiceName);
 export const secretId = brandedText(SecretId);
 export const modelName = brandedText(ModelName);
 export const sha256 = brandedText(Sha256);
@@ -837,6 +845,7 @@ const decisionOutcome: Codec<DecisionOutcome> = tagged<DecisionOutcome, 'kind'>(
 
 export const decisionRecord: Codec<DecisionRecord> = fields<DecisionRecord>({
   use: decisionUse,
+  service: decisionServiceName,
   mode: decisionMode,
   thresholds: yesNoThresholds,
   outcome: decisionOutcome,
@@ -844,6 +853,38 @@ export const decisionRecord: Codec<DecisionRecord> = fields<DecisionRecord>({
   cost: microUsd,
   elapsedMs: integer,
 });
+
+function scope<T>(item: Codec<T>): Codec<Scope<T>> {
+  return tagged<Scope<T>, 'kind'>('kind', { Any: {}, Only: { values: nonEmptyList(item) } });
+}
+
+/** Which calls a hook is asked about (26.4). */
+export const hookFilter: Codec<HookFilter> = fields<HookFilter>({
+  tools: scope(toolPattern),
+  roles: scope(roleName),
+  hosts: scope(hostName),
+});
+
+export const decisionHookEffect: Codec<DecisionHookEffect> = tagged<DecisionHookEffect, 'kind'>('kind', { Deny: { reason: string }, AddContext: { text: string } });
+
+/** A decision hook whole (27.4), as the configuration states one or the user writes one in a session (27.7). */
+export const decisionHookSpec: Codec<DecisionHookSpec> = fields<DecisionHookSpec>({
+  name: hookName,
+  points: nonEmptyList(hookPoint),
+  filter: hookFilter,
+  question: fields({ instructions: string, yes: string, no: string }),
+  service: decisionServiceName,
+  onYes: decisionHookEffect,
+  thresholds: yesNoThresholds,
+  mode: decisionMode,
+});
+
+export const decideFirst: Codec<DecideFirst> = tagged<DecideFirst, 'kind'>('kind', {
+  Off: {},
+  On: { service: decisionServiceName, passAtLeast: probability, failAtMost: probability, mode: decisionMode },
+});
+
+export const decisionSettings: Codec<DecisionSettings> = fields<DecisionSettings>({ off: list(hookName), hooks: list(decisionHookSpec), judge: optional(decideFirst) });
 
 const decisionReport: Codec<DecisionReport> = tagged<DecisionReport, 'kind'>('kind', {
   NoDecision: {},
@@ -1011,6 +1052,7 @@ export const agentMessage: Codec<AgentMessage> = tagged<AgentMessage, 'kind'>('k
   StopRequested: { at: millis },
   CancelRequested: { at: millis, by: actorId },
   ModelChanged: { at: millis, model: modelRef },
+  DecisionSettingsChanged: { at: millis, settings: decisionSettings },
   SandboxNotice: { at: millis, text: string },
   WorkspaceMoved: { at: millis, move: workspaceMove },
   DeletionRequested: { at: millis },
@@ -1127,6 +1169,7 @@ const messageKind = oneOf([
   'StopRequested',
   'CancelRequested',
   'ModelChanged',
+  'DecisionSettingsChanged',
   'DeletionRequested',
   'SandboxNotice',
   'WorkspaceMoved',
@@ -1279,6 +1322,7 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   snapshotTurn: integer,
   turnSnapshotAt: optional(millis),
   skills: skillScope,
+  decisionSettings,
 });
 
 const base = { seq: eventSeq, at: millis };
@@ -1291,6 +1335,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
   assistant_message: { ...base, effect: effectId, message: assistantMessage },
   judge_message: { ...base, effect: effectId, message: assistantMessage },
   decision: { ...base, effect: effectId, record: decisionRecord },
+  decision_settings: { ...base, settings: decisionSettings },
   hook_call: { ...base, effect: effectId, hook: hookRef, rest: list(hookRef), site: gateSite, event: hookEvent },
   hook_verdict: { ...base, effect: effectId, hook: hookRef, answer: hookAnswer },
   tool_call: { ...base, effect: effectId, ref: callRef, invocation: toolInvocation },
@@ -1329,7 +1374,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
 });
 
 /** The version of the event wire shape (X16). Older logs load through `EVENT_UPGRADES`. */
-export const EVENT_SCHEMA_VERSION = 7;
+export const EVENT_SCHEMA_VERSION = 8;
 
 /**
  * Version 2 adds `skills` to the agent state a checkpoint holds (30.2). A
@@ -1409,6 +1454,36 @@ function addTurnSnapshotAt(text: string): string {
   return JSON.stringify({ ...event, state: { ...state, turnSnapshotAt: null } });
 }
 
+/** The name a decision record of version 7 or earlier is given: such a log was written with one decision service, which had none. */
+export const UNNAMED_DECISION_SERVICE = 'decisions';
+
+/** `value` with the service named in every decision record in it that names none. */
+function withDecisionService(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withDecisionService);
+  if (typeof value !== 'object' || value === null) return value;
+  const out: { [key: string]: unknown } = {};
+  for (const [key, item] of Object.entries(value)) out[key] = withDecisionService(item);
+  if ('use' in out && 'outcome' in out && 'thresholds' in out && 'usage' in out && 'elapsedMs' in out && !('service' in out)) out['service'] = UNNAMED_DECISION_SERVICE;
+  return out;
+}
+
+/**
+ * Version 8 names, in each decision record, the decision service that was
+ * asked (27.2), since a configuration may have several. A record logged before
+ * then was asked of the only one, which had no name, and is given
+ * `UNNAMED_DECISION_SERVICE`. It also gives the agent's state the decision
+ * settings the user changed in the session (27.7): a checkpoint written
+ * before then held none, and the session's decisions were the configuration's.
+ */
+function addDecisionService(text: string): string {
+  const named = text.includes('"elapsedMs"') ? JSON.stringify(withDecisionService(JSON.parse(text))) : text;
+  const event: unknown = JSON.parse(named);
+  if (typeof event !== 'object' || event === null || !('kind' in event) || event.kind !== 'checkpoint' || !('state' in event)) return named;
+  const state = event.state;
+  if (typeof state !== 'object' || state === null || 'decisionSettings' in state) return named;
+  return JSON.stringify({ ...event, state: { ...state, decisionSettings: { off: [], hooks: [], judge: null } } });
+}
+
 /**
  * Pure upgrade functions, one per past version: each turns the JSON text of an
  * event at version N into the text at version N + 1.
@@ -1420,6 +1495,7 @@ export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [
   addImagesAndReads,
   addTurnSnapshotAt,
   addProtectedZones,
+  addDecisionService,
 ];
 
 /**
@@ -1428,14 +1504,14 @@ export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [
  * program's access, a write, a move and a removal their read-only zones; the
  * other steps leave an effect as it is.
  */
-export const EFFECT_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addWriteGuards, unchanged, addProtectedZones];
+export const EFFECT_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addWriteGuards, unchanged, addProtectedZones, unchanged];
 
 /**
- * The same for agent messages, which share the version number. Only version 5
- * changed one (a user message carries images); the other steps leave them as
- * they are.
+ * The same for agent messages, which share the version number. Version 5
+ * changed one (a user message carries images), and version 8 the decision
+ * record an answer carries; the other steps leave them as they are.
  */
-export const MESSAGE_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addMessageImages, unchanged, unchanged];
+export const MESSAGE_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addMessageImages, unchanged, unchanged, addDecisionService];
 
 function unchanged(text: string): string {
   return text;

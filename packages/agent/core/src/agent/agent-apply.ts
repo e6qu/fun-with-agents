@@ -76,6 +76,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     snapshotTurn: 0,
     turnSnapshotAt: none,
     skills: UNSCOPED,
+    decisionSettings: parameters.decisionSettings,
   };
 }
 
@@ -525,6 +526,9 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
 
     case 'compaction':
       return { ...next, contextTokens: 0 };
+
+    case 'decision_settings':
+      return { ...next, decisionSettings: event.settings };
 
     case 'epoch_start':
       return {

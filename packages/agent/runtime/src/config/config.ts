@@ -4,13 +4,14 @@
 // part of it and are out of the agent's reach: nothing in the core's closed
 // sets of messages, effects or tools carries a change to them (L3).
 
-import { IMAGE_MEDIA_TYPES, WorkspacePath, err, instructionFilePaths, isInstructionFileName, none, ok, patternProblem, some } from '@fwa/core';
+import { Count, IMAGE_MEDIA_TYPES, WorkspacePath, err, instructionFilePaths, isInstructionFileName, none, ok, patternProblem, some } from '@fwa/core';
 import type {
   InstructionFiles,
   PromptTemplates,
   AgentParameters,
   CompactionSettings,
-  Count,
+  DecideFirst,
+  DecisionSettings,
   EffectDeadlines,
   EgressBudget,
   EgressParameters,
@@ -63,17 +64,17 @@ import { fields, integer, list, nonEmptyList, oneOf, parseJson, refine, string, 
 import type { Codec, FieldCodecs, ParseError } from '@fwa/codec';
 import { checkEgressParameters, checkOutputLimits, describeDenial, describeOutputLimitProblem, describeParameterProblem, parseHttpsUrl, pathAllowed, pathWithinPrefix } from '@fwa/egress';
 import type { MissingOutputLimit, RoleOutputLimits } from '@fwa/egress';
-import { checkDecisions, decideFirstCodec, decisionsCodec, hookConfigCodec } from './decisions-config.ts';
-import type { DecideFirst, DecisionsConfig, HookConfig } from './decisions-config.ts';
+import { checkDecisions, decideFirstCodec, decisionsCodec, hookConfigCodec, longestDecisionMs } from './decisions-config.ts';
+import type { DecisionsConfig, HookConfig } from './decisions-config.ts';
 import { observabilityConfig } from './observability-config.ts';
 import type { ObservabilitySettings } from './observability-config.ts';
 
-export type { DecideFirst, DecisionHookConfig, DecisionService, DecisionsConfig, HookConfig, ProgramHookConfig } from './decisions-config.ts';
+export type { DecisionHookConfig, DecisionService, DecisionsConfig, HookConfig, ProgramHookConfig } from './decisions-config.ts';
 import { NO_HOOKS_FILE, checkCommandHook, hooksFileSetting, withHooksFile } from './hooks-config.ts';
 import type { HooksFileReader, HooksFileSetting } from './hooks-config.ts';
 export { NO_HOOKS_FILE, hooksFromFile } from './hooks-config.ts';
 export type { CommandHookConfig, CommandTimeout, HooksFileReader, HooksFileSetting } from './hooks-config.ts';
-export { SYSTEM_ONE_PATH, decideFirstThresholds, decisionEndpoint } from './decisions-config.ts';
+export { SYSTEM_ONE_PATH, checkDecisionHook, decideFirstThresholds, decisionEndpoint, decisionService, longestDecisionMs } from './decisions-config.ts';
 export type { ComponentLevels, ObservabilityConfig, ObservabilitySettings, Switch } from './observability-config.ts';
 
 export interface SecretSource {
@@ -489,13 +490,7 @@ function scope<T>(item: Codec<T>): Codec<Scope<T>> {
   return tagged<Scope<T>, 'kind'>('kind', { Any: {}, Only: { values: nonEmptyList(item) } });
 }
 
-const hookFilter: Codec<HookFilter> = fields<HookFilter>({
-  tools: scope(wire.toolPattern),
-  roles: scope(wire.roleName),
-  hosts: scope(wire.hostName),
-});
-
-const hookConfig: Codec<HookConfig> = hookConfigCodec(hookFilter);
+const hookConfig: Codec<HookConfig> = hookConfigCodec(wire.hookFilter);
 
 const pathRule: Codec<PathRule> = fields<PathRule>({ prefix: wire.workspacePath, access: oneOf(['Read', 'ReadWrite']) });
 
@@ -1335,6 +1330,13 @@ export interface AgentPlacement {
   readonly task: Task;
   readonly role: RoleDefinition;
   readonly layer: LayerId;
+  /** The session's decision settings when the agent was made (27.7). */
+  readonly decisionSettings: DecisionSettings;
+}
+
+function countOf(value: number): Count {
+  if (Count.is(value)) return value;
+  throw new Error(`not a count: ${value}`);
 }
 
 /** The part of the configuration one agent's core is given, as data (25.2). */
@@ -1358,10 +1360,9 @@ export function agentParameters(config: Config, manifest: readonly ToolDescripto
     tools: manifest,
     sources: config.sources,
     hooks: hookDefinitions(config),
-    decisions:
-      config.decisions.kind === 'On'
-        ? { kind: 'On', deadlineMs: config.decisions.service.deadlineMs, judgeFirst: config.acceptanceJudge.decideFirst.kind === 'On' }
-        : { kind: 'Off' },
+    decisionSettings: placement.decisionSettings,
+    // An effect that may ask a decision is given the longest a decision of any service may take beyond its own deadline.
+    decisions: config.decisions.kind === 'On' ? { kind: 'On', deadlineMs: countOf(longestDecisionMs(config.decisions)) } : { kind: 'Off' },
     bounds: config.bounds,
     loops: config.loops,
     deadlines: config.deadlines,

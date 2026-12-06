@@ -411,8 +411,8 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
     traces,
     workspace: opened.workspace,
     hooks,
-    // 27.2: the decision service is asked through the same proxy as everything else, as its own role.
-    decisions: config.decisions.kind === 'On' ? some(systemOneDecisions(egress, config.decisions.service)) : none,
+    // 27.2: each decision service is asked through the same proxy as everything else, as its own role.
+    decisions: new Map(config.decisions.kind === 'On' ? config.decisions.services.map((service) => [service.name, systemOneDecisions(egress, service)] as const) : []),
     egress,
     providers: options.providers,
     tools,

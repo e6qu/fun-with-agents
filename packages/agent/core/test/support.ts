@@ -1,6 +1,7 @@
 // Builders for core tests. No host, no mocks: values in, values out (design 13).
 
 import {
+  CONFIGURED_DECISIONS,
   ActorId,
   CallId,
   Count,
@@ -122,6 +123,7 @@ export function parameters(overrides: Partial<AgentParameters> = {}): AgentParam
     tools: TOOLS,
     sources: [{ source, style: 'Direct' }],
     hooks: [],
+    decisionSettings: CONFIGURED_DECISIONS,
     decisions: { kind: 'Off' },
     bounds: {
       modelTurnsPerUserTurn: count(50),

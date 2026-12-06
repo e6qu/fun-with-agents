@@ -4,6 +4,8 @@ export { observabilityConfig } from './config/observability-config.ts';
 export * from './config/policy-report.ts';
 export * from './decisions/systemone.ts';
 export * from './decisions/ask.ts';
+export { wireRequest, wireResponse } from './decisions/wire.ts';
+export type { WireRequest, WireResponse } from './decisions/wire.ts';
 export * from './session/session.ts';
 export * from './session/usage.ts';
 export * from './session/actor-spec.ts';

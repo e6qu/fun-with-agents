@@ -25,7 +25,7 @@ const BAR: readonly { readonly id: 'chat' | 'changes' | 'terminal'; readonly lab
   { id: 'terminal', label: 'Terminal', icon: 'terminal' },
 ];
 
-const VIEW_ICONS: { readonly [view in CentreViewName]: IconName } = { Graph: 'graph', Logs: 'logs', Traces: 'pulse', Metrics: 'bars' };
+const VIEW_ICONS: { readonly [view in CentreViewName]: IconName } = { Graph: 'graph', Logs: 'logs', Traces: 'pulse', Metrics: 'bars', Decisions: 'gauge' };
 
 function sheet(title: string, id: string, body: HTMLElement): HTMLDialogElement {
   const titleId = `${id}-title`;

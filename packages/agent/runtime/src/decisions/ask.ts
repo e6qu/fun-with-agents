@@ -1,4 +1,4 @@
-// Asking one yes/no question of the decision service and writing down what
+// Asking one yes/no question of a decision service and writing down what
 // came of it (27.3). This is the shell's part: the request, the bounded
 // repeats after a 429 or a 529, the time limit and the record. What the
 // answer means is the core's (`outcomeOf`, `decisionHookAnswer`, `judgeStep`).
@@ -50,6 +50,7 @@ export async function askYesNo(deps: AskDeps, ask: YesNoAsk, context: DecisionCa
   const { decisions, timers, service } = deps;
   const record = (outcome: DecisionOutcome, usage: DecisionUsage, elapsedMs: number): DecisionRecord => ({
     use: ask.use,
+    service: service.name,
     mode: ask.mode,
     thresholds: ask.thresholds,
     outcome,

@@ -69,6 +69,14 @@ node packages/evals/evals/protected/harness/cli-node.ts run \
 ... cli-node.ts compare --config <file> --baseline <file> --candidate <file> --target <metric>
 ```
 
+Arms that change decisions (`decisions-off`, `decisions-shadow`,
+`decisions-act`, DESIGN 27.6) need a configuration with a decision service,
+such as `examples/config.decisions.json`; under any other they are not run,
+and the run says so. A live run's decision requests go through the relay as the
+service's own role with its key (`FWA_DECISIONS_KEY` in the example); a
+scripted run's are answered by a stand-in at its relay. `report` gives each
+arm's decision requests and their cost, and the judge's fitted thresholds.
+
 `compare` applies the acceptance rule of 17.3 and exits with 0 when the
 candidate is accepted and 2 when it is rejected. The metrics are `SolveRate`,
 `CostPerSolved`, `TokensPerSolved` and `WallMsPerSolved`.

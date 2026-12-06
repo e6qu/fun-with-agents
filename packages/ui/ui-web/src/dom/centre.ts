@@ -14,6 +14,7 @@ import { parseUnified } from '../pure/unified.ts';
 import type { LazyView, ViewContext } from './views/context.ts';
 import { conversationName, message, need } from './views/context.ts';
 import { GraphTab } from './views/graph.ts';
+import { DecisionsTab } from './views/decisions.ts';
 import type { SignalsKind, SignalsView } from './views/signals.ts';
 
 export interface CentreHooks {
@@ -30,7 +31,7 @@ interface OpenTab {
   view: LazyView | undefined;
 }
 
-const ICONS: { readonly [kind in Centre['kind']]: IconName } = { Chat: 'chat', Diff: 'diff', File: 'file', Graph: 'graph', Logs: 'logs', Traces: 'pulse', Metrics: 'bars' };
+const ICONS: { readonly [kind in Centre['kind']]: IconName } = { Chat: 'chat', Diff: 'diff', File: 'file', Graph: 'graph', Logs: 'logs', Traces: 'pulse', Metrics: 'bars', Decisions: 'gauge' };
 
 /** A turn's diff is a diff tab whose path is "turn N". */
 export function turnOfPath(path: string): number | undefined {
@@ -197,6 +198,9 @@ export class CentreTabs {
         break;
       case 'Graph':
         tab.view = new GraphTab(this.context, tab.panel);
+        break;
+      case 'Decisions':
+        tab.view = new DecisionsTab(this.context, tab.panel);
         break;
       default: {
         const kind: SignalsKind = centre.kind;

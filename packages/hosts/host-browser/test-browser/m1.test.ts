@@ -145,8 +145,14 @@ test('M1 on the browser, K2: the page is reloaded in the middle of a tool call, 
   const told = await toolResults(page, 0);
   assert.equal(told[0], 'Ok: added /workspace/before-reload.txt');
   assert.match(told[1] ?? '', failedOnReload ? /request failed/ : /outcome unknown/);
-  assert.equal((await toolResults(page, 1))[2], 'Ok: one', 'what was written before the reload is there after it');
   await page.locator('#items .msg-agent', { hasText: 'Recovered after the reload.' }).waitFor({ timeout: 30_000 });
+  // What was written before the reload is read by the Worker that runs now. Not from r3: in WebKit the old Worker
+  // can go on, past the failed call, to ask the model again and read the file itself before it is gone.
+  const first = await requestCount();
+  await send(page, JSON.stringify([reply(call('r4', 'read_file', { path: 'before-reload.txt' })), reply(say('Read after the reload.'))]));
+  await page.locator('#items .msg-agent', { hasText: 'Read after the reload.' }).waitFor({ timeout: 30_000 });
+  assert.deepEqual(stops(await settled(page, 5)).slice(4), ['Completed']);
+  assert.equal((await toolResults(page, first + 1)).at(-1), 'Ok: one', 'what was written before the reload is there after it');
 });
 
 test("M1 on the browser, K1, A4: the agent's Worker fails in the middle of a tool call; the page starts it again, the session resumes, and the views asked before it was open are answered", { timeout: 240_000 }, async () => {
@@ -178,8 +184,8 @@ test("M1 on the browser, K1, A4: the agent's Worker fails in the middle of a too
   });
   await gone;
 
-  const log = await settled(page, 5);
-  assert.deepEqual(stops(log).slice(4), ['Completed']);
+  const log = await settled(page, 6);
+  assert.deepEqual(stops(log).slice(5), ['Completed']);
   assert.match((await toolResults(page, 0))[1] ?? '', /outcome unknown/);
   assert.equal((await toolResults(page, 1))[2], 'Ok: two');
   // The page that was open all along shows the rest of the conversation: its views followed again by themselves (A4).
@@ -203,13 +209,13 @@ test('7.3 on the browser: a second tab does not get the session, says why, and t
   // A failed open must leave the files alone: the first tab's session is whole, and goes on.
   const first = await requestCount();
   await send(page, JSON.stringify([reply(call('z1', 'read_file', { path: 'before-failure.txt' }), call('z2', 'read_file', { path: 'notes.txt' })), reply(say('Still here.'))]));
-  const log = await settled(page, 6);
-  assert.deepEqual(stops(log).slice(5), ['Completed']);
+  const log = await settled(page, 7);
+  assert.deepEqual(stops(log).slice(6), ['Completed']);
   assert.deepEqual(await toolResults(page, first + 1), ['Ok: two', 'Ok: hello world']);
   // And after a reload, which opens the files anew, everything written since the start is there.
   await page.reload();
   await shown(page, host.console);
-  assert.equal(stops(await settled(page, 6)).length, 6);
+  assert.equal(stops(await settled(page, 7)).length, 7);
 });
 
 // Last, since it leaves the page with no agent.

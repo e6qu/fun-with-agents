@@ -4,7 +4,10 @@
     {
       "arms": [
         "with-facts",
-        "baseline"
+        "baseline",
+        "decisions-off",
+        "decisions-shadow",
+        "decisions-act"
       ],
       "script": {
         "kind": "Single",

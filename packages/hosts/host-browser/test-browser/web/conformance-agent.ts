@@ -96,7 +96,7 @@ function onQuickJs(suite: readonly ConformanceCase[]): readonly ConformanceCase[
 const decisionsConfig = parseSessionConfig(
   exampleConfig({
     ...DEFAULT_EXAMPLE,
-    decisions: { kind: 'On', ...HOSTED_DECISION_SERVICE, baseUrl: 'https://decisions.conformance.test', hooks: exampleDecisionHooks({ kind: 'Shadow' }, ['read_file']), decideFirst: { kind: 'Off' } },
+    decisions: { kind: 'On', services: [{ ...HOSTED_DECISION_SERVICE, baseUrl: 'https://decisions.conformance.test' }], hooks: exampleDecisionHooks({ kind: 'Shadow' }, ['read_file']), decideFirst: { kind: 'Off' } },
   }),
 );
 const decisionKeys = { FWA_DECISIONS_KEY: 'sk-decisions-conformance-5d1e', ANTHROPIC_API_KEY: 'sk-ant-conformance-77aa' };
@@ -144,7 +144,8 @@ register(
       transport: fetchTransport(service),
       initialUsage: { session: ZERO_USAGE, perRole: [] },
     });
-    return { decisions: systemOneDecisions(egress, decisionsConfig.decisions.service), model: decisionsConfig.decisions.service.model };
+    const [configured] = decisionsConfig.decisions.services;
+    return { decisions: systemOneDecisions(egress, configured), model: configured.model };
   }),
 );
 // The vendors' SDKs as the shipped entry gives them (`agent-main.ts`), in this Worker.

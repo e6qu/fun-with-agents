@@ -52,7 +52,12 @@ export function exampleFiles(): readonly ExampleFile[] {
       exampleConfig({
         ...shipped,
         extraHooks: EXAMPLE_HOOKS,
-        decisions: { kind: 'On', ...HOSTED_DECISION_SERVICE, hooks: exampleDecisionHooks(shadow, ['web_fetch', 'git_fetch']), decideFirst: { kind: 'On', passAtLeast: 0.9, failAtMost: 0.1, mode: shadow } },
+        decisions: {
+          kind: 'On',
+          services: [HOSTED_DECISION_SERVICE],
+          hooks: exampleDecisionHooks(shadow, ['web_fetch', 'git_fetch']),
+          decideFirst: { kind: 'On', service: HOSTED_DECISION_SERVICE.name, passAtLeast: 0.9, failAtMost: 0.1, mode: shadow },
+        },
       }),
     ],
     ['config.browser-relay.json', exampleConfig(browserRelay)],

@@ -17,7 +17,8 @@ import { EffectId, TokenCount, err, ok } from '@fwa/core';
 import type { ModelPricing, ModelUsage } from '@fwa/core';
 import { EDGE_ROUTES, EgressDeniedError, UsageMeter, ZERO_USAGE, attachedHeaderNames, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import type { EdgeProvider, EdgeTokens, EgressProxy } from '@fwa/egress';
-import type { Config } from '@fwa/runtime';
+import type { Config, DecisionsConfig } from '@fwa/runtime';
+import { decisionBound, decisionServiceAt, decisionUsageIn } from './decision-relay.ts';
 import type { ModelProvider } from '@fwa/ports';
 import { RELAY_METHOD, RELAY_TARGET, RELAY_TOKEN } from '../../src/drivers/driver-request.ts';
 import type { Judge } from './grade-session.ts';
@@ -58,7 +59,7 @@ export interface Relay {
   readonly token: string;
   /** How many requests the relay was asked to make, counted here and not by the agent. */
   readonly requests: () => number;
-  /** What the model calls it relayed used. Final once `close` has resolved: a call still open then is settled first. */
+  /** What the model calls and the decision requests it relayed used. Final once `close` has resolved: a call still open then is settled first. */
   readonly measured: () => Measured;
   readonly close: () => Promise<void>;
 }
@@ -135,7 +136,7 @@ async function body(incoming: IncomingMessage): Promise<Uint8Array> {
  * root role's rules do not allow is refused here whatever the agent's own
  * proxy decided.
  */
-export async function startRelay(config: Config, access: LiveAccess): Promise<Relay> {
+export async function startRelay(config: Config, access: LiveAccess, decisions: DecisionsConfig): Promise<Relay> {
   const proxy = proxyFor(config, access);
   const token = randomUUID();
   let requests = 0;
@@ -171,6 +172,28 @@ export async function startRelay(config: Config, access: LiveAccess): Promise<Re
     }
     const sent = await body(incoming);
     const method = header(RELAY_METHOD);
+    // 27.2: a decision request is made as the service's own tool-less role, the only one its rules let reach it, and counted apart.
+    const service = decisionServiceAt(decisions, method, header(RELAY_TARGET));
+    if (service !== undefined) {
+      const asked = proxy.fetchFor(service.role, { kind: 'Decision', effect: call }, () => undefined);
+      let answer: Response;
+      try {
+        answer = await asked(header(RELAY_TARGET), { method, headers, body: sent, redirect: 'manual', signal: ended.signal });
+      } catch (cause) {
+        if (!(cause instanceof EgressDeniedError)) used.addDecision(decisionBound(sent), service.pricing);
+        outgoing.writeHead(cause instanceof EgressDeniedError ? 403 : 502).end(cause instanceof Error ? cause.message : 'the request failed');
+        return;
+      }
+      // An answer is a few hundred bytes: read whole, then counted, then handed on.
+      const text = await answer.text();
+      if (answer.status >= 200 && answer.status < 300) used.addDecision(decisionUsageIn(text) ?? decisionBound(sent), service.pricing);
+      const kept: [string, string][] = [];
+      answer.headers.forEach((value, name) => {
+        if (!HOP_HEADERS.includes(name)) kept.push([name, value]);
+      });
+      outgoing.writeHead(answer.status, kept).end(text);
+      return;
+    }
     const metering = meteringOf(config, header(RELAY_TARGET), sent);
     if (metering.kind === 'Refused') {
       outgoing.writeHead(403).end(metering.reason);

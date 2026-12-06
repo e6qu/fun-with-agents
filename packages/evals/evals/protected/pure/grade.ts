@@ -2,9 +2,9 @@
 // and whether each grader passed, given what the harness observed for it. The
 // harness gathers; nothing here reads a file, runs a program or asks a model.
 
-import { Count, MicroUsd, Millis, TokenCount, isNonEmpty, parseVerdict, usageCost, usageTotal } from '@fwa/core';
+import { Count, MicroUsd, Millis, TokenCount, decisionsReport, isNonEmpty, parseVerdict, sumAgreement, usageCost, usageTotal } from '@fwa/core';
 import type { ActorId, AgentEvent, ModelPricing, ModelUsage } from '@fwa/core';
-import type { FailureReason, Grader, GraderResult, LogPredicate, Measure, Observation, Outcome, RunMeasures } from './types.ts';
+import type { FailureReason, Grader, GraderResult, LogPredicate, Measure, Observation, Outcome, RunDecisions, RunMeasures } from './types.ts';
 
 /** One agent's whole log, with the prices of the models it used. */
 export interface AgentLog {
@@ -96,7 +96,31 @@ export function measureRun(logs: readonly AgentLog[]): RunMeasures {
       }
     }
   }
-  return { usage, spend: microUsd(spend), modelTurns: count(modelTurns), toolCalls: count(toolCalls), wallMs: millis(wallMs), boundsReached: bounds, stop };
+  return { usage, spend: microUsd(spend), modelTurns: count(modelTurns), toolCalls: count(toolCalls), wallMs: millis(wallMs), boundsReached: bounds, stop, decisions: loggedDecisions(logs) };
+}
+
+/** A run that asked for no decision. */
+export const NO_DECISIONS: RunDecisions = {
+  calls: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  spend: microUsd(0),
+  counts: { asked: 0, decidedYes: 0, decidedNo: 0, undecided: 0, tooLarge: 0, unavailable: 0, inputTokens: 0, outputTokens: 0, cost: 0 },
+  judge: [],
+};
+
+/**
+ * What the logs say of a run's decisions (27.6), over every agent: the counts,
+ * and how shadow answers agreed with the judge model. The calls and what they
+ * cost are the relay's to count, and are left at nothing here.
+ */
+export function loggedDecisions(logs: readonly AgentLog[]): RunDecisions {
+  const report = decisionsReport(logs.flatMap((log) => log.events));
+  return {
+    ...NO_DECISIONS,
+    counts: report.total,
+    judge: report.judgeShadow.map((shadow) => ({ service: shadow.service, compared: shadow.compared, rows: sumAgreement([...shadow.configured, ...shadow.grid]) })),
+  };
 }
 
 function measured(measures: RunMeasures, measure: Measure): number {

@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join, relative, resolve, sep } from 'node:path';
-import { isNonEmpty } from '@fwa/core';
+import { isNonEmpty, none, some } from '@fwa/core';
 import type { Count, MicroUsd, NonEmptyArray } from '@fwa/core';
 import type { RuntimeHost } from '@fwa/host-node';
 import type { Config } from '@fwa/runtime';
@@ -17,7 +17,7 @@ import type { ModelProvider } from '@fwa/ports';
 import { driverRequest } from '../../src/drivers/driver-request.ts';
 import type { DriverProvider } from '../../src/drivers/driver-request.ts';
 import { scriptedProvider } from '../../src/scripted/scripted.ts';
-import { NO_USAGE, applyConfigChanges, count, decideOutcome, measureRun, microUsd, millis, narrowBounds, startingFileText } from '../pure/index.ts';
+import { NO_DECISIONS, NO_USAGE, applyConfigChanges, count, decideOutcome, measureRun, microUsd, millis, narrowBounds, startingFileText } from '../pure/index.ts';
 import type { Arm, FailureReason, Layer, Outcome, ResultRecord, RunMeasures, TaskSet } from '../pure/index.ts';
 import { gradeSession, readLogs } from './grade-session.ts';
 import type { Graded, Judge } from './grade-session.ts';
@@ -219,7 +219,7 @@ function runDriver(started: { readonly command: string; readonly args: readonly 
   });
 }
 
-const ZERO_MEASURES: RunMeasures = { usage: NO_USAGE, spend: microUsd(0), modelTurns: count(0), toolCalls: count(0), wallMs: millis(0), boundsReached: [], stop: 'NotStopped' };
+const ZERO_MEASURES: RunMeasures = { usage: NO_USAGE, spend: microUsd(0), modelTurns: count(0), toolCalls: count(0), wallMs: millis(0), boundsReached: [], stop: 'NotStopped', decisions: NO_DECISIONS };
 
 const scriptedJudge = (verdict: string, run: string): Judge => {
   const providers: readonly ModelProvider[] = [scriptedProvider('anthropic', [], [], () => verdict).provider, scriptedProvider('openai', [], [], () => verdict).provider];
@@ -241,7 +241,7 @@ async function runSessionTask(options: EvaluationOptions, config: Config, task: 
   const armed = must(applyConfigChanges(options.configText, [...arm.changes, ...statement.config]), `arm "${arm.name}" on task "${statement.id}"`);
   const configText = must(narrowBounds(armed, statement.limits, remaining), `task "${statement.id}"`);
   // Refuse a changed configuration here, by name, and not as a failed run of the agent.
-  parsedConfig(configText);
+  const runConfig = parsedConfig(configText);
   // The label repeats in every evaluation, and on both sides of a proposal: what names this run's judge must not.
   const judged = `${label}.${randomUUID()}`;
 
@@ -252,11 +252,11 @@ async function runSessionTask(options: EvaluationOptions, config: Config, task: 
   if (options.provider.kind === 'Scripted') {
     const found = referenceFor(options.suite, statement.id, arm.name);
     if (found === undefined) throw new Error(`there is no scripted reference run of task "${statement.id}" under arm "${arm.name}"`);
-    relay = await startScriptedRelay(config, found.script);
-    provider = { kind: 'Scripted', relay: relay.url, token: relay.token };
+    relay = await startScriptedRelay(config, found.script, runConfig.decisions);
+    provider = { kind: 'Scripted', relay: relay.url, token: relay.token, secretVariables: config.secrets.names.map((entry) => entry.variable) };
     judge = scriptedJudge(found.judge, judged);
   } else {
-    relay = await startRelay(config, options.provider.access);
+    relay = await startRelay(config, options.provider.access, runConfig.decisions);
     provider = { kind: 'Live', relay: relay.url, token: relay.token, secretVariables: config.secrets.names.map((entry) => entry.variable) };
     judge = liveJudge(config, options.provider.access, judged);
   }
@@ -327,6 +327,9 @@ export async function runEvaluation(options: EvaluationOptions): Promise<Evaluat
     if (found === undefined) throw new Error(`there is no arm "${name}"`);
     return found;
   });
+  // An arm that changes what the configuration does not have would run the configuration as it is under another name.
+  const lacking = arms.filter((arm) => arm.requires.kind === 'Some' && config.decisions.kind === 'Off');
+  for (const arm of lacking) options.progress(`arm "${arm.name}" is not run: the configuration names no decision service`);
   // Every run is a fresh session: a directory that already holds something could hand a run an old session's log.
   if (existsSync(options.workDirectory) && readdirSync(options.workDirectory).length > 0) throw new Error(`the work directory ${options.workDirectory} is not empty: every evaluation starts in an empty one`);
   // The work directory is written freely and the result log is only ever added to: keeping one out of the other keeps that true.
@@ -371,11 +374,14 @@ export async function runEvaluation(options: EvaluationOptions): Promise<Evaluat
       modelTurns: result.measures.modelTurns,
       toolCalls: result.measures.toolCalls,
       boundsReached: result.measures.boundsReached,
+      // A run that asked for no decision and sent none records none.
+      decisions: result.measures.decisions.calls === 0 && result.measures.decisions.counts.asked === 0 ? none : some(result.measures.decisions),
       at: millis(options.now()),
     };
     appendResult(options.resultsFile, made);
     records.push(made);
-    spent += made.spend + made.graderSpend;
+    // A decision request is paid for as a model call is: it counts against the budget.
+    spent += made.spend + made.graderSpend + (made.decisions.kind === 'Some' ? made.decisions.value.spend : 0);
     // What is printed may be read by anyone who can read a job's output. Why a held-out run failed is in the result log only (X12).
     const reasons = made.outcome.kind === 'Solved' ? [] : made.outcome.reasons.map((reason: FailureReason) => (reason.kind === 'GraderFailed' ? `${reason.grader} (${reason.detail})` : reason.detail));
     const why = made.outcome.kind === 'Solved' ? '' : set === 'held-out' ? `: ${reasons.length} reason(s), in the result log` : `: ${reasons.join('; ')}`;
@@ -386,7 +392,7 @@ export async function runEvaluation(options: EvaluationOptions): Promise<Evaluat
   for (const task of options.suite.tasks) {
     if (!options.selection.sets.includes(task.set) || !options.selection.layers.includes(task.statement.layer)) continue;
     for (const arm of arms) {
-      if (!armApplies(arm, task.statement)) continue;
+      if (!armApplies(arm, task.statement) || lacking.includes(arm)) continue;
       for (let run = 1; run <= runs; run++) {
         if (spent >= budget) return exhausted();
         record(task.set, task.statement.layer, task.statement.id, arm.name, run, await runSessionTask(options, config, task, arm, run, budget - spent));

@@ -207,7 +207,7 @@ export function policyReport(config: Config): readonly string[] {
     '',
     'Session',
     `  root role: "${config.rootRole}"; acceptance judge: "${config.acceptanceJudge.role}"`,
-    `  shell tool: ${config.shell}; self-improvement: ${config.selfImprovement.mode}; decision service: ${config.decisions.kind === 'On' ? `on, asked as "${config.decisions.service.role}"` : 'off'}`,
+    `  shell tool: ${config.shell}; self-improvement: ${config.selfImprovement.mode}; decision services: ${config.decisions.kind === 'On' ? config.decisions.services.map((service) => `"${service.name}" (${service.model}, asked as "${service.role}")`).join(', ') : 'off'}`,
     `  never written by any role, whatever its paths say: ${NEVER_WRITTEN.join(', ')}`,
     `  MCP servers: ${config.extensions.mcp.servers.length === 0 ? 'none' : quoted(config.extensions.mcp.servers.map((server) => `${server.name} at ${server.url.host}`))}`,
     ...protectionLines(config),

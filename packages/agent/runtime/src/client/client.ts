@@ -349,6 +349,17 @@ export class ClientService {
     return changed.ok ? changed : err({ kind: 'BadRequest', detail: changed.error });
   }
 
+  /** The session's decisions (27.7). */
+  decisions(): client.DecisionsView {
+    return this.session.decisions();
+  }
+
+  /** Changes the session's decisions (27.7): refused, with why, when the change is not one the configuration allows. */
+  changeDecisions(change: client.DecisionChange): Result<client.DecisionsView, client.ClientError> {
+    const changed = this.session.changeDecisions(change);
+    return changed.ok ? changed : err({ kind: 'BadRequest', detail: changed.error });
+  }
+
   /** The user's commands, the prompt templates (30.2). */
   commands(): Promise<client.CommandList> {
     return listUserCommands(this.session);

@@ -59,6 +59,8 @@ export interface Host {
   readonly console: string[];
   /** Opens the app in a new page and waits until the session is shown. */
   readonly open: () => Promise<Page>;
+  /** Ends the server and serves the same origins again under another session name, as `fwa-browser serve --session` restarted would. The browser keeps what it stored. */
+  readonly serveAs: (session: string) => Promise<void>;
   readonly close: () => Promise<void>;
 }
 
@@ -109,16 +111,18 @@ export async function startHost(options: HostOptions): Promise<Host> {
     for (const end of closing.reverse()) await end().catch(() => undefined);
   };
   try {
-    const served: RunningBrowserHost = await startBrowserHost({
-      configText,
-      session: 'test',
-      followQueue: 1000,
-      app: { host: '127.0.0.1', port: appPort },
-      sandbox: { host: '127.0.0.1', port: sandboxPort },
-      entries: entriesFor(options.agent),
-      commit: nodeHost().commit,
-      log,
-    });
+    const serve = (session: string): Promise<RunningBrowserHost> =>
+      startBrowserHost({
+        configText,
+        session,
+        followQueue: 1000,
+        app: { host: '127.0.0.1', port: appPort },
+        sandbox: { host: '127.0.0.1', port: sandboxPort },
+        entries: entriesFor(options.agent),
+        commit: nodeHost().commit,
+        log,
+      });
+    let served: RunningBrowserHost = await serve('test');
     closing.push(() => served.close());
     if (options.access === 'relay') {
       // The relay's signal files, removed when the host is.
@@ -162,6 +166,10 @@ export async function startHost(options: HostOptions): Promise<Host> {
         await page.goto(`${app}/#${secret}`);
         await shown(page, console);
         return page;
+      },
+      serveAs: async (session) => {
+        await served.close();
+        served = await serve(session);
       },
       close,
     };

@@ -22,7 +22,9 @@ DESIGN says how each part works.
 | Extensions (A5, D21): MCP over Streamable HTTP through the proxy, skills, Wasm tool plugins, `tool_search` | A skill or plugin needing more than the loading agent's policy is denied, also when written during the session |
 | Project files (30.2, PJ2): `AGENTS.md`, skills that are only a `SKILL.md`, prompt templates as `/name args` | `evals/test/project.test.ts` |
 | The hooks of 26.4 (D51, D52): `UserPromptSubmit`, `SubagentStop`, `AfterCompaction`, `SessionEnd`, `Notification`, matchers, program and command hooks, the hooks file | `evals/test/hook-points.test.ts`, `hook-config.test.ts`, `core/test/hook-points.test.ts`. `examples/config.decisions.json` has one hook of each kind |
-| Decision models (27) and `fwa decisions` | Against a stand-in service behind the real proxy, both `whenUnavailable` settings, DM1 and DM3: `evals/test/decisions.test.ts`, `core/test/decisions.test.ts` |
+| Decision models (27) and `fwa decisions` | Against a stand-in service behind the real proxy, both `whenUnavailable` settings, DM1 and DM3, two services each with its own key, role and model: `evals/test/decisions.test.ts`, `core/test/decisions.test.ts` |
+| Decision models in the evaluation harness (27.6): the arms `decisions-off`, `decisions-shadow`, `decisions-act` and the comparison `decision-models`; decision requests counted and priced at the relay; the judge's thresholds fitted per arm | A scripted evaluation under the three arms, and the arms skipped without a service: `evals/test/eval-runner.test.ts`; the live relay with the service's key: `test-node/eval-live.test.ts`; the changes, the report and the fit: `eval-codecs.test.ts`, `eval-report.test.ts`, `core/test/decisions.test.ts` |
+| A session's decisions changed by the user (27.7): `/decisions` in `fwa chat`, the web UI's Decisions view, `GET`/`POST /v3/decisions`, `Decisions`/`ChangeDecisions` on the channel | Turned off and on, changed to shadow, a question of the user's own asked of a child spawned after it, refusals, kept when the session is opened again: `evals/test/decision-settings.test.ts`; HTTP and channel: `agents-api.test.ts`; `/decisions` lines: `host-node/test/decisions-command.test.ts`; the view clicked through in a browser: `test-browser/web-client-decisions.test.ts`, axe and labels in `test-a11y/web-client-decisions.test.ts`; on the browser host's pages, with the other views of 32.3: `host-browser/test-browser/views.test.ts` |
 | Goals (30.4): `fwa run --goal <file>` | `evals/test/goal.test.ts` |
 | `fwa run --json-schema <file>` (30.5) | A non-conforming answer exits 11 (`test-node/cli-run.test.ts`) |
 | The tools of 30.3: images (PJ3), `apply_patch` (PJ4), `typecheck`, `diff`, read before write (PJ5), the end-of-turn notice. Node and Deno | `evals/test/project-tools.test.ts`, `diff-tool.test.ts`, `tools/test/diff-tool.test.ts`, `test-node/cli-images.test.ts`. `typecheck` of one small file: about 4 s and 56 MB, mostly loading the compiler |
@@ -65,7 +67,7 @@ New chunks written for a one-line edit in mid-file:
 | The command line `fwa` (`host-node/src/cli/cli.ts`, `fwa help`) | `run`, `chat`, `log`, `record`, `records`, `decisions`, `serve`, `relay`, `sandbox`, `import`, `diff`, `export`, `turns`, `rewind`, `policy`, `logs`, `traces`, `metrics`, `sessions`, `rpc`, `acp`, `mcp serve`, `egress serve` |
 | Server mode and the web client (21.4): client protocol v3 over HTTP and a WebSocket at `/v3/channel`. Node and Deno | At most sixteen connections wait for their token; one more is closed with 1013. The views of 32.3 are as DESIGN 32.3 "As built" says |
 | Sessions and workspaces (32.6): `fwa serve --sessions [--sandboxes <directory>]`, the home at `/`, each session at `/sessions/<name>/`, pins in `pins.json`, the Sessions side bar. Node only | The home's protocol, routes and refusals, the token read before a session opens: `evals/test/server-home.test.ts`. In Chromium: `evals/test-browser/sessions-home.test.ts`; axe, targets and keyboard: `evals/test-a11y/sessions-home.test.ts`. A real workspace was made, joined by two sessions and reopened after a restart by hand, not in a test: making one starts a sandbox process. The demo's sessions, each with a workspace of its own and no shared workspace (28.9): `host-browser/test-browser/demo-sessions.test.ts`; axe and the keyboard on `?sessions` in `host-browser/test-a11y/demo.test.ts` |
-| The user's shells (32.5, D58, D59): a tab group of the bottom panel, beside the agent's runs, running the sandbox's shell, `userShell` required. Node, Deno and Chromium | `evals/test/server-terminal.test.ts` (Node and Deno): a run, the refusal, the program limits, Ctrl+C, the log after a restart, and the agent's write refused after the user changed the file (PJ5). `host-node/test/realm-kill.test.ts`, `codec/test/terminal.test.ts`, `ui-web/test/terminals.test.ts`. In Chromium, `evals/test-browser/web-client-terminals.test.ts` and `host-browser/test-browser/demo-terminals.test.ts`; axe, the keyboard and the announcements in `test-a11y/web-client-terminals.test.ts` and `host-browser/test-a11y/demo-terminals.test.ts` |
+| The user's shells (32.5, D58, D59): a tab group of the bottom panel, beside the agent's runs, running the sandbox's shell, `userShell` required. Node, Deno and Chromium | `evals/test/server-terminal.test.ts` (Node and Deno): a run, the refusal, the program limits, Ctrl+C, the log after a restart, and the agent's write refused after the user changed the file (PJ5). `host-node/test/realm-kill.test.ts`, `codec/test/terminal.test.ts`, `ui-web/test/terminals.test.ts`. In Chromium, `evals/test-browser/web-client-terminals.test.ts`, `host-browser/test-browser/demo-terminals.test.ts` and, on `fwa-browser serve`, Ctrl+C ending the realm and the next command in a new one, `host-browser/test-browser/serve-terminals.test.ts`; axe, the keyboard and the announcements in `test-a11y/web-client-terminals.test.ts` and `host-browser/test-a11y/demo-terminals.test.ts` |
 | The design system and the workbench (32.1, 32.2, UI1 to UI3, D57, D59) | Notice, empty state, tool line, chat items, the workbench's parts (strip, side bar, sections, status bar, menu button, popover, hover card, panel bar, run and shell views) and the token scales each have a story. `pnpm run test:a11y` runs axe-core on every story and view in both schemes, at 1280 and 320 pixels with a tooltip, the hover card, the usage popover, the phone's surfaces, dialogs and each tab open; keyboard tests; and scripted checks of target size, the focus ring's contrast, text spacing and text at 200%, in Chromium (CI `a11y`). No screen reader or real phone was used |
 | The site (32.4): `pnpm run storybook:build`, `demo:build`, `site:build` write `build/site` | `site/test/site.test.ts` checks every link and anchor, and every relative link in the repository's Markdown; `test-a11y/site.test.ts` runs axe at two widths and crosses the pages by keyboard. `pages.yml` deploys from `main` |
 | The demo (32.4) at `/demo`: the browser host as static files (`host-browser/src/node/static-build.ts`), a scripted demo agent, whose turn works through a plan with two subagents, or Claude or OpenAI with the visitor's key | `test/demo-script.test.ts` plays the script twice in a Node session. `test-browser/demo.test.ts` serves it under `/fun-with-agents/demo/` with no header: scripted turns, with the plan drawn in Review, and keyed turns against a stand-in `api.anthropic.com`, a reload, the `anthropic-workspace-id` header, a clear, and a turn at 390 pixels. `test-a11y/demo.test.ts` checks the chooser (its top in reach at 1440 and 390 pixels), the buttons and the dialog ([departures](#browser-host)) |
@@ -125,7 +127,8 @@ Parts that still cannot be used alone:
   `install` of numpy, scipy and libopenblas through the relay; model access by `relay` or
   `local-key`. Tests kill the realm's Worker (in Python and in a WASI tool), reload the page and
   fail the agent's Worker mid-tool-call; a second tab is refused, and opens the session once the
-  first is closed. A write the browser refuses for want of space, and a redirect under `local-key`,
+  first is closed. The server restarted under another session name is refused the session the
+  browser holds, saying how to go on (`test-browser/session-name.test.ts`). A write the browser refuses for want of space, and a redirect under `local-key`,
   fail saying why. `pnpm run test:browser`, after `pnpm --filter
   @fwa/host-browser exec playwright install --only-shell chromium`. The serving commands
   ([USAGE.md](USAGE.md#other-hosts)) answered as expected; no session against a real model was run.
@@ -609,11 +612,16 @@ A design revision at the owner's request (3.16, D48, 27). Not verified:
 - No request to the hosted service or an open server: the wire format and the stand-in are from the
   vendor's documentation of 2026-11-30.
 - No threshold fitted on real runs; the example's 0.9 and 0.1 are placeholders, all in shadow mode.
+  The harness fits them per arm (27.6), but the decision arms have run scripted only: no live
+  evaluation has had a decision service and its key.
 - No saving measured. Published figures are modest (14% from answering only when sure, arXiv
   2610.21412); larger ones are the vendor's.
 - Not tested: a decision hook or `decideFirst` through the browser's relay, and a real kill between
   a decision and its answer (safe by construction: one transaction, 27.3).
 - Choice questions have types and a tested pure part; no decision point uses them.
+- 27.7: a change made while a child runs reaches it by the same
+  delivery as a child spawned later; only the latter has a test, as the scripted provider cannot
+  hold a child at a step while the test makes the change.
 
 ### Extensions, MCP and indexing
 
@@ -864,8 +872,9 @@ four-core machine. No budget is exceeded.
   so the store is never behind the log (K1). A session continues only when its `localStorage`
   record, the workspace and the log are all there; otherwise all is deleted, with the reason. Past
   `--stored-workspace-bytes` (64 MiB for the site) or a refusal to store, the session goes on in
-  memory until a reload, and a toast says so. A hard kill of the realm ends the session in that
-  tab.
+  memory until a reload, and a toast says so (`test-browser/demo-storage.test.ts`: a demo built
+  with a limit of 4 KB, and a browser whose IndexedDB refuses the write). A hard kill of the realm
+  ends the session in that tab.
 - **In the demo, Ctrl+C in a shell can end the session in that tab.** A command still running
   after `processKillGraceMs` is stopped by ending the realm (32.5), and the demo's realm holds the
   workspace in memory and is started once per page. The run says "stopped"; every command
@@ -1233,11 +1242,8 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
   header, and that OpenAI accepts one at all.
 - A relay on another machine behind TLS.
 - Eviction: whether a browser keeps the storage the page asked it to keep, and what it clears when it does not.
-- Serving another session name to a browser holding a session.
 - The realm's script, 6.5 MB as served, has no budget; heap and recovery are measured in Chromium
   for the agent's Worker only.
-- A terminal's Ctrl+C of a shell command that does not end is tested in the demo, not on
-  `fwa-browser serve`.
 - A `/self` replacement by another build.
 
 ### The site and the demo
@@ -1256,15 +1262,13 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
 - The demo's origin, `e6qu.github.io`, is shared by every Pages site of the account, so their
   scripts can read a remembered key, the log and the workspace; the key's tooltip says only to use a
   key with a low spending limit.
-- The workspace limit reached, or a browser refusing IndexedDB; the toast is untested.
-  That Anthropic reads `anthropic-workspace-id` was taken from the brief.
+- That Anthropic reads `anthropic-workspace-id` was taken from the brief.
 
 ### The views of 32.3
 
 - A message from an agent's details reaching a running delegated agent, and a cancel or rewind
   confirmed in its dialog: the scripted sessions have stopped by then. Refusal, escape and focus are
   tested; the rewind route by `fwa rewind` and HTTP tests.
-- The views on the browser host's pages beyond typechecking and building.
 
 ## Questions for the owner
 

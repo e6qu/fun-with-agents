@@ -17,9 +17,12 @@ export type DriverProvider =
   /**
    * The scripted model, played by the harness at its relay: this process asks
    * it for each reply (`ScriptedAsk`) and is not handed the script. What a reply
-   * used is the harness's to say and to count, as a live run's is (W3).
+   * used is the harness's to say and to count, as a live run's is (W3). Every
+   * request for the network goes to the relay too, which answers a decision
+   * service's with a stand-in (27.2) and refuses any other: `secretVariables`
+   * are given a placeholder, as in a live run, and no key exists.
    */
-  | { readonly kind: 'Scripted'; readonly relay: string; readonly token: string }
+  | { readonly kind: 'Scripted'; readonly relay: string; readonly token: string; readonly secretVariables: readonly string[] }
   /**
    * The real vendors, reached through the harness's relay. This process holds
    * no key: `secretVariables` are given a placeholder, and the relay's own
@@ -67,7 +70,7 @@ export const driverRequest: Codec<DriverRequest> = fields<DriverRequest>({
   prompts: nonEmptyList(string),
   wallMsPerPrompt: wire.count,
   provider: tagged<DriverProvider, 'kind'>('kind', {
-    Scripted: { relay: string, token: string },
+    Scripted: { relay: string, token: string, secretVariables: list(string) },
     Live: { relay: string, token: string, secretVariables: list(string) },
   }),
 });

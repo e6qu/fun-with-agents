@@ -25,7 +25,7 @@ import type { FromAgent, REALM_INIT_BINARIES, RealmInit, ToAgent } from '../mess
 import { serveClient } from './client-serve.ts';
 import { RELAY_TOKEN_NAME, appOriginSecrets, readSecret, writeSecret } from './secrets.ts';
 import { closeSqlitePools, factStore, openSqlitePool, storeConnection } from './sqlite.ts';
-import { messageChannel, workerScope } from './worker-api.ts';
+import { isDomError, messageChannel, workerScope } from './worker-api.ts';
 import type { Port, PortMessage } from './worker-api.ts';
 
 const self = workerScope();
@@ -318,6 +318,40 @@ function realmStarter(control: Port, config: Config, log: Observer, early: Early
   };
 }
 
+/** The file beside the log's pool that names the session the log is of. The pool reads only its own subdirectory. */
+const SESSION_NAME_FILE = 'session-name';
+
+/**
+ * Claims the directory of the agent's databases for `session` (7.3): the
+ * first open writes the name beside the log, and every later one checks it.
+ * A server restarted under another session name would otherwise go on with
+ * the log this browser holds as if it were that session's.
+ */
+async function claimDirectory(directory: string, session: string): Promise<void> {
+  const root = await (await workerScope().navigator.storage.getDirectory()).getDirectoryHandle(directory, { create: true });
+  let held = '';
+  try {
+    held = await (await (await root.getFileHandle(SESSION_NAME_FILE, { create: false })).getFile()).text();
+  } catch (cause) {
+    if (!isDomError(cause, 'NotFoundError')) throw cause;
+  }
+  if (held === session) return;
+  if (held !== '') {
+    throw new Error(
+      `this browser holds the session "${held}" for ${workerScope().location.origin}, and the server now serves "${session}". Serve "${held}" again to continue it, or clear this site's data in the browser to start "${session}".`,
+    );
+  }
+  // A log kept before the name was written is this session's: there was only ever one.
+  const access = await (await root.getFileHandle(SESSION_NAME_FILE, { create: true })).createSyncAccessHandle();
+  try {
+    access.truncate(0);
+    access.write(new TextEncoder().encode(session), { at: 0 });
+    access.flush();
+  } finally {
+    access.close();
+  }
+}
+
 async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAgent) => void> {
   const early = new EarlyRealmFiles();
   const boot = await ownJson(options.boot, bootInfo);
@@ -335,7 +369,10 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   const telemetry = observed(browserTelemetry(), config.observability, await browserRedactor(config, browser));
   const log = observer(telemetry, 'host', browserTimers.now).with([['fwa.session', boot.session]]);
 
-  const pool = await openSqlitePool({ wasm: await ownBytes(PATHS.sqliteWasm), name: options.logDirectory ?? 'fwa-agent', files: 6, log: log.as('store') });
+  const directory = options.logDirectory ?? 'fwa-agent';
+  const pool = await openSqlitePool({ wasm: await ownBytes(PATHS.sqliteWasm), name: directory, files: 6, log: log.as('store') });
+  // After the pool: a second tab has been refused the files by then, and says that instead.
+  await claimDirectory(directory, boot.session);
   const store = sqlStore(storeConnection(pool.open('session.sqlite')), 'session.sqlite');
   // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
   const facts = factStore(pool.open('facts.sqlite'));

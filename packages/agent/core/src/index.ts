@@ -15,6 +15,7 @@ export * from './agent/model.ts';
 export * from './agent/provider-failure.ts';
 export * from './control/hooks.ts';
 export * from './control/decisions.ts';
+export * from './control/decision-settings.ts';
 export * from './domain/params.ts';
 export * from './control/policy-types.ts';
 export * from './agent/protocol.ts';

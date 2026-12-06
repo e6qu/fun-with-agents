@@ -6,6 +6,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   AGREEMENT_GRID,
+  CONFIGURED_DECISIONS,
+  FIT_FEWEST_CHECKS,
+  DecisionServiceName,
   HookName,
   MicroUsd,
   Probability,
@@ -17,15 +20,22 @@ import {
   decisionHookAnswer,
   decisionRetryable,
   decisionsReport,
+  describeJudgeFit,
+  effectiveDecideFirst,
+  effectiveHooks,
+  fitJudgeThresholds,
   fitState,
   hookDecisionState,
   judgeStep,
   none,
   outcomeOf,
   renderDecisionsReport,
+  sameDecisionSettings,
+  some,
+  sumAgreement,
   yesNoThresholdsProblem,
 } from '../src/index.ts';
-import type { AgentEvent, DecisionMode, DecisionOutcome, DecisionRecord, HookEvent, OptionProbability, YesNoThresholds } from '../src/index.ts';
+import type { AgentEvent, AgreementRow, DecisionHookSpec, DecisionSettings, DecisionMode, DecisionOutcome, DecisionRecord, HookEvent, OptionProbability, YesNoThresholds } from '../src/index.ts';
 
 function p(value: number): Probability {
   const parsed = Probability.parse(value);
@@ -119,9 +129,16 @@ test('DM4: a decision hook denies or adds context only on a decided "yes" in Act
   assert.deepEqual(decisionHookAnswer(ACT_STOP, between, DENY), allow, 'undecided is not unavailable');
 });
 
+function serviceName(name: string): DecisionServiceName {
+  const parsed = DecisionServiceName.parse(name);
+  if (!parsed.ok) throw new Error(`not a decision service name: ${name}`);
+  return parsed.value;
+}
+
 function record(outcome: DecisionOutcome, mode: DecisionMode, overrides: Partial<DecisionRecord> = {}): DecisionRecord {
   return {
     use: { kind: 'Judge', check: 'documented' },
+    service: serviceName('jev'),
     mode,
     thresholds: T,
     outcome,
@@ -199,13 +216,68 @@ test('27.6: the report counts each point by mode, says what shadow answers would
   assert.equal(report.total.unavailable, 1);
   assert.equal(report.total.cost, 5 * 17);
   assert.deepEqual(report.hooks.map((row) => [row.hook, row.mode, row.counts.asked, row.deny]), [['destructive-command', 'Shadow', 2, 1]]);
-  assert.equal(report.judgeShadow.compared, 2, 'only checks with both a probability and a judge verdict are compared');
-  assert.deepEqual(report.judgeShadow.configured, [{ passAtLeast: 0.9, failAtMost: 0.1, settled: 1, agreed: 1, disagreed: 0 }]);
-  const loose = report.judgeShadow.grid.find((row) => row.passAtLeast === 0.6);
+  assert.equal(report.judgeShadow[0]!.compared, 2, 'only checks with both a probability and a judge verdict are compared');
+  assert.deepEqual(report.judgeShadow[0]!.configured, [{ passAtLeast: 0.9, failAtMost: 0.1, settled: 1, agreed: 1, disagreed: 0 }]);
+  const loose = report.judgeShadow[0]!.grid.find((row) => row.passAtLeast === 0.6);
   assert.deepEqual(loose, { passAtLeast: 0.6, failAtMost: 0.4, settled: 2, agreed: 1, disagreed: 1 }, 'a looser threshold settles more and agrees less');
-  assert.equal(report.judgeShadow.grid.length, AGREEMENT_GRID.length);
+  assert.equal(report.judgeShadow[0]!.grid.length, AGREEMENT_GRID.length);
   const text = renderDecisionsReport(report);
-  assert.match(text, /Hook "destructive-command" at BeforeToolCall, mode Shadow: asked 2/);
+  assert.match(text, /Hook "destructive-command" at BeforeToolCall, asked of "jev", mode Shadow: asked 2/);
   assert.match(text, /the answer would have: deny 1, add context 0, nothing 1/);
   assert.equal(renderDecisionsReport(decisionsReport([])), 'No decision was asked for in this session.');
+});
+
+test('27.7: the hooks an agent runs are the configuration\'s less those turned off, each changed one in its place, then those the user wrote', () => {
+  const filter = { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } } as const;
+  const program = { name: hook('format'), kind: 'Program', points: ['AfterToolCall'], filter } as const;
+  const gate = { name: hook('gate'), kind: 'Decision', points: ['BeforeToolCall'], filter } as const;
+  const screen = { name: hook('screen'), kind: 'Decision', points: ['AfterToolCall'], filter } as const;
+  const spec = (name: string, points: readonly ['BeforeToolCall' | 'BeforeStop']): DecisionHookSpec => ({
+    name: hook(name),
+    points,
+    filter,
+    question: { instructions: 'Q?', yes: 'Y.', no: 'N.' },
+    service: serviceName('jev'),
+    onYes: DENY,
+    thresholds: T,
+    mode: SHADOW,
+  });
+  const configured = [program, gate, screen];
+  assert.deepEqual(effectiveHooks(configured, CONFIGURED_DECISIONS), configured, 'nothing changed: the configuration\'s, in order');
+  const settings: DecisionSettings = { off: [hook('screen')], hooks: [spec('mine', ['BeforeStop']), spec('gate', ['BeforeStop'])], judge: none };
+  assert.deepEqual(
+    effectiveHooks(configured, settings).map((one) => [one.name, one.kind, one.points]),
+    [
+      ['format', 'Program', ['AfterToolCall']],
+      ['gate', 'Decision', ['BeforeStop']],
+      ['mine', 'Decision', ['BeforeStop']],
+    ],
+  );
+  const first = { kind: 'On', service: serviceName('jev'), passAtLeast: p(0.9), failAtMost: p(0.1), mode: SHADOW } as const;
+  assert.deepEqual(effectiveDecideFirst({ kind: 'Off' }, CONFIGURED_DECISIONS), { kind: 'Off' });
+  assert.deepEqual(effectiveDecideFirst({ kind: 'Off' }, { ...CONFIGURED_DECISIONS, judge: some(first) }), first);
+  assert.ok(sameDecisionSettings(settings, { off: [hook('screen')], hooks: [spec('mine', ['BeforeStop']), spec('gate', ['BeforeStop'])], judge: none }));
+  assert.ok(!sameDecisionSettings(settings, { ...settings, hooks: [spec('mine', ['BeforeStop']), { ...spec('gate', ['BeforeStop']), mode: ACT_GO_ON }] }));
+  assert.ok(!sameDecisionSettings(settings, { ...settings, judge: some(first) }));
+  assert.ok(!sameDecisionSettings(CONFIGURED_DECISIONS, { ...CONFIGURED_DECISIONS, off: [hook('gate')] }));
+});
+
+test('27.6: the judge\'s thresholds are fitted to the shadow answers: rows of several runs are summed, and the pair that settles the most while agreeing often enough is chosen', () => {
+  const row = (passAtLeast: number, failAtMost: number, settled: number, agreed: number): AgreementRow => ({ passAtLeast, failAtMost, settled, agreed, disagreed: settled - agreed });
+  const summed = sumAgreement([row(0.9, 0.1, 10, 10), row(0.8, 0.2, 14, 13), row(0.9, 0.1, 12, 12), row(0.8, 0.2, 14, 14)]);
+  assert.deepEqual(summed, [row(0.9, 0.1, 22, 22), row(0.8, 0.2, 28, 27)]);
+  // 27 of 28 is 96%: it agrees often enough, and settles more than 0.9/0.1.
+  const fit = fitJudgeThresholds(summed, 40);
+  assert.ok(fit.kind === 'Fitted');
+  assert.deepEqual([fit.row.passAtLeast, fit.row.failAtMost, fit.compared, fit.enough], [0.8, 0.2, 40, true]);
+  assert.match(describeJudgeFit(fit), /^pass at 0\.8 or above, fail at 0\.2 or below: settles 28 of 40, agreeing on 27$/);
+  // Asked for more agreement, only the stricter pair is left.
+  const strict = fitJudgeThresholds(summed, 40, 0.99);
+  assert.ok(strict.kind === 'Fitted' && strict.row.passAtLeast === 0.9);
+  // Too few checks compared: a fit, said to be a guess.
+  const few = fitJudgeThresholds([row(0.9, 0.1, 3, 3)], 5);
+  assert.ok(few.kind === 'Fitted' && !few.enough);
+  assert.match(describeJudgeFit(few), new RegExp(`a guess: fewer than ${FIT_FEWEST_CHECKS} checks compared`));
+  assert.deepEqual(fitJudgeThresholds([row(0.9, 0.1, 10, 5)], 10), { kind: 'NoneAgrees', compared: 10, agreement: 0.95 });
+  assert.deepEqual(fitJudgeThresholds([], 0), { kind: 'NoEvidence' });
 });

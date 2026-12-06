@@ -13,7 +13,7 @@ import type { Option } from '../base/result.ts';
 import type { AgentEvent, ToolOutcome } from '../agent/events.ts';
 import { assistantText } from '../agent/context.ts';
 import { callKey } from '../agent/protocol.ts';
-import type { CallRef } from '../agent/protocol.ts';
+import type { CallRef, MailBody, Provenance } from '../agent/protocol.ts';
 import { describeProgram, renderBrief } from '../agent/render.ts';
 import type { JudgeFile } from '../delegation/judge.ts';
 import type { Task } from '../domain/params.ts';
@@ -27,7 +27,9 @@ export type StateMaterial =
   /** At `AfterToolCall`: the call's result, as the model will see it. */
   | { readonly kind: 'ToolResult'; readonly outcome: ToolOutcome }
   /** At `BeforeStop`: what was asked for, and the answer the agent is about to end on. */
-  | { readonly kind: 'Stop'; readonly request: string; readonly answer: string };
+  | { readonly kind: 'Stop'; readonly request: string; readonly answer: string }
+  /** At `SubagentStop`: the one result the child or workflow reported, as its parent received it. */
+  | { readonly kind: 'ChildReport'; readonly report: Extract<MailBody, { readonly kind: 'TaskResult' | 'WorkflowResult' }> };
 
 function shown(payload: Payload): string {
   const decoded = utf8Decode(payload.bytes);
@@ -139,6 +141,24 @@ export function describeInvocation(invocation: ToolInvocation): string {
   }
 }
 
+function provenanceLine(provenance: Provenance): string {
+  return provenance.kind === 'Verified' ? `verified by: ${provenance.checks.length === 0 ? 'no named check' : provenance.checks.join(', ')}` : 'verified by: nothing';
+}
+
+/** A child's or a workflow's report as its parent received it: how it ended, what checked it, and what it said. */
+function childReportState(report: Extract<MailBody, { readonly kind: 'TaskResult' | 'WorkflowResult' }>): string {
+  if (report.kind === 'TaskResult') {
+    const { result } = report;
+    if (result.outcome.kind === 'Failed') return [`child: ${result.child}`, 'outcome: Failed', 'reason:', result.outcome.reason].join('\n');
+    return [`child: ${result.child}`, 'outcome: Succeeded', provenanceLine(result.outcome.provenance), 'report:', shown(result.outcome.output)].join('\n');
+  }
+  const { result } = report;
+  const lines = [`workflow: ${result.workflow}`, `outcome: ${result.succeeded ? 'Succeeded' : 'Failed'}`, 'nodes:'];
+  for (const node of result.nodes) lines.push(`- ${node.node}: ${node.state}${node.detail === '' ? '' : ` (${node.detail})`}`);
+  for (const output of result.results) lines.push(`result of ${output.node} (${provenanceLine(output.provenance)}):`, shown(output.output));
+  return lines.join('\n');
+}
+
 /**
  * The state for a decision hook's question. `None` at a point no decision may
  * attach to, and when the material is not the one the point needs: neither is
@@ -167,14 +187,16 @@ export function hookDecisionState(event: HookEvent, material: StateMaterial): Op
           material.answer === '' ? '(no answer was given)' : material.answer,
         ].join('\n'),
       );
+    case 'UserPromptSubmit':
+      return some(['user message:', event.text].join('\n'));
+    case 'SubagentStop':
+      return material.kind === 'ChildReport' ? some(childReportState(material.report)) : none;
     case 'SessionStart':
     case 'BeforeModelCall':
     case 'BeforeEgress':
     case 'AfterEgress':
     case 'BeforeCompaction':
     case 'OnLoopDetected':
-    case 'UserPromptSubmit':
-    case 'SubagentStop':
     case 'SessionEnd':
     case 'AfterCompaction':
     case 'Notification':

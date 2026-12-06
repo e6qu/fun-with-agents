@@ -5,6 +5,7 @@ import type { ActorId, EffectId, EventSeq, ExecutionId, HookName, LayerId, Milli
 import type { BudgetShare, Goal } from '../delegation/brief.ts';
 import type { EgressRecord } from '../domain/egress.ts';
 import type { DecisionFailure, DecisionRecord } from '../control/decisions.ts';
+import type { DecisionSettings } from '../control/decision-settings.ts';
 import type { EgressHookEvent, HookAnswer, HookEvent, HookRef, StopKind } from '../control/hooks.ts';
 import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef, ModelUsage } from './model.ts';
 import type { BoundName, LoopPattern } from '../domain/params.ts';
@@ -124,6 +125,8 @@ export type AgentEventBody =
    * against the session's bounds. It is never shown to the model.
    */
   | { readonly kind: 'decision'; readonly effect: EffectId; readonly record: DecisionRecord }
+  /** The decision settings the agent follows from here on, as the user set them (27.7). */
+  | { readonly kind: 'decision_settings'; readonly settings: DecisionSettings }
   | {
       readonly kind: 'hook_call';
       readonly effect: EffectId;

@@ -1,14 +1,16 @@
-// The configuration of decision models (section 27): the service, the two
-// kinds of hook, and whether a judged check is put to the decision model first.
+// The configuration of decision models (section 27): the services, the two
+// kinds of hook, and whether a judged check is put to a decision model first.
 // Every setting is required. What is checked here is what keeps a decision
-// from being more than it is: the service is reached by one role that holds no
+// from being more than it is: each service is reached by a role that holds no
 // tools, at one exact path, and a "yes" can only deny or add context.
 
 import { DECISION_HOOK_POINTS, HOOK_POINTS, decisionEffectAt, yesNoThresholdsProblem } from '@fwa/core';
 import type {
   Count,
+  DecideFirst,
   DecisionHookEffect,
-  DecisionMode,
+  DecisionHookSpec,
+  DecisionServiceName,
   DecisionPricing,
   HookFilter,
   HookName,
@@ -16,7 +18,6 @@ import type {
   HostName,
   HttpsUrl,
   NonEmptyArray,
-  Probability,
   RoleName,
   YesNoThresholds,
 } from '@fwa/core';
@@ -30,11 +31,17 @@ import type { CommandHookConfig } from './hooks-config.ts';
 export const SYSTEM_ONE_PATH = '/v1/systemone';
 
 export interface DecisionService {
+  /** The name each decision point asks it by. */
+  readonly name: DecisionServiceName;
   /** Where the service is: the hosted one, or an open server that speaks the same format. */
   readonly baseUrl: HttpsUrl;
   /** The model asked for. An answer that names another is refused. */
   readonly model: string;
-  /** The role the session asks as. It holds no tools, so no agent can be it (DM3). */
+  /**
+   * The role the session asks as. It holds no tools, so no agent can be it
+   * (DM3). Services may share a role only when they share the endpoint: a
+   * role makes one request, at one address.
+   */
   readonly role: RoleName;
   readonly pricing: DecisionPricing;
   /** How many times an identical request may be repeated after a 429 or a 529. */
@@ -45,7 +52,18 @@ export interface DecisionService {
   readonly deadlineMs: Count;
 }
 
-export type DecisionsConfig = { readonly kind: 'Off' } | { readonly kind: 'On'; readonly service: DecisionService };
+/** Off, or the decision services a session may ask, each under its own name: a hosted one, an open server, or several models of one. */
+export type DecisionsConfig = { readonly kind: 'Off' } | { readonly kind: 'On'; readonly services: NonEmptyArray<DecisionService> };
+
+/** The service of `name`, if the configuration has decisions on and a service of that name. */
+export function decisionService(decisions: DecisionsConfig, name: DecisionServiceName): DecisionService | undefined {
+  return decisions.kind === 'On' ? decisions.services.find((service) => service.name === name) : undefined;
+}
+
+/** The longest a decision of any configured service may take: what an effect that may ask one is given beyond its own deadline. */
+export function longestDecisionMs(decisions: DecisionsConfig): number {
+  return decisions.kind === 'On' ? Math.max(...decisions.services.map((service) => service.deadlineMs)) : 0;
+}
 
 /** A sealed function (26.3). */
 export interface ProgramHookConfig {
@@ -57,26 +75,12 @@ export interface ProgramHookConfig {
   readonly source: string;
 }
 
-/** A yes/no question put to the decision service (27.4). */
-export interface DecisionHookConfig {
+/** A yes/no question put to a decision service (27.4): the configuration's, or one the user wrote in a session. */
+export interface DecisionHookConfig extends DecisionHookSpec {
   readonly kind: 'Decision';
-  readonly name: HookName;
-  readonly points: NonEmptyArray<HookPoint>;
-  readonly filter: HookFilter;
-  /** Both meanings are stated in words: an answer follows the words, not the option's name (27.4). */
-  readonly question: { readonly instructions: string; readonly yes: string; readonly no: string };
-  /** What a decided "yes" does. Nothing else does anything. */
-  readonly onYes: DecisionHookEffect;
-  readonly thresholds: YesNoThresholds;
-  readonly mode: DecisionMode;
 }
 
 export type HookConfig = ProgramHookConfig | DecisionHookConfig | CommandHookConfig;
-
-/** Whether a judged acceptance check is put to the decision model before the judge model (27.5). */
-export type DecideFirst =
-  | { readonly kind: 'Off' }
-  | { readonly kind: 'On'; readonly passAtLeast: Probability; readonly failAtMost: Probability; readonly mode: DecisionMode };
 
 export function decideFirstThresholds(setting: Extract<DecideFirst, { kind: 'On' }>): YesNoThresholds {
   return { yesAtLeast: setting.passAtLeast, noAtMost: setting.failAtMost };
@@ -92,6 +96,7 @@ const pricing: Codec<DecisionPricing> = fields<DecisionPricing>({ inputPerMillio
 
 export function decisionsCodec(httpsUrl: Codec<HttpsUrl>): Codec<DecisionsConfig> {
   const service = fields<DecisionService>({
+    name: wire.decisionServiceName,
     baseUrl: httpsUrl,
     model: string,
     role: wire.roleName,
@@ -100,7 +105,7 @@ export function decisionsCodec(httpsUrl: Codec<HttpsUrl>): Codec<DecisionsConfig
     maxStateBytes: wire.count,
     deadlineMs: wire.count,
   });
-  return tagged<DecisionsConfig, 'kind'>('kind', { Off: {}, On: { service } });
+  return tagged<DecisionsConfig, 'kind'>('kind', { Off: {}, On: { services: nonEmptyList(service) } });
 }
 
 const onYes: Codec<DecisionHookEffect> = tagged<DecisionHookEffect, 'kind'>('kind', { Deny: { reason: string }, AddContext: { text: string } });
@@ -113,6 +118,7 @@ export function hookConfigCodec(filter: Codec<HookFilter>): Codec<HookConfig> {
     Decision: {
       ...base,
       question: fields({ instructions: string, yes: string, no: string }),
+      service: wire.decisionServiceName,
       onYes,
       thresholds: wire.yesNoThresholds,
       mode: wire.decisionMode,
@@ -122,12 +128,14 @@ export function hookConfigCodec(filter: Codec<HookFilter>): Codec<HookConfig> {
 
 export const decideFirstCodec: Codec<DecideFirst> = tagged<DecideFirst, 'kind'>('kind', {
   Off: {},
-  On: { passAtLeast: wire.probability, failAtMost: wire.probability, mode: wire.decisionMode },
+  On: { service: wire.decisionServiceName, passAtLeast: wire.probability, failAtMost: wire.probability, mode: wire.decisionMode },
 });
 
-function checkHook(hook: DecisionHookConfig): readonly string[] {
+/** What a decision hook must be, whether the configuration or the user wrote it (27.4). */
+export function checkDecisionHook(decisions: DecisionsConfig, hook: DecisionHookConfig): readonly string[] {
   const problems: string[] = [];
   const at = `hook "${hook.name}"`;
+  if (decisionService(decisions, hook.service) === undefined) problems.push(`${at} asks the decision service "${hook.service}", and decisions has no service of that name`);
   for (const point of hook.points) {
     const effect = decisionEffectAt(point);
     if (effect === 'NotADecisionPoint') {
@@ -146,54 +154,84 @@ function checkHook(hook: DecisionHookConfig): readonly string[] {
   return problems;
 }
 
-/**
- * DM3: the service is reached by one role, which holds no tools, at one exact
- * path. An agent's role is never allowed there, so nothing an agent sends can
- * carry the service's key or be answered by it.
- */
-function checkService(config: Config, service: DecisionService): readonly string[] {
+/** A service's own settings, apart from what it must agree with elsewhere. */
+function checkServiceSettings(config: Config, service: DecisionService): readonly string[] {
   const problems: string[] = [];
-  const endpoint = decisionEndpoint(service);
-  const where = `${endpoint.host}${endpoint.path}`;
-  if (service.model.trim() === '') problems.push('decisions.service.model is empty');
-  if (service.baseUrl.query !== '') problems.push('decisions.service.baseUrl may not have a query');
-  if (service.maxStateBytes < 1) problems.push('decisions.service.maxStateBytes must be at least 1');
-  if (service.deadlineMs < 1) problems.push('decisions.service.deadlineMs must be at least 1');
+  const at = `decisions service "${service.name}"`;
+  if (service.model.trim() === '') problems.push(`${at}: model is empty`);
+  if (service.baseUrl.query !== '') problems.push(`${at}: baseUrl may not have a query`);
+  if (service.maxStateBytes < 1) problems.push(`${at}: maxStateBytes must be at least 1`);
+  if (service.deadlineMs < 1) problems.push(`${at}: deadlineMs must be at least 1`);
   const role = config.roles.find((candidate) => candidate.name === service.role);
-  if (role === undefined) problems.push(`decisions.service.role "${service.role}" is not in the role catalogue`);
-  else if (role.tools.length > 0) problems.push(`decisions.service.role "${service.role}" holds tools; the role the session asks the decision service as must hold none, so that no agent can ask as it`);
-  if (service.role === config.rootRole) problems.push(`decisions.service.role "${service.role}" is the root role`);
-  if (service.role === config.acceptanceJudge.role) problems.push(`decisions.service.role "${service.role}" is the acceptance judge's role`);
-  let reaches = false;
+  if (role === undefined) problems.push(`${at}: role "${service.role}" is not in the role catalogue`);
+  else if (role.tools.length > 0) problems.push(`${at}: role "${service.role}" holds tools; the role the session asks a decision service as must hold none, so that no agent can ask as it`);
+  if (service.role === config.rootRole) problems.push(`${at}: role "${service.role}" is the root role`);
+  if (service.role === config.acceptanceJudge.role) problems.push(`${at}: role "${service.role}" is the acceptance judge's role`);
+  return problems;
+}
+
+/**
+ * DM3: each service is reached by a role that holds no tools, at one exact
+ * path. An agent's role is never allowed at a service's host, so nothing an
+ * agent sends can carry a service's key or be answered by it. Services share a
+ * role only when they share the endpoint, so a role still makes one request.
+ */
+function checkServices(config: Config, services: NonEmptyArray<DecisionService>): readonly string[] {
+  const problems: string[] = [];
+  const names = new Set<string>();
+  for (const service of services) {
+    if (names.has(service.name)) problems.push(`decisions has two services named "${service.name}"`);
+    names.add(service.name);
+    problems.push(...checkServiceSettings(config, service));
+  }
+  const where = (service: DecisionService): string => {
+    const endpoint = decisionEndpoint(service);
+    return `${endpoint.host}${endpoint.path}`;
+  };
+  // A role's endpoint: the one every service it asks for shares.
+  const endpointOf = new Map<RoleName, string>();
+  for (const service of services) {
+    const known = endpointOf.get(service.role);
+    if (known === undefined) endpointOf.set(service.role, where(service));
+    else if (known !== where(service)) problems.push(`decisions service "${service.name}" is asked as role "${service.role}" at ${where(service)}, and that role asks another service at ${known}; services share a role only when they share the endpoint`);
+  }
+  const hosts = new Set(services.map((service) => decisionEndpoint(service).host));
+  const rolesAt = (host: string): readonly string[] => services.filter((service) => decisionEndpoint(service).host === host).map((service) => service.role);
   for (const rule of config.egress.rules) {
-    const here = rule.host === endpoint.host;
-    const exact = here && rule.path.kind === 'Exact' && rule.path.path === endpoint.path && rule.methods.length === 1 && rule.methods[0] === 'POST';
-    if (here) {
+    if (hosts.has(rule.host)) {
       for (const name of rule.roles) {
-        if (name !== service.role) problems.push(`egress rule "${rule.id}" allows role "${name}" at the decision service's host ${endpoint.host}; only decisions.service.role may be allowed there`);
+        if (!rolesAt(rule.host).includes(name)) problems.push(`egress rule "${rule.id}" allows role "${name}" at the decision service host ${rule.host}; only the roles of the decision services there may be allowed there`);
       }
     }
-    if (!rule.roles.includes(service.role)) continue;
-    if (exact) reaches = true;
-    else problems.push(`egress rule "${rule.id}" allows decisions.service.role "${service.role}" something other than POST on exactly ${where}; that role makes this one request and no other`);
-  }
-  if (!reaches) problems.push(`no egress rule lets decisions.service.role "${service.role}" POST on exactly ${where} (a rule with pathExact)`);
-  let bound = false;
-  for (const binding of config.egress.bindings) {
-    if (!binding.hosts.includes(endpoint.host)) continue;
-    for (const name of binding.roles) {
-      if (name !== service.role) problems.push(`secret "${binding.secret}" is bound to role "${name}" at the decision service's host ${endpoint.host}; only decisions.service.role may carry a secret there`);
+    for (const [role, endpoint] of endpointOf) {
+      if (!rule.roles.includes(role)) continue;
+      const exact = rule.path.kind === 'Exact' && `${rule.host}${rule.path.path}` === endpoint && rule.methods.length === 1 && rule.methods[0] === 'POST';
+      if (!exact) problems.push(`egress rule "${rule.id}" allows decision service role "${role}" something other than POST on exactly ${endpoint}; that role makes this one request and no other`);
     }
-    if (binding.roles.includes(service.role)) bound = true;
   }
-  if (!bound) problems.push(`no secret is bound to decisions.service.role "${service.role}" at ${endpoint.host}: the service's key is attached by the egress proxy or not at all`);
-  // The key is the service's alone: a second binding of the same secret, to any host or role, would carry it elsewhere.
-  const keys = config.egress.bindings.filter((binding) => binding.hosts.includes(endpoint.host)).map((binding) => binding.secret);
+  for (const [role, endpoint] of endpointOf) {
+    const reaches = config.egress.rules.some((rule) => rule.roles.includes(role) && rule.path.kind === 'Exact' && `${rule.host}${rule.path.path}` === endpoint);
+    if (!reaches) problems.push(`no egress rule lets decision service role "${role}" POST on exactly ${endpoint} (a rule with pathExact)`);
+  }
   for (const binding of config.egress.bindings) {
-    if (!keys.includes(binding.secret)) continue;
-    // A binding at the service's host itself is held to the service's role above.
-    const elsewhere = binding.hosts.filter((host) => host !== endpoint.host);
-    if (elsewhere.length > 0) problems.push(`secret "${binding.secret}" is the decision service's key and is also bound to ${elsewhere.join(', ')}; it may be bound to ${endpoint.host} alone`);
+    for (const host of binding.hosts) {
+      if (!hosts.has(host)) continue;
+      for (const name of binding.roles) {
+        if (!rolesAt(host).includes(name)) problems.push(`secret "${binding.secret}" is bound to role "${name}" at the decision service host ${host}; only the roles of the decision services there may carry a secret there`);
+      }
+    }
+  }
+  for (const service of services) {
+    const host = decisionEndpoint(service).host;
+    const bound = config.egress.bindings.some((binding) => binding.hosts.includes(host) && binding.roles.includes(service.role));
+    if (!bound) problems.push(`no secret is bound to role "${service.role}" at ${host} for decisions service "${service.name}": the service's key is attached by the egress proxy or not at all`);
+  }
+  // A service's key is the decision services' alone: a binding of the same secret to any other host would carry it elsewhere.
+  const keys = new Set(config.egress.bindings.filter((binding) => binding.hosts.some((host) => hosts.has(host))).map((binding) => binding.secret));
+  for (const binding of config.egress.bindings) {
+    if (!keys.has(binding.secret)) continue;
+    const elsewhere = binding.hosts.filter((host) => !hosts.has(host));
+    if (elsewhere.length > 0) problems.push(`secret "${binding.secret}" is a decision service's key and is also bound to ${elsewhere.join(', ')}; it may be bound to decision service hosts alone`);
   }
   return problems;
 }
@@ -209,9 +247,10 @@ export function checkDecisions(config: Config): readonly string[] {
     if (decideFirst.kind === 'On') problems.push('acceptanceJudge.decideFirst is "On", but decisions is "Off"');
     return problems;
   }
-  problems.push(...checkService(config, config.decisions.service));
-  for (const hook of decisionHooks) problems.push(...checkHook(hook));
+  problems.push(...checkServices(config, config.decisions.services));
+  for (const hook of decisionHooks) problems.push(...checkDecisionHook(config.decisions, hook));
   if (decideFirst.kind === 'On') {
+    if (decisionService(config.decisions, decideFirst.service) === undefined) problems.push(`acceptanceJudge.decideFirst asks the decision service "${decideFirst.service}", and decisions has no service of that name`);
     const thresholds = yesNoThresholdsProblem(decideFirstThresholds(decideFirst));
     if (thresholds.kind === 'Some') problems.push(`acceptanceJudge.decideFirst: failAtMost (${decideFirst.failAtMost}) must be below passAtLeast (${decideFirst.passAtLeast})`);
   }

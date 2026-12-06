@@ -320,6 +320,12 @@ export async function answerCall(service: ClientService, request: PlainCall): Pr
       const changed = service.changeModel(request.model);
       return changed.ok ? ok({ kind: 'ModelChanging', model: changed.value }) : err(changed.error);
     }
+    case 'Decisions':
+      return ok({ kind: 'Decisions', decisions: service.decisions() });
+    case 'ChangeDecisions': {
+      const changed = service.changeDecisions(request.change);
+      return changed.ok ? ok({ kind: 'DecisionsChanging', decisions: changed.value }) : err(changed.error);
+    }
     case 'Agent': {
       const info = service.agent(request.conversation);
       return info.ok ? ok({ kind: 'Agent', agent: info.value }) : err(info.error);

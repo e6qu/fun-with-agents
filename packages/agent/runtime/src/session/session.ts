@@ -2,8 +2,11 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, effectiveDecideFirst, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
+  DecisionHookSpec,
+  DecisionSettings,
+  HookName,
   InjectedData,
   MailBody,
   TaskResult,
@@ -17,6 +20,7 @@ import type {
   AgentState,
   AssistantMessage,
   DecisionRecord,
+  DecisionServiceName,
   DecisionReport,
   DirectoryEvent,
   DirectoryMessage,
@@ -72,8 +76,9 @@ import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
 import { chooseModel, modelOffer } from './model-choice.ts';
 import type { ModelOffer } from './model-choice.ts';
-import { agentParameters, decideFirstThresholds, publicConfigJson } from '../config/config.ts';
-import type { Config, DecisionHookConfig } from '../config/config.ts';
+import { agentParameters, decideFirstThresholds, decisionService, publicConfigJson } from '../config/config.ts';
+import type { Config } from '../config/config.ts';
+import { applyDecisionChange, decisionsView } from './decision-changes.ts';
 import { askYesNo } from '../decisions/ask.ts';
 import type { YesNoAsk } from '../decisions/ask.ts';
 import type { ActorRecord, Decisions, Hooks, ModelProvider, PackageInstaller, ProcessResult, Store, StoredEvent, Telemetry, Timers, Workspace } from '@fwa/ports';
@@ -129,8 +134,12 @@ export interface SessionDeps {
   readonly traces: TraceBook;
   readonly workspace: Workspace;
   readonly hooks: Hooks;
-  /** The decision service (27.2). `None` when `decisions` is "Off": the configuration then has no decision point to ask for one. */
-  readonly decisions: Option<Decisions>;
+  /**
+   * The decision services (27.2), one port for each the configuration names,
+   * under its name. Empty when `decisions` is "Off": the configuration then has
+   * no decision point to ask one.
+   */
+  readonly decisions: ReadonlyMap<DecisionServiceName, Decisions>;
   readonly egress: EgressProxy;
   readonly providers: readonly ModelProvider[];
   readonly tools: ToolRegistry<SessionToolHost>;
@@ -198,6 +207,8 @@ function priorityOfAgentMessage(message: AgentMessage): Priority {
       return 'Interrupt';
     case 'ModelChanged':
       return 'Later';
+    case 'DecisionSettingsChanged':
+      return 'Next';
     case 'SandboxNotice':
       return 'Next';
     case 'WorkspaceMoved':
@@ -270,6 +281,8 @@ export class Session {
   readonly project: Project;
   /** Settles once a workspace move that a crash cut short is finished; at once when there was none. */
   private recovered: Promise<void> = Promise.resolve();
+  /** The decision settings last sent to the main agent and not yet in its log (27.7): a change made after it is made over them. */
+  private decisionsSent: DecisionSettings | undefined;
   /** The user's terminals (32.5), made the first time a client asks for them. */
   private userTerminals: Promise<Terminals> | undefined;
 
@@ -334,6 +347,8 @@ export class Session {
     const unfinished = this.project.unfinished();
     if (unfinished) this.agent(MAIN_AGENT).runner.hold();
     for (const runner of created) runner.start();
+    // 27.7: an agent that had not taken a change when the session last ended takes it now.
+    this.shareDecisionSettings(this.stateOf(MAIN_AGENT).decisionSettings);
     if (unfinished) {
       this.recovered = this.project.recover();
       // Said where every fault is said; the agent stays held, and the next start tries again.
@@ -365,6 +380,8 @@ export class Session {
         task: { kind: 'Root' },
         role,
         layer: spec.value.layer,
+        // The main agent's log holds every change the user made (27.7).
+        decisionSettings: CONFIGURED_DECISIONS,
       });
     } else {
       // L4: a child's parameters are the intersection of its parent's and its brief's.
@@ -372,7 +389,8 @@ export class Session {
       // A workflow holds no grants of its own: its nodes are narrowed from the agent that spawned it (20.2).
       const workflow = this.workflows.get(spec.value.parent);
       const granting = workflow === undefined ? spec.value.parent : workflow.parameters.spawner;
-      const narrowed = childParameters(this.agent(granting).parameters, record.id, spec.value.brief, spec.value.layer, spec.value.depth, spec.value.parent, spec.value.inputs);
+      const settings = spec.value.decisions.kind === 'Some' ? spec.value.decisions.value : CONFIGURED_DECISIONS;
+      const narrowed = childParameters(this.agent(granting).parameters, record.id, spec.value.brief, spec.value.layer, spec.value.depth, spec.value.parent, spec.value.inputs, settings);
       if (!narrowed.ok) throw new Error(`actor "${record.id}": role "${narrowed.error.role}" is not in the role catalogue`);
       parameters = narrowed.value;
       this.observe.beginInTraceparent(record.id, spec.value.trace);
@@ -389,6 +407,11 @@ export class Session {
             this.improve.value.observed(actor, event);
             // 17.4: the retrospective, when the root agent has finished a turn, at the configured cadence.
             if (event.kind === 'stopped' && event.reason.kind === 'Completed' && actor === MAIN_AGENT) this.improve.value.turnCompleted(this.agent(actor).runner.state.counters.userTurns);
+          }
+          // 27.7: the user changes the main agent's settings; every other agent follows what it committed.
+          if (event.kind === 'decision_settings' && actor === MAIN_AGENT) {
+            if (this.decisionsSent !== undefined && sameDecisionSettings(this.decisionsSent, event.settings)) this.decisionsSent = undefined;
+            this.shareDecisionSettings(event.settings);
           }
           if (event.kind === 'stopped') {
             this.observe.stopped(actor, event.reason, parameters, this.agent(actor).runner.state, this.deps.timers.now());
@@ -502,7 +525,8 @@ export class Session {
     const record: ActorRecord = {
       id: body.child,
       kind: 'Agent',
-      spec: actorSpec.encode({ kind: 'Child', parent, brief: body.what.brief, layer: body.layer, depth: body.depth, inputs: body.what.inputs, trace: this.observe.spawnTrace(parent) }),
+      // 27.7: the child starts with the settings the main agent holds, which every agent follows.
+      spec: actorSpec.encode({ kind: 'Child', parent, brief: body.what.brief, layer: body.layer, depth: body.depth, inputs: body.what.inputs, trace: this.observe.spawnTrace(parent), decisions: some(this.stateOf(MAIN_AGENT).decisionSettings) }),
       createdAt,
     };
     this.deps.store.putActor(record);
@@ -997,6 +1021,34 @@ export class Session {
     return chosen;
   }
 
+  /** The session's decisions as the user sees them (27.7): the hooks the agents ask, of which service, and the judge's setting. */
+  decisions(): client.DecisionsView {
+    return decisionsView(this.deps.config, this.decisionsSent ?? this.stateOf(MAIN_AGENT).decisionSettings);
+  }
+
+  /**
+   * Makes one change to the session's decisions (27.7). Only the user can: no
+   * tool reaches this. The main agent records it, so it replays, and every
+   * other agent follows what the main agent recorded; a child spawned later
+   * starts with it. It may be made during a turn: a hook is asked as the
+   * settings are when it is called.
+   */
+  changeDecisions(change: client.DecisionChange): Result<client.DecisionsView, string> {
+    const changed = applyDecisionChange(this.deps.config, this.decisionsSent ?? this.stateOf(MAIN_AGENT).decisionSettings, change);
+    if (!changed.ok) return changed;
+    this.decisionsSent = changed.value;
+    this.agent(MAIN_AGENT).runner.deliver({ kind: 'DecisionSettingsChanged', at: this.deps.timers.now(), settings: changed.value });
+    return ok(decisionsView(this.deps.config, changed.value));
+  }
+
+  /** Tells every agent but the main one, still running, of the settings the main agent recorded, unless it holds them already. */
+  private shareDecisionSettings(settings: DecisionSettings): void {
+    for (const [id, { runner }] of this.agents) {
+      if (id === MAIN_AGENT || runner.state.phase.kind === 'Stopped' || sameDecisionSettings(runner.state.decisionSettings, settings)) continue;
+      runner.deliver({ kind: 'DecisionSettingsChanged', at: this.deps.timers.now(), settings });
+    }
+  }
+
   /** The signals a query picks from what this session's telemetry keeps (design 31). */
   signals(query: SignalQuery): Promise<readonly Signal[]> {
     return this.deps.telemetry.read(query);
@@ -1248,13 +1300,20 @@ export class Session {
 
       case 'RunHook': {
         // 26.3: a hook is a sealed function or a question to the decision service. The core does not tell them apart; this does.
-        const hook = this.deps.config.hooks.find((candidate) => candidate.name === body.hook);
+        const hook = this.decisionHookFor(actor, body.hook);
         const span = this.observe.begin(effect.id, `hook ${body.hook}`, 'Internal', [['fwa.hook.name', body.hook], ['fwa.hook.point', body.event.point]], []);
-        if (hook !== undefined && hook.kind === 'Decision') {
+        if (hook.kind === 'Gone') {
+          // 27.7: the user turned the hook off, or removed it, after the call was made: nothing is asked, and nothing is changed.
+          const answer: HookAnswer = { kind: 'Verdict', verdict: { kind: 'Allow' } };
+          this.endSpan(span, effect.id, [], hookStatus(answer), [['fwa.outcome', answer.kind]]);
+          runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, egress: [] }, true);
+          return;
+        }
+        if (hook.kind === 'Decision') {
           const records: EgressRecord[] = [];
-          const record = await this.decideHook(actor, effect.id, hook, body.event, parameters, records);
+          const record = await this.decideHook(actor, effect.id, hook.spec, body.event, parameters, records);
           // DM4: what the answer does is the core's to say, and it can only deny or add context.
-          const answer = decisionHookAnswer(hook.mode, record.outcome, hook.onYes);
+          const answer = decisionHookAnswer(hook.spec.mode, record.outcome, hook.spec.onYes);
           this.aborts.delete(effect.id);
           this.endSpan(span, effect.id, records, hookStatus(answer), [['fwa.outcome', answer.kind]]);
           runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'Asked', record }, egress: records }, true);
@@ -1444,11 +1503,13 @@ export class Session {
       left -= text.value.bytes.length;
     }
     const material = { objective: body.objective, name: body.name, criterion: body.criterion, answer: body.answer, files };
-    const first = this.deps.config.acceptanceJudge.decideFirst;
+    // 27.7: as the user set it in this session, or as configured.
+    const first = effectiveDecideFirst(this.deps.config.acceptanceJudge.decideFirst, this.stateOf(actor).decisionSettings);
     let decision: DecisionReport = { kind: 'NoDecision' };
     if (first.kind === 'On') {
       const record = await this.decide(
         effect,
+        first.service,
         { use: { kind: 'Judge', check: body.name }, mode: first.mode, thresholds: decideFirstThresholds(first), question: JUDGE_QUESTION, state: judgeDecisionState(material) },
         records,
       );
@@ -1470,16 +1531,17 @@ export class Session {
    * needs it, and returns the record of what came of it (27.3). The cost is
    * counted against the egress budget of the role that asked.
    */
-  private async decide(effect: EffectId, ask: YesNoAsk, records: EgressRecord[]): Promise<DecisionRecord> {
-    const { config, decisions, timers, egress } = this.deps;
-    if (config.decisions.kind !== 'On' || decisions.kind !== 'Some') throw new Error('a decision was asked for, and this session has no decision service');
-    const service = config.decisions.service;
+  private async decide(effect: EffectId, name: DecisionServiceName, ask: YesNoAsk, records: EgressRecord[]): Promise<DecisionRecord> {
+    const { config, timers, egress } = this.deps;
+    const service = decisionService(config.decisions, name);
+    const port = this.deps.decisions.get(name);
+    if (service === undefined || port === undefined) throw new Error(`a decision was asked of the decision service "${name}", and this session has none of that name`);
     const span = this.observe.begin(effect, `decision ${ask.use.kind}`, 'Internal', [['gen_ai.request.model', service.model], ['fwa.decision.use', ask.use.kind], ['fwa.decision.mode', ask.mode.kind]], []);
     // The controller stays registered until the answer is handed on, so `abandon` is seen by whoever asked.
     const signal = this.signalFor(effect);
     let record: DecisionRecord;
     try {
-      record = await askYesNo({ decisions: decisions.value, timers, service }, ask, { effect, signal, record: (entry) => records.push(entry) });
+      record = await askYesNo({ decisions: port, timers, service }, ask, { effect, signal, record: (entry) => records.push(entry) });
     } catch (cause) {
       // Nobody is handed the answer, so nobody would remove the controller.
       this.aborts.delete(effect);
@@ -1492,11 +1554,25 @@ export class Session {
     return record;
   }
 
+  /**
+   * What the hook an agent called is, as its decision settings have it now
+   * (27.7): a decision hook as the user set it or as configured, a hook of
+   * another kind, or none, when the user turned it off or removed it since.
+   */
+  private decisionHookFor(actor: ActorId, name: HookName): { readonly kind: 'Decision'; readonly spec: DecisionHookSpec } | { readonly kind: 'Other' } | { readonly kind: 'Gone' } {
+    const settings = this.stateOf(actor).decisionSettings;
+    const set = settings.hooks.find((spec) => spec.name === name);
+    if (set !== undefined) return { kind: 'Decision', spec: set };
+    const configured = this.deps.config.hooks.find((candidate) => candidate.name === name);
+    if (configured === undefined || settings.off.includes(name)) return { kind: 'Gone' };
+    return configured.kind === 'Decision' ? { kind: 'Decision', spec: configured } : { kind: 'Other' };
+  }
+
   /** Asks a decision hook's question about the event it was called for (27.4). */
-  private decideHook(actor: ActorId, effect: EffectId, hook: DecisionHookConfig, event: HookEvent, parameters: AgentParameters, records: EgressRecord[]): Promise<DecisionRecord> {
+  private decideHook(actor: ActorId, effect: EffectId, hook: DecisionHookSpec, event: HookEvent, parameters: AgentParameters, records: EgressRecord[]): Promise<DecisionRecord> {
     const state = hookDecisionState(event, this.stateMaterial(actor, effect, event, parameters));
     if (state.kind !== 'Some') throw new Error(`the decision hook "${hook.name}" was run at ${event.point}, and there is no state to ask about there`);
-    return this.decide(effect, { use: { kind: 'Hook', hook: hook.name, point: event.point, onYes: hook.onYes.kind }, mode: hook.mode, thresholds: hook.thresholds, question: hook.question, state: state.value }, records);
+    return this.decide(effect, hook.service, { use: { kind: 'Hook', hook: hook.name, point: event.point, onYes: hook.onYes.kind }, mode: hook.mode, thresholds: hook.thresholds, question: hook.question, state: state.value }, records);
   }
 
   /**
@@ -1506,11 +1582,21 @@ export class Session {
    * question asked again after a restart is asked about the same thing.
    */
   private stateMaterial(actor: ActorId, effect: EffectId, event: HookEvent, parameters: AgentParameters): StateMaterial {
-    if (event.point !== 'AfterToolCall' && event.point !== 'BeforeStop') return { kind: 'None' };
+    if (event.point !== 'AfterToolCall' && event.point !== 'BeforeStop' && event.point !== 'SubagentStop') return { kind: 'None' };
     const near = seqOfEffect(effect);
     const call = this.read(actor, near, near + 1).find((entry) => entry.kind === 'hook_call' && entry.effect === effect);
     if (call === undefined || call.kind !== 'hook_call') throw new Error(`the log of ${actor} has no hook_call for ${effect}`);
     if (event.point === 'BeforeStop') return stopExchange(parameters.task, this.read(actor, 0, call.seq));
+    if (event.point === 'SubagentStop') {
+      // The report is recorded in the same step as the hook's call, just before it.
+      const reported = [...this.read(actor, Math.max(0, call.seq - 64), call.seq)]
+        .reverse()
+        .find((entry) => entry.kind === 'mail_in' && ((entry.body.kind === 'TaskResult' && entry.body.result.child === event.child) || (entry.body.kind === 'WorkflowResult' && entry.body.result.workflow === event.child)));
+      if (reported === undefined || reported.kind !== 'mail_in' || (reported.body.kind !== 'TaskResult' && reported.body.kind !== 'WorkflowResult')) {
+        throw new Error(`the log of ${actor} has no report of ${event.child} before the hook_call for ${effect}`);
+      }
+      return { kind: 'ChildReport', report: reported.body };
+    }
     if (call.site.kind !== 'Slot') throw new Error(`the hook_call for ${effect} is at ${event.point} and names no tool call`);
     // The result is a few events back as a rule; look there first, then further.
     for (let span = 64; ; span *= 8) {

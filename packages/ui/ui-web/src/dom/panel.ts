@@ -268,9 +268,9 @@ export class Panel {
     try {
       const answer = await this.context.api.terminal({ kind: 'Open', name: newTerminalName(this.state) });
       if (answer.kind !== 'Opened') throw new Error(`the session answered with ${answer.kind}`);
-      this.shown = { kind: 'Shell', terminal: answer.terminal };
+      // Shown only once the shells are read with it: a read begun before the shell was opened would draw without it, and stop showing it.
       await this.refresh();
-      this.focusShown();
+      this.select({ kind: 'Shell', terminal: answer.terminal }, true);
     } catch (cause) {
       this.say(`Couldn't open shell: ${message(cause)}`);
       void this.refresh();

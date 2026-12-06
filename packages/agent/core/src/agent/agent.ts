@@ -13,9 +13,10 @@ import { assistantText } from './context.ts';
 import { parseVerdict } from '../delegation/judge.ts';
 import type { AgentError, AgentEvent, AgentEventBody, AsideThen, Continuation, GateSite, ModelSwitch, StopReason, ToolOutcome } from './events.ts';
 import { judgeStep, stopsForLackOfAnswer } from '../control/decisions.ts';
+import { effectiveHooks, sameDecisionSettings } from '../control/decision-settings.ts';
 import type { JudgeStep } from '../control/decisions.ts';
 import { hooksAt, judgeHookAnswer, pointCanDeny } from '../control/hooks.ts';
-import type { HookAnswer, HookEvent, HookJudgement, HookPoint, HookRef, HookSubject } from '../control/hooks.ts';
+import type { HookAnswer, HookDefinition, HookEvent, HookJudgement, HookPoint, HookRef, HookSubject } from '../control/hooks.ts';
 import { judgeLoops } from '../control/loops.ts';
 import type { AgentParameters, BoundName, LoopPattern } from '../domain/params.ts';
 import { memoryIndexPath, planFilePath } from '../domain/params.ts';
@@ -82,23 +83,28 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     throw new Error(`cannot form an effect id from "${text}"`);
   }
 
-  function push(tx: Tx, id: EffectId, mode: EffectMode, body: EffectBody): void {
-    tx.effects.push({ id, mode, deadlineMs: deadlineFor(body), body });
+  /** The hooks this agent runs now: the configuration's, as the user changed them in this session (27.7). */
+  function hooksOf(state: AgentState): readonly HookDefinition[] {
+    return effectiveHooks(parameters.hooks, state.decisionSettings);
   }
 
-  function deadlineFor(body: EffectBody): Effect['deadlineMs'] {
+  function push(tx: Tx, id: EffectId, mode: EffectMode, body: EffectBody): void {
+    tx.effects.push({ id, mode, deadlineMs: deadlineFor(tx.state, body), body });
+  }
+
+  function deadlineFor(state: AgentState, body: EffectBody): Effect['deadlineMs'] {
     const d = parameters.deadlines;
     switch (body.kind) {
       case 'CallModel':
         return d.callModel;
       case 'Judge':
-        // A check put to the decision model first may need both answers (27.5).
-        return parameters.decisions.kind === 'On' && parameters.decisions.judgeFirst ? count(d.callModel + parameters.decisions.deadlineMs) : d.callModel;
+        // A check put to a decision model first may need both answers (27.5); whether it is can change during a session.
+        return parameters.decisions.kind === 'On' ? count(d.callModel + parameters.decisions.deadlineMs) : d.callModel;
       case 'RunTool':
         return d.runTool;
       case 'RunHook': {
         // A decision hook is a request to a service, with repeats: it has that long, and the hook deadline to be answered in after it gives up.
-        const hook = parameters.hooks.find((candidate) => candidate.name === body.hook);
+        const hook = hooksOf(state).find((candidate) => candidate.name === body.hook);
         return hook !== undefined && hook.kind === 'Decision' && parameters.decisions.kind === 'On' ? count(d.runHook + parameters.decisions.deadlineMs) : d.runHook;
       }
       case 'RunHookCommand':
@@ -156,7 +162,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
    * limits, its layer, and a seed that does not change with the clock.
    */
   function hookEffect(state: AgentState, id: EffectId, ref: HookRef, event: HookEvent): EffectBody {
-    const hook = parameters.hooks.find((candidate) => candidate.name === ref.hook);
+    const hook = hooksOf(state).find((candidate) => candidate.name === ref.hook);
     if (hook === undefined || hook.kind !== 'Command') return { kind: 'RunHook', hook: ref.hook, event };
     return {
       kind: 'RunHookCommand',
@@ -175,7 +181,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   /** Starts the hooks of `point` beside the main line (26.4). */
   function startAside(tx: Tx, point: HookPoint, event: HookEvent, then: AsideThen): boolean {
-    return startGate(tx, hooksAt(parameters.hooks, point, subject(undefined)), { kind: 'Aside', then }, () => event);
+    return startGate(tx, hooksAt(hooksOf(tx.state), point, subject(undefined)), { kind: 'Aside', then }, () => event);
   }
 
   /** Re-targets a gate's hook event at the next hook's point, keeping its data. */
@@ -274,7 +280,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   /** The turn would end as completed: the stopping hooks may deny it (H6); otherwise it ends. */
   function gateStop(tx: Tx, passed: readonly string[]): void {
     const reason: StopReason = { kind: 'Completed' };
-    const chain = hooksAt(parameters.hooks, 'BeforeStop', subject(undefined));
+    const chain = hooksAt(hooksOf(tx.state), 'BeforeStop', subject(undefined));
     const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'Stop', reason } }, () => ({
       point: 'BeforeStop',
       agent: self,
@@ -288,7 +294,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   function stopForLoop(tx: Tx, pattern: LoopPattern): void {
     const reason: StopReason = { kind: 'LoopDetected', pattern };
-    const chain = hooksAt(parameters.hooks, 'OnLoopDetected', subject(undefined));
+    const chain = hooksAt(hooksOf(tx.state), 'OnLoopDetected', subject(undefined));
     const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'Stop', reason } }, () => ({
       point: 'OnLoopDetected',
       agent: self,
@@ -321,8 +327,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   /** `warned` is the loop pattern this round was warned about, if any: the OnLoopDetected hooks are told it. */
   function beginModelCall(tx: Tx, warned: Option<LoopPattern>): void {
-    const loopHooks = warned.kind === 'Some' ? hooksAt(parameters.hooks, 'OnLoopDetected', subject(undefined)) : [];
-    const before = hooksAt(parameters.hooks, 'BeforeModelCall', subject(undefined));
+    const loopHooks = warned.kind === 'Some' ? hooksAt(hooksOf(tx.state), 'OnLoopDetected', subject(undefined)) : [];
+    const before = hooksAt(hooksOf(tx.state), 'BeforeModelCall', subject(undefined));
     const chain = [...loopHooks, ...before];
     const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'CallModel' } }, (ref) =>
       ref.point === 'OnLoopDetected' && warned.kind === 'Some'
@@ -337,7 +343,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   }
 
   function beginCompaction(tx: Tx): void {
-    const chain = hooksAt(parameters.hooks, 'BeforeCompaction', subject(undefined));
+    const chain = hooksAt(hooksOf(tx.state), 'BeforeCompaction', subject(undefined));
     const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'Compact' } }, () => ({
       point: 'BeforeCompaction',
       agent: self,
@@ -468,19 +474,21 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   // --- tool calls -------------------------------------------------------------------------
 
-  function beforeChain(invocation: ToolInvocation): readonly HookRef[] {
+  function beforeChain(state: AgentState, invocation: ToolInvocation): readonly HookRef[] {
     const s = subject(invocation);
-    const chain = [...hooksAt(parameters.hooks, 'BeforeToolCall', s)];
-    if (invocation.kind === 'Fetch') chain.push(...hooksAt(parameters.hooks, 'BeforeEgress', s));
-    if (invocation.kind === 'Spawn') chain.push(...hooksAt(parameters.hooks, 'BeforeSpawn', s));
+    const hooks = hooksOf(state);
+    const chain = [...hooksAt(hooks, 'BeforeToolCall', s)];
+    if (invocation.kind === 'Fetch') chain.push(...hooksAt(hooks, 'BeforeEgress', s));
+    if (invocation.kind === 'Spawn') chain.push(...hooksAt(hooks, 'BeforeSpawn', s));
     return chain;
   }
 
-  function afterChain(invocation: ToolInvocation): readonly HookRef[] {
+  function afterChain(state: AgentState, invocation: ToolInvocation): readonly HookRef[] {
     const s = subject(invocation);
     // The egress hooks run first: what they are told includes the response status, known only as the call ends.
-    const chain = invocation.kind === 'Fetch' ? [...hooksAt(parameters.hooks, 'AfterEgress', s)] : [];
-    chain.push(...hooksAt(parameters.hooks, 'AfterToolCall', s));
+    const hooks = hooksOf(state);
+    const chain = invocation.kind === 'Fetch' ? [...hooksAt(hooks, 'AfterEgress', s)] : [];
+    chain.push(...hooksAt(hooks, 'AfterToolCall', s));
     return chain;
   }
 
@@ -590,7 +598,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       if (slot.ref.purpose === 'PlanFile' && !ok) halt(tx, { kind: 'Failed', detail: `the handoff plan could not be written: ${payloadText(content)}` });
       return;
     }
-    const chain = afterChain(slot.invocation);
+    const chain = afterChain(tx.state, slot.invocation);
     startGate(tx, chain, { kind: 'Slot', ref: slot.ref, when: 'After' }, (ref) => afterEvent(slot.invocation, ref, outcome, status));
   }
 
@@ -861,7 +869,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
    */
   function briefWithinAuthority(what: string, brief: Brief, ref: CallRef): Result<true, Denial> {
     // What the child would hold (L4). Only its grants matter here, so its place and layer are this agent's.
-    const child = childParameters(parameters, parameters.self, brief, parameters.layer, 0, parameters.self, []);
+    const child = childParameters(parameters, parameters.self, brief, parameters.layer, 0, parameters.self, [], parameters.decisionSettings);
     if (!child.ok) return err({ kind: 'RoleNotInCatalogue', role: child.error.role });
     if (brief.boundaries.kind === 'WriteScope') {
       for (const path of brief.boundaries.paths) {
@@ -1310,7 +1318,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       denySlot(tx, slot, { kind: 'ToolNotAllowedBySkill', tool: slot.invocation.tool, skills: scope.skills });
       return;
     }
-    const chain = slot.invocation.kind === 'Invalid' ? [] : beforeChain(slot.invocation);
+    const chain = slot.invocation.kind === 'Invalid' ? [] : beforeChain(tx.state, slot.invocation);
     const started = startGate(tx, chain, { kind: 'Slot', ref: slot.ref, when: 'Before' }, (ref) => beforeEvent(slot.invocation, ref));
     if (!started) run(tx, slot);
   }
@@ -1697,7 +1705,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
     // A rewrite that stood has replaced the call in the state (D51): what follows is about the rewritten call.
     const current = findSlot(tx.state, slot.ref) ?? slot;
-    const [nextHook, ...rest] = judged.kind === 'Rewrite' ? hooksAfterRewrite(current.invocation, gate.current) : gate.rest;
+    const [nextHook, ...rest] = judged.kind === 'Rewrite' ? hooksAfterRewrite(tx.state, current.invocation, gate.current) : gate.rest;
     if (nextHook === undefined) return;
     const event = when === 'Before' ? beforeEvent(current.invocation, nextHook) : eventAt(gate.event, nextHook, () => afterToolEvent(current));
     requestHook(tx, nextHook, rest, { kind: 'Slot', ref: slot.ref, when }, event);
@@ -1708,10 +1716,10 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
    * declared after the one that rewrote it, then those of the later points,
    * matched against the rewritten call, whose host may differ.
    */
-  function hooksAfterRewrite(invocation: ToolInvocation, rewriter: HookRef): readonly HookRef[] {
-    const order = parameters.hooks.map((hook) => hook.name);
+  function hooksAfterRewrite(state: AgentState, invocation: ToolInvocation, rewriter: HookRef): readonly HookRef[] {
+    const order = hooksOf(state).map((hook) => hook.name);
     const at = order.indexOf(rewriter.hook);
-    return beforeChain(invocation).filter((ref) => ref.point !== rewriter.point || order.indexOf(ref.hook) > at);
+    return beforeChain(state, invocation).filter((ref) => ref.point !== rewriter.point || order.indexOf(ref.hook) > at);
   }
 
   /**
@@ -1779,7 +1787,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   /** A turn opens: the session-start hooks run once, before anything else. */
   function startTurn(tx: Tx, first: boolean): void {
     if (!first) return;
-    const chain = hooksAt(parameters.hooks, 'SessionStart', subject(undefined));
+    const chain = hooksAt(hooksOf(tx.state), 'SessionStart', subject(undefined));
     startGate(tx, chain, { kind: 'Hold', then: { kind: 'StartTurn' } }, () => ({ point: 'SessionStart', agent: self, role: role.name }));
   }
 
@@ -1877,7 +1885,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       if (phase.switchTo.kind === 'SwitchTo' && unseen.kind === 'None') halt(tx, { kind: 'Completed' });
       return;
     }
-    const chain = hooksAt(parameters.hooks, 'AfterModelCall', subject(undefined));
+    const chain = hooksAt(hooksOf(tx.state), 'AfterModelCall', subject(undefined));
     const tools: string[] = [];
     for (const part of reply.parts) if (part.kind === 'ToolUse') tools.push(part.invocation.tool);
     const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'AfterModel' } }, () => ({
@@ -2136,6 +2144,10 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         break;
       case 'CancelRequested':
         if (state.phase.kind !== 'Stopped') halt(tx, { kind: 'Cancelled', by: message.by });
+        break;
+      case 'DecisionSettingsChanged':
+        // 27.7: only the user changes them, at any time. A hook already asked keeps its answer; later points follow the new settings.
+        if (!sameDecisionSettings(state.decisionSettings, message.settings)) emit(tx, { kind: 'decision_settings', settings: message.settings });
         break;
       case 'ModelChanged': {
         // 9.3: only the user changes the model, and doing so starts a new epoch from a summary.

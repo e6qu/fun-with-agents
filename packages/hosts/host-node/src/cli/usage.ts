@@ -81,7 +81,9 @@ configuration's roles name, of any provider the main agent's role may reach,
 and \`/model <name>\` switches the main agent to one of them once no turn is
 running (\`/model <provider>/<name>\` when two providers have that name). After each
 turn a line says the tokens it used and what they cost, and the session's
-totals; \`/usage\` says the same at any time. These names are the command
+totals; \`/usage\` says the same at any time. \`/decisions\` lists the
+decision hooks every agent asks and the judge's setting, and changes them for
+this session (27.7): \`/decisions help\` says how. These names are the command
 line's own: a prompt template with one of them is not reachable from \`chat\`.
 
 \`run\` given no prompt reads it from standard input; given a prompt and

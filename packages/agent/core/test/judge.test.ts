@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assembleJudgeRequest, changedFiles, childParameters, evidenceText, fold, hashText, makeAgent, parseVerdict, textPayload, usageCost, utf8Decode, utf8Encode } from '../src/index.ts';
+import { CONFIGURED_DECISIONS, assembleJudgeRequest, changedFiles, childParameters, evidenceText, fold, hashText, makeAgent, parseVerdict, textPayload, usageCost, utf8Decode, utf8Encode } from '../src/index.ts';
 import type { AgentEvent, Brief, Effect, RoleDefinition } from '../src/index.ts';
 import { Driver, TOOLS, actorId, count, descriptor, layer, leadRole, millis, parameters, path, roleName, text, tokens, tool, usd, use, write } from './support.ts';
 
@@ -27,7 +27,7 @@ function brief(overrides: Partial<Brief> = {}): Brief {
 }
 
 function start(b: Brief): Driver {
-  const child = childParameters(params, actorId('main.1'), b, layer('C1'), 1, params.self, []);
+  const child = childParameters(params, actorId('main.1'), b, layer('C1'), 1, params.self, [], CONFIGURED_DECISIONS);
   assert.ok(child.ok);
   const driver = new Driver(child.value);
   driver.send({ kind: 'Resumed', at: driver.at(), unanswered: [] });

@@ -2,7 +2,7 @@
 // and no session: it builds the one value `makeAgent` is given, with every
 // setting written out, as the session's configuration would (principle 3).
 
-import { ActorId, Count, LayerId, MicroUsd, ModelName, RoleName, SessionId, TokenCount, ToolName, ToolSource, WorkspacePath, unknownShape } from '@fwa/core';
+import { ActorId, CONFIGURED_DECISIONS, Count, LayerId, MicroUsd, ModelName, RoleName, SessionId, TokenCount, ToolName, ToolSource, WorkspacePath, unknownShape } from '@fwa/core';
 import type { AgentParameters, BrandError, ModelRef, Result, RoleDefinition, ToolDescriptor } from '@fwa/core';
 
 /** A value this file writes out by hand; one that does not parse is a mistake in this file. */
@@ -54,6 +54,7 @@ export function foreignLoopParameters(layer: string): AgentParameters {
     tools: TOOLS,
     sources: [{ source, style: 'Direct' }],
     hooks: [],
+    decisionSettings: CONFIGURED_DECISIONS,
     decisions: { kind: 'Off' },
     bounds: {
       modelTurnsPerUserTurn: count(20),

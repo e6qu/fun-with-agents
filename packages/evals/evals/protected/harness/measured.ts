@@ -5,33 +5,53 @@
 // candidate's own code writes: a candidate could put any number there, and one
 // that encodes a held-out prompt would reach the agent with its verdict.
 
-import { none, some, usageCost } from '@fwa/core';
-import type { MicroUsd, Millis, ModelPricing, ModelUsage, Option } from '@fwa/core';
+import { decisionCost, none, some, usageCost } from '@fwa/core';
+import type { DecisionPricing, DecisionUsage, MicroUsd, Millis, ModelPricing, ModelUsage, Option } from '@fwa/core';
 import type { Config } from '@fwa/runtime';
 import { NO_USAGE, addUsage, microUsd } from '../pure/index.ts';
 import type { RunMeasures } from '../pure/index.ts';
 
-/** What a run's model calls used, counted where they were answered. */
+/** What a run's decision requests used (27.3), counted where they passed. */
+export interface DecisionsMeasured {
+  readonly calls: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly spend: MicroUsd;
+}
+
+/** What a run's model calls used, counted where they were answered, and its decision requests apart. */
 export interface Measured {
   readonly usage: ModelUsage;
   readonly spend: MicroUsd;
+  readonly decisions: DecisionsMeasured;
 }
 
 /** A running count of what a run's calls used. Each call is priced on its own and rounded up, as the session prices its own. */
 export interface Tally {
   readonly add: (usage: ModelUsage, pricing: ModelPricing) => void;
+  /** One decision request, priced as its service is configured (27.3). */
+  readonly addDecision: (usage: DecisionUsage, pricing: DecisionPricing) => void;
   readonly read: () => Measured;
 }
 
 export function tally(): Tally {
   let usage = NO_USAGE;
   let spend = 0;
+  let decisions = { calls: 0, inputTokens: 0, outputTokens: 0, spend: 0 };
   return {
     add: (used, pricing) => {
       usage = addUsage(usage, used);
       spend += usageCost(used, pricing);
     },
-    read: () => ({ usage, spend: microUsd(spend) }),
+    addDecision: (used, pricing) => {
+      decisions = {
+        calls: decisions.calls + 1,
+        inputTokens: decisions.inputTokens + used.inputTokens,
+        outputTokens: decisions.outputTokens + used.outputTokens,
+        spend: decisions.spend + decisionCost(used, pricing),
+      };
+    },
+    read: () => ({ usage, spend: microUsd(spend), decisions: { ...decisions, spend: microUsd(decisions.spend) } }),
   };
 }
 
@@ -59,5 +79,5 @@ export interface RunMeasured extends Measured {
  * them (W3).
  */
 export function withMeasured(fromLog: RunMeasures, measured: RunMeasured): RunMeasures {
-  return { ...fromLog, usage: measured.usage, spend: measured.spend, wallMs: measured.wallMs };
+  return { ...fromLog, usage: measured.usage, spend: measured.spend, wallMs: measured.wallMs, decisions: { ...fromLog.decisions, ...measured.decisions } };
 }

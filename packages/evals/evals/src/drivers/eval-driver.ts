@@ -67,10 +67,6 @@ function providers(provider: DriverProvider): readonly ModelProvider[] {
   return [anthropicProvider(), openaiProvider()];
 }
 
-const offline: typeof fetch = async () => {
-  throw new Error('a scripted run does not reach the network');
-};
-
 let userMessages = 0;
 let stops = 0;
 const opened = await openNodeSession({
@@ -78,8 +74,9 @@ const opened = await openNodeSession({
   directory: request.directory,
   session: 'evaluation',
   configText: request.configText,
-  environment: request.provider.kind === 'Live' ? Object.fromEntries(request.provider.secretVariables.map((variable) => [variable, RELAY_PLACEHOLDER])) : {},
-  fetch: request.provider.kind === 'Live' ? relayFetch(request.provider.relay, request.provider.token) : offline,
+  environment: Object.fromEntries(request.provider.secretVariables.map((variable) => [variable, RELAY_PLACEHOLDER])),
+  // A scripted run's relay answers a decision service's requests with its stand-in, and refuses every other.
+  fetch: relayFetch(request.provider.relay, request.provider.token),
   providers: providers(request.provider),
   telemetry: silentTelemetry,
   // A session under evaluation proposes no change to the agent.

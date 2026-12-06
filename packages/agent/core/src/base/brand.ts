@@ -80,6 +80,10 @@ export const RoleName = stringBrand('RoleName', /^[a-z][a-z0-9-]{0,63}$/, 'lower
 export type HookName = Brand<string, 'HookName'>;
 export const HookName = stringBrand('HookName', /^[a-z][a-z0-9_-]{0,63}$/, 'a hook name');
 
+/** The name a decision service is configured under (27.2); each decision point names the one it asks. */
+export type DecisionServiceName = Brand<string, 'DecisionServiceName'>;
+export const DecisionServiceName = stringBrand('DecisionServiceName', /^[a-z][a-z0-9_-]{0,63}$/, 'a decision service name');
+
 export type SecretId = Brand<string, 'SecretId'>;
 export const SecretId = stringBrand('SecretId', /^[A-Za-z][A-Za-z0-9_-]{0,63}$/, 'a secret id');
 
