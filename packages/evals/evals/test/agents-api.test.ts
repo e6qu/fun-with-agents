@@ -264,3 +264,41 @@ test('turns (30.4, 32.3): the turns, a turn\'s diff and a rewind are served over
     await served.close();
   }
 });
+
+test('decisions (27.7): the session\'s decisions are read and changed over HTTP and the WebSocket, and a change the configuration cannot hold is refused with why', async () => {
+  const served = await serve('decisions-api', scriptedProviderByAgent('anthropic', {}).provider, undefined, config);
+  try {
+    // The example's configuration names no decision service: nothing can be asked, and the view says so.
+    const view = await value(served, '/v3/decisions', client.decisionsView);
+    assert.deepEqual(view.services, []);
+    assert.deepEqual(view.hooks, []);
+    assert.deepEqual(view.judge, { configured: { kind: 'Off' }, current: { kind: 'Off' } });
+    const reset = await asked(served, 'POST', '/v3/decisions', client.decisionsView, client.decisionChange.encode({ kind: 'Reset' }));
+    assert.ok('value' in reset, JSON.stringify(reset));
+    const draft = client.decisionHookFromDraft(
+      { name: 'mine', points: ['BeforeToolCall'], tools: '', service: 'jev', instructions: 'Q?', yes: 'Y.', no: 'N.', onYes: 'No.', yesAtLeast: '0.9', noAtMost: '0.1', mode: 'shadow' },
+      none,
+    );
+    assert.ok(draft.ok);
+    const added = await asked(served, 'POST', '/v3/decisions', client.decisionsView, client.decisionChange.encode({ kind: 'Add', hook: draft.value }));
+    assert.ok('refused' in added && added.status === 400, JSON.stringify(added));
+    assert.match(added.refused.detail, /asks the decision service "jev", and decisions has no service of that name/);
+    const garbled = await asked(served, 'POST', '/v3/decisions', client.decisionsView, '{"kind":"Sideways"}');
+    assert.ok('refused' in garbled && garbled.status === 400);
+
+    const { channel } = await welcomedChannel(served.channel);
+    try {
+      channel.send({ kind: 'Decisions', id: 1 });
+      const answer = await answerTo(channel, 1);
+      assert.ok(answer.kind === 'Answer' && answer.answer.kind === 'Decisions', JSON.stringify(answer));
+      assert.deepEqual(answer.answer.decisions.services, []);
+      channel.send({ kind: 'ChangeDecisions', id: 2, change: { kind: 'Add', hook: draft.value } });
+      const refused = await answerTo(channel, 2);
+      assert.ok(refused.kind === 'Refused', JSON.stringify(refused));
+    } finally {
+      channel.socket.close();
+    }
+  } finally {
+    await served.close();
+  }
+});

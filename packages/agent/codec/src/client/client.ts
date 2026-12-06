@@ -33,6 +33,8 @@ import { boolean, bytes, fields, integer, list, oneOf, optional, string, tagged 
 import type { Codec } from '../combinators/codec.ts';
 import { signal, signalQuery } from '../otlp/otlp.ts';
 import { terminalAnswer, terminalRequest } from './terminal.ts';
+import { decisionChange, decisionsView } from './decisions.ts';
+import type { DecisionChange, DecisionsView } from './decisions.ts';
 import type { TerminalAnswer, TerminalRequest } from './terminal.ts';
 import {
   actorId,
@@ -73,7 +75,8 @@ import {
  *      base (`Layer`), a message to any agent (`SendTo`), a cancel (`Cancel`)
  *      and where the session's signals are kept (`SignalSource`). A page asks
  *      for them only of the server that sent it; and the user's terminals
- *      (`Terminal`, 32.5), asked for in the same way.
+ *      (`Terminal`, 32.5), asked for in the same way; and the session's
+      decisions (`Decisions`, `ChangeDecisions`, 27.7), asked for in the same way.
  */
 export const CLIENT_PROTOCOL_VERSION = 3;
 
@@ -88,6 +91,7 @@ export const MAX_CHANNEL_MESSAGE_BYTES = MAX_HTTP_BODY_BYTES;
 
 export * from './terminal.ts';
 export * from './home.ts';
+export * from './decisions.ts';
 
 /** One event of one conversation, of the kind its conversation is. */
 export type ConversationEvent =
@@ -607,6 +611,10 @@ export type ChannelCall =
    * is an event in the log.
    */
   | { readonly kind: 'ChangeModel'; readonly id: number; readonly model: string }
+  /** The session's decisions (27.7). */
+  | { readonly kind: 'Decisions'; readonly id: number }
+  /** A change to the session's decisions, made by the user; every agent follows it. Refused, with the reason, when it could not be made. */
+  | { readonly kind: 'ChangeDecisions'; readonly id: number; readonly change: DecisionChange }
   /** What one agent or workflow is (32.3). */
   | { readonly kind: 'Agent'; readonly id: number; readonly conversation: string }
   /** An agent's layer against its base (32.3). */
@@ -641,6 +649,8 @@ export const channelCall: Codec<ChannelCall> = tagged<ChannelCall, 'kind'>('kind
   Command: { id: integer, request: commandRequest },
   Models: { id: integer },
   ChangeModel: { id: integer, model: string },
+  Decisions: { id: integer },
+  ChangeDecisions: { id: integer, change: decisionChange },
   Agent: { id: integer, conversation: string },
   Layer: { id: integer, conversation: string },
   SendTo: { id: integer, conversation: string, request: sendRequest },
@@ -673,6 +683,9 @@ export type ChannelAnswer =
   | { readonly kind: 'Models'; readonly models: ModelChoices }
   /** The switch was sent: the agent takes it once no turn is running. */
   | { readonly kind: 'ModelChanging'; readonly model: ModelRef }
+  | { readonly kind: 'Decisions'; readonly decisions: DecisionsView }
+  /** The change was sent to the main agent, and these are the decisions with it made. */
+  | { readonly kind: 'DecisionsChanging'; readonly decisions: DecisionsView }
   | { readonly kind: 'Agent'; readonly agent: AgentInfo }
   | { readonly kind: 'Layer'; readonly layer: LayerDiff }
   /** The cancel was sent: the agent or the workflow stops at its next step. */
@@ -700,6 +713,8 @@ export const channelAnswer: Codec<ChannelAnswer> = tagged<ChannelAnswer, 'kind'>
   CommandSent: { sent: commandSent },
   Models: { models: modelChoices },
   ModelChanging: { model: modelRef },
+  Decisions: { decisions: decisionsView },
+  DecisionsChanging: { decisions: decisionsView },
   Agent: { agent: agentInfo },
   Layer: { layer: layerDiff },
   Cancelling: {},

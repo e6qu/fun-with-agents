@@ -6,6 +6,7 @@ import type { ActorId, CallId, Count, EffectId, EventSeq, ExecutionId, HookName,
 import type { Brief, Goal } from '../delegation/brief.ts';
 import type { EgressOutcome, EgressRecord, EgressRequest } from '../domain/egress.ts';
 import type { DecisionReport } from '../control/decisions.ts';
+import type { DecisionSettings } from '../control/decision-settings.ts';
 import type { EgressHookEvent, HookAnswer, HookEvent, HookRef } from '../control/hooks.ts';
 import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef } from './model.ts';
 import type { Payload } from '../base/payload.ts';
@@ -158,6 +159,8 @@ export type AgentMessage =
   | { readonly kind: 'StopRequested'; readonly at: Millis }
   | { readonly kind: 'CancelRequested'; readonly at: Millis; readonly by: ActorId }
   | { readonly kind: 'ModelChanged'; readonly at: Millis; readonly model: ModelRef }
+  /** The user changed the session's decisions (27.7): the settings in whole, which replace what the agent holds. */
+  | { readonly kind: 'DecisionSettingsChanged'; readonly at: Millis; readonly settings: DecisionSettings }
   | { readonly kind: 'DeletionRequested'; readonly at: Millis }
   /**
    * What the named sandbox this session works in has to tell its main agent

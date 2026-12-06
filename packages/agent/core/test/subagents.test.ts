@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { childParameters, fold, makeAgent, textPayload } from '../src/index.ts';
+import { CONFIGURED_DECISIONS, childParameters, fold, makeAgent, textPayload } from '../src/index.ts';
 import type { AgentEvent, AgentMessage, Brief, Effect, RoleDefinition, ToolInvocation } from '../src/index.ts';
 import { Driver, TOOLS, actorId, count, descriptor, layer, leadRole, millis, parameters, path, roleName, text, tokens, tool, usd, use, write } from './support.ts';
 
@@ -69,7 +69,7 @@ test('MA1, MA4: a spawn seals the parent layer, forks the child from it, and sta
 });
 
 test('L4: a child holds the intersection of its parent\'s grants and its role\'s, never more', () => {
-  const child = childParameters(params, actorId('main.1'), brief(), layer('C1'), 1, params.self, []);
+  const child = childParameters(params, actorId('main.1'), brief(), layer('C1'), 1, params.self, [], CONFIGURED_DECISIONS);
   assert.ok(child.ok);
   // `forbidden` is in the role but the parent may not use it; it is not passed down.
   assert.deepEqual(child.value.role.tools, ['read_file', 'write_file']);
@@ -129,7 +129,7 @@ test('MA2, MA5: wait blocks until the child reports by mail; the parent gets the
 
 test('a delegated agent starts from its brief, works within its write scope, and reports to its parent when it stops', () => {
   const b = brief({ boundaries: { kind: 'WriteScope', paths: [path('/workspace/docs/out')] } });
-  const child = childParameters(params, actorId('main.1'), b, layer('C1'), 1, params.self, []);
+  const child = childParameters(params, actorId('main.1'), b, layer('C1'), 1, params.self, [], CONFIGURED_DECISIONS);
   assert.ok(child.ok);
   const driver = new Driver(child.value);
   const start = driver.send({ kind: 'Resumed', at: driver.at(), unanswered: [] });
@@ -158,7 +158,7 @@ test('a delegated agent starts from its brief, works within its write scope, and
 test('MA12, MA13: executable acceptance checks run when the task ends; passing makes the result verified, failing fails the task', () => {
   const b = brief({ acceptance: [{ kind: 'Executable', name: 'tests-pass', tool: descriptor('run_python').name, program: { kind: 'Python', code: 'import sys; sys.exit(0)' } }] });
   const run = (exitCode: number) => {
-    const child = childParameters(params, actorId('main.1'), b, layer('C1'), 1, params.self, []);
+    const child = childParameters(params, actorId('main.1'), b, layer('C1'), 1, params.self, [], CONFIGURED_DECISIONS);
     assert.ok(child.ok);
     const driver = new Driver({ ...child.value, tools: [...tools, descriptor('run_python')] });
     driver.send({ kind: 'Resumed', at: driver.at(), unanswered: [] });

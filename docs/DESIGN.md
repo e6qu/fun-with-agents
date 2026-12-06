@@ -296,15 +296,15 @@ the agent uses one.
 
 | ID | Requirement |
 |---|---|
-| DM1 | Whether there is a decision service, where it is, its model, price, retries, state limit and deadline, every decision point, its question, its thresholds and its mode are stated in configuration. None has a default. A decision point configured while `decisions` is `Off` is a configuration error. |
+| DM1 | Whether there are decision services, and for each its name, where it is, its model, price, retries, state limit and deadline; every decision point, the service it asks, its question, its thresholds and its mode are stated in configuration. None has a default. A decision point configured while `decisions` is `Off`, or naming a service there is none of, is a configuration error. |
 | DM2 | An answer is used only if it names the configured model, gives a probability from 0 to 1 for exactly the options asked, and nothing else. Any other answer is refused, recorded, and never read as an answer. |
-| DM3 | The service is reached only through the egress proxy, as a role that holds no tools, allowed one method on one exact path at the service's host. Its key is bound to that role alone. No agent's role is allowed at that host. |
+| DM3 | Each service is reached only through the egress proxy, as a role that holds no tools, allowed one method on one exact path at the service's host. Its key is bound to the roles of decision services at that host alone. No agent's role is allowed at that host. Services share a role only when they share the endpoint. |
 | DM4 | A decision can only deny an action before it happens, or add context after one. It never allows what policy denies, never changes arguments or results, and never chooses a model, a tool or an argument. |
 | DM5 | What is decided is computed from the returned probabilities and the configured thresholds, never from a confidence the service reports. A decision is the agent's own machinery and is never shown to its model. |
 | DM6 | The state is written by pure code from the event in question and the log, and from nothing else. It is sent whole or not at all: a state over the configured limit is not cut, nothing is sent, and the point is undecided. |
 | DM7 | A model-judged acceptance check may be put to the decision model first. A decided answer settles the check and the judge model is not asked; otherwise the judge model decides as without a decision model. The result says which decided. MA13 is unchanged. |
 | DM8 | Every decision point has a mode. `Shadow`: the question is asked and recorded, and the agent does exactly what it would have done without it. `Act`: the answer is followed. |
-| DM9 | Every decision is an event holding the point, the probabilities, the outcome, the mode, the tokens, the cost and the time, enough to fit thresholds again from the log. Its tokens and cost count against the bounds of the agent it was asked for, and are also reported apart. |
+| DM9 | Every decision is an event holding the point, the service asked, the probabilities, the outcome, the mode, the tokens, the cost and the time, enough to fit thresholds again from the log. Its tokens and cost count against the bounds of the agent it was asked for, and are also reported apart. |
 
 ### 3.17 Running without asking
 
@@ -1287,9 +1287,9 @@ of the agent's reach.
   wheels are downloaded from*, which an egress rule must also allow.
 - **Policy*:** the role catalogue with tiers; allow rules per role for tools and paths;
   hooks, each a program or a question to the decision model.
-- **Decision models*:** `decisions`, `Off` or `On` with the service (address, model, the
-  role it is asked as, price, retries, state limit, deadline); and the judge's
-  `decideFirst`, `Off` or thresholds with a mode (section 27).
+- **Decision models*:** `decisions`, `Off` or `On` with one or more named services
+  (address, model, the role it is asked as, price, retries, state limit, deadline); and
+  the judge's `decideFirst`, `Off` or a service, thresholds and a mode (section 27).
 - **Egress*:** rules; secret bindings, by id and never by value; the secret store;
   request, byte and spend budgets.
 - **Sandbox*:** executor limits; the grace period between a program's time limit and the
@@ -3088,11 +3088,19 @@ flowchart TB
   pinned version is configured, and an alias that moved is a silent change of model.
   Every probability must be from 0 to 1, for exactly the options asked. Fields the
   service adds are ignored; fields it omits are an error.
-- **Egress (DM3).** The configuration names a role that holds no tools, and the
-  session asks as that role. Configuration is refused unless one rule allows that
-  role `POST` on exactly the endpoint, no other rule allows it anything, no other
-  role is allowed at the service's host, and the service's key is bound to that role
-  alone, at that host alone. So no agent can send to the service or carry its key.
+- **Several services.** `decisions` names one or more services, each with its own
+  address, model, price, state limit, deadline and role: a hosted one beside an open
+  server, or two models of one service. Each decision hook and the judge's
+  `decideFirst` name the service they ask, and each record names the service that was
+  asked, so the report (27.6) compares them apart. An effect that may ask a decision
+  is given the longest deadline of any service beyond its own.
+- **Egress (DM3).** The configuration names, for each service, a role that holds no
+  tools, and the session asks as that role. Configuration is refused unless a rule
+  allows that role `POST` on exactly the endpoint, no rule allows it anything else, no
+  role but a decision service's is allowed at a service's host, and each key bound
+  there is bound to decision service roles alone, at decision service hosts alone.
+  Two services may share a role only if they share the endpoint. So no agent can send
+  to a service or carry its key.
 - **In a browser** the service is reached only through the relay (24.4).
   Configuration refuses `decisions: On` with `modelAccess: local-key`, since the
   request would leave from the page to a service not known to accept one from a
@@ -3196,7 +3204,40 @@ each decision point and mode:
 This is how thresholds are fitted before a point moves from `Shadow` to `Act`, and
 refitted when the model, the decision model or the work changes.
 
-### 27.7 Deliberately not built
+### 27.7 Changing a session's decisions
+
+The user changes a session's decisions while it runs, from `fwa chat` (`/decisions`),
+from the web UI's Decisions view, or with the client protocol's `Decisions` and
+`ChangeDecisions` (`GET` and `POST /v3/decisions`). No tool reaches them: an agent
+cannot change what it is checked by.
+
+- **What can change.** A decision hook of the configuration can be turned off and on
+  again, or changed whole: its points, tools, question, service, what a "yes" tells
+  the model, thresholds and mode. The user can write a hook of their own, and remove
+  it. The judge's `decideFirst` can be set, or put back as configured. A program or
+  command hook (26.3) is not a decision and does not change here.
+- **Checked as the configuration is.** A hook the user sets or writes passes the
+  checks of 27.4: it asks a service the configuration names, a "yes" denies before an
+  action and adds context after one (DM4), the question states both meanings, and the
+  thresholds are ordered. No service can be added in a session, so nothing a user
+  changes reaches a host or a key the configuration does not already allow (DM3).
+  Decisions off in the configuration stay off.
+- **Recorded, so it replays.** A change is a message to the main agent, which records
+  the settings whole in a `decision_settings` event; settings that are the same as
+  the ones it holds are not recorded again. Only the differences from the
+  configuration are kept, so a hook set back as configured is the configuration's
+  again. Every other agent that is running is given what the main agent recorded,
+  and records it too; a child spawned later starts with it (its stored spec holds the
+  settings). An agent that had not taken a change when the session ended is given it
+  when the session is opened again.
+- **Asked as the settings are when the hook is called.** A hook turned off or removed
+  after the core asked for it is answered `Allow`, with no decision, as if there were
+  no hook.
+- **What the user sees.** Each decision hook with where it comes from (as configured,
+  changed, or written in this session), whether it is on, its question, service,
+  thresholds and mode; and the judge's setting as configured and as it is now.
+
+### 27.8 Deliberately not built
 
 - **Routing between models, tiers or providers:** measured at chance, and forbidden by
   D46 and A8.

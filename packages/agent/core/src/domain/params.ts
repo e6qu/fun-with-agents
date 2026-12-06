@@ -5,6 +5,7 @@
 import type { ActorId, Count, LayerId, MicroUsd, RoleName, SessionId, TokenCount, ToolName, WorkspacePath } from '../base/brand.ts';
 import type { Brief } from '../delegation/brief.ts';
 import type { HookDefinition } from '../control/hooks.ts';
+import type { DecisionSettings } from '../control/decision-settings.ts';
 import type { ModelRef } from '../agent/model.ts';
 import type { TaskInput } from '../agent/protocol.ts';
 import type { ToolDescriptor, ToolSourceStyle } from './tools.ts';
@@ -148,7 +149,12 @@ export function memoryIndexPath(directory: WorkspacePath): WorkspacePath {
  */
 export type DecisionParameters =
   | { readonly kind: 'Off' }
-  | { readonly kind: 'On'; readonly deadlineMs: Count; readonly judgeFirst: boolean };
+  /**
+   * `deadlineMs`: the longest a decision of any configured service may take,
+   * which an effect that may ask one (a decision hook, or a judged check the
+   * user may have put to a decision model first) is given beyond its own.
+   */
+  | { readonly kind: 'On'; readonly deadlineMs: Count };
 
 export interface Identity {
   readonly name: string;
@@ -177,6 +183,13 @@ export interface AgentParameters {
   readonly tools: readonly ToolDescriptor[];
   readonly sources: readonly ToolSourceStyle[];
   readonly hooks: readonly HookDefinition[];
+  /**
+   * What the user had changed of the session's decisions when this agent was
+   * made (27.7): nothing for the main agent, whose log holds every change; for
+   * a delegated agent, the settings in effect when it was spawned. Later
+   * changes reach every agent as messages.
+   */
+  readonly decisionSettings: DecisionSettings;
   readonly decisions: DecisionParameters;
   readonly bounds: RunBounds;
   readonly loops: LoopChecks;
@@ -268,6 +281,8 @@ export function childParameters(
   /** Who the child reports to: its parent, or the workflow it is a node of. */
   reportTo: ActorId,
   inputs: readonly TaskInput[],
+  /** The session's decision settings when the child was spawned (27.7). */
+  decisionSettings: DecisionSettings,
 ): Result<AgentParameters, ChildParametersError> {
   const role = findRole(parent.catalogue, brief.role.role);
   if (role.kind === 'None') return err({ kind: 'RoleNotInCatalogue', role: brief.role.role });
@@ -282,5 +297,5 @@ export function childParameters(
   };
   // An entry for any role above the child still binds it: a child never writes what an ancestor could not.
   const protection = { ...parent.protection, lineage: [...parent.protection.lineage, narrowed.name] };
-  return ok({ ...parent, self: child, task: { kind: 'Delegated', parent: reportTo, brief, depth, inputs }, role: narrowed, layer, protection });
+  return ok({ ...parent, self: child, task: { kind: 'Delegated', parent: reportTo, brief, depth, inputs }, role: narrowed, layer, protection, decisionSettings });
 }

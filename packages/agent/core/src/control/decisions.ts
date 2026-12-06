@@ -7,7 +7,7 @@
 // hook's "yes" denies or adds context; everything else, and every failure to
 // decide, leaves the agent exactly where it would be without the decision.
 
-import type { Brand, BrandError, HookName, MicroUsd, TokenCount } from '../base/brand.ts';
+import type { Brand, BrandError, DecisionServiceName, HookName, MicroUsd, TokenCount } from '../base/brand.ts';
 import { err, none, ok, some } from '../base/result.ts';
 import type { NonEmptyArray, Option, Result } from '../base/result.ts';
 import type { HookAnswer, HookPoint } from './hooks.ts';
@@ -257,6 +257,8 @@ export type DecisionOutcome =
 /** Everything recorded about one decision: enough to fit thresholds again from the log alone. */
 export interface DecisionRecord {
   readonly use: DecisionUse;
+  /** The decision service that was asked (27.2), by the name the configuration gives it. */
+  readonly service: DecisionServiceName;
   readonly mode: DecisionMode;
   readonly thresholds: YesNoThresholds;
   readonly outcome: DecisionOutcome;

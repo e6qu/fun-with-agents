@@ -350,3 +350,13 @@ body { margin: 0; background: var(--color-chrome); font-size: var(--font-size-sm
   .island { border: 1px solid CanvasText; }
   .phonebar button[aria-current="page"] { outline: 2px solid Highlight; }
 }
+
+/* The Decisions tab (27.7). */
+.decisions { display: grid; gap: var(--space-4); max-width: 60rem; }
+.decision-card { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.decision-card h3 { margin: 0; display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-md); }
+.decision-card .view-note { overflow-wrap: anywhere; }
+.decision-form { display: grid; gap: var(--space-3); margin-block: var(--space-3); }
+.decision-form fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.decision-form fieldset legend { margin-bottom: var(--space-2); }
+.decision-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }

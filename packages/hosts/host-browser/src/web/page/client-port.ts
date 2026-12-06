@@ -129,6 +129,10 @@ export class PortApi implements ClientApi {
 
   readonly signalSource = async (): Promise<client.SignalSource> => (await this.call({ kind: 'SignalSource', id: 0 }, 'SignalSource')).source;
 
+  readonly decisions = async (): Promise<client.DecisionsView> => (await this.call({ kind: 'Decisions', id: 0 }, 'Decisions')).decisions;
+
+  readonly changeDecisions = async (change: client.DecisionChange): Promise<client.DecisionsView> => (await this.call({ kind: 'ChangeDecisions', id: 0, change }, 'DecisionsChanging')).decisions;
+
   readonly terminal = async (request: client.TerminalRequest): Promise<client.TerminalAnswer> => (await this.call({ kind: 'Terminal', id: 0, request }, 'Terminal')).answer;
 
   readonly follow = (conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> => {

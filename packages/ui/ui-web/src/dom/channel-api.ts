@@ -183,6 +183,11 @@ export class ChannelApi implements ClientApi {
 
   readonly signalSource = async (): Promise<client.SignalSource> => (await this.ask('SignalSource', (id) => ({ kind: 'SignalSource', id }))).source;
 
+  readonly decisions = async (): Promise<client.DecisionsView> => (await this.ask('Decisions', (id) => ({ kind: 'Decisions', id }))).decisions;
+
+  readonly changeDecisions = async (change: client.DecisionChange): Promise<client.DecisionsView> =>
+    (await this.ask('DecisionsChanging', (id) => ({ kind: 'ChangeDecisions', id, change }))).decisions;
+
   readonly terminal = async (request: client.TerminalRequest): Promise<client.TerminalAnswer> => (await this.ask('Terminal', (id) => ({ kind: 'Terminal', id, request }))).answer;
 
   readonly follow = async (conversation: ActorId, from: number, onFrame: (frame: client.Frame) => void, signal: AbortSignal): Promise<FollowEnd> => {

@@ -8,7 +8,7 @@
 
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
-import { Millis, SessionId, fold, makeAgent } from '@fwa/core';
+import { CONFIGURED_DECISIONS, Millis, SessionId, fold, makeAgent } from '@fwa/core';
 import type { AgentEvent } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import { nodeToolRegistry } from '@fwa/host-node';
@@ -41,7 +41,7 @@ function replayed(request: ReplayRequest): ReplayReply {
   if (!zero.ok) return unreplayable('the recorded log does not start at a time');
 
   const actor = makeAgent(
-    agentParameters(config.value, nodeToolRegistry().descriptors, { identity: request.identity, session: session.value, self: request.actor, directory: DIRECTORY, task: { kind: 'Root' }, role, layer: spec.value.layer }),
+    agentParameters(config.value, nodeToolRegistry().descriptors, { identity: request.identity, session: session.value, self: request.actor, directory: DIRECTORY, task: { kind: 'Root' }, role, layer: spec.value.layer, decisionSettings: CONFIGURED_DECISIONS }),
     zero.value,
   );
   try {

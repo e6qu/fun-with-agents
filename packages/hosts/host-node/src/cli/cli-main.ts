@@ -18,6 +18,7 @@ import { anthropicProvider } from '@fwa/provider-anthropic';
 import { openaiProvider } from '@fwa/provider-openai';
 import { MAIN_AGENT, chooseModel, expandUserCommand, modelChoiceName } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
+import { DECISIONS_USAGE, parseDecisionsCommand, renderDecisions } from './decisions-command.ts';
 import { noticeTurnEnd } from './turn-end.ts';
 import { INTERRUPTED, NONCONFORMING_ANSWER, POLICY_USAGE, SANDBOX_USAGE, USAGE, parsedArguments } from './usage.ts';
 import { answerProblem, exitCodeOf, promptWithSchema, readAnswerSchema, readGoal } from './run-outcome.ts';
@@ -519,11 +520,12 @@ type ChatCommand =
   | { readonly kind: 'Models' }
   | { readonly kind: 'ChangeModel'; readonly name: string }
   | { readonly kind: 'Usage' }
+  | { readonly kind: 'Decisions'; readonly argument: string }
   | { readonly kind: 'Stop' }
   | { readonly kind: 'Send'; readonly text: string; readonly priority: 'Interrupt' | 'Later' };
 
 function chatCommand(said: string): Option<ChatCommand> {
-  const match = /^\/(model|usage|stop|interrupt|later)(?:\s+(.*))?$/s.exec(said.trim());
+  const match = /^\/(model|usage|decisions|stop|interrupt|later)(?:\s+(.*))?$/s.exec(said.trim());
   if (match === null) return none;
   const argument = (match[2] ?? '').trim();
   switch (match[1]) {
@@ -531,6 +533,8 @@ function chatCommand(said: string): Option<ChatCommand> {
       return some(argument === '' ? { kind: 'Models' } : { kind: 'ChangeModel', name: argument });
     case 'usage':
       return some({ kind: 'Usage' });
+    case 'decisions':
+      return some({ kind: 'Decisions', argument });
     case 'stop':
       return some({ kind: 'Stop' });
     case 'interrupt':
@@ -865,6 +869,18 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
             return finish(refused());
           }
           if (how === 'Stopped') sayCost();
+          break;
+        }
+        case 'Decisions': {
+          // 27.7: read against the decisions the session has now; the session checks the change and says why it refuses one.
+          const command = parseDecisionsCommand(asked.argument, opened.session.decisions());
+          if (!command.ok) process.stderr.write(`! ${command.error}\n`);
+          else if (command.value.kind === 'Show') process.stderr.write(`${renderDecisions(opened.session.decisions())}\n`);
+          else if (command.value.kind === 'Help') process.stderr.write(`${DECISIONS_USAGE}\n`);
+          else {
+            const changed = opened.session.changeDecisions(command.value.change);
+            process.stderr.write(changed.ok ? `# ${command.value.done}\n` : `! ${changed.error}\n`);
+          }
           break;
         }
         case 'Usage':

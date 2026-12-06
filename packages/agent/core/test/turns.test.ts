@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { authorize, childParameters, invocationHash, programAccess, textPayload } from '../src/index.ts';
+import { CONFIGURED_DECISIONS, authorize, childParameters, invocationHash, programAccess, textPayload } from '../src/index.ts';
 import type { AgentMessage, Brief, Effect, RoleDefinition, ToolInvocation } from '../src/index.ts';
 import { Driver, TOOLS, actorId, callId, count, descriptor, hookAt, layer, leadRole, lookup, millis, parameters, path, roleName, text, tokens, tool, usd, use, write } from './support.ts';
 
@@ -202,7 +202,7 @@ test('budget set aside for a child counts against its parent\'s limit', () => {
 });
 
 test('a brief may not ask for more steps or wall time than its parent has left', () => {
-  const child = childParameters(params, actorId('main.1'), brief({ role: { role: roleName('lead'), withoutTools: [], extraInstructions: '' }, stepCap: count(2), budget: { tokens: tokens(50_000), spend: usd(1_000_000), wallMs: count(1_000) } }), layer('C1'), 1, params.self, []);
+  const child = childParameters(params, actorId('main.1'), brief({ role: { role: roleName('lead'), withoutTools: [], extraInstructions: '' }, stepCap: count(2), budget: { tokens: tokens(50_000), spend: usd(1_000_000), wallMs: count(1_000) } }), layer('C1'), 1, params.self, [], CONFIGURED_DECISIONS);
   assert.ok(child.ok);
   const denied = (b: Brief) => {
     const driver = new Driver(child.value);
@@ -218,7 +218,7 @@ test('a brief may not ask for more steps or wall time than its parent has left',
 });
 
 test('a delegated agent that ends with a child still running cancels it, reports its share as used, and stays ended', () => {
-  const child = childParameters(params, actorId('main.1'), brief(), layer('C1'), 1, params.self, []);
+  const child = childParameters(params, actorId('main.1'), brief(), layer('C1'), 1, params.self, [], CONFIGURED_DECISIONS);
   assert.ok(child.ok);
   const driver = new Driver(child.value);
   driver.send({ kind: 'Resumed', at: driver.at(), unanswered: [] });
@@ -273,10 +273,10 @@ test('a program that outlives its effect is killed', () => {
 
 test('a program is told which paths it may read and write: the role\'s, narrowed by the task', () => {
   assert.deepEqual(programAccess(params), { readable: lead.paths.map((rule) => rule.prefix), writable: lead.paths.filter((rule) => rule.access === 'ReadWrite').map((rule) => rule.prefix), protected: [] });
-  const scoped = childParameters(params, actorId('main.1'), brief({ boundaries: { kind: 'WriteScope', paths: [path('/workspace/docs/out')] } }), layer('C1'), 1, params.self, []);
+  const scoped = childParameters(params, actorId('main.1'), brief({ boundaries: { kind: 'WriteScope', paths: [path('/workspace/docs/out')] } }), layer('C1'), 1, params.self, [], CONFIGURED_DECISIONS);
   assert.ok(scoped.ok);
   assert.deepEqual(programAccess(scoped.value), { readable: ['/workspace/docs'], writable: ['/workspace/docs/out'], protected: [] });
-  const readOnly = childParameters(params, actorId('main.2'), brief(), layer('C1'), 1, params.self, []);
+  const readOnly = childParameters(params, actorId('main.2'), brief(), layer('C1'), 1, params.self, [], CONFIGURED_DECISIONS);
   assert.ok(readOnly.ok);
   assert.deepEqual(programAccess(readOnly.value), { readable: ['/workspace/docs'], writable: [], protected: [] });
   // A read-only task may still run programs: they can read and compute, and the workspace refuses their writes.
@@ -297,7 +297,7 @@ test('an acceptance check is a program the child must be allowed to run, and it 
   const out = driver.reply([use('s', spawn(brief({ role: { role: roleName('noprograms'), withoutTools: [], extraInstructions: '' }, acceptance: [check] })))]);
   assert.deepEqual(out.events.flatMap((e) => (e.kind === 'policy_denied' ? [e.denial.kind] : [])), ['WouldWidenAuthority'], 'a role without the tool cannot be given a check that uses it');
 
-  const child = childParameters(params, actorId('main.1'), brief({ boundaries: { kind: 'WriteScope', paths: [path('/workspace/docs')] }, acceptance: [check, { ...check, name: 'second' }] }), layer('C1'), 1, params.self, []);
+  const child = childParameters(params, actorId('main.1'), brief({ boundaries: { kind: 'WriteScope', paths: [path('/workspace/docs')] }, acceptance: [check, { ...check, name: 'second' }] }), layer('C1'), 1, params.self, [], CONFIGURED_DECISIONS);
   assert.ok(child.ok);
   const checked = new Driver(child.value);
   checked.send({ kind: 'Resumed', at: checked.at(), unanswered: [] });

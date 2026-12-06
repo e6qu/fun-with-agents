@@ -87,7 +87,7 @@ test('32.3 UI6: the address names the agent and the centre tab, and reads back t
   assert.deepEqual(parseRoute('#agent/main/nonsense'), { conversation: 'main', centre: chat, run: undefined });
   assert.deepEqual(parseRoute('#agent/%E0%A4'), { conversation: undefined, centre: chat, run: undefined });
   assert.deepEqual(parseRoute('#agent/main/diff/src/retry.ts'), { conversation: 'main', centre: { kind: 'Diff', path: '/src/retry.ts' }, run: undefined });
-  const centres = [chat, { kind: 'Diff', path: '/workspace/src/a b.ts' }, { kind: 'File', path: '/workspace/notes.txt' }, { kind: 'Graph' }, { kind: 'Logs' }, { kind: 'Traces' }, { kind: 'Metrics' }] as const;
+  const centres = [chat, { kind: 'Diff', path: '/workspace/src/a b.ts' }, { kind: 'File', path: '/workspace/notes.txt' }, { kind: 'Graph' }, { kind: 'Logs' }, { kind: 'Traces' }, { kind: 'Metrics' }, { kind: 'Decisions' }] as const;
   for (const centre of centres) {
     assert.deepEqual(parseRoute(formatRoute({ conversation: 'main.w1.plan', centre })), { conversation: 'main.w1.plan', centre, run: undefined });
     assert.deepEqual(centreOf(centreId(centre)), centre, 'a tab id names its tab');
@@ -127,6 +127,7 @@ test('32.3 UI6: the palette finds agents, workflows, nodes, the log, files, view
       'Views view Logs',
       'Views view Traces',
       'Views view Metrics',
+      'Views view Decisions',
       'Views log Session log',
       'Actions  Toggle terminal',
     ],

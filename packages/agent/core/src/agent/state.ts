@@ -5,6 +5,7 @@ import type { ActorId, EffectId, EventSeq, LayerId, Millis, Sha256, ToolName, Wo
 import type { BudgetShare, Goal } from '../delegation/brief.ts';
 import type { AsideThen, Continuation, ModelSwitch, StopReason } from './events.ts';
 import type { HookEvent, HookRef } from '../control/hooks.ts';
+import type { DecisionSettings } from '../control/decision-settings.ts';
 import type { ModelRef } from './model.ts';
 import type { LoopPattern } from '../domain/params.ts';
 import type { Payload } from '../base/payload.ts';
@@ -196,4 +197,6 @@ export interface AgentState {
   readonly turnSnapshotAt: Option<Millis>;
   /** The narrowing the skills loaded this turn put on its calls (30.2). It ends with the turn. */
   readonly skills: SkillScope;
+  /** What the user changed of the session's decisions over the configuration (27.7): the hooks this agent runs follow it. */
+  readonly decisionSettings: DecisionSettings;
 }

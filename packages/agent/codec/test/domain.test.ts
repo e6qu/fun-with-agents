@@ -308,7 +308,7 @@ function withoutZones(value: unknown): unknown {
 }
 
 test('X16, 18.4, 30.1: what version 6 logged, a write with its read guard among it, loads at version 7 with no read-only zones on a program\'s access, a write or a removal, and a waiting request is upgraded however old', () => {
-  assert.equal(wire.EVENT_SCHEMA_VERSION, 7);
+  assert.ok(wire.EVENT_SCHEMA_VERSION >= 7);
   const calls: readonly ToolInvocation[] = [
     { kind: 'Exec', tool: tool('run_code'), program: { kind: 'JavaScript', code: '1' } },
     { kind: 'File', tool: tool('write_file'), op: { kind: 'Remove', path: path('/workspace/old'), recursive: true } },
@@ -421,4 +421,29 @@ test('X16, 30.4: a checkpoint written at event version 5 loads with no turn snap
   assert.deepEqual(parseJson(wire.agentEvent, upgrade(wire.agentEvent.encode(taken))), { ok: true, value: taken });
   const other = wire.agentEvent.encode(driver.log[0]!);
   assert.equal(upgrade(other), other);
+});
+
+test('X16, 27.2: a decision logged at version 7, and an answer waiting with one, load at version 8 naming the one service such a log was asked of', () => {
+  const record = {
+    use: { kind: 'Judge', check: 'documented' },
+    mode: { kind: 'Shadow' },
+    thresholds: { yesAtLeast: 0.9, noAtMost: 0.1 },
+    outcome: { kind: 'Decided', answer: 'Yes', yes: 0.97 },
+    usage: { inputTokens: 400, outputTokens: 1 },
+    cost: 17,
+    elapsedMs: 80,
+  };
+  const old = JSON.stringify({ kind: 'decision', seq: 7, at: 1000, effect: 'e-7', record });
+  const upgraded = parseJson(wire.agentEvent, wire.upgradedEventText(old, 7));
+  assert.ok(upgraded.ok && upgraded.value.kind === 'decision', JSON.stringify(upgraded));
+  assert.equal(upgraded.value.record.service, wire.UNNAMED_DECISION_SERVICE);
+  // A record that names its service already keeps the name; other events pass unchanged.
+  const named = wire.agentEvent.encode(upgraded.value).replace(`"service":"${wire.UNNAMED_DECISION_SERVICE}"`, '"service":"jev"');
+  assert.equal(wire.upgradedEventText(named, 7), named);
+  const other = JSON.stringify({ kind: 'user_message', seq: 1, at: 1, text: 'took 80 ms', images: [], priority: 'Next' });
+  assert.equal(wire.upgradedEventText(other, 7), other);
+  const waiting = JSON.stringify({ kind: 'HookVerdict', at: 1000, effect: 'e-7', answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'Asked', record }, egress: [] });
+  const message = parseJson(wire.agentMessage, wire.upgradedMessageText(waiting, 7));
+  assert.ok(message.ok && message.value.kind === 'HookVerdict' && message.value.decision.kind === 'Asked', JSON.stringify(message));
+  assert.equal(message.value.decision.record.service, wire.UNNAMED_DECISION_SERVICE);
 });

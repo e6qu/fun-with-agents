@@ -5,6 +5,7 @@
 // proxy charged, a model's answer at the price of the model that was called.
 
 import { usageCost } from '@fwa/core';
+import { decisionService } from '../config/decisions-config.ts';
 import type { AgentEvent, EgressUsage, ModelRef, ModelUsage, RoleDefinition, RoleName } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import { addUsage, usageOfRecord, ZERO_USAGE } from '@fwa/egress';
@@ -75,7 +76,8 @@ export function recordedUsage(store: Store, config: Config): RecordedUsage {
         case 'decision': {
           // DM9: a decision's cost is in its record, at the price configured when it was asked.
           const cost = spent(event.record.cost);
-          if (config.decisions.kind === 'On') charge(config.decisions.service.role, cost);
+          const service = decisionService(config.decisions, event.record.service);
+          if (service !== undefined) charge(service.role, cost);
           else total = addUsage(total, cost);
           break;
         }

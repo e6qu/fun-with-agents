@@ -22,7 +22,8 @@ DESIGN says how each part works.
 | Extensions (A5, D21): MCP over Streamable HTTP through the proxy, skills, Wasm tool plugins, `tool_search` | A skill or plugin needing more than the loading agent's policy is denied, also when written during the session |
 | Project files (30.2, PJ2): `AGENTS.md`, skills that are only a `SKILL.md`, prompt templates as `/name args` | `evals/test/project.test.ts` |
 | The hooks of 26.4 (D51, D52): `UserPromptSubmit`, `SubagentStop`, `AfterCompaction`, `SessionEnd`, `Notification`, matchers, program and command hooks, the hooks file | `evals/test/hook-points.test.ts`, `hook-config.test.ts`, `core/test/hook-points.test.ts`. `examples/config.decisions.json` has one hook of each kind |
-| Decision models (27) and `fwa decisions` | Against a stand-in service behind the real proxy, both `whenUnavailable` settings, DM1 and DM3: `evals/test/decisions.test.ts`, `core/test/decisions.test.ts` |
+| Decision models (27) and `fwa decisions` | Against a stand-in service behind the real proxy, both `whenUnavailable` settings, DM1 and DM3, two services each with its own key, role and model: `evals/test/decisions.test.ts`, `core/test/decisions.test.ts` |
+| A session's decisions changed by the user (27.7): `/decisions` in `fwa chat`, the web UI's Decisions view, `GET`/`POST /v3/decisions`, `Decisions`/`ChangeDecisions` on the channel | Turned off and on, changed to shadow, a question of the user's own asked of a child spawned after it, refusals, kept when the session is opened again: `evals/test/decision-settings.test.ts`; HTTP and channel: `agents-api.test.ts`; `/decisions` lines: `host-node/test/decisions-command.test.ts` |
 | Goals (30.4): `fwa run --goal <file>` | `evals/test/goal.test.ts` |
 | `fwa run --json-schema <file>` (30.5) | A non-conforming answer exits 11 (`test-node/cli-run.test.ts`) |
 | The tools of 30.3: images (PJ3), `apply_patch` (PJ4), `typecheck`, `diff`, read before write (PJ5), the end-of-turn notice. Node and Deno | `evals/test/project-tools.test.ts`, `diff-tool.test.ts`, `tools/test/diff-tool.test.ts`, `test-node/cli-images.test.ts`. `typecheck` of one small file: about 4 s and 56 MB, mostly loading the compiler |
@@ -614,6 +615,10 @@ A design revision at the owner's request (3.16, D48, 27). Not verified:
 - Not tested: a decision hook or `decideFirst` through the browser's relay, and a real kill between
   a decision and its answer (safe by construction: one transaction, 27.3).
 - Choice questions have types and a tested pure part; no decision point uses them.
+- 27.7: the web UI's Decisions view is checked by the type checker and its route by unit tests; no
+  browser test clicks through it yet. A change made while a child runs reaches it by the same
+  delivery as a child spawned later; only the latter has a test, as the scripted provider cannot
+  hold a child at a step while the test makes the change.
 
 ### Extensions, MCP and indexing
 
