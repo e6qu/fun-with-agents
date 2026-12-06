@@ -93,8 +93,36 @@ function storageFailure(cause: unknown): boolean {
   return STORAGE_CODES.includes(cause.resultCode & 0xff);
 }
 
+/** SQLITE_CORRUPT: SQLite found the file is not a database it wrote. */
+const CORRUPT = 11;
+
+/**
+ * What a malformed database is examined with: the pool's databases, its files
+ * and its log. Seen intermittently in Firefox's CI and never reproduced (see
+ * STATUS); SQLite's own integrity check of each database is logged once, the
+ * first time, so the next time says more than the error does.
+ */
+let examination: { readonly databases: Map<string, Database>; readonly files: () => readonly string[]; readonly log: SqlitePoolOptions['log'] } | undefined;
+let examined = false;
+
+function examine(cause: unknown): void {
+  if (examination === undefined || examined) return;
+  if (typeof cause !== 'object' || cause === null || !('resultCode' in cause) || typeof cause.resultCode !== 'number' || (cause.resultCode & 0xff) !== CORRUPT) return;
+  examined = true;
+  const { databases, files, log } = examination;
+  log.warn(`a database reports itself malformed (${cause instanceof Error ? cause.message : String(cause)}); the pool holds ${files().join(', ')}`);
+  for (const [name, db] of databases) {
+    try {
+      log.warn(`integrity check of ${name}: ${db.selectValues('PRAGMA integrity_check(20)').map(String).join('; ')}`);
+    } catch (failed) {
+      log.warn(`integrity check of ${name} could not run: ${failed instanceof Error ? failed.message : String(failed)}`);
+    }
+  }
+}
+
 /** `cause`, or, when it is a failed write the browser refused for want of space, the error that says so. */
 function plainly(cause: unknown): unknown {
+  examine(cause);
   if (!refusedForSpace || !storageFailure(cause)) return cause;
   return new Error(`${STORAGE_FULL} (SQLite: ${cause instanceof Error ? cause.message : String(cause)})`, { cause });
 }
@@ -174,11 +202,14 @@ export async function openSqlitePool(options: SqlitePoolOptions): Promise<Sqlite
       });
       attempt = opening;
       const pool = await opening;
+      const databases = new Map<string, Database>();
+      examination = { databases, files: () => pool.getFileNames(), log: options.log };
       return {
         open: (name) => {
           const db = new pool.OpfsSAHPoolDb(databasePath(name));
           // The pool has no shared memory for a write-ahead log; the rollback journal is synchronised at each commit.
           exec(db, 'PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL;');
+          databases.set(name, db);
           return db;
         },
       };

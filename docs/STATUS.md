@@ -943,6 +943,9 @@ host or the tests do about it:
 - **On a reload, WebKit fails the page's open requests** and the old agent Worker records that: an
   interrupted call is then a failure on record rather than an outcome unknown (K2).
 - **In WebKit the demo's realm hears Ctrl+C** before its kill is due, so it is not ended.
+- **WebKit ends a persistent context when its last page closes.** The containment tests close one
+  page before opening the next, and on `main` after the merge one of them hung there, and every
+  one after it. Each WebKit context now keeps a blank page open until it is closed.
 - Tests only: Firefox gives a Worker's address relative to the page, revalidates a cached file (a
   304 with no body), and drops files from a `ClipboardEvent` it is given; WebKit routes blob
   addresses through the test's route, and quits its browser with the last page of a context kept
@@ -1205,8 +1208,13 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
   unknown, and the agent's log has the reason. The app origin asks the browser once, when a session
   opens, to keep its storage (`navigator.storage.persist()`); the sandbox origin, embedded, asks
   nothing, and no origin can ask for a larger quota.
-- Firefox, once in CI: the agent's event log on OPFS reported "database disk image is malformed"
-  on an insert, and the session stalled. Not seen again, nor in Chromium.
+- Firefox, in 3 CI runs of the previous pull request (of about twenty): the agent's event log on
+  OPFS reported "database disk image is malformed" (SQLITE_CORRUPT) on an insert, and the session
+  stalled. Each time it was in the same place, M1's `/self` test, at the first event written after
+  the `self_describe` call; never in Chromium or WebKit. It was not reproduced, and its cause is not
+  known. When a pool's database reports itself malformed, the host now logs the pool's files and
+  SQLite's integrity check of each of its databases, once, so the next occurrence says more. That
+  report was not seen to run: no test makes a database malformed.
 - The vendors' real services: that Anthropic accepts a direct call from a page with the transport's
   header, and that OpenAI accepts one at all.
 - A relay on another machine behind TLS.
@@ -1229,7 +1237,8 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
 - The demo in Safari itself; it runs in Firefox and in WebKit as Playwright builds them.
 - The demo on Pages itself (caching, content types); it was served here under
   `/fun-with-agents/demo/` with no header.
-- The demo against the real vendors; the OpenAI mode has no test.
+- The demo against the real vendors. Its OpenAI mode is tested against a stand-in for the Responses
+  API, as its Claude mode is against one for the Messages API.
 - The demo's origin, `e6qu.github.io`, is shared by every Pages site of the account, so their
   scripts can read a remembered key, the log and the workspace; the key's tooltip says only to use a
   key with a low spending limit.

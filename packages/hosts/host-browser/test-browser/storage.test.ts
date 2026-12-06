@@ -67,18 +67,12 @@ test('7.3 on the browser: a write the browser refuses for want of space fails sa
 });
 
 test('7.3 on the browser: the tab that holds the session is closed, and a second tab opens it with its log and its files', { timeout: 180_000 }, async () => {
-  // WebKit ends a context whose last page closes, so a blank page keeps it while the first tab goes.
-  const keeper = await host.context.newPage();
-  try {
-    await page.close();
-    // The closed tab's Workers give their database files up a moment after they end; the new tab waits for them.
-    const second = await host.open();
-    assert.deepEqual(stops(await settled(second, 3)), ['Completed', 'Completed', 'Completed'], 'the log is whole');
-    const first = await requestCount(second);
-    await send(second, JSON.stringify([reply(call('t1', 'read_file', { path: 'before.txt' }), call('t2', 'read_file', { path: 'after.txt' })), reply(say('Both here.'))]));
-    assert.deepEqual(stops(await settled(second, 4)).slice(3), ['Completed']);
-    assert.deepEqual(await toolResults(second, first + 1), ['Ok: kept', 'Ok: room again']);
-  } finally {
-    await keeper.close();
-  }
+  await page.close();
+  // The closed tab's Workers give their database files up a moment after they end; the new tab waits for them.
+  const second = await host.open();
+  assert.deepEqual(stops(await settled(second, 3)), ['Completed', 'Completed', 'Completed'], 'the log is whole');
+  const first = await requestCount(second);
+  await send(second, JSON.stringify([reply(call('t1', 'read_file', { path: 'before.txt' }), call('t2', 'read_file', { path: 'after.txt' })), reply(say('Both here.'))]));
+  assert.deepEqual(stops(await settled(second, 4)).slice(3), ['Completed']);
+  assert.deepEqual(await toolResults(second, first + 1), ['Ok: kept', 'Ok: room again']);
 });
