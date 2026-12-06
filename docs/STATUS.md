@@ -24,7 +24,7 @@ DESIGN says how each part works.
 | The hooks of 26.4 (D51, D52): `UserPromptSubmit`, `SubagentStop`, `AfterCompaction`, `SessionEnd`, `Notification`, matchers, program and command hooks, the hooks file | `evals/test/hook-points.test.ts`, `hook-config.test.ts`, `core/test/hook-points.test.ts`. `examples/config.decisions.json` has one hook of each kind |
 | Decision models (27) and `fwa decisions` | Against a stand-in service behind the real proxy, both `whenUnavailable` settings, DM1 and DM3, two services each with its own key, role and model: `evals/test/decisions.test.ts`, `core/test/decisions.test.ts` |
 | Decision models in the evaluation harness (27.6): the arms `decisions-off`, `decisions-shadow`, `decisions-act` and the comparison `decision-models`; decision requests counted and priced at the relay; the judge's thresholds fitted per arm | A scripted evaluation under the three arms, and the arms skipped without a service: `evals/test/eval-runner.test.ts`; the live relay with the service's key: `test-node/eval-live.test.ts`; the changes, the report and the fit: `eval-codecs.test.ts`, `eval-report.test.ts`, `core/test/decisions.test.ts` |
-| A session's decisions changed by the user (27.7): `/decisions` in `fwa chat`, the web UI's Decisions view, `GET`/`POST /v3/decisions`, `Decisions`/`ChangeDecisions` on the channel | Turned off and on, changed to shadow, a question of the user's own asked of a child spawned after it, refusals, kept when the session is opened again: `evals/test/decision-settings.test.ts`; HTTP and channel: `agents-api.test.ts`; `/decisions` lines: `host-node/test/decisions-command.test.ts` |
+| A session's decisions changed by the user (27.7): `/decisions` in `fwa chat`, the web UI's Decisions view, `GET`/`POST /v3/decisions`, `Decisions`/`ChangeDecisions` on the channel | Turned off and on, changed to shadow, a question of the user's own asked of a child spawned after it, refusals, kept when the session is opened again: `evals/test/decision-settings.test.ts`; HTTP and channel: `agents-api.test.ts`; `/decisions` lines: `host-node/test/decisions-command.test.ts`; the view clicked through in a browser: `test-browser/web-client-decisions.test.ts`, axe and labels in `test-a11y/web-client-decisions.test.ts`; on the browser host's pages, with the other views of 32.3: `host-browser/test-browser/views.test.ts` |
 | Goals (30.4): `fwa run --goal <file>` | `evals/test/goal.test.ts` |
 | `fwa run --json-schema <file>` (30.5) | A non-conforming answer exits 11 (`test-node/cli-run.test.ts`) |
 | The tools of 30.3: images (PJ3), `apply_patch` (PJ4), `typecheck`, `diff`, read before write (PJ5), the end-of-turn notice. Node and Deno | `evals/test/project-tools.test.ts`, `diff-tool.test.ts`, `tools/test/diff-tool.test.ts`, `test-node/cli-images.test.ts`. `typecheck` of one small file: about 4 s and 56 MB, mostly loading the compiler |
@@ -619,8 +619,7 @@ A design revision at the owner's request (3.16, D48, 27). Not verified:
 - Not tested: a decision hook or `decideFirst` through the browser's relay, and a real kill between
   a decision and its answer (safe by construction: one transaction, 27.3).
 - Choice questions have types and a tested pure part; no decision point uses them.
-- 27.7: the web UI's Decisions view is checked by the type checker and its route by unit tests; no
-  browser test clicks through it yet. A change made while a child runs reaches it by the same
+- 27.7: a change made while a child runs reaches it by the same
   delivery as a child spawned later; only the latter has a test, as the scripted provider cannot
   hold a child at a step while the test makes the change.
 
@@ -1270,7 +1269,6 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
 - A message from an agent's details reaching a running delegated agent, and a cancel or rewind
   confirmed in its dialog: the scripted sessions have stopped by then. Refusal, escape and focus are
   tested; the rewind route by `fwa rewind` and HTTP tests.
-- The views on the browser host's pages beyond typechecking and building.
 
 ## Questions for the owner
 
