@@ -7,7 +7,8 @@
 // nothing (section 11), and the agent's Worker is given it the same way.
 //
 // A database is a file in the pool, and opening fails if the pool cannot be
-// had (S3). The one exception is a realm in an opaque origin, which has no
+// had (S3). When the browser will store no more for the origin, a write fails
+// with that said plainly (`STORAGE_FULL`), not as SQLite's "disk I/O error". The one exception is a realm in an opaque origin, which has no
 // storage at all (`openSqliteInMemory`): only a configuration that names the
 // sandbox origin "null" makes one.
 
@@ -48,6 +49,120 @@ type InitModule = (options: {
   readonly locateFile?: (file: string) => string;
 }) => Promise<Sqlite3Static>;
 
+/** What a write the browser refused for want of space fails with, in place of SQLite's "disk I/O error". */
+export const STORAGE_FULL = "the browser will store no more for this site: its storage quota is used up (QuotaExceededError), so the change was not saved. Removing sessions, or other sites' data, frees space";
+
+/**
+ * Whether the pool's files were refused a write for want of space since the
+ * last commit. The pool reports the browser's QuotaExceededError to SQLite's
+ * error logger, then fails the write; the logger is this module's
+ * (`loggers`), so the refusal is known when the error comes. It holds until a
+ * commit succeeds: the rollback after a failed write can fail the same way.
+ */
+let refusedForSpace = false;
+
+function quotaRefusal(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && 'name' in value && value.name === 'QuotaExceededError';
+}
+
+function text(values: readonly unknown[]): string {
+  return values.map((value) => (value instanceof Error ? `${value.name}: ${value.message}` : String(value))).join(' ');
+}
+
+/** SQLite's loggers for this Worker, set before the module starts: where it reports, and how a refusal for space is heard. */
+function loggers(log: SqlitePoolOptions['log']): void {
+  const config = {
+    error: (...values: unknown[]) => {
+      if (values.some(quotaRefusal)) refusedForSpace = true;
+      log.warn(text(values));
+    },
+    warn: (...values: unknown[]) => log.warn(text(values)),
+    log: (...values: unknown[]) => log.info(text(values)),
+    debug: () => undefined,
+  };
+  // The module reads this documented global once, when it starts.
+  (globalThis as { sqlite3ApiConfig?: unknown }).sqlite3ApiConfig = config;
+}
+
+/** SQLITE_IOERR, SQLITE_FULL and SQLITE_CANTOPEN: what the pool answers when a file cannot be written, grown or made. */
+const STORAGE_CODES: readonly number[] = [10, 13, 14];
+
+/** A failure to write, grow or make a file, by SQLite's primary result code. */
+function storageFailure(cause: unknown): boolean {
+  if (typeof cause !== 'object' || cause === null || !('resultCode' in cause) || typeof cause.resultCode !== 'number') return false;
+  return STORAGE_CODES.includes(cause.resultCode & 0xff);
+}
+
+/** SQLITE_CORRUPT: SQLite found the file is not a database it wrote. */
+const CORRUPT = 11;
+
+/**
+ * What a malformed database is examined with: the pool's databases, its files
+ * and its log. Seen intermittently in Firefox's CI and never reproduced (see
+ * STATUS); SQLite's own integrity check of each database is logged once, the
+ * first time, so the next time says more than the error does.
+ */
+let examination: { readonly databases: Map<string, Database>; readonly files: () => readonly string[]; readonly log: SqlitePoolOptions['log'] } | undefined;
+let examined = false;
+
+function examine(cause: unknown): void {
+  if (examination === undefined || examined) return;
+  if (typeof cause !== 'object' || cause === null || !('resultCode' in cause) || typeof cause.resultCode !== 'number' || (cause.resultCode & 0xff) !== CORRUPT) return;
+  examined = true;
+  const { databases, files, log } = examination;
+  log.warn(`a database reports itself malformed (${cause instanceof Error ? cause.message : String(cause)}); the pool holds ${files().join(', ')}`);
+  for (const [name, db] of databases) {
+    try {
+      log.warn(`integrity check of ${name}: ${db.selectValues('PRAGMA integrity_check(20)').map(String).join('; ')}`);
+    } catch (failed) {
+      log.warn(`integrity check of ${name} could not run: ${failed instanceof Error ? failed.message : String(failed)}`);
+    }
+  }
+}
+
+/** `cause`, or, when it is a failed write the browser refused for want of space, the error that says so. */
+function plainly(cause: unknown): unknown {
+  examine(cause);
+  if (!refusedForSpace || !storageFailure(cause)) return cause;
+  return new Error(`${STORAGE_FULL} (SQLite: ${cause instanceof Error ? cause.message : String(cause)})`, { cause });
+}
+
+/** Whether a call into SQLite is under way in this Worker. */
+let inSqlite = false;
+
+/**
+ * Runs one call into SQLite, refusing one that starts while another is under
+ * way. JavaScript runs one thing at a time, but a browser can run a debugger's
+ * evaluation in the middle of a synchronous call (Firefox does, inside the
+ * file handles' calls), and a statement run there would meet the database half
+ * written and could take it for malformed.
+ */
+function entered<T>(run: () => T): T {
+  if (inSqlite) throw new Error('SQLite was called while another call into it was under way in this Worker, and the call is refused: something ran in the middle of a synchronous call');
+  inSqlite = true;
+  try {
+    return run();
+  } catch (cause) {
+    throw plainly(cause);
+  } finally {
+    inSqlite = false;
+  }
+}
+
+function exec(db: Database, sql: string): void {
+  entered(() => db.exec(sql));
+  if (sql === 'COMMIT') refusedForSpace = false;
+}
+
+function step(statement: PreparedStatement): boolean {
+  return entered(() => statement.step());
+}
+
+/** Resets a statement for its next use. After a failed step it throws that step's error again, which is said the same way. */
+function reset(statement: PreparedStatement): void {
+  entered(() => statement.reset(true));
+}
+
 function databasePath(name: string): string {
   if (!/^[a-z][a-z0-9-]*\.sqlite$/.test(name)) throw new Error(`a database name is lower-case letters, digits and "-" ending in .sqlite, not "${name}": there is no in-memory mode`);
   return `/${name}`;
@@ -81,7 +196,8 @@ export async function openSqlitePool(options: SqlitePoolOptions): Promise<Sqlite
   if (hashBytes(new Uint8Array(options.wasm)) !== SQLITE_WASM.sha256) throw new Error(`the SQLite binary is not the pinned one (${SQLITE_WASM.version})`);
   // The module's own declaration leaves out the options every Emscripten module takes.
   const init = sqlite3InitModule as unknown as InitModule;
-  const sqlite3 = await init({ wasmBinary: options.wasm, print: (text) => options.log.info(text), printErr: (text) => options.log.warn(text) });
+  loggers(options.log);
+  const sqlite3 = await init({ wasmBinary: options.wasm, print: (line) => options.log.info(line), printErr: (line) => options.log.warn(line) });
   const started = Date.now();
   // Both of the last two matter. Without the first, a failure to open deletes the pool's files: a Worker
   // that started a moment too early would erase the session. Without the second, a failure is remembered
@@ -96,15 +212,20 @@ export async function openSqlitePool(options: SqlitePoolOptions): Promise<Sqlite
       });
       attempt = opening;
       const pool = await opening;
+      const databases = new Map<string, Database>();
+      examination = { databases, files: () => pool.getFileNames(), log: options.log };
       return {
         open: (name) => {
           const db = new pool.OpfsSAHPoolDb(databasePath(name));
           // The pool has no shared memory for a write-ahead log; the rollback journal is synchronised at each commit.
-          db.exec('PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL;');
+          exec(db, 'PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL;');
+          databases.set(name, db);
           return db;
         },
       };
     } catch (cause) {
+      // Space does not come back by waiting: the pool's files could not be made at their size.
+      if (quotaRefusal(cause)) throw new Error(`the database files of "${options.name}" could not be made: ${STORAGE_FULL}`, { cause });
       if (Date.now() - started > HANDLE_WAIT_MS) {
         throw new Error(`the database files of "${options.name}" could not be opened in this origin's private file system: ${cause instanceof Error ? cause.message : String(cause)}. Another tab may have the session open`);
       }
@@ -133,7 +254,7 @@ export async function openSqliteInMemory(options: Pick<SqlitePoolOptions, 'wasm'
   const init = sqlite3InitModule as unknown as InitModule;
   // The module names its binary relative to its own script, and a script started from a blob has no address to be
   // relative to. The binary is given as bytes, so the name is never fetched; this only keeps it from being worked out.
-  const sqlite3 = await init({ wasmBinary: options.wasm, print: (text) => options.log.info(text), printErr: (text) => options.log.warn(text), locateFile: (file) => file });
+  const sqlite3 = await init({ wasmBinary: options.wasm, print: (line) => options.log.info(line), printErr: (line) => options.log.warn(line), locateFile: (file) => file });
   const { capi, wasm } = sqlite3;
   const db = new sqlite3.oo1.DB(':memory:', 'c');
   if (options.image.kind === 'Some') {
@@ -167,11 +288,11 @@ function statements(db: Database): (sql: string) => PreparedStatement {
 function runStatement(statement: PreparedStatement, params: readonly Bound[]): void {
   try {
     if (params.length > 0) statement.bind([...params]);
-    while (statement.step()) {
+    while (step(statement)) {
       // A statement that returns rows is run to its end all the same.
     }
   } finally {
-    statement.reset(true);
+    reset(statement);
   }
 }
 
@@ -180,7 +301,7 @@ function rowsByName(statement: PreparedStatement, params: readonly Bound[]): { [
   try {
     if (params.length > 0) statement.bind([...params]);
     const names = statement.getColumnNames();
-    while (statement.step()) {
+    while (step(statement)) {
       const row: { [column: string]: Bound } = {};
       names.forEach((name, index) => {
         row[name] = cell(statement.get(index));
@@ -188,7 +309,7 @@ function rowsByName(statement: PreparedStatement, params: readonly Bound[]): { [
       rows.push(row);
     }
   } finally {
-    statement.reset(true);
+    reset(statement);
   }
   return rows;
 }
@@ -200,11 +321,11 @@ function cell(value: unknown): Bound {
 
 /** The connection the session's Store runs on. */
 export function storeConnection(db: Database): SqlConnection {
-  db.exec('PRAGMA foreign_keys = ON;');
+  exec(db, 'PRAGMA foreign_keys = ON;');
   const prepare = statements(db);
   const base: Pick<SqlConnection, 'exec' | 'all'> = {
     exec: (sql) => {
-      db.exec(sql);
+      exec(db, sql);
     },
     all: (sql, params) => rowsByName(prepare(sql), params),
   };
@@ -217,20 +338,20 @@ export function factStore(db: Database): SqlStore {
   let inTransaction = false;
   return {
     exec: (sql) => {
-      db.exec(sql);
+      exec(db, sql);
     },
     run: (sql, params) => runStatement(prepare(sql), params),
     all: (sql, params) => rowsByName(prepare(sql), params),
     transaction: (fn) => {
       if (inTransaction) throw new Error('a transaction is already open on this store');
-      db.exec('BEGIN IMMEDIATE');
+      exec(db, 'BEGIN IMMEDIATE');
       inTransaction = true;
       try {
         const value = fn();
-        db.exec('COMMIT');
+        exec(db, 'COMMIT');
         return value;
       } catch (cause) {
-        db.exec('ROLLBACK');
+        exec(db, 'ROLLBACK');
         throw cause;
       } finally {
         inTransaction = false;
@@ -252,7 +373,7 @@ export function blockStore(db: Database): BlockStore {
 
   const ensureBatch = (): void => {
     if (batchOpen) return;
-    db.exec('BEGIN');
+    exec(db, 'BEGIN');
     batchOpen = true;
   };
 
@@ -260,13 +381,13 @@ export function blockStore(db: Database): BlockStore {
     const found: SqlRow[] = [];
     try {
       if (params.length > 0) statement.bind([...params]);
-      while (found.length < limit && statement.step()) {
+      while (found.length < limit && step(statement)) {
         const row: SqlValue[] = [];
         for (let index = 0; index < statement.columnCount; index += 1) row.push(blockValue(statement.get(index)));
         found.push(row);
       }
     } finally {
-      statement.reset(true);
+      reset(statement);
     }
     return found;
   };
@@ -294,19 +415,19 @@ export function blockStore(db: Database): BlockStore {
   const transaction = <T>(fn: () => TransactionEnd<T>): T => {
     if (inTransaction) throw new Error('transactions do not nest');
     ensureBatch();
-    db.exec('SAVEPOINT fwa_unit');
+    exec(db, 'SAVEPOINT fwa_unit');
     inTransaction = true;
     let end: TransactionEnd<T>;
     try {
       end = fn();
     } catch (cause) {
-      db.exec('ROLLBACK TO fwa_unit');
-      db.exec('RELEASE fwa_unit');
+      exec(db, 'ROLLBACK TO fwa_unit');
+      exec(db, 'RELEASE fwa_unit');
       inTransaction = false;
       throw cause;
     }
-    if (end.kind === 'Rollback') db.exec('ROLLBACK TO fwa_unit');
-    db.exec('RELEASE fwa_unit');
+    if (end.kind === 'Rollback') exec(db, 'ROLLBACK TO fwa_unit');
+    exec(db, 'RELEASE fwa_unit');
     inTransaction = false;
     return end.value;
   };
@@ -314,14 +435,14 @@ export function blockStore(db: Database): BlockStore {
   return {
     exec: (sql) => {
       ensureBatch();
-      db.exec(sql);
+      exec(db, sql);
     },
     prepare,
     transaction,
     commit: () => {
       if (inTransaction) throw new Error('commit inside a transaction');
       if (!batchOpen) return;
-      db.exec('COMMIT');
+      exec(db, 'COMMIT');
       batchOpen = false;
     },
   };

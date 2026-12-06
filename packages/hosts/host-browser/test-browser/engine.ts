@@ -32,6 +32,9 @@ export async function openContext(): Promise<OpenedContext> {
   if (engineName === 'webkit') {
     const profile = mkdtempSync(join(tmpdir(), 'fwa-webkit-'));
     const context = await engine.launchPersistentContext(profile);
+    // WebKit ends a persistent context when its last page closes, and a test that closes one page before it opens
+    // the next would race that end. The page the context starts with is left open, blank, until it is closed.
+    if (context.pages().length === 0) await context.newPage();
     return {
       context,
       close: async () => {

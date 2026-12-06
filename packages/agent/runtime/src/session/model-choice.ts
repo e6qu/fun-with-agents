@@ -1,12 +1,13 @@
 // Which models the user may switch the main agent to (9.3). The configuration
 // is the list: a model is one of the choices when a role names it, for a
-// provider this host has an adapter for and whose address the main agent's
-// role may reach under its egress rules. Nothing else is read, so a switch can
+// provider this host has an adapter for, whose address the main agent's role
+// may reach under its egress rules, and at whose address a secret is bound to
+// that role, so the call carries a key. Nothing else is read, so a switch can
 // name no model, provider or key the configuration does not already hold, and
 // reaches no host the role's rules do not allow.
 
 import { err, ok } from '@fwa/core';
-import type { EgressRule, ModelRef, NonEmptyArray, ProviderName, Result, RoleDefinition, RoleName } from '@fwa/core';
+import type { EgressRule, ModelRef, NonEmptyArray, ProviderName, Result, RoleDefinition, RoleName, SecretBinding } from '@fwa/core';
 import { EDGE_TARGETS, pathAllowed } from '@fwa/egress';
 
 function sameModel(a: ModelRef, b: ModelRef): boolean {
@@ -34,17 +35,28 @@ export interface ModelOffer {
   readonly notOffered: readonly ModelNotOffered[];
 }
 
-/** What decides the offer: the roles, the adapters this host has, and the main agent's role and its egress rules. */
+/** What decides the offer: the roles, the adapters this host has, and the main agent's role, its egress rules and its secret bindings. */
 export interface OfferLimits {
   readonly adapters: readonly ProviderName[];
   readonly role: RoleName;
   readonly rules: readonly EgressRule[];
+  readonly bindings: readonly SecretBinding[];
 }
 
 /** Whether `role`'s rules let it send a model call to `provider`'s one address, as the egress proxy decides it (E2). */
 export function roleReachesProvider(rules: readonly EgressRule[], role: RoleName, provider: ProviderName): boolean {
   const target = EDGE_TARGETS[provider];
   return rules.some((rule) => rule.roles.includes(role) && rule.host === target.host && rule.methods.includes('POST') && pathAllowed(target.path, rule.path));
+}
+
+/**
+ * The secrets bound to `role` at `provider`'s address: the egress proxy attaches
+ * these to a model call there (24.3). None means the call would go without a
+ * key, and the vendor would refuse it.
+ */
+export function keysForProvider(bindings: readonly SecretBinding[], role: RoleName, provider: ProviderName): readonly SecretBinding['secret'][] {
+  const host = EDGE_TARGETS[provider].host;
+  return bindings.filter((binding) => binding.roles.includes(role) && binding.hosts.some((bound) => bound === host)).map((binding) => binding.secret);
 }
 
 /** The distinct models the roles name, in the order the roles name them, split by whether the main agent may be switched to each. */
@@ -58,6 +70,8 @@ export function modelOffer(roles: NonEmptyArray<RoleDefinition>, limits: OfferLi
     if (!limits.adapters.includes(model.provider)) notOffered.push({ model, reason: `this host has no adapter for provider ${model.provider}` });
     else if (!roleReachesProvider(limits.rules, limits.role, model.provider)) {
       notOffered.push({ model, reason: `no egress rule lets role "${limits.role}" send to ${model.provider} (POST https://${target.host}${target.path})` });
+    } else if (keysForProvider(limits.bindings, limits.role, model.provider).length === 0) {
+      notOffered.push({ model, reason: `no secret is bound to role "${limits.role}" at ${target.host}, so a call to ${model.provider} would carry no key` });
     } else choices.push(model);
   }
   return { choices, notOffered };

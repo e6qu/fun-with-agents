@@ -964,8 +964,8 @@ export class Session {
 
   /**
    * The main agent's model, and those it may be switched to (9.3): the ones the
-   * roles name, of any provider this host has an adapter for and the main
-   * agent's role may reach under its egress rules.
+   * roles name, of any provider this host has an adapter for, the main agent's
+   * role may reach under its egress rules, and has a key bound for.
    */
   modelChoices(): { readonly current: ModelRef; readonly choices: readonly ModelRef[] } {
     return { current: this.stateOf(MAIN_AGENT).model, choices: this.modelOffer().choices };
@@ -974,7 +974,7 @@ export class Session {
   /** The models the roles name, split by whether the main agent may be switched to each, with the reason when not. */
   modelOffer(): ModelOffer {
     const { config, providers } = this.deps;
-    return modelOffer(config.roles, { adapters: providers.map((provider) => provider.name), role: this.agent(MAIN_AGENT).parameters.role.name, rules: config.egress.rules });
+    return modelOffer(config.roles, { adapters: providers.map((provider) => provider.name), role: this.agent(MAIN_AGENT).parameters.role.name, rules: config.egress.rules, bindings: config.egress.bindings });
   }
 
   /**

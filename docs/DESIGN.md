@@ -781,7 +781,10 @@ The browser profile, as built:
   keeps a pool of synchronous access handles (needs neither cross-origin isolation nor
   `SharedArrayBuffer`). The agent holds the event log and project memory in the app
   origin's private files; the realm holds the workspace in the sandbox origin's. One tab
-  holds a session at a time; a second tab cannot open the files and says so.
+  holds a session at a time; a second tab cannot open the files and says so. The page
+  asks the browser once to keep the app origin's storage (`navigator.storage.persist()`),
+  which the browser may refuse. A write the browser refuses for want of space fails
+  saying so, not as SQLite's "disk I/O error".
 - **The realm fetches nothing.** The agent fetches the SQLite, QuickJS and Pyodide
   binaries and the TypeScript compiler from the app origin and transfers them with the
   message that starts a realm. Pyodide's loader reads two files by itself before it is
@@ -1142,8 +1145,9 @@ counted, because they were spent.
   mid-session, which starts a new epoch from a summary. The agent cannot (A8).
   - The choices are the models the roles name, of any provider this host has an adapter
     for and that the main agent's role may reach: an egress rule must let it POST to that
-    vendor's address. A model it may not reach is not offered, and a switch to it is
-    refused with the reason. A switch reaches no host the role's rules do not allow.
+    vendor's address, and a secret must be bound to the role there, so the call carries a
+    key. A model it may not reach, or has no key for, is not offered, and a switch to it
+    is refused with the reason. A switch reaches no host the role's rules do not allow.
   - A choice is named by its model name, or as `provider/model` when two providers have a
     model of that name. A name that still matches two settings is refused as unclear.
   - The model in use writes the summary, over its own conversation and reasoning. The new
@@ -4045,7 +4049,7 @@ As built:
   These names, with `/model` and `/usage`, belong to the command line: a prompt template
   with one of them is not reachable from `chat`.
 - **`/model`** names the main agent's model and those the roles name, of any provider
-  its role may reach (9.3), so a switch never reaches an unconfigured model or host. It
+  its role may reach with a key bound (9.3), so a switch never reaches an unconfigured model or host. It
   also lists the models the roles name that are not offered, and why.
   - `/model <name>` calls `Session.changeModel`, which only the user reaches, no tool
     (A8). It is refused while a turn runs. `/model <provider>/<name>` names a model two

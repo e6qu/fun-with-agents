@@ -32,6 +32,9 @@ function emptyBody(): ReadableStream<Uint8Array> {
   });
 }
 
+/** Why a redirect whose target the runtime does not show fails. */
+export const OPAQUE_REDIRECT = 'the answer is a redirect, and this runtime does not show where it leads, so it cannot be checked against the egress rules and is not followed';
+
 /** A transport over a WHATWG `fetch`. Redirects are never followed by the fetch itself. */
 export function fetchTransport(fetchFn: typeof fetch): Transport {
   return async (request) => {
@@ -43,6 +46,8 @@ export function fetchTransport(fetchFn: typeof fetch): Transport {
     };
     if (request.body !== undefined) init.body = request.body;
     const response = await fetchFn(request.url, init);
+    // A browser answers a redirect with a response that hides where it leads (status 0). What cannot be checked against the rules is not followed.
+    if (response.type === 'opaqueredirect') throw new Error(OPAQUE_REDIRECT);
     const headers: HttpHeader[] = [];
     response.headers.forEach((value, name) => {
       headers.push({ name, value });

@@ -123,8 +123,10 @@ Parts that still cannot be used alone:
   No programs ([departures](#wasmtime-host)). `pnpm run test:wasmtime`.
 - **Chromium (7.3, 24.4)**: the agent and the realm in Workers on two origins, SQLite on OPFS;
   `install` of numpy, scipy and libopenblas through the relay; model access by `relay` or
-  `local-key`. Tests kill the realm's Worker, reload the page and fail the agent's Worker
-  mid-tool-call; a second tab is refused. `pnpm run test:browser`, after `pnpm --filter
+  `local-key`. Tests kill the realm's Worker (in Python and in a WASI tool), reload the page and
+  fail the agent's Worker mid-tool-call; a second tab is refused, and opens the session once the
+  first is closed. A write the browser refuses for want of space, and a redirect under `local-key`,
+  fail saying why. `pnpm run test:browser`, after `pnpm --filter
   @fwa/host-browser exec playwright install --only-shell chromium`. The serving commands
   ([USAGE.md](USAGE.md#other-hosts)) answered as expected; no session against a real model was run.
 - **Firefox and WebKit**: the same tests, `FWA_BROWSER=firefox` or `webkit`, in the CI job
@@ -300,10 +302,11 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
   `ModelChanged` with an error). A switch after the first turn costs one summary call, shown as a
   turn. No version changed.
 - **`Session.changeModel` offers only models the roles name**, of providers this host has an
-  adapter for and the main agent's role may reach under its egress rules. One it may not reach is
-  refused with the reason. A name two providers have is given as `provider/model`; one named with
-  two settings is refused as unclear. A key bound to the vendor is not checked: a switch to a
-  vendor with none fails at its first call.
+  adapter for, the main agent's role may reach under its egress rules, and a secret is bound to that
+  role at the vendor's address. One it may not reach, or has no key bound for, is refused with the
+  reason. A name two providers have is given as `provider/model`; one named with two settings is
+  refused as unclear. The binding is what is checked, not the value: a secret that is bound but
+  empty in its store still fails at the first call, with the proxy's `SecretMissing`.
 - **A change of provider is summarized by the old model**, which is sent its own reasoning; the new
   model is sent the summary and nothing the old one said. Context assembly also drops another
   vendor's reasoning parts. The client protocol, pi's dialect and the event schema keep their
@@ -902,7 +905,8 @@ four-core machine. No budget is exceeded.
 - **Secrets are given in a form or the address fragment** (`#secret.<name>=<value>`), removed at
   once; the fragment is for tests and self-made links.
 - **With `local-key`, any script on the app origin can read the keys**, and a redirect fails since
-  it cannot be checked (24.4).
+  a browser does not show where it leads, so it cannot be checked (24.4). The request fails saying
+  so; the place it leads to is not asked.
 - **The realm's script has a stricter policy than its frame**, with `'unsafe-eval'` nowhere; served
   without that header, the realm refuses to start. Its `fetch` refuses all but Pyodide's two reads.
 - **Pins**: types removed with `amaro` 1.1.11; SQLite `@sqlite.org/sqlite-wasm` 3.54.1-build1,
@@ -939,6 +943,17 @@ host or the tests do about it:
 - **On a reload, WebKit fails the page's open requests** and the old agent Worker records that: an
   interrupted call is then a failure on record rather than an outcome unknown (K2).
 - **In WebKit the demo's realm hears Ctrl+C** before its kill is due, so it is not ended.
+- **In WebKit, the hard kill of a WASI tool's loop leaves the workspace's files held.** In CI the
+  next realm could not open them within 6 seconds ("The object is in an invalid state"), so that
+  test (`wasi-kill.test.ts`) is skipped there; Chromium and Firefox run it. Whether WebKit ends such
+  a Worker late or not at all is not known.
+- **Playwright's WebKit cannot answer a routed request with a redirect** ("Cannot fulfill with
+  redirect status: 302"), so the fetch never ended and the call timed out. The redirect test under
+  `local-key` is skipped there; whether Safari fails such a request as the other engines do is not
+  known.
+- **WebKit ends a persistent context when its last page closes.** The containment tests close one
+  page before opening the next, and on `main` after the merge one of them hung there, and every
+  one after it. Each WebKit context now keeps a blank page open until it is closed.
 - Tests only: Firefox gives a Worker's address relative to the page, revalidates a cached file (a
   304 with no body), and drops files from a `ClipboardEvent` it is given; WebKit routes blob
   addresses through the test's route, and quits its browser with the last page of a context kept
@@ -1196,20 +1211,33 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
 
 - Safari itself: only WebKit as Playwright builds it was run, and Firefox as it builds it.
 - WebKit refuses the sandbox origin's OPFS writes beyond a small quota (QuotaExceededError), so a
-  workspace of more than a few megabytes cannot be kept there; the host does not ask for more.
-- Firefox, once in CI: the agent's event log on OPFS reported "database disk image is malformed"
-  on an insert, and the session stalled. Not seen again, nor in Chromium.
+  workspace of more than a few megabytes cannot be kept there. A refused write now fails saying the
+  browser's quota is used up, not SQLite's "disk I/O error"; the model is told the outcome is
+  unknown, and the agent's log has the reason. The app origin asks the browser once, when a session
+  opens, to keep its storage (`navigator.storage.persist()`); the sandbox origin, embedded, asks
+  nothing, and no origin can ask for a larger quota.
+- Firefox, on OPFS: the agent's event log reported "database disk image is malformed"
+  (SQLITE_CORRUPT) on a write, and the session stalled. It hit 3 CI runs of the previous pull
+  request (of about twenty), then every Firefox run of three commits on this one; never Chromium or
+  WebKit. Each time it was in M1's `/self` test, while the test polled the log through Playwright
+  every 50 ms. SQLite's integrity check, logged on the third commit, found one page of the event
+  table overwritten with other bytes (cell offsets far past the end of the page) while the pool's
+  other database was whole. The likely cause: Firefox can run a debugger's evaluation (how
+  Playwright reaches a Worker) in the middle of a synchronous file-handle call, so the test's read
+  ran on the agent's connection in the middle of its write. The test hook now reads in a task of
+  its own, and the host refuses a call into SQLite that starts while another is under way, with an
+  error saying so. Since then Firefox passed in all three CI runs, and the refusal was never logged.
+  Three runs make the cause likely, not certain. If a database still reports itself malformed, the
+  host logs the pool's files and SQLite's integrity check of each database, once.
 - The vendors' real services: that Anthropic accepts a direct call from a page with the transport's
   header, and that OpenAI accepts one at all.
 - A relay on another machine behind TLS.
-- A redirected request with `local-key` (the code fails it).
-- Storage limits and eviction; the host does not ask for persistent storage.
+- Eviction: whether a browser keeps the storage the page asked it to keep, and what it clears when it does not.
 - Serving another session name to a browser holding a session.
-- Closing the first tab, then opening the session in a second.
 - The realm's script, 6.5 MB as served, has no budget; heap and recovery are measured in Chromium
   for the agent's Worker only.
-- A WASI tool that never ends (the hard kill is tested with JavaScript only). A terminal's Ctrl+C of
-  a shell command that does not end is tested in the demo, not on `fwa-browser serve`.
+- A terminal's Ctrl+C of a shell command that does not end is tested in the demo, not on
+  `fwa-browser serve`.
 - A `/self` replacement by another build.
 
 ### The site and the demo
@@ -1223,7 +1251,8 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
 - The demo in Safari itself; it runs in Firefox and in WebKit as Playwright builds them.
 - The demo on Pages itself (caching, content types); it was served here under
   `/fun-with-agents/demo/` with no header.
-- The demo against the real vendors; the OpenAI mode has no test.
+- The demo against the real vendors. Its OpenAI mode is tested against a stand-in for the Responses
+  API, as its Claude mode is against one for the Messages API.
 - The demo's origin, `e6qu.github.io`, is shared by every Pages site of the account, so their
   scripts can read a remembered key, the log and the workspace; the key's tooltip says only to use a
   key with a low spending limit.

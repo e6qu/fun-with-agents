@@ -11,6 +11,8 @@
 // be remembered. "Clear data" removes what the demo stored, and only
 // that: the origin is shared with other sites.
 //
+// The OpenAI mode is tested the same way, with api.openai.com answered here too.
+//
 // The tests share one browser, as a visitor's visits do. Each starts by
 // clearing what the one before stored.
 
@@ -57,6 +59,39 @@ await demo.context.route('https://api.anthropic.com/**', async (route) => {
     { type: 'content_block_stop', index: 0 },
     { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 9 } },
     { type: 'message_stop' },
+  ];
+  await route.fulfill({
+    status: 200,
+    headers: { 'content-type': 'text/event-stream', 'access-control-allow-origin': demo.origin },
+    body: events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''),
+  });
+});
+
+/** What OpenAI was sent. */
+const openai: { url: string; authorization: string | undefined; direct: string | undefined }[] = [];
+await demo.context.route('https://api.openai.com/**', async (route) => {
+  const request = route.request();
+  const headers = await request.allHeaders();
+  openai.push({ url: request.url(), authorization: headers['authorization'], direct: headers['anthropic-dangerous-direct-browser-access'] });
+  const text = `Hello from the fake OpenAI, answer ${openai.length}.`;
+  const finished = {
+    id: `resp_${openai.length}`,
+    object: 'response',
+    created_at: 1,
+    status: 'completed',
+    model: 'gpt-test',
+    output: [{ type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] }],
+    usage: { input_tokens: 20, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 }, output_tokens: 9, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 29 },
+    error: null,
+    incomplete_details: null,
+  };
+  // What OpenAI's Responses API streams for a reply of one text.
+  const events = [
+    { type: 'response.created', sequence_number: 0, response: { ...finished, status: 'in_progress', output: [] } },
+    { type: 'response.output_item.added', sequence_number: 1, output_index: 0, item: { type: 'message', id: 'msg_1', role: 'assistant', status: 'in_progress', content: [] } },
+    { type: 'response.content_part.added', sequence_number: 2, output_index: 0, content_index: 0, item_id: 'msg_1', part: { type: 'output_text', text: '', annotations: [] } },
+    { type: 'response.output_text.delta', sequence_number: 3, output_index: 0, content_index: 0, item_id: 'msg_1', delta: text },
+    { type: 'response.completed', sequence_number: 4, response: finished },
   ];
   await route.fulfill({
     status: 200,
@@ -260,6 +295,30 @@ test('24.4 on the demo: a key given for the session goes from the browser to the
   await demoShown(again, said(again));
   await again.locator('#items', { hasText: `answer ${answer}.` }).waitFor({ timeout: 60_000 });
   await again.close();
+  assert.deepEqual(demo.problems, []);
+});
+
+test("24.4 on the demo: with an OpenAI key, the session talks to OpenAI's Responses API, the key goes to it only, and no other vendor is asked", { timeout: 300_000 }, async () => {
+  const page = await freshChooser();
+  await page.check('#demo-mode-key');
+  await page.selectOption('#demo-vendor', 'openai');
+  await keyFieldsRead(page);
+  // A workspace ID is Anthropic's: the field is not offered for OpenAI.
+  assert.equal(await page.isVisible('#demo-workspace-field'), false);
+  await page.fill('#demo-key-input', KEY);
+  await page.click('#gate button[type="submit"]');
+  await demoShown(page, said(page));
+  const before = vendor.length;
+  const answer = openai.length + 1;
+  await send(page, 'Say hello.');
+  await page.locator('#items', { hasText: `Hello from the fake OpenAI, answer ${answer}.` }).waitFor({ timeout: 120_000 });
+  assert.deepEqual(openai[answer - 1], { url: 'https://api.openai.com/v1/responses', authorization: `Bearer ${KEY}`, direct: undefined });
+  assert.equal(vendor.length, before, 'Anthropic was not asked');
+  await page.close();
+  const kept = await stored(demo.context, demo.origin, KEY);
+  assert.deepEqual(kept.holding, [], 'nothing the origin keeps holds the key');
+  const record = kept.other.find((entry) => entry.startsWith('localStorage fwa-demo.session='));
+  assert.match(record ?? '', /"agent":"openai"/);
   assert.deepEqual(demo.problems, []);
 });
 
