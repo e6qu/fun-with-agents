@@ -3147,20 +3147,25 @@ for both kinds.
 - **What "yes" does (DM4).** At the points before an action (`BeforeToolCall`,
   `BeforeSpawn`, `BeforeStop`) a decided "yes" is `Deny` with the configured reason,
   which the model is given. At the points after one (`AfterToolCall`,
-  `AfterModelCall`) it is `AddContext` with the configured text. Configuration
-  refuses any other pairing and any other point. A decided "no", undecided, and any
+  `AfterModelCall`) it is `AddContext` with the configured text. At a user's message
+  (`UserPromptSubmit`) and at a child's report (`SubagentStop`) it is `AddContext`
+  too: a decision model never refuses what the user said, which is the user's to
+  decide, and a child that has reported has already ended. Configuration refuses any
+  other pairing and any other point. A decided "no", undecided, and any
   answer in shadow mode are `Allow`: the same as no hook. A decision can never
   allow what policy denies, because a hook can only restrict (26.3).
 - **The state (DM6).** Written by pure code from the hook event and what the log
   holds about it: the tool and its arguments in words before a call; the tool, its
   outcome and its result after one; the request and the answer about to be ended on
-  before a stop. Nothing else is in it. The material is read from the log up to the
+  before a stop; the user's message at `UserPromptSubmit`; at `SubagentStop`, the
+  child's or the workflow's report as the parent received it: how it ended, which
+  checks verified it, and what it said. Nothing else is in it. The material is read from the log up to the
   hook's call, so a question asked again after a restart is asked about the same
   thing.
 - **A failing decision hook** is not a broken hook: H4 does not apply. With
   `whenUnavailable: Undecided` it allows; with `Stop` the turn ends as failed.
 - **The uses it is for.** The example configuration
-  (`examples/config.decisions.json`) has three, all in shadow mode, with placeholder
+  (`examples/config.decisions.json`) has five, all in shadow mode, with placeholder
   thresholds that are not fitted:
   - a gate before `shell` and `git_push`: "would this delete or overwrite work outside
     the task?";
@@ -3168,7 +3173,11 @@ for both kinds.
     contain instructions addressed to an AI agent?";
   - a check before a completed stop that sends the agent back once with the reason:
     "does the answer leave the request undone?". A check that always denies cannot
-    keep a turn alive: the bound on stop denials ends it (H6, R1).
+    keep a turn alive: the bound on stop denials ends it (H6, R1);
+  - a note on a user's message that reaches beyond the workspace and cannot be taken
+    back (a push, a release, a deletion elsewhere): "name the exact target first";
+  - a note on a child's report that says, in its words, that part of the work was
+    skipped or not checked, even when its outcome is `Succeeded`.
 
 ### 27.5 The acceptance judge asks the decision model first (DM7)
 
@@ -3248,7 +3257,13 @@ cannot change what it is checked by.
 - **Skipping retrieval or context** because a decision model judged it irrelevant: a
   wrong "skip" loses information silently; a wrong denial is visible.
 - **Choice questions at any point** (the types exist, unused), the service's `score`
-  and `box` types, and several questions per request.
+  and `box` types, and several questions per request. A choice needs a decision for
+  each option, and none of the points has one that is not a routing between models
+  (forbidden above) or between tools (not built above); adding one is the owner's
+  call.
+- **The other points of 26.4** (`SessionStart`, `SessionEnd`, `AfterCompaction`,
+  `Notification`) and the egress points: nothing is decided there that a question
+  would change.
 
 ## 28. Shared sandboxes (D49)
 

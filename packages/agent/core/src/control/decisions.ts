@@ -208,9 +208,14 @@ export type DecisionMode = { readonly kind: 'Shadow' } | { readonly kind: 'Act';
 export type DecisionHookEffect = { readonly kind: 'Deny'; readonly reason: string } | { readonly kind: 'AddContext'; readonly text: string };
 
 /** The hook points a decision may attach to, and no others. */
-export const DECISION_HOOK_POINTS: NonEmptyArray<HookPoint> = ['BeforeToolCall', 'BeforeSpawn', 'BeforeStop', 'AfterToolCall', 'AfterModelCall'];
+export const DECISION_HOOK_POINTS: NonEmptyArray<HookPoint> = ['BeforeToolCall', 'BeforeSpawn', 'BeforeStop', 'AfterToolCall', 'AfterModelCall', 'UserPromptSubmit', 'SubagentStop'];
 
-/** At the three points before an action "yes" denies; at the two after one it adds context. */
+/**
+ * At the three points before an action "yes" denies; at the two after one it
+ * adds context. At a user's message and at a child's report it adds context
+ * too: a decision model never refuses what the user said (only the user
+ * decides that), and a child that has reported has already ended.
+ */
 export function decisionEffectAt(point: HookPoint): 'Deny' | 'AddContext' | 'NotADecisionPoint' {
   switch (point) {
     case 'BeforeToolCall':
@@ -219,6 +224,8 @@ export function decisionEffectAt(point: HookPoint): 'Deny' | 'AddContext' | 'Not
       return 'Deny';
     case 'AfterToolCall':
     case 'AfterModelCall':
+    case 'UserPromptSubmit':
+    case 'SubagentStop':
       return 'AddContext';
     case 'SessionStart':
     case 'BeforeModelCall':
@@ -226,9 +233,7 @@ export function decisionEffectAt(point: HookPoint): 'Deny' | 'AddContext' | 'Not
     case 'AfterEgress':
     case 'BeforeCompaction':
     case 'OnLoopDetected':
-    // The points of 26.4 are not decision points: 27.4 puts a question only where it saves a model's work.
-    case 'UserPromptSubmit':
-    case 'SubagentStop':
+    // The other points of 26.4 are not decision points: nothing is decided there that a question would change.
     case 'SessionEnd':
     case 'AfterCompaction':
     case 'Notification':

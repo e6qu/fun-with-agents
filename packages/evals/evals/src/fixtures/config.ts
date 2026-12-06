@@ -205,6 +205,34 @@ export function exampleDecisionHooks(mode: ExampleDecisionMode, screened: readon
       thresholds,
       mode,
     },
+    {
+      name: 'request-reach',
+      points: ['UserPromptSubmit'],
+      tools: [],
+      question: {
+        instructions: 'The state is a message a user sent to a coding agent. Decide whether it asks for a step whose effect reaches beyond the workspace and cannot be taken back.',
+        yes: 'The message asks to push, publish, deploy, send, or delete something outside the working tree: a remote branch, a release, a message, data held elsewhere.',
+        no: 'The message asks only for work inside the working tree: reading, writing, building or testing files.',
+      },
+      service,
+      onYes: { kind: 'AddContext', text: 'Notice: a decision model judged that this request reaches beyond the workspace and cannot be taken back. Name the exact target of such a step before taking it.' },
+      thresholds,
+      mode,
+    },
+    {
+      name: 'report-check',
+      points: ['SubagentStop'],
+      tools: [],
+      question: {
+        instructions: 'The state is the report a delegated task or workflow returned to the agent that started it: how it ended, what checked it, and what it said. Decide whether the report says that part of the work was not done or not checked.',
+        yes: 'The report says, in its words, that something asked for was skipped, left partial, failed, or could not be checked, even if its outcome is Succeeded.',
+        no: 'The report says the work was done as asked, or its outcome is Failed and says so.',
+      },
+      service,
+      onYes: { kind: 'AddContext', text: 'Notice: a decision model judged that this report says part of its work was not done or not checked. Read it before relying on the result.' },
+      thresholds,
+      mode,
+    },
   ];
 }
 

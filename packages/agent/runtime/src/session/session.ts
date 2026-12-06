@@ -1582,11 +1582,21 @@ export class Session {
    * question asked again after a restart is asked about the same thing.
    */
   private stateMaterial(actor: ActorId, effect: EffectId, event: HookEvent, parameters: AgentParameters): StateMaterial {
-    if (event.point !== 'AfterToolCall' && event.point !== 'BeforeStop') return { kind: 'None' };
+    if (event.point !== 'AfterToolCall' && event.point !== 'BeforeStop' && event.point !== 'SubagentStop') return { kind: 'None' };
     const near = seqOfEffect(effect);
     const call = this.read(actor, near, near + 1).find((entry) => entry.kind === 'hook_call' && entry.effect === effect);
     if (call === undefined || call.kind !== 'hook_call') throw new Error(`the log of ${actor} has no hook_call for ${effect}`);
     if (event.point === 'BeforeStop') return stopExchange(parameters.task, this.read(actor, 0, call.seq));
+    if (event.point === 'SubagentStop') {
+      // The report is recorded in the same step as the hook's call, just before it.
+      const reported = [...this.read(actor, Math.max(0, call.seq - 64), call.seq)]
+        .reverse()
+        .find((entry) => entry.kind === 'mail_in' && ((entry.body.kind === 'TaskResult' && entry.body.result.child === event.child) || (entry.body.kind === 'WorkflowResult' && entry.body.result.workflow === event.child)));
+      if (reported === undefined || reported.kind !== 'mail_in' || (reported.body.kind !== 'TaskResult' && reported.body.kind !== 'WorkflowResult')) {
+        throw new Error(`the log of ${actor} has no report of ${event.child} before the hook_call for ${effect}`);
+      }
+      return { kind: 'ChildReport', report: reported.body };
+    }
     if (call.site.kind !== 'Slot') throw new Error(`the hook_call for ${effect} is at ${event.point} and names no tool call`);
     // The result is a few events back as a rule; look there first, then further.
     for (let span = 64; ; span *= 8) {

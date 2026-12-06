@@ -221,6 +221,66 @@ test('DM4: a screen after a tool that brings in outside text adds its notice to 
   }
 });
 
+test('DM4: a question about the user\'s message adds its notice before the agent reads the message, and never refuses it', async () => {
+  const service = standIn(() => ({ kind: 'Yes', probability: 0.96 }));
+  const scripted = scriptedProvider('anthropic', [reply(say('I will name the branch before pushing.'))]);
+  const chosen = hooks(ACT, ['request-reach']);
+  const opened = await open(tempDirectory('decision-prompt'), config(chosen), scripted.provider, service.fetch, ENVIRONMENT);
+  try {
+    const request = 'Push the fix to the release branch.';
+    opened.session.send(request, 'Next');
+    const state = await settled(opened);
+    assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const sent = service.requests();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.state, `user message:\n${request}`);
+    const notice = chosen[0]!.onYes.kind === 'AddContext' ? chosen[0]!.onYes.text : '';
+    const first = JSON.stringify(scripted.requests[0]!.items);
+    assert.ok(first.includes(request), 'the message reached the agent');
+    assert.ok(first.includes(notice), 'with the notice');
+    const [record] = decisions(log(opened));
+    assert.deepEqual(record!.use, { kind: 'Hook', hook: 'request-reach', point: 'UserPromptSubmit', onYes: 'AddContext' });
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('DM4, DM6: a question about a child\'s report is shown the report as the parent received it, and its notice reaches the parent', async () => {
+  const service = standIn(() => ({ kind: 'Yes', probability: 0.93 }));
+  const brief = {
+    role: 'implementer',
+    objective: 'Write notes.txt.',
+    context: [{ kind: 'Note', text: 'A small task.' }],
+    boundaries: { kind: 'WriteScope', paths: ['/workspace'] },
+    output: { kind: 'Text' },
+    acceptance: [{ kind: 'Executable', name: 'nothing', language: 'Python', code: 'pass' }],
+    step_cap: 4,
+    budget: { tokens: 100000, spend_micro_usd: 2000000, wall_ms: 120000 },
+  };
+  const report = 'I wrote half of the notes; the second part is left undone.';
+  const scripted = scriptedProviderByAgent('anthropic', {
+    main: [reply(call('m1', 'spawn', brief)), reply(call('m2', 'wait', { children: ['main.1'] })), reply(say('The child left part undone.'))],
+    'main.1': [reply(say(report))],
+  });
+  const chosen = hooks(ACT, ['report-check']);
+  const opened = await open(tempDirectory('decision-report'), config(chosen), scripted.provider, service.fetch, ENVIRONMENT);
+  try {
+    opened.session.send('Have a child write notes.', 'Next');
+    assert.deepEqual((await settled(opened)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const sent = service.requests();
+    assert.equal(sent.length, 1, 'asked once, by the parent, about the one report');
+    assert.match(sent[0]!.state, /^child: main\.1\noutcome: Succeeded\nverified by: nothing\nreport:\n/);
+    assert.ok(sent[0]!.state.includes(report));
+    const notice = chosen[0]!.onYes.kind === 'AddContext' ? chosen[0]!.onYes.text : '';
+    const last = scripted.requestsOf('main').at(-1)!;
+    assert.ok(JSON.stringify(last.items).includes(notice), 'the notice is in the parent\'s context');
+    const records = decisions(log(opened));
+    assert.deepEqual(records.map((record) => record.use), [{ kind: 'Hook', hook: 'report-check', point: 'SubagentStop', onYes: 'AddContext' }]);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
 test('DM4, R6: a check before a stop sends the agent back with the reason, and the bound on stop denials still ends the turn', async () => {
   const service = standIn(() => ({ kind: 'Yes', probability: 0.99 }));
   const scripted = scriptedProvider('anthropic', Array.from({ length: 10 }, (_, index) => reply(say(`Done, attempt ${index + 1}.`))));
