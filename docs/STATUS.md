@@ -1208,13 +1208,17 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
   unknown, and the agent's log has the reason. The app origin asks the browser once, when a session
   opens, to keep its storage (`navigator.storage.persist()`); the sandbox origin, embedded, asks
   nothing, and no origin can ask for a larger quota.
-- Firefox, in 3 CI runs of the previous pull request (of about twenty): the agent's event log on
-  OPFS reported "database disk image is malformed" (SQLITE_CORRUPT) on an insert, and the session
-  stalled. Each time it was in the same place, M1's `/self` test, at the first event written after
-  the `self_describe` call; never in Chromium or WebKit. It was not reproduced, and its cause is not
-  known. When a pool's database reports itself malformed, the host now logs the pool's files and
-  SQLite's integrity check of each of its databases, once, so the next occurrence says more. That
-  report was not seen to run: no test makes a database malformed.
+- Firefox, in 3 CI runs of the previous pull request (of about twenty) and once on this one: the
+  agent's event log on OPFS reported "database disk image is malformed" (SQLITE_CORRUPT) on a
+  write, and the session stalled. Each time it was in M1's `/self` test, while the test was
+  polling the log through Playwright every 50 ms; never in Chromium or WebKit. The likely cause,
+  not confirmed: Firefox can run a debugger's evaluation (how Playwright reaches a Worker) in the
+  middle of a synchronous file-handle call, so the test's read of the log ran on the agent's
+  connection in the middle of its write. The test hook now reads in a task of its own, and the
+  host refuses a call into SQLite that starts while another is under way, with an error saying so,
+  rather than let it see a database half written. If a database still reports itself malformed,
+  the host logs the pool's files and SQLite's integrity check of each database, once; that report
+  was not seen to run, since no test makes a database malformed.
 - The vendors' real services: that Anthropic accepts a direct call from a page with the transport's
   header, and that OpenAI accepts one at all.
 - A relay on another machine behind TLS.

@@ -23,8 +23,12 @@ export interface TestHooks {
   readonly requestCount: () => number;
   /** The tool results the model was shown in its request number `index`, as text, in order. */
   readonly toolResults: (index: number) => string[];
-  /** The main agent's event log, each event as the JSON the wire codec gives. Empty until the session is open. */
-  readonly events: () => string[];
+  /**
+   * The main agent's event log, each event as the JSON the wire codec gives. Empty until the session is open.
+   * Read in a task of its own: Firefox can run a debugger's evaluation in the middle of a synchronous call,
+   * and a read there would meet the database half written.
+   */
+  readonly events: () => Promise<string[]>;
 }
 
 const received: ReceivedAnswer[] = [];
@@ -74,7 +78,16 @@ export function installHooks(requests: readonly ModelRequest[]): (session: Sessi
       }
       return out;
     },
-    events: () => (session === undefined ? [] : session.read(MAIN_AGENT, 0, Number.MAX_SAFE_INTEGER).map((event) => wire.agentEvent.encode(event))),
+    events: () =>
+      new Promise((resolve, reject) => {
+        setTimeout(() => {
+          try {
+            resolve(session === undefined ? [] : session.read(MAIN_AGENT, 0, Number.MAX_SAFE_INTEGER).map((event) => wire.agentEvent.encode(event)));
+          } catch (cause) {
+            reject(cause instanceof Error ? cause : new Error(String(cause)));
+          }
+        }, 0);
+      }),
   };
   Object.defineProperty(globalThis, 'fwaTest', { value: hooks });
   return (opened) => {

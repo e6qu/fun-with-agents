@@ -127,30 +127,40 @@ function plainly(cause: unknown): unknown {
   return new Error(`${STORAGE_FULL} (SQLite: ${cause instanceof Error ? cause.message : String(cause)})`, { cause });
 }
 
-function exec(db: Database, sql: string): void {
+/** Whether a call into SQLite is under way in this Worker. */
+let inSqlite = false;
+
+/**
+ * Runs one call into SQLite, refusing one that starts while another is under
+ * way. JavaScript runs one thing at a time, but a browser can run a debugger's
+ * evaluation in the middle of a synchronous call (Firefox does, inside the
+ * file handles' calls), and a statement run there would meet the database half
+ * written and could take it for malformed.
+ */
+function entered<T>(run: () => T): T {
+  if (inSqlite) throw new Error('SQLite was called while another call into it was under way in this Worker, and the call is refused: something ran in the middle of a synchronous call');
+  inSqlite = true;
   try {
-    db.exec(sql);
+    return run();
   } catch (cause) {
     throw plainly(cause);
+  } finally {
+    inSqlite = false;
   }
+}
+
+function exec(db: Database, sql: string): void {
+  entered(() => db.exec(sql));
   if (sql === 'COMMIT') refusedForSpace = false;
 }
 
 function step(statement: PreparedStatement): boolean {
-  try {
-    return statement.step();
-  } catch (cause) {
-    throw plainly(cause);
-  }
+  return entered(() => statement.step());
 }
 
 /** Resets a statement for its next use. After a failed step it throws that step's error again, which is said the same way. */
 function reset(statement: PreparedStatement): void {
-  try {
-    statement.reset(true);
-  } catch (cause) {
-    throw plainly(cause);
-  }
+  entered(() => statement.reset(true));
 }
 
 function databasePath(name: string): string {
