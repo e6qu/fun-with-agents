@@ -2,6 +2,8 @@
 // there are no defaults to lean on (principle 3).
 
 import type { TurnSnapshots } from '@fwa/core';
+import { decisionApiPath } from '@fwa/runtime';
+import type { DecisionApi } from '@fwa/runtime';
 
 export interface ExampleOptions {
   readonly provider: 'anthropic' | 'openai';
@@ -111,8 +113,14 @@ export interface ExampleDecisionService {
   readonly key: { readonly secret: string; readonly variable: string };
   readonly baseUrl: string;
   readonly model: string;
+  /** The format it speaks (27.2): a decision model's own, a classifier's, or a language model's with an output schema. */
+  readonly api: DecisionApi;
   /** In millionths of a US dollar for a million input tokens. */
   readonly inputPerMillion: number;
+  /** In millionths of a US dollar for a million output tokens. */
+  readonly outputPerMillion: number;
+  /** In millionths of a US dollar for each answer, for a service priced by the request rather than by the token. */
+  readonly perAnswer: number;
   readonly retries: number;
   readonly maxStateBytes: number;
   readonly deadlineMs: number;
@@ -138,11 +146,32 @@ export const HOSTED_DECISION_SERVICE: ExampleDecisionService = {
   key: { secret: 'decisions-key', variable: 'FWA_DECISIONS_KEY' },
   baseUrl: 'https://api.typesafe.ai',
   model: 'jev-1.14.0',
+  api: 'SystemOne',
   inputPerMillion: 42_000,
+  outputPerMillion: 0,
+  perAnswer: 0,
   retries: 2,
   maxStateBytes: 48_000,
   deadlineMs: 20_000,
 };
+
+/**
+ * The other kinds of decision service (27.2), as their vendors document them
+ * (read on 2026-12-06). Nothing here was checked against a service, and a price
+ * of zero is a placeholder: put the vendor's price in before a budget relies on
+ * it. Each has a role and a key of its own: a service at a host the agents also
+ * use is reached with a key no agent's role carries (DM3).
+ */
+export const OTHER_DECISION_SERVICES: readonly ExampleDecisionService[] = [
+  // OpenAI's Decisions API: a decision model of the same kind, priced by the token.
+  { name: 'luna', role: 'decisions-openai', key: { secret: 'openai-decisions-key', variable: 'FWA_OPENAI_DECISIONS_KEY' }, baseUrl: 'https://api.openai.com', model: 'gpt-6-luna', api: 'OpenAIDecisions', inputPerMillion: 0, outputPerMillion: 0, perAnswer: 0, retries: 2, maxStateBytes: 48_000, deadlineMs: 20_000 },
+  // Claude Haiku 5.5, told to answer in the decision schema: at the agents' own vendor, with a key of its own.
+  { name: 'haiku', role: 'decisions-anthropic', key: { secret: 'anthropic-decisions-key', variable: 'FWA_ANTHROPIC_DECISIONS_KEY' }, baseUrl: 'https://api.anthropic.com', model: 'claude-haiku-5-5', api: 'AnthropicMessages', inputPerMillion: 100_000, outputPerMillion: 500_000, perAnswer: 0, retries: 2, maxStateBytes: 48_000, deadlineMs: 30_000 },
+  // A zero-shot classifier on Hugging Face's router: no tokens counted, so priced by the answer.
+  { name: 'nli', role: 'decisions-hf-classifier', key: { secret: 'hf-token', variable: 'FWA_HF_TOKEN' }, baseUrl: 'https://router.huggingface.co/hf-inference', model: 'facebook/bart-large-mnli', api: 'ZeroShotClassification', inputPerMillion: 0, outputPerMillion: 0, perAnswer: 0, retries: 2, maxStateBytes: 4_000, deadlineMs: 20_000 },
+  // An open model behind Hugging Face's router, told to answer in the decision schema.
+  { name: 'open', role: 'decisions-hf-chat', key: { secret: 'hf-token', variable: 'FWA_HF_TOKEN' }, baseUrl: 'https://router.huggingface.co', model: 'openai/gpt-oss-20b', api: 'ChatCompletions', inputPerMillion: 0, outputPerMillion: 0, perAnswer: 0, retries: 2, maxStateBytes: 48_000, deadlineMs: 30_000 },
+];
 
 /** The roles the decision services are asked as, each once. */
 export function decisionRoles(decisions: ExampleDecisions): readonly string[] {
@@ -152,7 +181,7 @@ export function decisionRoles(decisions: ExampleDecisions): readonly string[] {
 /** The host and path of a decision service's one endpoint, under its base address (27.2). */
 export function exampleDecisionEndpoint(service: ExampleDecisionService): { readonly host: string; readonly path: string } {
   const url = new URL(service.baseUrl);
-  return { host: url.host, path: `${url.pathname.replace(/\/$/, '')}/v1/systemone` };
+  return { host: url.host, path: `${url.pathname.replace(/\/$/, '')}${decisionApiPath(service.api, service.model)}` };
 }
 
 /**
@@ -548,7 +577,8 @@ export function exampleConfig(options: ExampleOptions): string {
   const serviceBindings = [...new Map(services.map((entry) => [`${entry.key.secret} ${entry.role}`, entry])).values()].map((entry) => ({
     secret: entry.key.secret,
     hosts: [exampleDecisionEndpoint(entry).host],
-    attach: bearer,
+    // Anthropic's API reads its key from `x-api-key`; the others from `authorization`.
+    attach: entry.api === 'AnthropicMessages' ? { kind: 'Header', header: 'x-api-key', prefix: '' } : bearer,
     roles: [entry.role],
   }));
   const anyScope = { kind: 'Any' };
@@ -687,7 +717,8 @@ export function exampleConfig(options: ExampleOptions): string {
                 baseUrl: entry.baseUrl,
                 model: entry.model,
                 role: entry.role,
-                pricing: { inputPerMillion: entry.inputPerMillion, outputPerMillion: 0 },
+                api: entry.api,
+                pricing: { inputPerMillion: entry.inputPerMillion, outputPerMillion: entry.outputPerMillion, perAnswer: entry.perAnswer },
                 retries: entry.retries,
                 maxStateBytes: entry.maxStateBytes,
                 deadlineMs: entry.deadlineMs,

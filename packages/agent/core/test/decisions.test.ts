@@ -185,8 +185,9 @@ test('DM6: a hook state is written only at the points a decision may attach to, 
 });
 
 test('DM9: a decision costs its tokens at the configured price; only 429 and 529 are tried again', () => {
-  assert.equal(decisionCost({ inputTokens: tokens(1_000_000), outputTokens: tokens(5) }, { inputPerMillion: usd(42_000), outputPerMillion: usd(0) }), 42_000);
-  assert.equal(decisionCost({ inputTokens: tokens(1), outputTokens: tokens(0) }, { inputPerMillion: usd(42_000), outputPerMillion: usd(0) }), 1, 'rounded up, never to nothing');
+  assert.equal(decisionCost({ inputTokens: tokens(1_000_000), outputTokens: tokens(5) }, { inputPerMillion: usd(42_000), outputPerMillion: usd(0), perAnswer: usd(0) }), 42_000);
+  assert.equal(decisionCost({ inputTokens: tokens(0), outputTokens: tokens(0) }, { inputPerMillion: usd(0), outputPerMillion: usd(0), perAnswer: usd(1_000) }), 1_000, 'a service priced per answer costs that much an answer');
+  assert.equal(decisionCost({ inputTokens: tokens(1), outputTokens: tokens(0) }, { inputPerMillion: usd(42_000), outputPerMillion: usd(0), perAnswer: usd(0) }), 1, 'rounded up, never to nothing');
   assert.ok(decisionRetryable({ kind: 'Status', status: 429, detail: '' }));
   assert.ok(decisionRetryable({ kind: 'Status', status: 529, detail: '' }));
   for (const failure of [{ kind: 'Status', status: 401, detail: '' }, { kind: 'Status', status: 422, detail: '' }, { kind: 'TimedOut' }, { kind: 'Malformed', detail: '' }] as const) {

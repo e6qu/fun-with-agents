@@ -1073,9 +1073,11 @@
         "baseUrl": "https://api.typesafe.ai",
         "model": "jev-1.14.0",
         "role": "decisions",
+        "api": "SystemOne",
         "pricing": {
           "inputPerMillion": 42000,
-          "outputPerMillion": 0
+          "outputPerMillion": 0,
+          "perAnswer": 0
         },
         "retries": 2,
         "maxStateBytes": 48000,

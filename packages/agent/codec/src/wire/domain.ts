@@ -824,6 +824,7 @@ export const decisionFailure: Codec<DecisionFailure> = tagged<DecisionFailure, '
   Transport: { detail: string },
   Malformed: { detail: string },
   WrongModel: { asked: string, answered: string },
+  Refused: { detail: string },
   TimedOut: {},
 });
 

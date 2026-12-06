@@ -89,6 +89,8 @@ export type DecisionFailure =
   | { readonly kind: 'Malformed'; readonly detail: string }
   /** The answer names another model than the configured one. */
   | { readonly kind: 'WrongModel'; readonly asked: string; readonly answered: string }
+  /** The service declined to answer: a refusal, with whatever reason it gave. A refusal is not a "no". */
+  | { readonly kind: 'Refused'; readonly detail: string }
   | { readonly kind: 'TimedOut' };
 
 /** The two statuses that say "later": the only failures that are tried again. */
@@ -108,20 +110,29 @@ export function describeDecisionFailure(failure: DecisionFailure): string {
       return `the decision service's answer is not an answer to what was asked: ${failure.detail}`;
     case 'WrongModel':
       return `the decision service answered as model "${failure.answered}", and "${failure.asked}" was asked`;
+    case 'Refused':
+      return failure.detail === '' ? 'the decision service declined to answer' : `the decision service declined to answer: ${failure.detail}`;
     case 'TimedOut':
       return 'the decision service did not answer in time';
   }
 }
 
-/** Price per million tokens, in millionths of a US dollar, as stated in configuration. */
+/** A service's price, in millionths of a US dollar, as stated in configuration. */
 export interface DecisionPricing {
+  /** For each million tokens of the request the service reports. */
   readonly inputPerMillion: MicroUsd;
   readonly outputPerMillion: MicroUsd;
+  /**
+   * For each answer, whatever its tokens: for a service that reports no tokens
+   * (a classifier billed by the time it runs) or bills each call. Zero for one
+   * billed by tokens alone.
+   */
+  readonly perAnswer: MicroUsd;
 }
 
-/** What one answer cost, from the usage the service reported and the configured price. */
+/** What one answer cost, from the usage the service reported and the configured price. Only an answer is priced: nothing sent, or no answer, costs nothing here. */
 export function decisionCost(usage: DecisionUsage, pricing: DecisionPricing): number {
-  return Math.ceil((usage.inputTokens * pricing.inputPerMillion + usage.outputTokens * pricing.outputPerMillion) / 1_000_000);
+  return Math.ceil((usage.inputTokens * pricing.inputPerMillion + usage.outputTokens * pricing.outputPerMillion) / 1_000_000) + pricing.perAnswer;
 }
 
 // --- thresholds -----------------------------------------------------------------------

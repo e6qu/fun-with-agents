@@ -55,7 +55,8 @@ export async function askYesNo(deps: AskDeps, ask: YesNoAsk, context: DecisionCa
     thresholds: ask.thresholds,
     outcome,
     usage,
-    cost: microUsd(decisionCost(usage, service.pricing)),
+    // Only an answer is priced: a state not sent, or a request with no usable answer, records nothing spent.
+    cost: microUsd(outcome.kind === 'Unavailable' || (outcome.kind === 'Undecided' && outcome.why.kind === 'StateTooLarge') ? 0 : decisionCost(usage, service.pricing)),
     elapsedMs,
   });
 

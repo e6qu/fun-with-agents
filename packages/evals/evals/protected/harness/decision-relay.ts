@@ -7,7 +7,7 @@
 import { JUDGE_QUESTION, TokenCount } from '@fwa/core';
 import type { DecisionUsage } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import { decisionEndpoint, wireRequest, wireResponse } from '@fwa/runtime';
+import { anthropicReply, chatReply, decisionEndpoint, openAIDecisionRequest, openAIDecisionResponse, responsesReply, wireRequest, wireResponse, zeroShotRequest } from '@fwa/runtime';
 import type { DecisionService, DecisionsConfig } from '@fwa/runtime';
 
 function tokens(value: number): TokenCount {
@@ -32,13 +32,35 @@ export function decisionServiceAt(decisions: DecisionsConfig, method: string, ta
   });
 }
 
-/** What an answer of the service says it used; undefined when it does not say, in the documented form. */
-export function decisionUsageIn(text: string): DecisionUsage | undefined {
-  const parsed = parseJson(wireResponse, text);
-  if (!parsed.ok) return undefined;
-  const { input_tokens: input, output_tokens: output } = parsed.value.usage;
+function counted(input: number, output: number): DecisionUsage | undefined {
   if (!Number.isSafeInteger(input) || !Number.isSafeInteger(output) || input < 0 || output < 0) return undefined;
   return { inputTokens: tokens(input), outputTokens: tokens(output) };
+}
+
+/**
+ * What an answer of the service says it used, in the format the service
+ * speaks; undefined when it does not say, in the documented form. A zero-shot
+ * classifier counts no tokens: it is priced by the answer.
+ */
+export function decisionUsageIn(service: DecisionService, text: string): DecisionUsage | undefined {
+  switch (service.api) {
+    case 'SystemOne': {
+      const parsed = parseJson(wireResponse, text);
+      return parsed.ok ? counted(parsed.value.usage.input_tokens, parsed.value.usage.output_tokens) : undefined;
+    }
+    case 'OpenAIDecisions': {
+      const parsed = parseJson(openAIDecisionResponse, text);
+      return parsed.ok ? counted(parsed.value.usage.input_tokens, parsed.value.usage.output_tokens) : undefined;
+    }
+    case 'ZeroShotClassification':
+      return counted(0, 0);
+    case 'AnthropicMessages':
+    case 'OpenAIResponses':
+    case 'ChatCompletions': {
+      const parsed = parseJson(service.api === 'AnthropicMessages' ? anthropicReply : service.api === 'OpenAIResponses' ? responsesReply : chatReply, text);
+      return parsed.ok ? counted(parsed.value.inputTokens, parsed.value.outputTokens) : undefined;
+    }
+  }
 }
 
 /**
@@ -55,25 +77,129 @@ export function decisionBound(sent: Uint8Array): DecisionUsage {
 /** The "yes" a scripted run's stand-in gives: a judged check passes, as a scripted judge passes it; any other question is a "no". */
 export const SCRIPTED_DECISION_YES = { judge: 0.97, other: 0.03 } as const;
 
+type Answered = { readonly status: number; readonly body: string; readonly used: DecisionUsage | undefined };
+
+function refused(detail: string): Answered {
+  return { status: 422, body: JSON.stringify({ detail }), used: undefined };
+}
+
+function yesFor(judged: boolean): number {
+  return judged ? SCRIPTED_DECISION_YES.judge : SCRIPTED_DECISION_YES.other;
+}
+
+/** A token for every four bytes in, and eight out a question. */
+function scriptedUsage(sent: Uint8Array, questions: number): { readonly input: number; readonly output: number } {
+  return { input: Math.ceil(sent.length / 4), output: 8 * questions };
+}
+
+/** The structure of a JSON text, or undefined: the bodies of the language-model formats are read as they are, not through a codec of their own. */
+function structureOf(text: string): { readonly [key: string]: unknown } | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as { readonly [key: string]: unknown }) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function at(value: unknown, ...path: readonly (string | number)[]): unknown {
+  let here = value;
+  for (const step of path) {
+    if (typeof here !== 'object' || here === null) return undefined;
+    here = (here as { readonly [key: string]: unknown })[String(step)];
+  }
+  return here;
+}
+
+/** A language model asked in the decision schema (27.2): it answers each property of the schema, a probability for a number and an even split for an object of options. */
+function structuredAnswer(service: DecisionService, sent: Uint8Array): Answered {
+  const request = structureOf(new TextDecoder().decode(sent));
+  if (request === undefined) return refused('the request is not a JSON object');
+  if (request['model'] !== service.model) return refused("the request names another model than the service's");
+  const api = service.api;
+  const instructions = api === 'AnthropicMessages' ? at(request, 'system') : api === 'OpenAIResponses' ? at(request, 'instructions') : at(request, 'messages', 0, 'content');
+  const schema = api === 'AnthropicMessages' ? at(request, 'output_config', 'format', 'schema') : api === 'OpenAIResponses' ? at(request, 'text', 'format', 'schema') : at(request, 'response_format', 'json_schema', 'schema');
+  const properties = at(schema, 'properties');
+  if (typeof instructions !== 'string' || typeof properties !== 'object' || properties === null) return refused('the request has no instructions or no schema');
+  const answer: { [name: string]: unknown } = {};
+  for (const [name, property] of Object.entries(properties)) {
+    if (at(property, 'type') === 'number') {
+      const line = instructions.split('\n').find((text) => text.startsWith(`Question ${JSON.stringify(name)} `)) ?? '';
+      answer[name] = yesFor(line.includes(JUDGE_QUESTION.instructions));
+    } else {
+      const options = Object.keys((at(property, 'properties') ?? {}) as object);
+      answer[name] = Object.fromEntries(options.map((option) => [option, 1 / Math.max(1, options.length)]));
+    }
+  }
+  const written = JSON.stringify(answer);
+  const usage = scriptedUsage(sent, Object.keys(answer).length);
+  const used = { inputTokens: tokens(usage.input), outputTokens: tokens(usage.output) };
+  if (api === 'AnthropicMessages') {
+    return { status: 200, body: JSON.stringify({ type: 'message', role: 'assistant', model: service.model, content: [{ type: 'text', text: written }], stop_reason: 'end_turn', usage: { input_tokens: usage.input, output_tokens: usage.output } }), used };
+  }
+  if (api === 'OpenAIResponses') {
+    return { status: 200, body: JSON.stringify({ object: 'response', status: 'completed', model: service.model, output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: written }] }], usage: { input_tokens: usage.input, output_tokens: usage.output } }), used };
+  }
+  return { status: 200, body: JSON.stringify({ object: 'chat.completion', model: service.model, choices: [{ index: 0, message: { role: 'assistant', content: written }, finish_reason: 'stop' }], usage: { prompt_tokens: usage.input, completion_tokens: usage.output } }), used };
+}
+
 /**
  * The stand-in decision service of a scripted run (17.2): it answers every
- * question of a well-formed request, as the configured model, and says what
- * it used, at a token for every four bytes in and eight out a question. Its
- * answers and numbers are the script's: they test the plumbing and measure
- * nothing.
+ * question of a well-formed request, as the configured model, in the format
+ * the service speaks, and says what it used, at a token for every four bytes
+ * in and eight out a question (a zero-shot classifier says nothing, and is
+ * priced by the answer). Its answers and numbers are the script's: they test
+ * the plumbing and measure nothing.
  */
-export function scriptedDecisionAnswer(service: DecisionService, sent: Uint8Array): { readonly status: number; readonly body: string; readonly used: DecisionUsage | undefined } {
-  const request = parseJson(wireRequest, new TextDecoder().decode(sent));
-  if (!request.ok) return { status: 422, body: `{"detail":"the request does not parse at ${request.error.path}"}`, used: undefined };
-  if (request.value.model !== service.model) return { status: 422, body: '{"detail":"the request names another model than the service\'s"}', used: undefined };
-  const answers = request.value.questions.map(([name, question]) => {
-    const yes = question.instructions === JUDGE_QUESTION.instructions ? SCRIPTED_DECISION_YES.judge : SCRIPTED_DECISION_YES.other;
-    return `${JSON.stringify(name)}:{"type":"noul","noul":${yes}}`;
-  });
-  const usage = { input_tokens: Math.ceil(sent.length / 4), output_tokens: 8 * request.value.questions.length };
-  return {
-    status: 200,
-    body: `{"model":${JSON.stringify(service.model)},"answers":{${answers.join(',')}},"usage":${JSON.stringify(usage)}}`,
-    used: { inputTokens: tokens(usage.input_tokens), outputTokens: tokens(usage.output_tokens) },
-  };
+export function scriptedDecisionAnswer(service: DecisionService, sent: Uint8Array): Answered {
+  const text = new TextDecoder().decode(sent);
+  switch (service.api) {
+    case 'SystemOne': {
+      const request = parseJson(wireRequest, text);
+      if (!request.ok) return refused(`the request does not parse at ${request.error.path}`);
+      if (request.value.model !== service.model) return refused("the request names another model than the service's");
+      const answers = request.value.questions.map(([name, question]) =>
+        question.type === 'choice'
+          ? `${JSON.stringify(name)}:{"type":"choice","probabilities":${JSON.stringify(Object.fromEntries(question.criteria.map(([option]) => [option, 1 / question.criteria.length])))}}`
+          : `${JSON.stringify(name)}:{"type":"noul","noul":${yesFor(question.instructions === JUDGE_QUESTION.instructions)}}`,
+      );
+      const usage = scriptedUsage(sent, request.value.questions.length);
+      return {
+        status: 200,
+        body: `{"model":${JSON.stringify(service.model)},"answers":{${answers.join(',')}},"usage":{"input_tokens":${usage.input},"output_tokens":${usage.output}}}`,
+        used: { inputTokens: tokens(usage.input), outputTokens: tokens(usage.output) },
+      };
+    }
+    case 'OpenAIDecisions': {
+      const request = parseJson(openAIDecisionRequest, text);
+      if (!request.ok) return refused(`the request does not parse at ${request.error.path}`);
+      if (request.value.model !== service.model) return refused("the request names another model than the service's");
+      const answers = request.value.questions.map((question) => {
+        const yes = yesFor(question.instructions === JUDGE_QUESTION.instructions);
+        const probabilities = question.choices.map((choice) =>
+          choice.value.kind === 'Truth' ? { value: choice.value.truth, probability: choice.value.truth ? yes : 1 - yes } : { value: choice.value.text, probability: 1 / question.choices.length },
+        );
+        return { type: 'choice', name: question.name, choice: probabilities[0]?.value ?? null, confidence: 0, probabilities };
+      });
+      const usage = scriptedUsage(sent, answers.length);
+      return {
+        status: 200,
+        body: JSON.stringify({ model: service.model, answers, usage: { input_tokens: usage.input, output_tokens: usage.output, total_tokens: usage.input + usage.output } }),
+        used: { inputTokens: tokens(usage.input), outputTokens: tokens(usage.output) },
+      };
+    }
+    case 'ZeroShotClassification': {
+      const request = parseJson(zeroShotRequest, text);
+      if (!request.ok) return refused(`the request does not parse at ${request.error.path}`);
+      const labels = request.value.parameters.candidate_labels;
+      // The classifier reads no instructions: the judge's question is known by what its yes means.
+      const yes = yesFor(labels[0] === JUDGE_QUESTION.yes);
+      const scores = labels.length === 2 ? [yes, 1 - yes] : labels.map(() => 1 / labels.length);
+      return { status: 200, body: JSON.stringify(labels.map((label, index) => ({ label, score: scores[index] }))), used: { inputTokens: tokens(0), outputTokens: tokens(0) } };
+    }
+    case 'AnthropicMessages':
+    case 'OpenAIResponses':
+    case 'ChatCompletions':
+      return structuredAnswer(service, sent);
+  }
 }
