@@ -49,7 +49,8 @@ export interface ServedDemo {
   readonly close: () => Promise<void>;
 }
 
-export async function serveDemo(): Promise<ServedDemo> {
+/** `storedWorkspaceBytes`: the limit of the stored workspace, the site's unless a test asks for another. */
+export async function serveDemo(options: { readonly storedWorkspaceBytes: number } = { storedWorkspaceBytes: STORED_WORKSPACE_BYTES }): Promise<ServedDemo> {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const work = mkdtempSync(join(tmpdir(), 'fwa-demo-'));
@@ -59,7 +60,7 @@ export async function serveDemo(): Promise<ServedDemo> {
   };
   try {
     const out = join(work, 'demo');
-    await buildStaticDemo({ out, appOrigin: origin, commit: nodeHost().commit, storedWorkspaceBytes: STORED_WORKSPACE_BYTES });
+    await buildStaticDemo({ out, appOrigin: origin, commit: nodeHost().commit, storedWorkspaceBytes: options.storedWorkspaceBytes });
     const problems: string[] = [];
     const console: string[] = [];
     const asked: string[] = [];
