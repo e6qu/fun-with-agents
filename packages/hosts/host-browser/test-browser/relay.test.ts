@@ -204,7 +204,7 @@ async function turnThroughRelay(vendor: Vendor): Promise<Ran> {
     // Storage, of both origins, once the page has let go of it:
     await page.close();
     assert.deepEqual((await stored(host.context, host.app, KEY)).holding, [], "the app origin's storage does not hold the key");
-    assert.deepEqual((await stored(host.context, host.sandbox, KEY)).holding, [], "the sandbox origin's storage does not hold the key");
+    assert.deepEqual((await stored(host.context, host.sandbox, KEY, host.app)).holding, [], "the sandbox origin's storage does not hold the key");
     return { host, upstream, relayCall: calls[0] ?? '' };
   } catch (cause) {
     await host.close();

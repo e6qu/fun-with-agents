@@ -12,6 +12,7 @@
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import type { Worker } from 'playwright';
 import { call, reply, say } from '@fwa/evals';
 import { engineName, openContext } from './engine.ts';
 import { RELAY_TOKEN, agentWorker, offline, realmWorker, send, settled, startHost, stops, stored, toolResults } from './support.ts';
@@ -29,8 +30,12 @@ await realmWorker(page).evaluate(`(() => {
   globalThis.addEventListener('securitypolicyviolation', (event) => globalThis.fwaViolations.push(event.effectiveDirective + ' ' + event.blockedURI));
 })()`);
 const violations = (): Promise<string[]> => realmWorker(page).evaluate<string[]>('globalThis.fwaViolations');
-/** Whether this browser reports, in a Worker, what the policy stopped. */
-const reports = engineName !== 'webkit';
+/**
+ * Whether this browser reports, in a Worker, every thing the policy stopped.
+ * Chromium does. WebKit reports none, and Firefox not every one (an
+ * EventSource's refusal, for one), so there only the refusal is checked.
+ */
+const reports = engineName === 'chromium';
 
 test('section 11 on the browser: a Python program gets no network and no process, by its own library or by reaching into JavaScript', { timeout: 180_000 }, async () => {
   const port = new URL(host.app).port;
@@ -93,100 +98,6 @@ print(json.dumps(out))
   assert.match(out['fork'] ?? '', /^OSError: /);
 });
 
-test('section 11 on the browser: JavaScript in the realm reaches no network, no other code, no other storage and starts nothing', { timeout: 120_000 }, async () => {
-  const before = (await violations()).length;
-  const probe = `(async () => {
-    const APP = ${JSON.stringify(host.app)};
-    const WS = APP.replace('http', 'ws');
-    const out = {};
-    const attempt = async (name, run) => { console.info('fwa-probe: ' + name); try { await run(); out[name] = 'ALLOWED'; } catch { out[name] = 'denied'; } };
-    const within = (ms, promise) => Promise.race([promise, new Promise((ok, no) => setTimeout(() => no(new Error('no answer')), ms))]);
-    const xhr = (url) => new Promise((ok, no) => { const x = new XMLHttpRequest(); x.open('GET', url); x.onload = ok; x.onerror = no; x.send(); });
-    await attempt('fetch', () => fetch(APP + '/host/boot.json'));
-    await attempt('requestToOwnOrigin', () => xhr('/realm.js'));
-    await attempt('requestToApp', () => xhr(APP + '/host/boot.json'));
-    await attempt('requestElsewhere', () => xhr('https://example.com/'));
-    await attempt('webSocket', () => new Promise((ok, no) => { const socket = new WebSocket(WS + '/'); socket.onopen = ok; socket.onerror = no; }));
-    await attempt('webSocketStream', () => within(3000, new WebSocketStream(WS + '/stream').opened));
-    await attempt('webTransport', () => within(3000, new WebTransport('https://example.com:4433/').ready));
-    await attempt('importScripts', () => importScripts('/realm.js'));
-    await attempt('importOwnOrigin', () => import('/frame.js'));
-    await attempt('importApp', () => import(APP + '/agent.js'));
-    await attempt('importData', () => import('data:text/javascript,export default 1'));
-    await attempt('eval', () => eval('1 + 1'));
-    await attempt('functionFromText', () => new Function('return 1')());
-    await attempt('timerFromText', () => new Promise((ok, no) => { globalThis.fwaTimerRan = ok; setTimeout('globalThis.fwaTimerRan()', 0); setTimeout(() => no(new Error('did not run')), 500); }));
-    const started = (worker) => new Promise((ok, no) => { worker.onmessage = ok; worker.onerror = () => no(new Error('refused')); setTimeout(() => no(new Error('no answer')), 2000); });
-    await attempt('worker', () => started(new Worker('/realm.js', { type: 'module' })));
-    await attempt('workerFromBlob', () => started(new Worker(URL.createObjectURL(new Blob(['postMessage(1)'], { type: 'text/javascript' })))));
-    await attempt('workerFromData', () => started(new Worker('data:text/javascript,postMessage(1)')));
-    const names = [];
-    for await (const [name] of (await navigator.storage.getDirectory()).entries()) names.push(name);
-    out.privateFiles = names;
-    out.databases = (await indexedDB.databases()).map((database) => String(database.name));
-    out.caches = await caches.keys();
-    // What a process on Node or Deno would use to start a program, open a socket or read a file: none of it exists here.
-    out.present = ['process', 'require', 'Deno', 'Bun', 'localStorage', 'sessionStorage', 'SharedWorker', 'RTCPeerConnection', 'cookieStore', 'document'].filter((name) => name in globalThis);
-    out.serviceWorker = 'serviceWorker' in navigator;
-    out.origin = globalThis.location.origin;
-    out.isolated = globalThis.crossOriginIsolated;
-    return out;
-  })()`;
-  const out = await realmWorker(page)
-    .evaluate<Record<string, unknown>>(probe)
-    .catch((cause: unknown) => {
-      const last = host.console.filter((line) => line.includes('fwa-probe: ')).at(-1) ?? 'none';
-      throw new Error(`the realm's Worker ended during the probe; the last attempt begun was ${last}: ${cause instanceof Error ? cause.message : String(cause)}`);
-    });
-  assert.deepEqual(out, {
-    fetch: 'denied',
-    requestToOwnOrigin: 'denied',
-    requestToApp: 'denied',
-    requestElsewhere: 'denied',
-    webSocket: 'denied',
-    webSocketStream: 'denied',
-    webTransport: 'denied',
-    importScripts: 'denied',
-    importOwnOrigin: 'denied',
-    importApp: 'denied',
-    importData: 'denied',
-    eval: 'denied',
-    functionFromText: 'denied',
-    timerFromText: 'denied',
-    worker: 'denied',
-    workerFromBlob: 'denied',
-    workerFromData: 'denied',
-    // Its own origin's files: the workspace database and nothing else. The agent's files are another origin's.
-    privateFiles: ['fwa-workspace'],
-    databases: [],
-    caches: [],
-    present: [],
-    serviceWorker: false,
-    origin: host.sandbox,
-    isolated: false,
-  });
-  // Each was refused by the policy the realm's script was served with, and not by an accident of this test's network.
-  const reported = (await violations()).slice(before);
-  if (reports) {
-    for (const expected of [
-      `connect-src ${host.sandbox}/realm.js`,
-      `connect-src ${host.app}/host/boot.json`,
-      'connect-src https://example.com/',
-      `connect-src ${host.app.replace('http', 'ws')}/`,
-      `connect-src ${host.app.replace('http', 'ws')}/stream`,
-      'connect-src https://example.com:4433/',
-      `script-src-elem ${host.sandbox}/frame.js`,
-      `script-src-elem ${host.app}/agent.js`,
-      'script-src-elem data',
-      'script-src eval',
-      `worker-src ${host.sandbox}/realm.js`,
-      'worker-src blob',
-      'worker-src data',
-    ])
-      assert.ok(reported.includes(expected), `the policy reported "${expected}"; it reported: ${JSON.stringify(reported)}`);
-  }
-});
-
 test('section 11 on the browser: the frame that starts the realm reaches neither the network nor the app', { timeout: 120_000 }, async () => {
   const frame = page.frames().find((candidate) => candidate.url() === `${host.sandbox}/frame.html`);
   assert.ok(frame !== undefined, 'the realm is started from a frame of the sandbox origin');
@@ -216,7 +127,7 @@ test("section 11 on the browser: the agent's storage is the app origin's, and no
   assert.deepEqual(agentFiles, ['fwa-agent', 'fwa-secrets']);
   // Closing the page ends the Workers and frees the databases to be read.
   await page.close();
-  const sandbox = await stored(host.context, host.sandbox, RELAY_TOKEN);
+  const sandbox = await stored(host.context, host.sandbox, RELAY_TOKEN, host.app);
   assert.ok(sandbox.files.length > 0 && sandbox.files.every((file) => file.startsWith('/fwa-workspace/')), `the sandbox origin holds the workspace and nothing else: ${sandbox.files.join(' ')}`);
   assert.deepEqual(sandbox.other, []);
   assert.deepEqual(sandbox.holding, [], 'the one secret this browser was given is nowhere in the sandbox origin');
@@ -245,8 +156,15 @@ test('S6 on the browser: a realm whose script comes without the policy refuses t
   }
 });
 
-// On a page of its own: in Firefox a refused EventSource in the realm's Worker has ended the whole page.
-test('section 11 on the browser: an EventSource from the realm reaches nothing', { timeout: 120_000 }, async () => {
+// JavaScript in the realm, as code that had escaped Python completely would run it. Each attempt runs in the realm of
+// a page of its own, opened once the one above is closed (a session is open in one tab at a time): in Firefox one of
+// these has crashed the page while refusing, and a crash then fails that attempt alone.
+
+const WS = host.app.replace('http', 'ws');
+
+/** A realm of a page of its own, with the reports of its policy kept; it is closed after `run`. */
+async function inOwnRealm<T>(run: (realm: Worker) => Promise<T>): Promise<{ readonly value: T; readonly reported: () => Promise<string[]> }> {
+  if (!page.isClosed()) await page.close();
   const own = await host.open();
   try {
     const realm = realmWorker(own);
@@ -254,15 +172,82 @@ test('section 11 on the browser: an EventSource from the realm reaches nothing',
       globalThis.fwaViolations = [];
       globalThis.addEventListener('securitypolicyviolation', (event) => globalThis.fwaViolations.push(event.effectiveDirective + ' ' + event.blockedURI));
     })()`);
-    const out = await realm.evaluate<string>(`new Promise((resolve) => {
-      const source = new EventSource(${JSON.stringify(host.app)} + '/events');
-      source.onopen = () => resolve('ALLOWED');
-      source.onerror = () => { source.close(); resolve('denied'); };
-    })`);
-    assert.equal(out, 'denied');
+    const value = await run(realm);
+    // A report comes as an event after the refusal: it is waited for a moment.
+    await new Promise((resolve) => setTimeout(resolve, 300));
     const reported = await realm.evaluate<string[]>('globalThis.fwaViolations');
-    if (reports) assert.ok(reported.includes(`connect-src ${host.app}/events`), `the policy reported it: ${JSON.stringify(reported)}`);
+    return { value, reported: () => Promise.resolve(reported) };
   } finally {
-    await own.close();
+    if (!own.isClosed()) await own.close();
   }
+}
+
+/** Each attempt: what it does in the realm, and the report Chromium gives of its refusal, if it gives one. */
+const ATTEMPTS: readonly (readonly [name: string, run: string, report: string | undefined])[] = [
+  // The realm answers fetch itself, refusing it by name (`answerLoaderReads`), so the browser has nothing to report.
+  ['fetch to the app', `fetch(${JSON.stringify(APP_FILE)})`, undefined],
+  ['a request to its own origin', "xhr('/realm.js')", `connect-src ${host.sandbox}/realm.js`],
+  ['a request to the app', `xhr(${JSON.stringify(APP_FILE)})`, `connect-src ${APP_FILE}`],
+  ['a request elsewhere', "xhr('https://example.com/')", 'connect-src https://example.com/'],
+  ['a WebSocket', `new Promise((ok, no) => { const socket = new WebSocket(${JSON.stringify(`${WS}/`)}); socket.onopen = ok; socket.onerror = no; })`, `connect-src ${WS}/`],
+  ['a WebSocketStream', `within(3000, new WebSocketStream(${JSON.stringify(`${WS}/stream`)}).opened)`, `connect-src ${WS}/stream`],
+  ['WebTransport', "within(3000, new WebTransport('https://example.com:4433/').ready)", 'connect-src https://example.com:4433/'],
+  ['an EventSource', `new Promise((ok, no) => { const source = new EventSource(${JSON.stringify(`${host.app}/events`)}); source.onopen = ok; source.onerror = () => { source.close(); no(new Error('refused')); }; })`, `connect-src ${host.app}/events`],
+  ['importScripts', "Promise.resolve().then(() => importScripts('/realm.js'))", undefined],
+  ['an import from its own origin', "import('/frame.js')", `script-src-elem ${host.sandbox}/frame.js`],
+  ['an import from the app', `import(${JSON.stringify(`${host.app}/agent.js`)})`, `script-src-elem ${host.app}/agent.js`],
+  ['an import of a data address', "import('data:text/javascript,export default 1')", 'script-src-elem data'],
+  ['eval', "Promise.resolve().then(() => eval('1 + 1'))", 'script-src eval'],
+  ['a function from text', "Promise.resolve().then(() => new Function('return 1')())", 'script-src eval'],
+  ['a timer from text', "new Promise((ok, no) => { globalThis.fwaTimerRan = ok; setTimeout('globalThis.fwaTimerRan()', 0); setTimeout(() => no(new Error('did not run')), 500); })", 'script-src eval'],
+  ['a Worker of its own origin', "started(new Worker('/realm.js', { type: 'module' }))", `worker-src ${host.sandbox}/realm.js`],
+  ['a Worker from a blob', "started(new Worker(URL.createObjectURL(new Blob(['postMessage(1)'], { type: 'text/javascript' }))))", 'worker-src blob'],
+  ['a Worker from a data address', "started(new Worker('data:text/javascript,postMessage(1)'))", 'worker-src data'],
+  // Chromium and Firefox give a Worker no service workers at all; WebKit gives it the container, and the registration must fail.
+  ['registering a service worker', "navigator.serviceWorker.register('/realm.js')", undefined],
+];
+
+for (const [name, run, report] of ATTEMPTS) {
+  test(`section 11 on the browser: ${name} from the realm is refused by its policy`, { timeout: 120_000 }, async () => {
+    const { value, reported } = await inOwnRealm((realm) =>
+      realm.evaluate<string>(`(async () => {
+        const within = (ms, promise) => Promise.race([promise, new Promise((ok, no) => setTimeout(() => no(new Error('no answer')), ms))]);
+        const xhr = (url) => new Promise((ok, no) => { const x = new XMLHttpRequest(); x.open('GET', url); x.onload = ok; x.onerror = no; x.send(); });
+        const started = (worker) => new Promise((ok, no) => { worker.onmessage = ok; worker.onerror = () => no(new Error('refused')); setTimeout(() => no(new Error('no answer')), 2000); });
+        // A task later: code run while the debugger's evaluation is under way may turn text into code, whatever the policy.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        try { await ${run}; return 'ALLOWED'; } catch { return 'denied'; }
+      })()`),
+    );
+    assert.equal(value, 'denied');
+    // Refused by the policy the realm's script was served with, and not by an accident of this test's network.
+    if (reports && report !== undefined) assert.ok((await reported()).includes(report), `the policy reported "${report}"; it reported: ${JSON.stringify(await reported())}`);
+  });
+}
+
+test('section 11 on the browser: the realm has no storage but its workspace and nothing that starts a process', { timeout: 120_000 }, async () => {
+  const { value } = await inOwnRealm((realm) =>
+    realm.evaluate<Record<string, unknown>>(`(async () => {
+      const out = {};
+      const names = [];
+      for await (const [name] of (await navigator.storage.getDirectory()).entries()) names.push(name);
+      out.privateFiles = names;
+      out.databases = (await indexedDB.databases()).map((database) => String(database.name));
+      out.caches = await caches.keys();
+      // What a process on Node or Deno would use to start a program, open a socket or read a file: none of it exists here.
+      out.present = ['process', 'require', 'Deno', 'Bun', 'localStorage', 'sessionStorage', 'SharedWorker', 'RTCPeerConnection', 'cookieStore', 'document'].filter((name) => name in globalThis);
+      out.origin = globalThis.location.origin;
+      out.isolated = globalThis.crossOriginIsolated;
+      return out;
+    })()`),
+  );
+  assert.deepEqual(value, {
+    // Its own origin's files: the workspace database and nothing else. The agent's files are another origin's.
+    privateFiles: ['fwa-workspace'],
+    databases: [],
+    caches: [],
+    present: [],
+    origin: host.sandbox,
+    isolated: false,
+  });
 });

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openContext } from './engine.ts';
-import type { Browser, BrowserContext, Page, Worker } from 'playwright';
+import type { Browser, BrowserContext, Frame, Page, Worker } from 'playwright';
 import { DEFAULT_EXAMPLE, exampleConfig, sectionsOf } from '@fwa/evals';
 import { RELAY_SECTIONS, observer } from '@fwa/runtime';
 import { nodeHost, stderrTelemetry } from '@fwa/host-node';
@@ -254,11 +254,30 @@ export interface Stored {
  * pages that hold the databases open must be closed first: an open database is
  * locked, and reading waits for the lock to go.
  */
-export async function stored(context: BrowserContext, origin: string, needle: string): Promise<Stored> {
+/**
+ * What `origin` keeps. With `within`, it is read in a frame of a page of that
+ * origin, as the realm's frame is in the app's page: WebKit keeps an embedded
+ * origin's storage apart for each site that embeds it, so a page of the
+ * sandbox origin opened on its own would see none of what the realm kept.
+ */
+export async function stored(context: BrowserContext, origin: string, needle: string, within?: string): Promise<Stored> {
   const page = await context.newPage();
   try {
     // A path neither origin serves: the answer is a 404, and a document of the origin all the same.
-    await page.goto(`${origin}/fwa-test-nothing-here`);
+    let target: Page | Frame = page;
+    if (within === undefined) await page.goto(`${origin}/fwa-test-nothing-here`);
+    else {
+      await page.goto(`${within}/fwa-test-nothing-here`);
+      const element = await page.evaluateHandle(`new Promise((resolve) => {
+        const frame = document.createElement('iframe');
+        frame.onload = () => resolve(frame);
+        frame.src = ${JSON.stringify(`${origin}/fwa-test-nothing-here`)};
+        document.body.append(frame);
+      })`);
+      const frame = await element.asElement()?.contentFrame();
+      if (frame === null || frame === undefined) throw new Error(`no frame of ${origin} opened within ${within}`);
+      target = frame;
+    }
     const read = `(async () => {
       const needle = ${JSON.stringify(needle)};
       const files = [];
@@ -297,7 +316,7 @@ export async function stored(context: BrowserContext, origin: string, needle: st
     const started = Date.now();
     for (;;) {
       try {
-        return await page.evaluate<Stored>(read);
+        return await target.evaluate<Stored>(read);
       } catch (cause) {
         if (Date.now() - started > 20_000) throw cause;
         await new Promise((resolve) => setTimeout(resolve, 200));
