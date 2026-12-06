@@ -781,7 +781,9 @@ The browser profile, as built:
   keeps a pool of synchronous access handles (needs neither cross-origin isolation nor
   `SharedArrayBuffer`). The agent holds the event log and project memory in the app
   origin's private files; the realm holds the workspace in the sandbox origin's. One tab
-  holds a session at a time; a second tab cannot open the files and says so. The page
+  holds a session at a time; a second tab cannot open the files and says so. The log's
+  directory names the session it is of: served under another name, the page opens nothing
+  and says to serve the first name again or clear the site's data. The page
   asks the browser once to keep the app origin's storage (`navigator.storage.persist()`),
   which the browser may refuse. A write the browser refuses for want of space fails
   saying so, not as SQLite's "disk I/O error".

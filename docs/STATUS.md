@@ -127,7 +127,8 @@ Parts that still cannot be used alone:
   `install` of numpy, scipy and libopenblas through the relay; model access by `relay` or
   `local-key`. Tests kill the realm's Worker (in Python and in a WASI tool), reload the page and
   fail the agent's Worker mid-tool-call; a second tab is refused, and opens the session once the
-  first is closed. A write the browser refuses for want of space, and a redirect under `local-key`,
+  first is closed. The server restarted under another session name is refused the session the
+  browser holds, saying how to go on (`test-browser/session-name.test.ts`). A write the browser refuses for want of space, and a redirect under `local-key`,
   fail saying why. `pnpm run test:browser`, after `pnpm --filter
   @fwa/host-browser exec playwright install --only-shell chromium`. The serving commands
   ([USAGE.md](USAGE.md#other-hosts)) answered as expected; no session against a real model was run.
@@ -1242,7 +1243,6 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
   header, and that OpenAI accepts one at all.
 - A relay on another machine behind TLS.
 - Eviction: whether a browser keeps the storage the page asked it to keep, and what it clears when it does not.
-- Serving another session name to a browser holding a session.
 - The realm's script, 6.5 MB as served, has no budget; heap and recovery are measured in Chromium
   for the agent's Worker only.
 - A `/self` replacement by another build.
