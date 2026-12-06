@@ -1,5 +1,5 @@
 // The web client as `fwa serve` sends it (design 5.1 `ui-web`, 21.4, 32.3,
-// A3), driven in Chromium by Playwright against a real server and a session
+// A3), driven in Chromium (or the engine FWA_BROWSER names) by Playwright against a real server and a session
 // run by the scripted model: the bottom panel shows the agent's runs, live and
 // after a reload, and ↗ on a tool line opens its run while Go to call comes
 // back; the Files side bar lists the agent's files and opens one read-only in

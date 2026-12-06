@@ -1,7 +1,7 @@
 // The demo (DESIGN 32.4, 7.3, 24.4): the browser host as static files, built
 // as `pnpm run demo:build` builds it and served under a base path with no
-// header of its own, as GitHub Pages serves it. Chromium, driven by
-// Playwright.
+// header of its own, as GitHub Pages serves it. Chromium, Firefox or
+// WebKit (FWA_BROWSER), driven by Playwright.
 //
 // With the demo agent a whole turn runs, with no key and no request beyond
 // the site, and a reload continues the session. With a key, Anthropic's

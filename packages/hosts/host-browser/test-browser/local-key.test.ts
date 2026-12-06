@@ -3,7 +3,7 @@
 // private files, and the proxy attaches it to the one request the rules allow.
 // The sandbox origin is another origin: nothing there can read the key.
 //
-// Chromium, driven by Playwright. Anthropic's service is this file, answering
+// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. Anthropic's service is this file, answering
 // in the browser's place for api.anthropic.com; the SDK, the proxy and the
 // storage are the host's own.
 

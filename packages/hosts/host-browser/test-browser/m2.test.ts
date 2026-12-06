@@ -4,7 +4,7 @@
 // libraries it carries, from wheels that came through the relay; and a program that was running when the page was reloaded resumes by
 // replay.
 //
-// Chromium, driven by Playwright. The model is scripted, and the network beyond
+// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted, and the network beyond
 // the relay is a function of this file that knows the wheels named below.
 
 import assert from 'node:assert/strict';

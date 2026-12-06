@@ -1,6 +1,6 @@
 // What the browser tests share: the host served on two origins of this
-// machine, the relay when the test uses one, and Chromium driven by
-// Playwright. Everything is real except the model and the network beyond the
+// machine, the relay when the test uses one, and a browser driven by
+// Playwright (Chromium, or the engine FWA_BROWSER names). Everything is real except the model and the network beyond the
 // relay, which the test supplies.
 
 import { mkdtempSync, rmSync } from 'node:fs';
