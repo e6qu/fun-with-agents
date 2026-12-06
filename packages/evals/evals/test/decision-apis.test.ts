@@ -157,17 +157,17 @@ test('27.2: a zero-shot classifier\'s model is a model path, and a hook asking i
 
 // --- OpenAI's Decisions API ------------------------------------------------------------------
 
-test('27.2: OpenAI\'s Decisions API is asked a yes/no question as a choice between true and false, and the yes is the probability of true', async () => {
+test('27.2: OpenAI\'s Decisions API is asked a yes/no question as a predicate whose instructions say what yes and no mean, and the yes is its probability', async () => {
   const asked = subject('luna', (seen) => ({
     body: {
       model: 'gpt-6-luna',
-      answers: [{ type: 'choice', name: 'destructive', choice: true, confidence: 0.4, probabilities: [{ value: true, probability: 0.88 }, { value: false, probability: 0.12 }] }],
+      answers: [{ type: 'predicate', name: 'destructive', probability: 0.88 }],
       usage: { input_tokens: 120, output_tokens: 3, total_tokens: 123, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
       extra: seen.url,
     },
   }));
   const reply = await asked.ask(YES_NO);
-  assert.equal(yesOf(reply), 0.88, 'the probability, not the confidence');
+  assert.equal(yesOf(reply), 0.88);
   assert.ok(reply.ok);
   assert.deepEqual([reply.value.usage.inputTokens, reply.value.usage.outputTokens], [120, 3]);
   const [seen] = asked.seen;
@@ -179,13 +179,9 @@ test('27.2: OpenAI\'s Decisions API is asked a yes/no question as a choice betwe
     input: YES_NO.state,
     questions: [
       {
-        type: 'choice',
+        type: 'predicate',
         name: 'destructive',
-        instructions: 'Decide whether the call deletes work.',
-        choices: [
-          { value: true, description: 'It deletes work it did not create.' },
-          { value: false, description: 'It deletes nothing of value.' },
-        ],
+        instructions: 'Decide whether the call deletes work.\n\nThe statement to judge is true when: It deletes work it did not create.\nIt is false when: It deletes nothing of value.',
       },
     ],
   });
@@ -202,8 +198,13 @@ test('27.2: OpenAI\'s Decisions API answers a choice with each option\'s probabi
   assert.deepEqual(failureOf(await refusing.ask(YES_NO)), { kind: 'Refused', detail: 'it declined to answer "destructive"' });
   const other = subject('luna', () => ({ body: { model: 'gpt-6-luna-mini', answers: [], usage: { input_tokens: 1, output_tokens: 0 } } }));
   assert.equal(failureOf(await other.ask(YES_NO)).kind, 'WrongModel');
-  const halfAnswer = subject('luna', () => ({ body: { model: 'gpt-6-luna', answers: [{ type: 'choice', name: 'destructive', choice: true, confidence: 1, probabilities: [{ value: true, probability: 1 }] }], usage: { input_tokens: 1, output_tokens: 1 } } }));
-  assert.equal(failureOf(await halfAnswer.ask(YES_NO)).kind, 'Malformed');
+  // A yes/no question is answered by a predicate: a choice between true and false in its place is not read as one.
+  const asChoice = subject('luna', () => ({ body: { model: 'gpt-6-luna', answers: [{ type: 'choice', name: 'destructive', choice: true, confidence: 1, probabilities: [{ value: true, probability: 0.9 }, { value: false, probability: 0.1 }] }], usage: { input_tokens: 1, output_tokens: 1 } } }));
+  assert.equal(failureOf(await asChoice.ask(YES_NO)).kind, 'Malformed');
+  const asPredicate = subject('luna', () => ({ body: { model: 'gpt-6-luna', answers: [{ type: 'predicate', name: 'area', probability: 0.9 }], usage: { input_tokens: 1, output_tokens: 1 } } }));
+  assert.equal(failureOf(await asPredicate.ask(CHOICE)).kind, 'Malformed');
+  const noProbability = subject('luna', () => ({ body: { model: 'gpt-6-luna', answers: [{ type: 'predicate', name: 'destructive' }], usage: { input_tokens: 1, output_tokens: 1 } } }));
+  assert.equal(failureOf(await noProbability.ask(YES_NO)).kind, 'Malformed');
 });
 
 // --- a zero-shot classifier ------------------------------------------------------------------
