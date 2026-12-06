@@ -300,10 +300,11 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
   `ModelChanged` with an error). A switch after the first turn costs one summary call, shown as a
   turn. No version changed.
 - **`Session.changeModel` offers only models the roles name**, of providers this host has an
-  adapter for and the main agent's role may reach under its egress rules. One it may not reach is
-  refused with the reason. A name two providers have is given as `provider/model`; one named with
-  two settings is refused as unclear. A key bound to the vendor is not checked: a switch to a
-  vendor with none fails at its first call.
+  adapter for, the main agent's role may reach under its egress rules, and a secret is bound to that
+  role at the vendor's address. One it may not reach, or has no key bound for, is refused with the
+  reason. A name two providers have is given as `provider/model`; one named with two settings is
+  refused as unclear. The binding is what is checked, not the value: a secret that is bound but
+  empty in its store still fails at the first call, with the proxy's `SecretMissing`.
 - **A change of provider is summarized by the old model**, which is sent its own reasoning; the new
   model is sent the summary and nothing the old one said. Context assembly also drops another
   vendor's reasoning parts. The client protocol, pi's dialect and the event schema keep their

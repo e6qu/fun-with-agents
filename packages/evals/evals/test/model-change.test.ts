@@ -177,20 +177,26 @@ const OPENAI_RULE = { host: 'api.openai.com', methods: ['POST'], pathPrefix: '/v
 interface RawConfig {
   rootRole: string;
   roles: { name: string; model: { provider: string; model: string; pricing: object } }[];
-  egress: { rules: object[] };
+  egress: { rules: object[]; bindings: object[] };
+  secrets: { names: { id: string; variable: string }[] };
 }
 
 /**
  * The example configuration on Anthropic, with the implementer on an OpenAI model. `reach` says whether a rule
- * lets the root's role, and the implementer, send to api.openai.com. A rule for the implementer alone is refused
- * at start (L4): the root's role may start it, and a child reaches no more than its parent.
+ * lets the root's role, and the implementer, send to api.openai.com, and whether a key is bound to them there:
+ * 'Root' both, 'NoKey' the rule alone, 'None' neither. A rule for the implementer alone is refused at start (L4):
+ * the root's role may start it, and a child reaches no more than its parent.
  */
-function crossProvider(reach: 'Root' | 'None', extra: (config: RawConfig) => void = () => undefined): string {
+function crossProvider(reach: 'Root' | 'NoKey' | 'None', extra: (config: RawConfig) => void = () => undefined): string {
   const config = JSON.parse(exampleConfig(DEFAULT_EXAMPLE)) as RawConfig;
   const implementer = config.roles.find((role) => role.name === 'implementer');
   if (implementer === undefined) throw new Error('the example configuration has no implementer');
   implementer.model = { ...implementer.model, provider: 'openai', model: OPENAI, pricing: OPENAI_PRICING };
-  if (reach === 'Root') config.egress.rules.push({ id: 'openai', roles: [config.rootRole, 'implementer'], ...OPENAI_RULE });
+  if (reach !== 'None') config.egress.rules.push({ id: 'openai', roles: [config.rootRole, 'implementer'], ...OPENAI_RULE });
+  if (reach === 'Root') {
+    config.secrets.names.push({ id: 'openai-key', variable: 'OPENAI_API_KEY' });
+    config.egress.bindings.push({ secret: 'openai-key', hosts: ['api.openai.com'], attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: [config.rootRole, 'implementer'] });
+  }
   extra(config);
   return JSON.stringify(config);
 }
@@ -331,6 +337,29 @@ test("9.3: a model whose provider the main agent's role may not reach is not off
         assert.equal(refused.ok, false);
         if (!refused.ok) assert.match(refused.error.detail, /is not offered: no egress rule lets role "lead" send to openai \(POST https:\/\/api\.openai\.com\/v1\/responses\)/);
       }
+      assert.equal(opened.session.stateOf(MAIN_AGENT).model.provider, 'anthropic');
+      assert.ok(!events(opened).some((event) => event.kind === 'epoch_start' && event.reason === 'ModelChanged'), 'nothing was switched');
+      assert.equal(openai.length, 0);
+    } finally {
+      await opened.workspace.terminate();
+      letGoOfSessionDirectory(directory);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("9.3: a model whose provider has no key bound for the main agent's role is not offered, and a switch to it is refused with the reason", { timeout: 60_000 }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'fwa-model-change-'));
+  try {
+    const fanout = new NoticeFanout();
+    const { opened, openai } = await openTwoVendors(directory, crossProvider('NoKey'), fanout);
+    try {
+      const user = service(opened, fanout);
+      assert.deepEqual(user.models().choices.map((choice) => `${choice.provider}/${choice.model}`), ['anthropic/claude-opus-5-5']);
+      const refused = user.changeModel(OPENAI);
+      assert.equal(refused.ok, false);
+      if (!refused.ok) assert.match(refused.error.detail, /is not offered: no secret is bound to role "lead" at api\.openai\.com, so a call to openai would carry no key/);
       assert.equal(opened.session.stateOf(MAIN_AGENT).model.provider, 'anthropic');
       assert.ok(!events(opened).some((event) => event.kind === 'epoch_start' && event.reason === 'ModelChanged'), 'nothing was switched');
       assert.equal(openai.length, 0);
