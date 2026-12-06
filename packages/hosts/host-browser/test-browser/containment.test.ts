@@ -163,21 +163,35 @@ test('S6 on the browser: a realm whose script comes without the policy refuses t
 
 const WS = host.app.replace('http', 'ws');
 
+/**
+ * How long an attempt may take in the realm: each answers within a few seconds. One that has not answered by then
+ * fails, saying so, and its page is closed: left open, it would hold the session, and no later page would open it.
+ */
+const ATTEMPT_MS = 30_000;
+
+function within<T>(ms: number, what: string, promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, no) => {
+    timer = setTimeout(() => no(new Error(`${what} did not answer in ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 /** A realm of a page of its own, with the reports of its policy kept; it is closed after `run`. */
 async function inOwnRealm<T>(run: (realm: Worker) => Promise<T>): Promise<{ readonly value: T; readonly reported: () => Promise<string[]> }> {
   if (!page.isClosed()) await page.close();
   const own = await host.open();
   try {
     const realm = realmWorker(own);
-    await realm.evaluate(`(() => {
+    await within(ATTEMPT_MS, 'the realm, asked to keep its reports,', realm.evaluate(`(() => {
       globalThis.fwaViolations = [];
       globalThis.addEventListener('securitypolicyviolation', (event) => globalThis.fwaViolations.push(event.effectiveDirective + ' ' + event.blockedURI));
-    })()`);
-    const value = await run(realm);
+    })()`));
+    const value = await within(ATTEMPT_MS, 'the realm, asked to make the attempt,', run(realm));
     // A report comes as an event after the refusal: it is waited for a moment.
     await new Promise((resolve) => setTimeout(resolve, 300));
     // A realm that was ended has nothing to report.
-    const reported = await realm.evaluate<string[]>('globalThis.fwaViolations').catch(() => []);
+    const reported = await within(ATTEMPT_MS, 'the realm, asked for its reports,', realm.evaluate<string[]>('globalThis.fwaViolations')).catch(() => []);
     return { value, reported: () => Promise.resolve(reported) };
   } finally {
     if (!own.isClosed()) await own.close();
@@ -210,7 +224,7 @@ const ATTEMPTS: readonly (readonly [name: string, run: string, report: string | 
 ];
 
 for (const [name, run, report] of ATTEMPTS) {
-  test(`section 11 on the browser: ${name} from the realm is refused by its policy`, { timeout: 120_000 }, async () => {
+  test(`section 11 on the browser: ${name} from the realm is refused by its policy`, { timeout: 180_000 }, async () => {
     // What the browser asked of the network while the attempt ran.
     const asked: string[] = [];
     let attempting = false;
@@ -247,7 +261,7 @@ for (const [name, run, report] of ATTEMPTS) {
   });
 }
 
-test('section 11 on the browser: the realm has no storage but its workspace and nothing that starts a process', { timeout: 120_000 }, async () => {
+test('section 11 on the browser: the realm has no storage but its workspace and nothing that starts a process', { timeout: 180_000 }, async () => {
   const { value } = await inOwnRealm((realm) =>
     realm.evaluate<Record<string, unknown>>(`(async () => {
       const out = {};
