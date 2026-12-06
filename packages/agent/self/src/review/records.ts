@@ -259,8 +259,8 @@ function describeError(error: AgentError): Described {
         component: 'decisions',
         what: error.failure.kind === 'Status' ? `Status ${error.failure.status}` : error.failure.kind,
         actual: `the decision service gave no usable answer: ${describeDecisionFailure(error.failure)}`,
-        // A status's detail, a malformed answer and the model it names are the service's text.
-        actualOrigin: error.failure.kind === 'Status' || error.failure.kind === 'Malformed' || error.failure.kind === 'WrongModel' ? 'from_untrusted_content' : 'agent_observed',
+        // A status's detail, a malformed answer, the model it names and the reason for a refusal are the service's text.
+        actualOrigin: error.failure.kind === 'Status' || error.failure.kind === 'Malformed' || error.failure.kind === 'WrongModel' || error.failure.kind === 'Refused' ? 'from_untrusted_content' : 'agent_observed',
         severity: error.then === 'Stopped' ? 'medium' : 'low',
       };
   }

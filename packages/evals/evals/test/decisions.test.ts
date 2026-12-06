@@ -456,7 +456,7 @@ test('DM1, DM3: a configuration that contradicts itself, or lets anything but th
   const refusals: readonly [string, (config: Editable) => void, RegExp][] = [
     ['off with a decision hook', (c) => (c['decisions'] = { kind: 'Off' }), /hook "destructive-command" is a decision hook, but decisions is "Off"/],
     ['no rule for the service', (c) => (egressOf(c).rules = egressOf(c).rules.filter((rule) => rule['id'] !== 'decision-service')), /no egress rule lets decision service role "decisions" POST on exactly decisions\.test\/v1\/systemone/],
-    ['an agent role at the service', (c) => (egressOf(c).rules.find((rule) => rule['id'] === 'decision-service')!['roles'] = ['decisions', 'implementer']), /allows role "implementer" at the decision service host decisions\.test/],
+    ['an agent role at the service', (c) => (egressOf(c).rules.find((rule) => rule['id'] === 'decision-service')!['roles'] = ['decisions', 'implementer']), /egress rule "decision-service" allows decision service roles and also role "implementer"; a decision service's role has a rule of its own/],
     ['a prefix rule', (c) => {
       const rule = egressOf(c).rules.find((entry) => entry['id'] === 'decision-service')!;
       delete rule['pathExact'];
