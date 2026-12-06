@@ -259,6 +259,26 @@ test('hooks: a stopping hook may deny completion, a bounded number of times', ()
   assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'LimitReached', bound: 'StopDenialsPerUserTurn' } });
 });
 
+test('R1: tool calls denied past the bound end the user turn, and the next message starts afresh', () => {
+  const driver = new Driver(parameters({ hooks: [hookAt('guard', 'BeforeToolCall')] }));
+  driver.user('go');
+  const denyNext = (i: number) => {
+    driver.reply([use(`c${i}`, write(`/workspace/f${i}`, 'y'))]);
+    return driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: `not file ${i}` } }, decision: { kind: 'NoDecision' }, egress: [] });
+  };
+  // The bound is 5: five different calls, each denied for its own reason, leave the agent working.
+  for (let i = 1; i <= 5; i++) assert.deepEqual(denyNext(i).events.map((e) => e.kind), ['hook_verdict', 'policy_denied', 'model_call'], `denial ${i}`);
+  const sixth = denyNext(6);
+  assert.deepEqual(sixth.events.map((e) => e.kind), ['hook_verdict', 'policy_denied', 'limit_reached', 'stopped']);
+  const limit = sixth.events.find((e) => e.kind === 'limit_reached');
+  assert.deepEqual(limit?.kind === 'limit_reached' && [limit.bound, limit.limit, limit.value], ['ToolDenialsPerUserTurn', 5, 6]);
+  assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'LimitReached', bound: 'ToolDenialsPerUserTurn' } });
+  // A per-turn bound: the next message opens a new turn, and the count starts again.
+  driver.user('try something else');
+  assert.equal(driver.state.counters.toolDenialsThisUserTurn, 0);
+  assert.equal(driver.state.phase.kind === 'Stopped', false);
+});
+
 test('hooks: added context is placed in the next turn', () => {
   const driver = new Driver(parameters({ hooks: [hookAt('tip', 'BeforeModelCall')] }));
   driver.user('go');

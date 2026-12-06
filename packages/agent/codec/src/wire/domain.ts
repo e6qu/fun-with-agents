@@ -1125,6 +1125,7 @@ const boundName = oneOf([
   'SpawnsPerAgent',
   'SpawnDepth',
   'StopDenialsPerUserTurn',
+  'ToolDenialsPerUserTurn',
   'Polls',
   'HostCallsPerRun',
 ]);
@@ -1251,6 +1252,7 @@ const counters: Codec<Counters> = fields<Counters>({
   spend: integer,
   spawns: integer,
   stopDenialsThisUserTurn: integer,
+  toolDenialsThisUserTurn: integer,
   userTurnStartedAt: millis,
   sessionStartedAt: millis,
   eventsSinceCheckpoint: integer,

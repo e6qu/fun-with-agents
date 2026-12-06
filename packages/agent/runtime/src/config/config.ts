@@ -581,6 +581,7 @@ const runBounds: Codec<RunBounds> = fields<RunBounds>({
   spawnsPerAgent: wire.count,
   spawnDepth: wire.count,
   stopDenialsPerUserTurn: wire.count,
+  toolDenialsPerUserTurn: wire.count,
 });
 
 const threshold: Codec<LoopThreshold> = fields<LoopThreshold>({ warn: wire.count, stop: wire.count });

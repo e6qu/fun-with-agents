@@ -67,6 +67,7 @@ export function foreignLoopParameters(layer: string): AgentParameters {
       spawnsPerAgent: count(0),
       spawnDepth: count(0),
       stopDenialsPerUserTurn: count(1),
+      toolDenialsPerUserTurn: count(5),
     },
     loops: {
       window: count(20),

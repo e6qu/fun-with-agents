@@ -1025,7 +1025,8 @@
     "spendPerSession": 50000000,
     "spawnsPerAgent": 8,
     "spawnDepth": 2,
-    "stopDenialsPerUserTurn": 3
+    "stopDenialsPerUserTurn": 3,
+    "toolDenialsPerUserTurn": 12
   },
   "loops": {
     "window": 30,

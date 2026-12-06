@@ -136,6 +136,7 @@ export function parameters(overrides: Partial<AgentParameters> = {}): AgentParam
       spawnsPerAgent: count(8),
       spawnDepth: count(3),
       stopDenialsPerUserTurn: count(2),
+      toolDenialsPerUserTurn: count(5),
     },
     loops: {
       window: count(20),

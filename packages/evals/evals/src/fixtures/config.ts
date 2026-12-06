@@ -695,6 +695,7 @@ export function exampleConfig(options: ExampleOptions): string {
         spawnsPerAgent: 8,
         spawnDepth: 2,
         stopDenialsPerUserTurn: 3,
+        toolDenialsPerUserTurn: 12,
       },
       loops: {
         window: 30,

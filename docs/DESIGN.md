@@ -274,7 +274,7 @@ from the milestone that delivers the component it measures.
 
 | ID | Requirement |
 |---|---|
-| R1 | Every agent runs inside hard bounds: model turns per user turn and per session, tool calls per turn, wall time, tokens, spend, spawn count and depth, and stopping-hook denials per user turn. Each is configured; none has a default. |
+| R1 | Every agent runs inside hard bounds: model turns per user turn and per session, tool calls per turn, wall time, tokens, spend, spawn count and depth, stopping-hook denials per user turn, and tool calls denied per user turn. Each is configured; none has a default. |
 | R2 | Reaching a bound stops the agent with `Stopped(LimitReached)` naming the bound. Bounds are never extended automatically. |
 | R3 | A delegated task's bounds come from its brief and can only be tighter than its parent's remaining bounds. |
 | R4 | The core checks every turn for repetitive behaviour, as a pure function over the event log (section 26). |
@@ -1299,7 +1299,7 @@ of the agent's reach.
   package manifest is not a setting but part of the deployment, given to the build (7.2,
   owner's decision of 2026-12-01).
 - **Run bounds*:** turns, tool calls, wall time, tokens, spend, spawn count and depth,
-  stopping-hook denials; loop-check thresholds; effect deadlines; crash-loop limit. The
+  stopping-hook denials, denied tool calls; loop-check thresholds; effect deadlines; crash-loop limit. The
   deadlines for running a program and for a file operation must each exceed the program
   time limit plus the kill grace period, or the configuration is refused at start.
 - **Context:** compaction mode and threshold, with the rounds kept (summary with recall)
@@ -2808,12 +2808,21 @@ egress proxy, they are sandbox parameters the agent cannot change.
 | Tokens and spend | Per session and per agent subtree |
 | Spawns and depth | Per agent |
 | Hook denials at the stopping point | Per user turn |
+| Tool calls denied by policy or a hook | Per user turn |
 
 The core counts from the event log and checks before each model call and each effect.
 At a bound it emits `limit_reached` and moves to `Stopped(LimitReached)`. A child that
 stops this way fails its task, and its parent is told. Tokens and spend set aside for
 children that have not reported count as used. A root session stopped by a per-turn
 bound or by a loop check takes the next user message as a new turn.
+
+The bound on denied tool calls is what an unattended agent has in place of handing
+control back to a person (Y1). An attended harness asks the user after a run of
+denials; here no one is asked, and an agent that keeps trying calls the policy or a
+hook refuses is either stuck behind a genuine blocker or probing the gate for a way
+round it, by rewording a command or moving the same change into a script. The loop
+checks catch the same denial recurring (26.2); this bound catches varied ones. Each
+denial before it names its rule or hook, so the turn's log says which gate it was.
 
 ### 26.2 Loop checks (R4 to R6)
 

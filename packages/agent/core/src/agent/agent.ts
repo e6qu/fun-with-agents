@@ -6,7 +6,7 @@ import type { Millis } from '../base/brand.ts';
 import type { AcceptanceCheck, Brief, Goal } from '../delegation/brief.ts';
 import type { Actor, Decision } from './actor.ts';
 import { allSlots, applyEvent, execSlot, findSlot, initialState, mailOpensTurn, seqOf, slotGateJudgement, topSlots } from './agent-apply.ts';
-import { boundBeforeModelCall, boundOnPolls, boundOnStopDenials, boundOnToolCalls, remaining } from '../control/bounds.ts';
+import { boundBeforeModelCall, boundOnPolls, boundOnStopDenials, boundOnToolCalls, boundOnToolDenials, remaining } from '../control/bounds.ts';
 import type { BoundHit } from '../control/bounds.ts';
 import { utf8Decode } from '../base/bytes.ts';
 import { assistantText } from './context.ts';
@@ -431,6 +431,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     const polled = boundOnPolls(parameters, tx.state.loop.polls);
     if (polled.kind === 'Some') {
       hitBound(tx, polled.value);
+      return;
+    }
+    const denials = boundOnToolDenials(parameters, tx.state.counters);
+    if (denials.kind === 'Some') {
+      hitBound(tx, denials.value);
       return;
     }
     const verdict = judgeLoops(tx.state.loop, parameters.loops);
@@ -2228,6 +2233,7 @@ function isPerTurnBound(bound: BoundName): boolean {
     case 'ToolCallsPerModelTurn':
     case 'WallTimePerUserTurn':
     case 'StopDenialsPerUserTurn':
+    case 'ToolDenialsPerUserTurn':
     case 'Polls':
     case 'HostCallsPerRun':
       return true;

@@ -81,6 +81,7 @@ export interface Counters {
   readonly spend: number;
   readonly spawns: number;
   readonly stopDenialsThisUserTurn: number;
+  readonly toolDenialsThisUserTurn: number;
   readonly userTurnStartedAt: Millis;
   readonly sessionStartedAt: Millis;
   readonly eventsSinceCheckpoint: number;

@@ -44,6 +44,8 @@ export interface RunBounds {
   readonly spawnsPerAgent: Count;
   readonly spawnDepth: Count;
   readonly stopDenialsPerUserTurn: Count;
+  /** Tool calls denied by policy or by a hook in one user turn: past it, the agent is probing a gate it cannot pass (R1). */
+  readonly toolDenialsPerUserTurn: Count;
 }
 
 export type BoundName =
@@ -57,6 +59,7 @@ export type BoundName =
   | 'SpawnsPerAgent'
   | 'SpawnDepth'
   | 'StopDenialsPerUserTurn'
+  | 'ToolDenialsPerUserTurn'
   | 'Polls'
   | 'HostCallsPerRun';
 

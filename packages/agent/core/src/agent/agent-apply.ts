@@ -48,6 +48,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
       spend: 0,
       spawns: 0,
       stopDenialsThisUserTurn: 0,
+      toolDenialsThisUserTurn: 0,
       userTurnStartedAt: zero,
       sessionStartedAt: zero,
       eventsSinceCheckpoint: 0,
@@ -165,6 +166,7 @@ function startUserTurn(counters: Counters, at: Millis): Counters {
     userTurns: counters.userTurns + 1,
     modelTurnsThisUserTurn: 0,
     stopDenialsThisUserTurn: 0,
+    toolDenialsThisUserTurn: 0,
     filesChangedThisUserTurn: 0,
     userTurnStartedAt: at,
     sessionStartedAt: counters.userTurns === 0 ? at : counters.sessionStartedAt,
@@ -511,11 +513,12 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     }
 
     case 'policy_denied': {
+      const denied: AgentState = { ...next, counters: { ...next.counters, toolDenialsThisUserTurn: next.counters.toolDenialsThisUserTurn + 1 } };
       const slot = findSlot(state, event.ref);
-      if (slot === undefined) return next;
+      if (slot === undefined) return denied;
       const print = fingerprint(parameters, slot.invocation, hashText(describeDenial(event.denial)), false);
       return {
-        ...next,
+        ...denied,
         loop: recordCall(state.loop, parameters.loops, print, false),
         phase: recordReturn(setStage(state.phase, event.ref, { kind: 'Done', outcome: { kind: 'Denied', denial: event.denial } }), event.ref),
       };
