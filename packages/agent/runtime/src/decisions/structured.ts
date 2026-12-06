@@ -17,7 +17,7 @@
 
 import { err, ok } from '@fwa/core';
 import type { DecisionFailure, DecisionReply, DecisionRequest, DecisionUsage, NamedQuestion, Result } from '@fwa/core';
-import { number, parseError } from '@fwa/codec';
+import { number, parseError, string } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { EgressProxy } from '@fwa/egress';
 import type { Decisions } from '@fwa/ports';
@@ -120,8 +120,6 @@ function field<T>(codec: Codec<T>, input: Structure, key: string, path: string):
   return codec.read(input[key], `${path}.${key}`);
 }
 
-const text = { shape: { kind: 'Unknown' }, read: (input: unknown, path: string) => (typeof input === 'string' ? ok(input) : err(parseError(path, 'a string', input))), encode: (value: string) => JSON.stringify(value) } satisfies Codec<string>;
-
 function structureAt(input: unknown, path: string): Result<Structure, ReturnType<typeof parseError>> {
   return isStructure(input) ? ok(input) : err(parseError(path, 'a structure', input));
 }
@@ -145,7 +143,7 @@ export const anthropicReply: Codec<StructuredReply> = {
   read: (input, path) => {
     const top = structureAt(input, path);
     if (!top.ok) return top;
-    const model = field(text, top.value, 'model', path);
+    const model = field(string, top.value, 'model', path);
     if (!model.ok) return model;
     const used = tokens(top.value, 'input_tokens', 'output_tokens');
     if (!used.ok) return used;
@@ -168,7 +166,7 @@ export const responsesReply: Codec<StructuredReply> = {
   read: (input, path) => {
     const top = structureAt(input, path);
     if (!top.ok) return top;
-    const model = field(text, top.value, 'model', path);
+    const model = field(string, top.value, 'model', path);
     if (!model.ok) return model;
     const used = tokens(top.value, 'input_tokens', 'output_tokens');
     if (!used.ok) return used;
@@ -197,7 +195,7 @@ export const chatReply: Codec<StructuredReply> = {
   read: (input, path) => {
     const top = structureAt(input, path);
     if (!top.ok) return top;
-    const model = field(text, top.value, 'model', path);
+    const model = field(string, top.value, 'model', path);
     if (!model.ok) return model;
     const used = tokens(top.value, 'prompt_tokens', 'completion_tokens');
     if (!used.ok) return used;
