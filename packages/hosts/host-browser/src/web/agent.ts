@@ -152,7 +152,7 @@ async function ensureSecrets(names: readonly string[], inbox: Inbox): Promise<vo
  * The network as a page has it, under the egress proxy when the proxy runs
  * here (`local-key`). A browser does not show a redirect's target to a page,
  * so a redirect cannot be followed and checked hop by hop: it comes back as a
- * response with status 0 and the request fails.
+ * response with status 0, and the request fails saying so (`OPAQUE_REDIRECT`).
  */
 function browserTransport(): Transport {
   const inner = fetchTransport((input, init) => fetch(input, { ...init, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' }));

@@ -123,8 +123,10 @@ Parts that still cannot be used alone:
   No programs ([departures](#wasmtime-host)). `pnpm run test:wasmtime`.
 - **Chromium (7.3, 24.4)**: the agent and the realm in Workers on two origins, SQLite on OPFS;
   `install` of numpy, scipy and libopenblas through the relay; model access by `relay` or
-  `local-key`. Tests kill the realm's Worker, reload the page and fail the agent's Worker
-  mid-tool-call; a second tab is refused. `pnpm run test:browser`, after `pnpm --filter
+  `local-key`. Tests kill the realm's Worker (in Python and in a WASI tool), reload the page and
+  fail the agent's Worker mid-tool-call; a second tab is refused, and opens the session once the
+  first is closed. A write the browser refuses for want of space, and a redirect under `local-key`,
+  fail saying why. `pnpm run test:browser`, after `pnpm --filter
   @fwa/host-browser exec playwright install --only-shell chromium`. The serving commands
   ([USAGE.md](USAGE.md#other-hosts)) answered as expected; no session against a real model was run.
 - **Firefox and WebKit**: the same tests, `FWA_BROWSER=firefox` or `webkit`, in the CI job
@@ -903,7 +905,8 @@ four-core machine. No budget is exceeded.
 - **Secrets are given in a form or the address fragment** (`#secret.<name>=<value>`), removed at
   once; the fragment is for tests and self-made links.
 - **With `local-key`, any script on the app origin can read the keys**, and a redirect fails since
-  it cannot be checked (24.4).
+  a browser does not show where it leads, so it cannot be checked (24.4). The request fails saying
+  so; the place it leads to is not asked.
 - **The realm's script has a stricter policy than its frame**, with `'unsafe-eval'` nowhere; served
   without that header, the realm refuses to start. Its `fetch` refuses all but Pyodide's two reads.
 - **Pins**: types removed with `amaro` 1.1.11; SQLite `@sqlite.org/sqlite-wasm` 3.54.1-build1,
@@ -1207,14 +1210,12 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
 - The vendors' real services: that Anthropic accepts a direct call from a page with the transport's
   header, and that OpenAI accepts one at all.
 - A relay on another machine behind TLS.
-- A redirected request with `local-key` (the code fails it).
-- Storage limits and eviction; the host does not ask for persistent storage.
+- Eviction: whether a browser keeps the storage the page asked it to keep, and what it clears when it does not.
 - Serving another session name to a browser holding a session.
-- Closing the first tab, then opening the session in a second.
 - The realm's script, 6.5 MB as served, has no budget; heap and recovery are measured in Chromium
   for the agent's Worker only.
-- A WASI tool that never ends (the hard kill is tested with JavaScript only). A terminal's Ctrl+C of
-  a shell command that does not end is tested in the demo, not on `fwa-browser serve`.
+- A terminal's Ctrl+C of a shell command that does not end is tested in the demo, not on
+  `fwa-browser serve`.
 - A `/self` replacement by another build.
 
 ### The site and the demo

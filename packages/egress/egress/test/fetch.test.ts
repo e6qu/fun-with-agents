@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { utf8Encode } from '@fwa/core';
 import type { EgressDenial, EgressParameters, EgressRecord } from '@fwa/core';
-import { createEgressProxy, EgressDeniedError, EgressTransportError, fetchTransport } from '../src/index.ts';
+import { createEgressProxy, EgressDeniedError, EgressTransportError, fetchTransport, OPAQUE_REDIRECT } from '../src/index.ts';
 import type { TransportRequest } from '../src/index.ts';
 import {
   budget,
@@ -385,6 +385,13 @@ test('fetchTransport sends one request through the given fetch and never lets it
   const bodiless = fetchTransport(() => Promise.resolve(new Response(null, { status: 204 })));
   const empty = await bodiless({ url: 'https://docs.example.com/a', method: 'GET', headers: [], body: undefined, signal });
   assert.equal(await new Response(empty.body).text(), '');
+});
+
+test("fetchTransport fails a redirect whose target the runtime hides, as a browser's fetch answers one, saying so", async () => {
+  // What a browser's fetch gives for a redirect under `redirect: 'manual'`: status 0, no headers, no body. Node cannot make one.
+  const opaque = Object.defineProperty(new Response(null, { status: 200 }), 'type', { value: 'opaqueredirect' });
+  const transport = fetchTransport(() => Promise.resolve(opaque));
+  await assert.rejects(transport({ url: 'https://docs.example.com/a', method: 'GET', headers: [], body: undefined, signal: new AbortController().signal }), { message: OPAQUE_REDIRECT });
 });
 
 test('the whole path works over a real fetch implementation: proxy fetch -> fetchTransport -> fetch', async () => {

@@ -1,6 +1,7 @@
 // Storage that runs out on the browser host (7.3, V3): when the browser will
 // store no more for an origin, a write fails with that said plainly, not as
-// SQLite's "disk I/O error", and the session goes on once there is room.
+// SQLite's "disk I/O error", and the session goes on once there is room. Then
+// the tab that holds the session is closed, and another tab opens it whole.
 //
 // A write that fails part way may or may not have taken effect, so the model is
 // told the outcome is unknown (23.2); the reason is in the agent's log.
@@ -15,6 +16,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { call, reply, say } from '@fwa/evals';
+import type { Page } from 'playwright';
 import { agentWorker, offline, realmWorker, send, settled, startHost, stops, toolResults } from './support.ts';
 import type { TestHooks } from './web/hooks.ts';
 
@@ -22,7 +24,7 @@ const host = await startHost({ access: 'relay', agent: 'scripted', provider: 'an
 after(() => host.close());
 const page = await host.open();
 
-const requestCount = (): Promise<number> => agentWorker(page).evaluate(() => (globalThis as unknown as { fwaTest: TestHooks }).fwaTest.requestCount());
+const requestCount = (from: Page = page): Promise<number> => agentWorker(from).evaluate(() => (globalThis as unknown as { fwaTest: TestHooks }).fwaTest.requestCount());
 
 /** Makes every write of the realm Worker's file handles fail as a full origin's do, or write again. */
 async function full(refuse: boolean): Promise<void> {
@@ -62,4 +64,21 @@ test('7.3 on the browser: a write the browser refuses for want of space fails sa
   const log = await settled(page, 3);
   assert.deepEqual(stops(log), ['Completed', 'Completed', 'Completed']);
   assert.deepEqual(await toolResults(page, first + 5), ['Ok: added /workspace/after.txt', 'Ok: kept']);
+});
+
+test('7.3 on the browser: the tab that holds the session is closed, and a second tab opens it with its log and its files', { timeout: 180_000 }, async () => {
+  // WebKit ends a context whose last page closes, so a blank page keeps it while the first tab goes.
+  const keeper = await host.context.newPage();
+  try {
+    await page.close();
+    // The closed tab's Workers give their database files up a moment after they end; the new tab waits for them.
+    const second = await host.open();
+    assert.deepEqual(stops(await settled(second, 3)), ['Completed', 'Completed', 'Completed'], 'the log is whole');
+    const first = await requestCount(second);
+    await send(second, JSON.stringify([reply(call('t1', 'read_file', { path: 'before.txt' }), call('t2', 'read_file', { path: 'after.txt' })), reply(say('Both here.'))]));
+    assert.deepEqual(stops(await settled(second, 4)).slice(3), ['Completed']);
+    assert.deepEqual(await toolResults(second, first + 1), ['Ok: kept', 'Ok: room again']);
+  } finally {
+    await keeper.close();
+  }
 });

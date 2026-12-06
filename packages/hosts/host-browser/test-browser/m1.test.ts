@@ -95,7 +95,7 @@ test('M1 on the browser: the agent answers questions about its own build from /s
   assert.match(results[3] ?? '', /The agent in the browser \(7\.3\): a Worker on the app origin/, 'its own source, this host included, is in the workspace');
 });
 
-test("M1 on the browser, 7.1: a program that will not stop gets the realm's Worker terminated; committed files survive and the session goes on", { timeout: 180_000 }, async () => {
+test("M1 on the browser, 7.1: a program that will not stop, in Python or in a WASI tool, gets the realm's Worker terminated; committed files survive and the session goes on", { timeout: 240_000 }, async () => {
   const first = await requestCount();
   const before = realmsStarted;
   await send(
@@ -104,6 +104,9 @@ test("M1 on the browser, 7.1: a program that will not stop gets the realm's Work
       // A Python sleep cannot be interrupted from outside the Worker: only ending the Worker stops it.
       reply(call('k1', 'write_file', { path: 'kept.txt', content: 'written before the kill' }), call('k2', 'run_python', { code: 'import time\ntime.sleep(120)' })),
       reply(call('k3', 'read_file', { path: 'kept.txt' }), call('k4', 'run_python', { code: 'print(open("/workspace/kept.txt").read())' })),
+      // Nor can a WASI tool's loop: it never calls out to the host, so only ending the Worker stops it too.
+      reply(call('k5', 'run_command', { command: 'awk', args: ['BEGIN { while (1) {} }'] })),
+      reply(call('k6', 'read_file', { path: 'kept.txt' }), call('k7', 'run_command', { command: 'awk', args: ['BEGIN { print "awk again" }'] })),
       reply(say('The realm came back.')),
     ]),
   );
@@ -115,7 +118,11 @@ test("M1 on the browser, 7.1: a program that will not stop gets the realm's Work
   const after = await toolResults(page, first + 2);
   assert.equal(after[2], 'Ok: written before the kill', 'no file data was lost');
   assert.equal(after[3], 'Ok: stdout:\nwritten before the kill\n', 'a new realm runs programs on the same files');
-  assert.equal(realmsStarted, before + 1, 'the realm was ended by terminating its Worker, and one new Worker reopened the database');
+  assert.match((await toolResults(page, first + 3))[4] ?? '', /^Error: .*killed/s, 'the model is told the tool was killed');
+  const again = await toolResults(page, first + 4);
+  assert.equal(again[5], 'Ok: written before the kill', 'no file data was lost');
+  assert.equal(again[6], 'Ok: stdout:\nawk again\n', 'a new realm runs the tool again');
+  assert.equal(realmsStarted, before + 2, 'each kill ended the realm by terminating its Worker, and a new Worker reopened the database');
 });
 
 test('M1 on the browser, K2: the page is reloaded in the middle of a tool call, and the session resumes from its log', { timeout: 240_000 }, async () => {
