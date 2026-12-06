@@ -781,7 +781,10 @@ The browser profile, as built:
   keeps a pool of synchronous access handles (needs neither cross-origin isolation nor
   `SharedArrayBuffer`). The agent holds the event log and project memory in the app
   origin's private files; the realm holds the workspace in the sandbox origin's. One tab
-  holds a session at a time; a second tab cannot open the files and says so.
+  holds a session at a time; a second tab cannot open the files and says so. The page
+  asks the browser once to keep the app origin's storage (`navigator.storage.persist()`),
+  which the browser may refuse. A write the browser refuses for want of space fails
+  saying so, not as SQLite's "disk I/O error".
 - **The realm fetches nothing.** The agent fetches the SQLite, QuickJS and Pyodide
   binaries and the TypeScript compiler from the app origin and transfers them with the
   message that starts a realm. Pyodide's loader reads two files by itself before it is

@@ -1197,7 +1197,11 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
 
 - Safari itself: only WebKit as Playwright builds it was run, and Firefox as it builds it.
 - WebKit refuses the sandbox origin's OPFS writes beyond a small quota (QuotaExceededError), so a
-  workspace of more than a few megabytes cannot be kept there; the host does not ask for more.
+  workspace of more than a few megabytes cannot be kept there. A refused write now fails saying the
+  browser's quota is used up, not SQLite's "disk I/O error"; the model is told the outcome is
+  unknown, and the agent's log has the reason. The app origin asks the browser once, when a session
+  opens, to keep its storage (`navigator.storage.persist()`); the sandbox origin, embedded, asks
+  nothing, and no origin can ask for a larger quota.
 - Firefox, once in CI: the agent's event log on OPFS reported "database disk image is malformed"
   on an insert, and the session stalled. Not seen again, nor in Chromium.
 - The vendors' real services: that Anthropic accepts a direct call from a page with the transport's

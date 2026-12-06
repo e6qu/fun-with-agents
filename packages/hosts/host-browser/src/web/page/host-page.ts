@@ -108,6 +108,28 @@ export interface HostPage {
 }
 
 /** Starts the agent's Worker and supervises it. */
+/**
+ * Asks the browser once to keep this origin's storage, the session's log and
+ * memory, when it runs short of space rather than clearing it as it may clear
+ * a cache. Whether it does is the browser's choice: some decide by how the site
+ * is used, Firefox asks the user. The answer is logged and nothing waits for
+ * it. The sandbox origin's storage is embedded in this page and asks nothing.
+ */
+let persistenceAsked = false;
+function askToKeepStorage(): void {
+  if (persistenceAsked) return;
+  persistenceAsked = true;
+  const storage = typeof navigator.storage?.persist === 'function' ? navigator.storage : undefined;
+  if (storage === undefined) return;
+  storage
+    .persisted()
+    .then((already) => already || storage.persist())
+    .then(
+      (kept) => console.info(kept ? "[storage] the browser keeps this site's storage when space runs short" : "[storage] the browser may clear this site's storage when space runs short"),
+      () => undefined,
+    );
+}
+
 export function startHostPage(options: HostPageOptions): HostPage {
   let worker: Worker | undefined;
   let frame: HTMLIFrameElement | undefined;
@@ -288,6 +310,7 @@ export function startHostPage(options: HostPageOptions): HostPage {
           return;
         case 'Ready':
           readyAt = Date.now();
+          askToKeepStorage();
           openViews().then(options.opened, (cause: unknown) => showGate(paragraph(`Couldn't open session: ${message(cause)}`, 'alert')));
           return;
         case 'Reply':
