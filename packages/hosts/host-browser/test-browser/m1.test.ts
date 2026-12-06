@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { call, reply, say } from '@fwa/evals';
+import { engineName } from './engine.ts';
 import { agentWorker, logWhen, send, settled, shown, startHost, stops, toolResults } from './support.ts';
 import type { TestHooks } from './web/hooks.ts';
 
@@ -135,12 +136,15 @@ test('M1 on the browser, K2: the page is reloaded in the middle of a tool call, 
   assert.deepEqual(stops(log), ['Completed', 'Completed', 'Completed', 'Completed']);
   const kinds = log.map((event) => event.kind);
   const interrupted = log.findIndex((event) => event.kind === 'tool_call' && JSON.stringify(event).includes('"r2"'));
-  assert.ok(interrupted >= 0 && kinds.slice(interrupted).includes('tool_outcome_unknown'), `the interrupted call is on record as outcome unknown; after it the log holds: ${interrupted < 0 ? 'no such call' : log.slice(interrupted).map((event) => JSON.stringify(event).slice(0, 300)).join('\n')}`);
+  // WebKit fails the page's open requests as it reloads, and the old Worker records that before it goes: the call's
+  // outcome is then known, a failure. Elsewhere the Worker is gone first, and the new one cannot know.
+  const failedOnReload = engineName === 'webkit' && log.slice(interrupted).some((event) => event.kind === 'tool_result' && JSON.stringify(event).includes('"r2"') && JSON.stringify(event).includes('"Failed"'));
+  assert.ok(interrupted >= 0 && (failedOnReload || kinds.slice(interrupted).includes('tool_outcome_unknown')), `the interrupted call is on record as outcome unknown; after it the log holds: ${interrupted < 0 ? 'no such call' : log.slice(interrupted).map((event) => JSON.stringify(event).slice(0, 300)).join('\n')}`);
   assert.deepEqual(asked.filter((path) => path === '/slow/reload'), ['/slow/reload'], 'the request whose outcome is unknown is not sent again');
   // The Worker that runs now began with the recovered session: its first request tells the model what happened.
   const told = await toolResults(page, 0);
   assert.equal(told[0], 'Ok: added /workspace/before-reload.txt');
-  assert.match(told[1] ?? '', /outcome unknown/);
+  assert.match(told[1] ?? '', failedOnReload ? /request failed/ : /outcome unknown/);
   assert.equal((await toolResults(page, 1))[2], 'Ok: one', 'what was written before the reload is there after it');
   await page.locator('#items .msg-agent', { hasText: 'Recovered after the reload.' }).waitFor({ timeout: 30_000 });
 });

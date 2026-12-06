@@ -18,9 +18,8 @@ after(() => host.close());
 const page: Page = await host.open();
 
 /**
- * The cases a Worker carries. Asked again when the Worker does not answer in
- * time: in WebKit the first question to the agent's Worker has gone
- * unanswered, and the file then ended before it defined a case.
+ * The cases a Worker carries, asked again when the Worker does not answer in
+ * time.
  */
 async function names(worker: () => Worker): Promise<string[]> {
   for (let attempt = 1; ; attempt++) {
@@ -45,8 +44,12 @@ function define(where: string, worker: () => Worker, name: string): void {
 }
 
 // The realm's cases first: the workspace's own kill case ends the realm's Worker, and the next one starts afresh.
-for (const name of await names(() => realmWorker(page))) define('realm Worker, sandbox origin', () => realmWorker(page), name);
-for (const name of await names(() => agentWorker(page))) define("agent's Worker, app origin", () => agentWorker(page), name);
+// Both are asked before a case is defined: a test starts once it is defined, and were every one defined so far to end
+// (as when WebKit skips the realm's), the file would end, and close the browser, before the agent's were asked for.
+const realmCases = await names(() => realmWorker(page));
+const agentCases = await names(() => agentWorker(page));
+for (const name of realmCases) define('realm Worker, sandbox origin', () => realmWorker(page), name);
+for (const name of agentCases) define("agent's Worker, app origin", () => agentWorker(page), name);
 
 // SQLite's own report that the files are still held, while a new realm waits for the killed one's to be let go, is
 // logged as an error and is expected (V3); an uncaught error is not.
