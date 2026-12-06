@@ -40,8 +40,8 @@ await host.context.route('https://target.example.org/**', async (route) => {
 });
 const page = await host.open();
 
-// In CI, WebKit never ended the routed request that answers with a redirect, and the call timed out. See STATUS.
-const webkitSkip = engineName === 'webkit' ? 'in WebKit as Playwright drives it, a fetch answered with a routed redirect does not end (see STATUS)' : false;
+// Playwright's WebKit refuses to fulfil a route with a redirect status, so the request never ends. See STATUS.
+const webkitSkip = engineName === 'webkit' ? 'in WebKit as Playwright drives it, a route cannot answer with a redirect, so the fetch never ends (see STATUS)' : false;
 
 const requestCount = (): Promise<number> => agentWorker(page).evaluate(() => (globalThis as unknown as { fwaTest: TestHooks }).fwaTest.requestCount());
 

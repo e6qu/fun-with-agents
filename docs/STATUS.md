@@ -947,9 +947,10 @@ host or the tests do about it:
   next realm could not open them within 6 seconds ("The object is in an invalid state"), so that
   test (`wasi-kill.test.ts`) is skipped there; Chromium and Firefox run it. Whether WebKit ends such
   a Worker late or not at all is not known.
-- **In WebKit, a fetch answered with a redirect that the test routes did not end**, and the call
-  timed out, so the redirect test under `local-key` is skipped there. Whether Safari fails such a
-  request as the other engines do is not known.
+- **Playwright's WebKit cannot answer a routed request with a redirect** ("Cannot fulfill with
+  redirect status: 302"), so the fetch never ended and the call timed out. The redirect test under
+  `local-key` is skipped there; whether Safari fails such a request as the other engines do is not
+  known.
 - **WebKit ends a persistent context when its last page closes.** The containment tests close one
   page before opening the next, and on `main` after the merge one of them hung there, and every
   one after it. Each WebKit context now keeps a blank page open until it is closed.
@@ -1215,17 +1216,19 @@ kept; finishing it (a deployment, the limits, the upload size) is later work.
   unknown, and the agent's log has the reason. The app origin asks the browser once, when a session
   opens, to keep its storage (`navigator.storage.persist()`); the sandbox origin, embedded, asks
   nothing, and no origin can ask for a larger quota.
-- Firefox, in 3 CI runs of the previous pull request (of about twenty) and once on this one: the
-  agent's event log on OPFS reported "database disk image is malformed" (SQLITE_CORRUPT) on a
-  write, and the session stalled. Each time it was in M1's `/self` test, while the test was
-  polling the log through Playwright every 50 ms; never in Chromium or WebKit. The likely cause,
-  not confirmed: Firefox can run a debugger's evaluation (how Playwright reaches a Worker) in the
-  middle of a synchronous file-handle call, so the test's read of the log ran on the agent's
-  connection in the middle of its write. The test hook now reads in a task of its own, and the
-  host refuses a call into SQLite that starts while another is under way, with an error saying so,
-  rather than let it see a database half written. If a database still reports itself malformed,
-  the host logs the pool's files and SQLite's integrity check of each database, once; that report
-  was not seen to run, since no test makes a database malformed.
+- Firefox, on OPFS: the agent's event log reported "database disk image is malformed"
+  (SQLITE_CORRUPT) on a write, and the session stalled. It hit 3 CI runs of the previous pull
+  request (of about twenty), then every Firefox run of three commits on this one; never Chromium or
+  WebKit. Each time it was in M1's `/self` test, while the test polled the log through Playwright
+  every 50 ms. SQLite's integrity check, logged on the third commit, found one page of the event
+  table overwritten with other bytes (cell offsets far past the end of the page) while the pool's
+  other database was whole. The likely cause: Firefox can run a debugger's evaluation (how
+  Playwright reaches a Worker) in the middle of a synchronous file-handle call, so the test's read
+  ran on the agent's connection in the middle of its write. The test hook now reads in a task of
+  its own, and the host refuses a call into SQLite that starts while another is under way, with an
+  error saying so. Since then Firefox passed in all three CI runs, and the refusal was never logged.
+  Three runs make the cause likely, not certain. If a database still reports itself malformed, the
+  host logs the pool's files and SQLite's integrity check of each database, once.
 - The vendors' real services: that Anthropic accepts a direct call from a page with the transport's
   header, and that OpenAI accepts one at all.
 - A relay on another machine behind TLS.
