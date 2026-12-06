@@ -112,6 +112,7 @@ export function invocationAccess(parameters: AgentParameters, invocation: ToolIn
     case 'Judge':
     case 'LoadTools':
     case 'Invalid':
+    case 'Blocked':
       return 'ReadOnly';
     case 'Exec':
     case 'Todo':
@@ -196,6 +197,8 @@ export function authorize(parameters: AgentParameters, invocation: ToolInvocatio
       case 'Cancel':
       case 'ListAgents':
       case 'Judge':
+      // Ending the task is the agent's own decision, not a program's.
+      case 'Blocked':
         return err({ kind: 'NotFromCode', tool });
       case 'File':
         if (invocation.op.kind === 'MergeChild' || invocation.op.kind === 'DiffChild') return err({ kind: 'NotFromCode', tool });
@@ -232,6 +235,7 @@ export function authorize(parameters: AgentParameters, invocation: ToolInvocatio
     case 'SpawnWorkflow':
     case 'Plan':
     case 'Judge':
+    case 'Blocked':
       return ok(true);
   }
 }

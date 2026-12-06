@@ -22,6 +22,8 @@ import type { SkillTools } from '../domain/project.ts';
 
 export type StopReason =
   | { readonly kind: 'Completed' }
+  /** The agent ended its task as blocked, and says why (Y1). No one is asked; the user reads the reason when they return. */
+  | { readonly kind: 'Blocked'; readonly detail: string }
   | { readonly kind: 'UserStopped' }
   | { readonly kind: 'Cancelled'; readonly by: ActorId }
   | { readonly kind: 'LimitReached'; readonly bound: BoundName }

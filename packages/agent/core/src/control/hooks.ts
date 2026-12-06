@@ -135,6 +135,7 @@ export type ToolOutcomeSummary = 'Succeeded' | 'Failed' | 'OutcomeUnknown';
 
 export type StopKind =
   | 'Completed'
+  | 'Blocked'
   | 'UserStopped'
   | 'Cancelled'
   | 'LimitReached'

@@ -274,18 +274,30 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   /** Completion: the acceptance checks run first, if there are any (MA12, 30.4); then the stopping hooks may deny it (H6). */
   function finishTurn(tx: Tx): void {
     if (beginChecks(tx)) return;
-    gateStop(tx, []);
+    gateStop(tx, { kind: 'Completed' }, []);
   }
 
-  /** The turn would end as completed: the stopping hooks may deny it (H6); otherwise it ends. */
-  function gateStop(tx: Tx, passed: readonly string[]): void {
-    const reason: StopReason = { kind: 'Completed' };
+  /**
+   * The reason of the first `blocked` call of the round just done, if one
+   * succeeded. A blocked end claims nothing is finished, so no acceptance
+   * check runs for it; the stopping hooks still may deny it.
+   */
+  function blockedThisRound(state: AgentState): Option<string> {
+    if (state.phase.kind !== 'AwaitingTools') return none;
+    for (const slot of state.phase.slots) {
+      if (slot.invocation.kind === 'Blocked' && slot.stage.kind === 'Done' && slot.stage.outcome.kind === 'Succeeded') return some(slot.invocation.reason);
+    }
+    return none;
+  }
+
+  /** The turn would end as completed or blocked: the stopping hooks may deny it (H6); otherwise it ends. */
+  function gateStop(tx: Tx, reason: Extract<StopReason, { kind: 'Completed' | 'Blocked' }>, passed: readonly string[]): void {
     const chain = hooksAt(hooksOf(tx.state), 'BeforeStop', subject(undefined));
     const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'Stop', reason } }, () => ({
       point: 'BeforeStop',
       agent: self,
       role: role.name,
-      reason: 'Completed',
+      reason: reason.kind,
       filesChanged: tx.state.counters.filesChangedThisUserTurn,
       acceptance: passed.map((name) => ({ name, passed: true })),
     }));
@@ -423,6 +435,12 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   /** The main line is free and a turn is open: check, then ask the model again (8.4 step 3). */
   function nextRound(tx: Tx, options: { readonly compaction: 'Check' | 'Skip' }): void {
+    // The agent said it is blocked: the task ends, unless input it has not seen came in meanwhile (A2).
+    const blocked = blockedThisRound(tx.state);
+    if (blocked.kind === 'Some' && tx.state.unseen.kind === 'None') {
+      gateStop(tx, { kind: 'Blocked', detail: blocked.value }, []);
+      return;
+    }
     const bound = boundBeforeModelCall(parameters, tx.state.counters, tx.at);
     if (bound.kind === 'Some') {
       hitBound(tx, bound.value);
@@ -673,6 +691,12 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'Invalid':
         completeSlot(tx, slot, textPayload(`invalid tool call "${invocation.tool}": ${invocation.problem}`), false, [], 0);
         return;
+      case 'Blocked': {
+        // The turn ends once this round's calls are done (`nextRound`); the stopping hooks may send the agent back first.
+        emit(tx, { kind: 'tool_call', effect: effectId(seq, 'blocked'), ref: slot.ref, invocation });
+        completeSlot(tx, slot, textPayload('Recorded. The task ends as blocked once the other calls of this round are done, unless a stopping check sends you back.'), true, [], 0);
+        return;
+      }
       case 'Todo': {
         emit(tx, { kind: 'tool_call', effect: effectId(seq, 'todo'), ref: slot.ref, invocation });
         completeSlot(tx, slot, textPayload(`todo list updated: ${invocation.items.length} items`), true, [], 0);
@@ -1295,7 +1319,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       return;
     }
     if (parameters.task.kind === 'Root') {
-      gateStop(tx, passed);
+      gateStop(tx, { kind: 'Completed' }, passed);
       return;
     }
     // MA13: an economy-tier result that no executable check passed stays unverified, whatever a judge said of it.
@@ -1662,8 +1686,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
           issueSummaryCall(tx, { kind: 'NoSwitch' });
           return;
         case 'Stop':
-          // Completion with input the model has not seen is not completion: the turn goes on (A2).
-          if (then.reason.kind === 'Completed' && tx.state.unseen.kind === 'Since') return;
+          // Completion, or a blocked end, with input the model has not seen is not the end: the turn goes on (A2).
+          if ((then.reason.kind === 'Completed' || then.reason.kind === 'Blocked') && tx.state.unseen.kind === 'Since') return;
           halt(tx, then.reason);
           return;
       }
@@ -1821,6 +1845,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     if (parameters.task.kind === 'Delegated') return false;
     switch (state.phase.reason.kind) {
       case 'Completed':
+      // The user may unblock it with the next message.
+      case 'Blocked':
       case 'UserStopped':
       case 'LoopDetected':
       case 'Failed':

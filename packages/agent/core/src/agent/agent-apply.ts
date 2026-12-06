@@ -415,7 +415,9 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         filesChangedThisUserTurn: next.counters.filesChangedThisUserTurn + changed,
       };
       if (state.hold.kind === 'Held' && state.hold.gate.effect === event.effect) {
-        return { ...next, counters, hold: { kind: 'NoHold' } };
+        // A denied blocked end sends the agent back (H6): the round that said so is over, and the next one starts.
+        const sentBack = denied && state.phase.kind === 'AwaitingTools' && state.phase.slots.every((slot) => slot.stage.kind === 'Done');
+        return { ...next, counters, hold: { kind: 'NoHold' }, ...(sentBack ? { phase: { kind: 'Ready' } } : {}) };
       }
       if (state.asides.some((aside) => aside.gate.effect === event.effect)) {
         return { ...next, counters, asides: state.asides.filter((aside) => aside.gate.effect !== event.effect) };

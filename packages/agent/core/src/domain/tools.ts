@@ -97,6 +97,8 @@ export type ToolInvocation =
       readonly body: { readonly kind: 'NoBody' } | { readonly kind: 'Body'; readonly payload: Payload };
     }
   | { readonly kind: 'Todo'; readonly tool: ToolName; readonly items: readonly TodoItem[] }
+  /** The agent ends its task as blocked: something it cannot work around stops it, and this says what (Y1). */
+  | { readonly kind: 'Blocked'; readonly tool: ToolName; readonly reason: string }
   | { readonly kind: 'Spawn'; readonly tool: ToolName; readonly brief: Brief }
   /** The whole plan, written again (20.8): own tasks, and delegated ones handed on as their turn comes. */
   | { readonly kind: 'Plan'; readonly tool: ToolName; readonly plan: Plan }

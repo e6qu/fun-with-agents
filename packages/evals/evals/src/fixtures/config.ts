@@ -225,12 +225,12 @@ export function exampleDecisionHooks(mode: ExampleDecisionMode, screened: readon
       points: ['BeforeStop'],
       tools: [],
       question: {
-        instructions: 'The state is a request made to a coding agent and the answer it is about to end its turn with. Decide whether the answer leaves the request undone.',
-        yes: 'The answer does not do what the request asked, does only part of it, or reports that it could not be done while more could be tried.',
-        no: 'The answer does what the request asked, or states plainly why it cannot be done.',
+        instructions: 'The state is a request made to a coding agent, how it is about to end its turn (stop: Completed, or Blocked when it says it cannot go on), and its answer. Decide whether it ends with the request undone while more could be done.',
+        yes: 'The answer does not do what the request asked, or does only part of it; or it ends as blocked without naming an obstacle it saw in a tool result, or without having tried another way round it.',
+        no: 'The answer does what the request asked; or it ends as blocked, names the obstacle it saw in a tool result, and says what else it tried.',
       },
       service,
-      onYes: { kind: 'Deny', reason: 'A decision model judged that the answer does not yet do what the request asked. Read the request again and finish it, or say plainly what cannot be done.' },
+      onYes: { kind: 'Deny', reason: 'A decision model judged that the answer does not yet do what the request asked. Read the request again and finish it. If something you cannot work around blocks it, end with the blocked tool, quoting what you saw and saying what else you tried.' },
       thresholds,
       mode,
     },
@@ -320,6 +320,7 @@ export const ALL_TOOLS = [
   'rewind',
   'diff',
   'todo',
+  'blocked',
   'run_code',
   'run_python',
   'shell',
@@ -390,7 +391,7 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   protectedPaths: SHIPPED_PROTECTED_PATHS,
 };
 
-const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat', 'diff', 'facts_query', 'facts_neighbours', 'facts_path', 'facts_map', 'facts_search', 'facts_vocabulary'];
+const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat', 'diff', 'blocked', 'facts_query', 'facts_neighbours', 'facts_path', 'facts_map', 'facts_search', 'facts_vocabulary'];
 
 /**
  * The price and effort of each model an example names, in micro-dollars per million

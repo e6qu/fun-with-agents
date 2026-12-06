@@ -80,6 +80,7 @@ export function describeStop(reason: StopReason): string {
       return `LoopDetected (${reason.pattern})`;
     case 'HookFailed':
       return `HookFailed (${reason.hook})`;
+    case 'Blocked':
     case 'Failed':
     case 'CoreFault':
     case 'RecoveryFailed':

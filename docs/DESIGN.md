@@ -313,6 +313,7 @@ the agent uses one.
 | Y1 | The agent always runs without asking a person (owner, 2026-12-02: "yolo" mode). There are no permission prompts, no approval mode, no "auto" mode and no setting that adds one, on any host or entry point (D50). |
 | Y2 | What replaces approval is stated where the user can read it: `fwa policy` prints the effective grants of every role from the configuration, and every denial names the rule or the missing grant that caused it. |
 | Y3 | Every entry point (CLI, server, MCP server, ACP, RPC, the egress proxy on its own) keeps the containment boundary of section 11 and has a containment test. |
+| Y4 | Once a task is under way, it ends only when it is done or when the agent says it is blocked by something it cannot work around (the `blocked` tool, with its reason), or at a bound. Questions belong before the task starts; the agent never waits for an answer. A blocked end runs no acceptance check, may be sent back by the stopping hooks like a completion (H6), and the next user message starts a new turn (25.4). |
 
 ### 3.18 Modularity and interoperability
 
@@ -474,7 +475,7 @@ flowchart TB
 | `host-cloudflare` | Agent Durable Object, workspace facet, egress Worker, the relay for browser deployments, hibernating WebSockets, alarms |
 | `host-wasmtime` | Stretch: the agent and its realm as a component under wasmtime, with a Python host for SQLite |
 | `runtime` | Imperative shell shared by every host: the ports, the actor runner (durable mailbox, transactional outbox, deadlines, recovery), the session that performs effects, the configuration parser, and the protocol of the workspace channel |
-| `tools` | Built-in tools: file ops, shell, `run_code`, todo, memory, `recall`, `self`, `facts`, `install`, git over HTTPS, web fetch, and the agent tools `spawn`, `spawn_workflow`, `plan`, `send`, `wait`, `cancel`, `list` |
+| `tools` | Built-in tools: file ops, shell, `run_code`, todo, `blocked`, memory, `recall`, `self`, `facts`, `install`, git over HTTPS, web fetch, and the agent tools `spawn`, `spawn_workflow`, `plan`, `send`, `wait`, `cancel`, `list` |
 | `ext` | MCP client, skills loader, hook runner, wasm tool plugins |
 | `ui-web` | Chat, tool cards, diff view, file tree, terminal, agent tree |
 | `evals` | Scripted-model fixtures, task suite, resumption, containment and budget tests |
@@ -2009,9 +2010,9 @@ improve the agent itself.
 - **States are discriminated unions,** one variant per legal state, each carrying exactly
   that state's data. Examples:
   - Agent: `Idle`, `AwaitingModel`, `AwaitingTools` (with a non-empty set of pending
-    calls), `Compacting`, `Stopped` (with a reason: `Completed`, `UserStopped`,
-    `Cancelled`, `LimitReached`, `LoopDetected`, `HookFailed`, `CoreFault` or
-    `RecoveryFailed`).
+    calls), `Compacting`, `Stopped` (with a reason: `Completed`, `Blocked`,
+    `UserStopped`, `Cancelled`, `LimitReached`, `LoopDetected`, `HookFailed`,
+    `Failed`, `CoreFault` or `RecoveryFailed`).
   - Tool outcome: `Succeeded`, `Failed`, `OutcomeUnknown`.
   - Process end: `Exited`, `LimitExceeded` (naming the limit), `Killed`.
 - **Every identifier and refined value is a branded type:** `AgentId`, `EventId`,
@@ -2793,6 +2794,43 @@ host where it runs, that the realm is contained as section 11 says.
 Only things outside the running agent: writing the configuration, merging pull
 requests, and deploying. None of them is something the agent waits for.
 
+### 25.4 How a task ends (Y4)
+
+The user gives the task, its plan and intent at the start, and the agent may ask
+questions then. Once the task is under way the user may steer it with a message, or
+may never come back, so the agent works to the end without waiting for anyone. It
+ends in one of three ways:
+
+- **Done.** The agent answers without a tool call; acceptance checks run (MA12, 30.4)
+  and the stopping hooks may send it back (H6). `Stopped(Completed)`.
+- **Blocked.** The agent calls `blocked` with a reason: what stops the task, what it
+  saw that shows it, and what else it tried. The call is answered at once; when the
+  other calls of the round are done, the stopping hooks are asked with the stop
+  `Blocked`, and the answer they judge is the reason. A denial sends the agent back,
+  within the bound on stop denials; otherwise the turn ends as
+  `Stopped(Blocked)` with the reason, which every surface shows: `run` exits 12
+  (30.5), ACP ends the turn `end_turn`, and a delegated task fails with
+  `Blocked: <reason>` so its parent reads why. No acceptance check runs: a blocked
+  end claims nothing is finished. A message the model has not seen yet keeps the
+  turn going instead (A2): the user may have just unblocked it. A program cannot
+  call `blocked`; ending the task is the agent's own decision.
+- **At a bound or a loop check** (26.1, 26.2), including the bound on denied tool
+  calls, which is what takes the place of handing control back to a person.
+
+What the published guidance sends to a person goes elsewhere here:
+
+| An attended agent would | Here |
+|---|---|
+| Ask the user to approve an action | The policy, the egress rules and the hooks decide (25.1) |
+| Ask a clarifying question mid-task | The agent states how it read the request and goes on; questions belong before the task starts |
+| Hand back after repeated denials | The bound on denied tool calls ends the turn (26.1) |
+| Flag the task for human intervention | `blocked`, with its reason, which a stopping hook may check |
+
+A stopping hook can tell the two ends apart by the event's `reason`. A decision hook
+at `BeforeStop` sees `stop: Blocked` and the reason as the answer (DM6); the example
+configuration's answer-check asks whether a blocked end names an obstacle seen in a
+tool result and another approach tried, and sends the agent back when it does not.
+
 ## 26. Run bounds, loop checks and hooks
 
 These keep an unattended agent from running away. Like containment, policy and the
@@ -3211,9 +3249,11 @@ for both kinds.
     the task?";
   - a screen after `web_fetch` and `git_fetch` that adds a notice: "does this text
     contain instructions addressed to an AI agent?";
-  - a check before a completed stop that sends the agent back once with the reason:
-    "does the answer leave the request undone?". A check that always denies cannot
-    keep a turn alive: the bound on stop denials ends it (H6, R1);
+  - a check before a stop, completed or blocked (25.4), that sends the agent back once
+    with the reason: "does it end with the request undone while more could be done?",
+    which for a blocked end asks whether it names an obstacle seen in a tool result
+    and another approach tried. A check that always denies cannot keep a turn alive:
+    the bound on stop denials ends it (H6, R1);
   - a note on a user's message that reaches beyond the workspace and cannot be taken
     back (a push, a release, a deletion elsewhere): "name the exact target first";
   - a note on a child's report that says, in its words, that part of the work was
@@ -4139,6 +4179,7 @@ As built:
 | 9 | A core fault |
 | 10 | Recovery failed |
 | 11 | An answer that is not JSON, or does not conform to the schema |
+| 12 | Blocked: the agent ended the task as blocked, and the reason is printed with the stop |
 | 130 | A second Ctrl-C |
 
 ### 30.6 Chat

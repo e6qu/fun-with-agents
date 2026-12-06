@@ -638,6 +638,7 @@ export const toolInvocation: Codec<ToolInvocation> = tagged<ToolInvocation, 'kin
   Exec: { tool: toolName, program },
   Fetch: { tool: toolName, method: httpMethod, url: httpsUrl, headers: list(httpHeader), body: requestBody },
   Todo: { tool: toolName, items: list(todoItem) },
+  Blocked: { tool: toolName, reason: string },
   Spawn: { tool: toolName, brief },
   SpawnWorkflow: { tool: toolName, workflow },
   Plan: { tool: toolName, plan },
@@ -721,6 +722,7 @@ export const hookPoint = oneOf(HOOK_POINTS);
 const hookRef: Codec<HookRef> = fields<HookRef>({ point: hookPoint, hook: hookName });
 const stopKind = oneOf([
   'Completed',
+  'Blocked',
   'UserStopped',
   'Cancelled',
   'LimitReached',
@@ -1134,6 +1136,7 @@ const loopPattern = oneOf(['IdenticalCall', 'Cycle', 'NoProgress', 'RepeatedFail
 
 export const stopReason: Codec<StopReason> = tagged<StopReason, 'kind'>('kind', {
   Completed: {},
+  Blocked: { detail: string },
   UserStopped: {},
   Cancelled: { by: actorId },
   LimitReached: { bound: boundName },

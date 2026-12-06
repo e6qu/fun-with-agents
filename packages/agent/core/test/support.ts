@@ -78,6 +78,7 @@ export const TOOLS: readonly ToolDescriptor[] = [
   descriptor('edit_file'),
   descriptor('run_code'),
   descriptor('todo'),
+  descriptor('blocked', 'ReadOnly'),
   descriptor('lookup', 'ReadOnly'),
   descriptor('forbidden'),
 ];
@@ -87,7 +88,7 @@ export function leadRole(overrides: Partial<RoleDefinition> = {}): RoleDefinitio
     name: roleName('lead'),
     tier: 'lead',
     instructions: 'Be useful.',
-    tools: ['read_file', 'write_file', 'edit_file', 'run_code', 'todo', 'lookup'].map(tool),
+    tools: ['read_file', 'write_file', 'edit_file', 'run_code', 'todo', 'blocked', 'lookup'].map(tool),
     paths: [
       { prefix: path('/workspace'), access: 'ReadWrite' },
       { prefix: path('/self'), access: 'ReadWrite' },
@@ -294,6 +295,10 @@ export function write(file: string, content: string): ToolInvocation {
     tool: tool('write_file'),
     op: { kind: 'Write', path: path(file), content: textPayload(content), mode: 'CreateOrOverwrite' },
   };
+}
+
+export function blocked(reason: string): ToolInvocation {
+  return { kind: 'Blocked', tool: tool('blocked'), reason };
 }
 
 export function lookup(query: string): ToolInvocation {

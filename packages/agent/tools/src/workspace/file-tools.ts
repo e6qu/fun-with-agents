@@ -277,4 +277,19 @@ const todo = coreTool<TodoInput>(
   (input, _context, tool) => ok({ kind: 'Todo', tool, items: input.items }),
 );
 
-export const fileTools: readonly CoreTool[] = [readFile, writeFile, editFile, applyPatch, listDir, glob, grep, stat, makeDir, remove, move, snapshot, rewind, todo];
+interface BlockedInput {
+  readonly reason: string;
+}
+
+// Y1: no one is asked during a task. A task ends when it is done or when this says it cannot go on.
+const blocked = coreTool<BlockedInput>(
+  describe(
+    'blocked',
+    'ReadOnly',
+    'End this task as blocked, when something you cannot work around stops it: a missing credential or file, a service that refuses, a requirement that contradicts another. No one is asked and nothing waits for an answer; the user reads your reason when they return. Say what blocks the task, what you saw that shows it (quote the tool result), and what else you tried. Try another approach first. Never use it to avoid work, and never instead of finishing. A stopping check may send you back.',
+  ),
+  fields<BlockedInput>({ reason: string }),
+  (input, _context, tool) => ok({ kind: 'Blocked', tool, reason: input.reason }),
+);
+
+export const fileTools: readonly CoreTool[] = [readFile, writeFile, editFile, applyPatch, listDir, glob, grep, stat, makeDir, remove, move, snapshot, rewind, todo, blocked];
