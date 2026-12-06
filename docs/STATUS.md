@@ -943,6 +943,13 @@ host or the tests do about it:
 - **On a reload, WebKit fails the page's open requests** and the old agent Worker records that: an
   interrupted call is then a failure on record rather than an outcome unknown (K2).
 - **In WebKit the demo's realm hears Ctrl+C** before its kill is due, so it is not ended.
+- **In WebKit, the hard kill of a WASI tool's loop leaves the workspace's files held.** In CI the
+  next realm could not open them within 6 seconds ("The object is in an invalid state"), so that
+  test (`wasi-kill.test.ts`) is skipped there; Chromium and Firefox run it. Whether WebKit ends such
+  a Worker late or not at all is not known.
+- **In WebKit, a fetch answered with a redirect that the test routes did not end**, and the call
+  timed out, so the redirect test under `local-key` is skipped there. Whether Safari fails such a
+  request as the other engines do is not known.
 - **WebKit ends a persistent context when its last page closes.** The containment tests close one
   page before opening the next, and on `main` after the merge one of them hung there, and every
   one after it. Each WebKit context now keeps a blank page open until it is closed.
