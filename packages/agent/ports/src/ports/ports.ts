@@ -169,9 +169,10 @@ export interface HostCallRequest {
 }
 
 /**
- * What a kill does to a running program that does not hear it (the shell and the WASI tools run
- * synchronously). `Ask` leaves it to the program's hard limit (7.1): the agent's kills. `EndRealm`
- * ends the realm once the grace period has passed, as the hard limit does: a user's Ctrl+C (32.5).
+ * What a kill does to a running program that does not hear it: the shell and the WASI tools, and
+ * off Node also Python, the indexers, type checks and test runs, which read the kill only once they
+ * end (7.1). `Ask` leaves such a program to its hard limit: the agent's kills. `EndRealm` ends the
+ * realm once the grace period has passed, as the hard limit does: a user's Ctrl+C (32.5).
  */
 export type KillMode = 'Ask' | 'EndRealm';
 
