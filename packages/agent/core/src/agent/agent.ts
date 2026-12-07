@@ -2,6 +2,7 @@
 // state and a message in, events and effects out. Time and ids arrive as data.
 
 import { ActorId, Count, EffectId, MicroUsd, TokenCount, ToolName, WorkspacePath } from '../base/brand.ts';
+import type { HookName } from '../base/brand.ts';
 import type { Millis } from '../base/brand.ts';
 import type { AcceptanceCheck, Brief, Goal } from '../delegation/brief.ts';
 import type { Actor, Decision } from './actor.ts';
@@ -12,9 +13,9 @@ import { utf8Decode } from '../base/bytes.ts';
 import { assistantText } from './context.ts';
 import { parseVerdict } from '../delegation/judge.ts';
 import type { AgentError, AgentEvent, AgentEventBody, AsideThen, Continuation, GateSite, ModelSwitch, StopReason, ToolOutcome } from './events.ts';
-import { judgeStep, stopsForLackOfAnswer } from '../control/decisions.ts';
+import { judgeStep, reportOutcome, reportRecords, stopsForLackOfAnswer } from '../control/decisions.ts';
 import { effectiveHooks, sameDecisionSettings } from '../control/decision-settings.ts';
-import type { JudgeStep } from '../control/decisions.ts';
+import type { AheadDecision, JudgeStep } from '../control/decisions.ts';
 import { hooksAt, judgeHookAnswer, pointCanDeny } from '../control/hooks.ts';
 import type { HookAnswer, HookDefinition, HookEvent, HookJudgement, HookPoint, HookRef, HookSubject, StopKind } from '../control/hooks.ts';
 import { judgeLoops } from '../control/loops.ts';
@@ -147,26 +148,58 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   function startGate(tx: Tx, chain: readonly HookRef[], site: GateSite, eventFor: (ref: HookRef) => HookEvent): boolean {
     const [first, ...rest] = chain;
     if (first === undefined) return false;
-    requestHook(tx, first, rest, site, eventFor(first));
+    requestHook(tx, first, rest, site, eventFor(first), []);
     return true;
   }
 
-  /** Records that a hook is awaited at `site`, and asks for it. */
-  function requestHook(tx: Tx, ref: HookRef, rest: readonly HookRef[], site: GateSite, event: HookEvent): void {
+  /**
+   * Records that a hook is awaited at `site`, and asks for it. `ahead` is what
+   * an earlier hook's request already answered for hooks of this gate; only
+   * the answers of hooks still to come are kept.
+   */
+  function requestHook(tx: Tx, ref: HookRef, rest: readonly HookRef[], site: GateSite, event: HookEvent, ahead: readonly AheadDecision[]): void {
     const id = effectId(tx.state.seq, 'hook');
-    emit(tx, { kind: 'hook_call', effect: id, hook: ref, rest, site, event });
-    push(tx, id, 'Awaited', hookEffect(tx.state, id, ref, event));
+    const still = ahead.filter((answer) => answer.hook === ref.hook || rest.some((next) => next.hook === answer.hook && next.point === ref.point));
+    emit(tx, { kind: 'hook_call', effect: id, hook: ref, rest, site, event, ahead: still });
+    push(tx, id, 'Awaited', hookEffect(tx.state, id, { current: ref, rest, event, ahead: still }));
+  }
+
+  /**
+   * The decision hooks that come next in a gate at the same point as a
+   * decision hook, up to the first hook of another kind or point: their
+   * questions are about the same state, and may go in the same request
+   * (27.4). A program hook between could rewrite the call, so the run stops
+   * there.
+   */
+  function alongsideOf(state: AgentState, current: HookRef, rest: readonly HookRef[]): readonly HookName[] {
+    const hooks = hooksOf(state);
+    const isDecision = (ref: HookRef): boolean => hooks.find((candidate) => candidate.name === ref.hook)?.kind === 'Decision';
+    if (!isDecision(current)) return [];
+    const out: HookName[] = [];
+    for (const next of rest) {
+      if (next.point !== current.point || !isDecision(next)) break;
+      out.push(next.hook);
+    }
+    return out;
   }
 
   /**
    * The effect that runs a hook: the same one whenever it is asked for, so a
    * hook left unanswered by a restart is asked again as it was (H7). A command
    * hook is a program run of the agent's own (D52): its role's access and
-   * limits, its layer, and a seed that does not change with the clock.
+   * limits, its layer, and a seed that does not change with the clock. A
+   * decision hook answered in an earlier hook's request carries that answer,
+   * and asks nothing.
    */
-  function hookEffect(state: AgentState, id: EffectId, ref: HookRef, event: HookEvent): EffectBody {
+  function hookEffect(state: AgentState, id: EffectId, gate: Pick<Gate, 'current' | 'rest' | 'event' | 'ahead'>): EffectBody {
+    const ref = gate.current;
+    const event = gate.event;
     const hook = hooksOf(state).find((candidate) => candidate.name === ref.hook);
-    if (hook === undefined || hook.kind !== 'Command') return { kind: 'RunHook', hook: ref.hook, event };
+    if (hook === undefined || hook.kind !== 'Command') {
+      const answered = gate.ahead.find((answer) => answer.hook === ref.hook);
+      if (answered !== undefined) return { kind: 'RunHook', hook: ref.hook, event, alongside: [], answered: some(answered.report) };
+      return { kind: 'RunHook', hook: ref.hook, event, alongside: alongsideOf(state, ref, gate.rest), answered: none };
+    }
     return {
       kind: 'RunHookCommand',
       hook: ref.hook,
@@ -1654,7 +1687,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     return judgeHookAnswer(ref.point, answer);
   }
 
-  function onHoldAnswer(tx: Tx, gate: Gate, then: Continuation, answer: HookAnswer): void {
+  function onHoldAnswer(tx: Tx, gate: Gate, then: Continuation, answer: HookAnswer, ahead: readonly AheadDecision[]): void {
     emit(tx, { kind: 'hook_verdict', effect: gate.effect, hook: gate.current, answer });
     let judged = judge(gate.current, answer);
     // Only a call is rewritten, and no call waits on the hold.
@@ -1675,7 +1708,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     if (judged.kind === 'Pass') {
       const [nextHook, ...rest] = gate.rest;
       if (nextHook !== undefined) {
-        requestHook(tx, nextHook, rest, { kind: 'Hold', then }, eventAt(gate.event, nextHook, () => beforeModelEvent(tx)));
+        requestHook(tx, nextHook, rest, { kind: 'Hold', then }, eventAt(gate.event, nextHook, () => beforeModelEvent(tx)), ahead);
         return;
       }
       switch (then.kind) {
@@ -1717,7 +1750,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
   }
 
-  function onSlotGateAnswer(tx: Tx, slot: Slot, gate: Gate, when: 'Before' | 'After', answer: HookAnswer): void {
+  function onSlotGateAnswer(tx: Tx, slot: Slot, gate: Gate, when: 'Before' | 'After', answer: HookAnswer, ahead: readonly AheadDecision[]): void {
     emit(tx, { kind: 'hook_verdict', effect: gate.effect, hook: gate.current, answer });
     let judged = when === 'Before' ? slotGateJudgement(parameters, gate.current, slot.ref, answer) : judge(gate.current, answer);
     if (judged.kind === 'Rewrite' && when === 'After') judged = { kind: 'Broken', detail: 'a call that has run cannot be rewritten' };
@@ -1742,7 +1775,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     const [nextHook, ...rest] = judged.kind === 'Rewrite' ? hooksAfterRewrite(tx.state, current.invocation, gate.current) : gate.rest;
     if (nextHook === undefined) return;
     const event = when === 'Before' ? beforeEvent(current.invocation, nextHook) : eventAt(gate.event, nextHook, () => afterToolEvent(current));
-    requestHook(tx, nextHook, rest, { kind: 'Slot', ref: slot.ref, when }, event);
+    // A call that was rewritten is another call: what was asked about the old one is not an answer about it.
+    requestHook(tx, nextHook, rest, { kind: 'Slot', ref: slot.ref, when }, event, judged.kind === 'Rewrite' ? [] : ahead);
   }
 
   /**
@@ -1761,7 +1795,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
    * could deny denies, as before an action; one that fails elsewhere stops the
    * agent, unless it has stopped already (H4).
    */
-  function onAsideAnswer(tx: Tx, aside: Aside, answer: HookAnswer): void {
+  function onAsideAnswer(tx: Tx, aside: Aside, answer: HookAnswer, ahead: readonly AheadDecision[]): void {
     const gate = aside.gate;
     emit(tx, { kind: 'hook_verdict', effect: gate.effect, hook: gate.current, answer });
     let judged = judge(gate.current, answer);
@@ -1787,7 +1821,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
     const [nextHook, ...rest] = gate.rest;
     if (nextHook !== undefined) {
-      requestHook(tx, nextHook, rest, { kind: 'Aside', then: aside.then }, gate.event);
+      requestHook(tx, nextHook, rest, { kind: 'Aside', then: aside.then }, gate.event, ahead);
       return;
     }
     if (aside.then.kind === 'Deliver') deliver(tx, aside.then.text, aside.then.images, aside.then.priority);
@@ -1942,11 +1976,13 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     // A decision that was asked for is recorded whatever becomes of the answer it came with: it was paid for (DM9).
     if (message.kind === 'HookVerdict' || message.kind === 'JudgeResult') recordDecision(tx, message);
     const state = tx.state;
+    // What is known ahead for the rest of the gate: what was known before, and what this request answered.
+    const aheadOf = (gate: Gate): readonly AheadDecision[] => [...gate.ahead.filter((known) => known.hook !== gate.current.hook), ...(message.kind === 'HookVerdict' ? message.ahead : [])];
     if (state.hold.kind === 'Held' && state.hold.gate.effect === message.effect) {
       const answer: HookAnswer | undefined =
         message.kind === 'HookVerdict' ? message.answer : message.kind === 'EffectFailed' ? failedHook(message.failure) : undefined;
       if (answer === undefined) unexpected(tx, message, 'a hook is answered only by a verdict or a failure');
-      else onHoldAnswer(tx, state.hold.gate, state.hold.then, answer);
+      else onHoldAnswer(tx, state.hold.gate, state.hold.then, answer, aheadOf(state.hold.gate));
       return;
     }
     const aside = state.asides.find((candidate) => candidate.gate.effect === message.effect);
@@ -1954,7 +1990,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       const answer: HookAnswer | undefined =
         message.kind === 'HookVerdict' ? message.answer : message.kind === 'EffectFailed' ? failedHook(message.failure) : undefined;
       if (answer === undefined) unexpected(tx, message, 'a hook is answered only by a verdict or a failure');
-      else onAsideAnswer(tx, aside, answer);
+      else onAsideAnswer(tx, aside, answer, aheadOf(aside.gate));
       return;
     }
     for (const slot of allSlots(state)) {
@@ -1962,7 +1998,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         const answer: HookAnswer | undefined =
           message.kind === 'HookVerdict' ? message.answer : message.kind === 'EffectFailed' ? failedHook(message.failure) : undefined;
         if (answer === undefined) unexpected(tx, message, 'a hook is answered only by a verdict or a failure');
-        else onSlotGateAnswer(tx, slot, slot.stage.gate, slot.stage.kind === 'BeforeHooks' ? 'Before' : 'After', answer);
+        else onSlotGateAnswer(tx, slot, slot.stage.gate, slot.stage.kind === 'BeforeHooks' ? 'Before' : 'After', answer, aheadOf(slot.stage.gate));
         return;
       }
       if (slot.stage.kind === 'Running' && slot.stage.effect === message.effect) {
@@ -1997,15 +2033,18 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   function recordDecision(tx: Tx, message: Extract<AgentMessage, { kind: 'HookVerdict' | 'JudgeResult' }>): void {
     // E8: what was sent through the egress proxy to get the answer, the decision's request and the judge's alike.
     for (const record of message.egress) emit(tx, { kind: 'egress_request', record });
-    if (message.decision.kind === 'NoDecision') return;
-    // A hook's several questions each have a record (27.4); what followed a failure is what the hook's rule made of them all.
-    const records = message.decision.kind === 'Asked' ? [message.decision.record] : message.decision.records;
-    const combined = message.decision.kind === 'Asked' ? message.decision.record.outcome : message.decision.outcome;
-    for (const record of records) {
-      emit(tx, { kind: 'decision', effect: message.effect, record });
-      if (record.outcome.kind === 'Unavailable') {
-        const then = stopsForLackOfAnswer(record.mode, combined) ? 'Stopped' : 'WentOn';
-        fail(tx, { kind: 'DecisionFailed', effect: message.effect, failure: record.outcome.failure, retried: record.outcome.retried, then });
+    // The hooks further along the gate asked in the same request are recorded now, with this one: the request was made and paid for now (27.4).
+    const reports = [message.decision, ...(message.kind === 'HookVerdict' ? message.ahead.map((answer) => answer.report) : [])];
+    for (const report of reports) {
+      if (report.kind === 'NoDecision') continue;
+      // A hook's several questions each have a record (27.4); what followed a failure is what the hook's rule made of them all.
+      const combined = reportOutcome(report);
+      for (const record of reportRecords(report)) {
+        emit(tx, { kind: 'decision', effect: message.effect, record });
+        if (record.outcome.kind === 'Unavailable') {
+          const then = stopsForLackOfAnswer(record.mode, combined) ? 'Stopped' : 'WentOn';
+          fail(tx, { kind: 'DecisionFailed', effect: message.effect, failure: record.outcome.failure, retried: record.outcome.retried, then });
+        }
       }
     }
   }
@@ -2044,12 +2083,12 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       }
       if (state.hold.kind === 'Held' && state.hold.gate.effect === id) {
         // A hook is pure: the same event gives the same verdict, so it is simply run again. A command hook is replayed (D37).
-        push(tx, id, 'Awaited', hookEffect(state, id, state.hold.gate.current, state.hold.gate.event));
+        push(tx, id, 'Awaited', hookEffect(state, id, state.hold.gate));
         continue;
       }
       const aside = state.asides.find((candidate) => candidate.gate.effect === id);
       if (aside !== undefined) {
-        push(tx, id, 'Awaited', hookEffect(state, id, aside.gate.current, aside.gate.event));
+        push(tx, id, 'Awaited', hookEffect(state, id, aside.gate));
         continue;
       }
       const slot = allSlots(state).find(
@@ -2062,7 +2101,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         continue;
       }
       if (slot.stage.kind === 'BeforeHooks' || slot.stage.kind === 'AfterHooks') {
-        push(tx, id, 'Awaited', hookEffect(state, id, slot.stage.gate.current, slot.stage.gate.event));
+        push(tx, id, 'Awaited', hookEffect(state, id, slot.stage.gate));
         continue;
       }
       if (slot.invocation.kind === 'Exec' && slot.ref.kind !== 'Code') {

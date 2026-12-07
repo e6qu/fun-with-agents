@@ -43,7 +43,7 @@ test('H6: a stopping hook is told the stop is a blocked one; its denial sends th
   assert.ok(hookRun.body.kind === 'RunHook' && hookRun.body.event.point === 'BeforeStop');
   assert.equal(hookRun.body.event.reason, 'Blocked');
   const deny = () =>
-    driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'try the vendored copy first' } }, decision: { kind: 'NoDecision' }, egress: [] });
+    driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'try the vendored copy first' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   const first = deny();
   assert.deepEqual(first.events.map((e) => e.kind), ['hook_verdict', 'model_call'], 'the agent is sent back to work');
   assert.match(JSON.stringify(request(driver).items), /try the vendored copy first/);
@@ -51,7 +51,7 @@ test('H6: a stopping hook is told the stop is a blocked one; its denial sends th
   driver.reply([use('w1', write('/workspace/notes.md', 'tried'))]);
   driver.fs(driver.last('WorkspaceOp').id, { kind: 'Written', change: { kind: 'DirectoryAdded', path: path('/workspace/notes') } });
   driver.reply([use('b2', blocked(`${REASON} The vendored copy is absent: ls shows no vendor directory.`))]);
-  const passed = driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, egress: [] });
+  const passed = driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   assert.deepEqual(passed.events.map((e) => e.kind), ['hook_verdict', 'stopped']);
   assert.equal(driver.state.phase.kind === 'Stopped' && driver.state.phase.reason.kind, 'Blocked');
 });
@@ -60,7 +60,7 @@ test('H6, R1: a hook that always denies a blocked end cannot keep the turn alive
   const driver = new Driver(parameters({ hooks: [hookAt('blocked-check', 'BeforeStop')] }));
   driver.user('go');
   const deny = () =>
-    driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'no' } }, decision: { kind: 'NoDecision' }, egress: [] });
+    driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'no' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   for (let i = 1; i <= 2; i++) {
     driver.reply([use(`b${i}`, blocked(`${REASON} (${i})`))]);
     deny();

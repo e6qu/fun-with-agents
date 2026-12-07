@@ -12,7 +12,7 @@ const written = (file: string): FsReply => ({ kind: 'Written', change: { kind: '
 function session(): Driver {
   const driver = new Driver(parameters({ hooks: [hookAt('guard', 'BeforeToolCall'), hookAt('audit', 'AfterToolCall')], checkpointInterval: count(5) }));
   const allow = (): void => {
-    driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } } , decision: { kind: 'NoDecision' }, egress: [] });
+    driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } } , decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   };
   driver.user('go');
   driver.reply([text('working'), use('c1', read('/workspace/a')), use('c2', write('/workspace/b', 'x')), use('c3', read('/secret'))]);
@@ -238,15 +238,15 @@ test('26.4: the new hook events, answers, effects and asides survive encoding an
   const waiting = parseJson(wire.agentState, wire.agentState.encode(driver.state));
   assert.ok(waiting.ok && waiting.value.asides.length === 1);
   assert.deepEqual(waiting.value, driver.state);
-  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: screen.id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, egress: [] });
+  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: screen.id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   const original = write('/workspace/a.txt', 'a');
   driver.reply([use('c1', original)]);
   const command = driver.last('RunHookCommand');
   const ran: HookAnswer = { kind: 'Ran', end: { kind: 'Exited', code: 0 }, stdout: textPayload('ok'), stderr: textPayload(''), changes: [] };
-  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: command.id, answer: ran, decision: { kind: 'NoDecision' }, egress: [] });
+  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: command.id, answer: ran, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   const rewritten = write('/workspace/notes/a.txt', 'a');
   const answer: HookAnswer = { kind: 'Rewritten', reason: 'kept together', arguments: textPayload('{"path":"notes/a.txt","content":"a"}'), original, rewritten };
-  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer, decision: { kind: 'NoDecision' }, egress: [] });
+  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   for (const event of driver.log) {
     const parsed = parseJson(wire.agentEvent, wire.agentEvent.encode(event));
     assert.ok(parsed.ok, parsed.ok ? '' : `${event.kind}: ${parsed.error.path} expected ${parsed.error.expected}`);

@@ -5,7 +5,7 @@
 import type { ActorId, CallId, Count, EffectId, EventSeq, ExecutionId, HookName, LayerId, Millis, RoleName, Sha256, ToolName } from '../base/brand.ts';
 import type { Brief, Goal } from '../delegation/brief.ts';
 import type { EgressOutcome, EgressRecord, EgressRequest } from '../domain/egress.ts';
-import type { DecisionReport } from '../control/decisions.ts';
+import type { AheadDecision, DecisionReport } from '../control/decisions.ts';
 import type { DecisionSettings } from '../control/decision-settings.ts';
 import type { EgressHookEvent, HookAnswer, HookEvent, HookRef } from '../control/hooks.ts';
 import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef } from './model.ts';
@@ -17,6 +17,7 @@ import type { NodeId, Workflow, WorkflowResult } from '../delegation/workflow.ts
 import type { PlanTaskReport } from '../delegation/plan.ts';
 import type { ExecRequest, FileChange, FsReply, FsRequest, ProcessEnd, WorkspaceMove } from '../domain/workspace.ts';
 import type { ImageRef } from '../domain/images.ts';
+import type { Option } from '../base/result.ts';
 
 /** Mailbox priority (8.3): interrupt, next, later. */
 export type Priority = 'Interrupt' | 'Next' | 'Later';
@@ -213,6 +214,8 @@ export type AgentMessage =
       readonly effect: EffectId;
       readonly answer: HookAnswer;
       readonly decision: DecisionReport;
+      /** The decision hooks further along the gate that were asked in the same request (27.4). */
+      readonly ahead: readonly AheadDecision[];
       readonly egress: readonly EgressRecord[];
     }
   /**
@@ -290,7 +293,13 @@ export type EffectBody =
       readonly throughSeq: EventSeq;
     }
   | { readonly kind: 'RunTool'; readonly tool: ToolName; readonly args: Payload; readonly caller: CallRef; readonly layer: LayerId }
-  | { readonly kind: 'RunHook'; readonly hook: HookName; readonly event: HookEvent }
+  /**
+   * Runs a hook. For a decision hook, `alongside` names the decision hooks that
+   * come next in the gate at the same point, whose questions may go in the same
+   * request (27.4); `answered` is this hook's report when an earlier hook's
+   * request asked its questions already, and then nothing is asked.
+   */
+  | { readonly kind: 'RunHook'; readonly hook: HookName; readonly event: HookEvent; readonly alongside: readonly HookName[]; readonly answered: Option<DecisionReport> }
   /**
    * Runs a command hook (D52) in the realm, as the agent's role, in its layer,
    * under its program limits. `request` is the run as the core sets it up; the

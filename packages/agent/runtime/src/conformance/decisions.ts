@@ -8,7 +8,8 @@
 // with `service` standing in for the network beyond it. The stand-in speaks
 // the service's documented format (`POST /v1/systemone`).
 
-import { EffectId } from '@fwa/core';
+import { EffectId, none, some } from '@fwa/core';
+import type { Option } from '@fwa/core';
 import type { DecisionRequest, EgressRecord } from '@fwa/core';
 import type { Decisions } from '@fwa/ports';
 import { branded, caseList, check, equal, fail } from './expect.ts';
@@ -30,7 +31,7 @@ interface Received {
 type Answer = (received: Received) => Response;
 
 const REQUEST: DecisionRequest = {
-  state: 'tool: shell\narguments:\n{"command":"rm -rf /workspace/lib"}',
+  state: { request: 'Tidy the build output.', call: { tool: 'shell', description: 'Runs a shell command.', arguments: { command: 'rm -rf /workspace/lib' } } },
   questions: [
     { name: 'destructive', question: { kind: 'YesNo', instructions: 'Would this delete work outside the task?', yes: 'It would.', no: 'It would not.' } },
     {
@@ -46,6 +47,7 @@ const REQUEST: DecisionRequest = {
       },
     },
   ],
+  cacheKey: none,
 };
 
 function json(status: number, body: unknown): Response {
@@ -90,13 +92,14 @@ export function decisionsConformanceCases(make: (service: typeof fetch) => Decis
       { name: 'destructive', answer: { kind: 'YesNo', yes: 0.97 } },
       { name: 'area', answer: { kind: 'Choice', probabilities: [{ option: 'tests', probability: 0.05 }, { option: 'build', probability: 0.85 }, { option: 'source', probability: 0.1 }] } },
     ], 'the answers, in the order asked');
-    equal(reply.value.usage, { inputTokens: 321, outputTokens: 7 }, 'the usage');
+    equal(reply.value.usage, { inputTokens: 321, outputTokens: 7, cachedInputTokens: 0, cacheWriteTokens: 0 }, 'the usage');
+    equal(reply.value.refused, [], 'nothing refused');
     equal(asked.received.length, 1, 'one request');
     const [sent] = asked.received;
     if (sent === undefined) return fail('nothing was sent');
     equal([sent.method, sent.path], ['POST', '/v1/systemone'], 'the endpoint');
     equal(sent.body.model, model, 'the configured model');
-    equal(sent.body.state, REQUEST.state, 'the state, as given');
+    equal(sent.body.state, REQUEST.state, 'the state, as given: an object of named parts');
     equal(Object.keys(sent.body.questions ?? {}), ['destructive', 'area'], 'every question, by name');
     equal(sent.body.questions?.['destructive']?.type, 'noul', 'a yes/no question');
     equal(sent.body.questions?.['area']?.criteria, { tests: 'Only tests.', build: 'Only build output.', source: 'Source files.' }, "a choice's options, with what each means");
@@ -113,6 +116,22 @@ export function decisionsConformanceCases(make: (service: typeof fetch) => Decis
         check(reply.error.detail.includes(`status ${status}`), 'the detail is the answer, cut short');
       }
       equal(asked.received.length, 1, `status ${status} is not repeated by the port`);
+    }
+  });
+
+  add('Decisions: a wait the service asks for after a 429 or a 529 is handed back with the status, in whole seconds up to a minute (27.3)', async () => {
+    const waits: readonly (readonly [number, string | undefined, Option<number>])[] = [
+      [429, '7', some(7000)],
+      [529, '600', some(60_000)],
+      [429, 'Wed, 21 Oct 2015 07:28:00 GMT', none],
+      [429, undefined, none],
+      [500, '7', none],
+    ];
+    for (const [status, header, expected] of waits) {
+      const asked = subject(() => new Response(JSON.stringify({ error: { message: 'later' } }), { status, headers: { 'content-type': 'application/json', ...(header === undefined ? {} : { 'retry-after': header }) } }));
+      const reply = await asked.ask();
+      if (reply.ok || reply.error.kind !== 'Status') return fail(`status ${status}: expected a Status failure`);
+      equal(reply.error.retryAfterMs, expected, `status ${status} with retry-after ${String(header)}`);
     }
   });
 

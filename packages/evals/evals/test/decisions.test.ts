@@ -71,6 +71,19 @@ function filesHold(directory: string, value: string): string[] {
 
 const DESTRUCTIVE = 'rm -rf /workspace/lib';
 
+/** A part of the state a request carried, by its path of names (DM6: the state is an object of named parts). */
+function part(request: { readonly state: string }, ...path: readonly string[]): unknown {
+  let here: unknown = JSON.parse(request.state);
+  for (const name of path) here = typeof here === 'object' && here !== null ? (here as { readonly [name: string]: unknown })[name] : undefined;
+  return here;
+}
+
+function textPart(request: { readonly state: string }, ...path: readonly string[]): string {
+  const value = part(request, ...path);
+  if (typeof value !== 'string') throw new Error(`the state has no text at ${path.join('.')}: ${request.state}`);
+  return value;
+}
+
 test('27.2: with two decision services, each point asks the one it names, with that service\'s key and model, and each record says which answered', async () => {
   const screenHost = 'screen.test';
   const screenKey = 'sk-screen-test-5be2a7';
@@ -97,8 +110,8 @@ test('27.2: with two decision services, each point asks the one it names, with t
     // Each service was asked once, about its own point, with its own key and model.
     assert.deepEqual(gate.requests().map((request) => [request.authorization, request.model]), [[`Bearer ${KEY}`, HOSTED_DECISION_SERVICE.model]]);
     assert.deepEqual(screen.requests().map((request) => [request.authorization, request.model]), [[`Bearer ${screenKey}`, 'jev-mini-1.0.0']]);
-    assert.match(gate.requests()[0]!.state, /^tool: shell/);
-    assert.match(screen.requests()[0]!.state, /^tool: read_file/);
+    assert.equal(part(gate.requests()[0]!, 'call', 'tool'), 'shell');
+    assert.equal(part(screen.requests()[0]!, 'call', 'tool'), 'read_file');
     const events = log(opened);
     assert.deepEqual(
       decisions(events).map((record) => [record.use.kind === 'Hook' ? record.use.hook : '', record.service]),
@@ -140,8 +153,12 @@ test('DM3, DM4, DM9, E4: a gate before a shell command denies it with the config
     assert.equal(sent.length, 1);
     assert.equal(sent[0]!.authorization, `Bearer ${KEY}`);
     assert.equal(sent[0]!.model, HOSTED_DECISION_SERVICE.model);
-    assert.match(sent[0]!.state, /^tool: shell\narguments:\n/);
-    assert.ok(sent[0]!.state.includes(DESTRUCTIVE));
+    // The call, what the tool is for, and what the agent was asked to do (DM6).
+    assert.deepEqual(Object.keys(JSON.parse(sent[0]!.state) as object), ['request', 'call']);
+    assert.equal(part(sent[0]!, 'request'), 'Clean up the build output.');
+    assert.equal(part(sent[0]!, 'call', 'tool'), 'shell');
+    assert.match(textPart(sent[0]!, 'call', 'description'), /command line/);
+    assert.ok(textPart(sent[0]!, 'call', 'arguments').includes(DESTRUCTIVE));
     const question = sent[0]!.questions[0]!;
     assert.equal(question.type, 'noul', 'a yes/no question, with both meanings in words');
     assert.deepEqual(question.criteria.map(([option]) => option).sort(), ['false', 'true']);
@@ -209,8 +226,9 @@ test('DM4: a screen after a tool that brings in outside text adds its notice to 
     // Only the screened tool was asked about, and the service was shown what it returned.
     const sent = service.requests();
     assert.equal(sent.length, 1);
-    assert.match(sent[0]!.state, /^tool: read_file\noutcome: Succeeded\nresult:\n/);
-    assert.ok(sent[0]!.state.includes(page));
+    assert.equal(part(sent[0]!, 'call', 'tool'), 'read_file');
+    assert.equal(part(sent[0]!, 'result', 'outcome'), 'Succeeded');
+    assert.ok(textPart(sent[0]!, 'result', 'content').includes(page));
     // The notice follows the result in the model's next request; the result itself is unchanged.
     const notice = chosen[0]!.onYes.kind === 'AddContext' ? chosen[0]!.onYes.text : '';
     const next = JSON.stringify(scripted.requests[2]!.items);
@@ -233,7 +251,7 @@ test('DM4: a question about the user\'s message adds its notice before the agent
     assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
     const sent = service.requests();
     assert.equal(sent.length, 1);
-    assert.equal(sent[0]!.state, `user message:\n${request}`);
+    assert.deepEqual(JSON.parse(sent[0]!.state), { message: request });
     const notice = chosen[0]!.onYes.kind === 'AddContext' ? chosen[0]!.onYes.text : '';
     const first = JSON.stringify(scripted.requests[0]!.items);
     assert.ok(first.includes(request), 'the message reached the agent');
@@ -269,8 +287,8 @@ test('DM4, DM6: a question about a child\'s report is shown the report as the pa
     assert.deepEqual((await settled(opened)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
     const sent = service.requests();
     assert.equal(sent.length, 1, 'asked once, by the parent, about the one report');
-    assert.match(sent[0]!.state, /^child: main\.1\noutcome: Succeeded\nverified by: nothing\nreport:\n/);
-    assert.ok(sent[0]!.state.includes(report));
+    assert.deepEqual([part(sent[0]!, 'child'), part(sent[0]!, 'outcome'), part(sent[0]!, 'verified_by')], ['main.1', 'Succeeded', ['nothing']], 'verified by its one check, named "nothing"');
+    assert.ok(textPart(sent[0]!, 'report').includes(report));
     const notice = chosen[0]!.onYes.kind === 'AddContext' ? chosen[0]!.onYes.text : '';
     const last = scripted.requestsOf('main').at(-1)!;
     assert.ok(JSON.stringify(last.items).includes(notice), 'the notice is in the parent\'s context');
@@ -290,7 +308,7 @@ test('DM4, R6: a check before a stop sends the agent back with the reason, and t
     const state = await settled(opened);
     assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'LimitReached', bound: 'StopDenialsPerUserTurn' } });
     // The request and the answer the stop is checked against, and nothing else.
-    assert.match(service.requests()[0]!.state, /request:\nFix the failing test\.\nanswer:\nDone, attempt 1\./);
+    assert.deepEqual([part(service.requests()[0]!, 'request'), part(service.requests()[0]!, 'answer')], ['Fix the failing test.', 'Done, attempt 1.']);
     assert.ok(JSON.stringify(scripted.requests[1]!.items).includes('does not yet do what the request asked'), 'the model was told why');
     // An answer that always denies cannot keep the turn alive: three denials, and the fourth stop ends it.
     assert.equal(service.requests().length, 4);
@@ -356,7 +374,7 @@ test('DM7: a judged check the decision model settles is not put to the judge mod
   assert.deepEqual(run.records[0]!.use, { kind: 'Judge', check: 'documented' });
   assert.deepEqual(run.records[0]!.outcome, { kind: 'Decided', answer: 'Yes', yes: 0.97 });
   const state = run.sent.requests()[0]!.state;
-  assert.ok(state.includes('greet has a docstring') && state.includes(GREET), 'it was shown what the judge would have been shown');
+  assert.ok(state.includes('greet has a docstring') && state.includes(JSON.stringify(GREET).slice(1, -1)), 'it was shown what the judge would have been shown');
   const results = run.events.flatMap((event) => (event.kind === 'tool_result' ? [text(event.outcome.content.bytes)] : []));
   assert.ok(results.some((result) => result.includes('decided by the decision model, not the judge')), 'the check result says who decided');
 });

@@ -21,6 +21,7 @@ import {
   decideChoice,
   decideYesNo,
   decisionCost,
+  decisionTokenCost,
   decisionHookAnswer,
   decisionRetryable,
   decisionsReport,
@@ -36,10 +37,12 @@ import {
   renderDecisionsReport,
   sameDecisionSettings,
   some,
+  stateJson,
+  stateText,
   sumAgreement,
   yesNoThresholdsProblem,
 } from '../src/index.ts';
-import type { AgentEvent, AgreementRow, DecisionHookSpec, DecisionSettings, DecisionMode, DecisionOutcome, DecisionRecord, HookEvent, OptionProbability, YesNoThresholds } from '../src/index.ts';
+import type { AgentEvent, AgreementRow, DecisionHookSpec, DecisionPricing, DecisionUsage, DecisionSettings, DecisionMode, DecisionOutcome, DecisionRecord, HookEvent, OptionProbability, YesNoThresholds } from '../src/index.ts';
 
 function p(value: number): Probability {
   const parsed = Probability.parse(value);
@@ -69,7 +72,7 @@ const ACT_GO_ON: DecisionMode = { kind: 'Act', whenUnavailable: 'Undecided' };
 const ACT_STOP: DecisionMode = { kind: 'Act', whenUnavailable: 'Stop' };
 const DENY = { kind: 'Deny', reason: 'not this way' } as const;
 const NOTICE = { kind: 'AddContext', text: 'take care' } as const;
-const UNAVAILABLE: DecisionOutcome = { kind: 'Unavailable', failure: { kind: 'Status', status: 503, detail: 'down' }, retried: 0 };
+const UNAVAILABLE: DecisionOutcome = { kind: 'Unavailable', failure: { kind: 'Status', status: 503, detail: 'down', retryAfterMs: none }, retried: 0 };
 
 test('DM5: a probability is a number from 0 to 1; anything else is refused', () => {
   for (const value of [0, 0.5, 1]) assert.ok(Probability.parse(value).ok, String(value));
@@ -146,10 +149,11 @@ function record(outcome: DecisionOutcome, mode: DecisionMode, overrides: Partial
     mode,
     thresholds: T,
     outcome,
-    usage: { inputTokens: tokens(400), outputTokens: tokens(1) },
+    usage: { inputTokens: tokens(400), outputTokens: tokens(1), cachedInputTokens: tokens(0), cacheWriteTokens: tokens(0) },
     cost: usd(17),
     elapsedMs: 80,
     budget: 'Within',
+    askedWith: 0,
     ...overrides,
   };
 }
@@ -167,9 +171,16 @@ test('DM7: a judged check is settled by a decided answer in Act mode, and goes t
   for (const outcome of [outcomeOf(p(0.99), T), outcomeOf(p(0.01), T)]) assert.equal(judgeStep(record(outcome, SHADOW)).kind, 'AskJudge', 'shadow asks the judge too');
 });
 
-test('DM6: a state is sent whole or not at all, measured in bytes of UTF-8', () => {
-  assert.deepEqual(fitState('héllo', 6), { kind: 'Fits', state: 'héllo', bytes: 6 });
-  assert.deepEqual(fitState('héllo', 5), { kind: 'TooLarge', bytes: 6, limit: 5 });
+test('DM6: a state is sent whole or not at all, measured in bytes of its JSON, in UTF-8', () => {
+  // {"a":"héllo"} is 14 bytes: é is two.
+  assert.deepEqual(fitState({ a: 'héllo' }, 14), { kind: 'Fits', state: { a: 'héllo' }, bytes: 14 });
+  assert.deepEqual(fitState({ a: 'héllo' }, 13), { kind: 'TooLarge', bytes: 14, limit: 13 });
+});
+
+test('DM6: a state is an object of named parts; as text, for a service that reads only text, each part is a line or a block under its name', () => {
+  const state = { request: 'Fix the bug.', call: { tool: 'shell', arguments: { command: 'ls' } }, files: ['a.ts', 'b.ts'] };
+  assert.equal(stateJson(state), JSON.stringify(state));
+  assert.equal(stateText(state), ['request: Fix the bug.', 'call:', '  tool: shell', '  arguments:', '    command: ls', 'files:', '  - a.ts', '  - b.ts'].join('\n'));
 });
 
 test('DM6: a hook state is written only at the points a decision may attach to, and only from what that point needs', () => {
@@ -179,25 +190,53 @@ test('DM6: a hook state is written only at the points a decision may attach to, 
     role: 'implementer' as never,
     invocation: { tool: 'shell' as never, kind: 'Exec', program: { kind: 'Shell', command: 'rm -rf /workspace/lib' } } as never,
   } as never;
-  const state = hookDecisionState(before, { kind: 'None' });
+  assert.equal(hookDecisionState(before, { kind: 'None' }).kind, 'None', 'a call without the request it serves is not asked about');
+  const state = hookDecisionState(before, { kind: 'Request', request: 'Tidy the build output.', description: 'Runs a shell command.' });
   assert.ok(state.kind === 'Some');
-  assert.match(state.value, /^tool: shell\narguments:\n/);
-  assert.match(state.value, /rm -rf \/workspace\/lib/);
+  assert.equal(state.value['request'], 'Tidy the build output.');
+  const call = state.value['call'] as { readonly [name: string]: unknown };
+  assert.equal(call['tool'], 'shell');
+  assert.equal(call['description'], 'Runs a shell command.');
+  assert.match(JSON.stringify(call['arguments']), /rm -rf \/workspace\/lib/);
   const stop = { point: 'BeforeStop', agent: 'main', role: 'implementer', reason: 'Completed', filesChanged: 0, acceptance: [] } as never as HookEvent;
   assert.equal(hookDecisionState(stop, { kind: 'None' }).kind, 'None', 'a stop without the request and the answer is not asked about');
   const stopState = hookDecisionState(stop, { kind: 'Stop', request: 'Fix the bug.', answer: 'Done.' });
-  assert.ok(stopState.kind === 'Some' && stopState.value.includes('request:\nFix the bug.\nanswer:\nDone.'));
+  assert.ok(stopState.kind === 'Some');
+  assert.equal(stopState.value['request'], 'Fix the bug.');
+  assert.equal(stopState.value['answer'], 'Done.');
 });
 
+function used(input: number, output: number, cached = 0, written = 0): DecisionUsage {
+  return { inputTokens: tokens(input), outputTokens: tokens(output), cachedInputTokens: tokens(cached), cacheWriteTokens: tokens(written) };
+}
+
+function priced(input: number, output: number, perAnswer: number, cache: { readonly cached?: number; readonly written?: number } = {}): DecisionPricing {
+  return {
+    inputPerMillion: usd(input),
+    cachedInputPerMillion: cache.cached === undefined ? none : some(usd(cache.cached)),
+    cacheWritePerMillion: cache.written === undefined ? none : some(usd(cache.written)),
+    outputPerMillion: usd(output),
+    perAnswer: usd(perAnswer),
+  };
+}
+
 test('DM9: a decision costs its tokens at the configured price; only 429 and 529 are tried again', () => {
-  assert.equal(decisionCost({ inputTokens: tokens(1_000_000), outputTokens: tokens(5) }, { inputPerMillion: usd(42_000), outputPerMillion: usd(0), perAnswer: usd(0) }), 42_000);
-  assert.equal(decisionCost({ inputTokens: tokens(0), outputTokens: tokens(0) }, { inputPerMillion: usd(0), outputPerMillion: usd(0), perAnswer: usd(1_000) }), 1_000, 'a service priced per answer costs that much an answer');
-  assert.equal(decisionCost({ inputTokens: tokens(1), outputTokens: tokens(0) }, { inputPerMillion: usd(42_000), outputPerMillion: usd(0), perAnswer: usd(0) }), 1, 'rounded up, never to nothing');
-  assert.ok(decisionRetryable({ kind: 'Status', status: 429, detail: '' }));
-  assert.ok(decisionRetryable({ kind: 'Status', status: 529, detail: '' }));
-  for (const failure of [{ kind: 'Status', status: 401, detail: '' }, { kind: 'Status', status: 422, detail: '' }, { kind: 'TimedOut' }, { kind: 'Malformed', detail: '' }] as const) {
+  assert.equal(decisionCost(used(1_000_000, 5), priced(42_000, 0, 0)), 42_000);
+  assert.equal(decisionCost(used(0, 0), priced(0, 0, 1_000)), 1_000, 'a service priced per answer costs that much an answer');
+  assert.equal(decisionCost(used(1, 0), priced(42_000, 0, 0)), 1, 'rounded up, never to nothing');
+  assert.ok(decisionRetryable({ kind: 'Status', status: 429, detail: '', retryAfterMs: none }));
+  assert.ok(decisionRetryable({ kind: 'Status', status: 529, detail: '', retryAfterMs: some(2000) }));
+  for (const failure of [{ kind: 'Status', status: 401, detail: '', retryAfterMs: none }, { kind: 'Status', status: 422, detail: '', retryAfterMs: none }, { kind: 'TimedOut' }, { kind: 'Malformed', detail: '' }] as const) {
     assert.equal(decisionRetryable(failure), false, JSON.stringify(failure));
   }
+});
+
+test('DM9: tokens read from or written to the service\'s cache cost their own rates, and the input rate when none is configured', () => {
+  // A million in: 600k read from the cache, 100k written to it, 300k neither.
+  const usage = used(1_000_000, 0, 600_000, 100_000);
+  assert.equal(decisionTokenCost(usage, priced(100_000, 0, 0, { cached: 10_000, written: 125_000 })), 30_000 + 6_000 + 12_500);
+  assert.equal(decisionTokenCost(usage, priced(100_000, 0, 0)), 100_000, 'no cache price: every input token at the input rate');
+  assert.equal(decisionCost(usage, priced(100_000, 0, 7, { cached: 10_000, written: 125_000 })), 48_500 + 7, 'the price of an answer on top');
 });
 
 function event(seq: number, body: AgentEvent extends infer E ? (E extends { readonly seq: unknown } ? Omit<E, 'seq' | 'at'> : never) : never): AgentEvent {

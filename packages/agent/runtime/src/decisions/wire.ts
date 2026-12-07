@@ -4,7 +4,8 @@
 // shapes are written from the service's documentation; no client library is
 // involved.
 
-import { err, ok } from '@fwa/core';
+import { err, ok, stateJson } from '@fwa/core';
+import type { DecisionState, StateValue } from '@fwa/core';
 import { fields, integer, number, oneOf, parseError, string } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { among, isStructure } from '../improve/codecs.ts';
@@ -31,6 +32,21 @@ export function entries<T>(item: Codec<T>): Codec<Entries<T>> {
 
 // --- what is sent ------------------------------------------------------------------------
 
+function isStateValue(input: unknown, depth: number): input is StateValue {
+  if (depth > 64) return false;
+  if (typeof input === 'string' || typeof input === 'boolean') return true;
+  if (typeof input === 'number') return Number.isFinite(input);
+  if (Array.isArray(input)) return input.every((item) => isStateValue(item, depth + 1));
+  return isStructure(input) && Object.values(input).every((item) => isStateValue(item, depth + 1));
+}
+
+/** A state of named parts (27.2), sent as the JSON object it is. Read back where a stand-in reads what was sent. */
+export const decisionState: Codec<DecisionState> = {
+  shape: { kind: 'Unknown' },
+  read: (input, path) => (isStructure(input) && isStateValue(input, 0) ? ok(input as DecisionState) : err(parseError(path, 'a state of named parts', input))),
+  encode: (value) => stateJson(value),
+};
+
 export interface WireQuestion {
   /** `noul` is the service's name for a yes/no question; its criteria are named `true` and `false`. */
   readonly type: 'noul' | 'choice';
@@ -41,13 +57,14 @@ export interface WireQuestion {
 
 export interface WireRequest {
   readonly model: string;
-  readonly state: string;
+  /** System One reads structure: the state goes as the object it is, and a question names the part it is about. */
+  readonly state: DecisionState;
   readonly questions: Entries<WireQuestion>;
 }
 
 const wireQuestion: Codec<WireQuestion> = fields<WireQuestion>({ type: oneOf(['noul', 'choice']), instructions: string, criteria: entries(string) });
 
-export const wireRequest: Codec<WireRequest> = fields<WireRequest>({ model: string, state: string, questions: entries(wireQuestion) });
+export const wireRequest: Codec<WireRequest> = fields<WireRequest>({ model: string, state: decisionState, questions: entries(wireQuestion) });
 
 // --- what comes back ---------------------------------------------------------------------
 

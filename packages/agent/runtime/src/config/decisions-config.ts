@@ -21,7 +21,7 @@ import type {
   RoleName,
   YesNoThresholds,
 } from '@fwa/core';
-import { fields, list, nonEmptyList, oneOf, string, tagged, wire, withDefault } from '@fwa/codec';
+import { fields, list, nonEmptyList, oneOf, optional, string, tagged, wire, withDefault } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { Config } from './config.ts';
 import { commandTimeout } from './hooks-config.ts';
@@ -134,7 +134,17 @@ export function decisionEndpoint(service: DecisionService): { readonly host: Hos
   return { host: service.baseUrl.host, path: `${base}${decisionApiPath(service.api, service.model)}` };
 }
 
-const pricing: Codec<DecisionPricing> = fields<DecisionPricing>({ inputPerMillion: wire.microUsd, outputPerMillion: wire.microUsd, perAnswer: wire.microUsd });
+const pricing: Codec<DecisionPricing> = fields<DecisionPricing>({
+  inputPerMillion: wire.microUsd,
+  outputPerMillion: wire.microUsd,
+  // Not stated: the tokens a service reads from its cache, or writes to it, are priced as any other input.
+  cachedInputPerMillion: optional(wire.microUsd),
+  cacheWritePerMillion: optional(wire.microUsd),
+  perAnswer: wire.microUsd,
+});
+
+/** A name a vendor moves to each new release: the answer names the version that answered, and a threshold fitted on one version is not fitted on the next (DM2). */
+const MODEL_ALIAS = /-(latest|preview)$/;
 
 export function decisionsCodec(httpsUrl: Codec<HttpsUrl>): Codec<DecisionsConfig> {
   const service = fields<DecisionService>({
@@ -227,6 +237,7 @@ function checkServiceSettings(config: Config, service: DecisionService): readonl
   const problems: string[] = [];
   const at = `decisions service "${service.name}"`;
   if (service.model.trim() === '') problems.push(`${at}: model is empty`);
+  else if (MODEL_ALIAS.test(service.model)) problems.push(`${at}: model "${service.model}" is an alias, which moves to each new release; name the version, as the service's model list gives it (DM2)`);
   // The model is part of the address: it may only name a model, never another path.
   else if (service.api === 'ZeroShotClassification' && !MODEL_PATH.test(service.model)) problems.push(`${at}: model "${service.model}" is not a model name that can be part of the address (an owner and a name, of letters, digits, ".", "_" and "-")`);
   if (service.baseUrl.query !== '') problems.push(`${at}: baseUrl may not have a query`);

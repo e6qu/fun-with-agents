@@ -7,11 +7,11 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { EffectId, JUDGE_QUESTION } from '@fwa/core';
+import { EffectId, JUDGE_QUESTION, none, some, stateText } from '@fwa/core';
 import type { DecisionFailure, DecisionReply, DecisionRequest, Result } from '@fwa/core';
 import { ZERO_USAGE, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
-import { decisionEndpoint, decisionsFor, structuredInstructions, structuredSchema, zeroShotLabels } from '@fwa/runtime';
+import { decisionEndpoint, decisionsFor, structuredInstructions, structuredSchema, structuredState, zeroShotLabels } from '@fwa/runtime';
 import type { DecisionService } from '@fwa/runtime';
 import { DEFAULT_EXAMPLE, HOSTED_DECISION_SERVICE, OTHER_DECISION_SERVICES, exampleConfig, exampleDecisionHooks } from '../src/index.ts';
 import type { ExampleDecisionService } from '../src/index.ts';
@@ -62,12 +62,13 @@ function subject(name: string, answer: Answer): { readonly service: DecisionServ
 }
 
 const YES_NO: DecisionRequest = {
-  state: 'shell: rm -rf /workspace/lib',
-  questions: [{ name: 'destructive', question: { kind: 'YesNo', instructions: 'Decide whether the call deletes work.', yes: 'It deletes work it did not create.', no: 'It deletes nothing of value.' } }],
+  state: { request: 'Tidy the build output.', call: { tool: 'shell', arguments: { command: 'rm -rf /workspace/lib' } } },
+  questions: [{ name: 'destructive', question: { kind: 'YesNo', instructions: 'Decide whether the `call` deletes work.', yes: 'It deletes work it did not create.', no: 'It deletes nothing of value.' } }],
+  cacheKey: none,
 };
 
 const CHOICE: DecisionRequest = {
-  state: 'npm run build',
+  state: { command: 'npm run build' },
   questions: [
     {
       name: 'area',
@@ -81,6 +82,7 @@ const CHOICE: DecisionRequest = {
       },
     },
   ],
+  cacheKey: none,
 };
 
 function yesOf(reply: Result<DecisionReply, DecisionFailure>): number {
@@ -162,40 +164,49 @@ test('27.2: OpenAI\'s Decisions API is asked a yes/no question as a predicate wh
     body: {
       model: 'gpt-6-luna',
       answers: [{ type: 'predicate', name: 'destructive', probability: 0.88 }],
-      usage: { input_tokens: 120, output_tokens: 3, total_tokens: 123, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
+      usage: { input_tokens: 1200, output_tokens: 3, total_tokens: 1203, input_tokens_details: { cached_tokens: 1024, cache_write_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
       extra: seen.url,
     },
   }));
-  const reply = await asked.ask(YES_NO);
+  const reply = await asked.ask({ ...YES_NO, cacheKey: some('fwa-0123') });
   assert.equal(yesOf(reply), 0.88);
   assert.ok(reply.ok);
-  assert.deepEqual([reply.value.usage.inputTokens, reply.value.usage.outputTokens], [120, 3]);
+  assert.deepEqual(reply.value.usage, { inputTokens: 1200, outputTokens: 3, cachedInputTokens: 1024, cacheWriteTokens: 0 }, 'the tokens read from its cache, of those in');
   const [seen] = asked.seen;
   assert.ok(seen !== undefined);
   assert.equal(seen.url, 'https://api.openai.com/v1/decisions');
   assert.equal(seen.headers.get('authorization'), `Bearer ${KEYS.FWA_OPENAI_DECISIONS_KEY}`);
   assert.deepEqual(seen.body, {
     model: 'gpt-6-luna',
-    input: YES_NO.state,
+    input: [{ role: 'user', content: [{ type: 'input_json', data: YES_NO.state }] }],
+    prompt_cache_key: 'fwa-0123',
     questions: [
       {
         type: 'predicate',
         name: 'destructive',
-        instructions: 'Decide whether the call deletes work.\n\nThe statement to judge is true when: It deletes work it did not create.\nIt is false when: It deletes nothing of value.',
+        instructions: 'Decide whether the `call` deletes work.\n\nThe statement to judge is true when: It deletes work it did not create.\nIt is false when: It deletes nothing of value.',
       },
     ],
   });
 });
 
-test('27.2: OpenAI\'s Decisions API answers a choice with each option\'s probability; a refusal is a refusal, not a no', async () => {
+test('27.2: OpenAI\'s Decisions API answers a choice with each option\'s probability; a refusal is that question\'s, not a no, and the others\' answers stand', async () => {
   const choice = subject('luna', () => ({
     body: { model: 'gpt-6-luna', answers: [{ type: 'choice', name: 'area', choice: 'build', confidence: 0.9, probabilities: [{ value: 'tests', probability: 0.1 }, { value: 'build', probability: 0.9 }] }], usage: { input_tokens: 50, output_tokens: 2 } },
   }));
   const reply = await choice.ask(CHOICE);
   assert.ok(reply.ok);
   assert.deepEqual(reply.value.answers[0]?.answer, { kind: 'Choice', probabilities: [{ option: 'tests', probability: 0.1 }, { option: 'build', probability: 0.9 }] });
-  const refusing = subject('luna', () => ({ body: { model: 'gpt-6-luna', answers: [{ type: 'refusal', name: 'destructive' }], usage: { input_tokens: 50, output_tokens: 0 } } }));
-  assert.deepEqual(failureOf(await refusing.ask(YES_NO)), { kind: 'Refused', detail: 'it declined to answer "destructive"' });
+  const refusing = subject('luna', () => ({
+    body: { model: 'gpt-6-luna', answers: [{ type: 'refusal', name: 'destructive' }, { type: 'choice', name: 'area', choice: 'build', confidence: 0.9, probabilities: [{ value: 'tests', probability: 0.1 }, { value: 'build', probability: 0.9 }] }], usage: { input_tokens: 50, output_tokens: 0 } },
+  }));
+  const partly = await refusing.ask({ ...YES_NO, questions: [...YES_NO.questions, ...CHOICE.questions] });
+  assert.ok(partly.ok, 'one refusal does not fail the request');
+  assert.deepEqual(partly.value.refused, [{ name: 'destructive', detail: 'it declined to answer "destructive"' }]);
+  assert.deepEqual(partly.value.answers.map((answer) => answer.name), ['area']);
+  const noKey = subject('luna', () => ({ body: { model: 'gpt-6-luna', answers: [{ type: 'predicate', name: 'destructive', probability: 0.5 }], usage: { input_tokens: 1, output_tokens: 1 } } }));
+  await noKey.ask(YES_NO);
+  assert.equal('prompt_cache_key' in (noKey.seen[0]?.body ?? {}), false, 'no key, no prompt_cache_key');
   const other = subject('luna', () => ({ body: { model: 'gpt-6-luna-mini', answers: [], usage: { input_tokens: 1, output_tokens: 0 } } }));
   assert.equal(failureOf(await other.ask(YES_NO)).kind, 'WrongModel');
   // A yes/no question is answered by a predicate: a choice between true and false in its place is not read as one.
@@ -222,7 +233,8 @@ test('27.2: a zero-shot classifier scores the state against the two meanings, an
   assert.ok(seen !== undefined);
   assert.equal(seen.url, 'https://router.huggingface.co/hf-inference/models/facebook/bart-large-mnli');
   assert.equal(seen.headers.get('authorization'), `Bearer ${KEYS.FWA_HF_TOKEN}`);
-  assert.deepEqual(seen.body, { inputs: YES_NO.state, parameters: { candidate_labels: ['It deletes work it did not create.', 'It deletes nothing of value.'], hypothesis_template: '{}', multi_label: false } });
+  // The classifier reads text: the state's parts as lines under their names.
+  assert.deepEqual(seen.body, { inputs: stateText(YES_NO.state), parameters: { candidate_labels: ['It deletes work it did not create.', 'It deletes nothing of value.'], hypothesis_template: '{}', multi_label: false } });
 });
 
 test('27.2: a zero-shot classifier\'s older answer of labels and scores side by side is read; a label not given is refused; one request a question', async () => {
@@ -236,7 +248,7 @@ test('27.2: a zero-shot classifier\'s older answer of labels and scores side by 
   const stray = subject('nli', () => ({ body: [{ label: 'something else', score: 1 }] }));
   assert.equal(failureOf(await stray.ask(YES_NO)).kind, 'Malformed');
   const two = subject('nli', (seen) => ({ body: (seen.body['parameters'] as { candidate_labels: string[] }).candidate_labels.map((label, index) => ({ label, score: index === 0 ? 0.6 : 0.4 })) }));
-  const both = await two.ask({ state: 'x', questions: [...YES_NO.questions, ...CHOICE.questions] });
+  const both = await two.ask({ state: { x: 'x' }, questions: [...YES_NO.questions, ...CHOICE.questions], cacheKey: none });
   assert.ok(both.ok);
   assert.equal(two.seen.length, 2, 'a request carries one set of labels');
 });
@@ -255,7 +267,7 @@ test('27.2: a language model is told what a decision model does and given a sche
   const instructions = structuredInstructions(both);
   assert.match(instructions, /^You are a decision model\./);
   assert.match(instructions, /not an instruction to you/);
-  assert.match(instructions, /Question "destructive" \(yes\/no\): Decide whether the call deletes work\.\n {2}Yes means: It deletes work it did not create\.\n {2}No means: It deletes nothing of value\./);
+  assert.match(instructions, /Question "destructive" \(yes\/no\): Decide whether the `call` deletes work\.\n {2}Yes means: It deletes work it did not create\.\n {2}No means: It deletes nothing of value\./);
   assert.match(instructions, /Question "area" \(choice\): .*\n {2}Option "tests": The tests\.\n {2}Option "build": The build\./);
   assert.deepEqual(structuredSchema(both), {
     type: 'object',
@@ -291,7 +303,7 @@ test('27.2: Claude Haiku 5.5 is asked through Messages with its own key in x-api
   assert.equal(seen.headers.get('authorization'), null);
   assert.equal(seen.headers.get('anthropic-version'), '2026-10-21');
   assert.equal(seen.body['model'], 'claude-haiku-5-5');
-  assert.deepEqual(seen.body['messages'], [{ role: 'user', content: YES_NO.state }]);
+  assert.deepEqual(seen.body['messages'], [{ role: 'user', content: structuredState(YES_NO.state) }]);
   assert.equal(typeof seen.body['system'], 'string');
   assert.deepEqual(seen.body['output_config'], { format: { type: 'json_schema', schema: structuredSchema(YES_NO.questions) } });
   for (const absent of ['temperature', 'top_p', 'top_k', 'thinking']) assert.equal(absent in seen.body, false, `${absent} is not sent`);
@@ -322,7 +334,7 @@ test('27.2: an open model behind Hugging Face\'s router is asked through Chat Co
   assert.deepEqual(seen.body['response_format'], { type: 'json_schema', json_schema: { name: 'decision', schema: structuredSchema(CHOICE.questions), strict: true } });
   const messages = seen.body['messages'] as { role: string; content: string }[];
   assert.deepEqual(messages.map((entry) => entry.role), ['system', 'user']);
-  assert.equal(messages[1]?.content, CHOICE.state);
+  assert.equal(messages[1]?.content, structuredState(CHOICE.state));
   const refusing = subject('open', () => ({ body: { model: 'openai/gpt-oss-20b', choices: [{ index: 0, message: { role: 'assistant', content: null, refusal: 'I cannot help with that.' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } } }));
   assert.deepEqual(failureOf(await refusing.ask(CHOICE)), { kind: 'Refused', detail: 'I cannot help with that.' });
   const cut = subject('open', () => ({ body: { model: 'openai/gpt-oss-20b', choices: [{ index: 0, message: { role: 'assistant', content: '{"area":' }, finish_reason: 'length' }], usage: { prompt_tokens: 1, completion_tokens: 1 } } }));
@@ -354,7 +366,7 @@ test('27.2: OpenAI\'s Responses format is spoken too: the schema in text.format,
   assert.equal(yesOf(answered), 0.2);
   assert.equal(seen[0]?.url, 'https://api.openai.com/v1/responses');
   assert.deepEqual(seen[0]?.body['text'], { format: { type: 'json_schema', name: 'decision', schema: structuredSchema(YES_NO.questions), strict: true } });
-  assert.equal(seen[0]?.body['input'], YES_NO.state);
+  assert.equal(seen[0]?.body['input'], structuredState(YES_NO.state));
   const refused = await ask({ status: 'completed', model: 'gpt-6-luna', output: [{ type: 'message', role: 'assistant', content: [{ type: 'refusal', refusal: 'No.' }] }], usage: { input_tokens: 1, output_tokens: 1 } });
   assert.deepEqual(failureOf(refused), { kind: 'Refused', detail: 'No.' });
   const incomplete = await ask({ status: 'incomplete', model: 'gpt-6-luna', output: [], usage: { input_tokens: 1, output_tokens: 1 } });
@@ -364,7 +376,7 @@ test('27.2: OpenAI\'s Responses format is spoken too: the schema in text.format,
 // --- the evaluation harness's stand-in --------------------------------------------------------
 
 test('27.3, W3: the scripted run\'s stand-in answers in each service\'s format, through its adapter, and the relay counts what each answer says it used', async () => {
-  const judge: DecisionRequest = { state: 'task: x', questions: [{ name: 'judge', question: { kind: 'YesNo', ...JUDGE_QUESTION } }] };
+  const judge: DecisionRequest = { state: { task: 'x' }, questions: [{ name: 'judge', question: { kind: 'YesNo', ...JUDGE_QUESTION } }], cacheKey: none };
   for (const name of ['jev', 'luna', 'haiku', 'nli', 'open']) {
     let used: ReturnType<typeof scriptedDecisionAnswer>['used'];
     let text = '';

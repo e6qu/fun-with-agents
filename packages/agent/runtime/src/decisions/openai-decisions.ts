@@ -8,21 +8,28 @@
 // predicate's are not, which matters to a question decided by thresholds
 // (27.2). A choice question is a `choice`. Only the probabilities are read:
 // a choice answer's `choice` and `confidence` are not (27.3). A question the
-// model declines is a refusal, and the request fails with it: a refusal is
-// not a no.
+// model declines is a refusal of that question alone: the others' answers
+// stand, and a refusal is not a no.
+//
+// The state goes as the structure it is, an `input_json` part of a user
+// message, so that its parts are data and a question can name the one it is
+// about. The service caches requests that begin alike; `prompt_cache_key`
+// keeps a session's requests together, and the tokens read from the cache
+// and written to it are priced at their own rates.
 //
 // No vendor library is used (D48): it would open its own connection where the
 // egress proxy must be the only way out.
 
 import { err, ok } from '@fwa/core';
-import type { DecisionFailure, DecisionQuestion, DecisionReply, NamedQuestion, Result } from '@fwa/core';
-import { boolean, fields, integer, list, number, oneOf, parseError, string } from '@fwa/codec';
+import type { DecisionFailure, DecisionQuestion, DecisionReply, DecisionState, NamedQuestion, NamedRefusal, Option, Result } from '@fwa/core';
+import { boolean, fields, integer, list, number, oneOf, optional, parseError, string } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { EgressProxy } from '@fwa/egress';
 import type { Decisions } from '@fwa/ports';
 import type { DecisionService } from '../config/decisions-config.ts';
 import { among, isStructure } from '../improve/codecs.ts';
-import { answersTo, checkNames, exchange, malformed, parsed, sameModel, usageOf } from './exchange.ts';
+import { answersTo, checkNames, exchange, malformed, parsed, replyOf, sameModel, usageOf } from './exchange.ts';
+import { decisionState } from './wire.ts';
 import type { WireAnswer } from './wire.ts';
 
 // --- what is sent ------------------------------------------------------------------------
@@ -67,13 +74,40 @@ const openAIQuestion: Codec<OpenAIQuestion> = {
   encode: (value) => (value.type === 'predicate' ? predicateQuestion.encode(value) : choiceQuestion.encode(value)),
 };
 
-export interface OpenAIDecisionRequest {
-  readonly model: string;
-  readonly input: string;
-  readonly questions: readonly OpenAIQuestion[];
+/** The state, as structured data: the one part of the one user message the request holds. */
+interface OpenAIStatePart {
+  readonly type: 'input_json';
+  readonly data: DecisionState;
 }
 
-export const openAIDecisionRequest: Codec<OpenAIDecisionRequest> = fields<OpenAIDecisionRequest>({ model: string, input: string, questions: list(openAIQuestion) });
+interface OpenAIInputMessage {
+  readonly role: 'user';
+  readonly content: readonly OpenAIStatePart[];
+}
+
+const openAIInputMessage = fields<OpenAIInputMessage>({ role: oneOf(['user']), content: list(fields<OpenAIStatePart>({ type: oneOf(['input_json']), data: decisionState })) });
+
+export interface OpenAIDecisionRequest {
+  readonly model: string;
+  readonly input: readonly OpenAIInputMessage[];
+  readonly questions: readonly OpenAIQuestion[];
+  readonly prompt_cache_key: Option<string>;
+}
+
+export const openAIDecisionRequest: Codec<OpenAIDecisionRequest> = fields<OpenAIDecisionRequest>({
+  model: string,
+  input: list(openAIInputMessage),
+  questions: list(openAIQuestion),
+  prompt_cache_key: optional(string),
+});
+
+/** The input of a request: the state as one `input_json` part. */
+export function openAIInput(state: DecisionState): readonly OpenAIInputMessage[] {
+  return [{ role: 'user', content: [{ type: 'input_json', data: state }] }];
+}
+
+/** The service takes a cache key of at most 64 characters. */
+const CACHE_KEY_CHARACTERS = 64;
 
 /**
  * A yes/no question's instructions as a predicate: a predicate has no choices
@@ -133,17 +167,41 @@ const openAIAnswer: Codec<OpenAIAnswer> = {
   },
 };
 
+/** Of the input tokens, those read from the cache and those written to it; both are counted in `input_tokens`. */
+interface OpenAIInputDetails {
+  readonly cached_tokens: Option<number>;
+  readonly cache_write_tokens: Option<number>;
+}
+
+export interface OpenAIDecisionUsage {
+  readonly input_tokens: number;
+  readonly output_tokens: number;
+  readonly input_tokens_details: Option<OpenAIInputDetails>;
+}
+
 export interface OpenAIDecisionResponse {
   readonly model: string;
   readonly answers: readonly OpenAIAnswer[];
-  readonly usage: { readonly input_tokens: number; readonly output_tokens: number };
+  readonly usage: OpenAIDecisionUsage;
 }
 
 export const openAIDecisionResponse: Codec<OpenAIDecisionResponse> = among<OpenAIDecisionResponse>({
   model: string,
   answers: list(openAIAnswer),
-  usage: among<{ readonly input_tokens: number; readonly output_tokens: number }>({ input_tokens: integer, output_tokens: integer }),
+  usage: among<OpenAIDecisionUsage>({
+    input_tokens: integer,
+    output_tokens: integer,
+    input_tokens_details: optional(among<OpenAIInputDetails>({ cached_tokens: optional(integer), cache_write_tokens: optional(integer) })),
+  }),
 });
+
+/** The tokens read from the cache and written to it, as the usage reports them: none where it says nothing. */
+export function openAICache(usage: OpenAIDecisionUsage): { readonly cached: number; readonly written: number } {
+  const details = usage.input_tokens_details;
+  if (details.kind === 'None') return { cached: 0, written: 0 };
+  const count = (value: Option<number>): number => (value.kind === 'Some' ? value.value : 0);
+  return { cached: count(details.value.cached_tokens), written: count(details.value.cache_write_tokens) };
+}
 
 /**
  * One answer, as the answer to the question it names: a yes/no question is
@@ -173,15 +231,16 @@ export function openAIDecisions(egress: EgressProxy, service: DecisionService): 
   return {
     ask: async (request, context): Promise<Result<DecisionReply, DecisionFailure>> => {
       checkNames(request);
-      const body = openAIDecisionRequest.encode({ model: service.model, input: request.state, questions: request.questions.map(toOpenAI) });
+      const cacheKey = request.cacheKey.kind === 'Some' ? { kind: 'Some' as const, value: request.cacheKey.value.slice(0, CACHE_KEY_CHARACTERS) } : request.cacheKey;
+      const body = openAIDecisionRequest.encode({ model: service.model, input: openAIInput(request.state), questions: request.questions.map(toOpenAI), prompt_cache_key: cacheKey });
       const text = await exchange(egress, service, context, [], body);
       if (!text.ok) return text;
       const answer = parsed(openAIDecisionResponse, text.value);
       if (!answer.ok) return answer;
       const model = sameModel(service, answer.value.model);
       if (!model.ok) return model;
-      const refused = answer.value.answers.filter((given) => given.kind === 'Refusal').map((given) => `"${given.name}"`);
-      if (refused.length > 0) return err({ kind: 'Refused', detail: `it declined to answer ${refused.join(', ')}` });
+      // A question declined is that question's refusal; the others' answers stand (27.2).
+      const refused: NamedRefusal[] = answer.value.answers.filter((given) => given.kind === 'Refusal').map((given) => ({ name: given.name, detail: `it declined to answer ${JSON.stringify(given.name)}` }));
       const given: (readonly [string, WireAnswer])[] = [];
       for (const one of answer.value.answers) {
         if (one.kind === 'Refusal') continue;
@@ -189,10 +248,10 @@ export function openAIDecisions(egress: EgressProxy, service: DecisionService): 
         if (!converted.ok) return converted;
         given.push([one.name, converted.value]);
       }
-      const answers = answersTo(request.questions, given);
+      const answers = answersTo(request.questions, given, refused);
       if (!answers.ok) return answers;
-      const usage = usageOf(answer.value.usage.input_tokens, answer.value.usage.output_tokens);
-      return usage.ok ? ok({ answers: answers.value, usage: usage.value }) : usage;
+      const usage = usageOf(answer.value.usage.input_tokens, answer.value.usage.output_tokens, openAICache(answer.value.usage));
+      return usage.ok ? ok(replyOf(answers.value, usage.value)) : usage;
     },
   };
 }

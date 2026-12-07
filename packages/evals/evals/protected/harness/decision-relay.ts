@@ -7,7 +7,7 @@
 import { JUDGE_QUESTION, TokenCount } from '@fwa/core';
 import type { DecisionUsage } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import { anthropicReply, chatReply, decisionEndpoint, openAIDecisionRequest, openAIDecisionResponse, predicateInstructions, responsesReply, wireRequest, wireResponse, zeroShotRequest } from '@fwa/runtime';
+import { anthropicReply, chatReply, decisionEndpoint, openAICache, openAIDecisionRequest, openAIDecisionResponse, predicateInstructions, responsesReply, wireRequest, wireResponse, zeroShotRequest } from '@fwa/runtime';
 import type { DecisionService, DecisionsConfig } from '@fwa/runtime';
 
 function tokens(value: number): TokenCount {
@@ -32,9 +32,16 @@ export function decisionServiceAt(decisions: DecisionsConfig, method: string, ta
   });
 }
 
-function counted(input: number, output: number): DecisionUsage | undefined {
-  if (!Number.isSafeInteger(input) || !Number.isSafeInteger(output) || input < 0 || output < 0) return undefined;
-  return { inputTokens: tokens(input), outputTokens: tokens(output) };
+/** Tokens in and out; `cached` and `written`, where the service reports them, are part of `input`. */
+function counted(input: number, output: number, cached = 0, written = 0): DecisionUsage | undefined {
+  const counts = [input, output, cached, written];
+  if (!counts.every((count) => Number.isSafeInteger(count) && count >= 0) || cached + written > input) return undefined;
+  return { inputTokens: tokens(input), outputTokens: tokens(output), cachedInputTokens: tokens(cached), cacheWriteTokens: tokens(written) };
+}
+
+/** What a scripted answer used: nothing read from a cache, nothing written to one. */
+function used(input: number, output: number): DecisionUsage {
+  return { inputTokens: tokens(input), outputTokens: tokens(output), cachedInputTokens: tokens(0), cacheWriteTokens: tokens(0) };
 }
 
 /**
@@ -50,7 +57,9 @@ export function decisionUsageIn(service: DecisionService, text: string): Decisio
     }
     case 'OpenAIDecisions': {
       const parsed = parseJson(openAIDecisionResponse, text);
-      return parsed.ok ? counted(parsed.value.usage.input_tokens, parsed.value.usage.output_tokens) : undefined;
+      if (!parsed.ok) return undefined;
+      const cache = openAICache(parsed.value.usage);
+      return counted(parsed.value.usage.input_tokens, parsed.value.usage.output_tokens, cache.cached, cache.written);
     }
     case 'ZeroShotClassification':
       return counted(0, 0);
@@ -58,7 +67,7 @@ export function decisionUsageIn(service: DecisionService, text: string): Decisio
     case 'OpenAIResponses':
     case 'ChatCompletions': {
       const parsed = parseJson(service.api === 'AnthropicMessages' ? anthropicReply : service.api === 'OpenAIResponses' ? responsesReply : chatReply, text);
-      return parsed.ok ? counted(parsed.value.inputTokens, parsed.value.outputTokens) : undefined;
+      return parsed.ok ? counted(parsed.value.inputTokens, parsed.value.outputTokens, parsed.value.cachedTokens) : undefined;
     }
   }
 }
@@ -71,7 +80,7 @@ export function decisionUsageIn(service: DecisionService, text: string): Decisio
 export function decisionBound(sent: Uint8Array): DecisionUsage {
   const request = parseJson(wireRequest, new TextDecoder().decode(sent));
   const questions = request.ok ? request.value.questions.length : 1;
-  return { inputTokens: tokens(sent.length), outputTokens: tokens(64 * Math.max(1, questions)) };
+  return used(sent.length, 64 * Math.max(1, questions));
 }
 
 /** The "yes" a scripted run's stand-in gives: a judged check passes, as a scripted judge passes it; any other question is a "no". */
@@ -133,14 +142,14 @@ function structuredAnswer(service: DecisionService, sent: Uint8Array): Answered 
   }
   const written = JSON.stringify(answer);
   const usage = scriptedUsage(sent, Object.keys(answer).length);
-  const used = { inputTokens: tokens(usage.input), outputTokens: tokens(usage.output) };
+  const spent = used(usage.input, usage.output);
   if (api === 'AnthropicMessages') {
-    return { status: 200, body: JSON.stringify({ type: 'message', role: 'assistant', model: service.model, content: [{ type: 'text', text: written }], stop_reason: 'end_turn', usage: { input_tokens: usage.input, output_tokens: usage.output } }), used };
+    return { status: 200, body: JSON.stringify({ type: 'message', role: 'assistant', model: service.model, content: [{ type: 'text', text: written }], stop_reason: 'end_turn', usage: { input_tokens: usage.input, output_tokens: usage.output } }), used: spent };
   }
   if (api === 'OpenAIResponses') {
-    return { status: 200, body: JSON.stringify({ object: 'response', status: 'completed', model: service.model, output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: written }] }], usage: { input_tokens: usage.input, output_tokens: usage.output } }), used };
+    return { status: 200, body: JSON.stringify({ object: 'response', status: 'completed', model: service.model, output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: written }] }], usage: { input_tokens: usage.input, output_tokens: usage.output } }), used: spent };
   }
-  return { status: 200, body: JSON.stringify({ object: 'chat.completion', model: service.model, choices: [{ index: 0, message: { role: 'assistant', content: written }, finish_reason: 'stop' }], usage: { prompt_tokens: usage.input, completion_tokens: usage.output } }), used };
+  return { status: 200, body: JSON.stringify({ object: 'chat.completion', model: service.model, choices: [{ index: 0, message: { role: 'assistant', content: written }, finish_reason: 'stop' }], usage: { prompt_tokens: usage.input, completion_tokens: usage.output } }), used: spent };
 }
 
 /**
@@ -167,7 +176,7 @@ export function scriptedDecisionAnswer(service: DecisionService, sent: Uint8Arra
       return {
         status: 200,
         body: `{"model":${JSON.stringify(service.model)},"answers":{${answers.join(',')}},"usage":{"input_tokens":${usage.input},"output_tokens":${usage.output}}}`,
-        used: { inputTokens: tokens(usage.input), outputTokens: tokens(usage.output) },
+        used: used(usage.input, usage.output),
       };
     }
     case 'OpenAIDecisions': {
@@ -183,7 +192,7 @@ export function scriptedDecisionAnswer(service: DecisionService, sent: Uint8Arra
       return {
         status: 200,
         body: JSON.stringify({ model: service.model, answers, usage: { input_tokens: usage.input, output_tokens: usage.output, total_tokens: usage.input + usage.output } }),
-        used: { inputTokens: tokens(usage.input), outputTokens: tokens(usage.output) },
+        used: used(usage.input, usage.output),
       };
     }
     case 'ZeroShotClassification': {
@@ -193,7 +202,7 @@ export function scriptedDecisionAnswer(service: DecisionService, sent: Uint8Arra
       // The classifier reads no instructions: the judge's question is known by what its yes means.
       const yes = yesFor(labels[0] === JUDGE_QUESTION.yes);
       const scores = labels.length === 2 ? [yes, 1 - yes] : labels.map(() => 1 / labels.length);
-      return { status: 200, body: JSON.stringify(labels.map((label, index) => ({ label, score: scores[index] }))), used: { inputTokens: tokens(0), outputTokens: tokens(0) } };
+      return { status: 200, body: JSON.stringify(labels.map((label, index) => ({ label, score: scores[index] }))), used: used(0, 0) };
     }
     case 'AnthropicMessages':
     case 'OpenAIResponses':
