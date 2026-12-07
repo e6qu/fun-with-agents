@@ -89,3 +89,17 @@ test('T8: after sed quits, no later command of the script sees the line', () => 
   const sh = shell();
   assert.equal(sh(String.raw`printf 'a\nb\n' | sed -e q -e 's/a/X/'`).out, 'a\n');
 });
+
+test('T8, principle 1: rmdir and touch refuse an option they do not have, and say what they need when given no operand', () => {
+  const sh = shell();
+  sh('mkdir -p x/y');
+  assert.deepEqual(sh('rmdir -p x/y'), { end: { kind: 'Exited', code: 2 }, out: '', err: 'rmdir: unknown option -p\n' });
+  assert.equal(sh('ls -d x/y').out, 'x/y\n', 'nothing was removed');
+  assert.deepEqual(sh('touch -c new'), { end: { kind: 'Exited', code: 2 }, out: '', err: 'touch: unknown option -c\n' });
+  assert.notDeepEqual(sh('ls new').end, { kind: 'Exited', code: 0 }, 'nothing was made');
+  assert.deepEqual(sh('rmdir'), { end: { kind: 'Exited', code: 2 }, out: '', err: 'rmdir: a directory name is needed\n' });
+  assert.deepEqual(sh('touch'), { end: { kind: 'Exited', code: 2 }, out: '', err: 'touch: a file name is needed\n' });
+  // After `--`, a name that starts with a dash is a name.
+  assert.deepEqual(sh('touch -- -n; ls -- -n'), { end: { kind: 'Exited', code: 0 }, out: '-n\n', err: '' });
+  assert.deepEqual(sh('mkdir -- -d && rmdir -- -d && echo gone'), { end: { kind: 'Exited', code: 0 }, out: 'gone\n', err: '' });
+});

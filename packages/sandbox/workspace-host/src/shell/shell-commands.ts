@@ -509,8 +509,14 @@ const rm: CommandRun = (context) => {
 };
 
 const rmdir: CommandRun = (context) => {
-  let status = context.args.length === 0 ? 2 : 0;
-  for (const name of context.args) {
+  const parsed = options(context, '', '', '');
+  if (parsed === undefined) return 2;
+  if (parsed.operands.length === 0) {
+    complain(context, 'a directory name is needed');
+    return 2;
+  }
+  let status = 0;
+  for (const name of parsed.operands) {
     const path = pathOf(context, name);
     if (path === undefined) {
       status = 1;
@@ -639,8 +645,14 @@ const cp: CommandRun = (context) =>
   });
 
 const touch: CommandRun = (context) => {
-  let status = context.args.length === 0 ? 2 : 0;
-  for (const name of context.args) {
+  const parsed = options(context, '', '', '');
+  if (parsed === undefined) return 2;
+  if (parsed.operands.length === 0) {
+    complain(context, 'a file name is needed');
+    return 2;
+  }
+  let status = 0;
+  for (const name of parsed.operands) {
     const path = pathOf(context, name);
     if (path === undefined) {
       status = 1;

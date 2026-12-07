@@ -374,3 +374,51 @@ test('29.3: a limit the call sets is kept as it is, one it sets wrongly is refus
   }
   assert.equal(e.sent.length, 1);
 });
+
+test('29.4, 26.3: when the gate fails after the vendor answered, the response is cancelled and the call is charged its bound', async () => {
+  let cancelled = false;
+  const answer = new ReadableStream<Uint8Array>({
+    pull: () => new Promise(() => undefined),
+    cancel: () => {
+      cancelled = true;
+    },
+  });
+  const e = await edge(() => ({ status: 200, headers: [{ name: 'content-type', value: 'text/event-stream' }], body: answer }), {
+    gate: async () => ({
+      kind: 'Passed',
+      after: async () => {
+        throw new Error('the AfterEgress hook failed');
+      },
+    }),
+  });
+  const request = call('/anthropic/v1/messages', { model: 'claude-test', max_tokens: 1000, stream: true, messages: [] });
+  const size = (await request.clone().arrayBuffer()).byteLength;
+  await assert.rejects(e.handler(request), /the AfterEgress hook failed/);
+  assert.ok(cancelled, 'the vendor was told the response is not wanted');
+  const bound = edgeSpendBound(size, 1000, PRICING);
+  assert.deepEqual(spentOf(e.entries), [{ amount: bound, source: { kind: 'Bounded', why: 'the egress gate failed after the vendor answered' } }]);
+  assert.equal(e.usage().perRole.find((entry) => entry.role === CODER)?.usage.spend, bound);
+});
+
+test('29.4, 26.3: when the gate fails after the transport failed, the call is still charged its bound', async () => {
+  const e = await edge(
+    () => {
+      throw new Error('connection refused');
+    },
+    {
+      gate: async () => ({
+        kind: 'Passed',
+        after: async () => {
+          throw new Error('the AfterEgress hook failed');
+        },
+      }),
+    },
+  );
+  const request = call('/anthropic/v1/messages', { model: 'claude-test', max_tokens: 1000, messages: [] });
+  const size = (await request.clone().arrayBuffer()).byteLength;
+  await assert.rejects(e.handler(request), /the AfterEgress hook failed/);
+  const [spent] = spentOf(e.entries);
+  assert.ok(typeof spent === 'object' && spent !== null && 'amount' in spent && 'source' in spent);
+  assert.equal(spent.amount, edgeSpendBound(size, 1000, PRICING));
+  assert.equal((spent.source as { kind: string }).kind, 'Bounded');
+});

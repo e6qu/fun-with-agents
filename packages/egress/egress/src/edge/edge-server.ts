@@ -372,14 +372,26 @@ export async function edgeHandler(options: EdgeOptions): Promise<(request: Reque
       // Refused before the vendor answered anything it bills: by a rule, a budget, a secret in the body, or a redirect.
       if (stream.kind === 'Denied') return refused(stream.denial);
       if (stream.kind === 'TransportFailed') {
-        await entry.after(0);
-        spend(bound, { kind: 'Bounded', why: `the transport failed: ${stream.detail}` });
+        try {
+          await entry.after(0);
+        } finally {
+          // Charged even when the gate fails: what was sent may have been billed.
+          spend(bound, { kind: 'Bounded', why: `the transport failed: ${stream.detail}` });
+        }
         release();
         return failure(provider, 'Upstream', `the call could not be completed: ${stream.detail}`);
       }
-      await entry.after(stream.status);
-
       const opened = stream;
+      try {
+        await entry.after(opened.status);
+      } catch (cause) {
+        // The vendor answered and nobody will read it: it is told so, and the call is charged as one whose end is not known.
+        await opened.cancel().catch(() => undefined);
+        spend(bound, { kind: 'Bounded', why: 'the egress gate failed after the vendor answered' });
+        release();
+        throw cause;
+      }
+
       if (opened.status === 204 || opened.status === 205 || opened.status === 304) {
         // A status that has no body: there is nothing to read the usage from, and nothing was generated.
         await opened.cancel();
