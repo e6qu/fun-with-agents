@@ -509,16 +509,18 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       stopForLoop(tx, verdict.finding.pattern);
       return;
     }
-    if (verdict.kind === 'Warn') {
-      for (const finding of verdict.findings) {
-        emit(tx, { kind: 'loop_detected', pattern: finding.pattern, stage: 'Warned', count: finding.count, detail: finding.detail });
-      }
-    }
     if (snapshotTurn(tx)) return;
     if (loadInstructions(tx)) return;
     if (options.compaction === 'Check' && tx.state.contextTokens >= parameters.compaction.thresholdTokens) {
       beginCompaction(tx);
       return;
+    }
+    // A warning is logged (and so marked warned) only in the round that asks the model: a snapshot, the instructions or
+    // a compaction that comes first leaves it to the next round, so the hooks are told it (H1).
+    if (verdict.kind === 'Warn') {
+      for (const finding of verdict.findings) {
+        emit(tx, { kind: 'loop_detected', pattern: finding.pattern, stage: 'Warned', count: finding.count, detail: finding.detail });
+      }
     }
     // The hooks are told the first pattern found; every one is in the log.
     beginModelCall(tx, verdict.kind === 'Warn' ? some(verdict.findings[0].pattern) : none);

@@ -685,3 +685,29 @@ test('32.2: a row\'s hover card shows at once on focus, describes the row, holds
   assert.equal((await focused(page)).text, 'Stop test-fixer', 'the stop on the active row is its next tab stop');
   await page.close();
 });
+
+test('32.2: a hover card whose row is taken out of the page while it shows is hidden, and leaves no listener on the document or the window', async () => {
+  const page = await storyPage();
+  const cdp = await page.context().newCDPSession(page);
+  const listeners = async (target: 'document' | 'window'): Promise<readonly string[]> => {
+    const found = await cdp.send('Runtime.evaluate', { expression: target });
+    const objectId = found.result.objectId;
+    assert.ok(objectId !== undefined);
+    const { listeners: all } = await cdp.send('DOMDebugger.getEventListeners', { objectId });
+    return all.map((listener) => listener.type).filter((type) => type === 'keydown' || type === 'scroll' || type === 'resize');
+  };
+  await show(page, 'SideBars');
+  const before = { document: await listeners('document'), window: await listeners('window') };
+  const card = page.locator('.fwa-hovercard');
+  await page.hover('.fwa-tree-row >> nth=0');
+  await page.waitForFunction(() => document.querySelector<HTMLElement>('.fwa-hovercard')?.hidden === false, undefined, { timeout: 2000 });
+  assert.ok((await listeners('document')).length > before.document.length, 'a card shown listens for Escape');
+  // The tree is drawn again: the row the pointer rests on goes, and neither pointerleave nor blur comes.
+  await page.evaluate(() => document.querySelector('.fwa-tree')?.replaceChildren());
+  await page.keyboard.press('Shift');
+  assert.equal(await card.isVisible(), false, 'the next key hides it');
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+  assert.deepEqual({ document: await listeners('document'), window: await listeners('window') }, before);
+  await cdp.detach();
+  await page.close();
+});

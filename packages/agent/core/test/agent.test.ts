@@ -177,6 +177,24 @@ test('loop check: the warning reaches the model as a note', () => {
   assert.match(notes[0]!.kind === 'Note' ? notes[0]!.text : '', /Loop check \(IdenticalCall\)/);
 });
 
+test('loop check: a warning found as compaction starts still reaches the OnLoopDetected hooks (H1)', () => {
+  const params = parameters({ hooks: [hookAt('watch', 'OnLoopDetected')] });
+  const driver = new Driver({ ...params, compaction: { mode: 'SummariseWithRecall', thresholdTokens: tokens(500), keepRecentRounds: count(1) } });
+  driver.user('go');
+  for (let i = 0; i < 3; i++) {
+    // The third round both repeats the call a third time (the warning) and crosses the compaction threshold.
+    driver.reply([use(`c${i}`, lookup('same'))], i === 2 ? 600 : 100);
+    driver.send({ kind: 'ToolResult', at: driver.at(), effect: driver.last('RunTool').id, outcome: { kind: 'Succeeded', content: textPayload('same') }, egress: [] });
+  }
+  assert.equal(driver.state.phase.kind, 'Compacting');
+  driver.reply([text('Goal: go. Decisions: none.')]);
+  const told = driver.effects.filter((effect) => effect.body.kind === 'RunHook' && effect.body.event.point === 'OnLoopDetected');
+  assert.equal(told.length, 1);
+  const event = told[0]!.body.kind === 'RunHook' ? told[0]!.body.event : undefined;
+  assert.deepEqual(event?.point === 'OnLoopDetected' && [event.pattern, event.stage], ['IdenticalCall', 'Warned']);
+  assert.equal(driver.log.filter((e) => e.kind === 'loop_detected').length, 1, 'the warning is logged once');
+});
+
 test('hooks: a deny before a tool call becomes a denial; nothing is run', () => {
   const driver = new Driver(parameters({ hooks: [hookAt('guard', 'BeforeToolCall')] }));
   driver.user('go');

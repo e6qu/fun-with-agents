@@ -6,7 +6,7 @@ import type { ActorId } from '@fwa/core';
 import { client } from '@fwa/codec';
 import { Popover, dataTable, el, stateDot, statusBar, statusItem, tooltip, usageMeter } from '@fwa/design';
 import { formatCompact, formatCount, formatQuantity, formatUsage } from '../pure/format.ts';
-import { limited, need } from './views/context.ts';
+import { limited, message, need } from './views/context.ts';
 import type { AgentCache, ViewContext } from './views/context.ts';
 
 export interface StatusHooks {
@@ -84,9 +84,15 @@ export class Status {
       (list) => {
         const count = list.signals.length;
         this.errors.hidden = count === 0;
+        this.errors.classList.remove('fwa-statusbar-warn');
         this.errors.replaceChildren(el('span', { 'aria-hidden': 'true' }, '⚠ '), el('span', { class: 'fwa-visually-hidden' }, 'Log errors: '), String(count));
       },
-      () => {},
+      // A count that could not be read is said, not left as it was.
+      (cause: unknown) => {
+        this.errors.hidden = false;
+        this.errors.classList.add('fwa-statusbar-warn');
+        this.errors.replaceChildren(el('span', { 'aria-hidden': 'true' }, '⚠ '), `Couldn't read logs: ${message(cause)}`);
+      },
     );
   }
 

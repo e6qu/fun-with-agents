@@ -34,9 +34,6 @@ export interface ChoiceOption {
   readonly description: string;
 }
 
-/** The most options one choice question may have: the service's limit. */
-export const MAX_CHOICE_OPTIONS = 255;
-
 export type DecisionQuestion =
   /** `yes` and `no` each say what that answer means, in words. */
   | { readonly kind: 'YesNo'; readonly instructions: string; readonly yes: string; readonly no: string }

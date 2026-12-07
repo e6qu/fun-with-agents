@@ -287,6 +287,11 @@ export class Session {
   private readonly directory: ActorRunner<DirectoryState, DirectoryMessage, DirectoryEvent>;
   private readonly observe: SessionSignals;
   private readonly aborts = new Map<string, AbortController>();
+  /**
+   * Effects that passed their deadline while still performed, until performing them ends. One that expires
+   * before its request has a controller (a judge still reading its files) is seen here, so the request is not sent.
+   */
+  private readonly expired = new Set<string>();
   private readonly toolHost: SessionToolHost;
   /** `None` in the `off` mode: then no tool, no automatic record and no retrospective exists (X10). */
   private readonly improve: Option<Improvement>;
@@ -411,7 +416,7 @@ export class Session {
     const runner = new ActorRunner(this.agentBinding(parameters), {
       store,
       timers: this.deps.timers,
-      perform: (actor, effect) => this.perform(actor, effect),
+      perform: (actor, effect) => this.perform(actor, effect).finally(() => this.expired.delete(effect.id)),
       committed: (actor, events) => {
         for (const event of events) {
           this.deps.notify({ kind: 'Event', actor, event });
@@ -597,6 +602,7 @@ export class Session {
 
   /** Abandons the work behind an effect nobody waits for any more: an in-flight model call or request is aborted. */
   private abandon(effect: EffectId): void {
+    this.expired.add(effect);
     const controller = this.aborts.get(effect);
     if (controller === undefined) return;
     this.aborts.delete(effect);
@@ -1263,6 +1269,11 @@ export class Session {
   /** The signal that ends the request behind an effect when its deadline passes or its agent stops. */
   private signalFor(effect: EffectId): AbortSignal {
     const controller = new AbortController();
+    // Nobody waits for it any more: the signal is aborted already, and nothing is kept for `abandon` to find.
+    if (this.expired.has(effect)) {
+      controller.abort();
+      return controller.signal;
+    }
     this.aborts.set(effect, controller);
     return controller.signal;
   }
@@ -1553,6 +1564,8 @@ export class Session {
       files.push({ kind: 'Shown', path, content: text.value, totalBytes: reply.info.size });
       left -= text.value.bytes.length;
     }
+    // An effect that passed its deadline while the files were read is waited for by nobody: no model is asked for it.
+    if (this.expired.has(effect)) return { decision: { kind: 'NoDecision' }, result: { kind: 'NotAsked' } };
     const material = { objective: body.objective, name: body.name, criterion: body.criterion, answer: body.answer, files };
     // 27.7: as the user set it in this session, or as configured.
     const first = effectiveDecideFirst(this.deps.config.acceptanceJudge.decideFirst, this.stateOf(actor).decisionSettings);
@@ -1567,7 +1580,7 @@ export class Session {
       decision = { kind: 'Asked', record };
       // The same pure function the core reads the record with says whether the judge model is still to be asked.
       // An effect abandoned at its deadline is waited for by nobody: the judge is not asked for it either.
-      const abandoned = !this.aborts.delete(effect);
+      const abandoned = !this.aborts.delete(effect) || this.expired.has(effect);
       if (abandoned || judgeStep(record).kind !== 'AskJudge') return { decision, result: { kind: 'NotAsked' } };
     }
     const request = assembleJudgeRequest({ model: body.model, ...material });

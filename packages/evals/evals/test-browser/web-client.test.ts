@@ -620,9 +620,13 @@ test('21.4, A4: the web client says what failed and recovers: an unreachable ser
     await page.locator('#gate-problem', { hasText: 'Wrong token (the test refused the token)' }).waitFor({ timeout: WAIT_MS });
     assert.equal(await page.isHidden('#app'), true);
     assert.equal(await page.evaluate(() => (globalThis as unknown as { sessionStorage: { getItem(key: string): string | null } }).sessionStorage.getItem('fwa.token')), null, 'the refused token is forgotten');
+    // The logs cannot be read as the page is let in again: the errors item says so, in place of a count gone stale.
+    wire.answer = (call) => (call.kind === 'Signals' ? { kind: 'Refused', id: call.id ?? 0, error: { kind: 'BadRequest', detail: 'the test refused the logs' } } : undefined);
     await page.fill('#gate-token', TOKEN);
     await page.click('#gate-form button[type="submit"]');
     await page.waitForSelector('#app:not([hidden])', { timeout: WAIT_MS });
+    await page.locator('#status-errors:not([hidden])', { hasText: "Couldn't read logs: the test refused the logs" }).waitFor({ timeout: WAIT_MS });
+    wire.answer = () => undefined;
     // The graph, which had stopped, is followed again: its refusal is no longer said, and the tree lists the agents.
     await page.waitForFunction((status) => !((globalThis as unknown as InPage).document.querySelector(status)?.textContent ?? '').includes('Graph'), STATUS, { timeout: WAIT_MS });
     await page.waitForSelector(agentRow(info.main), { timeout: WAIT_MS });
