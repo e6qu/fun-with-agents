@@ -34,6 +34,15 @@ export interface RealmServeOptions {
   readonly send: (id: number, body: RealmMessageBody) => void;
   /** Ends the realm at once, as a kill would: what was not committed is gone (K1). Nothing is handled after it. */
   readonly end: () => void;
+  /**
+   * Reads, without waiting, what the agent has sent that the realm has not
+   * read yet, and passes each whole request to the function `serveRealm`
+   * returned, as if it had come the usual way. It is called while a program
+   * runs synchronously, so that a kill sent meanwhile stops the program (7.1).
+   * None where the channel cannot be read without giving up the thread (a
+   * Worker's messages): there a kill is read once the program has ended.
+   */
+  readonly readWaiting: Option<() => void>;
 }
 
 /**
@@ -61,6 +70,20 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
   const sitePackages = options.sitePackages;
   /** The request each running program belongs to, so its host calls carry that request's id. */
   const requestOf = new Map<string, number>();
+  /** Whether a running program is reading the channel through `readWaiting`. */
+  let reading = false;
+  /** What was read then, to be handled once that program has given up the thread, in the order it came. */
+  const deferred: string[] = [];
+  const readWaiting = options.readWaiting;
+  const hearKills = (): void => {
+    if (readWaiting.kind === 'None' || reading) return;
+    reading = true;
+    try {
+      readWaiting.value();
+    } finally {
+      reading = false;
+    }
+  };
   const runner = new ProcessRunner({
     fs,
     quickjs: options.quickjs,
@@ -85,6 +108,7 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
       if (id !== undefined) send(id, { kind: 'HostCall', index, tool, args });
     },
     stackBytes: options.stackBytes,
+    hearKills,
   });
 
   const handle = (request: RealmRequest): void => {
@@ -165,7 +189,18 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
     }
   };
 
-  return (line) => {
+  const receive = (line: string): void => {
+    if (reading) {
+      // A program is running: nothing it could see changes under it. A kill is acted on now; it is also
+      // handled again in its place, so that it still reaches a program asked for before it and not yet started.
+      // Only a line that names a kill is parsed now: others can be large (a wheel), and are parsed when handled.
+      const kill = line.includes('"Kill"') ? parseJson(realmRequest, line) : undefined;
+      if (kill !== undefined && kill.ok && kill.value.body.kind === 'Kill') runner.kill(kill.value.body.execution);
+      // A microtask runs once the program has given up the thread, before anything else is read.
+      if (deferred.length === 0) queueMicrotask(() => deferred.splice(0).forEach(receive));
+      deferred.push(line);
+      return;
+    }
     const request = parseJson(realmRequest, line);
     if (!request.ok) {
       send(0, { kind: 'Fault', detail: `request: ${request.error.path}: expected ${request.error.expected}` });
@@ -177,4 +212,5 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
       send(request.value.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the realm failed' });
     }
   };
+  return receive;
 }

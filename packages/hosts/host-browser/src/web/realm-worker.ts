@@ -271,6 +271,9 @@ async function main(init: RealmInit, appOrigin: string, kept: Option<Kept>, dire
     send,
     // The Worker handles nothing more. The agent's side then has the frame terminate it, which is what reports the end.
     end: () => self.close(),
+    // A Worker reads its messages only between tasks, and this realm is not cross-origin isolated (no
+    // SharedArrayBuffer): a running program hears no kill, and is ended by terminating the Worker (7.1).
+    readWaiting: none,
   });
   send(0, { kind: 'Ready', root, database });
   return receive;

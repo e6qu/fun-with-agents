@@ -11,7 +11,7 @@ import { parseJson } from '@fwa/codec';
 import { factsOfFile, indexReportCodec, indexerFor, indexerOutputCodec } from '@fwa/facts/pure';
 import type { GraphNode, IndexReport } from '@fwa/facts/pure';
 import { NodeWorkspace } from '../src/index.ts';
-import { tempDirectory, workspaceOptions } from './support.ts';
+import { host, tempDirectory, workspaceOptions } from './support.ts';
 
 function must<T>(result: { ok: true; value: T } | { ok: false }): T {
   if (result.ok) return result.value;
@@ -375,4 +375,31 @@ test('a program that asks for an index gets it while it waits; one that did not 
   await behind;
   assert.deepEqual(result.end, { kind: 'Exited', code: 0 });
   assert.deepEqual(order, ['index inside', 'program', 'index behind']);
+});
+
+// Only the Node realm reads its input while a program runs synchronously; Deno's cannot be read without waiting (7.1).
+test('7.1: an agent\'s kill stops a running indexer promptly, reported as killed; the realm indexes again', { timeout: 180_000, skip: host.name === 'node' ? false : 'the Deno realm reads no kill while a program runs' }, async () => {
+  const sources = {
+    TypeScript: ['/workspace/kill/many.ts', Array.from({ length: 200 }, (_, i) => `export function f${i}(x: number): number { return f${(i + 1) % 200}(x) + ${i}; }`).join('\n')],
+    Python: ['/workspace/kill/many.py', Array.from({ length: 200 }, (_, i) => `def f${i}(x):\n    return f${(i + 1) % 200}(x) + ${i}\n`).join('\n')],
+  } as const;
+  for (const language of ['TypeScript', 'Python'] as const) {
+    const [file, text] = sources[language];
+    await write(root, file, text);
+    // How long one file takes here, loading the indexer included: the long run below is surely indexing once that has passed.
+    const started = Date.now();
+    await report(request(language, [file]));
+    const oneFileMs = Date.now() - started;
+    const long = request(language, Array.from({ length: 20_000 }, () => file), { ...ROOMY, wallMs: count(120_000) });
+    const running = workspace.exec(long, () => undefined);
+    await new Promise((resolve) => setTimeout(resolve, oneFileMs + 1_000));
+    const killedAt = Date.now();
+    workspace.kill(long.execution, 'Ask');
+    const result = await running;
+    const took = Date.now() - killedAt;
+    assert.deepEqual(result.end, { kind: 'Killed', detail: 'the run was stopped' }, `${language}: ${JSON.stringify(result.end)}`);
+    assert.deepEqual(result.value, none);
+    assert.ok(took < 5_000, `${language}: the kill took ${took} ms`);
+    await report(request(language, [file]));
+  }
 });

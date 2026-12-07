@@ -5,6 +5,8 @@
 //   It only reads element 0, so the buffer here is a proxy whose element 0 is
 //   computed from the clock when read. Past the deadline it reads as SIGINT and
 //   Python raises KeyboardInterrupt. No SharedArrayBuffer and no second thread.
+//   A kill is read the same way: element 0 also asks the caller whether the run
+//   is to stop, and reads as SIGINT once it is.
 // - Memory: the interpreter's request to grow its WebAssembly memory is refused
 //   beyond the ceiling, so `malloc` fails and Python raises MemoryError. The
 //   shared libraries the program loads count against the same ceiling (see
@@ -12,7 +14,8 @@
 // - Output: stdout and stderr are collected here and capped.
 //
 // Each limit is detected by its own mechanism; once one is hit the run is
-// stopped through the interrupt check and reported as `LimitExceeded`.
+// stopped through the interrupt check and reported as `LimitExceeded`. A run
+// stopped at the caller's request is reported as `Stopped`.
 //
 // This file has no host-specific import. Pyodide's own loader does: see
 // `startInterpreter` for what that means on Node.
@@ -69,12 +72,21 @@ export interface PythonRunOptions {
    * and gets text back. A program from a model has none. It must not throw.
    */
   readonly hostCall: Option<(message: string) => string>;
+  /**
+   * Whether the caller wants the run stopped: a kill (7.1). Asked once the
+   * interpreter has started, before the program runs, and then from the
+   * interrupt check while it runs, so it must be cheap: the interpreter checks
+   * every few dozen bytecodes. It must not throw.
+   */
+  readonly stopRequested: () => boolean;
 }
 
 export type PythonEnd =
   /** The program ran to its end: 0, or the status it exited with, or 1 after an uncaught exception. */
   | { readonly kind: 'Exited'; readonly code: number }
   | { readonly kind: 'LimitExceeded'; readonly limit: PythonLimitName }
+  /** `stopRequested` said so: before the program ran, or while it ran. A limit hit first is reported as that limit, and the output cap however the run ended. */
+  | { readonly kind: 'Stopped' }
   /** The interpreter itself failed: it could not start, or it aborted. Not something the program can cause by raising. */
   | { readonly kind: 'Crashed'; readonly detail: string };
 
@@ -226,18 +238,30 @@ function describe(cause: unknown): string {
   return text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
 }
 
-/** What the limits have observed so far. The first limit hit is the one reported. */
+/**
+ * What the limits have observed so far. The first limit hit is the one
+ * reported. A kill is kept apart: it stops the run as a limit does. A limit
+ * hit before it is the outcome, and so is the output cap passed after it (7.1:
+ * reported however the run ended); no other limit is counted after it.
+ */
 interface Watch {
   readonly stop: () => Option<PythonLimitName>;
   readonly hit: (limit: PythonLimitName) => void;
+  readonly killed: () => boolean;
+  readonly kill: () => void;
 }
 
 function createWatch(): Watch {
   let stopped: Option<PythonLimitName> = { kind: 'None' };
+  let killed = false;
   return {
     stop: () => stopped,
     hit: (limit) => {
-      if (stopped.kind === 'None') stopped = { kind: 'Some', value: limit };
+      if (stopped.kind === 'None' && (!killed || limit === 'Output')) stopped = { kind: 'Some', value: limit };
+    },
+    killed: () => killed,
+    kill: () => {
+      if (stopped.kind === 'None') killed = true;
     },
   };
 }
@@ -545,13 +569,17 @@ function keepHostExitCode(): () => void {
 function runProgram(options: PythonRunOptions, interpreter: Interpreter, output: Output, watch: Watch, deadline: number): PythonEnd {
   // The time limit, and the way every limit stops the program: while the
   // program runs, element 0 of this "buffer" reads as SIGINT once a limit has
-  // been hit. The interpreter reads it once every 50 passes through its loop
-  // and call checkpoints, and also writes 0 to it, which is ignored.
+  // been hit or a kill asked for. The interpreter reads it once every 50
+  // passes through its loop and call checkpoints, and also writes 0 to it,
+  // which is ignored.
   let running = false;
   const poll = (): number => {
     if (!running) return 0;
-    if (watch.stop().kind === 'None' && options.nowMs() >= deadline) watch.hit('Time');
-    return watch.stop().kind === 'Some' ? SIGINT : 0;
+    if (watch.stop().kind === 'None' && !watch.killed()) {
+      if (options.stopRequested()) watch.kill();
+      else if (options.nowMs() >= deadline) watch.hit('Time');
+    }
+    return watch.stop().kind === 'Some' || watch.killed() ? SIGINT : 0;
   };
   const signals = new Proxy(new Uint8Array(1), {
     get: (target, key) => (key === '0' ? poll() : Reflect.get(target, key)),
@@ -603,7 +631,12 @@ export async function runPython(options: PythonRunOptions): Promise<PythonRun> {
 
   let end: PythonEnd;
   let memoryBytes: number;
-  if (started.ok) {
+  // A kill that came while the interpreter started: the program does not run.
+  if (started.ok && options.stopRequested()) watch.kill();
+  if (started.ok && watch.killed()) {
+    end = { kind: 'Stopped' };
+    memoryBytes = started.value.memory.buffer.byteLength;
+  } else if (started.ok) {
     end = runProgram(options, started.value.interpreter, output, watch, startedAt + limits.wallMs);
     memoryBytes = started.value.memory.buffer.byteLength;
   } else {
@@ -612,9 +645,10 @@ export async function runPython(options: PythonRunOptions): Promise<PythonRun> {
     memoryBytes = failure.kind === 'Failed' && failure.memory.kind === 'Some' ? failure.memory.value.buffer.byteLength : 0;
   }
 
-  // A limit that was hit is the outcome, whatever the program made of it.
+  // A limit that was hit is the outcome, whatever the program made of it; so is a kill.
   const stop = watch.stop();
   if (stop.kind === 'Some') end = { kind: 'LimitExceeded', limit: stop.value };
+  else if (watch.killed()) end = { kind: 'Stopped' };
 
   restoreHostExitCode();
   // Process exit is a commit point (design 6.2).

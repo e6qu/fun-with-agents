@@ -32,5 +32,7 @@ async function uncontained(database: string): Promise<Option<string>> {
   return none;
 }
 
-// Deno answers Pyodide's question about file-open flags itself; nothing to prepare.
-startRealm({ uncontained, beforePython: () => undefined });
+// Deno answers Pyodide's question about file-open flags itself; nothing to prepare. Deno does not make
+// standard input non-blocking, so a read of it with nothing there would wait: a kill sent while a program
+// runs synchronously is read once the program has ended, and the program is left to its time limit (7.1).
+startRealm({ uncontained, beforePython: () => undefined, readInputNow: none });

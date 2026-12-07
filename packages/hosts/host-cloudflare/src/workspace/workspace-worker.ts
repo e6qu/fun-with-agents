@@ -173,6 +173,8 @@ export class Workspace extends DurableObject {
       send,
       // Crash-only (K1): the facet ends at once, and with it whatever was not committed.
       end: () => this.ctx.abort('the realm ended itself'),
+      // Requests are calls into the object, taken between tasks: a running program hears no kill.
+      readWaiting: none,
     });
     send(0, { kind: 'Ready', root, database: existed ? 'Opened' : 'Created' });
     channel.onMessage(receive);

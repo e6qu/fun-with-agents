@@ -3,7 +3,7 @@
 // directory only, and with an empty environment. The check below is S6 for
 // this runtime.
 
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, readSync } from 'node:fs';
 import process from 'node:process';
 import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
@@ -45,4 +45,20 @@ function provideFsConstants(): void {
   });
 }
 
-startRealm({ uncontained: (database) => Promise.resolve(uncontained(database)), beforePython: provideFsConstants });
+/**
+ * Reads standard input without waiting. Node reads a pipe through libuv,
+ * which makes its descriptor non-blocking once `process.stdin` is opened, as
+ * the realm does before it handles any request: with nothing there the read
+ * fails with EAGAIN instead of waiting. What is read here the stream never
+ * sees. The end of input reads as nothing too; the stream reports it.
+ */
+function readInputNow(buffer: Uint8Array): number {
+  try {
+    return readSync(0, buffer, 0, buffer.length, null);
+  } catch (cause) {
+    if (cause instanceof Error && 'code' in cause && (cause.code === 'EAGAIN' || cause.code === 'EWOULDBLOCK')) return 0;
+    throw cause;
+  }
+}
+
+startRealm({ uncontained: (database) => Promise.resolve(uncontained(database)), beforePython: provideFsConstants, readInputNow: some(readInputNow) });
