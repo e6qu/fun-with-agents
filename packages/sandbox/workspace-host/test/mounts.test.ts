@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
-import { Count, LayerId, Millis, textPayload, utf8Decode } from '@fwa/core';
+import { Count, LayerId, Millis, programMayWrite, textPayload, utf8Decode } from '@fwa/core';
 import { MOUNT_PIECE_BYTES, hashContent } from '@fwa/workspace-core';
 import { WorkspaceFs } from '../src/index.ts';
 import { openNodeBlockStore } from '../src/fs/node-store.ts';
@@ -258,4 +258,18 @@ test('X2: a process killed once the replacement is durable leaves the new mounts
   const large = after.view(root).read(path('/self/src/added/b.ts'), 0, 4 * 1024 * 1024);
   assert.ok(large.ok && large.value.length === LARGE.length && large.value.every((byte) => byte === 66));
   assert.equal(count(file, 'SELECT COUNT(*) FROM entries WHERE layer_id = 0'), 0, 'nothing is left staged');
+});
+
+test('X2: no rename moves a read-only mount: the mounts are at the top, and the root that holds them cannot be moved', () => {
+  const { fs, root } = created(freshDatabase());
+  // A role that may write everywhere still may not write at a mount, so neither end of a rename can be one.
+  const everywhere = { readable: [path('/')], writable: [path('/')], protected: [] };
+  for (const name of ['/self', '/self/src', '/tools/old.d.ts', '/.agent', '/.agent/git']) assert.equal(programMayWrite(everywhere, path(name)), false, name);
+  assert.equal(programMayWrite(everywhere, path('/')), true, 'the root itself passes the path check');
+  // The only directory that holds a mount is the root, and the filesystem refuses to move it, by a program's rename or a tool's move.
+  const renamed = fs.view(root).rename(path('/'), path('/moved'));
+  assert.equal(renamed.ok ? 'renamed' : renamed.error.kind, 'ReadOnlyMount');
+  const moved = fs.handle({ kind: 'Move', layer: root, from: path('/'), to: path('/moved'), protected: [] });
+  assert.equal(moved.kind === 'FsFailed' ? moved.error.kind : moved.kind, 'ReadOnlyMount');
+  assert.deepEqual(listing(fs, root), OLD_LISTING);
 });

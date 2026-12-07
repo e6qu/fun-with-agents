@@ -4,13 +4,13 @@
 import { boolean, fields, integer, list, oneOf, string } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 
-export interface TestOutcome {
+interface TestOutcome {
   readonly name: string;
   readonly outcome: 'Passed' | 'Failed' | 'Skipped';
   readonly message: string;
 }
 
-export interface TestFileReport {
+interface TestFileReport {
   readonly path: string;
   /** False when the file, or a module it imports, could not be loaded; `problem` says why. */
   readonly loaded: boolean;
@@ -18,7 +18,7 @@ export interface TestFileReport {
   readonly tests: readonly TestOutcome[];
 }
 
-export interface TestReport {
+interface TestReport {
   readonly revision: number;
   readonly files: readonly TestFileReport[];
 }

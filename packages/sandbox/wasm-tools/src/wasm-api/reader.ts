@@ -118,7 +118,7 @@ export function readTypes(section: Reader): string[] {
  * ceiling, so they are held to a maximum of their own. A linker gives a table
  * the entries it needs and a maximum equal to that (sqlite3 has 709).
  */
-export const TABLE_ENTRIES_LIMIT = 65536;
+const TABLE_ENTRIES_LIMIT = 65536;
 
 /**
  * Reads the table section and says what is wrong with it, if anything: a table

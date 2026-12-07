@@ -38,7 +38,7 @@ import {
 import type { FileMode, GitReply, GitRequest, OriginRecord, PackIndex, RealmFailure, Snapshot, TreeEntry, TreeFile } from '@fwa/git';
 
 /** The part of the workspace filesystem the git requests use. */
-export interface GitFs {
+interface GitFs {
   readonly view: (layer: LayerId) => SyncFs;
   /** Makes everything written since the last commit durable, together. */
   readonly commit: () => void;
