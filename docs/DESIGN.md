@@ -1918,7 +1918,9 @@ flowchart TB
   segments, none included.
   - A protected entry matches in any letter case and Unicode composition, as a
     case-insensitive file system (macOS, Windows) names files: `docs/**/*review*` covers
-    `docs/Code-REVIEW.md`, and `DOCS/design.md` is this document. An agent-writable entry
+    `docs/Code-REVIEW.md`, and `DOCS/design.md` is this document. The wasmtime
+    components' engine cannot normalise text, so there composition is not folded; only
+    names with letters outside ASCII are composed more than one way. An agent-writable entry
     matches as written. Deny beats allow, so the difference only protects more.
   - The protected-path check in CI, the checkout's zones and `proposal_change` all match
     so.

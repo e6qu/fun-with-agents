@@ -115,13 +115,21 @@ export function matchesPattern(pattern: string, path: string): boolean {
 }
 
 /**
+ * A name in one Unicode composition, where the engine can say it: the
+ * components built for wasmtime have no `String.prototype.normalize`, and
+ * there a name is compared as it is composed (see STATUS). Only names with
+ * letters outside ASCII are composed more than one way.
+ */
+const composed: (name: string) => string = typeof Reflect.get(String.prototype, 'normalize') === 'function' ? (name) => name.normalize('NFC') : (name) => name;
+
+/**
  * A name with letter case and Unicode composition taken away, so that names a
  * case-insensitive file system takes for one compare equal. Upper then lower
  * case folds more than lower case alone (the long s is an s), and a fold that
  * joins more names only protects more.
  */
 function folded(name: string): string {
-  return name.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC');
+  return composed(composed(name).toUpperCase().toLowerCase());
 }
 
 /** Whether a pattern that protects matches exactly these segments, whatever the letter case and composition of either. */

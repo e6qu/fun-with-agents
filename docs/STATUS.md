@@ -651,7 +651,8 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
   and mounts work.
 - **No text search in the fact graph**: the engine lacks `Intl`, `String.prototype.normalize` and
   Unicode property escapes, so asserting a fact about a concept or literal, or searching text,
-  fails.
+  fails. For the same reason a protected path matches in any letter case but only in the Unicode
+  composition it is written in (18.4, 30.1); this matters only for names outside ASCII.
 - **Slow**: an engine that compiles ahead (weval) was not reachable here.
 
   | Measure | Value |
