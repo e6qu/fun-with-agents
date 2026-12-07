@@ -593,10 +593,12 @@ What Firefox and WebKit do differently, and what the host or the tests do about 
   redirect test is skipped there.
 - **WebKit ends a persistent context when its last page closes**, so each WebKit test context keeps
   a blank page open.
-- **WebKit seems to lose a message posted to a module Worker before its script has run** (not
-  confirmed: opens hung at "Opening…" with nothing logged). The realm says `fwa-realm-listening`
-  and only then gets its start; a realm silent for 30 s is ended, and the page bounds each step of
-  opening at 60 s and names it. `host-browser/test-browser/opening.test.ts`.
+- **WebKit's `WebAssembly.compile` in a Worker once never settled**: an open in CI stopped at
+  "assembling the session", whose only wait before the realm starts is that compile of QuickJS.
+  Both browser Workers compile QuickJS on their own thread, as a step of its own. Earlier opens hung
+  at "Opening…" with nothing logged, so each step of opening is now named and bounded at 60 s; the
+  realm says `fwa-realm-listening` before it gets its start, and a realm silent for 30 s is ended.
+  `host-browser/test-browser/opening.test.ts`.
 
 ### Images
 
