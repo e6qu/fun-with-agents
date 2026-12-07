@@ -26,7 +26,7 @@ import { parseJson, wire } from '@fwa/codec';
 import { loadPythonAssets } from '@fwa/python';
 import { realmMessage } from '@fwa/ports';
 import type { RealmMessageBody } from '@fwa/ports';
-import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
+import { compileQuickJsNow, wasiToolPins } from '@fwa/wasm-tools';
 import { WorkspaceFs } from '@fwa/workspace-host';
 import { programStripper, serveRealm } from '@fwa/workspace-host/realm';
 import { PATHS, REALM_LISTENING, readRealmInit, readWorkspaceSaved, typescriptLibrary } from '../messages/messages.ts';
@@ -212,7 +212,8 @@ async function main(init: RealmInit, appOrigin: string, kept: Option<Kept>, dire
     database = 'Created';
   }
 
-  const quickjs = await compileQuickJs(new Uint8Array(init.quickjsWasm));
+  // On this thread, as in the agent's Worker: WebKit's asynchronous compile in a Worker has been seen not to settle.
+  const quickjs = compileQuickJsNow(new Uint8Array(init.quickjsWasm));
   answerLoaderReads();
   const assets = await loadPythonAssets({ wasm: new Uint8Array(init.pyodideWasm), stdlib: new Uint8Array(init.pyodideStdlib), lock: new Uint8Array(init.pyodideLock) });
   if (!assets.ok) throw new Error(`the Python interpreter could not be loaded: ${assets.error.kind}`);

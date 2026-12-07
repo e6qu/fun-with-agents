@@ -19,7 +19,7 @@ import { QUICKJS_STACK_BYTES, RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, 
 import { ClientService, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore } from '@fwa/runtime';
 import type { Config, Observer, OpenedRealm, Redact, Session, StartRealm, TraceBook } from '@fwa/runtime';
 import type { ModelProvider, Telemetry, Timers, Workspace } from '@fwa/ports';
-import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
+import { compileQuickJsNow, wasiToolPins } from '@fwa/wasm-tools';
 import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPath } from '../messages/messages.ts';
 import type { FromAgent, REALM_INIT_BINARIES, RealmInit, ToAgent } from '../messages/messages.ts';
 import { serveClient } from './client-serve.ts';
@@ -401,6 +401,9 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   const port = control.port;
   if (port === undefined) throw new Error('the page said the sandbox frame is open and sent no port to it');
   const start = realmStarter(port, config, log.as('realm'), early, step);
+  // On this thread: an asynchronous compile here once left the session at this step until the page gave up (WebKit).
+  step('compiling the JavaScript engine of the hooks');
+  const quickjs = compileQuickJsNow(quickjsWasm);
   step('assembling the session');
 
   const fanout = new NoticeFanout();
@@ -412,7 +415,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     facts,
     egress,
     profile: RUN_TIME_PROFILE,
-    quickjs: some(await compileQuickJs(quickjsWasm)),
+    quickjs: some(quickjs),
     pyodideLock: async () => (await own(PATHS.pyodideLock)).text(),
     openWorkspace: async (prelude, realmLog): Promise<OpenedRealm> => {
       const realm = await RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog });

@@ -348,6 +348,17 @@ export function compileQuickJs(bytes: Uint8Array): Promise<WasmModule> {
   return wasm.compile(bytes);
 }
 
+/**
+ * Compiles the bytes of `quickjs.wasm` on the calling thread, for a Worker
+ * that must not wait on a promise the engine may never settle: WebKit's
+ * `WebAssembly.compile` in a Worker has been seen not to resolve. The binary
+ * is about 600 KB, compiled in milliseconds; a page's main thread may refuse
+ * one this large, a Worker does not.
+ */
+export function compileQuickJsNow(bytes: Uint8Array): WasmModule {
+  return new wasm.Module(bytes);
+}
+
 export class QuickJs {
   readonly #host: QuickJsHost;
   #lifecycle: Lifecycle;
