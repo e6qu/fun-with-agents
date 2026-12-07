@@ -379,7 +379,8 @@ function protectedInCommit(directory: WorkspacePath, zones: readonly ProtectedZo
   for (const path of before.keys()) if (!after.has(path)) changed.push([path, 'File']);
   for (const [relative, reach] of changed) {
     const full = WorkspacePath.parse(`${directory}/${relative}`);
-    if (!full.ok) continue; // the tree's own paths were checked as it was built
+    // The tree's own paths were checked as it was built; one that does not parse here is refused, not let through.
+    if (!full.ok) return { kind: 'PathNotUsable', path: relative.slice(0, 200), detail: full.error.expected };
     const found = protectedChange(zones, full.value, reach);
     if (found.kind === 'Some') return { kind: 'Filesystem', error: { kind: 'ProtectedPath', ...found.value } };
   }
