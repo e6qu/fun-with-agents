@@ -127,6 +127,16 @@ test('21.4: the server writes unmasked frames with the shortest length form, and
   assert.deepEqual([...closing.subarray(2, 4)], [0x03, 0xf0]);
 });
 
+test('21.4: a close reason of characters outside the BMP is cut between code points, never inside a surrogate pair', () => {
+  // 40 four-byte characters are 160 bytes; 30 of them, 120 bytes, fit. Cut by UTF-16 unit, 61 units would also fit,
+  // as 30 characters and half of one, which is written as U+FFFD.
+  const closing = closeFrame(1008, '😀'.repeat(40));
+  assert.equal(closing[1], 2 + 120);
+  assert.equal(new TextDecoder('utf-8', { fatal: true }).decode(closing.subarray(4)), '😀'.repeat(30));
+  const mixed = closeFrame(1000, `${'a'.repeat(121)}😀b`);
+  assert.equal(new TextDecoder('utf-8', { fatal: true }).decode(mixed.subarray(4)), 'a'.repeat(121), 'a character that does not fit whole is left out whole');
+});
+
 test('21.4: a message in more fragments than the server takes ends the connection at once, however small the fragments (second review, W1)', () => {
   // Zero-length continuation frames cost six bytes each on the wire and add nothing
   // to the size the limit counts. Before the limit on fragments, 80 000 of them

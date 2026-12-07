@@ -252,13 +252,22 @@ export class GraphTab implements LazyView {
         ],
       };
     });
+    // The list is drawn again on every event of the workflow: an edge the reader opened stays open.
+    const opened = new Set([...this.body.querySelectorAll('details.edge[open] > summary')].map((summary) => summary.getAttribute('data-key')));
+    const edgeDetails = (key: string, attributes: { readonly [name: string]: string }, summary: readonly (string | Node)[], body: readonly Node[]): HTMLDetailsElement => {
+      const detail = el('details', { class: 'edge', ...attributes }, el('summary', { 'data-key': key }, ...summary), ...body);
+      detail.open = opened.has(key);
+      return detail;
+    };
     const edgeList = el('ul', { class: 'edges' });
     for (const edge of dag.edges) {
-      const detail = el('details', { class: 'edge', 'data-edge': edge.id }, el('summary', { 'data-key': `edge:${edge.id}` }, `${edge.from} → ${edge.to}: ${edge.input}`, edge.payload.kind === 'Carried' ? '' : ' (waiting)'));
-      if (edge.payload.kind === 'Carried' && edge.payload.text !== '') detail.append(el('pre', { class: 'fwa-code' }, edge.payload.text));
-      edgeList.append(el('li', {}, detail));
+      const carried = edge.payload.kind === 'Carried' && edge.payload.text !== '' ? [el('pre', { class: 'fwa-code' }, edge.payload.text)] : [];
+      edgeList.append(el('li', {}, edgeDetails(`edge:${edge.id}`, { 'data-edge': edge.id }, [`${edge.from} → ${edge.to}: ${edge.input}`, edge.payload.kind === 'Carried' ? '' : ' (waiting)'], carried)));
     }
-    for (const input of dag.supplied) edgeList.append(el('li', {}, el('details', { class: 'edge' }, el('summary', { 'data-key': `input:${input.node}:${input.input}` }, `→ ${input.node}.${input.input}`), el('pre', { class: 'fwa-code' }, input.text))));
+    for (const input of dag.supplied) {
+      const key = `input:${input.node}:${input.input}`;
+      edgeList.append(el('li', {}, edgeDetails(key, {}, [`→ ${input.node}.${input.input}`], [el('pre', { class: 'fwa-code' }, input.text)])));
+    }
     return [
       this.nodes.element,
       dataTable('Nodes', [{ key: 'node', label: 'Node' }, { key: 'state', label: 'State' }, { key: 'attempts', label: 'Attempts', numeric: true }, { key: 'agent', label: 'Agent' }], rows, { captionHidden: true }),

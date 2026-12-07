@@ -14,8 +14,8 @@
 // process must also be allowed to read the directory of sandboxes, to find their
 // sockets. `sandbox verify` is given the same as the others, with the
 // configuration it reads, and starts Deno for the realm it checks.
-// sockets. `fwa logs`, `traces` and `metrics` (31) read the directory they are
-// given and nothing else.
+// `fwa logs`, `traces` and `metrics` (31) read the directory they are given and
+// nothing else.
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';

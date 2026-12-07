@@ -119,8 +119,6 @@ export type BrowserSetting =
       readonly modelAccess: ModelAccess;
     };
 
-export type SelfImprovementMode = 'off' | 'report' | 'propose';
-
 /**
  * One threshold per evaluation metric, in basis points (hundredths of a percent).
  * For the solve rate it is a difference between two rates; for the per-solved-task
@@ -1297,6 +1295,8 @@ export function relaySettingsJson(config: RelaySettings): string {
   return relaySettingsCodec.encode({ egress: config.egress, secrets: config.secrets, browser: config.browser, observability: config.observability });
 }
 
+const HIDDEN_QUESTION = { instructions: '[not shown]', yes: '[not shown]', no: '[not shown]' } as const;
+
 /**
  * The configuration as an agent may see it (L5): secret bindings by id, hooks
  * by name. Hook sources and the names of the variables that hold secrets are
@@ -1305,13 +1305,13 @@ export function relaySettingsJson(config: RelaySettings): string {
 export function publicConfigJson(config: Config): string {
   const shown: Config = {
     ...config,
-    // H1: a hook's function is not shown, and neither is a decision hook's question: an agent that could read it could write to it.
+    // H1: a hook's function is not shown, and neither are a decision hook's questions, its probes' included: an agent that could read them could write to them.
     hooks: config.hooks.map((hook) => {
       switch (hook.kind) {
         case 'Program':
           return { ...hook, source: '[not shown]' };
         case 'Decision':
-          return { ...hook, question: { instructions: '[not shown]', yes: '[not shown]', no: '[not shown]' } };
+          return { ...hook, question: HIDDEN_QUESTION, probes: hook.probes.map((probe) => ({ ...probe, question: HIDDEN_QUESTION })) };
         case 'Command':
           return { ...hook, command: '[not shown]' };
       }

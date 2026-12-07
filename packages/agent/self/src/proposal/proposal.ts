@@ -223,8 +223,15 @@ function allowedIn(event: ProposalEvent, state: ProposalState): boolean {
       return step === 'Push' && planned;
     case 'EvaluationRequested':
       return step === 'RequestEvaluation';
-    case 'FindingRecorded':
     case 'FindingResolved':
+      // Only a finding the journal holds: a resolution written ahead of its finding would let a blocking one
+      // through the gate the moment it was recorded (X14).
+      return (
+        step === 'Review' &&
+        state.pullRequest.kind === 'NotRequested' &&
+        state.findings.some((finding) => finding.id === event.resolution.finding)
+      );
+    case 'FindingRecorded':
     case 'ReviewCompleted':
     case 'Reported':
     case 'TrajectoryAudited':

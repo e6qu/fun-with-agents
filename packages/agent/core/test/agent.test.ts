@@ -177,6 +177,24 @@ test('loop check: the warning reaches the model as a note', () => {
   assert.match(notes[0]!.kind === 'Note' ? notes[0]!.text : '', /Loop check \(IdenticalCall\)/);
 });
 
+test('loop check: a warning found as compaction starts still reaches the OnLoopDetected hooks (H1)', () => {
+  const params = parameters({ hooks: [hookAt('watch', 'OnLoopDetected')] });
+  const driver = new Driver({ ...params, compaction: { mode: 'SummariseWithRecall', thresholdTokens: tokens(500), keepRecentRounds: count(1) } });
+  driver.user('go');
+  for (let i = 0; i < 3; i++) {
+    // The third round both repeats the call a third time (the warning) and crosses the compaction threshold.
+    driver.reply([use(`c${i}`, lookup('same'))], i === 2 ? 600 : 100);
+    driver.send({ kind: 'ToolResult', at: driver.at(), effect: driver.last('RunTool').id, outcome: { kind: 'Succeeded', content: textPayload('same') }, egress: [] });
+  }
+  assert.equal(driver.state.phase.kind, 'Compacting');
+  driver.reply([text('Goal: go. Decisions: none.')]);
+  const told = driver.effects.filter((effect) => effect.body.kind === 'RunHook' && effect.body.event.point === 'OnLoopDetected');
+  assert.equal(told.length, 1);
+  const event = told[0]!.body.kind === 'RunHook' ? told[0]!.body.event : undefined;
+  assert.deepEqual(event?.point === 'OnLoopDetected' && [event.pattern, event.stage], ['IdenticalCall', 'Warned']);
+  assert.equal(driver.log.filter((e) => e.kind === 'loop_detected').length, 1, 'the warning is logged once');
+});
+
 test('hooks: a deny before a tool call becomes a denial; nothing is run', () => {
   const driver = new Driver(parameters({ hooks: [hookAt('guard', 'BeforeToolCall')] }));
   driver.user('go');
@@ -257,6 +275,23 @@ test('hooks: a stopping hook may deny completion, a bounded number of times', ()
   const third = deny();
   assert.deepEqual(third.events.map((e) => e.kind), ['hook_verdict', 'limit_reached', 'stopped']);
   assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'LimitReached', bound: 'StopDenialsPerUserTurn' } });
+});
+
+test('H6, 30.4: a stop denied after a goal\'s checks passed sends the agent back to the model with the reason; the checks run again when it next finishes', () => {
+  const driver = new Driver(parameters({ hooks: [hookAt('checks', 'BeforeStop')] }));
+  driver.send({ kind: 'UserGoal', at: driver.at(), priority: 'Next', goal: { objective: 'Do it.', acceptance: [{ kind: 'Executable', name: 'passes', tool: tool('run_code'), program: { kind: 'Shell', command: 'true' } }] } });
+  const passCheck = () =>
+    driver.send({ kind: 'WorkspaceResult', at: driver.at(), effect: driver.last('WorkspaceOp').id, body: { kind: 'ProcessEnded', end: { kind: 'Exited', code: 0 }, content: textPayload(''), changes: [] } });
+  assert.deepEqual(driver.reply([text('done')]).events.map((e) => e.kind), ['assistant_message', 'tool_call'], 'the check runs first');
+  passCheck();
+  const denied = driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'the docs are not updated' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
+  assert.deepEqual(denied.events.map((e) => e.kind), ['hook_verdict', 'model_call'], 'the model is asked again, not the checks');
+  assert.match(JSON.stringify(request(driver).items), /You may not finish yet: the docs are not updated/);
+  assert.deepEqual(driver.reply([text('done, docs too')]).events.map((e) => e.kind), ['assistant_message', 'tool_call'], 'the checks run again');
+  passCheck();
+  const passed = driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
+  assert.deepEqual(passed.events.map((e) => e.kind), ['hook_verdict', 'stopped']);
+  assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
 });
 
 test('R1: tool calls denied past the bound end the user turn, and the next message starts afresh', () => {

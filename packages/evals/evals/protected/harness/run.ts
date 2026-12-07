@@ -264,33 +264,35 @@ async function runSessionTask(options: EvaluationOptions, config: Config, task: 
   const places = layout(options.workDirectory);
   // The run's own directory is the harness's, so the harness can close it; while the run lasts, the agent's user may write in it.
   const runDirectory = join(places.sessions, label);
-  mkdirSync(runDirectory);
-  chmodSync(runDirectory, 0o777);
   const directory = join(runDirectory, 'session');
   const requestFile = join(places.requests, `${label}.request.json`);
-  writeFileSync(
-    requestFile,
-    driverRequest.encode({
-      host: options.host.name,
-      directory,
-      configText,
-      files: statement.files.map((file) => ({ path: file.path, content: startingFileText(file) })),
-      prompts: statement.prompts,
-      wallMsPerPrompt: statement.limits.wallMsPerPrompt,
-      provider,
-    }),
-  );
-  // The request holds the configuration, so it is the one file the agent's process must be let read.
-  const started = options.launch(options.driverModule, [requestFile], directory, requestFile, [new URL(relay.url).host]);
   let ended: DriverEnd;
   // The run's time is the harness's to measure, from starting the agent's process to its end: the log's times are the process's own.
-  const began = options.now();
+  let began: number | undefined = undefined;
   let wallMs = 0;
+  // From here the relay is listening: whatever fails before the run ends, it is closed.
   try {
+    mkdirSync(runDirectory);
+    chmodSync(runDirectory, 0o777);
+    writeFileSync(
+      requestFile,
+      driverRequest.encode({
+        host: options.host.name,
+        directory,
+        configText,
+        files: statement.files.map((file) => ({ path: file.path, content: startingFileText(file) })),
+        prompts: statement.prompts,
+        wallMsPerPrompt: statement.limits.wallMsPerPrompt,
+        provider,
+      }),
+    );
+    // The request holds the configuration, so it is the one file the agent's process must be let read.
+    const started = options.launch(options.driverModule, [requestFile], directory, requestFile, [new URL(relay.url).host]);
+    began = options.now();
     // The driver holds each prompt to its limit itself; the margin is for starting and stopping the process.
     ended = await runDriver(started, options.driverEnvironment, options.agentUser, runDirectory, statement.prompts.length * statement.limits.wallMsPerPrompt + 60_000);
   } finally {
-    wallMs = Math.max(0, options.now() - began);
+    wallMs = began === undefined ? 0 : Math.max(0, options.now() - began);
     await relay.close();
     closeToAgent(requestFile, 0o600);
     closeToAgent(runDirectory, 0o700);

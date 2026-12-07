@@ -259,25 +259,35 @@ const CARD_MS = 500;
 export class HoverCard {
   readonly element: HTMLElement;
   private shownFor: HTMLElement | undefined;
+  /** The trigger the card shows beside, while it shows. */
+  private shownBeside: HTMLElement | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
     this.element = el('div', { id: uid('fwa-card'), class: 'fwa-hovercard', role: 'tooltip' });
     this.element.hidden = true;
-    document.addEventListener(
-      'keydown',
-      (event) => {
-        if (event.key !== 'Escape' || this.shownFor === undefined) return;
-        const own = this.shownFor === document.activeElement;
-        this.hide();
-        if (own) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
-      },
-      true,
-    );
   }
+
+  // Listened for only while the card shows, so a card that is never shown again leaves nothing on the document.
+  private readonly onKey = (event: KeyboardEvent): void => {
+    // A trigger taken out of the page sends neither pointerleave nor blur: the card goes at the next key.
+    if (this.shownBeside?.isConnected !== true) {
+      this.hide();
+      return;
+    }
+    if (event.key !== 'Escape' || this.shownFor === undefined) return;
+    const own = this.shownFor === document.activeElement;
+    this.hide();
+    if (own) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+
+  private readonly onMove = (): void => {
+    if (this.shownBeside?.isConnected !== true) this.hide();
+    else placeBeside(this.element, this.shownBeside.getBoundingClientRect());
+  };
 
   /**
    * Gives `trigger` the card; `facts` is read each time it shows, so it is
@@ -306,7 +316,11 @@ export class HoverCard {
     this.timer = undefined;
     this.shownFor?.removeAttribute('aria-describedby');
     this.shownFor = undefined;
+    this.shownBeside = undefined;
     this.element.hidden = true;
+    document.removeEventListener('keydown', this.onKey, true);
+    window.removeEventListener('scroll', this.onMove, true);
+    window.removeEventListener('resize', this.onMove);
   }
 
   private later(run: () => void): void {
@@ -317,7 +331,11 @@ export class HoverCard {
   private show(focusable: HTMLElement, trigger: HTMLElement, facts: CardFacts | undefined): void {
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;
-    if (facts === undefined || !trigger.isConnected) return;
+    if (!trigger.isConnected) {
+      this.hide();
+      return;
+    }
+    if (facts === undefined) return;
     if (this.shownFor !== undefined && this.shownFor !== focusable) this.shownFor.removeAttribute('aria-describedby');
     const list = el('dl', { class: 'fwa-hovercard-facts' });
     for (const [term, value] of facts.facts) list.append(el('div', {}, el('dt', {}, term), el('dd', {}, value)));
@@ -326,7 +344,12 @@ export class HoverCard {
     this.element.replaceChildren(title, list);
     this.element.hidden = false;
     this.shownFor = focusable;
+    this.shownBeside = trigger;
     focusable.setAttribute('aria-describedby', this.element.id);
+    // Adding a listener already added does nothing, so a card moving from one trigger to the next keeps one of each.
+    document.addEventListener('keydown', this.onKey, true);
+    window.addEventListener('scroll', this.onMove, true);
+    window.addEventListener('resize', this.onMove);
     placeBeside(this.element, trigger.getBoundingClientRect());
   }
 }

@@ -486,10 +486,10 @@ const MODEL_SETTINGS: { readonly [model: string]: { readonly effort: string; rea
   'gpt-5.2': { effort: 'high', pricing: { inputPerMillion: 4_000_000, outputPerMillion: 20_000_000, cacheReadPerMillion: 200_000, cacheWritePerMillion: 5_000_000 } },
 };
 
-/** The model block every role and the reviewer use. */
 /** The output limit of every role's model in the examples. */
 const MAX_OUTPUT_TOKENS = 16000;
 
+/** The model block every role and the reviewer use. */
 function modelBlock(options: ExampleOptions): object {
   const settings = MODEL_SETTINGS[options.model];
   if (settings === undefined) throw new Error(`the example builder has no price for the model ${options.model}`);
@@ -652,7 +652,9 @@ export function exampleConfig(options: ExampleOptions): string {
   const services = decisions.kind === 'On' ? decisions.services : [];
   // One rule for each role a decision service is asked as: the one request, at its endpoint (27.2).
   const serviceRules = decisionRoles(decisions).map((name) => {
-    const at = exampleDecisionEndpoint(services.find((entry) => entry.role === name) ?? HOSTED_DECISION_SERVICE);
+    const service = services.find((entry) => entry.role === name);
+    if (service === undefined) throw new Error(`no decision service is asked as the role ${name}`);
+    const at = exampleDecisionEndpoint(service);
     return { id: name === DECISIONS_ROLE ? 'decision-service' : `decision-service-${name}`, roles: [name], host: at.host, methods: ['POST'], pathExact: at.path };
   });
   const serviceKeys = [...new Map(services.map((entry) => [entry.key.secret, entry.key.variable])).entries()].map(([id, variable]) => ({ id, variable }));

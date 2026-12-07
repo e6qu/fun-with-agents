@@ -34,7 +34,8 @@ export function formatBytes(bytes: number): string {
   const units = ['KB', 'MB', 'GB', 'TB'];
   let value = bytes / 1000;
   let unit = 0;
-  while (value >= 1000 && unit < units.length - 1) {
+  // Compared as it is written, to one place: 999,960 bytes is 1 MB, not 1,000 KB.
+  while (Math.round(value * 10) / 10 >= 1000 && unit < units.length - 1) {
     value /= 1000;
     unit += 1;
   }
@@ -49,13 +50,24 @@ export function formatShare(used: number, limit: number): string {
   return `${Math.round(share)}%`;
 }
 
+const COMPACT_UNITS = [
+  { divisor: 1000, unit: 'k' },
+  { divisor: 1_000_000, unit: 'M' },
+  { divisor: 1_000_000_000, unit: 'B' },
+] as const;
+
+/** `value` in units of `divisor`, as a compact count writes it: one decimal under ten, else whole. */
+function compactIn(value: number, divisor: number): number {
+  const scaled = value / divisor;
+  return Math.abs(scaled) < 10 && Math.round(scaled) !== scaled ? Math.round(scaled * 10) / 10 : Math.round(scaled);
+}
+
 /** A count in a compact place: 950, 182k, 1.2M, 20M. */
 export function formatCompact(value: number): string {
-  const size = Math.abs(value);
-  if (size < 1000) return formatCount(value);
-  const [divisor, unit] = size < 1_000_000 ? [1000, 'k'] : size < 1_000_000_000 ? [1_000_000, 'M'] : [1_000_000_000, 'B'];
-  const scaled = value / divisor;
-  return `${Math.abs(scaled) < 10 && Math.round(scaled) !== scaled ? formatDecimal(Math.round(scaled * 10) / 10, 1) : formatCount(Math.round(scaled))}${unit}`;
+  if (Math.abs(value) < 1000) return formatCount(value);
+  // The first unit the count, rounded, stays under a thousand of: 999,950 is 1M, not 1,000k.
+  const fit = COMPACT_UNITS.find((one) => Math.abs(compactIn(value, one.divisor)) < 1000) ?? COMPACT_UNITS[2];
+  return `${formatDecimal(compactIn(value, fit.divisor), 1)}${fit.unit}`;
 }
 
 /** "1,370 / 20M": what is used, then the limit, compact. */

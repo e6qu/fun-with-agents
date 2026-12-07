@@ -179,6 +179,11 @@ export class RealmClient implements Workspace {
     const realm = await this.current();
     const id = this.nextId++;
     return new Promise<RealmMessageBody>((resolve, reject) => {
+      // A realm that ended since it was found alive has failed what waited in it already, and would answer nothing more.
+      if (!realm.alive) {
+        reject(new Error('the workspace realm ended before the request was sent'));
+        return;
+      }
       realm.waiting.set(id, { settle: resolve, fail: reject, hostCall, started: () => started(realm) });
       realm.link.send(realmRequest.encode({ id, body, trace: trace.kind === 'Some' ? some(formatTraceparent(trace.value)) : none }));
     });

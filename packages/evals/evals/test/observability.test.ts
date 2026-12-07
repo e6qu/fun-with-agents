@@ -226,6 +226,33 @@ test("a workflow's node agents continue the trace of the turn that started the w
   }
 });
 
+test('a model adapter that throws ends its call\'s span as an error, with what it threw: no span of an effect is left open (OB2, OB3)', async () => {
+  const scripted = scriptedProvider('anthropic', [reply(say('Done.'))]);
+  let threw = false;
+  const breaking: typeof scripted.provider = {
+    name: scripted.provider.name,
+    call: async (request, context) => {
+      if (threw) return scripted.provider.call(request, context);
+      threw = true;
+      throw new Error('the adapter broke');
+    },
+  };
+  const directory = tempDirectory('signals-thrown');
+  const opened = await open(directory, config, breaking);
+  try {
+    opened.session.send('Hello.', 'Next');
+    await settled(opened);
+    assert.ok(threw, 'the adapter was called and threw');
+    const chats = spansOf(await opened.session.signals(everything(['Span']))).filter((span) => span.name.startsWith('chat ') && byActor(span, MAIN_AGENT));
+    assert.ok(
+      chats.some((span) => span.status.kind === 'Error' && span.status.message === 'the adapter broke'),
+      `the failed call has a span that ended with its error: ${JSON.stringify(chats.map((span) => span.status))}`,
+    );
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
 test('an import and a rewind are spans of the session, and a refused rewind is an error that says why (31, OB2, PJ1, PJ6)', async () => {
   const scripted = scriptedProvider('anthropic', [reply(call('a1', 'write_file', { path: 'a.txt', content: 'one\n' })), reply(say('Written.'))]);
   const directory = tempDirectory('signals-project');

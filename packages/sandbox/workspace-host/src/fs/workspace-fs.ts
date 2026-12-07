@@ -88,6 +88,7 @@ import {
   sameChunking,
   scanLines,
   singleChunkHash,
+  comparePaths,
 } from '@fwa/workspace-core';
 import type {
   ChunkRow,
@@ -587,7 +588,8 @@ export class WorkspaceFs {
         found.add(path);
       }
     }
-    return [...found].sort().slice(0, limit);
+    // In the order SQL gives (code point), not the UTF-16 order of a plain sort.
+    return [...found].sort(comparePaths).slice(0, limit);
   }
 
   private baseChain(): Chain {

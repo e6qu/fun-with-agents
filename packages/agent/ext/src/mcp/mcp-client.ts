@@ -132,6 +132,8 @@ export async function callTool(
 export class McpSessions {
   private readonly client: ClientIdentity;
   private readonly live = new Map<string, McpConnection>();
+  /** Connections being set up: calls that arrive meanwhile wait for the same one, so a server is not given a session per call. */
+  private readonly pending = new Map<string, Promise<Result<McpConnection, McpFault>>>();
 
   constructor(client: ClientIdentity) {
     this.client = client;
@@ -140,9 +142,18 @@ export class McpSessions {
   private async connection(endpoint: McpEndpoint, via: McpVia, key: string): Promise<Result<McpConnection, McpFault>> {
     const held = this.live.get(key);
     if (held !== undefined) return ok(held);
-    const made = await connect(endpoint, via, this.client);
-    if (made.ok) this.live.set(key, made.value);
-    return made;
+    const waiting = this.pending.get(key);
+    if (waiting !== undefined) return waiting;
+    const making = connect(endpoint, via, this.client).then((made) => {
+      if (made.ok) this.live.set(key, made.value);
+      return made;
+    });
+    this.pending.set(key, making);
+    try {
+      return await making;
+    } finally {
+      this.pending.delete(key);
+    }
   }
 
   async call(endpoint: McpEndpoint, via: McpVia, name: string, argumentsJson: string, params: readonly ParamHeader[]): Promise<Result<CallResult, McpFault>> {

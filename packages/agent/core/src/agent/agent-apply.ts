@@ -424,9 +424,10 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         hookActsThisUserTurn: acted ? countedAct(next.counters.hookActsThisUserTurn, event.hook.hook) : next.counters.hookActsThisUserTurn,
       };
       if (state.hold.kind === 'Held' && state.hold.gate.effect === event.effect) {
-        // A denied blocked end sends the agent back (H6): the round that said so is over, and the next one starts.
+        // A denied end sends the agent back to the model (H6): the round that said so, or the acceptance checks
+        // that passed before it, are over, and the next round starts. The checks run again when it next finishes.
         const sentBack = denied && state.phase.kind === 'AwaitingTools' && state.phase.slots.every((slot) => slot.stage.kind === 'Done');
-        return { ...next, counters, hold: { kind: 'NoHold' }, ...(sentBack ? { phase: { kind: 'Ready' } } : {}) };
+        return { ...next, counters, hold: { kind: 'NoHold' }, ...(sentBack ? { phase: { kind: 'Ready' }, completion: 'Open' } : {}) };
       }
       if (state.asides.some((aside) => aside.gate.effect === event.effect)) {
         return { ...next, counters, asides: state.asides.filter((aside) => aside.gate.effect !== event.effect) };

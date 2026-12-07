@@ -19,7 +19,8 @@ import type { AgentEvent } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
 import { sessionNameProblem } from './cli-main.ts';
 import { INTEROP_USAGE, parsedArguments } from './usage.ts';
-import { readSessionStore } from '../session/read-session.ts';
+import { readSessionStore, sessionReading } from '../session/read-session.ts';
+import { readSqliteStore } from '../session/sqlite-store.ts';
 import { holdSessionDirectory } from '../session/session-lock.ts';
 import { processLockHeld } from '../sandbox/process-lock.ts';
 
@@ -76,8 +77,8 @@ function listSessions(directory: string): number {
   for (const name of names) {
     const here = join(directory, name);
     const open = processLockHeld(join(here, 'session.lock'));
-    const reading = readSessionStore(here);
-    const events = reading.events(MAIN_AGENT);
+    // Closed after it is read: a directory may hold many sessions, and each store would otherwise stay open until collected.
+    const events = readSqliteStore(join(here, 'session.sqlite'), (store) => sessionReading(store).events(MAIN_AGENT));
     const last = events.at(-1);
     const when = last === undefined ? 'no events' : `last event ${new Date(last.at).toISOString()} ${last.kind}`;
     process.stdout.write(`${name}\t${open ? 'open' : 'closed'}\t${atRest(events) ? 'at rest' : 'mid-turn'}\t${when}\n`);

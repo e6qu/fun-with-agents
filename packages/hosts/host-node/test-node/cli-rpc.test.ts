@@ -136,6 +136,19 @@ test('29.5, F3: --dialect pi refuses a prompt while the agent runs unless it say
   assert.equal(await piClient.ended, 0);
 });
 
+test('29.5, F3: a signal ends `fwa rpc` while a turn runs, without waiting for the turn (crash-only)', async (t) => {
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    const directory = tempDirectory('rpc');
+    const rpcClient = rpc(t, 'fwa', directory, { kind: 'hang' });
+    await rpcClient.next((message) => message['kind'] === 'Welcome', 'the first line');
+    rpcClient.send(call({ kind: 'Send', id: 1, request: { text: 'Think forever.', images: [], priority: 'Next', trace: none } }));
+    await rpcClient.untilStderr(ASKED);
+    rpcClient.signal(signal);
+    const ended = await Promise.race([rpcClient.ended, new Promise<'still running'>((resolve) => setTimeout(() => resolve('still running'), 10_000))]);
+    assert.notEqual(ended, 'still running', `${signal} did not end the process while the model had not answered`);
+  }
+});
+
 test('29.5, 9.3, F3: --dialect pi switches the model with set_model and answers once the conversation is summarized for it; the next prompt goes to it, and the summary is no run of pi\'s', async (t) => {
   const directory = tempDirectory('rpc-pi');
   const piClient = rpc(t, 'pi', directory, { kind: 'say' }, twoModels(directory));

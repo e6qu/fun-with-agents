@@ -47,6 +47,8 @@ export class Phone {
   private readonly moreSheet: HTMLDialogElement;
   private readonly tree: TreeView;
   private readonly more: HTMLButtonElement;
+  /** The branches the reader closed: the tree is drawn again from the graph, and they stay closed. */
+  private readonly closed = new Set<string>();
 
   constructor(context: ViewContext, hooks: PhoneHooks) {
     this.hooks = hooks;
@@ -72,11 +74,15 @@ export class Phone {
         hooks.surface('chat');
         this.agentsButton.focus();
       },
-      onToggle: () => this.tree.update(hooks.agentNodes()),
+      onToggle: (id, expand) => {
+        if (expand) this.closed.delete(id);
+        else this.closed.add(id);
+        this.drawTree();
+      },
     });
     this.agentsSheet = sheet('Agents', 'sheet-agents', this.tree.element);
     this.agentsButton.addEventListener('click', () => {
-      this.tree.update(hooks.agentNodes());
+      this.drawTree();
       this.agentsSheet.showModal();
       this.tree.focus(context.view().conversation);
     });
@@ -106,6 +112,11 @@ export class Phone {
       this.moreSheet.showModal();
       list.querySelector('button')?.focus();
     });
+  }
+
+  private drawTree(): void {
+    const keep = (node: TreeNode): TreeNode => ({ ...node, expanded: !this.closed.has(node.id), ...(node.children === undefined ? {} : { children: node.children.map(keep) }) });
+    this.tree.update(this.hooks.agentNodes().map(keep));
   }
 
   /** The agent open: its name at the top opens the sheet. */

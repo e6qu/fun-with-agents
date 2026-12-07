@@ -294,3 +294,20 @@ test('PJ3: images go as input_image data URLs, in the user message and in the ou
     ],
   });
 });
+
+test('E9: tokens written to the cache are counted as cache writes, apart from plain input; a usage whose parts exceed its input is unparseable', async () => {
+  const usageOf = async (details: object): Promise<Awaited<ReturnType<ReturnType<typeof openaiProvider>['call']>>> => {
+    const answered = { ...finished, usage: { ...finished.usage, input_tokens: 120, input_tokens_details: details } };
+    return openaiProvider().call(request, context(async () => replyWith(answered), [], []));
+  };
+  const written = await usageOf({ cached_tokens: 50, cache_write_tokens: 40 });
+  assert.ok(written.ok, written.ok ? '' : JSON.stringify(written.error));
+  assert.deepEqual(written.value.usage, { input: 30, output: 30, cacheRead: 50, cacheWrite: 40 });
+  // A usage that does not say what was written wrote nothing.
+  const unsaid = await usageOf({ cached_tokens: 50 });
+  assert.ok(unsaid.ok, unsaid.ok ? '' : JSON.stringify(unsaid.error));
+  assert.deepEqual(unsaid.value.usage, { input: 70, output: 30, cacheRead: 50, cacheWrite: 0 });
+  const over = await usageOf({ cached_tokens: 100, cache_write_tokens: 40 });
+  assert.equal(over.ok, false);
+  if (!over.ok) assert.equal(over.error.kind, 'ResponseUnparseable');
+});

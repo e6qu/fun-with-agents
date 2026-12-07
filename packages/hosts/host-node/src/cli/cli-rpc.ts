@@ -55,7 +55,7 @@ async function fwaDialect(stdio: StdioSession, observe: Observer): Promise<void>
   };
   const calls = channelCalls(stdio.service, send, failed);
   await send({ kind: 'Welcome', info: stdio.service.info() });
-  await serveLines((text) => {
+  const end = await serveLines((text) => {
     const parsed = parseJson(client.channelCall, text);
     if (!parsed.ok) {
       // Unlike a WebSocket, standard input is not ended for one bad line: the reply says why, and the next line is read.
@@ -80,7 +80,7 @@ async function fwaDialect(stdio: StdioSession, observe: Observer): Promise<void>
     else if (call.kind === 'Command' && call.request.trace.kind === 'None') calls.call({ ...call, request: { ...call.request, trace } });
     else calls.call(call);
   });
-  await untilAtRest(stdio.opened);
+  if (end === 'InputEnded') await untilAtRest(stdio.opened);
   calls.closeAll();
 }
 
@@ -92,8 +92,7 @@ async function piDialect(stdio: StdioSession, observe: Observer, directory: stri
   });
   const pi = new PiRpc({ channel, write: (record) => writeLine(JSON.stringify(record)), observe, sessionId: basename(directory), sessionName });
   await pi.start();
-  await serveLines((text) => pi.receive(text));
-  await untilAtRest(stdio.opened);
+  if ((await serveLines((text) => pi.receive(text))) === 'InputEnded') await untilAtRest(stdio.opened);
   pi.close();
 }
 

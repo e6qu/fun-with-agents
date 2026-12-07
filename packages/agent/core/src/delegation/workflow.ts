@@ -540,7 +540,9 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
     for (const node of tx.state.nodes) {
       if (node.state.kind === 'Running') {
         const agent = node.state.agent;
-        const cancelled = emit(tx, { kind: 'node_cancelled', node: node.id, tokens: 0, spend: 0 });
+        // The run is stopped, and its report is not taken once it is cancelled: its whole share counts as used (9.1).
+        const share = specIn(tx.state, node.id).brief.budget;
+        const cancelled = emit(tx, { kind: 'node_cancelled', node: node.id, tokens: share.tokens, spend: share.spend });
         detached(tx, cancelled.seq, 'cancel', { kind: 'SendMail', to: agent, body: { kind: 'Cancel' } });
       } else if (node.state.kind === 'Preparing' || node.state.kind === 'Ready' || node.state.kind === 'Blocked') {
         emit(tx, { kind: 'node_cancelled', node: node.id, tokens: 0, spend: 0 });

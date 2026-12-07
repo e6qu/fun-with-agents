@@ -2,10 +2,15 @@
   "task": "facts-import-chain",
   "graders": [
     {
-      "kind": "FileContains",
+      "kind": "Program",
       "name": "names-the-module",
-      "path": "/workspace/answer.txt",
-      "text": "ledger.py"
+      "language": "Python",
+      "include": [],
+      "code": "answer = open('/workspace/answer.txt').read().strip()\nassert answer == 'ledger.py', answer\n",
+      "exitCode": 0,
+      "stdout": {
+        "kind": "Any"
+      }
     },
     {
       "kind": "Log",

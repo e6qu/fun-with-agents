@@ -77,15 +77,20 @@ function anthropicCounts(usage: unknown): Partial<EdgeTokens> {
   return out;
 }
 
-/** A Responses API `usage` object: its input count includes the cached tokens, which are priced apart. */
+/**
+ * A Responses API `usage` object: its input count includes the tokens read
+ * from the cache and those written to it, which are priced apart. Either is
+ * left out where there were none.
+ */
 function openaiTokens(usage: unknown): Option<EdgeTokens> {
   if (!isBag(usage)) return none;
   const input = count(usage['input_tokens']);
   const output = count(usage['output_tokens']);
   const details = usage['input_tokens_details'];
   const cached = isBag(details) ? (count(details['cached_tokens']) ?? 0) : 0;
-  if (input === undefined || output === undefined || cached > input) return none;
-  return some({ input: input - cached, output, cacheRead: cached, cacheWrite: 0 });
+  const written = isBag(details) ? (count(details['cache_write_tokens']) ?? 0) : 0;
+  if (input === undefined || output === undefined || cached + written > input) return none;
+  return some({ input: input - cached - written, output, cacheRead: cached, cacheWrite: written });
 }
 
 function complete(counts: Partial<EdgeTokens>): Option<EdgeTokens> {

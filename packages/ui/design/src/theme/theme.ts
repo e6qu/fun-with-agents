@@ -19,15 +19,6 @@ export type { ThemeChoice } from '../pure/theme-cycle.ts';
 /** Sent on the document when the choice changes, so that every theme button on the page shows it. */
 export const THEME_EVENT = 'fwa-themechange';
 
-/** The choice kept for this site, or `system` when there is none or storage is not allowed. */
-export function storedTheme(): ThemeChoice {
-  try {
-    const value = localStorage.getItem(THEME_KEY);
-    return isThemeChoice(value) ? value : 'system';
-  } catch {
-    return 'system';
-  }
-}
 /** The choice the page shows now. */
 export function currentTheme(): ThemeChoice {
   const value = document.documentElement.getAttribute('data-theme');

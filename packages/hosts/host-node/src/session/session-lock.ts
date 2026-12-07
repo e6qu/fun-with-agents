@@ -1,6 +1,7 @@
 // One process at a time has a session open (K2): a second that opened it would
 // recover the same log beside the first. Not exported from the package: only
-// opening a session takes the lock, and only a test lets go of it.
+// opening a session takes the lock, and only a test, or a server whose new
+// session failed to open and is removed, lets go of it.
 
 import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -32,9 +33,10 @@ export function holdSessionDirectory(directory: string): void {
 
 /**
  * Lets go of this process's hold on a session directory, as the end of the
- * process would. Only for a test that opens a session in its own process and
- * then hands the directory to a process it starts (`@fwa/host-node/testing`):
- * the session opened here is not used again.
+ * process would. For a test that opens a session in its own process and then
+ * hands the directory to a process it starts (`@fwa/host-node/testing`), and
+ * for a server's home that removes a new session it could not open: either
+ * way the session opened here is not used again.
  */
 export function letGoOfSessionDirectory(directory: string): void {
   const key = realpathSync(directory);

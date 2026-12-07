@@ -23,7 +23,4 @@ export interface FieldShape {
   readonly description: string;
 }
 
-export const stringShape: TypeShape = { kind: 'String' };
-export const numberShape: TypeShape = { kind: 'Number' };
-export const booleanShape: TypeShape = { kind: 'Boolean' };
 export const unknownShape: TypeShape = { kind: 'Unknown' };

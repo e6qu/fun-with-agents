@@ -189,11 +189,15 @@ function conforms(shape: TypeShape, value: unknown, path: string): Result<true, 
       // Fields not named are let through: a third-party schema read into this shape may be open, and the
       // shape does not record whether it was (a server's result may carry more than its schema lists).
       for (const field of shape.fields) {
-        const present = value[field.name];
-        if (present === undefined || present === null) {
+        // Only the value's own fields: an inherited one, such as `constructor`, is not in the JSON.
+        const present = Object.hasOwn(value, field.name) ? value[field.name] : undefined;
+        if (present === undefined) {
           if (field.presence === 'Required') return err(parseError(`${path}.${field.name}`, 'a value', undefined));
           continue;
         }
+        // An optional field may be null. A required one is null only where its shape allows it: a schema of
+        // `anyOf: [{...}, {"type": "null"}]` reads as a union with `Unknown`, which takes null.
+        if (present === null && field.presence === 'Optional') continue;
         const checked = conforms(field.shape, present, `${path}.${field.name}`);
         if (!checked.ok) return checked;
       }

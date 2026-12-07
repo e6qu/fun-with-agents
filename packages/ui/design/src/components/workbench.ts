@@ -31,11 +31,6 @@ export function stateDot(kind: StateKind, said: string = STATE_WORDS[kind]): HTM
   return dot;
 }
 
-/** The word a state dot says. */
-export function stateWord(kind: StateKind): string {
-  return STATE_WORDS[kind];
-}
-
 // --- the count badge ---------------------------------------------------------------------------------------
 
 /**

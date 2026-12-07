@@ -494,6 +494,8 @@ export class ProcessRunner {
   private running: Running | undefined = undefined;
   /** Indexer runs that a running program asked for. They take their turn inside that program's turn, one at a time. */
   private nested: Promise<void> = Promise.resolve();
+  /** Runs asked for whose turn has not come. Only these can be killed before they start. */
+  private readonly waiting = new Set<string>();
   private readonly killedBeforeStart = new Set<string>();
   /** WASI tools compiled so far, by memory ceiling and name: the ceiling is part of the compiled module. */
   private readonly preparedTools = new Map<string, WasiProgram>();
@@ -504,13 +506,20 @@ export class ProcessRunner {
 
   run(request: ExecRequest, prelude: string): Promise<ProcessDone> {
     const program = request.program;
+    const execution = request.execution;
+    this.waiting.add(execution);
+    // However the run ends, a kill kept for it goes with it.
+    const forget = (): void => {
+      this.waiting.delete(execution);
+      this.killedBeforeStart.delete(execution);
+    };
     if (program.kind === 'Index' && program.within.kind === 'Some' && this.running?.execution === program.within.value) {
       // The running program waits for this answer, so a place behind it in the queue would never come (22.7).
-      const inside = this.nested.then(() => this.start(request, prelude));
+      const inside = this.nested.then(() => this.start(request, prelude)).finally(forget);
       this.nested = settled(inside);
       return inside;
     }
-    return this.inTurn(() => this.start(request, prelude));
+    return this.inTurn(() => this.start(request, prelude)).finally(forget);
   }
 
   /**
@@ -538,12 +547,16 @@ export class ProcessRunner {
     if (running !== undefined && running.execution === execution) {
       running.killed = true;
       running.wake({ kind: 'Killed' });
-    } else {
+    } else if (this.waiting.has(execution)) {
       this.killedBeforeStart.add(execution);
     }
+    // Otherwise nothing is kept: the run has ended, was never asked for, or is one that cannot hear a kill. Python
+    // and the indexers are of those: an interpreter starts and runs its program without giving this thread a turn,
+    // so a kill is read only once the run has ended, and they are left to their time limit (7.1).
   }
 
   private async start(request: ExecRequest, prelude: string): Promise<ProcessDone> {
+    this.waiting.delete(request.execution);
     if (this.killedBeforeStart.delete(request.execution)) {
       return { end: KILLED, stdout: new Uint8Array(0), stderr: new Uint8Array(0), value: none, changes: [] };
     }

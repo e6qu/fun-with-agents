@@ -75,16 +75,31 @@ export function stdioObserver(opened: NodeSession, protocol: string): Observer {
   return opened.signals.observer('server').with([['fwa.server.protocol', protocol]]);
 }
 
+/** Why reading standard input stopped: the client closed it, or the process was told to end by a signal. */
+export type LinesEnd = 'InputEnded' | 'Signalled';
+
 /**
- * Reads standard input a line at a time until it ends or the process is told to end, giving each line to `line`, and
- * gives `write` for answers. Resolves when the client is gone.
+ * Reads standard input a line at a time until it ends or the process is told to end, giving each line to `line`.
+ * Resolves with which it was: after the end of input a running turn is let finish; after a signal it is not
+ * (crash-only: the session resumes where it was when it is opened again).
  */
-export async function serveLines(line: (text: string) => void): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    readLines(process.stdin, line).then(resolve, reject);
-    process.once('SIGINT', resolve);
-    process.once('SIGTERM', resolve);
-  });
+export async function serveLines(line: (text: string) => void): Promise<LinesEnd> {
+  let stopListening = (): void => undefined;
+  try {
+    return await new Promise<LinesEnd>((resolve, reject) => {
+      const signalled = (): void => resolve('Signalled');
+      // Taken off again once reading stops, so that a later signal ends the process as it would without them.
+      stopListening = () => {
+        process.off('SIGINT', signalled);
+        process.off('SIGTERM', signalled);
+      };
+      process.once('SIGINT', signalled);
+      process.once('SIGTERM', signalled);
+      readLines(process.stdin, line).then(() => resolve('InputEnded'), reject);
+    });
+  } finally {
+    stopListening();
+  }
 }
 
 /** Writes one line of the protocol to standard output, waiting while the reader is behind. */

@@ -45,6 +45,17 @@ test('30.4: with EachTurn every turn opens with a retained snapshot that carries
   assert.equal(turn(driver, 2_000, 'two', 'S2', 'L2'), true);
 });
 
+test('8.5, 30.4: a turn snapshot left unanswered by a restart is asked again as it was asked, retained under its key', () => {
+  const driver = new Driver(parameters({ turnSnapshots: { kind: 'EachTurn' }, retention: RETENTION }));
+  driver.user('one');
+  const asked = driver.last('WorkspaceOp');
+  const revived = new Driver(driver.params);
+  revived.state = replay(driver);
+  const again = revived.send({ kind: 'Resumed', at: millis(9_000), unanswered: [asked.id] });
+  assert.deepEqual(again.events, []);
+  assert.deepEqual(again.effects, [asked]);
+});
+
 test('30.4: with Off no turn is snapshotted, and every turn is still listed, with no snapshot to go back to', () => {
   const driver = new Driver(parameters({ turnSnapshots: { kind: 'Off' }, retention: RETENTION }));
   assert.equal(turn(driver, 1_000, 'one', 'S1', 'L1'), false);

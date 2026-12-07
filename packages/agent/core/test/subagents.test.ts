@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CONFIGURED_DECISIONS, childParameters, fold, makeAgent, textPayload } from '../src/index.ts';
+import { CONFIGURED_DECISIONS, NodeId, childParameters, fold, makeAgent, textPayload } from '../src/index.ts';
 import type { AgentEvent, AgentMessage, Brief, Effect, RoleDefinition, ToolInvocation } from '../src/index.ts';
-import { Driver, TOOLS, actorId, count, descriptor, layer, leadRole, millis, parameters, path, roleName, text, tokens, tool, usd, use, write } from './support.ts';
+import { Driver, TOOLS, actorId, count, descriptor, layer, leadRole, millis, must, parameters, path, roleName, text, tokens, tool, usd, use, write } from './support.ts';
 
 const AGENT_TOOLS = [descriptor('spawn'), descriptor('send'), descriptor('wait', 'ReadOnly'), descriptor('cancel'), descriptor('list_agents', 'ReadOnly')];
 const tools = [...TOOLS, ...AGENT_TOOLS];
@@ -191,4 +191,23 @@ test('recovery holds for the multi-agent states too: the fold of the log is the 
   assert.ok(sent?.body.kind === 'SendMail' && sent.body.body.kind === 'Text');
   const message: AgentMessage = { kind: 'UserMessage', at: driver.at(), text: 'x', images: [], priority: 'Next' };
   assert.doesNotThrow(() => actor.step(driver.state, message));
+});
+
+test('8.5, 20.8: the snapshot a plan is handed on from, left unanswered by a restart, is asked again under its key, as it was asked', () => {
+  const planTool = descriptor('plan');
+  const planner = parameters({ role: leadRole({ tools: [...lead.tools, planTool.name] }), catalogue: [lead, reader], tools: [...tools, planTool] });
+  const driver = new Driver(planner);
+  driver.user('plan it');
+  const task = { id: must(NodeId.parse('summary')), text: 'Summarise the docs.', after: [], work: { kind: 'Delegated', brief: brief(), base: { kind: 'Planner' }, retries: count(0), cancelled: false } } as const;
+  driver.reply([use('c1', { kind: 'Plan', tool: planTool.name, plan: { tasks: [task], concurrency: count(1), budget: { tokens: tokens(100_000), spend: usd(2_000_000), wallMs: count(600_000) } } })]);
+  const asked = driver.last('WorkspaceOp');
+  assert.ok(asked.body.kind === 'WorkspaceOp' && asked.body.op.kind === 'Fs' && asked.body.op.request.kind === 'Snapshot');
+  const revived = new Driver(planner);
+  revived.state = fold(revived.actor.apply, revived.actor.initial, driver.log);
+  const again = revived.send({ kind: 'Resumed', at: millis(9_000), unanswered: [asked.id] });
+  assert.deepEqual(again.events, [], 'the call is still in flight, not of unknown outcome');
+  assert.deepEqual(again.effects, [asked]);
+  // The workspace answers as it did the first time, and the task is handed on.
+  const handed = revived.fs(asked.id, { kind: 'Snapshotted', sealed: layer('L1'), opened: layer('L2') });
+  assert.ok(handed.events.some((event) => event.kind === 'plan_released'));
 });

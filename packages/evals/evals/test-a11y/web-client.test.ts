@@ -710,6 +710,13 @@ test('32.3, 2.5.5: on a phone the surfaces are chosen in a bottom bar, the agent
     await page.waitForSelector('#sheet-agents[open]', { timeout: WAIT_MS });
     assert.equal((await focused(page)).key, 'main', 'the sheet opens with the focus on the agent shown');
     assert.deepEqual(await hiddenFocusables(page), []);
+    // A branch of the sheet's tree closes and opens again, as in the side bar.
+    await page.keyboard.press('ArrowDown');
+    assert.equal((await focused(page)).key, 'main.w1');
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await page.getAttribute('#sheet-agents [data-key="main.w1"]', 'aria-expanded'), 'false', 'Left on an open branch closes it');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.getAttribute('#sheet-agents [data-key="main.w1"]', 'aria-expanded'), 'true');
     await page.keyboard.press('Escape');
     await page.waitForSelector('#sheet-agents:not([open])', { state: 'attached', timeout: WAIT_MS });
     assert.equal((await focused(page)).id, 'phone-agents', 'Escape closes it and gives the focus back to its button');

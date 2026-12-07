@@ -50,6 +50,8 @@ export interface StdioClient {
   readonly untilStderr: (text: string, count?: number) => Promise<void>;
   /** Ends standard input, as a client that has gone does. */
   readonly close: () => void;
+  /** Sends the process a signal, as a terminal or a supervisor does. */
+  readonly signal: (signal: 'SIGINT' | 'SIGTERM') => void;
   /** Ends the process if it is still running: a test that failed part way does not leave it behind. */
   readonly kill: () => void;
   readonly ended: Promise<number | null>;
@@ -128,6 +130,7 @@ export function startStdio(line: readonly string[], model: FakeModel): StdioClie
     stderr: () => stderr,
     untilStderr,
     close: () => child.stdin.end(),
+    signal: (signal) => child.kill(signal),
     kill: () => {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     },

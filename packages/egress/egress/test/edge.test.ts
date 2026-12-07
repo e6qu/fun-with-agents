@@ -183,6 +183,16 @@ test('29.4: a streamed OpenAI call is charged from its response.completed event'
   assert.deepEqual(cut.end(), none, 'a stream cut before its message_delta says nothing final');
 });
 
+test('29.4, E9: an OpenAI call is charged for the tokens it wrote to the cache as cache writes, apart from plain input', () => {
+  // The input count includes what was read from the cache and what was written to it, each priced apart.
+  const written = new UsageMeter('openai', false);
+  written.push(new TextEncoder().encode(JSON.stringify({ usage: { input_tokens: 300, input_tokens_details: { cached_tokens: 100, cache_write_tokens: 150 }, output_tokens: 40 } })));
+  assert.deepEqual(written.end(), some({ input: 50, output: 40, cacheRead: 100, cacheWrite: 150 }));
+  const overstated = new UsageMeter('openai', false);
+  overstated.push(new TextEncoder().encode(JSON.stringify({ usage: { input_tokens: 300, input_tokens_details: { cached_tokens: 200, cache_write_tokens: 150 }, output_tokens: 40 } })));
+  assert.deepEqual(overstated.end(), none, 'parts larger than the whole say nothing usable, and the bound is charged');
+});
+
 test('29.4: a stream cut short is charged the most the call could cost, never less', async () => {
   const broken = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -363,4 +373,52 @@ test('29.3: a limit the call sets is kept as it is, one it sets wrongly is refus
     assert.match(messageOf(await response.json()), reason);
   }
   assert.equal(e.sent.length, 1);
+});
+
+test('29.4, 26.3: when the gate fails after the vendor answered, the response is cancelled and the call is charged its bound', async () => {
+  let cancelled = false;
+  const answer = new ReadableStream<Uint8Array>({
+    pull: () => new Promise(() => undefined),
+    cancel: () => {
+      cancelled = true;
+    },
+  });
+  const e = await edge(() => ({ status: 200, headers: [{ name: 'content-type', value: 'text/event-stream' }], body: answer }), {
+    gate: async () => ({
+      kind: 'Passed',
+      after: async () => {
+        throw new Error('the AfterEgress hook failed');
+      },
+    }),
+  });
+  const request = call('/anthropic/v1/messages', { model: 'claude-test', max_tokens: 1000, stream: true, messages: [] });
+  const size = (await request.clone().arrayBuffer()).byteLength;
+  await assert.rejects(e.handler(request), /the AfterEgress hook failed/);
+  assert.ok(cancelled, 'the vendor was told the response is not wanted');
+  const bound = edgeSpendBound(size, 1000, PRICING);
+  assert.deepEqual(spentOf(e.entries), [{ amount: bound, source: { kind: 'Bounded', why: 'the egress gate failed after the vendor answered' } }]);
+  assert.equal(e.usage().perRole.find((entry) => entry.role === CODER)?.usage.spend, bound);
+});
+
+test('29.4, 26.3: when the gate fails after the transport failed, the call is still charged its bound', async () => {
+  const e = await edge(
+    () => {
+      throw new Error('connection refused');
+    },
+    {
+      gate: async () => ({
+        kind: 'Passed',
+        after: async () => {
+          throw new Error('the AfterEgress hook failed');
+        },
+      }),
+    },
+  );
+  const request = call('/anthropic/v1/messages', { model: 'claude-test', max_tokens: 1000, messages: [] });
+  const size = (await request.clone().arrayBuffer()).byteLength;
+  await assert.rejects(e.handler(request), /the AfterEgress hook failed/);
+  const [spent] = spentOf(e.entries);
+  assert.ok(typeof spent === 'object' && spent !== null && 'amount' in spent && 'source' in spent);
+  assert.equal(spent.amount, edgeSpendBound(size, 1000, PRICING));
+  assert.equal((spent.source as { kind: string }).kind, 'Bounded');
 });

@@ -59,6 +59,11 @@ export function tooltip(trigger: HTMLElement, text: string, options: TooltipOpti
   let over = false;
 
   const place = (): void => {
+    // A control taken out of the page closes its tooltip without `hide`: the listeners go at their next call.
+    if (!shown()) {
+      detach();
+      return;
+    }
     const anchor = trigger.getBoundingClientRect();
     const box = element.getBoundingClientRect();
     const below = anchor.bottom + GAP;
@@ -69,6 +74,10 @@ export function tooltip(trigger: HTMLElement, text: string, options: TooltipOpti
     element.style.top = `${Math.round(top)}px`;
   };
   const onKey = (event: KeyboardEvent): void => {
+    if (!shown()) {
+      detach();
+      return;
+    }
     if (event.key !== 'Escape') return;
     // Escape hides the tooltip, and the focus stays where it is. When the focus is on its control,
     // the key is the tooltip's alone; a tooltip shown by the pointer elsewhere lets the key go on
@@ -79,7 +88,14 @@ export function tooltip(trigger: HTMLElement, text: string, options: TooltipOpti
       event.stopPropagation();
     }
   };
-  const shown = (): boolean => element.matches(':popover-open');
+  function shown(): boolean {
+    return element.matches(':popover-open');
+  }
+  function detach(): void {
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('scroll', place, true);
+    window.removeEventListener('resize', place);
+  }
   const show = (): void => {
     if (leaving !== undefined) clearTimeout(leaving);
     leaving = undefined;
@@ -95,11 +111,8 @@ export function tooltip(trigger: HTMLElement, text: string, options: TooltipOpti
   function hide(): void {
     if (leaving !== undefined) clearTimeout(leaving);
     leaving = undefined;
-    if (!shown()) return;
-    element.hidePopover();
-    document.removeEventListener('keydown', onKey, true);
-    window.removeEventListener('scroll', place, true);
-    window.removeEventListener('resize', place);
+    detach();
+    if (shown()) element.hidePopover();
   }
   const leaveLater = (ms: number): void => {
     if (leaving !== undefined) clearTimeout(leaving);

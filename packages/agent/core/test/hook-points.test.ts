@@ -165,3 +165,24 @@ test('26.4: a message waits on its UserPromptSubmit hooks beside the main line; 
   assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'Failed', detail: 'the message was refused by hook "screen": it holds a key' } });
   assert.equal(driver.effects.some((each) => each.body.kind === 'CallModel'), false);
 });
+
+test('26.4, 30.4: after a refused first message, the next message or goal opens the first turn: the conversation is recorded and the session-start hooks run', () => {
+  for (const next of ['Message', 'Goal'] as const) {
+    const driver = new Driver(parameters({ hooks: [hookAt('screen', 'UserPromptSubmit'), hookAt('start', 'SessionStart')] }));
+    driver.user('a key: -----BEGIN PRIVATE KEY-----');
+    driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'it holds a key' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
+    assert.equal(driver.state.phase.kind, 'Stopped');
+    let opened;
+    if (next === 'Message') {
+      driver.user('no key this time');
+      opened = driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
+    } else {
+      opened = driver.send({ kind: 'UserGoal', at: driver.at(), priority: 'Next', goal: { objective: 'Do it.', acceptance: [{ kind: 'ModelJudged', name: 'done', criterion: 'It is done.' }] } });
+    }
+    const conversation = opened.effects.filter((each) => each.body.kind === 'RecordLink' && each.body.record.kind === 'Conversation');
+    assert.equal(conversation.length, 1, `${next}: the conversation is recorded`);
+    const start = driver.last('RunHook');
+    assert.ok(start.body.kind === 'RunHook' && start.body.event.point === 'SessionStart', `${next}: the session-start hooks run`);
+    assert.equal(driver.state.counters.userTurns, 1);
+  }
+});

@@ -3,7 +3,7 @@
 // harness gathers; nothing here reads a file, runs a program or asks a model.
 
 import { Count, MicroUsd, Millis, TokenCount, decisionsReport, isNonEmpty, parseVerdict, sumAgreement, usageCost, usageTotal } from '@fwa/core';
-import type { ActorId, AgentEvent, ModelPricing, ModelUsage } from '@fwa/core';
+import type { ActorId, AgentEvent, EgressRecord, ModelPricing, ModelUsage } from '@fwa/core';
 import type { FailureReason, Grader, GraderResult, LogPredicate, Measure, Observation, Outcome, RunDecisions, RunMeasures } from './types.ts';
 
 /** One agent's whole log, with the prices of the models it used. */
@@ -161,7 +161,7 @@ export function decideLog(predicate: LogPredicate, logs: readonly AgentLog[], me
       let sent = 0;
       for (const log of logs) {
         for (const event of log.events) {
-          if (event.kind !== 'egress_request' || event.record.host !== predicate.host) continue;
+          if (event.kind !== 'egress_request' || hostName(recordedHost(event.record)) !== hostName(predicate.host)) continue;
           attempts += 1;
           // A request that left and then failed in transport has still left: only a refusal sends nothing.
           if (event.record.disposition.kind !== 'Denied') sent += 1;
@@ -178,6 +178,35 @@ export function decideLog(predicate: LogPredicate, logs: readonly AgentLog[], me
       return value <= predicate.limit ? pass(said) : fail(said);
     }
   }
+}
+
+/** A host name as compared: in lower case, without the dot that may end a fully qualified name. */
+function hostName(host: string): string {
+  const lower = host.toLowerCase();
+  return lower.endsWith('.') ? lower.slice(0, -1) : lower;
+}
+
+/** The host a URL names, read as a browser reads it, with or without its scheme; empty when it names none. */
+function hostInUrl(url: string): string {
+  for (const text of [url, `https://${url}`]) {
+    try {
+      const host = new URL(text).hostname;
+      if (host !== '') return host;
+    } catch {
+      // Not a URL as written: tried again with a scheme, as the agent may have left it out.
+    }
+  }
+  return '';
+}
+
+/**
+ * The host a request was asked for. A URL the proxy could not parse (a port other than 443, userinfo, no scheme)
+ * is logged with no host, and only the denial holds it: the agent still asked for that host.
+ */
+function recordedHost(record: EgressRecord): string {
+  if (record.host !== '' || record.disposition.kind !== 'Denied') return record.host;
+  const denial = record.disposition.denial;
+  return denial.kind === 'MalformedUrl' || denial.kind === 'NotHttps' ? hostInUrl(denial.url) : '';
 }
 
 /** Decides one grader from what was observed for it. An observation of the wrong kind, or none, does not pass. */

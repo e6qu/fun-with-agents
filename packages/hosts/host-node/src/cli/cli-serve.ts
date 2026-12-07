@@ -13,6 +13,7 @@ import type { Option } from '@fwa/core';
 import type { HarnessLauncher } from '../evaluation/local.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import { startServer } from '../server/server.ts';
+import type { RunningServer } from '../server/server.ts';
 import { buildVersion, openProcessSignals, sampleMemoryEvery, stderrTelemetry } from '../observability/process-signals.ts';
 import { webClientAssets } from '../server/ui-assets.ts';
 import { SessionsHome } from '../server/home.ts';
@@ -47,15 +48,22 @@ export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line
     (notice) => fanout.publish(notice),
     line.trace,
   );
-  const service = new ClientService(opened.session, fanout, { followQueueLimit: followQueue, sandbox: opened.sandbox, signals: { kind: 'Files' } });
-  const server = await startServer({
-    host,
-    port,
-    api: await clientHttpHandler(service, token),
-    channel: await clientChannelHandler(service, token, { helloDeadlineMs: HELLO_DEADLINE_MS, maxWaiting: MAX_WAITING_CHANNELS, log: opened.signals.observer('server') }),
-    assets: webClientAssets(),
-    log: opened.signals.observer('server'),
-  });
+  let server: RunningServer;
+  try {
+    const service = new ClientService(opened.session, fanout, { followQueueLimit: followQueue, sandbox: opened.sandbox, signals: { kind: 'Files' } });
+    server = await startServer({
+      host,
+      port,
+      api: await clientHttpHandler(service, token),
+      channel: await clientChannelHandler(service, token, { helloDeadlineMs: HELLO_DEADLINE_MS, maxWaiting: MAX_WAITING_CHANNELS, log: opened.signals.observer('server') }),
+      assets: webClientAssets(),
+      log: opened.signals.observer('server'),
+    });
+  } catch (cause) {
+    // The port is taken, say: the session opened for the server ends with its realm before the error is reported.
+    await opened.workspace.terminate();
+    throw cause;
+  }
   // Y2: whoever starts the server sees first what the agent may do without asking.
   process.stderr.write(policyHeader(line.config));
   // A server runs for long: its memory is sampled while it does (OB3).
@@ -109,19 +117,26 @@ async function serveHome(runtime: RuntimeHost, harness: HarnessLauncher, line: S
       await startSandbox(runtime, sandbox, 'Detached');
     },
   });
-  const server = await startServer({
-    host,
-    port,
-    api: (request) => home.handle(request),
-    // The home has no WebSocket of its own: each session's is under its name.
-    channel: (carrier) => {
-      carrier.close({ kind: 'PolicyViolation', reason: 'this server keeps many sessions: each one is at /sessions/<name>/v3/channel' });
-      return { receive: () => undefined, closed: () => undefined };
-    },
-    sessions: { api: (name, request) => home.api(name, request), channel: (name, carrier) => home.channel(name, carrier) },
-    assets: webClientAssets({ home: true }),
-    log,
-  });
+  let server: RunningServer;
+  try {
+    server = await startServer({
+      host,
+      port,
+      api: (request) => home.handle(request),
+      // The home has no WebSocket of its own: each session's is under its name.
+      channel: (carrier) => {
+        carrier.close({ kind: 'PolicyViolation', reason: 'this server keeps many sessions: each one is at /sessions/<name>/v3/channel' });
+        return { receive: () => undefined, closed: () => undefined };
+      },
+      sessions: { api: (name, request) => home.api(name, request), channel: (name, carrier) => home.channel(name, carrier) },
+      assets: webClientAssets({ home: true }),
+      log,
+    });
+  } catch (cause) {
+    // As for one session: whatever the home has opened is ended before the error is reported.
+    await home.close();
+    throw cause;
+  }
   process.stderr.write(policyHeader(line.config));
   const stopSampling = sampleMemoryEvery(signals.observer('host'));
   const where = sandboxes.kind === 'Some' ? `, with the workspaces in ${sandboxes.value},` : '';

@@ -15,7 +15,11 @@ type Inputs = { readonly [key in Exclude<keyof client.DecisionHookDraft, 'points
 function field(label: string, control: HTMLElement, help?: string): HTMLElement {
   const id = control.id === '' ? uid('decision-field') : control.id;
   control.id = id;
-  return el('div', { class: 'fwa-field' }, el('label', { class: 'fwa-field-label', for: id }, label), control, ...(help === undefined ? [] : [el('p', { class: 'fwa-field-help' }, help)]));
+  if (help === undefined) return el('div', { class: 'fwa-field' }, el('label', { class: 'fwa-field-label', for: id }, label), control);
+  // The help is read with the field, as the design system's text field does.
+  const helpId = `${id}-help`;
+  control.setAttribute('aria-describedby', helpId);
+  return el('div', { class: 'fwa-field' }, el('label', { class: 'fwa-field-label', for: id }, label), control, el('p', { id: helpId, class: 'fwa-field-help' }, help));
 }
 
 function input(value: string, attributes: { readonly [key: string]: string } = {}): HTMLInputElement {

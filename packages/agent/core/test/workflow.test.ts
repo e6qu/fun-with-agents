@@ -209,6 +209,8 @@ test('MA10: a node failure fails the workflow; running nodes are cancelled or fi
   assert.equal(cancelling.state.status, 'Finished');
   const mail = out.find((e) => e.body.kind === 'SendMail' && e.body.body.kind === 'WorkflowResult');
   assert.ok(mail?.body.kind === 'SendMail' && mail.body.body.kind === 'WorkflowResult' && !mail.body.body.result.succeeded);
+  // 9.1: the cancelled run's report is not taken, so its whole share counts as used, beside what the others reported.
+  assert.deepEqual([mail.body.body.result.tokens, mail.body.body.result.spend], [100 + 100 + 1000, 10 + 10 + 1000]);
 
   const finishing = new Run(threeStage({ onFailure: 'finish_running' }));
   finishing.forkAll(finishing.start());

@@ -287,6 +287,11 @@ export class Session {
   private readonly directory: ActorRunner<DirectoryState, DirectoryMessage, DirectoryEvent>;
   private readonly observe: SessionSignals;
   private readonly aborts = new Map<string, AbortController>();
+  /**
+   * Effects that passed their deadline while still performed, until performing them ends. One that expires
+   * before its request has a controller (a judge still reading its files) is seen here, so the request is not sent.
+   */
+  private readonly expired = new Set<string>();
   private readonly toolHost: SessionToolHost;
   /** `None` in the `off` mode: then no tool, no automatic record and no retrospective exists (X10). */
   private readonly improve: Option<Improvement>;
@@ -411,7 +416,7 @@ export class Session {
     const runner = new ActorRunner(this.agentBinding(parameters), {
       store,
       timers: this.deps.timers,
-      perform: (actor, effect) => this.perform(actor, effect),
+      perform: (actor, effect) => this.perform(actor, effect).finally(() => this.expired.delete(effect.id)),
       committed: (actor, events) => {
         for (const event of events) {
           this.deps.notify({ kind: 'Event', actor, event });
@@ -597,6 +602,7 @@ export class Session {
 
   /** Abandons the work behind an effect nobody waits for any more: an in-flight model call or request is aborted. */
   private abandon(effect: EffectId): void {
+    this.expired.add(effect);
     const controller = this.aborts.get(effect);
     if (controller === undefined) return;
     this.aborts.delete(effect);
@@ -1245,9 +1251,29 @@ export class Session {
     span.end(status, attributes);
   }
 
+  /**
+   * Runs the work of an effect in its span. A port that throws ends the span
+   * as an error before the throw goes on (the runner makes the effect's
+   * failure of it), so no span is left open and the trace book forgets the
+   * effect.
+   */
+  private async inSpan<T>(span: EffectSpan, effect: EffectId, records: readonly EgressRecord[], work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (cause) {
+      this.endSpan(span, effect, records, { kind: 'Error', message: cause instanceof Error ? cause.message : String(cause) }, []);
+      throw cause;
+    }
+  }
+
   /** The signal that ends the request behind an effect when its deadline passes or its agent stops. */
   private signalFor(effect: EffectId): AbortSignal {
     const controller = new AbortController();
+    // Nobody waits for it any more: the signal is aborted already, and nothing is kept for `abandon` to find.
+    if (this.expired.has(effect)) {
+      controller.abort();
+      return controller.signal;
+    }
     this.aborts.set(effect, controller);
     return controller.signal;
   }
@@ -1270,7 +1296,7 @@ export class Session {
       case 'Judge': {
         const records: EgressRecord[] = [];
         const span = this.observe.begin(effect.id, `judge ${body.name}`, 'Internal', [['fwa.check.name', body.name]], []);
-        const judged = await this.judge(actor, effect.id, body, parameters, records);
+        const judged = await this.inSpan(span, effect.id, records, () => this.judge(actor, effect.id, body, parameters, records));
         this.endSpan(span, effect.id, records, judged.result.kind === 'Failed' ? { kind: 'Error', message: judged.result.failure.kind } : { kind: 'Ok' }, [['fwa.outcome', judged.result.kind]]);
         runner.answer(effect.id, { kind: 'JudgeResult', at: timers.now(), effect: effect.id, decision: judged.decision, result: judged.result, egress: records }, true);
         return;
@@ -1304,7 +1330,7 @@ export class Session {
             this.aborts.delete(effect.id);
           }
         };
-        const outcome = await run();
+        const outcome = await this.inSpan(span, effect.id, records, run);
         this.observe.toolCall(span, body.tool, outcome.kind, started);
         this.endSpan(span, effect.id, records, toolStatus(outcome), [['fwa.outcome', outcome.kind]]);
         runner.answer(effect.id, { kind: 'ToolResult', at: timers.now(), effect: effect.id, outcome, egress: records }, true);
@@ -1341,19 +1367,19 @@ export class Session {
             const next = this.decisionHookFor(actor, name);
             return next.kind === 'Decision' && next.spec.service === hook.spec.service ? [{ spec: next.spec, ...budgetedMode(next.spec, hookActs(counters, name)) }] : [];
           });
-          const [decided, ...further] = await this.decideHooks(actor, effect.id, [own, ...others], body.event, parameters, records);
+          // The controller `decide` registered is removed however this ends: reading the records can throw after the answer came.
+          const [decided, ...further] = await this.inSpan(span, effect.id, records, () => this.decideHooks(actor, effect.id, [own, ...others], body.event, parameters, records)).finally(() => this.aborts.delete(effect.id));
           const ahead: AheadDecision[] = others.flatMap((other, index) => {
             const report = further[index]?.report;
             return report === undefined ? [] : [{ hook: other.spec.name, report }];
           });
           // DM4: what the answer does is the core's to say, and it can only deny or add context.
           const answer = decisionHookAnswer(own.mode, decided.outcome, hook.spec.onYes);
-          this.aborts.delete(effect.id);
           this.endSpan(span, effect.id, records, hookStatus(answer), [['fwa.outcome', answer.kind], ['fwa.decision.budget', own.budget], ['fwa.decision.hooks', 1 + ahead.length]]);
           runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: decided.report, ahead, egress: records }, true);
           return;
         }
-        const output = await this.deps.hooks.run(body.hook, body.event, effect.deadlineMs);
+        const output = await this.inSpan(span, effect.id, [], () => this.deps.hooks.run(body.hook, body.event, effect.deadlineMs));
         // D51: new arguments are parsed here with the tool's own parser, so the log holds both calls and the core checks the parsed one.
         const event = body.event;
         const answer: HookAnswer =
@@ -1375,13 +1401,15 @@ export class Session {
         const quoted = wire.hookEvent.encode(body.event).replaceAll("'", "'\\''");
         const request: ExecRequest = { ...body.request, limits, program: { kind: 'Shell', command: `FWA_HOOK_EVENT='${quoted}'\n${hook.command}` } };
         const span = this.observe.begin(effect.id, `hook ${body.hook}`, 'Internal', [['fwa.hook.name', body.hook], ['fwa.hook.point', body.event.point], ['fwa.program', 'Shell']], correlation({ realmRun: request.execution }));
-        const result = await workspace.exec(
-          request,
-          (call) => {
-            // The realm's shell calls no tools; a call that came anyway is refused, never run as the hook.
-            workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Failed', content: textPayload('a command hook cannot call tools') });
-          },
-          span.context,
+        const result = await this.inSpan(span, effect.id, [], () =>
+          workspace.exec(
+            request,
+            (call) => {
+              // The realm's shell calls no tools; a call that came anyway is refused, never run as the hook.
+              workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Failed', content: textPayload('a command hook cannot call tools') });
+            },
+            span.context,
+          ),
         );
         const answer: HookAnswer = { kind: 'Ran', end: result.end, stdout: octetPayload(result.stdout), stderr: octetPayload(result.stderr), changes: result.changes };
         this.observe.realmRun(span, 'Shell', result.end.kind, started);
@@ -1394,7 +1422,7 @@ export class Session {
         const span = this.observe.begin(effect.id, `egress ${body.request.method}`, 'Internal', [['http.request.method', body.request.method], ['server.address', body.request.url.host]], []);
         let outcome: EgressOutcome;
         try {
-          outcome = await this.deps.egress.request(body.request, this.signalFor(effect.id));
+          outcome = await this.inSpan(span, effect.id, [], () => this.deps.egress.request(body.request, this.signalFor(effect.id)));
         } finally {
           this.aborts.delete(effect.id);
         }
@@ -1431,7 +1459,7 @@ export class Session {
             const running = this.observe.run(op.request.execution, span.context);
             let result: ProcessResult;
             try {
-              result = await workspace.exec(op.request, (call) => {
+              result = await this.inSpan(span, effect.id, [], () => workspace.exec(op.request, (call) => {
               // The request comes from the untrusted realm and is parsed like any other input (19.2).
               const invocation: ToolInvocation = this.deps.callableFromCode.includes(call.tool)
                 ? tools.parse(call.tool, call.args, parseContext)
@@ -1441,7 +1469,7 @@ export class Session {
                 { kind: 'WorkspaceResult', at: timers.now(), effect: effect.id, body: { kind: 'HostCall', index: call.index, invocation, argHash: invocationHash(invocation) } },
                 false,
               );
-              }, span.context);
+              }, span.context));
             } finally {
               running();
             }
@@ -1536,6 +1564,8 @@ export class Session {
       files.push({ kind: 'Shown', path, content: text.value, totalBytes: reply.info.size });
       left -= text.value.bytes.length;
     }
+    // An effect that passed its deadline while the files were read is waited for by nobody: no model is asked for it.
+    if (this.expired.has(effect)) return { decision: { kind: 'NoDecision' }, result: { kind: 'NotAsked' } };
     const material = { objective: body.objective, name: body.name, criterion: body.criterion, answer: body.answer, files };
     // 27.7: as the user set it in this session, or as configured.
     const first = effectiveDecideFirst(this.deps.config.acceptanceJudge.decideFirst, this.stateOf(actor).decisionSettings);
@@ -1550,7 +1580,7 @@ export class Session {
       decision = { kind: 'Asked', record };
       // The same pure function the core reads the record with says whether the judge model is still to be asked.
       // An effect abandoned at its deadline is waited for by nobody: the judge is not asked for it either.
-      const abandoned = !this.aborts.delete(effect);
+      const abandoned = !this.aborts.delete(effect) || this.expired.has(effect);
       if (abandoned || judgeStep(record).kind !== 'AskJudge') return { decision, result: { kind: 'NotAsked' } };
     }
     const request = assembleJudgeRequest({ model: body.model, ...material });
@@ -1759,14 +1789,16 @@ export class Session {
       for (;;) {
         const started = timers.now();
         const span = this.observe.begin(effect, `chat ${body.model.model}`, 'Client', [['gen_ai.operation.name', 'chat'], ['gen_ai.system', body.model.provider], ['gen_ai.request.model', body.model.model], ['fwa.retried', retried]], []);
-        const result = await provider.call(request, {
-          idempotencyKey: effect,
-          signal,
-          fetch: proxied,
-          parseToolCall: (name, args) => tools.parse(name, args, parseContext),
-          onDelta,
-          image: (image) => this.imageBytes(image),
-        });
+        const result = await this.inSpan(span, effect, records, () =>
+          provider.call(request, {
+            idempotencyKey: effect,
+            signal,
+            fetch: proxied,
+            parseToolCall: (name, args) => tools.parse(name, args, parseContext),
+            onDelta,
+            image: (image) => this.imageBytes(image),
+          }),
+        );
         if (result.ok) {
           const cost = microUsd(usageCost(result.value.usage, body.model.pricing));
           this.observe.modelCall(span, body.model.provider, body.model.model, started, some({ input: result.value.usage.input, output: result.value.usage.output, costMicroUsd: cost }), none);
@@ -1783,15 +1815,15 @@ export class Session {
         retried++;
         // Once nobody waits for the answer, the wait ends and the request is not repeated.
         await new Promise<void>((resolve) => {
-          const cancel = timers.after(500 * 2 ** (retried - 1), resolve);
-          signal.addEventListener(
-            'abort',
-            () => {
-              cancel();
-              resolve();
-            },
-            { once: true },
-          );
+          const aborted = (): void => {
+            cancel();
+            resolve();
+          };
+          const cancel = timers.after(500 * 2 ** (retried - 1), () => {
+            signal.removeEventListener('abort', aborted);
+            resolve();
+          });
+          signal.addEventListener('abort', aborted, { once: true });
         });
         if (signal.aborted) return failure;
       }

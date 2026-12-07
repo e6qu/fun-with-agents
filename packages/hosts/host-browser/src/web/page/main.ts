@@ -6,6 +6,7 @@ import { none } from '@fwa/core';
 import { MenuButton, icon, tooltip } from '@fwa/design';
 import { message, need, preparePage } from '@fwa/ui-web/page';
 import { PATHS, SECRETS_DIRECTORY } from '../../messages/messages.ts';
+import { secretsInFragment } from './address-secrets.ts';
 import { paragraph, showGate, startHostPage } from './host-page.ts';
 import type { GivenSecret } from './host-page.ts';
 
@@ -16,19 +17,10 @@ const gateForm = need('#gate-form', HTMLFormElement);
  * the address before anything else runs, are given to nothing but the agent's
  * Worker when it asks for them, and are forgotten once the session is open.
  */
-function takeSecretsFromAddress(): GivenSecret[] {
-  const fragment = new URLSearchParams(location.hash.startsWith('#') ? location.hash.slice(1) : '');
-  const found: GivenSecret[] = [];
-  for (const [key, value] of [...fragment]) {
-    if (!key.startsWith('secret.')) continue;
-    fragment.delete(key);
-    if (value !== '') found.push({ name: key.slice('secret.'.length), value });
-  }
-  if (found.length > 0) {
-    const rest = fragment.toString();
-    history.replaceState(null, '', `${location.pathname}${location.search}${rest === '' ? '' : `#${rest}`}`);
-  }
-  return found;
+function takeSecretsFromAddress(): readonly GivenSecret[] {
+  const { secrets, rest } = secretsInFragment(location.hash.startsWith('#') ? location.hash.slice(1) : '');
+  if (secrets.length > 0) history.replaceState(null, '', `${location.pathname}${location.search}${rest === '' ? '' : `#${rest}`}`);
+  return secrets;
 }
 
 let fromAddress = takeSecretsFromAddress();

@@ -72,6 +72,14 @@ test('T8: a here-document is the lines up to its word, and the rest of the line 
   assert.equal(refusal('cat <<END\nnever closed').kind, 'Syntax');
 });
 
+test('T8: a comment after a here-document word may hold a quote', () => {
+  const parsed = script("cat <<END # it's the body\nline\nEND\necho after");
+  assert.equal(parsed.steps.length, 2);
+  const body = parsed.steps[0]?.pipeline.commands[0]?.redirects[0];
+  assert.ok(body?.kind === 'Text');
+  assert.deepEqual(body.text.parts, [{ kind: 'Literal', text: 'line\n' }]);
+});
+
 test('T8: command substitution nests', () => {
   const command = script('echo "$(cat $(echo name))" $(pwd)').steps[0]?.pipeline.commands[0];
   const inner = command?.words[1]?.parts[0];
@@ -93,6 +101,9 @@ test('principle 1: what the language does not have is refused by name, never run
     ['echo ${x:-fallback}', /\$\{/],
     ['echo $1', /parameter/i],
     ['cmd 3> file', /descriptor|3/i],
+    ['cmd 2>&10', /duplication/i],
+    ['cmd 2>&1x', /duplication/i],
+    ['cmd >&2x', /duplication/i],
     ['f() { ls; }', /function|\(/i],
   ];
   for (const [text, hint] of cases) {

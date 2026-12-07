@@ -185,8 +185,16 @@ export async function startRelay(config: Config, access: LiveAccess, decisions: 
         return;
       }
       // An answer is a few hundred bytes: read whole, then counted, then handed on.
-      const text = await answer.text();
-      if (answer.status >= 200 && answer.status < 300) used.addDecision(decisionUsageIn(service, text) ?? decisionBound(sent), service.pricing);
+      const billed = answer.status >= 200 && answer.status < 300;
+      let text: string;
+      try {
+        text = await answer.text();
+      } catch (cause) {
+        // Cut part way: the service may have billed it, and what it used is not known.
+        if (billed) used.addDecision(decisionBound(sent), service.pricing);
+        throw cause;
+      }
+      if (billed) used.addDecision(decisionUsageIn(service, text) ?? decisionBound(sent), service.pricing);
       const kept: [string, string][] = [];
       answer.headers.forEach((value, name) => {
         if (!HOP_HEADERS.includes(name)) kept.push([name, value]);

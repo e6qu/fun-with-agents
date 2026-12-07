@@ -183,7 +183,8 @@ export function formatNumber(value: number): string {
 
 /** A duration in milliseconds, as text a reader can say. */
 export function formatMs(ms: number): string {
-  return ms < 1000 ? formatQuantity(ms, 'ms') : formatQuantity(ms / 1000, 's');
+  // Compared as it is written, to one place: 999.96 ms is 1 s, not 1,000 ms.
+  return Math.round(ms * 10) / 10 < 1000 ? formatQuantity(ms, 'ms') : formatQuantity(ms / 1000, 's');
 }
 
 export function metricRows(signals: readonly Signal[]): readonly MetricRow[] {

@@ -37,9 +37,9 @@ export interface DecisionHookSpec {
   readonly thresholds: YesNoThresholds;
   readonly mode: DecisionMode;
   /**
-   * Further questions, each put to the service in a request of its own after
-   * `question`. None: `question` alone decides. With some, `rule` makes one
-   * answer of them all.
+   * Further questions, each one fact, put to the service with `question` in
+   * one request about the same state, and answered apart (27.4). None:
+   * `question` alone decides. With some, `rule` makes one answer of them all.
    */
   readonly probes: readonly DecisionProbe[];
   readonly rule: ProbeRule;

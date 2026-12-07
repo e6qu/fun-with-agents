@@ -150,3 +150,43 @@ test('configuration: the judge must be a lead-tier role of the catalogue', async
   await assert.rejects(start({ role: 'reader', evidenceBytes: 1000, decideFirst: { kind: 'Off' } }), /acceptanceJudge\.role "reader" is in the economy tier; a judge must be in the lead tier/);
   await assert.rejects(start(undefined), /acceptanceJudge/);
 });
+
+test('MA12, K4: a check whose deadline passes while the judge’s files are read is not put to the judge model', async () => {
+  let asked = 0;
+  const scripted = scripts(() => {
+    asked++;
+    return 'VERDICT: PASS\nThe docstring says what it returns.';
+  });
+  const settings = JSON.parse(config);
+  // The judge's effect has the model call's deadline: short here, so it passes while its evidence is read.
+  settings.deadlines = { ...settings.deadlines, callModel: 1_000 };
+  const opened = await open(tempDirectory('judge-expired'), JSON.stringify(settings), scripted.provider);
+  const workspace = opened.workspace;
+  const fs = workspace.fs.bind(workspace);
+  let release = (): void => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let read: Promise<unknown> = Promise.resolve();
+  workspace.fs = (request) => {
+    // The judge reads the changed files from their start, a bounded number of bytes: that read is held until its deadline has passed.
+    if (request.kind === 'Read' && request.range.kind === 'Bytes' && request.path === '/workspace/lib/greet.py') {
+      const reply = released.then(() => fs(request));
+      read = reply;
+      return reply;
+    }
+    return fs(request);
+  };
+  try {
+    opened.session.send('Add a documented greeting function, using a subagent.', 'Next');
+    // The task ends only once its judged check has failed at its deadline.
+    await settled(opened, 90_000);
+    release();
+    await read;
+    // The judge would be asked at once after the read.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(asked, 0, 'nobody waits for the answer, so the judge model is not asked');
+    assert.equal(scripted.requests.filter((request) => request.purpose === 'Judge').length, 0);
+  } finally {
+    release();
+    await opened.workspace.terminate();
+  }
+});

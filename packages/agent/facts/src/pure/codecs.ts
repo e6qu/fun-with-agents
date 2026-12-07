@@ -114,7 +114,6 @@ export const factIdCodec: Codec<FactId> = brandedText(FactId);
 export const predicateNameCodec: Codec<PredicateName> = brandedText(PredicateName);
 export const positiveIntCodec: Codec<PositiveInt> = brandedInt(PositiveInt);
 export const queryCursorCodec: Codec<QueryCursor> = brandedText(QueryCursor);
-export const variableNameCodec: Codec<VariableName> = brandedText(VariableName);
 export const systemGraphNameCodec: Codec<SystemGraphName> = brandedText(SystemGraphName);
 export const reasonTextCodec: Codec<ReasonText> = brandedText(ReasonText);
 

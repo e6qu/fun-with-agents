@@ -38,7 +38,7 @@ const readFile = coreTool<ReadInput>(
   describe('read_file', 'ReadOnly', 'Read a file from the workspace. Returns the whole file, or `limit` lines starting at line `offset` (1-based) when either is given.'),
   fields<ReadInput>(
     { path: string, offset: optional(integer), limit: optional(integer) },
-    { path: 'Path of the file. Relative paths resolve against the working directory.', offset: 'First line to read, 1-based.', limit: 'How many lines to read.' },
+    { path: 'Path of the file. Relative paths resolve against the working directory.', offset: 'First line to read, 1-based.', limit: 'How many lines to read: 2000 when only offset is given.' },
   ),
   (input, context, tool) => {
     const path = resolve(context, input.path);

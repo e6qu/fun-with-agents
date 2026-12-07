@@ -114,8 +114,3 @@ export function createWheelInstaller(options: WheelInstallerOptions): PackageIns
   };
   return { install };
 }
-
-/** The installer of a host that has no Python executor (P7). */
-export const noPackageInstaller: PackageInstaller = {
-  install: async () => err('this host has no Python executor, so there is nothing to install packages for'),
-};

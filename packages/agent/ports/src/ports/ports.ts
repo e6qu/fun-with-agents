@@ -32,7 +32,6 @@ import type {
   Sha256,
   Signal,
   SignalQuery,
-  SignalValue,
   ToolInvocation,
   TraceContext,
   WheelTarget,
@@ -250,8 +249,6 @@ export interface Timers {
   /** Calls `fire` once, after `delayMs`. Returns a function that cancels it. */
   readonly after: (delayMs: number, fire: () => void) => () => void;
 }
-
-export type TelemetryValue = SignalValue;
 
 /**
  * Where signals go (5.2, design 31): logs, spans and metrics in the

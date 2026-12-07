@@ -2,7 +2,8 @@
 
 For whoever writes a configuration and runs the agent. The agent never asks before it acts (D50,
 section 25), so what is written here is the whole of the protection. The design's sections 11, 24
-and 25 give more detail; `docs/SECURITY-REVIEW.md` says how it was attacked and what was found.
+and 25 give more detail; [SECURITY-REVIEW.md](SECURITY-REVIEW.md) says how it was attacked and what
+was found.
 
 Two processes are kept apart:
 
@@ -97,8 +98,8 @@ Nothing has a default. A configuration states:
 
 - **Roles.** For each role, its tools and its path rules. A child a role starts gets the
   intersection of its own role and its parent's grants (L4).
-- **Egress.** Each destination a role may reach: host, methods and path prefix. A request that no
-  rule allows is denied, and the denial names the reason.
+- **Egress.** Each destination a role may reach: host, methods, and a path prefix or one exact path.
+  A request that no rule allows is denied, and the denial names the reason.
 - **Bindings.** Which secret is attached to which host, in which header, for which roles.
 - **Bounds.** Model turns, tool calls, wall time, tokens, spend, spawns and their depth. When one is
   reached, the run stops.

@@ -25,10 +25,14 @@ export function parseUnified(diff: string): readonly UnifiedFile[] {
   if (lines[lines.length - 1] === '') lines.pop();
   let current: { path: string; note: string; lines: DiffLine[] } | undefined;
   let inHunk = false;
+  // The lines the open hunk still holds, from its header's counts: until they are read, a line
+  // starting "--- " is a removed line ("-- " in the file), not the next file's header.
+  let left: { old: number; new: number } | undefined;
   const start = (path: string): void => {
     current = { path, note: '', lines: [] };
     files.push(current);
     inHunk = false;
+    left = undefined;
   };
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? '';
@@ -38,7 +42,8 @@ export function parseUnified(diff: string): readonly UnifiedFile[] {
       start(at < 0 ? sides : sides.slice(at + 3));
       continue;
     }
-    if (line.startsWith('--- ') && (lines[index + 1] ?? '').startsWith('+++ ')) {
+    const hunkOpen = left !== undefined && (left.old > 0 || left.new > 0);
+    if (!hunkOpen && line.startsWith('--- ') && (lines[index + 1] ?? '').startsWith('+++ ')) {
       const before = pathOf(line.slice(4));
       const after = pathOf((lines[index + 1] ?? '').slice(4));
       const path = after === '/dev/null' ? before : after;
@@ -49,6 +54,9 @@ export function parseUnified(diff: string): readonly UnifiedFile[] {
     if (current === undefined) continue;
     if (line.startsWith('@@')) {
       inHunk = true;
+      // "@@ -a,b +c,d @@", a count left out being 1; a header without counts leaves the hunk's end unknown.
+      const counts = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      left = counts === null ? undefined : { old: Number(counts[1] ?? '1'), new: Number(counts[2] ?? '1') };
       current.lines.push({ kind: 'Same', text: line });
       continue;
     }
@@ -56,9 +64,19 @@ export function parseUnified(diff: string): readonly UnifiedFile[] {
       if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch')) current.note = 'A binary file: its change is not shown.';
       continue;
     }
-    if (line.startsWith('+')) current.lines.push({ kind: 'Added', text: line.slice(1) });
-    else if (line.startsWith('-')) current.lines.push({ kind: 'Removed', text: line.slice(1) });
-    else if (line.startsWith(' ')) current.lines.push({ kind: 'Same', text: line.slice(1) });
+    if (line.startsWith('+')) {
+      current.lines.push({ kind: 'Added', text: line.slice(1) });
+      if (left !== undefined) left.new -= 1;
+    } else if (line.startsWith('-')) {
+      current.lines.push({ kind: 'Removed', text: line.slice(1) });
+      if (left !== undefined) left.old -= 1;
+    } else if (line.startsWith(' ')) {
+      current.lines.push({ kind: 'Same', text: line.slice(1) });
+      if (left !== undefined) {
+        left.old -= 1;
+        left.new -= 1;
+      }
+    }
     // "\ No newline at end of file", and anything else in a hunk, is not a line of the file.
   }
   return files;

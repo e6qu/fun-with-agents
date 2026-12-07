@@ -332,3 +332,42 @@ test('27.2, 27.3, W3: the relay sends a decision request as the service\'s own r
   assert.equal(measured.decisions.spend, Math.ceil((1200 * service.pricing.inputPerMillion + 4 * service.pricing.outputPerMillion) / 1_000_000));
   assert.equal(measured.usage.input + measured.usage.output, 0, 'not counted as a model call');
 });
+
+test('27.3, W3: a decision answer the service began with success and that was cut part way is counted at its bound: the service may have billed it', async () => {
+  const decisionsText = readFileSync(join(repository, 'examples/config.decisions.json'), 'utf8');
+  const made = config(decisionsText);
+  if (made.decisions.kind !== 'On') throw new Error('the example has no decision service');
+  const [service] = made.decisions.services;
+  if (service === undefined) throw new Error('the example has no decision service');
+  const cut: typeof fetch = async () => {
+    let sent = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent) {
+          controller.error(new Error('the service went away'));
+          return;
+        }
+        sent = true;
+        controller.enqueue(new TextEncoder().encode('{"model":'));
+      },
+    });
+    return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const relay = await startRelay(made, { environment: { ANTHROPIC_API_KEY: SECRET, FWA_DECISIONS_KEY: 'sk-decisions-evaluation-4e2a9c' }, fetch: cut, providers: [anthropicProvider(), openaiProvider()] }, made.decisions);
+  const endpoint = decisionEndpoint(service);
+  const body = JSON.stringify({ model: service.model, questions: [] });
+  try {
+    const sent = await fetch(relay.url, {
+      method: 'POST',
+      headers: { [RELAY_TARGET]: `https://${endpoint.host}${endpoint.path}`, [RELAY_METHOD]: 'POST', [RELAY_TOKEN]: relay.token, 'content-type': 'application/json' },
+      body,
+    });
+    assert.equal(sent.status, 502);
+    await sent.text();
+  } finally {
+    await relay.close();
+  }
+  const measured = relay.measured();
+  assert.equal(measured.decisions.calls, 1, 'the cut answer is counted');
+  assert.equal(measured.decisions.inputTokens, new TextEncoder().encode(body).length, 'every byte of the request as an input token');
+});

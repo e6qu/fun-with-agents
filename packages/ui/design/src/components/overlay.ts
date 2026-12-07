@@ -134,20 +134,27 @@ export class Toaster {
     this.announcer.say(options.text, options.tone === 'danger' ? 'assertive' : 'polite');
     const lasts = options.tone === 'danger' ? undefined : (options.durationMs ?? 6000);
     if (lasts !== undefined) {
-      const start = (): void => {
-        timer = setTimeout(dismiss, lasts);
-      };
+      // The pointer and the focus each hold the toast: the time starts again only when neither is on it.
+      let pointerOver = false;
       const hold = (): void => {
         if (timer !== undefined) clearTimeout(timer);
         timer = undefined;
       };
-      toast.addEventListener('pointerenter', hold);
+      const start = (): void => {
+        hold();
+        timer = setTimeout(dismiss, lasts);
+      };
+      toast.addEventListener('pointerenter', () => {
+        pointerOver = true;
+        hold();
+      });
       toast.addEventListener('focusin', hold);
       toast.addEventListener('pointerleave', () => {
+        pointerOver = false;
         if (!toast.contains(document.activeElement)) start();
       });
       toast.addEventListener('focusout', (event) => {
-        if (!(event.relatedTarget instanceof Node && toast.contains(event.relatedTarget))) start();
+        if (!pointerOver && !(event.relatedTarget instanceof Node && toast.contains(event.relatedTarget))) start();
       });
       start();
     }

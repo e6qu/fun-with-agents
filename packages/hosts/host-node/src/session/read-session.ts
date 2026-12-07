@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { parseJson, wire } from '@fwa/codec';
 import type { ActorId, AgentEvent } from '@fwa/core';
 import { recordReport } from '@fwa/runtime';
+import type { Store } from '@fwa/ports';
 import { openSqliteStoreForReading } from './sqlite-store.ts';
 
 export interface SessionReading {
@@ -25,7 +26,11 @@ export interface SessionReading {
 export function readSessionStore(directory: string): SessionReading {
   const file = join(directory, 'session.sqlite');
   if (!existsSync(file)) throw new Error(`no session in ${directory}: it holds no session.sqlite`);
-  const store = openSqliteStoreForReading(file);
+  return sessionReading(openSqliteStoreForReading(file));
+}
+
+/** A session's store, read as `readSessionStore` reads it; for a reader that closes the store itself (`readSqliteStore`). */
+export function sessionReading(store: Store): SessionReading {
   return {
     agents: () => store.listActors().flatMap((record) => (record.kind === 'Agent' ? [record.id] : [])),
     events: (agent) =>

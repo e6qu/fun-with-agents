@@ -108,6 +108,8 @@ async function drawDiagrams(renderer: Renderer, figures: readonly Element[]): Pr
       target.innerHTML = svg;
       target.setAttribute('data-diagram-status', 'drawn');
     } catch (error) {
+      // A newer drawing wins over a failure too.
+      if (drawing !== generation) return;
       // The reason goes to the console; the reader has the source below.
       target.textContent = "Couldn't draw the diagram";
       target.setAttribute('data-diagram-status', 'failed');

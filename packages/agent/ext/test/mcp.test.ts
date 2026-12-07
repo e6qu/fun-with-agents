@@ -119,6 +119,16 @@ test('A5: against a 2026-07-28 server the client sends no handshake: every reque
   }
 });
 
+test('A5: calls that arrive while a server\'s session is being set up wait for that one session, and do not each set up their own', async () => {
+  const server = tracker({ ...LEGACY_MCP, stream: false, sessions: true });
+  const route = via(server);
+  const sessions = new McpSessions(CLIENT);
+  const results = await Promise.all([1, 2, 3].map(() => sessions.call(TRACKER_SERVER, route, 'issues.count', '{"label":"bug"}', [])));
+  for (const result of results) assert.equal(must(result).isError, false);
+  assert.equal(server.seen.filter((request) => request.rpc === 'initialize').length, 1, 'one session set up');
+  assert.deepEqual(server.seen.filter((request) => request.rpc === 'tools/call').map((request) => request.session), ['session-1', 'session-1', 'session-1']);
+});
+
 test('A5: a server of an older revision is found by the probe and set up with initialize; its session is carried on every later request', async () => {
   for (const sessions of [true, false]) {
     for (const stream of [false, true]) {

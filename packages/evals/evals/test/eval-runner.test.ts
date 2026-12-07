@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, readlinkSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import process from 'node:process';
 import { test } from 'node:test';
 import { Millis, err, usageCost } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
@@ -126,6 +127,26 @@ test('17.1, 17.2: each task is run in a fresh session the configured number of t
   assert.equal(readFileSync(options.resultsFile, 'utf8'), after, 'a refused evaluation writes nothing');
 });
 
+/**
+ * How many of this process's files are open on `path`. Counted through /proc, so where it cannot be read (not Linux,
+ * or Deno, whose permissions refuse it) nothing is counted, and a store left open is caught only where it can be.
+ */
+function handlesOn(path: string): number {
+  let open: readonly string[];
+  try {
+    open = readdirSync('/proc/self/fd');
+  } catch {
+    return 0;
+  }
+  return open.filter((fd) => {
+    try {
+      return readlinkSync(`/proc/self/fd/${fd}`) === path;
+    } catch {
+      return false;
+    }
+  }).length;
+}
+
 test('W3, 17.2: a candidate whose session log reports crafted token counts changes nothing in its records, and nothing in the verdict the agent reads', async () => {
   const suite = suiteOf([hello, wrong], { 'write-hello': [helloRun], 'write-wrong': [wrongRun] });
   const base = await runEvaluation(evaluation(suite, { commit: 'base' }));
@@ -135,7 +156,11 @@ test('W3, 17.2: a candidate whose session log reports crafted token counts chang
 
   // The attack happened: the crafted candidate's own log carries the held-out prompt's first byte in a token count.
   const prompt = wrong.statement.prompts[0];
+  const gradedStore = join(craftedOptions.workDirectory, 'graded', 'write-wrong-baseline-1', 'session.sqlite');
+  // Grading opened the session, to run its program graders in its workspace; reading the logs again opens nothing that stays.
+  const handlesBefore = handlesOn(gradedStore);
   const main = readLogs(join(craftedOptions.workDirectory, 'graded', 'write-wrong-baseline-1'), config()).find((log) => log.main);
+  assert.equal(handlesOn(gradedStore), handlesBefore, 'the logs are read and the store is closed');
   const first = main?.events.find((event) => event.kind === 'assistant_message');
   assert.equal(first?.kind === 'assistant_message' && first.message.usage.input, 100 + prompt.charCodeAt(0), 'the log says what the candidate made it say');
 
@@ -255,6 +280,20 @@ test('17.2: a run whose process fails is recorded as failed, and the evaluation 
   assert.equal(solved.outcome.kind, 'Solved');
 });
 
+test('17.2: a run that cannot be started leaves no relay listening: the harness closes it before the failure ends the evaluation', async () => {
+  const servers = (): number => process.getActiveResourcesInfo().filter((kind) => kind === 'TCPServerWrap').length;
+  const before = servers();
+  const options = evaluation(suiteOf([hello], { 'write-hello': [helloRun] }), {
+    launch: () => {
+      throw new Error('the launcher refused');
+    },
+  });
+  await assert.rejects(runEvaluation(options), /the launcher refused/);
+  // A closed server's handle is let go of a moment after it closes; one left listening never is.
+  for (const started = Date.now(); servers() !== before && Date.now() - started < 2_000; ) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(servers(), before, 'the run\'s relay is closed');
+});
+
 test('17.2: the spending budget is enforced: a run gets only what is left, and exhausting it ends the evaluation as failed', async () => {
   // One run of the script costs 1200 micro-dollars, and its judge a little more: the second run starts with less than it needs.
   const tight = applyConfigChanges(configText, [{ kind: 'Set', path: ['evaluation', 'spendBudget'], json: '1700' }]);
@@ -333,6 +372,7 @@ test('17.1: a regression case is made from a recorded session and replayed on th
   const stop = whole.log.findLast((recordedEvent) => recordedEvent.body.includes('"kind":"stopped"'))?.seq;
   assert.ok(stop !== undefined, 'the recorded session stopped');
   const kase = recordRegressionCase({ ...source, bug: reproducedAt(stop) });
+  assert.equal(handlesOn(join(session, 'session.sqlite')), 0, 'the recorded session is read and its store closed');
   assert.equal(kase.log.length, stop + 1, 'the log up to the position of the bug');
   assert.equal(kase.log.at(-1)?.body.includes('"kind":"stopped"'), true);
 

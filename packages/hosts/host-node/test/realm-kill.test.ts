@@ -128,3 +128,31 @@ test('32.5: a stop of a program that has ended, or was never asked for, ends no 
   assert.equal(text(slow.stdout).trim(), '3000000');
   assert.ok(took > GRACE_MS * 2, `the program ran for ${took} ms, past the grace period`);
 });
+
+test('7.1: a kill that comes after its program ended is not kept: the same execution asked for again runs', async () => {
+  const request = exec(root, 'echo first', 10_000);
+  assert.deepEqual((await workspace.exec(request, () => undefined)).end, { kind: 'Exited', code: 0 });
+  workspace.kill(request.execution, 'Ask');
+  // A replay asks for the same execution again: a kill of the run before it is not this run's.
+  const again = await workspace.exec({ ...request, program: { kind: 'Shell', command: 'echo again' } }, () => undefined);
+  assert.deepEqual(again.end, { kind: 'Exited', code: 0 }, JSON.stringify(again.end));
+  assert.equal(text(again.stdout), 'again\n');
+});
+
+test('7.1: a kill of a Python program, which is read only once the program has ended, is not kept for a later run of the same execution', async () => {
+  const python = (code: string): ExecRequest => ({ ...exec(root, '', 20_000), program: { kind: 'Python', code } });
+  // A Python program is shown the site-packages directory, which must exist.
+  for (const directory of ['/.agent', '/.agent/site-packages']) {
+    assert.equal((await workspace.fs({ kind: 'MakeDirectory', layer: root, path: path(directory) })).kind, 'DirectoryMade');
+  }
+  const request = python('print("first")');
+  const running = workspace.exec(request, () => undefined);
+  // The interpreter takes far longer than this to start, and gives the realm no turn to read the kill until the program ends.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  workspace.kill(request.execution, 'Ask');
+  const first = await running;
+  assert.deepEqual(first.end, { kind: 'Exited', code: 0 }, text(first.stderr));
+  const again = await workspace.exec({ ...request, program: { kind: 'Python', code: 'print("again")' } }, () => undefined);
+  assert.deepEqual(again.end, { kind: 'Exited', code: 0 }, JSON.stringify(again.end));
+  assert.equal(text(again.stdout), 'again\n');
+});
