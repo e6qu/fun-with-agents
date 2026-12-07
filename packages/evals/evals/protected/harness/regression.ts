@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { ActorId, err, ok } from '@fwa/core';
 import type { NonEmptyArray, Result } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import { openSqliteStore } from '@fwa/host-node';
+import { readSqliteStore } from '@fwa/host-node';
 import type { BugRecord } from '@fwa/self';
 import { replayReply, replayRequest } from '../../src/drivers/driver-request.ts';
 import { applyConfigChanges, decideReplay } from '../pure/index.ts';
@@ -80,17 +80,19 @@ export function recordRegressionCase(source: CaseSource): RegressionCase {
   if (reproduction.kind !== 'CoreMessage') throw new Error('a regression case needs a bug record with a message to replay');
   const actor = ActorId.parse(reproduction.actor);
   if (!actor.ok) throw new Error('bad actor id');
-  const store = openSqliteStore(join(source.directory, 'session.sqlite'));
-  const record = store.listActors().find((candidate) => candidate.id === actor.value);
-  if (record === undefined) throw new Error(`the recorded session has no actor "${actor.value}"`);
-  return {
-    id: source.id,
-    title: source.title,
-    fixedIn: source.fixedIn,
-    bug: source.bug,
-    spec: record.spec,
-    config: source.config,
-    log: store.readEvents(actor.value, 0, reproduction.foldThrough).map((stored) => ({ seq: stored.seq, body: stored.body })),
-    expect: source.expect,
-  };
+  // Only read, and closed after: the recorded session is not changed by making a case of it.
+  return readSqliteStore(join(source.directory, 'session.sqlite'), (store) => {
+    const record = store.listActors().find((candidate) => candidate.id === actor.value);
+    if (record === undefined) throw new Error(`the recorded session has no actor "${actor.value}"`);
+    return {
+      id: source.id,
+      title: source.title,
+      fixedIn: source.fixedIn,
+      bug: source.bug,
+      spec: record.spec,
+      config: source.config,
+      log: store.readEvents(actor.value, 0, reproduction.foldThrough).map((stored) => ({ seq: stored.seq, body: stored.body })),
+      expect: source.expect,
+    };
+  });
 }

@@ -5,12 +5,16 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { none } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
-import { summariseSession } from '@fwa/host-node';
-import { reply, say, scriptedProvider } from '../src/index.ts';
+import { SessionsHome, openNodeSession, silentTelemetry, summariseSession } from '@fwa/host-node';
+import { hostUnderTest } from '@fwa/host-node/testing';
+import { observer } from '@fwa/runtime';
+import { DEFAULT_EXAMPLE, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
 import { TOKEN, openChannel, serveHome, welcomedChannel } from './server-support.ts';
+import { offline, tempDirectory } from './support.ts';
 
 const auth = { authorization: `Bearer ${TOKEN}` };
 
@@ -81,6 +85,57 @@ test('32.6: the home refuses a wrong token, a name that could leave the director
     assert.equal((await readHome(served.base)).sessions[0]?.pinned, true);
   } finally {
     await served.close();
+  }
+});
+
+/** Whether a connection holds the lock on a session directory, as `processLockHeld` looks: one that is held refuses a reader. */
+function lockHeld(file: string): boolean {
+  if (!existsSync(file)) return false;
+  const look = new DatabaseSync(file, { readOnly: true });
+  try {
+    look.prepare('SELECT count(*) AS n FROM sqlite_master').all();
+    return false;
+  } catch (cause) {
+    if (cause instanceof Error && cause.message.includes('database is locked')) return true;
+    throw cause;
+  } finally {
+    look.close();
+  }
+}
+
+test('32.6, K2: a session that could not be made lets go of its lock, so one made again with its name takes the lock on the new directory', async () => {
+  const directory = tempDirectory('home-made-again');
+  let failNext = true;
+  const opened: { terminate: () => Promise<void> }[] = [];
+  const home = new SessionsHome({
+    sessions: directory,
+    sandboxes: none,
+    token: TOKEN,
+    followQueue: 10_000,
+    log: observer(silentTelemetry, 'server', () => Date.now()),
+    openSession: async (sessionDirectory, _sandbox, notify) => {
+      const session = await openNodeSession({ host: hostUnderTest(), directory: sessionDirectory, session: 'test', configText: exampleConfig(DEFAULT_EXAMPLE), environment: {}, fetch: offline, providers: [scriptedProvider('anthropic', []).provider], telemetry: silentTelemetry, evaluation: none, notify });
+      if (failNext) {
+        // It fails after the session took the lock on its directory, as a session can when a later step of opening it fails.
+        failNext = false;
+        await session.workspace.terminate();
+        throw new Error('it failed after it was opened');
+      }
+      opened.push(session.workspace);
+      return session;
+    },
+    makeWorkspace: () => Promise.reject(new Error('no workspaces here')),
+    startWorkspace: () => Promise.reject(new Error('no workspaces here')),
+  });
+  try {
+    const failed = await home.ask({ kind: 'NewSession', name: 'again', workspace: none });
+    assert.match(failed.kind === 'Refused' ? failed.reason : '', /session again could not be made: it failed after it was opened/);
+    assert.equal(existsSync(join(directory, 'again')), false, 'nothing of it is kept');
+
+    assert.equal((await home.ask({ kind: 'NewSession', name: 'again', workspace: none })).kind, 'Done');
+    assert.equal(lockHeld(join(directory, 'again', 'session.lock')), true, 'the session made again holds the lock on its own directory, not on the one removed');
+  } finally {
+    for (const workspace of opened) await workspace.terminate();
   }
 });
 

@@ -203,12 +203,16 @@ export function pongFrame(payload: Uint8Array): Uint8Array {
 
 /** A close frame. The reason is cut to fit the 123 bytes a close frame has room for, at a character boundary. */
 export function closeFrame(code: number, reason: string): Uint8Array {
-  let text = reason;
-  let bytes = utf8Encode(text);
-  while (bytes.length > 123) {
-    text = text.slice(0, -1);
-    bytes = utf8Encode(text);
+  // By code point, not UTF-16 unit: a cut between the two halves of a surrogate pair would be written as U+FFFD.
+  let text = '';
+  let length = 0;
+  for (const point of reason) {
+    const size = utf8Encode(point).length;
+    if (length + size > 123) break;
+    text += point;
+    length += size;
   }
+  const bytes = utf8Encode(text);
   const payload = new Uint8Array(2 + bytes.length);
   payload[0] = code >> 8;
   payload[1] = code & 0xff;

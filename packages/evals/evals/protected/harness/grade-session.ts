@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { EffectId, Millis, assembleJudgeRequest, err, none, textPayload, utf8Decode } from '@fwa/core';
 import type { AgentEvent, JudgeFile, LayerId, ModelRequest, ModelUsage, Result, WorkspacePath } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
-import { openNodeSession, openSqliteStore, silentTelemetry } from '@fwa/host-node';
+import { openNodeSession, readSqliteStore, silentTelemetry } from '@fwa/host-node';
 import type { NodeWorkspace, RuntimeHost } from '@fwa/host-node';
 import { MAIN_AGENT, actorSpec } from '@fwa/runtime';
 import type { Config } from '@fwa/runtime';
@@ -43,26 +43,28 @@ function judgeRole(config: Config): Config['roles'][number] {
 
 /** Every agent's log in a session directory, with the prices of the models it used. */
 export function readLogs(directory: string, config: Config): readonly AgentLog[] {
-  const store = openSqliteStore(join(directory, 'session.sqlite'));
   const judgePricing = judgeRole(config).model.pricing;
-  const logs: AgentLog[] = [];
-  for (const record of store.listActors()) {
-    if (record.kind !== 'Agent') continue;
-    const spec = parseJson(actorSpec, record.spec);
-    if (!spec.ok) throw new Error(`actor "${record.id}": its stored spec does not parse at ${spec.error.path}`);
-    const roleName = spec.value.kind === 'Child' ? spec.value.brief.role.role : config.rootRole;
-    const role = config.roles.find((candidate) => candidate.name === roleName);
-    if (role === undefined) throw new Error(`actor "${record.id}" has role "${roleName}", which the configuration does not define`);
-    const events: AgentEvent[] = [];
-    for (const stored of store.readEvents(record.id, 0, Number.MAX_SAFE_INTEGER)) {
-      // X16: a log an earlier version wrote is graded as this version reads it.
-      const event = parseJson(wire.agentEvent, wire.upgradedEventText(stored.body, stored.version));
-      if (!event.ok) throw new Error(`log of ${record.id}: event ${stored.seq} does not parse at ${event.error.path}`);
-      events.push(event.value);
+  // Read and closed: a run's grading reads many sessions, and an open store would hold each file until collected.
+  return readSqliteStore(join(directory, 'session.sqlite'), (store) => {
+    const logs: AgentLog[] = [];
+    for (const record of store.listActors()) {
+      if (record.kind !== 'Agent') continue;
+      const spec = parseJson(actorSpec, record.spec);
+      if (!spec.ok) throw new Error(`actor "${record.id}": its stored spec does not parse at ${spec.error.path}`);
+      const roleName = spec.value.kind === 'Child' ? spec.value.brief.role.role : config.rootRole;
+      const role = config.roles.find((candidate) => candidate.name === roleName);
+      if (role === undefined) throw new Error(`actor "${record.id}" has role "${roleName}", which the configuration does not define`);
+      const events: AgentEvent[] = [];
+      for (const stored of store.readEvents(record.id, 0, Number.MAX_SAFE_INTEGER)) {
+        // X16: a log an earlier version wrote is graded as this version reads it.
+        const event = parseJson(wire.agentEvent, wire.upgradedEventText(stored.body, stored.version));
+        if (!event.ok) throw new Error(`log of ${record.id}: event ${stored.seq} does not parse at ${event.error.path}`);
+        events.push(event.value);
+      }
+      logs.push({ actor: record.id, main: record.id === MAIN_AGENT, pricing: role.model.pricing, judgePricing, events });
     }
-    logs.push({ actor: record.id, main: record.id === MAIN_AGENT, pricing: role.model.pricing, judgePricing, events });
-  }
-  return logs;
+    return logs;
+  });
 }
 
 const refusing = (name: ModelProvider['name']): ModelProvider => ({

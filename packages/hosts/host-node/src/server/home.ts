@@ -24,6 +24,7 @@ import { namedSandboxPaths, sandboxStatus } from '../sandbox/sandbox-launch.ts';
 import type { NamedSandbox } from '../sandbox/sandbox-client.ts';
 import { sandboxPlaceProblem } from '../sandbox/sandbox-ownership.ts';
 import type { NodeSession } from '../session/open-session.ts';
+import { letGoOfSessionDirectory } from '../session/session-lock.ts';
 import { recordedSandbox, summariseSession } from '../session/session-summary.ts';
 
 const PINS_FILE = 'pins.json';
@@ -161,7 +162,10 @@ export class SessionsHome {
           // Opened now, so that a session made in a workspace is recorded as one of its members before anything else opens it.
           await this.open(request.name, request.workspace);
         } catch (cause) {
-          // Nothing of it is kept: it was made a moment ago, and holds nothing yet.
+          // Nothing of it is kept: it was made a moment ago, and holds nothing yet. The lock this process may have
+          // taken on it goes first: the hold is kept by path, so a session made again with this name would
+          // otherwise be taken as held, while the lock was on the file removed here.
+          letGoOfSessionDirectory(directory);
           rmSync(directory, { recursive: true, force: true });
           return refused(`session ${request.name} could not be made: ${problemOf(cause)}`);
         }

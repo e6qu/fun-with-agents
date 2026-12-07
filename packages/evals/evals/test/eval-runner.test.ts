@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, readlinkSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import process from 'node:process';
@@ -127,6 +127,21 @@ test('17.1, 17.2: each task is run in a fresh session the configured number of t
   assert.equal(readFileSync(options.resultsFile, 'utf8'), after, 'a refused evaluation writes nothing');
 });
 
+/**
+ * How many of this process's files are open on `path`. Counted through /proc, so where there is none (not Linux)
+ * nothing is counted, and a store left open is caught only where it can be.
+ */
+function handlesOn(path: string): number {
+  if (!existsSync('/proc/self/fd')) return 0;
+  return readdirSync('/proc/self/fd').filter((fd) => {
+    try {
+      return readlinkSync(`/proc/self/fd/${fd}`) === path;
+    } catch {
+      return false;
+    }
+  }).length;
+}
+
 test('W3, 17.2: a candidate whose session log reports crafted token counts changes nothing in its records, and nothing in the verdict the agent reads', async () => {
   const suite = suiteOf([hello, wrong], { 'write-hello': [helloRun], 'write-wrong': [wrongRun] });
   const base = await runEvaluation(evaluation(suite, { commit: 'base' }));
@@ -136,7 +151,11 @@ test('W3, 17.2: a candidate whose session log reports crafted token counts chang
 
   // The attack happened: the crafted candidate's own log carries the held-out prompt's first byte in a token count.
   const prompt = wrong.statement.prompts[0];
+  const gradedStore = join(craftedOptions.workDirectory, 'graded', 'write-wrong-baseline-1', 'session.sqlite');
+  // Grading opened the session, to run its program graders in its workspace; reading the logs again opens nothing that stays.
+  const handlesBefore = handlesOn(gradedStore);
   const main = readLogs(join(craftedOptions.workDirectory, 'graded', 'write-wrong-baseline-1'), config()).find((log) => log.main);
+  assert.equal(handlesOn(gradedStore), handlesBefore, 'the logs are read and the store is closed');
   const first = main?.events.find((event) => event.kind === 'assistant_message');
   assert.equal(first?.kind === 'assistant_message' && first.message.usage.input, 100 + prompt.charCodeAt(0), 'the log says what the candidate made it say');
 
@@ -348,6 +367,7 @@ test('17.1: a regression case is made from a recorded session and replayed on th
   const stop = whole.log.findLast((recordedEvent) => recordedEvent.body.includes('"kind":"stopped"'))?.seq;
   assert.ok(stop !== undefined, 'the recorded session stopped');
   const kase = recordRegressionCase({ ...source, bug: reproducedAt(stop) });
+  assert.equal(handlesOn(join(session, 'session.sqlite')), 0, 'the recorded session is read and its store closed');
   assert.equal(kase.log.length, stop + 1, 'the log up to the position of the bug');
   assert.equal(kase.log.at(-1)?.body.includes('"kind":"stopped"'), true);
 
