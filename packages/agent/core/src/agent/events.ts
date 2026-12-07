@@ -50,6 +50,35 @@ export type GateSite =
    */
   | { readonly kind: 'Aside'; readonly then: AsideThen };
 
+/**
+ * What a hook's request was built from when it was asked (8.5, H7). It is
+ * recorded with the ask, so a hook left unanswered by a restart is asked again
+ * as it was, whatever the decision settings (27.7) or the agent's layer are by
+ * then.
+ */
+export type HookAsked =
+  /** A program hook, or a hook no longer defined: nothing goes alongside it, and it has the hook deadline. */
+  | { readonly kind: 'Program' }
+  /**
+   * A decision hook: the decision hooks after it asked in the same request
+   * (27.4), none when an earlier hook's request answered it; it has the hook
+   * deadline and the decision service's.
+   */
+  | { readonly kind: 'Decision'; readonly alongside: readonly HookName[] }
+  /**
+   * A command hook (D52), run in the agent's layer as it was when asked. A
+   * hook beside the main line can outlast that layer: a snapshot or a spawn
+   * the main line makes meanwhile seals it. The hook still runs in it, and
+   * reads it as it was sealed; a sealed layer takes no writes, so a write the
+   * command makes there fails, and the hook with it (H4).
+   */
+  | { readonly kind: 'Command'; readonly layer: LayerId }
+  /**
+   * Logged before event schema 9, which recorded none: the request is built
+   * from the state at the time, as it was then.
+   */
+  | { readonly kind: 'Unrecorded' };
+
 /** What a passed aside leads to. */
 export type AsideThen =
   /** The user message the hooks were told of reaches the agent. */
@@ -138,6 +167,8 @@ export type AgentEventBody =
       readonly event: HookEvent;
       /** Answers asked in an earlier hook's request for hooks of this gate not yet reached (27.4). */
       readonly ahead: readonly AheadDecision[];
+      /** What the hook's request was built from, so it is asked again as it was (8.5). */
+      readonly asked: HookAsked;
     }
   | { readonly kind: 'hook_verdict'; readonly effect: EffectId; readonly hook: HookRef; readonly answer: HookAnswer }
   | { readonly kind: 'tool_call'; readonly effect: EffectId; readonly ref: CallRef; readonly invocation: ToolInvocation }

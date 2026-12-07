@@ -12,7 +12,7 @@ import type { BoundHit } from '../control/bounds.ts';
 import { utf8Decode } from '../base/bytes.ts';
 import { assistantText } from './context.ts';
 import { parseVerdict } from '../delegation/judge.ts';
-import type { AgentError, AgentEvent, AgentEventBody, AsideThen, Continuation, GateSite, ModelSwitch, StopReason, ToolOutcome } from './events.ts';
+import type { AgentError, AgentEvent, AgentEventBody, AsideThen, Continuation, GateSite, HookAsked, ModelSwitch, StopReason, ToolOutcome } from './events.ts';
 import { judgeStep, reportOutcome, reportRecords, stopsForLackOfAnswer } from '../control/decisions.ts';
 import { effectiveHooks, sameDecisionSettings } from '../control/decision-settings.ts';
 import type { AheadDecision, JudgeStep } from '../control/decisions.ts';
@@ -89,11 +89,14 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     return effectiveHooks(parameters.hooks, state.decisionSettings);
   }
 
-  function push(tx: Tx, id: EffectId, mode: EffectMode, body: EffectBody): void {
-    tx.effects.push({ id, mode, deadlineMs: deadlineFor(tx.state, body), body });
+  /** A hook's request has the deadline of what it was built from, and goes through `pushHook`. */
+  type NotHook = Exclude<EffectBody, { readonly kind: 'RunHook' | 'RunHookCommand' }>;
+
+  function push(tx: Tx, id: EffectId, mode: EffectMode, body: NotHook): void {
+    tx.effects.push({ id, mode, deadlineMs: deadlineFor(body), body });
   }
 
-  function deadlineFor(state: AgentState, body: EffectBody): Effect['deadlineMs'] {
+  function deadlineFor(body: NotHook): Effect['deadlineMs'] {
     const d = parameters.deadlines;
     switch (body.kind) {
       case 'CallModel':
@@ -103,14 +106,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         return parameters.decisions.kind === 'On' ? count(d.callModel + parameters.decisions.deadlineMs) : d.callModel;
       case 'RunTool':
         return d.runTool;
-      case 'RunHook': {
-        // A decision hook is a request to a service, with repeats: it has that long, and the hook deadline to be answered in after it gives up.
-        const hook = hooksOf(state).find((candidate) => candidate.name === body.hook);
-        return hook !== undefined && hook.kind === 'Decision' && parameters.decisions.kind === 'On' ? count(d.runHook + parameters.decisions.deadlineMs) : d.runHook;
-      }
-      case 'RunHookCommand':
-        // A command hook is a program run of the agent's (D52), with a program's deadline.
-        return d.exec;
       case 'Egress':
         return d.egress;
       case 'WorkspaceOp':
@@ -160,8 +155,23 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   function requestHook(tx: Tx, ref: HookRef, rest: readonly HookRef[], site: GateSite, event: HookEvent, ahead: readonly AheadDecision[]): void {
     const id = effectId(tx.state.seq, 'hook');
     const still = ahead.filter((answer) => answer.hook === ref.hook || rest.some((next) => next.hook === answer.hook && next.point === ref.point));
-    emit(tx, { kind: 'hook_call', effect: id, hook: ref, rest, site, event, ahead: still });
-    push(tx, id, 'Awaited', hookEffect(tx.state, id, { current: ref, rest, event, ahead: still }));
+    const asked = askedNow(tx.state, ref, rest, still);
+    emit(tx, { kind: 'hook_call', effect: id, hook: ref, rest, site, event, ahead: still, asked });
+    pushHook(tx, tx.state, id, { current: ref, rest, event, ahead: still, asked });
+  }
+
+  /**
+   * What a hook's request is built from now: the hook's kind in the decision
+   * settings now, the decision hooks that go with it, and the agent's layer.
+   * It is recorded when the hook is asked, so a restart builds the same
+   * request from the record rather than from settings changed since (8.5).
+   */
+  function askedNow(state: AgentState, ref: HookRef, rest: readonly HookRef[], ahead: readonly AheadDecision[]): Exclude<HookAsked, { readonly kind: 'Unrecorded' }> {
+    const hook = hooksOf(state).find((candidate) => candidate.name === ref.hook);
+    if (hook === undefined || hook.kind === 'Program') return { kind: 'Program' };
+    if (hook.kind === 'Command') return { kind: 'Command', layer: state.layer };
+    // One answered in an earlier hook's request asks nothing, so nothing goes with it.
+    return { kind: 'Decision', alongside: ahead.some((answer) => answer.hook === ref.hook) ? [] : alongsideOf(state, ref, rest) };
   }
 
   /**
@@ -184,35 +194,48 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   }
 
   /**
-   * The effect that runs a hook: the same one whenever it is asked for, so a
-   * hook left unanswered by a restart is asked again as it was (H7). A command
-   * hook is a program run of the agent's own (D52): its role's access and
-   * limits, its layer, and a seed that does not change with the clock. A
-   * decision hook answered in an earlier hook's request carries that answer,
-   * and asks nothing.
+   * Asks for the effect that runs a hook: the same one whenever it is asked
+   * for, so a hook left unanswered by a restart is asked again as it was (H7,
+   * 8.5). It is built from what the gate recorded when the hook was asked, not
+   * from the decision settings or the layer now. A command hook is a program
+   * run of the agent's own (D52): its role's access and limits, the layer it
+   * was asked in, and a seed that does not change with the clock. A decision
+   * hook answered in an earlier hook's request carries that answer, and asks
+   * nothing.
    */
-  function hookEffect(state: AgentState, id: EffectId, gate: Pick<Gate, 'current' | 'rest' | 'event' | 'ahead'>): EffectBody {
+  function pushHook(tx: Tx, state: AgentState, id: EffectId, gate: Pick<Gate, 'current' | 'rest' | 'event' | 'ahead' | 'asked'>): void {
     const ref = gate.current;
     const event = gate.event;
-    const hook = hooksOf(state).find((candidate) => candidate.name === ref.hook);
-    if (hook === undefined || hook.kind !== 'Command') {
-      const answered = gate.ahead.find((answer) => answer.hook === ref.hook);
-      if (answered !== undefined) return { kind: 'RunHook', hook: ref.hook, event, alongside: [], answered: some(answered.report) };
-      return { kind: 'RunHook', hook: ref.hook, event, alongside: alongsideOf(state, ref, gate.rest), answered: none };
+    // A gate logged before event schema 9 recorded nothing: its request is built from the state, as it was then.
+    const asked = gate.asked.kind === 'Unrecorded' ? askedNow(state, ref, gate.rest, gate.ahead) : gate.asked;
+    const d = parameters.deadlines;
+    switch (asked.kind) {
+      case 'Command': {
+        // A program run of the agent's (D52), with a program's deadline.
+        const request: Omit<ExecRequest, 'program'> = {
+          execution: id,
+          layer: asked.layer,
+          cwd: parameters.workingDirectory,
+          limits: parameters.processLimits,
+          seed: { time: state.counters.sessionStartedAt, random: seedOf(id) },
+          access: programAccess(parameters),
+        };
+        tx.effects.push({ id, mode: 'Awaited', deadlineMs: d.exec, body: { kind: 'RunHookCommand', hook: ref.hook, event, request } });
+        return;
+      }
+      case 'Decision':
+      case 'Program': {
+        // A decision hook is a request to a service, with repeats: it has that long, and the hook deadline to be answered in after it gives up.
+        const deadlineMs = asked.kind === 'Decision' && parameters.decisions.kind === 'On' ? count(d.runHook + parameters.decisions.deadlineMs) : d.runHook;
+        const answered = gate.ahead.find((answer) => answer.hook === ref.hook);
+        const body: EffectBody =
+          answered !== undefined
+            ? { kind: 'RunHook', hook: ref.hook, event, alongside: [], answered: some(answered.report) }
+            : { kind: 'RunHook', hook: ref.hook, event, alongside: asked.kind === 'Decision' ? asked.alongside : [], answered: none };
+        tx.effects.push({ id, mode: 'Awaited', deadlineMs, body });
+        return;
+      }
     }
-    return {
-      kind: 'RunHookCommand',
-      hook: ref.hook,
-      event,
-      request: {
-        execution: id,
-        layer: state.layer,
-        cwd: parameters.workingDirectory,
-        limits: parameters.processLimits,
-        seed: { time: state.counters.sessionStartedAt, random: seedOf(id) },
-        access: programAccess(parameters),
-      },
-    };
   }
 
   /** Starts the hooks of `point` beside the main line (26.4). */
@@ -1308,7 +1331,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   }
 
   /** The same effect whenever it is asked for: after a restart it is issued again under its id (8.5). */
-  function judgeEffect(state: AgentState, objective: string, invocation: JudgeInvocation, id: EffectId): EffectBody {
+  function judgeEffect(state: AgentState, objective: string, invocation: JudgeInvocation, id: EffectId): Extract<EffectBody, { readonly kind: 'Judge' }> {
     return {
       kind: 'Judge',
       model: parameters.judge.model,
@@ -2094,12 +2117,12 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       }
       if (state.hold.kind === 'Held' && state.hold.gate.effect === id) {
         // A hook is pure: the same event gives the same verdict, so it is simply run again. A command hook is replayed (D37).
-        push(tx, id, 'Awaited', hookEffect(state, id, state.hold.gate));
+        pushHook(tx, state, id, state.hold.gate);
         continue;
       }
       const aside = state.asides.find((candidate) => candidate.gate.effect === id);
       if (aside !== undefined) {
-        push(tx, id, 'Awaited', hookEffect(state, id, aside.gate));
+        pushHook(tx, state, id, aside.gate);
         continue;
       }
       const slot = allSlots(state).find(
@@ -2112,7 +2135,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         continue;
       }
       if (slot.stage.kind === 'BeforeHooks' || slot.stage.kind === 'AfterHooks') {
-        push(tx, id, 'Awaited', hookEffect(state, id, slot.stage.gate));
+        pushHook(tx, state, id, slot.stage.gate);
         continue;
       }
       if (slot.invocation.kind === 'Exec' && slot.ref.kind !== 'Code') {

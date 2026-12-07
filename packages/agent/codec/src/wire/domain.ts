@@ -3,7 +3,7 @@
 // These are the wire shapes of the event log, the durable mailbox and outbox,
 // and the workspace channel.
 
-import { addImagesAndReads, addMessageImages, addWriteGuards } from './upgrades.ts';
+import { addHookAsks, addImagesAndReads, addMessageImages, addWriteGuards } from './upgrades.ts';
 import {
   ActorId,
   IMAGE_MEDIA_TYPES,
@@ -138,6 +138,7 @@ import type {
   ImageRef,
   Gate,
   GateSite,
+  HookAsked,
   GrepLimits,
   Hold,
   HookAnswer,
@@ -1203,6 +1204,13 @@ const gateSite: Codec<GateSite> = tagged<GateSite, 'kind'>('kind', {
   Aside: { then: asideThen },
 });
 
+const hookAsked: Codec<HookAsked> = tagged<HookAsked, 'kind'>('kind', {
+  Program: {},
+  Decision: { alongside: list(hookName) },
+  Command: { layer: layerId },
+  Unrecorded: {},
+});
+
 const modelSwitch: Codec<ModelSwitch> = tagged<ModelSwitch, 'kind'>('kind', { NoSwitch: {}, SwitchTo: { model: modelRef } });
 
 const messageKind = oneOf([
@@ -1253,7 +1261,7 @@ const toolOutcome: Codec<ToolOutcome> = tagged<ToolOutcome, 'kind'>('kind', {
   Failed: { content: payload },
 });
 
-const gate: Codec<Gate> = fields<Gate>({ effect: effectId, current: hookRef, rest: list(hookRef), event: hookEvent, ahead: withDefault(list(aheadDecision), []) });
+const gate: Codec<Gate> = fields<Gate>({ effect: effectId, current: hookRef, rest: list(hookRef), event: hookEvent, ahead: withDefault(list(aheadDecision), []), asked: hookAsked });
 
 const slotOutcome: Codec<SlotOutcome> = tagged<SlotOutcome, 'kind'>('kind', {
   Succeeded: { content: payload },
@@ -1380,7 +1388,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
   judge_message: { ...base, effect: effectId, message: assistantMessage },
   decision: { ...base, effect: effectId, record: decisionRecord },
   decision_settings: { ...base, settings: decisionSettings },
-  hook_call: { ...base, effect: effectId, hook: hookRef, rest: list(hookRef), site: gateSite, event: hookEvent, ahead: withDefault(list(aheadDecision), []) },
+  hook_call: { ...base, effect: effectId, hook: hookRef, rest: list(hookRef), site: gateSite, event: hookEvent, ahead: withDefault(list(aheadDecision), []), asked: hookAsked },
   hook_verdict: { ...base, effect: effectId, hook: hookRef, answer: hookAnswer },
   tool_call: { ...base, effect: effectId, ref: callRef, invocation: toolInvocation },
   host_call: { ...base, execution: effectId, index: integer, argHash: sha256, invocation: toolInvocation },
@@ -1418,7 +1426,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
 });
 
 /** The version of the event wire shape (X16). Older logs load through `EVENT_UPGRADES`. */
-export const EVENT_SCHEMA_VERSION = 8;
+export const EVENT_SCHEMA_VERSION = 9;
 
 /**
  * Version 2 adds `skills` to the agent state a checkpoint holds (30.2). A
@@ -1540,6 +1548,7 @@ export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [
   addTurnSnapshotAt,
   addProtectedZones,
   addDecisionService,
+  addHookAsks,
 ];
 
 /**
@@ -1548,14 +1557,14 @@ export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [
  * program's access, a write, a move and a removal their read-only zones; the
  * other steps leave an effect as it is.
  */
-export const EFFECT_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addWriteGuards, unchanged, addProtectedZones, unchanged];
+export const EFFECT_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addWriteGuards, unchanged, addProtectedZones, unchanged, unchanged];
 
 /**
  * The same for agent messages, which share the version number. Version 5
  * changed one (a user message carries images), and version 8 the decision
  * record an answer carries; the other steps leave them as they are.
  */
-export const MESSAGE_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addMessageImages, unchanged, unchanged, addDecisionService];
+export const MESSAGE_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addMessageImages, unchanged, unchanged, addDecisionService, unchanged];
 
 function unchanged(text: string): string {
   return text;

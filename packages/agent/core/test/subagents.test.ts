@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CONFIGURED_DECISIONS, NodeId, childParameters, fold, makeAgent, textPayload } from '../src/index.ts';
+import { ANY_FILTER, CONFIGURED_DECISIONS, NodeId, childParameters, fold, makeAgent, textPayload } from '../src/index.ts';
 import type { AgentEvent, AgentMessage, Brief, Effect, RoleDefinition, ToolInvocation } from '../src/index.ts';
-import { Driver, TOOLS, actorId, count, descriptor, layer, leadRole, millis, must, parameters, path, roleName, text, tokens, tool, usd, use, write } from './support.ts';
+import { Driver, TOOLS, actorId, count, descriptor, hook, layer, leadRole, millis, must, parameters, path, roleName, text, tokens, tool, usd, use, write } from './support.ts';
 
 const AGENT_TOOLS = [descriptor('spawn'), descriptor('send'), descriptor('wait', 'ReadOnly'), descriptor('cancel'), descriptor('list_agents', 'ReadOnly')];
 const tools = [...TOOLS, ...AGENT_TOOLS];
@@ -210,4 +210,36 @@ test('8.5, 20.8: the snapshot a plan is handed on from, left unanswered by a res
   // The workspace answers as it did the first time, and the task is handed on.
   const handed = revived.fs(asked.id, { kind: 'Snapshotted', sealed: layer('L1'), opened: layer('L2') });
   assert.ok(handed.events.some((event) => event.kind === 'plan_released'));
+});
+
+test('8.5, D52, 26.4: a command hook beside the main line runs in the layer it was asked in, sealed or not, and a restart asks it again in that layer', () => {
+  const notes = { name: hook('notes'), kind: 'Command', points: ['SubagentStop'], filter: ANY_FILTER } as const;
+  const hooked = { ...params, hooks: [notes] };
+  const driver = new Driver(hooked);
+  driver.user('delegate');
+  spawnChild(driver, 'c1', brief());
+  // The child reports while the model is asked: its SubagentStop hook is asked beside the main line, in the parent's layer.
+  driver.send({
+    kind: 'Mail',
+    at: driver.at(),
+    from: actorId('main.1'),
+    body: { kind: 'TaskResult', result: { child: actorId('main.1'), outcome: { kind: 'Succeeded', output: textPayload('X.'), provenance: { kind: 'Unverified' } }, layer: layer('C1'), base: layer('L1'), tokens: 1200, spend: 300 } },
+  });
+  const asked = driver.last('RunHookCommand');
+  assert.ok(asked.body.kind === 'RunHookCommand');
+  assert.equal(asked.body.request.layer, 'L2');
+  // The main line goes on: a second spawn seals that layer while the hook is still awaited.
+  driver.reply([use('c2', spawn(brief()))]);
+  const snapshot = driver.last('WorkspaceOp');
+  assert.ok(snapshot.body.kind === 'WorkspaceOp' && snapshot.body.op.kind === 'Fs' && snapshot.body.op.request.kind === 'Snapshot');
+  assert.equal(snapshot.body.op.request.layer, 'L2');
+  driver.fs(snapshot.id, { kind: 'Snapshotted', sealed: layer('L2'), opened: layer('L3') });
+  assert.equal(driver.state.layer, 'L3');
+  assert.equal(driver.state.asides.length, 1, 'the hook is still awaited');
+  // After a restart the hook is asked again as it was: in the layer it was asked in, now sealed, which it reads as it was.
+  const revived = new Driver(hooked);
+  revived.state = fold(revived.actor.apply, revived.actor.initial, driver.log);
+  const again = revived.send({ kind: 'Resumed', at: millis(9_000), unanswered: [asked.id] });
+  assert.deepEqual(again.events, []);
+  assert.deepEqual(again.effects, [asked]);
 });

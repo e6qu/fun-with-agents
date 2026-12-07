@@ -398,7 +398,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     }
 
     case 'hook_call': {
-      const gate = { effect: event.effect, current: event.hook, rest: event.rest, event: event.event, ahead: event.ahead };
+      const gate = { effect: event.effect, current: event.hook, rest: event.rest, event: event.event, ahead: event.ahead, asked: event.asked };
       if (event.site.kind === 'Hold') return { ...next, hold: { kind: 'Held', gate, then: event.site.then } };
       if (event.site.kind === 'Aside') return { ...next, asides: [...state.asides, { gate, then: event.site.then }] };
       const { ref, when } = event.site;

@@ -4,9 +4,9 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ANY_FILTER, HostName, ToolPattern, commandVerdict, globMatches, hooksAt, judgeHookAnswer, textPayload } from '../src/index.ts';
+import { ANY_FILTER, CONFIGURED_DECISIONS, HostName, ToolPattern, commandVerdict, fold, globMatches, hooksAt, judgeHookAnswer, textPayload } from '../src/index.ts';
 import type { HookAnswer, HookDefinition, HookPoint } from '../src/index.ts';
-import { Driver, hook, hookAt, must, parameters, path, read, roleName, text, use, write } from './support.ts';
+import { Driver, count, hook, hookAt, millis, must, parameters, path, read, roleName, text, use, write } from './support.ts';
 
 test('26.4: a tool glob matches a whole name, * any run of characters and ? one character', () => {
   const cases: readonly (readonly [string, string, boolean])[] = [
@@ -185,4 +185,23 @@ test('26.4, 30.4: after a refused first message, the next message or goal opens 
     assert.ok(start.body.kind === 'RunHook' && start.body.event.point === 'SessionStart', `${next}: the session-start hooks run`);
     assert.equal(driver.state.counters.userTurns, 1);
   }
+});
+
+test('8.5, 27.4, 27.7: a decision hook left unanswered by a restart is asked again as it was asked, after the user changed the decision settings', () => {
+  const decision = (name: string): HookDefinition => ({ ...hookAt(name, 'BeforeToolCall'), kind: 'Decision' });
+  const params = parameters({ hooks: [decision('first'), decision('second')], decisions: { kind: 'On', deadlineMs: count(5_000) } });
+  const driver = new Driver(params);
+  driver.user('go');
+  driver.reply([use('c1', write('/workspace/b', 'x'))]);
+  const asked = driver.last('RunHook');
+  assert.ok(asked.body.kind === 'RunHook' && asked.body.hook === 'first');
+  assert.deepEqual(asked.body.alongside, ['second'], 'the next decision hook at the point goes in the same request');
+  assert.equal(asked.deadlineMs, 6_000, 'a decision hook has the hook deadline and the decision service\'s');
+  // The user turns both hooks off before the answer comes, and the session restarts.
+  driver.send({ kind: 'DecisionSettingsChanged', at: driver.at(), settings: { ...CONFIGURED_DECISIONS, off: [hook('first'), hook('second')] } });
+  const revived = new Driver(params);
+  revived.state = fold(revived.actor.apply, revived.actor.initial, driver.log);
+  const again = revived.send({ kind: 'Resumed', at: millis(9_000), unanswered: [asked.id] });
+  assert.deepEqual(again.events, []);
+  assert.deepEqual(again.effects, [asked], 'the same request, with the same hooks alongside and the same deadline');
 });
