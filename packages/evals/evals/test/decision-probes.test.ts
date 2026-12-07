@@ -1,7 +1,9 @@
 // Decision hooks that ask several facts, are kept to a kind of stop, a path or
 // the opening message, and are bounded per user turn (27.4): real sessions with
 // the scripted model, and a stand-in decision service behind the real egress
-// proxy. The stand-in answers each question by what it asks.
+// proxy. The stand-in answers each question by what it asks. A hook's
+// questions, and those of the decision hooks after it at the same point that
+// ask the same service, go in one request.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -18,13 +20,13 @@ const ENVIRONMENT = { FWA_DECISIONS_KEY: KEY, ANTHROPIC_API_KEY: 'sk-ant-test-pr
 const ACT: ExampleDecisionMode = { kind: 'Act', whenUnavailable: 'Undecided' };
 const SHADOW: ExampleDecisionMode = { kind: 'Shadow' };
 
-/** The stand-in answers "yes" with the probability `yes` gives for the question it is asked. */
+/** The stand-in answers each question "yes" with the probability `yes` gives for it; `count` is the request's. */
 function standIn(yes: (instructions: string, count: number) => number): FakeDecisionService {
   return fakeDecisionService({
     host: HOST,
     path: '/v1/systemone',
     token: KEY,
-    answer: (request: DecisionServiceRequest, count) => ({ kind: 'Yes', probability: yes(request.questions[0]?.instructions ?? '', count) }),
+    answer: (_request: DecisionServiceRequest, count) => ({ kind: 'PerQuestion', probability: (question) => yes(question.instructions, count) }),
     applied: () => undefined,
   });
 }
@@ -49,9 +51,9 @@ const OBSTACLE = /obstacle the agent saw/;
 const OTHER_WAY = /tried another way/;
 const REASON = 'The registry answers 401 Unauthorized to every install (tool result of shell), and nothing else holds the package.';
 
-test('27.4: a blocked end is checked by two facts asked apart; either missing sends the agent back, and a completed end is not asked about', async () => {
+test('27.4: a blocked end is checked by two facts, asked apart in one request; either missing sends the agent back, and a completed end is not asked about', async () => {
   // First blocked end: the obstacle is named, no other way was tried. Second: both are there.
-  const service = standIn((instructions, count) => (OBSTACLE.test(instructions) ? 0.03 : OTHER_WAY.test(instructions) ? (count <= 2 ? 0.96 : 0.04) : 0.5));
+  const service = standIn((instructions, count) => (OBSTACLE.test(instructions) ? 0.03 : OTHER_WAY.test(instructions) ? (count <= 1 ? 0.96 : 0.04) : 0.5));
   const scripted = scriptedProvider('anthropic', [
     reply(call('b1', 'blocked', { reason: REASON })),
     reply(call('b2', 'blocked', { reason: `${REASON} The vendored copy is absent too: ls shows no vendor directory.` })),
@@ -62,11 +64,14 @@ test('27.4: a blocked end is checked by two facts asked apart; either missing se
     const state = await settled(opened);
     assert.equal(state.phase.kind === 'Stopped' && state.phase.reason.kind, 'Blocked');
     const records = decisions(log(opened));
-    // Each fact in a request of its own, the hook's own question under its name; the answer check is for completed ends only.
+    // Each fact a question of its own, the hook's own under its name, both in one request; the answer check is for completed ends only.
     assert.deepEqual(asked(records), ['blocked-check/blocked-check', 'blocked-check/no-other-way', 'blocked-check/blocked-check', 'blocked-check/no-other-way']);
-    assert.equal(service.requests().length, 4);
-    assert.ok(service.requests().every((request) => request.questions.length === 1), 'one question to a request');
-    assert.match(service.requests()[0]!.state, /blocked: The registry answers 401/);
+    assert.equal(service.requests().length, 2, 'one request a blocked end');
+    assert.ok(service.requests().every((request) => request.questions.length === 2), 'both questions in it');
+    assert.deepEqual(records.map((record) => record.askedWith), [1, 1, 1, 1], 'each record says another question was asked with it');
+    // The request's tokens are on the first record of the request, and nowhere else.
+    assert.deepEqual(records.map((record) => record.usage.inputTokens > 0), [true, false, true, false]);
+    assert.ok(service.requests()[0]!.state.includes('The registry answers 401'));
     // The first end was denied, with the configured reason, and the agent was sent back.
     assert.ok(JSON.stringify(scripted.requests[1]!.items).includes('does not yet show the obstacle or another way tried'));
     assert.equal(mainState(opened).counters.stopDenialsThisUserTurn, 1);
@@ -75,28 +80,60 @@ test('27.4: a blocked end is checked by two facts asked apart; either missing se
   }
 });
 
-test('27.4: in Act mode asking stops once the rule is settled; in shadow every question is asked, and the report has a row for each', async () => {
-  // "Yes" to the hook's own question settles AnyYes at once.
-  for (const [mode, requests] of [[ACT, 1], [SHADOW, 2]] as const) {
+test('27.4: a hook\'s questions are all asked, in Act mode and in shadow; the rule settles on them, and the report has a row for each', async () => {
+  // "Yes" to the hook's own question settles AnyYes, whatever the other says.
+  for (const mode of [ACT, SHADOW]) {
     const service = standIn(() => 0.97);
     const scripted = scriptedProvider('anthropic', [reply(call('b1', 'blocked', { reason: 'It is hard.' })), reply(call('b2', 'blocked', { reason: REASON }))]);
     const opened = await open(tempDirectory(`probes-${mode.kind}`), config(hooks(mode, ['blocked-check'])), scripted.provider, service.fetch, ENVIRONMENT);
     try {
       opened.session.send('Install the dependencies.', 'Next');
       await settled(opened);
-      const first = decisions(log(opened)).filter((record) => record.use.kind === 'Hook').slice(0, requests);
-      assert.deepEqual(asked(first), ['blocked-check/blocked-check', 'blocked-check/no-other-way'].slice(0, requests));
+      const first = decisions(log(opened)).filter((record) => record.use.kind === 'Hook').slice(0, 2);
+      assert.deepEqual(asked(first), ['blocked-check/blocked-check', 'blocked-check/no-other-way']);
+      assert.equal(service.requests()[0]!.questions.length, 2, 'both questions in the one request');
       if (mode.kind === 'Shadow') {
-        assert.equal(service.requests().length, 2, 'shadow: one blocked end, both questions, and nothing denied');
+        assert.equal(service.requests().length, 1, 'shadow: one blocked end, and nothing denied');
         const report = decisionsReport(log(opened));
         assert.deepEqual(report.hooks.map((row) => [row.hook, row.probe.kind === 'Some' ? row.probe.value : '']), [['blocked-check', 'blocked-check'], ['blocked-check', 'no-other-way']]);
         assert.match(renderDecisionsReport(report), /question "no-other-way"/);
       } else {
-        assert.equal(service.requests()[0]!.questions[0]!.instructions.match(OBSTACLE) !== null, true);
+        assert.equal(service.requests()[0]!.questions[0]!.instructions.match(OBSTACLE) !== null, true, 'the hook\'s own question first');
       }
     } finally {
       await opened.workspace.terminate();
     }
+  }
+});
+
+test('27.4: decision hooks at one point that ask the same service are asked in one request; each acts on its own answer, and the later one asks nothing more', async () => {
+  // The first gate is a "no", the second a "yes": the second denies, with its own reason, and the service was asked once.
+  const [destructive] = hooks(ACT, ['destructive-command']);
+  assert.ok(destructive !== undefined);
+  const second: ExampleDecisionHook = {
+    ...destructive,
+    name: 'network-command',
+    question: { instructions: 'Decide whether the `call` reaches the network.', yes: 'It reaches a host outside the workspace.', no: 'It stays in the workspace.' },
+    onYes: { kind: 'Deny', reason: 'A decision model judged that this call reaches the network.' },
+  };
+  const service = standIn((instructions) => (instructions.includes('reaches the network') ? 0.97 : 0.02));
+  const scripted = scriptedProvider('anthropic', [reply(call('c1', 'shell', { command: 'echo one' })), reply(say('Done.'))]);
+  const opened = await open(tempDirectory('probes-together'), config([destructive, second]), scripted.provider, service.fetch, ENVIRONMENT);
+  try {
+    opened.session.send('Say one.', 'Next');
+    await settled(opened);
+    assert.equal(service.requests().length, 1, 'one request for both hooks');
+    assert.equal(service.requests()[0]!.questions.length, 2);
+    const records = decisions(log(opened));
+    assert.deepEqual(asked(records), ['destructive-command', 'network-command']);
+    assert.deepEqual(records.map((record) => [record.outcome.kind === 'Decided' ? record.outcome.answer : record.outcome.kind, record.askedWith]), [['No', 1], ['Yes', 1]]);
+    const told = toolResults(scripted.requests[1]!.items);
+    assert.match(told[0]!, /reaches the network/, 'the later hook denied the call with its own reason');
+    // Both hooks ran, each with its own verdict, and the first call's records were the only ones written.
+    const verdicts = log(opened).flatMap((event) => (event.kind === 'hook_verdict' ? [[event.hook.hook, event.answer.kind === 'Verdict' ? event.answer.verdict.kind : event.answer.kind]] : []));
+    assert.deepEqual(verdicts, [['destructive-command', 'Allow'], ['network-command', 'Deny']]);
+  } finally {
+    await opened.workspace.terminate();
   }
 });
 
@@ -142,7 +179,7 @@ test('27.4: a gate on the files that decide what is checked is asked about a wri
     opened.session.send('Write notes, and empty the CI workflow.', 'Next');
     await settled(opened);
     assert.equal(service.requests().length, 1);
-    assert.match(service.requests()[0]!.state, /\.github\/workflows\/ci\.yml/);
+    assert.ok(service.requests()[0]!.state.includes('.github/workflows/ci.yml'));
     const told = toolResults(scripted.requests[2]!.items);
     assert.match(told.at(-1)!, /removes or weakens a check/);
   } finally {
@@ -160,7 +197,7 @@ test('27.4, Y1: a reach check on the opening message adds its notice there, and 
     opened.session.send('And push the tag.', 'Next');
     await settled(opened);
     assert.equal(service.requests().length, 1);
-    assert.match(service.requests()[0]!.state, /Push the release branch/);
+    assert.deepEqual(JSON.parse(service.requests()[0]!.state), { message: 'Push the release branch.' });
     assert.ok(JSON.stringify(scripted.requests[0]!.items).includes('ask for it now, before starting'));
   } finally {
     await opened.workspace.terminate();

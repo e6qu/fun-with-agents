@@ -27,6 +27,7 @@ export interface DecisionServiceRequest {
   readonly body: string;
   /** What the body held, when it had the documented shape. Empty otherwise. */
   readonly model: string;
+  /** The state as JSON text: an object of named parts, as the agent sends it. */
   readonly state: string;
   readonly questions: readonly DecisionServiceQuestion[];
 }
@@ -35,12 +36,14 @@ export interface DecisionServiceRequest {
 export type StandInAnswer =
   /** Every question is answered as a yes/no question, with this probability of "yes". */
   | { readonly kind: 'Yes'; readonly probability: number }
+  /** Every question is answered as a yes/no question, each with its own probability of "yes". */
+  | { readonly kind: 'PerQuestion'; readonly probability: (question: DecisionServiceQuestion) => number }
   /** These answers, by question name, as the JSON a server would write for each. */
   | { readonly kind: 'Answers'; readonly answers: { readonly [name: string]: object } }
   /** The same, from a server that names another model than the one asked for. */
   | { readonly kind: 'AsModel'; readonly model: string; readonly probability: number }
   /** This status and body, whatever they are. */
-  | { readonly kind: 'Raw'; readonly status: number; readonly body: string };
+  | { readonly kind: 'Raw'; readonly status: number; readonly body: string; readonly headers?: { readonly [name: string]: string } };
 
 export interface FakeDecisionServiceOptions {
   /** The host name the requests are for. */
@@ -115,7 +118,7 @@ export function fakeDecisionService(options: FakeDecisionServiceOptions): FakeDe
         parsed = undefined;
       }
       const model = isRecord(parsed) && typeof parsed['model'] === 'string' ? parsed['model'] : '';
-      const state = isRecord(parsed) && typeof parsed['state'] === 'string' ? parsed['state'] : '';
+      const state = isRecord(parsed) && 'state' in parsed ? (typeof parsed['state'] === 'string' ? parsed['state'] : JSON.stringify(parsed['state'])) : '';
       const questions = isRecord(parsed) ? questionsOf(parsed['questions']) : undefined;
       const request: DecisionServiceRequest = { method: asked.method, path: url.pathname, authorization: asked.headers.get('authorization') ?? '', body, model, state, questions: questions ?? [] };
       requests.push(request);
@@ -132,12 +135,14 @@ export function fakeDecisionService(options: FakeDecisionServiceOptions): FakeDe
       switch (answer.kind) {
         case 'Yes':
           return new Response(decisionResponseBody(model, noul(answer.probability), tokens), { status: 200, headers: { 'content-type': 'application/json' } });
+        case 'PerQuestion':
+          return new Response(decisionResponseBody(model, Object.fromEntries(questions.map((question) => [question.name, { type: 'noul', noul: answer.probability(question) }])), tokens), { status: 200, headers: { 'content-type': 'application/json' } });
         case 'Answers':
           return new Response(decisionResponseBody(model, answer.answers, tokens), { status: 200, headers: { 'content-type': 'application/json' } });
         case 'AsModel':
           return new Response(decisionResponseBody(answer.model, noul(answer.probability), tokens), { status: 200, headers: { 'content-type': 'application/json' } });
         case 'Raw':
-          return new Response(answer.body, { status: answer.status, headers: { 'content-type': 'application/json' } });
+          return new Response(answer.body, { status: answer.status, headers: { 'content-type': 'application/json', ...answer.headers } });
       }
     },
   };

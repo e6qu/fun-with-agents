@@ -88,13 +88,13 @@ test('27.4: the core tells the hooks which stop it is, which paths a call writes
   const driver = new Driver(parameters({ hooks }));
   const first = driver.user('fix the build');
   assert.ok(first.events.some((e) => e.kind === 'hook_call' && e.hook.hook === 'reach'), 'the opening message is asked about');
-  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, egress: [] });
+  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   const notes = driver.reply([use('w1', write('/workspace/notes.md', 'x'))]);
   assert.equal(notes.events.some((e) => e.kind === 'hook_call'), false, 'a write elsewhere is not asked about');
   driver.fs(driver.last('WorkspaceOp').id, { kind: 'Written', change: { kind: 'DirectoryAdded', path: path('/workspace/notes') } });
   const ci = driver.reply([use('w2', write('/workspace/.github/workflows/ci.yml', 'x'))]);
   assert.ok(ci.events.some((e) => e.kind === 'hook_call' && e.hook.hook === 'ci-files'));
-  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, egress: [] });
+  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   driver.fs(driver.last('WorkspaceOp').id, { kind: 'Written', change: { kind: 'DirectoryAdded', path: path('/workspace/.github/workflows') } });
   const done = driver.reply([text('Done.')]);
   assert.equal(done.events.some((e) => e.kind === 'hook_call'), false, 'a completed end is not what the blocked check is asked about');
@@ -145,6 +145,7 @@ test('D52: a command hook is a RunHookCommand effect, run as the agent in its la
     effect: effect.id,
     answer: { kind: 'Ran', end: { kind: 'Exited', code: 2 }, stdout: textPayload(''), stderr: textPayload('no writes'), changes: [] },
     decision: { kind: 'NoDecision' },
+    ahead: [],
     egress: [],
   });
   const denied = driver.log.find((event) => event.kind === 'policy_denied');
@@ -159,7 +160,7 @@ test('26.4: a message waits on its UserPromptSubmit hooks beside the main line; 
   assert.ok(asked.body.kind === 'RunHook' && asked.body.event.point === 'UserPromptSubmit');
   assert.equal(driver.state.asides.length, 1);
   assert.equal(driver.log.some((event) => event.kind === 'user_message'), false);
-  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: asked.id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'it holds a key' } }, decision: { kind: 'NoDecision' }, egress: [] });
+  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: asked.id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'it holds a key' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   assert.equal(driver.state.asides.length, 0);
   assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'Failed', detail: 'the message was refused by hook "screen": it holds a key' } });
   assert.equal(driver.effects.some((each) => each.body.kind === 'CallModel'), false);

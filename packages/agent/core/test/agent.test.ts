@@ -184,7 +184,7 @@ test('hooks: a deny before a tool call becomes a denial; nothing is run', () => 
   assert.deepEqual(asked.events.map((e) => e.kind), ['assistant_message', 'hook_call']);
   const run = driver.last('RunHook');
   assert.equal(run.body.kind === 'RunHook' && run.body.event.point, 'BeforeToolCall');
-  const out = driver.send({ kind: 'HookVerdict', at: driver.at(), effect: run.id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'no writes today' } } , decision: { kind: 'NoDecision' }, egress: [] });
+  const out = driver.send({ kind: 'HookVerdict', at: driver.at(), effect: run.id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'no writes today' } } , decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   assert.deepEqual(out.events.map((e) => e.kind), ['hook_verdict', 'policy_denied', 'model_call']);
   assert.equal(effectsOf(driver.effects, 'WorkspaceOp').length, 0);
   const denied = out.events.find((e) => e.kind === 'policy_denied');
@@ -195,7 +195,7 @@ test('hooks: a failing hook before an action denies; after an action it stops th
   const before = new Driver(parameters({ hooks: [hookAt('guard', 'BeforeToolCall')] }));
   before.user('go');
   before.reply([use('c1', write('/workspace/x', 'y'))]);
-  const out = before.send({ kind: 'HookVerdict', at: before.at(), effect: before.last('RunHook').id, answer: { kind: 'Threw', message: 'boom' } , decision: { kind: 'NoDecision' }, egress: [] });
+  const out = before.send({ kind: 'HookVerdict', at: before.at(), effect: before.last('RunHook').id, answer: { kind: 'Threw', message: 'boom' } , decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   assert.deepEqual(out.events.map((e) => e.kind), ['hook_verdict', 'error', 'policy_denied', 'model_call']);
 
   const after = new Driver(parameters({ hooks: [hookAt('audit', 'AfterToolCall')] }));
@@ -246,7 +246,7 @@ test('hooks: a stopping hook may deny completion, a bounded number of times', ()
   const driver = new Driver(parameters({ hooks: [hookAt('checks', 'BeforeStop')] }));
   driver.user('go');
   const deny = () =>
-    driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'tests are failing' } } , decision: { kind: 'NoDecision' }, egress: [] });
+    driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'tests are failing' } } , decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   driver.reply([text('finished')]);
   const first = deny();
   assert.deepEqual(first.events.map((e) => e.kind), ['hook_verdict', 'model_call'], 'the agent is sent back to work');
@@ -264,7 +264,7 @@ test('R1: tool calls denied past the bound end the user turn, and the next messa
   driver.user('go');
   const denyNext = (i: number) => {
     driver.reply([use(`c${i}`, write(`/workspace/f${i}`, 'y'))]);
-    return driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: `not file ${i}` } }, decision: { kind: 'NoDecision' }, egress: [] });
+    return driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: `not file ${i}` } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   };
   // The bound is 5: five different calls, each denied for its own reason, leave the agent working.
   for (let i = 1; i <= 5; i++) assert.deepEqual(denyNext(i).events.map((e) => e.kind), ['hook_verdict', 'policy_denied', 'model_call'], `denial ${i}`);
@@ -282,7 +282,7 @@ test('R1: tool calls denied past the bound end the user turn, and the next messa
 test('hooks: added context is placed in the next turn', () => {
   const driver = new Driver(parameters({ hooks: [hookAt('tip', 'BeforeModelCall')] }));
   driver.user('go');
-  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'AddContext', text: 'remember the style guide' } } , decision: { kind: 'NoDecision' }, egress: [] });
+  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'AddContext', text: 'remember the style guide' } } , decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   assert.match(JSON.stringify(request(driver).items), /\[hook tip\] remember the style guide/);
 });
 
@@ -350,7 +350,7 @@ test('the same message sequence always produces identical output', () => {
     const driver = new Driver(parameters({ hooks: [hookAt('guard', 'BeforeToolCall')] }));
     driver.user('go');
     driver.reply([use('c1', read('/workspace/a')), use('c2', write('/workspace/b', 'x'))]);
-    driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.effects.filter((e) => e.body.kind === 'RunHook')[0]!.id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } } , decision: { kind: 'NoDecision' }, egress: [] });
+    driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.effects.filter((e) => e.body.kind === 'RunHook')[0]!.id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } } , decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
     driver.fs(driver.last('WorkspaceOp').id, statted('/workspace/a'));
     return { log: driver.log, effects: driver.effects };
   };

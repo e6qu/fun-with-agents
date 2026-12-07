@@ -3,8 +3,8 @@
 // the checks an answer goes through whatever format it came in. The key is
 // attached by the proxy; no value of it is ever in this module.
 
-import { Probability, TokenCount, choiceAnswer, err, jsonPayload, ok, utf8Decode } from '@fwa/core';
-import type { DecisionAnswer, DecisionFailure, DecisionRequest, DecisionUsage, NamedAnswer, NamedQuestion, OptionProbability, Result } from '@fwa/core';
+import { Probability, TokenCount, choiceAnswer, err, jsonPayload, none, ok, some, utf8Decode } from '@fwa/core';
+import type { DecisionAnswer, DecisionFailure, DecisionReply, DecisionRequest, DecisionUsage, HttpHeader, NamedAnswer, NamedQuestion, NamedRefusal, Option, OptionProbability, Result } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { describeDenial } from '@fwa/egress';
@@ -56,9 +56,23 @@ export async function exchange(egress: EgressProxy, service: DecisionService, co
   const decoded = utf8Decode(outcome.response.body.bytes);
   const text = decoded.kind === 'Text' ? decoded.text : '';
   const status = outcome.response.status;
-  if (status !== 200) return err({ kind: 'Status', status, detail: text.slice(0, DETAIL_CHARACTERS) });
+  if (status !== 200) return err({ kind: 'Status', status, detail: text.slice(0, DETAIL_CHARACTERS), retryAfterMs: status === 429 || status === 529 ? retryAfter(outcome.response.headers) : none });
   if (decoded.kind !== 'Text') return malformed('it is not text');
   return ok(text);
+}
+
+/** The most a `retry-after` is waited for: past it, the decision's own deadline ends the wait anyway. */
+const RETRY_AFTER_CAP_MS = 60_000;
+
+/**
+ * How long a service that said "later" asked to be left alone (RFC 9110
+ * `retry-after`): a number of seconds. A date is not read, since this side's
+ * clock and the service's need not agree.
+ */
+export function retryAfter(headers: readonly HttpHeader[]): Option<number> {
+  const header = headers.find((candidate) => candidate.name.toLowerCase() === 'retry-after');
+  if (header === undefined || !/^\d+(\.\d+)?$/.test(header.value.trim())) return none;
+  return some(Math.min(Math.ceil(Number(header.value.trim()) * 1000), RETRY_AFTER_CAP_MS));
 }
 
 export function parsed<T>(codec: Codec<T>, text: string, what = 'it'): Result<T, DecisionFailure> {
@@ -71,10 +85,15 @@ export function sameModel(service: DecisionService, answered: string): Result<vo
   return answered === service.model ? ok(undefined) : err({ kind: 'WrongModel', asked: service.model, answered: answered.slice(0, DETAIL_CHARACTERS) });
 }
 
-export function usageOf(input: number, output: number): Result<DecisionUsage, DecisionFailure> {
+/** The usage a service reported. `cached` and `written`, where it reports them, are part of `input`. */
+export function usageOf(input: number, output: number, cache: { readonly cached: number; readonly written: number } = { cached: 0, written: 0 }): Result<DecisionUsage, DecisionFailure> {
   const inputTokens = TokenCount.parse(input);
   const outputTokens = TokenCount.parse(output);
-  return inputTokens.ok && outputTokens.ok ? ok({ inputTokens: inputTokens.value, outputTokens: outputTokens.value }) : malformed('its usage is not a count of tokens');
+  const cachedInputTokens = TokenCount.parse(cache.cached);
+  const cacheWriteTokens = TokenCount.parse(cache.written);
+  if (!inputTokens.ok || !outputTokens.ok || !cachedInputTokens.ok || !cacheWriteTokens.ok) return malformed('its usage is not a count of tokens');
+  if (cache.cached + cache.written > input) return malformed('it reports more tokens from and to its cache than in the request');
+  return ok({ inputTokens: inputTokens.value, outputTokens: outputTokens.value, cachedInputTokens: cachedInputTokens.value, cacheWriteTokens: cacheWriteTokens.value });
 }
 
 /** Checks one answer against its question: the same kind, every probability in range, exactly the options asked. */
@@ -96,19 +115,35 @@ function answerTo(named: NamedQuestion, given: WireAnswer): Result<DecisionAnswe
   return answer.ok ? answer : malformed(`the answer to "${named.name}" does not name exactly the options asked: ${answer.error}`);
 }
 
-/** Every question answered once, nothing answered that was not asked, each answer of its question's kind. */
-export function answersTo(questions: readonly NamedQuestion[], given: Entries<WireAnswer>): Result<readonly NamedAnswer[], DecisionFailure> {
-  for (const [name] of given) {
+/**
+ * Every question answered or refused once, nothing answered that was not
+ * asked, each answer of its question's kind. A service that declines one
+ * question answers the others (27.2): the refusal is that question's, and
+ * the others' answers stand.
+ */
+export function answersTo(
+  questions: readonly NamedQuestion[],
+  given: Entries<WireAnswer>,
+  refused: readonly NamedRefusal[] = [],
+): Result<{ readonly answers: readonly NamedAnswer[]; readonly refused: readonly NamedRefusal[] }, DecisionFailure> {
+  const names = [...given.map(([name]) => name), ...refused.map((refusal) => refusal.name)];
+  for (const name of names) {
     if (!questions.some((question) => question.name === name)) return malformed(`it answers "${name}", which was not asked`);
-    if (given.filter(([other]) => other === name).length > 1) return malformed(`it answers "${name}" twice`);
+    if (names.filter((other) => other === name).length > 1) return malformed(`it answers "${name}" twice`);
   }
   const answers: NamedAnswer[] = [];
   for (const named of questions) {
+    if (refused.some((refusal) => refusal.name === named.name)) continue;
     const found = given.find(([name]) => name === named.name);
     if (found === undefined) return malformed(`it has no answer to "${named.name}"`);
     const answer = answerTo(named, found[1]);
     if (!answer.ok) return answer;
     answers.push({ name: named.name, answer: answer.value });
   }
-  return ok(answers);
+  return ok({ answers, refused });
+}
+
+/** A reply of checked answers and refusals with the request's usage. */
+export function replyOf(checked: { readonly answers: readonly NamedAnswer[]; readonly refused: readonly NamedRefusal[] }, usage: DecisionUsage): DecisionReply {
+  return { answers: checked.answers, refused: checked.refused, usage };
 }

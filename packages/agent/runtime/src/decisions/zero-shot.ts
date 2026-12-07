@@ -7,13 +7,14 @@
 // each, the scores are a distribution, and the score of the yes meaning is the
 // yes. The model reads no instructions: the meanings must say everything.
 //
-// One question is one request: a request carries one set of labels. The
+// One question is one request: a request carries one set of labels, and the
+// state goes as text, part by part, since the model reads text alone. The
 // answer names no model, so the model answering is the one in the address,
 // and it has no tokens to count: a service like this is priced per answer.
 //
 // No vendor library is used (D48).
 
-import { err, ok } from '@fwa/core';
+import { err, ok, stateText } from '@fwa/core';
 import type { DecisionFailure, DecisionQuestion, DecisionReply, NamedQuestion, Result } from '@fwa/core';
 import { boolean, fields, list, number, parseError, string } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
@@ -21,7 +22,7 @@ import type { EgressProxy } from '@fwa/egress';
 import type { Decisions } from '@fwa/ports';
 import type { DecisionService } from '../config/decisions-config.ts';
 import { among, isStructure } from '../improve/codecs.ts';
-import { answersTo, checkNames, exchange, malformed, parsed, usageOf } from './exchange.ts';
+import { answersTo, checkNames, exchange, malformed, parsed, replyOf, usageOf } from './exchange.ts';
 import type { WireAnswer } from './wire.ts';
 
 // --- what is sent ------------------------------------------------------------------------
@@ -100,7 +101,7 @@ export function zeroShotDecisions(egress: EgressProxy, service: DecisionService)
       const given: (readonly [string, WireAnswer])[] = [];
       for (const named of request.questions) {
         const labels = zeroShotLabels(named.question);
-        const body = zeroShotRequest.encode({ inputs: request.state, parameters: { candidate_labels: labels.map(([, label]) => label), hypothesis_template: '{}', multi_label: false } });
+        const body = zeroShotRequest.encode({ inputs: stateText(request.state), parameters: { candidate_labels: labels.map(([, label]) => label), hypothesis_template: '{}', multi_label: false } });
         const text = await exchange(egress, service, context, [], body);
         if (!text.ok) return text;
         const scores = parsed(zeroShotResponse, text.value);
@@ -112,7 +113,7 @@ export function zeroShotDecisions(egress: EgressProxy, service: DecisionService)
       const answers = answersTo(request.questions, given);
       if (!answers.ok) return answers;
       const usage = usageOf(0, 0);
-      return usage.ok ? ok({ answers: answers.value, usage: usage.value }) : usage;
+      return usage.ok ? ok(replyOf(answers.value, usage.value)) : usage;
     },
   };
 }

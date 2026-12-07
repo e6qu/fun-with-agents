@@ -14,7 +14,7 @@ import type { DecisionFailure, DecisionQuestion, DecisionReply, Result } from '@
 import type { EgressProxy } from '@fwa/egress';
 import type { DecisionService } from '../config/decisions-config.ts';
 import type { Decisions } from '@fwa/ports';
-import { answersTo, checkNames, exchange, parsed, sameModel, usageOf } from './exchange.ts';
+import { answersTo, checkNames, exchange, parsed, replyOf, sameModel, usageOf } from './exchange.ts';
 import { wireRequest, wireResponse } from './wire.ts';
 import type { WireQuestion } from './wire.ts';
 
@@ -43,7 +43,7 @@ export function systemOneDecisions(egress: EgressProxy, service: DecisionService
       const answers = answersTo(request.questions, answer.value.answers);
       if (!answers.ok) return answers;
       const usage = usageOf(answer.value.usage.input_tokens, answer.value.usage.output_tokens);
-      return usage.ok ? ok({ answers: answers.value, usage: usage.value }) : usage;
+      return usage.ok ? ok(replyOf(answers.value, usage.value)) : usage;
     },
   };
 }

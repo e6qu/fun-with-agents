@@ -83,6 +83,7 @@ import type {
   Continuation,
   Counters,
   HookActs,
+  AheadDecision,
   DecisionFailure,
   DecideFirst,
   DecisionHookEffect,
@@ -229,6 +230,12 @@ export const workspacePath = brandedText(WorkspacePath);
 export const eventSeq = brandedInt(EventSeq);
 export const millis = brandedInt(Millis);
 export const tokenCount = brandedInt(TokenCount);
+
+const NO_TOKENS: TokenCount = (() => {
+  const zero = TokenCount.parse(0);
+  if (!zero.ok) throw new Error('0 is not a token count');
+  return zero.value;
+})();
 export const microUsd = brandedInt(MicroUsd);
 export const count = brandedInt(Count);
 
@@ -823,10 +830,16 @@ export const decisionMode: Codec<DecisionMode> = tagged<DecisionMode, 'kind'>('k
   Act: { whenUnavailable: oneOf(['Undecided', 'Stop']) },
 });
 
-export const decisionUsage: Codec<DecisionUsage> = fields<DecisionUsage>({ inputTokens: tokenCount, outputTokens: tokenCount });
+export const decisionUsage: Codec<DecisionUsage> = fields<DecisionUsage>({
+  inputTokens: tokenCount,
+  outputTokens: tokenCount,
+  // Added after records were stored: a record from before read nothing from a cache and wrote nothing to one.
+  cachedInputTokens: withDefault(tokenCount, NO_TOKENS),
+  cacheWriteTokens: withDefault(tokenCount, NO_TOKENS),
+});
 
 export const decisionFailure: Codec<DecisionFailure> = tagged<DecisionFailure, 'kind'>('kind', {
-  Status: { status: integer, detail: string },
+  Status: { status: integer, detail: string, retryAfterMs: optional(integer) },
   Denied: { detail: string },
   Transport: { detail: string },
   Malformed: { detail: string },
@@ -861,6 +874,7 @@ export const decisionRecord: Codec<DecisionRecord> = fields<DecisionRecord>({
   cost: microUsd,
   elapsedMs: integer,
   budget: withDefault(oneOf(['Within', 'Spent']), 'Within'),
+  askedWith: withDefault(integer, 0),
 });
 
 function scope<T>(item: Codec<T>): Codec<Scope<T>> {
@@ -914,6 +928,8 @@ const decisionReport: Codec<DecisionReport> = tagged<DecisionReport, 'kind'>('ki
   Asked: { record: decisionRecord },
   Probed: { records: nonEmptyList(decisionRecord), outcome: decisionOutcome },
 });
+
+const aheadDecision: Codec<AheadDecision> = fields<AheadDecision>({ hook: hookName, report: decisionReport });
 
 // --- policy -----------------------------------------------------------------------------------
 
@@ -1083,7 +1099,7 @@ export const agentMessage: Codec<AgentMessage> = tagged<AgentMessage, 'kind'>('k
   ModelResult: { at: millis, effect: effectId, result: modelResult, egress: list(egressRecord) },
   JudgeResult: { at: millis, effect: effectId, decision: decisionReport, result: judgeResult, egress: list(egressRecord) },
   ToolResult: { at: millis, effect: effectId, outcome: toolRunOutcome, egress: list(egressRecord) },
-  HookVerdict: { at: millis, effect: effectId, answer: hookAnswer, decision: decisionReport, egress: list(egressRecord) },
+  HookVerdict: { at: millis, effect: effectId, answer: hookAnswer, decision: decisionReport, ahead: withDefault(list(aheadDecision), []), egress: list(egressRecord) },
   EgressHookVerdict: { at: millis, effect: effectId, index: integer, hook: hookRef, event: egressHookEvent, answer: hookAnswer },
   EgressResult: { at: millis, effect: effectId, outcome: egressOutcome, content: payload },
   WorkspaceResult: { at: millis, effect: effectId, body: workspaceResultBody },
@@ -1113,7 +1129,7 @@ const effectBody: Codec<EffectBody> = tagged<EffectBody, 'kind'>('kind', {
   CallModel: { purpose: callPurpose, model: modelRef, fromSeq: eventSeq, throughSeq: eventSeq },
   Judge: { model: modelRef, role: roleName, objective: string, name: string, criterion: string, answer: string, layer: layerId, throughSeq: eventSeq },
   RunTool: { tool: toolName, args: payload, caller: callRef, layer: layerId },
-  RunHook: { hook: hookName, event: hookEvent },
+  RunHook: { hook: hookName, event: hookEvent, alongside: withDefault(list(hookName), []), answered: optional(decisionReport) },
   RunHookCommand: { hook: hookName, event: hookEvent, request: execSetting },
   Egress: { request: egressRequest },
   WorkspaceOp: { op: workspaceOpBody },
@@ -1237,7 +1253,7 @@ const toolOutcome: Codec<ToolOutcome> = tagged<ToolOutcome, 'kind'>('kind', {
   Failed: { content: payload },
 });
 
-const gate: Codec<Gate> = fields<Gate>({ effect: effectId, current: hookRef, rest: list(hookRef), event: hookEvent });
+const gate: Codec<Gate> = fields<Gate>({ effect: effectId, current: hookRef, rest: list(hookRef), event: hookEvent, ahead: withDefault(list(aheadDecision), []) });
 
 const slotOutcome: Codec<SlotOutcome> = tagged<SlotOutcome, 'kind'>('kind', {
   Succeeded: { content: payload },
@@ -1364,7 +1380,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
   judge_message: { ...base, effect: effectId, message: assistantMessage },
   decision: { ...base, effect: effectId, record: decisionRecord },
   decision_settings: { ...base, settings: decisionSettings },
-  hook_call: { ...base, effect: effectId, hook: hookRef, rest: list(hookRef), site: gateSite, event: hookEvent },
+  hook_call: { ...base, effect: effectId, hook: hookRef, rest: list(hookRef), site: gateSite, event: hookEvent, ahead: withDefault(list(aheadDecision), []) },
   hook_verdict: { ...base, effect: effectId, hook: hookRef, answer: hookAnswer },
   tool_call: { ...base, effect: effectId, ref: callRef, invocation: toolInvocation },
   host_call: { ...base, execution: effectId, index: integer, argHash: sha256, invocation: toolInvocation },

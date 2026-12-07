@@ -20,10 +20,17 @@ import type { Task } from '../domain/params.ts';
 import type { FileOp, ToolInvocation } from '../domain/tools.ts';
 import { patchPaths } from '../domain/patch.ts';
 import type { HookEvent } from './hooks.ts';
+import type { DecisionState, StateValue } from './codec.ts';
+import { stateJson } from './codec.ts';
+
+export type { DecisionState, StateParts, StateValue } from './codec.ts';
+export { stateJson, stateText } from './codec.ts';
 
 /** What the log holds about a hook's event, beyond the event itself. */
 export type StateMaterial =
   | { readonly kind: 'None' }
+  /** Before a call or a spawn: what the agent was asked to do, and, for a call, what the tool is for. */
+  | { readonly kind: 'Request'; readonly request: string; readonly description: string }
   /** At `AfterToolCall`: the call's result, as the model will see it. */
   | { readonly kind: 'ToolResult'; readonly outcome: ToolOutcome }
   /** At `BeforeStop`: what was asked for, and the answer the agent is about to end on. */
@@ -44,6 +51,11 @@ export function toolOutcomeFor(ref: CallRef, events: readonly AgentEvent[]): Opt
     if (event !== undefined && event.kind === 'tool_result' && callKey(event.ref) === key) return some(event.outcome);
   }
   return none;
+}
+
+/** What the agent was asked to do, as `stopExchange` reads it: the user's latest message, or the objective of a delegated task. */
+export function currentRequest(task: Task, events: readonly AgentEvent[]): string {
+  return stopExchange(task, events).request;
 }
 
 /**
@@ -145,54 +157,57 @@ export function describeInvocation(invocation: ToolInvocation): string {
   }
 }
 
-function provenanceLine(provenance: Provenance): string {
-  return provenance.kind === 'Verified' ? `verified by: ${provenance.checks.length === 0 ? 'no named check' : provenance.checks.join(', ')}` : 'verified by: nothing';
+function verifiedBy(provenance: Provenance): StateValue {
+  return provenance.kind === 'Verified' ? (provenance.checks.length === 0 ? 'no named check' : [...provenance.checks]) : 'nothing';
 }
 
 /** A child's or a workflow's report as its parent received it: how it ended, what checked it, and what it said. */
-function childReportState(report: Extract<MailBody, { readonly kind: 'TaskResult' | 'WorkflowResult' }>): string {
+function childReportState(report: Extract<MailBody, { readonly kind: 'TaskResult' | 'WorkflowResult' }>): DecisionState {
   if (report.kind === 'TaskResult') {
     const { result } = report;
-    if (result.outcome.kind === 'Failed') return [`child: ${result.child}`, 'outcome: Failed', 'reason:', result.outcome.reason].join('\n');
-    return [`child: ${result.child}`, 'outcome: Succeeded', provenanceLine(result.outcome.provenance), 'report:', shown(result.outcome.output)].join('\n');
+    if (result.outcome.kind === 'Failed') return { child: result.child, outcome: 'Failed', reason: result.outcome.reason };
+    return { child: result.child, outcome: 'Succeeded', verified_by: verifiedBy(result.outcome.provenance), report: shown(result.outcome.output) };
   }
   const { result } = report;
-  const lines = [`workflow: ${result.workflow}`, `outcome: ${result.succeeded ? 'Succeeded' : 'Failed'}`, 'nodes:'];
-  for (const node of result.nodes) lines.push(`- ${node.node}: ${node.state}${node.detail === '' ? '' : ` (${node.detail})`}`);
-  for (const output of result.results) lines.push(`result of ${output.node} (${provenanceLine(output.provenance)}):`, shown(output.output));
-  return lines.join('\n');
+  return {
+    workflow: result.workflow,
+    outcome: result.succeeded ? 'Succeeded' : 'Failed',
+    nodes: result.nodes.map((node): StateValue => (node.detail === '' ? { node: node.node, state: node.state } : { node: node.node, state: node.state, detail: node.detail })),
+    results: result.results.map((output): StateValue => ({ node: output.node, verified_by: verifiedBy(output.provenance), output: shown(output.output) })),
+  };
 }
 
 /**
- * The state for a decision hook's question. `None` at a point no decision may
- * attach to, and when the material is not the one the point needs: neither is
- * ever answered with a state made up for the occasion.
+ * The state for a decision hook's question, as named parts (DM6). `None` at
+ * a point no decision may attach to, and when the material is not the one the
+ * point needs: neither is ever answered with a state made up for the
+ * occasion. Before a call or a spawn the state holds what the agent was asked
+ * to do: a question about whether an action belongs to the task cannot be
+ * answered without the task.
  */
-export function hookDecisionState(event: HookEvent, material: StateMaterial): Option<string> {
+export function hookDecisionState(event: HookEvent, material: StateMaterial): Option<DecisionState> {
   switch (event.point) {
     case 'BeforeToolCall':
-      return some([`tool: ${event.invocation.tool}`, 'arguments:', describeInvocation(event.invocation)].join('\n'));
+      if (material.kind !== 'Request') return none;
+      return some({ request: material.request, call: { tool: event.invocation.tool, description: material.description, arguments: describeInvocation(event.invocation) } });
     case 'AfterToolCall':
       if (material.kind !== 'ToolResult') return none;
-      return some([`tool: ${event.invocation.tool}`, `outcome: ${material.outcome.kind}`, 'result:', shown(material.outcome.content)].join('\n'));
+      return some({ call: { tool: event.invocation.tool, arguments: describeInvocation(event.invocation) }, result: { outcome: material.outcome.kind, content: shown(material.outcome.content) } });
     case 'AfterModelCall':
-      return some([`tools called: ${event.tools.length === 0 ? 'none' : event.tools.join(', ')}`, 'reply:', event.text].join('\n'));
+      return some({ tools_called: [...event.tools], reply: event.text });
     case 'BeforeSpawn':
-      return some([`role: ${event.brief.role.role}`, 'brief:', renderBrief(event.brief)].join('\n'));
+      if (material.kind !== 'Request') return none;
+      return some({ request: material.request, child: { role: event.brief.role.role, brief: renderBrief(event.brief) } });
     case 'BeforeStop':
       if (material.kind !== 'Stop') return none;
-      return some(
-        [
-          `stop: ${event.reason}`,
-          `files changed: ${event.filesChanged}`,
-          'request:',
-          material.request === '' ? '(no request was made)' : material.request,
-          'answer:',
-          material.answer === '' ? '(no answer was given)' : material.answer,
-        ].join('\n'),
-      );
+      return some({
+        stop: event.reason,
+        files_changed: event.filesChanged,
+        request: material.request === '' ? '(no request was made)' : material.request,
+        answer: material.answer === '' ? '(no answer was given)' : material.answer,
+      });
     case 'UserPromptSubmit':
-      return some(['user message:', event.text].join('\n'));
+      return some({ message: event.text });
     case 'SubagentStop':
       return material.kind === 'ChildReport' ? some(childReportState(material.report)) : none;
     case 'SessionStart':
@@ -216,26 +231,27 @@ export interface JudgeStateInput {
   readonly files: readonly JudgeFile[];
 }
 
-/** The state for a judged check put to the decision model first (27.5): what the judge model would be shown. */
-export function judgeDecisionState(input: JudgeStateInput): string {
-  const lines = ['task:', input.objective, `criterion "${input.name}":`, input.criterion, 'answer:', input.answer === '' ? '(the task gave no answer)' : input.answer];
-  if (input.files.length === 0) lines.push('The task changed no files.');
-  for (const file of input.files) {
-    switch (file.kind) {
-      case 'Shown': {
-        const bytes = file.content.bytes.length;
-        lines.push(bytes < file.totalBytes ? `file ${file.path} (the first ${bytes} of ${file.totalBytes} bytes):` : `file ${file.path}:`, shown(file.content));
-        break;
-      }
-      case 'Gone':
-        lines.push(`file ${file.path}: changed by the task, and not there now`);
-        break;
-      case 'NotShown':
-        lines.push(`file ${file.path}: changed by the task, and not shown (${file.why})`);
-        break;
+function judgeFile(file: JudgeFile): StateValue {
+  switch (file.kind) {
+    case 'Shown': {
+      const bytes = file.content.bytes.length;
+      return bytes < file.totalBytes ? { path: file.path, shown: `the first ${bytes} of ${file.totalBytes} bytes`, content: shown(file.content) } : { path: file.path, content: shown(file.content) };
     }
+    case 'Gone':
+      return { path: file.path, note: 'changed by the task, and not there now' };
+    case 'NotShown':
+      return { path: file.path, note: `changed by the task, and not shown (${file.why})` };
   }
-  return lines.join('\n');
+}
+
+/** The state for a judged check put to the decision model first (27.5): what the judge model would be shown. */
+export function judgeDecisionState(input: JudgeStateInput): DecisionState {
+  return {
+    task: input.objective,
+    criterion: { name: input.name, text: input.criterion },
+    answer: input.answer === '' ? '(the task gave no answer)' : input.answer,
+    files: input.files.length === 0 ? 'The task changed no files.' : input.files.map(judgeFile),
+  };
 }
 
 /**
@@ -250,11 +266,11 @@ export const JUDGE_QUESTION: { readonly instructions: string; readonly yes: stri
 };
 
 export type FittedState =
-  | { readonly kind: 'Fits'; readonly state: string; readonly bytes: number }
+  | { readonly kind: 'Fits'; readonly state: DecisionState; readonly bytes: number }
   | { readonly kind: 'TooLarge'; readonly bytes: number; readonly limit: number };
 
-/** Measures a state against the limit, in bytes of UTF-8. It is sent whole or not at all. */
-export function fitState(state: string, limit: number): FittedState {
-  const bytes = utf8Encode(state).length;
+/** Measures a state against the limit, in bytes of its UTF-8 JSON. It is sent whole or not at all. */
+export function fitState(state: DecisionState, limit: number): FittedState {
+  const bytes = utf8Encode(stateJson(state)).length;
   return bytes <= limit ? { kind: 'Fits', state, bytes } : { kind: 'TooLarge', bytes, limit };
 }

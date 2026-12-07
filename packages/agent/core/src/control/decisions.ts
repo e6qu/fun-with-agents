@@ -11,6 +11,7 @@ import type { Brand, BrandError, DecisionServiceName, HookName, MicroUsd, TokenC
 import { err, none, ok, some } from '../base/result.ts';
 import type { NonEmptyArray, Option, Result } from '../base/result.ts';
 import type { HookAnswer, HookPoint } from './hooks.ts';
+import type { DecisionState } from './decision-state.ts';
 
 /** A probability: a finite number from 0 to 1. Created only by its parser. */
 export type Probability = Brand<number, 'Probability'>;
@@ -57,15 +58,26 @@ export interface NamedQuestion {
   readonly question: DecisionQuestion;
 }
 
-/** One request: every question is answered independently against the same state. */
+/**
+ * One request: every question is answered independently against the same
+ * state (27.2). The services are built for this: the state is read once, and
+ * a question more costs only its own words.
+ */
 export interface DecisionRequest {
-  readonly state: string;
+  readonly state: DecisionState;
   readonly questions: NonEmptyArray<NamedQuestion>;
+  /** Where a service keeps a cache of requests that begin alike, the key it keeps this one's under (27.3). */
+  readonly cacheKey: Option<string>;
 }
 
 export interface DecisionUsage {
+  /** Every token of the request, those read from the service's cache and those written to it included. */
   readonly inputTokens: TokenCount;
   readonly outputTokens: TokenCount;
+  /** Of `inputTokens`, those read from the service's cache, priced at its cached rate. */
+  readonly cachedInputTokens: TokenCount;
+  /** Of `inputTokens`, those written to the service's cache, priced at its rate for writing. */
+  readonly cacheWriteTokens: TokenCount;
 }
 
 export interface NamedAnswer {
@@ -73,15 +85,23 @@ export interface NamedAnswer {
   readonly answer: DecisionAnswer;
 }
 
+/** A question the service declined, by its name, with whatever reason it gave. A refusal is not a "no". */
+export interface NamedRefusal {
+  readonly name: string;
+  readonly detail: string;
+}
+
+/** Every question asked is either answered or refused, once. */
 export interface DecisionReply {
   readonly answers: readonly NamedAnswer[];
+  readonly refused: readonly NamedRefusal[];
   readonly usage: DecisionUsage;
 }
 
 /** Why a decision service gave no usable answer. None of these is ever turned into an answer. */
 export type DecisionFailure =
-  /** The service answered with an error status. */
-  | { readonly kind: 'Status'; readonly status: number; readonly detail: string }
+  /** The service answered with an error status, and, with a 429 or a 529, how long it asked to be left alone. */
+  | { readonly kind: 'Status'; readonly status: number; readonly detail: string; readonly retryAfterMs: Option<number> }
   /** The egress proxy refused the request. */
   | { readonly kind: 'Denied'; readonly detail: string }
   | { readonly kind: 'Transport'; readonly detail: string }
@@ -122,6 +142,10 @@ export interface DecisionPricing {
   /** For each million tokens of the request the service reports. */
   readonly inputPerMillion: MicroUsd;
   readonly outputPerMillion: MicroUsd;
+  /** For each million tokens read from the service's cache; none: at `inputPerMillion`. */
+  readonly cachedInputPerMillion: Option<MicroUsd>;
+  /** For each million tokens written to the service's cache; none: at `inputPerMillion`. */
+  readonly cacheWritePerMillion: Option<MicroUsd>;
   /**
    * For each answer, whatever its tokens: for a service that reports no tokens
    * (a classifier billed by the time it runs) or bills each call. Zero for one
@@ -130,9 +154,18 @@ export interface DecisionPricing {
   readonly perAnswer: MicroUsd;
 }
 
-/** What one answer cost, from the usage the service reported and the configured price. Only an answer is priced: nothing sent, or no answer, costs nothing here. */
+/** What the tokens of one request cost, from the usage the service reported and the configured price; tokens read from or written to its cache at their own rates. */
+export function decisionTokenCost(usage: DecisionUsage, pricing: DecisionPricing): number {
+  const cached = Math.min(usage.cachedInputTokens, usage.inputTokens);
+  const written = Math.min(usage.cacheWriteTokens, usage.inputTokens - cached);
+  const plain = usage.inputTokens - cached - written;
+  const rate = (option: Option<MicroUsd>): number => (option.kind === 'Some' ? option.value : pricing.inputPerMillion);
+  return Math.ceil((plain * pricing.inputPerMillion + cached * rate(pricing.cachedInputPerMillion) + written * rate(pricing.cacheWritePerMillion) + usage.outputTokens * pricing.outputPerMillion) / 1_000_000);
+}
+
+/** What a request of one answer cost. Only an answer is priced: nothing sent, or no answer, costs nothing here. */
 export function decisionCost(usage: DecisionUsage, pricing: DecisionPricing): number {
-  return Math.ceil((usage.inputTokens * pricing.inputPerMillion + usage.outputTokens * pricing.outputPerMillion) / 1_000_000) + pricing.perAnswer;
+  return decisionTokenCost(usage, pricing) + pricing.perAnswer;
 }
 
 // --- thresholds -----------------------------------------------------------------------
@@ -288,6 +321,12 @@ export interface DecisionRecord {
   readonly elapsedMs: number;
   /** `Spent`: the hook had denied or added context as often as its budget allows in this user turn, so it was asked in shadow (27.4). */
   readonly budget: 'Within' | 'Spent';
+  /**
+   * How many other questions were in the request this one was asked in
+   * (27.2). The request's tokens, and their cost, are on one record of it
+   * alone, the first answered; each answer's own price is on its own.
+   */
+  readonly askedWith: number;
 }
 
 export function outcomeOf(yes: Probability, thresholds: YesNoThresholds): DecisionOutcome {
@@ -361,6 +400,26 @@ export type DecisionReport =
    * that of the question that settled it.
    */
   | { readonly kind: 'Probed'; readonly records: NonEmptyArray<DecisionRecord>; readonly outcome: DecisionOutcome };
+
+/**
+ * A decision hook further along the same gate, asked in the same request as
+ * the hook that was run (27.4): its report, recorded now, and acted on when
+ * the gate reaches it.
+ */
+export interface AheadDecision {
+  readonly hook: HookName;
+  readonly report: DecisionReport;
+}
+
+/** The outcome a report makes: its one record's, or what the hook's rule made of several. */
+export function reportOutcome(report: Exclude<DecisionReport, { readonly kind: 'NoDecision' }>): DecisionOutcome {
+  return report.kind === 'Asked' ? report.record.outcome : report.outcome;
+}
+
+/** The records of a report, in the order asked. */
+export function reportRecords(report: DecisionReport): readonly DecisionRecord[] {
+  return report.kind === 'NoDecision' ? [] : report.kind === 'Asked' ? [report.record] : report.records;
+}
 
 // --- several questions, combined in code ------------------------------------------------
 

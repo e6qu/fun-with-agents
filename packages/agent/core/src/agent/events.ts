@@ -4,7 +4,7 @@
 import type { ActorId, EffectId, EventSeq, ExecutionId, HookName, LayerId, Millis, RoleName, Sha256, WorkspacePath } from '../base/brand.ts';
 import type { BudgetShare, Goal } from '../delegation/brief.ts';
 import type { EgressRecord } from '../domain/egress.ts';
-import type { DecisionFailure, DecisionRecord } from '../control/decisions.ts';
+import type { AheadDecision, DecisionFailure, DecisionRecord } from '../control/decisions.ts';
 import type { DecisionSettings } from '../control/decision-settings.ts';
 import type { EgressHookEvent, HookAnswer, HookEvent, HookRef, StopKind } from '../control/hooks.ts';
 import type { AssistantMessage, CallPurpose, ModelFailure, ModelRef, ModelUsage } from './model.ts';
@@ -136,6 +136,8 @@ export type AgentEventBody =
       readonly rest: readonly HookRef[];
       readonly site: GateSite;
       readonly event: HookEvent;
+      /** Answers asked in an earlier hook's request for hooks of this gate not yet reached (27.4). */
+      readonly ahead: readonly AheadDecision[];
     }
   | { readonly kind: 'hook_verdict'; readonly effect: EffectId; readonly hook: HookRef; readonly answer: HookAnswer }
   | { readonly kind: 'tool_call'; readonly effect: EffectId; readonly ref: CallRef; readonly invocation: ToolInvocation }

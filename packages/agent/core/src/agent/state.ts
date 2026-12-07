@@ -6,6 +6,7 @@ import type { BudgetShare, Goal } from '../delegation/brief.ts';
 import type { AsideThen, Continuation, ModelSwitch, StopReason } from './events.ts';
 import type { HookEvent, HookRef } from '../control/hooks.ts';
 import type { DecisionSettings } from '../control/decision-settings.ts';
+import type { AheadDecision } from '../control/decisions.ts';
 import type { ModelRef } from './model.ts';
 import type { LoopPattern } from '../domain/params.ts';
 import type { Payload } from '../base/payload.ts';
@@ -23,6 +24,8 @@ export interface Gate {
   readonly rest: readonly HookRef[];
   /** What the hooks of this gate are told; kept so an unanswered hook can be re-issued on recovery. */
   readonly event: HookEvent;
+  /** Answers already asked for hooks of this gate not yet reached, `current` among them perhaps (27.4). */
+  readonly ahead: readonly AheadDecision[];
 }
 
 export type SlotOutcome =

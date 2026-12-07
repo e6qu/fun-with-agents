@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, effectiveDecideFirst, hookActs, probeStep, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, effectiveDecideFirst, hookActs, probeStep, currentRequest, reportOutcome, reportRecords, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   DecisionHookSpec,
   DecisionMode,
@@ -23,7 +23,9 @@ import type {
   AgentParameters,
   AgentState,
   AssistantMessage,
+  AheadDecision,
   DecisionRecord,
+  NonEmptyArray,
   DecisionServiceName,
   DecisionReport,
   DirectoryEvent,
@@ -83,8 +85,8 @@ import type { ModelOffer } from './model-choice.ts';
 import { agentParameters, decideFirstThresholds, decisionService, publicConfigJson } from '../config/config.ts';
 import type { Config } from '../config/config.ts';
 import { applyDecisionChange, decisionsView } from './decision-changes.ts';
-import { askYesNo } from '../decisions/ask.ts';
-import type { YesNoAsk } from '../decisions/ask.ts';
+import { askYesNos } from '../decisions/ask.ts';
+import type { AskTogether, YesNoAsk } from '../decisions/ask.ts';
 import type { ActorRecord, Decisions, Hooks, ModelProvider, PackageInstaller, ProcessResult, Store, StoredEvent, Telemetry, Timers, Workspace } from '@fwa/ports';
 import type { TraceBook } from '../observability/trace-book.ts';
 import { correlation } from '../observability/observer.ts';
@@ -198,6 +200,13 @@ export const DIRECTORY = actorId('directory');
 
 /** As many metric points as `self_metrics` sums at once. */
 const METRIC_READ = 100_000;
+
+/** A decision hook to ask, with the mode its budget for the user turn leaves it (27.4). */
+interface HookAsk {
+  readonly spec: DecisionHookSpec;
+  readonly mode: DecisionMode;
+  readonly budget: 'Within' | 'Spent';
+}
 
 function priorityOfAgentMessage(message: AgentMessage): Priority {
   switch (message.kind) {
@@ -1310,19 +1319,38 @@ export class Session {
           // 27.7: the user turned the hook off, or removed it, after the call was made: nothing is asked, and nothing is changed.
           const answer: HookAnswer = { kind: 'Verdict', verdict: { kind: 'Allow' } };
           this.endSpan(span, effect.id, [], hookStatus(answer), [['fwa.outcome', answer.kind]]);
-          runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, egress: [] }, true);
+          runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, ahead: [], egress: [] }, true);
           return;
         }
         if (hook.kind === 'Decision') {
+          if (body.answered.kind === 'Some') {
+            // 27.4: asked in an earlier hook's request at this gate, and recorded with it. Nothing is asked again.
+            const report = body.answered.value;
+            const [first] = reportRecords(report);
+            const answer: HookAnswer = report.kind === 'NoDecision' || first === undefined ? { kind: 'Verdict', verdict: { kind: 'Allow' } } : decisionHookAnswer(first.mode, reportOutcome(report), hook.spec.onYes);
+            this.endSpan(span, effect.id, [], hookStatus(answer), [['fwa.outcome', answer.kind], ['fwa.decision.asked', 'Ahead']]);
+            runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, ahead: [], egress: [] }, true);
+            return;
+          }
           const records: EgressRecord[] = [];
-          // 27.4: past its budget for the user turn, the hook is asked in shadow: recorded, and it does nothing.
-          const { mode, budget } = budgetedMode(hook.spec, hookActs(this.stateOf(actor).counters, hook.spec.name));
-          const decided = await this.decideHook(actor, effect.id, hook.spec, mode, budget, body.event, parameters, records);
+          const counters = this.stateOf(actor).counters;
+          // 27.4: past its budget for the user turn, a hook is asked in shadow: recorded, and it does nothing.
+          const own: HookAsk = { spec: hook.spec, ...budgetedMode(hook.spec, hookActs(counters, hook.spec.name)) };
+          // The decision hooks next at this gate that ask the same service are asked in the same request.
+          const others: HookAsk[] = body.alongside.flatMap((name) => {
+            const next = this.decisionHookFor(actor, name);
+            return next.kind === 'Decision' && next.spec.service === hook.spec.service ? [{ spec: next.spec, ...budgetedMode(next.spec, hookActs(counters, name)) }] : [];
+          });
+          const [decided, ...further] = await this.decideHooks(actor, effect.id, [own, ...others], body.event, parameters, records);
+          const ahead: AheadDecision[] = others.flatMap((other, index) => {
+            const report = further[index]?.report;
+            return report === undefined ? [] : [{ hook: other.spec.name, report }];
+          });
           // DM4: what the answer does is the core's to say, and it can only deny or add context.
-          const answer = decisionHookAnswer(mode, decided.outcome, hook.spec.onYes);
+          const answer = decisionHookAnswer(own.mode, decided.outcome, hook.spec.onYes);
           this.aborts.delete(effect.id);
-          this.endSpan(span, effect.id, records, hookStatus(answer), [['fwa.outcome', answer.kind], ['fwa.decision.budget', budget]]);
-          runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: decided.report, egress: records }, true);
+          this.endSpan(span, effect.id, records, hookStatus(answer), [['fwa.outcome', answer.kind], ['fwa.decision.budget', own.budget], ['fwa.decision.hooks', 1 + ahead.length]]);
+          runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: decided.report, ahead, egress: records }, true);
           return;
         }
         const output = await this.deps.hooks.run(body.hook, body.event, effect.deadlineMs);
@@ -1335,7 +1363,7 @@ export class Session {
               ? { kind: 'Malformed', detail: `a hook at ${event.point} returned Rewrite; only a hook at BeforeToolCall may rewrite a call` }
               : { kind: 'Rewritten', reason: output.reason, arguments: output.arguments, original: event.invocation, rewritten: tools.parse(event.invocation.tool, output.arguments, parseContext) };
         this.endSpan(span, effect.id, [], hookStatus(answer), [['fwa.outcome', answer.kind]]);
-        runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, egress: [] }, true);
+        runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, ahead: [], egress: [] }, true);
         return;
       }
 
@@ -1358,7 +1386,7 @@ export class Session {
         const answer: HookAnswer = { kind: 'Ran', end: result.end, stdout: octetPayload(result.stdout), stderr: octetPayload(result.stderr), changes: result.changes };
         this.observe.realmRun(span, 'Shell', result.end.kind, started);
         this.endSpan(span, effect.id, [], hookStatus(answer), [['fwa.outcome', answer.kind], ['fwa.process.end', result.end.kind]]);
-        runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, egress: [] }, true);
+        runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'NoDecision' }, ahead: [], egress: [] }, true);
         return;
       }
 
@@ -1513,10 +1541,10 @@ export class Session {
     const first = effectiveDecideFirst(this.deps.config.acceptanceJudge.decideFirst, this.stateOf(actor).decisionSettings);
     let decision: DecisionReport = { kind: 'NoDecision' };
     if (first.kind === 'On') {
-      const record = await this.decide(
+      const [record] = await this.decide(
         effect,
         first.service,
-        { use: { kind: 'Judge', check: body.name }, mode: first.mode, thresholds: decideFirstThresholds(first), question: JUDGE_QUESTION, state: judgeDecisionState(material), budget: 'Within' },
+        { state: judgeDecisionState(material), asks: [{ use: { kind: 'Judge', check: body.name }, mode: first.mode, thresholds: decideFirstThresholds(first), question: JUDGE_QUESTION, budget: 'Within' }], cacheKey: this.cacheKey(actor) },
         records,
       );
       decision = { kind: 'Asked', record };
@@ -1533,31 +1561,46 @@ export class Session {
   }
 
   /**
-   * Puts one yes/no question to the decision service for the effect that
-   * needs it, and returns the record of what came of it (27.3). The cost is
-   * counted against the egress budget of the role that asked.
+   * Puts yes/no questions about one state to the decision service, in one
+   * request, for the effect that needs them, and returns a record for each
+   * (27.3). The cost is counted against the egress budget of the role that
+   * asked.
    */
-  private async decide(effect: EffectId, name: DecisionServiceName, ask: YesNoAsk, records: EgressRecord[]): Promise<DecisionRecord> {
+  private async decide(effect: EffectId, name: DecisionServiceName, together: AskTogether, records: EgressRecord[]): Promise<NonEmptyArray<DecisionRecord>> {
     const { config, timers, egress } = this.deps;
     const service = decisionService(config.decisions, name);
     const port = this.deps.decisions.get(name);
     if (service === undefined || port === undefined) throw new Error(`a decision was asked of the decision service "${name}", and this session has none of that name`);
-    const span = this.observe.begin(effect, `decision ${ask.use.kind}`, 'Internal', [['gen_ai.request.model', service.model], ['fwa.decision.use', ask.use.kind], ['fwa.decision.mode', ask.mode.kind]], []);
+    const use = together.asks[0].use.kind;
+    const span = this.observe.begin(effect, `decision ${use}`, 'Internal', [['gen_ai.request.model', service.model], ['fwa.decision.use', use], ['fwa.decision.mode', together.asks[0].mode.kind], ['fwa.decision.questions', together.asks.length]], []);
     // The controller stays registered until the answer is handed on, so `abandon` is seen by whoever asked.
     const signal = this.signalFor(effect);
-    let record: DecisionRecord;
+    let asked: NonEmptyArray<DecisionRecord>;
     try {
-      record = await askYesNo({ decisions: port, timers, service }, ask, { effect, signal, record: (entry) => records.push(entry) });
+      asked = await askYesNos({ decisions: port, timers, service }, together, { effect, signal, record: (entry) => records.push(entry) });
     } catch (cause) {
       // Nobody is handed the answer, so nobody would remove the controller.
       this.aborts.delete(effect);
       this.endSpan(span, effect, records, { kind: 'Error', message: cause instanceof Error ? cause.message : String(cause) }, []);
       throw cause;
     }
-    egress.recordSpend(service.role, record.cost);
-    span.observer.count('fwa.cost', '{microUSD}', record.cost, [['gen_ai.request.model', service.model], ['fwa.decision.use', ask.use.kind]]);
-    this.endSpan(span, effect, records, { kind: 'Ok' }, [['gen_ai.usage.input_tokens', record.usage.inputTokens], ['fwa.decision.outcome', record.outcome.kind]]);
-    return record;
+    let inputTokens = 0;
+    for (const record of asked) {
+      egress.recordSpend(service.role, record.cost);
+      span.observer.count('fwa.cost', '{microUSD}', record.cost, [['gen_ai.request.model', service.model], ['fwa.decision.use', record.use.kind]]);
+      inputTokens += record.usage.inputTokens;
+    }
+    this.endSpan(span, effect, records, { kind: 'Ok' }, [['gen_ai.usage.input_tokens', inputTokens], ['fwa.decision.outcome', asked[0].outcome.kind]]);
+    return asked;
+  }
+
+  /**
+   * The key a decision service may keep an agent's requests' cache under
+   * (27.3): the same for every request of one agent in one session, and made
+   * of nothing that names anyone.
+   */
+  private cacheKey(actor: ActorId): Option<string> {
+    return some(`fwa-${hashBytes(new TextEncoder().encode(`${this.deps.session}/${actor}`)).slice(0, 32)}`);
   }
 
   /**
@@ -1575,47 +1618,43 @@ export class Session {
   }
 
   /**
-   * Asks a decision hook's questions about the event it was called for (27.4):
-   * its own, then its probes, each in a request of its own, about the same
-   * state. In `Act` mode asking stops once the hook's rule is settled; in
-   * shadow every question is asked, so each has the records a fit needs.
+   * Asks decision hooks' questions about the event they were called for
+   * (27.4): each hook's own, then its probes, all in one request about the
+   * same state. The services answer every question apart, so each is asked,
+   * and each hook's rule is applied to its own answers. Returns a report for
+   * each hook, in the order given.
    */
-  private async decideHook(
+  private async decideHooks(
     actor: ActorId,
     effect: EffectId,
-    hook: DecisionHookSpec,
-    mode: DecisionMode,
-    budget: 'Within' | 'Spent',
+    hooks: NonEmptyArray<HookAsk>,
     event: HookEvent,
     parameters: AgentParameters,
     records: EgressRecord[],
-  ): Promise<{ readonly report: DecisionReport; readonly outcome: DecisionOutcome }> {
+  ): Promise<NonEmptyArray<{ readonly report: DecisionReport; readonly outcome: DecisionOutcome }>> {
     const state = hookDecisionState(event, this.stateMaterial(actor, effect, event, parameters));
-    if (state.kind !== 'Some') throw new Error(`the decision hook "${hook.name}" was run at ${event.point}, and there is no state to ask about there`);
-    const ask = (probe: Option<string>, question: YesNoQuestion, thresholds: YesNoThresholds): Promise<DecisionRecord> =>
-      this.decide(effect, hook.service, { use: { kind: 'Hook', hook: hook.name, point: event.point, onYes: hook.onYes.kind, probe }, mode, thresholds, question, state: state.value, budget }, records);
-    // With further questions, the hook's own goes under the hook's name, so each row of a report is one question.
-    const first = await ask(hook.probes.length === 0 ? none : some(hook.name), hook.question, hook.thresholds);
-    if (hook.probes.length === 0) return { report: { kind: 'Asked', record: first }, outcome: first.outcome };
-    const asked: [DecisionRecord, ...DecisionRecord[]] = [first];
-    const total = hook.probes.length + 1;
-    for (;;) {
-      const step = probeStep(hook.rule, asked.map((record) => record.outcome), total);
-      const next = hook.probes[asked.length - 1];
-      if (next === undefined || (step.kind === 'Settled' && mode.kind === 'Act')) {
-        // In shadow every question was asked; the rule is applied to them all.
-        const settled = step.kind === 'Settled' ? step : probeStep(hook.rule, asked.map((record) => record.outcome), asked.length);
-        if (settled.kind !== 'Settled') throw new Error('every question was asked, and the rule is not settled');
-        return { report: { kind: 'Probed', records: asked, outcome: settled.outcome }, outcome: settled.outcome };
-      }
-      // An effect abandoned at its deadline is waited for by nobody, and its controller is gone: no more is asked for it.
-      if (!this.aborts.has(effect)) {
-        const settled = probeStep(hook.rule, asked.map((record) => record.outcome), asked.length);
-        const outcome: DecisionOutcome = settled.kind === 'Settled' ? settled.outcome : { kind: 'Unavailable', failure: { kind: 'TimedOut' }, retried: 0 };
-        return { report: { kind: 'Probed', records: asked, outcome }, outcome };
-      }
-      asked.push(await ask(some(next.name), next.question, next.thresholds));
-    }
+    if (state.kind !== 'Some') throw new Error(`the decision hook "${hooks[0].spec.name}" was run at ${event.point}, and there is no state to ask about there`);
+    const asksOf = ({ spec, mode, budget }: HookAsk): NonEmptyArray<YesNoAsk> => {
+      const ask = (probe: Option<string>, question: YesNoQuestion, thresholds: YesNoThresholds): YesNoAsk => ({ use: { kind: 'Hook', hook: spec.name, point: event.point, onYes: spec.onYes.kind, probe }, mode, thresholds, question, budget });
+      // With further questions, the hook's own goes under the hook's name, so each row of a report is one question.
+      return [ask(spec.probes.length === 0 ? none : some(spec.name), spec.question, spec.thresholds), ...spec.probes.map((probe) => ask(some(probe.name), probe.question, probe.thresholds))];
+    };
+    const [firstHook, ...restHooks] = hooks;
+    const [firstAsk, ...restAsks] = asksOf(firstHook);
+    const asked = await this.decide(effect, firstHook.spec.service, { state: state.value, asks: [firstAsk, ...restAsks, ...restHooks.flatMap((hook) => asksOf(hook))], cacheKey: this.cacheKey(actor) }, records);
+    let at = 0;
+    const reportOf = ({ spec }: HookAsk): { readonly report: DecisionReport; readonly outcome: DecisionOutcome } => {
+      const total = spec.probes.length + 1;
+      const [first, ...rest] = asked.slice(at, at + total);
+      at += total;
+      if (first === undefined) throw new Error('the decision service returned fewer records than questions were asked');
+      if (spec.probes.length === 0) return { report: { kind: 'Asked', record: first }, outcome: first.outcome };
+      const own: NonEmptyArray<DecisionRecord> = [first, ...rest];
+      const settled = probeStep(spec.rule, own.map((record) => record.outcome), total);
+      if (settled.kind !== 'Settled') throw new Error('every question was asked, and the rule is not settled');
+      return { report: { kind: 'Probed', records: own, outcome: settled.outcome }, outcome: settled.outcome };
+    };
+    return [reportOf(firstHook), ...restHooks.map(reportOf)];
   }
 
   /**
@@ -1625,10 +1664,16 @@ export class Session {
    * question asked again after a restart is asked about the same thing.
    */
   private stateMaterial(actor: ActorId, effect: EffectId, event: HookEvent, parameters: AgentParameters): StateMaterial {
-    if (event.point !== 'AfterToolCall' && event.point !== 'BeforeStop' && event.point !== 'SubagentStop') return { kind: 'None' };
+    if (event.point !== 'BeforeToolCall' && event.point !== 'BeforeSpawn' && event.point !== 'AfterToolCall' && event.point !== 'BeforeStop' && event.point !== 'SubagentStop') return { kind: 'None' };
     const near = seqOfEffect(effect);
     const call = this.read(actor, near, near + 1).find((entry) => entry.kind === 'hook_call' && entry.effect === effect);
     if (call === undefined || call.kind !== 'hook_call') throw new Error(`the log of ${actor} has no hook_call for ${effect}`);
+    if (event.point === 'BeforeToolCall' || event.point === 'BeforeSpawn') {
+      // A call is judged against what was asked for, and against what the tool says it does (27.2).
+      const tool = event.point === 'BeforeToolCall' ? event.invocation.tool : undefined;
+      const description = this.deps.tools.descriptors.find((descriptor) => descriptor.name === tool)?.description ?? '';
+      return { kind: 'Request', request: currentRequest(parameters.task, this.read(actor, 0, call.seq)), description };
+    }
     if (event.point === 'BeforeStop') return stopExchange(parameters.task, this.read(actor, 0, call.seq));
     if (event.point === 'SubagentStop') {
       // The report is recorded in the same step as the hook's call, just before it.

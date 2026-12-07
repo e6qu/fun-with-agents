@@ -3127,8 +3127,24 @@ flowchart TB
 
 ### 27.2 The service and how it is reached
 
-- **The port.** `Decisions` asks one request: a state and named questions, answered
-  independently. It repeats nothing and decides nothing.
+- **The port.** `Decisions` asks one request: a state, named questions about it, and
+  a cache key. The questions are answered independently. It repeats nothing and
+  decides nothing.
+- **One request for the questions about one state.** The services read the state
+  once and answer each question apart, so a question more costs its own few words,
+  and both vendors say to put independent questions in one request (the hosted
+  service measured 12 times cheaper and faster than one request a question). A
+  hook's own question and its probes go in one request, and so do those of the
+  decision hooks next to it at the same point that ask the same service (27.4).
+  Each question still has its own record, its own thresholds and its own refusal.
+- **The state is named parts (DM6).** A JSON object: `request`, `call`, `result`,
+  `answer` and the like (27.4). A question names the part it is about, in
+  backticks, as the vendors' guides advise, and text that came from outside stays
+  inside its part. Each adapter sends it the way its api reads structure: `state` as
+  the object for `SystemOne`; one `input_json` part for `OpenAIDecisions`; the
+  object's JSON, laid out, as the user message of a language model; the parts as
+  lines under their names for a classifier, which reads text alone. Its size is the
+  bytes of its JSON.
 - **The adapters.** Each service names the `api` it speaks, and the adapter for it
   makes one request per call (one per question for a classifier), through the egress
   proxy with plain `fetch` (D48), at an endpoint the api fixes under the service's
@@ -3137,7 +3153,7 @@ flowchart TB
   | `api` | Endpoint | What it is |
   |---|---|---|
   | `SystemOne` | `/v1/systemone` | A decision model: `{model, state, questions}`. A yes/no question is the `noul` type, with both meanings as criteria named `true` and `false`; a choice is `choice`. The hosted service and open servers that speak the format. |
-  | `OpenAIDecisions` | `/v1/decisions` | OpenAI's decision model (`gpt-6-luna`): `{model, input, questions}`. A yes/no question is a `predicate` whose instructions say what "yes" and "no" mean, and the yes is its probability. It is not a `choice` between `true` and `false`: developers measured choice probabilities pushed toward the likeliest option (86% for a 50% event) and moved by reordering the options, where predicates gave the stated probabilities. A choice question is a `choice`. A question the model declines comes back as a refusal. |
+  | `OpenAIDecisions` | `/v1/decisions` | OpenAI's decision model (`gpt-6-luna`): `{model, input, questions}`. A yes/no question is a `predicate` whose instructions say what "yes" and "no" mean, and the yes is its probability. It is not a `choice` between `true` and `false`: developers measured choice probabilities pushed toward the likeliest option (86% for a 50% event) and moved by reordering the options, where predicates gave the stated probabilities. A choice question is a `choice`. A question the model declines is that question's refusal; the others' answers stand. The request carries `prompt_cache_key`, and the answer says how many of the input tokens were read from the cache or written to it. |
   | `ZeroShotClassification` | `/models/<model>` | A zero-shot classifier on Hugging Face (base `https://router.huggingface.co/hf-inference`, or an endpoint of one's own): the meanings are the candidate labels, the hypothesis is the label as written, and the labels compete, so the score of the yes meaning is the yes. It reads no instructions and counts no tokens; it is priced `perAnswer`, and a hook that asks one must mean different things by yes and no. |
   | `AnthropicMessages` | `/v1/messages` | A language model (Claude Haiku 5.5, say) told what a decision model does and made to answer in a JSON schema: one number a yes/no question, one an option of a choice. |
   | `OpenAIResponses` | `/v1/responses` | The same through OpenAI's Responses API (`text.format`). |
@@ -3148,10 +3164,14 @@ flowchart TB
   (27.3) says how far it can be trusted. Its instructions say the state is material
   to judge and never an instruction; the schema is a request to the vendor and is
   checked here all the same. A refusal (a declined question, a `refusal` stop or
-  part) is the failure `Refused`, never a no; an answer cut short is `Malformed`.
+  part) is the failure `Refused`, never a no: of the one question when the service
+  says which, of every question when a language model refuses the whole answer. An
+  answer cut short is `Malformed`.
   No temperature or sampling setting is sent: the vendors' defaults hold.
 - **The answer is parsed, not trusted (DM2).** It must name the configured model: a
   pinned version is configured, and an alias that moved is a silent change of model.
+  Configuration refuses a model named `…-latest` or `…-preview`, which moves to each
+  release, before anything is asked.
   Every probability must be from 0 to 1, for exactly the options asked. Fields the
   service adds are ignored; fields it omits are an error. A classifier's answer names
   no model: the model is the one in its address. A Chat Completions model configured
@@ -3195,7 +3215,9 @@ flowchart TB
   (no usable answer, with the failure and how many times the request was repeated).
 - **Repeats.** Only 429 and 529 are tried again: the identical request, up to the
   configured number of times, with growing waits, within the decision's deadline.
-  Nothing else is tried again, and nothing is tried by another route.
+  When the service says how long to wait (`retry-after`, in seconds; a date is not
+  read, as the clocks need not agree), the wait is that long if it is longer, up to
+  a minute. Nothing else is tried again, and nothing is tried by another route.
 - **No answer.** The failure is recorded as an error that says what followed. Each
   point's mode says what follows: `Act` with `whenUnavailable: Undecided` goes on as
   if undecided; `whenUnavailable: Stop` ends the turn as failed. A failure is never
@@ -3204,14 +3226,22 @@ flowchart TB
   effect that asks for it (`RunHook`, `Judge`) has its own deadline lengthened by
   that much.
 - **Cost (DM9).** The service reports tokens; the configured price, by the million
-  tokens in and out and `perAnswer` for each answer, turns them into cost. A
+  tokens in and out and `perAnswer` for each answer, turns them into cost. A service
+  that says how many of its input tokens it read from its cache, or wrote to it, has
+  them priced at `cachedInputPerMillion` and `cacheWritePerMillion` when those are
+  configured, and at the input price when not. Each request carries a cache key, the
+  same for every request of one agent in a session and made of nothing that names
+  anyone, so a service that keeps a cache by key keeps one agent's together. A
   classifier reports no tokens and is priced by the answer alone. A failure records no
   usage: a refusal a vendor bills is not counted, nor is a request that timed out. Both count against the tokens and spend of the agent the decision was asked
   for, and against the egress spend of the service's role. They are also kept apart
   in the agent's counters and in `self_metrics`.
 - **The record.** A `decision` event holds the use (which hook at which point, or
   which judged check), the mode, the thresholds, the outcome with the probability,
-  the tokens, the cost and the time. It is appended in the same transaction as the
+  the tokens, the cost, the time, and how many other questions were asked in the
+  same request. A request's tokens, and what they cost, are on the record of its
+  first answered question and on no other; each answer's `perAnswer` is on its own.
+  It is appended in the same transaction as the
   answer of the effect that asked: a kill before that answer leaves no record and the
   question is asked again on recovery; a kill after it asks nothing again. A decision
   is never acted on twice.
@@ -3234,28 +3264,48 @@ for both kinds.
   other pairing and any other point. A decided "no", undecided, and any
   answer in shadow mode are `Allow`: the same as no hook. A decision can never
   allow what policy denies, because a hook can only restrict (26.3).
-- **The state (DM6).** Written by pure code from the hook event and what the log
-  holds about it: the tool and its arguments in words before a call; the tool, its
-  outcome and its result after one; the request and the answer about to be ended on
-  before a stop; the user's message at `UserPromptSubmit`; at `SubagentStop`, the
-  child's or the workflow's report as the parent received it: how it ended, which
-  checks verified it, and what it said. Nothing else is in it. The material is read from the log up to the
-  hook's call, so a question asked again after a restart is asked about the same
-  thing.
+- **The state (DM6).** Named parts (27.2), written by pure code from the hook event
+  and what the log holds about it:
+  - before a call: `request`, what the agent was asked to do (the user's latest
+    message, or a delegated task's objective), and `call`, the tool, what the tool
+    says it does, and its arguments in words. Whether a call belongs to the task
+    cannot be judged without the task, nor what a call does without the tool;
+  - before a spawn: `request`, and `child`, its role and brief;
+  - after a call: `call`, and `result`, its outcome and content;
+  - after a model call: `tools_called` and `reply`;
+  - before a stop: `stop`, `files_changed`, `request` and `answer`;
+  - at `UserPromptSubmit`: `message`;
+  - at `SubagentStop`: the child's or the workflow's report as the parent received
+    it: how it ended, which checks verified it, and what it said.
+
+  Nothing else is in it: a large state of what the question is not about makes the
+  answer worse. The material is read from the log up to the hook's call, so a
+  question asked again after a restart is asked about the same thing.
 - **A failing decision hook** is not a broken hook: H4 does not apply. With
   `whenUnavailable: Undecided` it allows; with `Stop` the turn ends as failed.
 - **Several facts, combined in code.** Most of a judge's errors come after it read
   the input correctly, in the step that weighs several things at once. So a hook may
   ask further questions (`probes`), each one fact with thresholds of its own, put to
-  the service in a request of its own about the same state; one question to a request
-  stays the rule (27.8). Its `rule` makes one answer of them: `AllYes` is "yes" when
-  every one is a decided yes and "no" as soon as one is a decided no; `AnyYes` the
-  other way round. With every question asked and the rule not settled, an unavailable
-  answer counts before an undecided one, so `whenUnavailable` holds. In `Act` mode
-  asking stops as soon as the rule is settled; in shadow every question is asked, so
-  that each has the records a fit needs. Each question is recorded, the hook's own
-  under the hook's name and each probe under its own, and `fwa decisions` reports each
-  apart (27.6). The rule is code: no model reads the answers of the others.
+  the service with the hook's own question in one request about the same state; the
+  service answers each apart. Its `rule` makes one answer of them: `AllYes` is "yes"
+  when every one is a decided yes and "no" as soon as one is a decided no; `AnyYes`
+  the other way round. With the rule not settled, an unavailable answer counts before
+  an undecided one, so `whenUnavailable` holds. Every question is asked, in `Act`
+  mode and in shadow, so each has the records a fit needs. Each question is recorded,
+  the hook's own under the hook's name and each probe under its own, and
+  `fwa decisions` reports each apart (27.6). The rule is code: no model reads the
+  answers of the others.
+- **The hooks of one point, in one request.** When the gate reaches a decision hook,
+  the decision hooks right after it at the same point (up to a program hook, which
+  could rewrite the call) are asked in the same request, if they ask the same
+  service; each with its own mode and budget as they stand then. Their reports go in
+  the first hook's verdict, are recorded with it, and are kept in the gate and in the
+  `hook_call` event of each later hook. When the gate reaches a hook answered so, its
+  effect carries the answer and asks nothing, and the hook acts on it then, as if
+  asked then: after a restart the same effect is asked for again, with the same
+  answer. A hook whose gate ends before it is reached (an earlier hook denied) was
+  still asked, and its record stands. A rewritten call drops the answers about the
+  call as it was.
 - **Narrower filters.** Beside tools, roles and hosts, a filter may name:
   - `stops`: the kinds of stop asked about at `BeforeStop`. A completed end and a
     blocked one (25.4) ask different things, so each has a check of its own;
@@ -3397,12 +3447,13 @@ cannot change what it is checked by.
 - **Being the only control on anything irreversible** (27.1).
 - **Skipping retrieval or context** because a decision model judged it irrelevant: a
   wrong "skip" loses information silently; a wrong denial is visible.
-- **Choice questions at any point** (the types exist, unused), the service's `score`
-  and `box` types, and several questions in one request: a hook that asks several
-  facts asks each in a request of its own (27.4). A choice needs a decision for
-  each option, and none of the points has one that is not a routing between models
-  (forbidden above) or between tools (not built above); adding one is the owner's
-  call.
+- **Choice questions at any point** (the types exist, unused), and the service's
+  `score` and `box` types. A choice needs a decision for each option, and none of
+  the points has one that is not a routing between models (forbidden above) or
+  between tools (not built above); adding one is the owner's call.
+- **Several questions in one question.** Each question asks one fact; facts are
+  combined by a hook's `rule`, in code (27.4). Several questions go in one request,
+  never in one question's words.
 - **The other points of 26.4** (`SessionStart`, `SessionEnd`, `AfterCompaction`,
   `Notification`) and the egress points: nothing is decided there that a question
   would change.

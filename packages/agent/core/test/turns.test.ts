@@ -254,7 +254,7 @@ test('tool calls wait for the model-call hook: the per-turn bound is checked bef
   driver.user('go');
   const out = driver.reply([use('a', lookup('1')), use('b', lookup('2')), use('c', lookup('3'))]);
   assert.deepEqual(out.effects.map((e) => e.body.kind), ['RunHook'], 'nothing runs while the hook is deciding');
-  const allowed = driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } } , decision: { kind: 'NoDecision' }, egress: [] });
+  const allowed = driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } } , decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
   assert.equal(allowed.effects.filter((e) => e.body.kind === 'RunTool').length, 0);
   assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'LimitReached', bound: 'ToolCallsPerModelTurn' } });
 });
