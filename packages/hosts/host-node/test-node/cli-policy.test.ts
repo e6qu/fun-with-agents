@@ -54,7 +54,7 @@ test('Y2, 30.7: `fwa policy` prints every role, every egress rule and every secr
   assert.match(ran.stdout, /^ {4}"reviewer": tools read_file, list_dir, glob, grep, stat, /m);
   assert.match(ran.stdout, /^ {2}starts no other agent: it holds none of spawn, spawn_workflow and plan$/m);
   // 30.1: the project's protected paths, each with what it means; nothing else is protected.
-  assert.match(ran.stdout, /^ {2}protected paths of the project \(project\.protectedPaths, relative to \/workspace; nothing else is protected\):$/m);
+  assert.match(ran.stdout, /^ {2}protected paths of the project \(project\.protectedPaths, relative to \/workspace, matched in any letter case; nothing else is protected\):$/m);
   assert.match(ran.stdout, /^ {4}"CODEOWNERS": read-only for every role: no tool or program they run may write, rename, remove or chmod it$/m);
   assert.match(ran.stdout, /^ {4}"\*\*\/\.env": hidden: `fwa import` leaves it out and `fwa export` never touches it$/m);
   assert.doesNotMatch(ran.stdout, /workflows/, 'pipelines are not protected unless the project lists them');

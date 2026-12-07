@@ -173,7 +173,7 @@ function protectionLines(config: Config): readonly string[] {
   const lines: string[] =
     paths.length === 0
       ? [`  protected paths of the project: none; nothing under ${config.workingDirectory} is protected but what project.protectedPaths lists`]
-      : [`  protected paths of the project (project.protectedPaths, relative to ${config.workingDirectory}; nothing else is protected):`];
+      : [`  protected paths of the project (project.protectedPaths, relative to ${config.workingDirectory}, matched in any letter case; nothing else is protected):`];
   for (const entry of paths) {
     const who = entry.roles.kind === 'All' ? 'every role' : `${quoted(entry.roles.names)} and the agents they start`;
     lines.push(

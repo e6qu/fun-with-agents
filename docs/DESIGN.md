@@ -1883,12 +1883,14 @@ flowchart TB
   - `Write` entries cover the facts and file tools (each call becomes an operation
     policy checks), the model vendors' adapters, the design system and the web client's
     views, the facts and indexers, a few pure core helpers, the command line's usage
-    text, and the documents other than this one and the review records.
+    text and cost line, and the documents other than this one and the review records.
   - The delegation tools, test helpers and conformance suites are on neither list.
   - Inside a listed directory, a file that makes an access decision has its own
     protected entry: the exec and fetch tools (how a fetch is built before the egress
-    gate), the memory tools (which path a note may become), the installer, the facts
-    index, and the web client's files that hold or send its token or load its code.
+    gate), the memory tools (which path a note may become), `diff` (which changed files
+    it shows), the installer, the facts index, the fact store's write rule (which
+    predicates a write may assert), and the web client's files that hold or send its
+    token or load its code.
 - **Tests are added, never changed.** The one `CreateOnly` entry,
   `packages/*/*/test*/**/*`, lets the agent add a test file under any package's test
   directories but not change, rename, remove or chmod one, so no check on protected code
@@ -1898,8 +1900,10 @@ flowchart TB
   `packages/agent/self/src/protected-paths/protected-paths.ts`. It names:
   - policy and the code that applies it to every call (the agent loop, the core's
     control code, the tool registry, extension and MCP admission, the session, the
-    realm client and the relay);
-  - containment, sandbox-parameter, hook and egress code; this section's rules;
+    realm client and the relay), and the ways another program drives a session (`fwa
+    mcp serve`, `fwa rpc`, `fwa acp` and their dialects, 29.4, 29.5);
+  - containment, sandbox-parameter, hook and egress code, `fwa sessions fork` among it;
+    this section's rules and the review records;
   - the evaluation harness, graders, held-out tasks, results, CI configuration and the
     scripts CI runs; budgets; the configuration schema; the dependency allowlist and
     lockfiles.
@@ -1910,6 +1914,12 @@ flowchart TB
 - **Patterns.** Repository paths, matched by a pure function: `*` is any run of
   characters within one segment; a segment that is exactly `**` is any number of
   segments, none included.
+  - A protected entry matches in any letter case and Unicode composition, as a
+    case-insensitive file system (macOS, Windows) names files: `docs/**/*review*` covers
+    `docs/Code-REVIEW.md`, and `DOCS/design.md` is this document. An agent-writable entry
+    matches as written. Deny beats allow, so the difference only protects more.
+  - The protected-path check in CI, the checkout's zones and `proposal_change` all match
+    so.
 - **Read-only in the sandbox.** In `propose` mode every agent gets a read-only zone for
   its checkout (`<checkout>/**`) with the two lists; `/self` is a read-only mount already.
   - A file tool's write, patch, move or removal of a zone path that is not
@@ -3967,7 +3977,9 @@ its own. `run --events jsonl` has `run`'s signals.
   the host; the code that does is protected (containment).
 - **Protected paths.** `project.protectedPaths` is required: entries `{pattern, effect,
   roles}`, patterns relative to the project root (the working directory), matched as in
-  18.4. What to protect is the user's choice per project; nothing is protected unless
+  18.4, in any letter case and Unicode composition: `.env` hides `.ENV` too, and a
+  read-only `CODEOWNERS` is `codeowners` too, as on a case-insensitive file system. The
+  paths a `diff` call asks for match as written. What to protect is the user's choice per project; nothing is protected unless
   listed. The shipped examples make `CODEOWNERS`, `.github/CODEOWNERS` and
   `docs/CODEOWNERS` read-only, and hide `.env` and `.env.*`, `*.pem`, `*.key`, `id_rsa*`,
   `.npmrc` and `.pypirc` anywhere; pipelines and the rest stay writable.

@@ -6,7 +6,7 @@
 // tool's is. Its texts are kept short: the browser host's startup heap holds
 // every one of them (3.8).
 
-import { WorkspacePath, err, fileDiff, matchesPattern, mayRead, none, ok, patternProblem, some, statLine, statSummary, textPayload, utf8Encode } from '@fwa/core';
+import { WorkspacePath, err, fileDiff, matchesPattern, mayRead, none, ok, patternProblem, protectsPath, some, statLine, statSummary, textPayload, utf8Encode } from '@fwa/core';
 import type { FilePair, NonEmptyArray, Option, Result, ToolRunOutcome } from '@fwa/core';
 import { fields, integer, nonEmptyList, oneOf, optional, string, tagged } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
@@ -124,7 +124,7 @@ function patternsOf(input: NonEmptyArray<string>, workingDirectory: WorkspacePat
 function chooser(call: CallContext, patterns: Option<readonly string[]>, hidden: readonly string[]): (path: string) => DiffChoice {
   return (path) => {
     if (patterns.kind === 'Some' && !patterns.value.some((pattern) => matchesPattern(pattern, path))) return 'NotAsked';
-    if (hidden.some((pattern) => matchesPattern(pattern, path))) return 'Hidden';
+    if (hidden.some((pattern) => protectsPath(pattern, path))) return 'Hidden';
     // The same rule `read_file` is held to: what the role may not read, this does not show either.
     const full = WorkspacePath.resolve(call.parameters.workingDirectory, path);
     return full.ok && mayRead(call.parameters, full.value).ok ? 'Shown' : 'Unreadable';

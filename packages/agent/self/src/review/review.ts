@@ -192,8 +192,9 @@ export const LOG_DIRECTORIES: readonly string[] = [OFFLOAD_DIRECTORY, '/self'];
 
 /** True for a repository path that is a test: under a `test` directory or named as a test file. */
 export function isTestPath(path: string): boolean {
-  const segments = path.split('/');
-  return segments.some((segment) => segment === 'test' || segment.startsWith('test-') || segment === '__tests__') || /\.test\.[a-z]+$/.test(path);
+  // In any letter case: a test file named `A.Test.TS` is still one, wherever names are compared without case.
+  const segments = path.toLowerCase().split('/');
+  return segments.some((segment) => segment === 'test' || segment.startsWith('test-') || segment === '__tests__') || /\.test\.[a-z]+$/i.test(path);
 }
 
 export interface TrajectoryFacts {

@@ -101,7 +101,7 @@ Parts that cannot yet be used alone:
 | Modes (18.2) `off`, `report`, `propose` | `examples/config.self-improvement.json` is `propose` |
 | The proposal flow (18.3) | With a stand-in repository host under the real proxy, a kill at any of fourteen points resumes without a second branch or pull request |
 | Self-review (17.4) | Works |
-| Protected paths (18.4) | Enforced in the proposal checkout; `protected-paths.yml` fails a pull request touching a path the agent may not write, and one a person opens unless the owner did |
+| Protected paths (18.4) | Enforced in the proposal checkout; `protected-paths.yml` fails a pull request touching a path the agent may not write, and one a person opens unless the owner did. Protected entries, and a project's `ReadOnly` and `Hidden` entries, match in any letter case and Unicode composition |
 
 ### Checks and observability
 
@@ -808,14 +808,10 @@ the limits and the upload size are later work.
    workspace code: 10.29 MB gzipped. Each part is within 3.8; the platform's 10 MB is not. Leaving
    the sources out of `/self` (661 KB) would fit, narrowly. Deferred with the rest of [that
    host](#the-cloudflare-host).
-2. **Unclassified paths**: `host-node/src/interop/**`, `cli-rpc.ts`, `cli-acp.ts`,
-   `cli-sessions.ts`, `cli-stdio.ts` and `cost-line.ts` are on neither protected-path list, so
-   protected until classified. None applies policy, containment or egress; `cli-sessions.ts` copies
-   session directories whole and is the one to look at first.
-3. **The repository's test suites in `/self`** (17.2 builds it from `src` only): adding the pure
+2. **The repository's test suites in `/self`** (17.2 builds it from `src` only): adding the pure
    suites would take about 470 KB and 46 files, and would let the agent run them on its checkout
    (V11).
-4. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
+3. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
    evaluation), W7 (a ruleset requiring the protected-path workflow), W10 (the target and selection
    in the run's title and verdict), and a limit on the HTTP routes' connections (C1.2).
 

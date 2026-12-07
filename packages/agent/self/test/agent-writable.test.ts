@@ -111,9 +111,20 @@ const PROTECTED_SINCE: readonly (readonly [string, string])[] = [
   ['packages/ui/ui-web/src/pure/sse.ts', 'packages/ui/ui-web/src/pure/sse.ts'],
   ['packages/ui/ui-web/static/index.html', 'packages/ui/ui-web/static/index.html'],
   ['docs/SECURITY-REVIEW.md', 'docs/SECURITY-REVIEW.md'],
-  ['docs/**/*REVIEW*', 'docs/reviews/2027-CODE-REVIEW.md'],
+  // One pattern for every spelling: the list's entries match in any letter case. It took the place of three, one a case.
   ['docs/**/*review*', 'docs/notes/review-of-the-sandbox.md'],
-  ['docs/**/*Review*', 'docs/Review-notes.md'],
+  ['docs/**/*review*', 'docs/reviews/2027-CODE-REVIEW.md'],
+  ['docs/**/*review*', 'docs/Review-notes.md'],
+  ['docs/**/*review*', 'docs/notes/the-rEvIeW.md'],
+  // Classified on 2026-12-07: the access decisions left in writable directories, and the ways into a session for a
+  // program that drives it (which were on neither list).
+  ['packages/agent/tools/src/workspace/diff-tool.ts', 'packages/agent/tools/src/workspace/diff-tool.ts'],
+  ['packages/agent/facts/src/store/project-memory.ts', 'packages/agent/facts/src/store/project-memory.ts'],
+  ['packages/hosts/host-node/src/interop/**', 'packages/hosts/host-node/src/interop/acp/acp-agent.ts'],
+  ['packages/hosts/host-node/src/cli/cli-rpc.ts', 'packages/hosts/host-node/src/cli/cli-rpc.ts'],
+  ['packages/hosts/host-node/src/cli/cli-acp.ts', 'packages/hosts/host-node/src/cli/cli-acp.ts'],
+  ['packages/hosts/host-node/src/cli/cli-stdio.ts', 'packages/hosts/host-node/src/cli/cli-stdio.ts'],
+  ['packages/hosts/host-node/src/cli/cli-sessions.ts', 'packages/hosts/host-node/src/cli/cli-sessions.ts'],
 ];
 
 /** One concrete path a pattern matches: each `*` and `**` stands for a made-up name. */
@@ -171,6 +182,7 @@ test('18.4, X12: the paths the agent-writable list covers, and no protected entr
     'packages/agent/facts/src/pure/query.ts',
     'packages/agent/facts/test/query.test.ts',
     'packages/agent/core/src/agent/render.ts',
+    'packages/hosts/host-node/src/cli/cost-line.ts',
     'docs/STATUS.md',
     'docs/notes/new.md',
     'README.md',
@@ -301,4 +313,18 @@ test('18.4: every writable entry says why the agent may change it, and none is w
     assert.equal(seen.has(entry.pattern), false, entry.pattern);
     seen.add(entry.pattern);
   }
+});
+
+test('18.4: a protected entry covers a path in any letter case and composition; a writable entry only in its own', () => {
+  // On a case-insensitive file system these name the protected files; the CI check and the checkout read them so too.
+  for (const path of ['DOCS/DESIGN.md', 'docs/design.md', 'Packages/Agent/Core/src/agent/agent.ts', 'docs/notes/SECURITY-ReViEw.md', '.GITHUB/workflows/ci.yml']) {
+    assert.equal(protectionOf(PROTECTED_PATHS, path).kind, 'Protected', path);
+    assert.equal(access(path), 'None', path);
+  }
+  // A name composed another way (é as one character or as e and its accent) is the same name.
+  assert.equal(protectionOf(PROTECTED_PATHS, 'docs/notes/résumé-review.md').kind, 'Protected');
+  assert.equal(protectionOf(PROTECTED_PATHS, 'docs/notes/résumé-REVIEW.md').kind, 'Protected');
+  // Allowing is read narrowly: the writable entry for the providers covers its own spelling only.
+  assert.equal(access('packages/providers/provider-anthropic/src/index.ts'), 'Write');
+  assert.equal(access('Packages/providers/provider-anthropic/src/index.ts'), 'None');
 });

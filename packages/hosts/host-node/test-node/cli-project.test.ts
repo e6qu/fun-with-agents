@@ -47,6 +47,8 @@ test('PJ1, PJ6: a directory is imported, compared, exported and a turn rewound, 
   writeFileSync(join(source, 'out/main.js'), 'ignored\n');
   // Files the shipped example hides (30.1): never imported, and never touched by an export.
   writeFileSync(join(source, '.env'), 'TOKEN=on-the-host-only\n');
+  // Hidden in any letter case: on a case-insensitive file system it is the same file.
+  writeFileSync(join(source, '.ENV'), 'TOKEN=also-on-the-host-only\n');
   mkdirSync(join(source, 'keys'));
   writeFileSync(join(source, 'keys/deploy.pem'), 'a key\n');
   const session = ['--config', withTurnSnapshots(parent, '{ "kind": "EachTurn" }'), '--dir', join(parent, 'session')];
@@ -54,7 +56,7 @@ test('PJ1, PJ6: a directory is imported, compared, exported and a turn rewound, 
   const imported = fwa(['import', source, ...session]);
   assert.equal(imported.status, 0, imported.stderr);
   assert.match(imported.stdout, /^imported 2 files \(\d+ bytes\) from .*project into \/workspace; sha256 of the list of files [0-9a-f]{64}\n$/);
-  assert.match(imported.stderr, /^# left out, hidden by project\.protectedPaths: \.env\n# left out, hidden by project\.protectedPaths: keys\/deploy\.pem\n/);
+  assert.match(imported.stderr, /^# left out, hidden by project\.protectedPaths: \.ENV\n# left out, hidden by project\.protectedPaths: \.env\n# left out, hidden by project\.protectedPaths: keys\/deploy\.pem\n/);
   const logged = fwa(['log', ...session]);
   assert.match(logged.stdout, /\tworkspace_moved\t# workspace: imported 2 files from .*project\n/);
 
@@ -75,6 +77,7 @@ test('PJ1, PJ6: a directory is imported, compared, exported and a turn rewound, 
   // Written into the directory it came from, unchanged since: nothing to write. Changed since: refused, by file.
   assert.equal(fwa(['export', '--to', source, ...session]).status, 0);
   assert.equal(readFileSync(join(source, '.env'), 'utf8'), 'TOKEN=on-the-host-only\n');
+  assert.equal(readFileSync(join(source, '.ENV'), 'utf8'), 'TOKEN=also-on-the-host-only\n');
   writeFileSync(join(source, 'src/main.ts'), 'console.log(2);\n');
   const refused = fwa(['export', '--to', source, ...session]);
   assert.equal(refused.status, 1);

@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { Sha256, err, isIgnored, manifestDigest, matchesPattern, none, ok, parseIgnore, some } from '@fwa/core';
+import { Sha256, err, isIgnored, manifestDigest, none, ok, parseIgnore, protectsPath, some } from '@fwa/core';
 import type { IgnoreRule, ManifestEntry, Option, Result } from '@fwa/core';
 
 export interface ImportLimits {
@@ -94,7 +94,7 @@ export function scanDirectory(directory: string, limits: ImportLimits, hidden: r
   const entries: ManifestEntry[] = [];
   const skipped: string[] = [];
   const leftHidden: string[] = [];
-  const isHidden = (path: string): boolean => hidden.some((pattern) => matchesPattern(pattern, path));
+  const isHidden = (path: string): boolean => hidden.some((pattern) => protectsPath(pattern, path));
   let bytes = 0;
   const walk = (dir: string, rules: readonly IgnoreRule[]): Result<null, string> => {
     const base = relative(root, dir).split(sep).join('/');

@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { MISSING_BLOB, err, filePatch, hashBytes, isNonEmpty, manifestChanges, matchesPattern, ok, textOf } from '@fwa/core';
+import { MISSING_BLOB, err, filePatch, hashBytes, isNonEmpty, manifestChanges, ok, protectsPath, textOf } from '@fwa/core';
 import type { FilePair, LayerId, ProjectProtectedPath, Result, Sha256 } from '@fwa/core';
 import type { Project } from '@fwa/runtime';
 import { hiddenPatterns, readListed, scanDirectory } from './scan.ts';
@@ -81,7 +81,8 @@ export interface Exported {
   readonly hidden: readonly string[];
 }
 
-const matchesAny = (patterns: readonly string[], path: string): boolean => patterns.some((pattern) => matchesPattern(pattern, path));
+/** Whether a ReadOnly or Hidden entry covers `path`, in any letter case, as the workspace's zones read them. */
+const matchesAny = (patterns: readonly string[], path: string): boolean => patterns.some((pattern) => protectsPath(pattern, path));
 
 /**
  * The backstop (30.1): the session's changes since the import, refused when
