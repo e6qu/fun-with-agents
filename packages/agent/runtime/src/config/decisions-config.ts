@@ -18,10 +18,11 @@ import type {
   HostName,
   HttpsUrl,
   NonEmptyArray,
+  Option,
   RoleName,
   YesNoThresholds,
 } from '@fwa/core';
-import { fields, list, nonEmptyList, oneOf, optional, string, tagged, wire, withDefault } from '@fwa/codec';
+import { fields, list, nonEmptyList, oneOf, optional, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { Config } from './config.ts';
 import { commandTimeout } from './hooks-config.ts';
@@ -134,12 +135,23 @@ export function decisionEndpoint(service: DecisionService): { readonly host: Hos
   return { host: service.baseUrl.host, path: `${base}${decisionApiPath(service.api, service.model)}` };
 }
 
+/**
+ * A setting that must be stated, and may be stated as `null`: the service has
+ * no such thing (DM1: nothing is left out to mean it).
+ */
+function orNull<T>(inner: Codec<T>): Codec<Option<T>> {
+  // `optional` reads `null` as none and writes none as `null`; this codec is
+  // not an optional field, so a missing one is an error that names it.
+  const absent = optional(inner);
+  return { shape: absent.shape, read: absent.read, encode: absent.encode };
+}
+
 const pricing: Codec<DecisionPricing> = fields<DecisionPricing>({
   inputPerMillion: wire.microUsd,
   outputPerMillion: wire.microUsd,
-  // Not stated: the tokens a service reads from its cache, or writes to it, are priced as any other input.
-  cachedInputPerMillion: optional(wire.microUsd),
-  cacheWritePerMillion: optional(wire.microUsd),
+  // null: the service offers no such price, and the tokens it reads from its cache, or writes to it, are priced as any other input.
+  cachedInputPerMillion: orNull(wire.microUsd),
+  cacheWritePerMillion: orNull(wire.microUsd),
   perAnswer: wire.microUsd,
 });
 
@@ -175,9 +187,10 @@ export function hookConfigCodec(filter: Codec<HookFilter>): Codec<HookConfig> {
       onYes,
       thresholds: wire.yesNoThresholds,
       mode: wire.decisionMode,
-      probes: withDefault(list(wire.decisionProbe), []),
-      rule: withDefault(oneOf(PROBE_RULES), 'AllYes'),
-      budget: withDefault(wire.decisionBudget, { kind: 'Unlimited' }),
+      // Stated in the configuration, none, "AllYes" and "Unlimited" included (DM1).
+      probes: list(wire.decisionProbe),
+      rule: oneOf(PROBE_RULES),
+      budget: wire.decisionBudget,
     },
   });
 }

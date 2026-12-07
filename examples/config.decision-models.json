@@ -1382,6 +1382,8 @@
         "api": "SystemOne",
         "pricing": {
           "inputPerMillion": 42000,
+          "cachedInputPerMillion": null,
+          "cacheWritePerMillion": null,
           "outputPerMillion": 0,
           "perAnswer": 0
         },
@@ -1414,6 +1416,8 @@
         "api": "AnthropicMessages",
         "pricing": {
           "inputPerMillion": 100000,
+          "cachedInputPerMillion": null,
+          "cacheWritePerMillion": null,
           "outputPerMillion": 500000,
           "perAnswer": 0
         },
@@ -1429,6 +1433,8 @@
         "api": "ZeroShotClassification",
         "pricing": {
           "inputPerMillion": 0,
+          "cachedInputPerMillion": null,
+          "cacheWritePerMillion": null,
           "outputPerMillion": 0,
           "perAnswer": 0
         },
@@ -1444,6 +1450,8 @@
         "api": "ChatCompletions",
         "pricing": {
           "inputPerMillion": 0,
+          "cachedInputPerMillion": null,
+          "cacheWritePerMillion": null,
           "outputPerMillion": 0,
           "perAnswer": 0
         },

@@ -84,6 +84,11 @@ function thresholdOf(thresholds: MetricThresholds, metric: Metric): Count {
   }
 }
 
+/** What a run spent: the agent's model calls and its decision requests (DM9), as the budget and the arms report count it. Graders are not counted. */
+export function runSpend(record: ResultRecord): number {
+  return record.spend + (record.decisions.kind === 'Some' ? record.decisions.value.spend : 0);
+}
+
 /** The value of a metric over a set of records. */
 export function metricValue(metric: Metric, records: readonly ResultRecord[]): MetricValue {
   const solved = records.filter((record) => record.outcome.kind === 'Solved').length;
@@ -92,7 +97,7 @@ export function metricValue(metric: Metric, records: readonly ResultRecord[]): M
     case 'SolveRate':
       return { numerator: solved, denominator: records.length };
     case 'CostPerSolved':
-      return { numerator: total((record) => record.spend), denominator: solved };
+      return { numerator: total(runSpend), denominator: solved };
     case 'TokensPerSolved':
       return { numerator: total((record) => usageTotal(record.usage)), denominator: solved };
     case 'WallMsPerSolved':

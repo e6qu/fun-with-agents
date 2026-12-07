@@ -133,10 +133,10 @@ export interface ExampleDecisionService {
   readonly api: DecisionApi;
   /** In millionths of a US dollar for a million input tokens. */
   readonly inputPerMillion: number;
-  /** For a million input tokens read from the service's cache, where it says how many; at `inputPerMillion` when not given. */
-  readonly cachedInputPerMillion?: number;
-  /** For a million input tokens written to the service's cache, where it says how many; at `inputPerMillion` when not given. */
-  readonly cacheWritePerMillion?: number;
+  /** For a million input tokens read from the service's cache, where it says how many. None: the service has no such price, and they are at `inputPerMillion` (written `null`). */
+  readonly cachedInputPerMillion: number | undefined;
+  /** For a million input tokens written to the service's cache, where it says how many. None: as `cachedInputPerMillion`. */
+  readonly cacheWritePerMillion: number | undefined;
   /** In millionths of a US dollar for a million output tokens. */
   readonly outputPerMillion: number;
   /** In millionths of a US dollar for each answer, for a service priced by the request rather than by the token. */
@@ -168,6 +168,8 @@ export const HOSTED_DECISION_SERVICE: ExampleDecisionService = {
   model: 'jev-1.14.0',
   api: 'SystemOne',
   inputPerMillion: 42_000,
+  cachedInputPerMillion: undefined,
+  cacheWritePerMillion: undefined,
   outputPerMillion: 0,
   perAnswer: 0,
   retries: 2,
@@ -188,11 +190,11 @@ export const OTHER_DECISION_SERVICES: readonly ExampleDecisionService[] = [
   // OpenAI's Decisions API: a decision model of the same kind, priced by the token.
   { name: 'luna', role: 'decisions-openai', key: { secret: 'openai-decisions-key', variable: 'FWA_OPENAI_DECISIONS_KEY' }, baseUrl: 'https://api.openai.com', model: 'gpt-6-luna', api: 'OpenAIDecisions', inputPerMillion: 100_000, cachedInputPerMillion: 10_000, cacheWritePerMillion: 125_000, outputPerMillion: 0, perAnswer: 0, retries: 2, maxStateBytes: 48_000, deadlineMs: 20_000 },
   // Claude Haiku 5.5, told to answer in the decision schema: at the agents' own vendor, with a key of its own.
-  { name: 'haiku', role: 'decisions-anthropic', key: { secret: 'anthropic-decisions-key', variable: 'FWA_ANTHROPIC_DECISIONS_KEY' }, baseUrl: 'https://api.anthropic.com', model: 'claude-haiku-5-5', api: 'AnthropicMessages', inputPerMillion: 100_000, outputPerMillion: 500_000, perAnswer: 0, retries: 2, maxStateBytes: 48_000, deadlineMs: 30_000 },
+  { name: 'haiku', role: 'decisions-anthropic', key: { secret: 'anthropic-decisions-key', variable: 'FWA_ANTHROPIC_DECISIONS_KEY' }, baseUrl: 'https://api.anthropic.com', model: 'claude-haiku-5-5', api: 'AnthropicMessages', inputPerMillion: 100_000, cachedInputPerMillion: undefined, cacheWritePerMillion: undefined, outputPerMillion: 500_000, perAnswer: 0, retries: 2, maxStateBytes: 48_000, deadlineMs: 30_000 },
   // A zero-shot classifier on Hugging Face's router: no tokens counted, so priced by the answer.
-  { name: 'nli', role: 'decisions-hf-classifier', key: { secret: 'hf-token', variable: 'FWA_HF_TOKEN' }, baseUrl: 'https://router.huggingface.co/hf-inference', model: 'facebook/bart-large-mnli', api: 'ZeroShotClassification', inputPerMillion: 0, outputPerMillion: 0, perAnswer: 0, retries: 2, maxStateBytes: 4_000, deadlineMs: 20_000 },
+  { name: 'nli', role: 'decisions-hf-classifier', key: { secret: 'hf-token', variable: 'FWA_HF_TOKEN' }, baseUrl: 'https://router.huggingface.co/hf-inference', model: 'facebook/bart-large-mnli', api: 'ZeroShotClassification', inputPerMillion: 0, cachedInputPerMillion: undefined, cacheWritePerMillion: undefined, outputPerMillion: 0, perAnswer: 0, retries: 2, maxStateBytes: 4_000, deadlineMs: 20_000 },
   // An open model behind Hugging Face's router, told to answer in the decision schema.
-  { name: 'open', role: 'decisions-hf-chat', key: { secret: 'hf-token', variable: 'FWA_HF_TOKEN' }, baseUrl: 'https://router.huggingface.co', model: 'openai/gpt-oss-20b', api: 'ChatCompletions', inputPerMillion: 0, outputPerMillion: 0, perAnswer: 0, retries: 2, maxStateBytes: 48_000, deadlineMs: 30_000 },
+  { name: 'open', role: 'decisions-hf-chat', key: { secret: 'hf-token', variable: 'FWA_HF_TOKEN' }, baseUrl: 'https://router.huggingface.co', model: 'openai/gpt-oss-20b', api: 'ChatCompletions', inputPerMillion: 0, cachedInputPerMillion: undefined, cacheWritePerMillion: undefined, outputPerMillion: 0, perAnswer: 0, retries: 2, maxStateBytes: 48_000, deadlineMs: 30_000 },
 ];
 
 /** The roles the decision services are asked as, each once. */
@@ -815,8 +817,8 @@ export function exampleConfig(options: ExampleOptions): string {
                 api: entry.api,
                 pricing: {
                   inputPerMillion: entry.inputPerMillion,
-                  ...(entry.cachedInputPerMillion === undefined ? {} : { cachedInputPerMillion: entry.cachedInputPerMillion }),
-                  ...(entry.cacheWritePerMillion === undefined ? {} : { cacheWritePerMillion: entry.cacheWritePerMillion }),
+                  cachedInputPerMillion: entry.cachedInputPerMillion ?? null,
+                  cacheWritePerMillion: entry.cacheWritePerMillion ?? null,
                   outputPerMillion: entry.outputPerMillion,
                   perAnswer: entry.perAnswer,
                 },
