@@ -665,6 +665,14 @@ manifest in v1, because there the hard limit would be the only stop.
 - The realm runs one program at a time; another asked for meanwhile waits its turn.
 - Both time limits count from when the realm starts the program, so waiting costs none.
 - The hard kill comes a configured grace period after the cooperative limit.
+- A kill (32.5) is heard through the cooperative mechanism where the host can read it
+  while a program runs. On Node the interrupt check also reads the realm's input
+  without waiting, at most every 20 ms, so a kill stops Python, the indexers, a type
+  check, a test run or JavaScript between host calls at once, and the run ends as
+  killed; other requests read then are handled after the run, in the order sent. On
+  Deno (whose input reads block), in the browser (no shared memory without
+  cross-origin isolation), on Cloudflare and on wasmtime the kill is read when the
+  program ends. The shell and the WASI tools never hear it.
 - A program whose output passed the cap is reported as such however it ended.
 
 The limits on a WASI tool (D5):
@@ -1066,7 +1074,12 @@ the effects committed but never answered. The core decides each:
   verify state before continuing;
 - a code-mode run recovers by replay (section 10);
 - a snapshot, rewind or fork is asked again under its key, and the workspace answers as
-  the first time (6.2).
+  the first time (6.2);
+- a hook is asked again as it was asked. `hook_call`, and the gate in the state, carry
+  `asked`: `Program`; `Decision` with `alongside`, the decision hooks after it asked in
+  the same request; `Command` with `layer`, the agent's layer when it was asked; or
+  `Unrecorded`. The `RunHook` or `RunHookCommand` and its deadline are built from that
+  record, not from the decision settings or the layer at the restart.
 
 A log that cannot be folded is a fatal error for that session.
 
@@ -1079,6 +1092,10 @@ and adds only what is missing:
 - version 7 added the read-only zones; an older one has none;
 - a judge's request has carried its objective since version 1 with no new version, so a
   judge left waiting by an older build does not parse.
+
+Event version 9 added `asked` to `hook_call` and to every gate in a checkpoint's state.
+An older log loads with `{"kind": "Unrecorded"}`, which on recovery builds the request
+from the state at the restart, as version 8 did. Effects and messages did not change.
 
 When an awaited effect's deadline passes, or its agent stops, the imperative shell
 abandons the work: an open model request is aborted and not retried. An answer that
@@ -1578,7 +1595,8 @@ section 18.
 
 - The metrics are the solve rate, and money, tokens and wall time per solved task. A
   per-solved metric divides the total over every run, failed ones included, by the
-  number of solved runs.
+  number of solved runs. Money includes decision requests (DM9), as the arms' report
+  and the budget do.
 - The target is measured on the development tasks; all four metrics are checked for
   regression on the held-out tasks.
 - A threshold is in basis points: for the solve rate, a difference of rates; for a
@@ -2963,6 +2981,9 @@ These match Claude Code's hooks and pi's extension events.
     hook can only add context.
   - Its changes to files are the agent's changes in that layer: they appear in the
     turn's diff and can be rewound.
+  - It runs in the layer it was asked in. One beside the main line (at `SubagentStop`
+    or `AfterCompaction`) may find that layer sealed by a snapshot or a spawn made
+    since: it then reads the layer as sealed, and a write there fails the hook (H4).
   - Command hooks are allowed at the tool-call, compaction and stop points, not at
     egress points, whose requests are already in flight.
 - **The hooks file.** Hooks may be given in the form Claude Code uses (event, then
@@ -3179,8 +3200,9 @@ flowchart TB
 - **Cost (DM9).** The service reports tokens; the configured price, by the million
   tokens in and out and `perAnswer` for each answer, turns them into cost. A service
   that says how many of its input tokens it read from its cache, or wrote to it, has
-  them priced at `cachedInputPerMillion` and `cacheWritePerMillion` when those are
-  configured, and at the input price when not. Each request carries a cache key, the
+  them priced at `cachedInputPerMillion` and `cacheWritePerMillion`. Both are
+  required; `null` says the service offers no such price, and those tokens are then
+  priced as input. Each request carries a cache key, the
   same for every request of one agent in a session and made of nothing that names
   anyone, so a service that keeps a cache by key keeps one agent's together. A
   classifier reports no tokens and is priced by the answer alone. A failure records no
@@ -3242,7 +3264,9 @@ for both kinds.
   "no" as soon as one is a decided no; `AnyYes` the other way round. With the rule not
   settled, an unavailable answer counts before an undecided one, so `whenUnavailable`
   holds. Every question is asked in both modes and recorded under its own name, and
-  `fwa decisions` reports each apart (27.6).
+  `fwa decisions` reports each apart (27.6). A configured hook states `probes` (`[]`
+  for none), `rule` and `budget` (`{"kind": "Unlimited"}` for none): none has a
+  default (DM1).
 - **The hooks of one point, in one request.** When the gate reaches a decision hook,
   the decision hooks right after it at the same point (up to a program hook, which
   could rewrite the call) are asked in the same request, if they ask the same
@@ -3382,6 +3406,9 @@ cannot change what it is checked by.
 - **What the user sees.** Each decision hook with where it comes from (as configured,
   changed, or written in this session), whether it is on, its question, service,
   thresholds and mode; and the judge's setting as configured and as it is now.
+- **What the agent sees.** As for a configured hook (H1, L5): `self_state` and
+  `self_events` show a hook the user changed or wrote by name, with its question and
+  its probes' questions as `[not shown]`, as `self_config` does.
 
 ### 27.8 Deliberately not built
 
@@ -4715,7 +4742,8 @@ On a phone it is the Terminal surface.
   for each run; `exit`, a limit or a stop keeps what the shell had before. `HOME` stays
   the directory the shell started in.
 - **Stopping.** Ctrl+C asks the realm to kill the run. One that waits its turn ends
-  before it starts. The shell runs synchronously and cannot hear a kill, so one that
+  before it starts. The shell runs synchronously and cannot hear a kill (nor, off
+  Node, can Python or the indexers; 7.1), so one that
   runs and has not ended after `processKillGraceMs` is ended by ending the realm, as
   the hard limit does (7.1). Other programs waiting in the realm fail then, as at a
   hard limit; in a named sandbox, those of the other sessions too. The agent's kills

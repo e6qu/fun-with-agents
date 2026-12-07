@@ -192,7 +192,7 @@ review](SECURITY-REVIEW.md), have regression tests. Open:
 | V5 | Node | 10,000 files, 50 MiB: grep in about 0.4 s cold, cache at 8 MiB. Process RSS is not bounded by the cache budget (SQLite and V8 allocate per read); to re-check on Cloudflare. `workspace-host/bench/v5.ts` |
 | V6 | Size confirmed; Cloudflare heap not measured | Core 46.6 KB of 150 KB; agent Worker 667.6 KB (browser) and 330.4 KB (Cloudflare) of 1 MB |
 | V7 | Node | numpy imports from site-packages on the SQLite filesystem in a fresh interpreter |
-| V8 | Cooperative only | A deadline through the interpreter's interrupt check and a ceiling on wasm memory growth. Long C calls are not interrupted; the hard kill covers them (7.1). Memory outside the wasm heap is not capped |
+| V8 | Cooperative only | A deadline, and on Node a kill, through the interpreter's interrupt check, and a ceiling on wasm memory growth. Long C calls are not interrupted; the hard kill covers them (7.1). Memory outside the wasm heap is not capped |
 | V9 | **False on Node 24**; true on Node 25+ and Deno 2.9 with stated denials | Node 24 does not deny network, so Node 26 is required (P3). On Deno, imports from default hosts work without network permission, a bare `--deny-import` does nothing, and `localStorage` and the Cache API need no permission: the realm states each denial, names import hosts and checks itself at start (S6) |
 | V10 | Decided; tested in local workerd; limits unverified | Compiled packages are Worker modules fixed at deploy (`adoptCompiledPythonAssets`, `runPython`); an agent installs numpy through the egress Worker and uses it. Workspace code with numpy 9.29 of 10 MB. The 128 MB and startup limits untested |
 | V11 | Half | Type-checking the core in QuickJS: 6 to 8 s, about 107 MiB of wasm memory for 27 files. The core's tests in QuickJS: 87 of 87 in about 11 s and 62 MiB (`wasm-tools/bench/tests-in-quickjs.ts`). `/self` holds no tests, so the agent cannot run them on its checkout. Tight for Cloudflare |
@@ -282,6 +282,11 @@ already describes is not repeated.
   commands of at most 16 KiB.
 - **Ctrl+C of a command the shell cannot hear ends the realm** after `processKillGraceMs` (32.5);
   the agent's kills leave such a program to its hard limit. `host-node/test/realm-kill.test.ts`.
+- **A kill reaches a running Python program, indexer, type check or test run on Node only** (7.1):
+  the interrupt check reads the realm's input without waiting. Deno's input reads block, and the
+  browser has no shared memory, so there the kill is read when the program ends.
+  `host-node/test/realm-kill.test.ts`, `host-node/test/indexers.test.ts`,
+  `python/test/limits.test.ts`.
 - **The file tree is read, not followed**: on opening and on Refresh, a directory at a time. Reads
   are not policy-checked or logged: the token's holder is the session's user.
 - **The WebSocket is written here** (RFC 6455, server side, `host-node/src/websocket`): no extension
@@ -398,6 +403,10 @@ already describes is not repeated.
   placeholders too, all in shadow mode.
 - **A hook's further questions** are shown in `/decisions` and the Decisions view but not edited
   there: a hook with several questions is written in configuration.
+- **Defaults left against DM1**: a hook filter's `stops`, `paths` and `prompts` default to none, for
+  every kind of hook; and the client protocol's `ChangeDecisions` reads a hook with the stored
+  events' codec, whose `probes`, `rule` and `budget` have defaults. Configuration files state all of
+  them.
 
 ### Extensions, MCP and indexing
 
@@ -426,7 +435,9 @@ already describes is not repeated.
 - **A blocking finding is withdrawn by a reviewer of that aspect, or the proposal is abandoned**:
   the code cannot change after its commit is planned.
 - **Step 5 runs only pure tests, through `run_tests`**: the TypeScript compiler in the JavaScript
-  engine with its own `node:test` (no hooks or subtests) and `node:assert`. Measured: 219 of 220
+  engine with its own `node:test` (no hooks, subtests or async suite bodies; `describe.skip`,
+  `todo` and done callbacks work) and `node:assert`. The tests run in the same engine as the
+  runner, so test code could patch built-ins and forge a passing report. Measured: 219 of 220
   (core 87, codec 11, workspace-core 59 of 60, codemode 3, self 55, ui-web 4); egress and facts
   need Node APIs.
 - **The retrospective is mechanical**: errors, bound stops, loop warnings and repeated calls.
@@ -582,6 +593,10 @@ What Firefox and WebKit do differently, and what the host or the tests do about 
   redirect test is skipped there.
 - **WebKit ends a persistent context when its last page closes**, so each WebKit test context keeps
   a blank page open.
+- **WebKit seems to lose a message posted to a module Worker before its script has run** (not
+  confirmed: opens hung at "Opening…" with nothing logged). The realm says `fwa-realm-listening`
+  and only then gets its start; a realm silent for 30 s is ended, and the page bounds each step of
+  opening at 60 s and names it. `host-browser/test-browser/opening.test.ts`.
 
 ### Images
 
