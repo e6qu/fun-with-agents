@@ -107,7 +107,6 @@ export interface HostPage {
   readonly restart: () => void;
 }
 
-/** Starts the agent's Worker and supervises it. */
 /**
  * Asks the browser once to keep this origin's storage, the session's log and
  * memory, when it runs short of space rather than clearing it as it may clear
@@ -130,6 +129,7 @@ function askToKeepStorage(): void {
     );
 }
 
+/** Starts the agent's Worker and supervises it. */
 export function startHostPage(options: HostPageOptions): HostPage {
   let worker: Worker | undefined;
   let frame: HTMLIFrameElement | undefined;

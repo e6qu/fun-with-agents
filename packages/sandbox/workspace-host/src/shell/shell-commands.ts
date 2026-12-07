@@ -2,9 +2,9 @@
 // POSIX namesake. An option a command does not have is an error saying so,
 // never ignored (principle 1). Regular expressions are JavaScript's.
 
-import { WorkspacePath, describeFsError, utf8Decode, utf8Encode } from '@fwa/core';
+import { WorkspacePath, describeFsError, utf8Decode } from '@fwa/core';
 import type { EntryInfo, FsError } from '@fwa/core';
-import { matchGlob, parseGlob } from '@fwa/workspace-core';
+import { childPath, matchGlob, parseGlob } from '@fwa/workspace-core';
 import { BufferSink, ExitRequested, LimitHit, put } from './shell.ts';
 import type { CommandContext, CommandRun, Shell, Sink } from './shell.ts';
 
@@ -234,11 +234,6 @@ function allLines(context: CommandContext, operands: readonly string[]): string[
     if (!read) return undefined;
   }
   return lines;
-}
-
-function childOf(directory: WorkspacePath, name: string): WorkspacePath | undefined {
-  const text = directory === '/' ? `/${name}` : `${directory}/${name}`;
-  return WorkspacePath.is(text) ? text : undefined;
 }
 
 function join(prefix: string, name: string): string {
@@ -536,7 +531,10 @@ const rmdir: CommandRun = (context) => {
 /** Where `source` lands when moved or copied to `target`: inside it when it is a directory. */
 function landing(shell: Shell, source: WorkspacePath, target: WorkspacePath): WorkspacePath | undefined {
   const info = shell.fs.stat(target);
-  if (info.ok && info.value.kind === 'Directory') return childOf(target, WorkspacePath.base(source));
+  if (info.ok && info.value.kind === 'Directory') {
+    const inside = childPath(target, WorkspacePath.base(source));
+    return inside.kind === 'Some' ? inside.value : undefined;
+  }
   return target;
 }
 
@@ -578,9 +576,9 @@ function copyTree(shell: Shell, from: WorkspacePath, to: WorkspacePath): FsError
   const listed = shell.fs.list(from);
   if (!listed.ok) return listed.error;
   for (const child of listed.value) {
-    const target = childOf(to, WorkspacePath.base(child.path));
-    if (target === undefined) return { kind: 'InvalidRange', detail: `path too long beneath ${to}` };
-    const failed = copyTree(shell, child.path, target);
+    const target = childPath(to, WorkspacePath.base(child.path));
+    if (target.kind === 'None') return { kind: 'InvalidRange', detail: `path too long beneath ${to}` };
+    const failed = copyTree(shell, child.path, target.value);
     if (failed !== undefined) return failed;
   }
   return undefined;
@@ -721,10 +719,14 @@ const tail: CommandRun = (context) => {
   let status = 0;
   from.forEach((source, index) => {
     if (from.length > 1) put(context.out, `${index > 0 ? '\n' : ''}==> ${source.kind === 'File' ? source.name : 'standard input'} <==\n`);
+    // The lines kept are held in memory, so they count against the memory limit, as `sort` and `sed` count theirs.
     const kept: string[] = [];
+    let held = 0;
     const read = readLines(context, source, (line) => {
       kept.push(line);
-      if (kept.length > parsed.n) kept.shift();
+      held += line.length + 1;
+      if (kept.length > parsed.n) held -= (kept.shift() ?? '').length + 1;
+      if (held > context.shell.limits.memoryBytes) throw new LimitHit('Memory');
       return 'More';
     });
     if (!read) status = 1;
@@ -1165,8 +1167,10 @@ function parseSed(context: CommandContext, script: string, extended: boolean): S
       if (c === '') return undefined;
       at += 1;
       if (c === delimiter) return text;
-      if (c === '\\' && script.charAt(at) === delimiter) {
-        text += delimiter;
+      if (c === '\\') {
+        // An escape is two characters, so the backslash of `\\` does not escape what follows it.
+        const escaped = script.charAt(at);
+        text += escaped === delimiter ? delimiter : `${c}${escaped}`;
         at += 1;
       } else {
         text += c;
@@ -1261,7 +1265,8 @@ const sed: CommandRun = (context) => {
       let deleted = false;
       let quit = false;
       commands.forEach((command, slot) => {
-        if (deleted) return;
+        // `d` ends the cycle, and `q` ends it once the line is printed: no later command sees the line.
+        if (deleted || quit) return;
         let selected: boolean;
         if (command.from === undefined) selected = true;
         else if (command.to === undefined) selected = command.from.matches(line, index + 1, last);
@@ -1589,8 +1594,3 @@ export const COMMANDS: ReadonlyMap<string, CommandRun> = new Map<string, Command
   ['exit', exit],
   ['help', help],
 ]);
-
-/** The bytes of `text`, for callers that feed a command by hand. */
-export function shellInput(text: string): Uint8Array {
-  return utf8Encode(text);
-}

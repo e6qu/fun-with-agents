@@ -286,6 +286,13 @@ test('32.3: a unified diff reads back into files and lines, a binary file named'
     ['a.txt||S@@ -1,2 +1,2 @@,Skeep,Rold,Anew', 'img.png|A binary file: its change is not shown.|', 'gone.txt||S@@ -1 +0,0 @@,Rbye'],
   );
   assert.deepEqual(parseUnified(''), []);
+  // A removed "-- " line and an added "++ " line inside a hunk are lines of the file, not the next file's header;
+  // once the hunk's counts are read, a "--- "/"+++ " pair starts the next file.
+  const dashes = parseUnified(['--- a/q.sql', '+++ b/q.sql', '@@ -1,2 +1,2 @@', '--- old note', '+++ new note', ' select 1;', '--- a/r.txt', '+++ b/r.txt', '@@ -1 +1 @@', '-r', '+s'].join('\n'));
+  assert.deepEqual(
+    dashes.map((f) => `${f.path}|${f.lines.map((l) => `${l.kind[0]}${l.text}`).join(',')}`),
+    ['q.sql|S@@ -1,2 +1,2 @@,R-- old note,A++ new note,Sselect 1;', 'r.txt|S@@ -1 +1 @@,Rr,As'],
+  );
 });
 
 test('32.3: main\'s changes are its turns\' net diffs: a file written then edited in one turn is one change, and a file changed in two turns shows each under its turn', () => {

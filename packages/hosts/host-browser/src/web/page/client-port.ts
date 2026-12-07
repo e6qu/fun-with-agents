@@ -25,10 +25,10 @@ export class PortApi implements ClientApi {
   private readonly handlers = new Map<number, Handler>();
   private nextId = 1;
 
-  /** `post` sends one call to the agent's Worker, whichever Worker that is at the time. */
   /** Told each message the agent accepted from the page, after it did. */
   private readonly sent: (text: string) => void;
 
+  /** `post` sends one call to the agent's Worker, whichever Worker that is at the time. */
   constructor(post: (id: number, call: ClientCall) => void, sent: (text: string) => void = () => undefined) {
     this.post = post;
     this.sent = sent;

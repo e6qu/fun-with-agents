@@ -183,6 +183,16 @@ test('29.4: a streamed OpenAI call is charged from its response.completed event'
   assert.deepEqual(cut.end(), none, 'a stream cut before its message_delta says nothing final');
 });
 
+test('29.4, E9: an OpenAI call is charged for the tokens it wrote to the cache as cache writes, apart from plain input', () => {
+  // The input count includes what was read from the cache and what was written to it, each priced apart.
+  const written = new UsageMeter('openai', false);
+  written.push(new TextEncoder().encode(JSON.stringify({ usage: { input_tokens: 300, input_tokens_details: { cached_tokens: 100, cache_write_tokens: 150 }, output_tokens: 40 } })));
+  assert.deepEqual(written.end(), some({ input: 50, output: 40, cacheRead: 100, cacheWrite: 150 }));
+  const overstated = new UsageMeter('openai', false);
+  overstated.push(new TextEncoder().encode(JSON.stringify({ usage: { input_tokens: 300, input_tokens_details: { cached_tokens: 200, cache_write_tokens: 150 }, output_tokens: 40 } })));
+  assert.deepEqual(overstated.end(), none, 'parts larger than the whole say nothing usable, and the bound is charged');
+});
+
 test('29.4: a stream cut short is charged the most the call could cost, never less', async () => {
   const broken = new ReadableStream<Uint8Array>({
     start(controller) {

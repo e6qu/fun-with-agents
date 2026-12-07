@@ -246,6 +246,11 @@ function endOfLine(cursor: Cursor): number {
     const c = cursor.text.charAt(at);
     if (quote === '') {
       if (c === '\n') return at + 1;
+      // A comment runs to the end of the line, whatever quotes it holds: `#` at the start of a word, as `skipBlanks` reads it.
+      if (c === '#' && (at === 0 || isWordEnd(cursor.text.charAt(at - 1)))) {
+        const feed = cursor.text.indexOf('\n', at);
+        return feed < 0 ? cursor.text.length : feed + 1;
+      }
       if (c === "'" || c === '"') quote = c;
       else if (c === '\\') at += 1;
     } else if (c === quote) {
@@ -340,9 +345,11 @@ function readRedirect(cursor: Cursor): Redirect | undefined {
   if (peek(cursor, 1) === '(') unsupported('process substitution `>(...)`', at);
   if (peek(cursor, 1) === '&') {
     const to = peek(cursor, 2);
+    // The descriptor is one digit and ends the word: `2>&10` or `2>&1x` is not `2>&1` followed by more.
+    const whole = isWordEnd(peek(cursor, 3));
     cursor.at += 3;
-    if (stream === 'Stderr' && to === '1') return { kind: 'ErrToOut' };
-    if (stream === 'Stdout' && to === '2') return { kind: 'OutToErr' };
+    if (whole && stream === 'Stderr' && to === '1') return { kind: 'ErrToOut' };
+    if (whole && stream === 'Stdout' && to === '2') return { kind: 'OutToErr' };
     return unsupported('this descriptor duplication; only `2>&1` and `>&2` exist', at);
   }
   if (peek(cursor, 1) === '>') {

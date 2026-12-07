@@ -196,14 +196,21 @@ export class Shell {
    * changes, `exit` included, stays inside it. Returns its status.
    */
   subshell(script: Script, stdin: Uint8Array, out: Sink, err: Sink): number {
+    return this.inChild((child) => {
+      child.runScript(script, stdin, out, err);
+      return child.status;
+    });
+  }
+
+  /** Runs `work` in a copy of this shell: what it changes, `exit` included, stays in the copy. */
+  private inChild(work: (child: Shell) => number): number {
     const child = new Shell(this.run, this.outputFull, this.deadline);
     child.env.clear();
     for (const [name, value] of this.env) child.env.set(name, value);
     child.cwd = this.cwd;
     child.status = this.status;
     try {
-      child.runScript(script, stdin, out, err);
-      return child.status;
+      return work(child);
     } catch (cause) {
       if (cause instanceof ExitRequested) return cause.code;
       throw cause;
@@ -432,15 +439,20 @@ export class Shell {
   }
 
   private runPipeline(pipeline: Pipeline, stdin: Uint8Array, out: Sink, err: Sink): void {
+    // A command alone runs in this shell, so `cd` and `x=1` last; each command of a longer pipeline runs in a subshell.
+    const run =
+      pipeline.commands.length === 1
+        ? (command: Command, input: Uint8Array, into: Sink): number => this.runCommand(command, input, into, err)
+        : (command: Command, input: Uint8Array, into: Sink): number => this.inChild((child) => child.runCommand(command, input, into, err));
     let input = stdin;
     let status = 0;
     pipeline.commands.forEach((command, index) => {
       const last = index === pipeline.commands.length - 1;
       if (last) {
-        status = this.runCommand(command, input, out, err);
+        status = run(command, input, out);
       } else {
         const pipe = new BufferSink(this.limits.memoryBytes);
-        this.runCommand(command, input, pipe, err);
+        run(command, input, pipe);
         input = pipe.bytes();
       }
     });

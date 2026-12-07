@@ -113,8 +113,7 @@ function toolsOf(request: ModelRequest): FunctionTool[] {
 }
 
 function tokens(value: number): TokenCount {
-  const count = value < 0 ? 0 : value;
-  if (TokenCount.is(count)) return count;
+  if (TokenCount.is(value)) return value;
   throw new Error(`the API reported a malformed token count: ${value}`);
 }
 
@@ -193,11 +192,18 @@ function parseResponse(response: ApiResponse, context: ModelCallContext): Result
 
   const usage = response.usage;
   if (usage === undefined) return err({ kind: 'ResponseUnparseable', path: '$.usage', expected: 'token usage', found: 'nothing' });
+  // The input count includes the tokens read from the cache and those written to it, which are priced apart.
   const cached = usage.input_tokens_details.cached_tokens;
+  // Left out where nothing was written, whatever the SDK's type says; read as `openAICache` reads it for the decision service.
+  const reportedWritten: number | undefined = usage.input_tokens_details.cache_write_tokens;
+  const written = reportedWritten ?? 0;
+  if (cached + written > usage.input_tokens) {
+    return err({ kind: 'ResponseUnparseable', path: '$.usage.input_tokens_details', expected: 'cached and written tokens within the input tokens', found: `${cached} + ${written} of ${usage.input_tokens}` });
+  }
   return ok({
     parts,
     stop,
-    usage: { input: tokens(usage.input_tokens - cached), output: tokens(usage.output_tokens), cacheRead: tokens(cached), cacheWrite: tokens(0) },
+    usage: { input: tokens(usage.input_tokens - cached - written), output: tokens(usage.output_tokens), cacheRead: tokens(cached), cacheWrite: tokens(written) },
   });
 }
 
