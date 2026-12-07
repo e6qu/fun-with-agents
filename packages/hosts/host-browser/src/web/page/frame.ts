@@ -17,7 +17,7 @@
 // go to the realm. A second realm would not find the first one's workspace, so
 // this frame starts one and refuses the next.
 
-import { PATHS, REALM_INIT_BINARIES, fromFrame, readRealmInitTools } from '../../messages/messages.ts';
+import { PATHS, REALM_INIT_BINARIES, REALM_LISTENING, fromFrame, readRealmInitTools } from '../../messages/messages.ts';
 import type { FromFrame } from '../../messages/messages.ts';
 
 const meta = document.querySelector('meta[name="fwa-app-origin"]');
@@ -27,6 +27,13 @@ if (appOrigin === '') throw new Error('the frame was served without the app orig
 const opaque = self.origin === 'null';
 if (appOrigin === self.origin) throw new Error("the sandbox frame is on the app's own origin");
 if (window.parent === window) throw new Error('the sandbox frame is not inside the app');
+
+/**
+ * How long a realm's Worker is given to run its script and say it listens
+ * (`REALM_LISTENING`). One that has not by then is ended, saying so: the agent
+ * would otherwise wait for its answer for ever, and the page show "Opening…".
+ */
+const REALM_LISTEN_WAIT_MS = 30_000;
 
 let control: MessagePort | undefined;
 let running: { readonly generation: number; readonly worker: Worker } | undefined;
@@ -98,7 +105,18 @@ function onControl(event: MessageEvent<unknown>): void {
     if (running?.worker === worker) end(`the realm failed: ${fault.message === '' ? 'its script could not be run' : fault.message}`);
   });
   const init: unknown = Reflect.get(data, 'init');
-  worker.postMessage({ appOrigin, init, stored: kept.stored[0] }, [port, ...kept.ports, ...buffersOf(init), ...kept.stored]);
+  // The start is sent once the realm says it listens: posted before its script has run, it can be lost (WebKit, a module Worker).
+  const timer = setTimeout(() => {
+    if (running?.worker === worker) end(`the realm's Worker did not run its script within ${REALM_LISTEN_WAIT_MS / 1000} seconds of being started`);
+  }, REALM_LISTEN_WAIT_MS);
+  const listening = (heard: MessageEvent<unknown>): void => {
+    if (heard.data !== REALM_LISTENING) return;
+    worker.removeEventListener('message', listening);
+    clearTimeout(timer);
+    if (running?.worker !== worker) return;
+    worker.postMessage({ appOrigin, init, stored: kept.stored[0] }, [port, ...kept.ports, ...buffersOf(init), ...kept.stored]);
+  };
+  worker.addEventListener('message', listening);
 }
 
 window.addEventListener('message', (event) => {

@@ -184,7 +184,11 @@ export async function shown(page: Page, console: readonly string[] = []): Promis
   try {
     await page.waitForSelector('#app:not([hidden])', { timeout: 120_000 });
   } catch {
-    throw new Error(`the session was not shown. The page says: ${await page.locator('#gate').innerText()}\n${console.join('\n')}`);
+    // What was running says how far opening got: the realm's Worker is started only once the agent asks the frame for it.
+    // `console` holds the frames' and the Workers' lines too: Playwright gives a page every one of them.
+    const frames = page.frames().map((frame) => frame.url());
+    const workers = page.workers().map((running) => running.url());
+    throw new Error(`the session was not shown. The page says: ${await page.locator('#gate').innerText()}\nFrames: ${frames.join(' ')}\nWorkers: ${workers.join(' ')}\n${console.join('\n')}`);
   }
 }
 

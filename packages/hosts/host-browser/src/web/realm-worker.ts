@@ -29,7 +29,7 @@ import type { RealmMessageBody } from '@fwa/ports';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
 import { WorkspaceFs } from '@fwa/workspace-host';
 import { programStripper, serveRealm } from '@fwa/workspace-host/realm';
-import { PATHS, readRealmInit, readWorkspaceSaved, typescriptLibrary } from '../messages/messages.ts';
+import { PATHS, REALM_LISTENING, readRealmInit, readWorkspaceSaved, typescriptLibrary } from '../messages/messages.ts';
 import type { RealmInit, WorkspaceSave } from '../messages/messages.ts';
 import { blockStore, openSqliteInMemory, openSqlitePool } from './sqlite.ts';
 import type { MemoryDatabase } from './sqlite.ts';
@@ -308,3 +308,6 @@ self.addEventListener('message', (event) => {
     );
   }
 });
+
+// Said once the listener above is there: the frame sends the start message only then (`REALM_LISTENING`).
+self.postMessage(REALM_LISTENING);

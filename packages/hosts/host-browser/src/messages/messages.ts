@@ -47,6 +47,14 @@ export const PATHS = {
   realmWorker: 'realm.js',
 } as const;
 
+/**
+ * What the realm's Worker posts to the frame once its script has run and it
+ * listens for its start. The frame sends the start only then: a message posted
+ * to a module Worker before its script has run is not reliably delivered
+ * (WebKit), and a realm that never hears its start never answers.
+ */
+export const REALM_LISTENING = 'fwa-realm-listening';
+
 /** One of the compiler's library files (`lib.es2023.d.ts` and the rest), which the type checker reads (30.3). */
 export interface TypescriptLibraryFile {
   readonly name: string;
@@ -202,6 +210,11 @@ export type FromAgent =
   | { readonly kind: 'NeedSecrets'; readonly names: readonly string[] }
   /** Make the frame from this origin and send back the port to it. */
   | { readonly kind: 'OpenSandbox'; readonly origin: string }
+  /**
+   * The step of opening the session the agent has started, in words. The page
+   * names the last one when the agent takes too long over it.
+   */
+  | { readonly kind: 'Opening'; readonly step: string }
   /** The session is open: the client protocol is served from here on. */
   | { readonly kind: 'Ready' }
   | { readonly kind: 'Reply'; readonly id: number; readonly reply: ClientReply }
@@ -214,6 +227,7 @@ export const fromAgent: Codec<FromAgent> = tagged<FromAgent, 'kind'>('kind', {
   Refused: { detail: string },
   NeedSecrets: { names: list(string) },
   OpenSandbox: { origin: string },
+  Opening: { step: string },
   Ready: {},
   Reply: { id: integer, reply: clientReply },
   Diagnostic: { text: string },

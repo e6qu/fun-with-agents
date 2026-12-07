@@ -35,6 +35,13 @@ const MAX_FAILED_STARTS = 3;
 const STEADY_MS = 60_000;
 /** How long the agent's Worker is given to answer `Close` before it is ended all the same. */
 const CLOSE_WAIT_MS = 5_000;
+/**
+ * How long one step of opening the session (`Opening`) may go on before the
+ * page gives up on the agent, ends it and says which step it was at. Nothing
+ * else bounds some of them: without this, an agent waiting for an answer that
+ * never comes leaves the page at "Opening…" for ever, saying nothing.
+ */
+const OPEN_STEP_WAIT_MS = 60_000;
 
 /** The sandbox origin of a static host: an opaque origin, which is how the browser writes one. */
 export const OPAQUE_ORIGIN = 'null';
@@ -272,8 +279,37 @@ export function startHostPage(options: HostPageOptions): HostPage {
     worker = started;
     /** When this Worker said the session was open. */
     let readyAt: number | undefined;
+    /** The step of opening it is at, and the timer that gives up on it (`OPEN_STEP_WAIT_MS`); none while a person is asked for keys or once it is open. */
+    let step = "starting the agent's Worker";
+    let stepTimer: ReturnType<typeof setTimeout> | undefined;
+    const unwatched = (): void => {
+      clearTimeout(stepTimer);
+      stepTimer = undefined;
+    };
+    const watched = (now: string): void => {
+      step = now;
+      clearTimeout(stepTimer);
+      stepTimer = setTimeout(() => abandon(`nothing happened for ${OPEN_STEP_WAIT_MS / 1000} seconds while ${step}`), OPEN_STEP_WAIT_MS);
+    };
+    /** Ends an agent that is stuck opening the session, and says where it was stuck. It is not started again: it would be stuck again. */
+    const abandon = (why: string): void => {
+      if (worker !== started) return;
+      worker = undefined;
+      const sandbox = frame;
+      frame = undefined;
+      console.error(`[agent] ${why}`);
+      showGate(paragraph(`Couldn't open session: ${why}`, 'alert'));
+      api.lost(why);
+      // Asked to close first, so that it is not ended while it opens its database files.
+      void closeAgent(started).then(() => {
+        started.terminate();
+        sandbox?.remove();
+      });
+    };
+    watched(step);
     const restart = (why: string): void => {
       if (worker !== started) return;
+      unwatched();
       end(`the agent was started again: ${why}`);
       if (opaqueSandbox) {
         showGate(paragraph(`Agent stopped: ${why}. Reload.`, 'alert'));
@@ -300,17 +336,27 @@ export function startHostPage(options: HostPageOptions): HostPage {
       const from = parsed.value;
       switch (from.kind) {
         case 'Refused':
+          unwatched();
           showGate(paragraph(`Couldn't open session: ${from.detail}`, 'alert'));
           return;
         case 'NeedSecrets':
+          // A person may take their time.
+          unwatched();
           options.secretsAsked(from.names, (values, keep) => {
-            if (worker === started) tell({ kind: 'Secrets', values, keep });
+            if (worker !== started) return;
+            watched('keeping the keys given');
+            tell({ kind: 'Secrets', values, keep });
           });
           return;
+        case 'Opening':
+          watched(from.step);
+          return;
         case 'OpenSandbox':
+          watched(`waiting for the sandbox frame at ${from.origin}`);
           openSandbox(from.origin, started);
           return;
         case 'Ready':
+          unwatched();
           readyAt = Date.now();
           askToKeepStorage();
           openViews().then(options.opened, (cause: unknown) => showGate(paragraph(`Couldn't open session: ${message(cause)}`, 'alert')));
