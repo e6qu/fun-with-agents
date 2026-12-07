@@ -4,8 +4,6 @@
 
 export type ThemeChoice = 'light' | 'dark' | 'system';
 
-export const THEME_CYCLE: readonly ThemeChoice[] = ['system', 'light', 'dark'];
-
 export function isThemeChoice(value: string | null): value is ThemeChoice {
   return value === 'light' || value === 'dark' || value === 'system';
 }

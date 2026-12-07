@@ -65,21 +65,21 @@ package, `src/` holds `index.ts` and one directory per concern; a new file never
 
 | Package | Directories of `src/` |
 |---|---|
-| `core` | `base` (brands, results, hashes, shapes), `agent` (events, state, `step`, `apply`, context), `control` (policy, bounds, loop checks, hooks), `delegation` (briefs, the judge, workflows, the directory), `domain` (types of the workspace, egress, tools, parameters) |
-| `codec` | `combinators`, `wire` (the codecs of the domain types, exported as `wire`), `client` (the client protocol), `json-schema` |
+| `core` | `base` (brands, results, hashes, shapes), `agent` (events, state, `step`, `apply`, context), `control` (policy, bounds, loop checks, hooks), `delegation` (briefs, the judge, workflows, the directory), `domain` (types of the workspace, egress, tools, parameters), `project` |
+| `codec` | `combinators`, `wire` (the codecs of the domain types, exported as `wire`), `client` (the client protocol), `json-schema`, `front-matter`, `otlp` |
 | `codemode` | `stubs` (the typed `.d.ts` stubs), `prelude` (the `tools` object a program is given) |
 | `ports` | `ports` (the port interfaces), `realm` (the workspace channel's messages and their codecs) |
-| `runtime` | `session`, `client`, `realm`, `config`, `store`, `improve`, `evaluation`, `decisions`, `conformance` (a suite for each port that has one) |
+| `runtime` | `session`, `client`, `realm`, `config`, `store`, `improve`, `evaluation`, `decisions`, `project`, `terminal`, `observability`, `conformance` (a suite for each port that has one) |
 | `git`; `tools`; `ext` | `objects`, `pack`, `wire` (pkt-line), `model`; `registry`, `workspace`, `agents`, `facts`, `git`; `extensions`, `hooks`, `mcp` |
 | `self`; `facts` | `manifest`, `protected-paths`, `proposal`, `review`; `pure`, `indexers`, `store` |
 | `workspace-core`; `workspace-host` | `paths`, `content`, `layers`, `shell`; `fs`, `shell`, `realm` |
-| `python`; `wasm-tools`; `egress` | `runtime`, `install`; `quickjs`, `plugin`, `wasi`, `wasm-api`; `pure`, `proxy`, `relay` |
-| `host-node` | `cli`, `session`, `realm`, `hosts`, `sandbox`, `server`, `websocket`, `testing`, `evaluation` |
+| `python`; `wasm-tools`; `egress` | `runtime`, `install`; `quickjs`, `plugin`, `wasi`, `wasm-api`; `pure`, `proxy`, `relay`, `edge` |
+| `host-node` | `cli`, `session`, `realm`, `hosts`, `sandbox`, `server`, `websocket`, `project`, `mcp`, `egress`, `interop`, `observability`, `testing`, `evaluation` |
 | `host-browser` | `node` (the server and the build), `web` (what runs in the browser), `messages` |
 | `host-cloudflare` | `agent`, `workspace`, `egress`, `store`, `platform`, `bundle` |
 | `host-wasmtime` | `guest`, `components`; `host/` beside `src/` for the Python host, `wit/` for the world |
 | `design`; `ui-web` | `pure` (tokens, contrast, the theme's boot script), `components`, `theme`, `dom`; `pure`, `dom` |
-| `site` | `pure` (links between documents), `build` (Node), `web` (the page's script); `content/` and `styles/` beside `src/` |
+| `site` | `pure` (links between documents), `node` (the build), `web` (the page's script); `content/` and `styles/` beside `src/` |
 | `evals` | `scripted`, `fixtures`, `drivers`; `protected/` beside `src/` for the harness, graders and tasks |
 
 The browser host bundles `@fwa/evals`, `@fwa/runtime`, `@fwa/tools` and their imports: a module

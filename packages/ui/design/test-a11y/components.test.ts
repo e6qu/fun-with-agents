@@ -319,6 +319,22 @@ test('UI2: a toast is read out, a failure stays until it is closed, and its clos
   await page.close();
 });
 
+test('UI2, 2.2.1: a toast stays while the pointer is on it, though the focus has left it, and goes its time after the pointer leaves', async () => {
+  const page = await storyPage();
+  await page.clock.install();
+  await show(page, 'Toasts');
+  await page.click('text=Say it was sent');
+  await page.hover('.fwa-toast');
+  await page.focus('.fwa-toast button');
+  await page.focus('text=Say it was sent');
+  await page.clock.runFor(7000);
+  assert.equal(await page.locator('.fwa-toast').count(), 1, 'the pointer on it holds it');
+  await page.mouse.move(600, 500);
+  await page.clock.runFor(7000);
+  assert.equal(await page.locator('.fwa-toast').count(), 0, 'it goes once neither the pointer nor the focus is on it');
+  await page.close();
+});
+
 test('32.1, UI3: a notice says its tone in words, opens its details and runs its action from the keyboard', async () => {
   const page = await storyPage();
   await show(page, 'Notice');
@@ -417,6 +433,30 @@ test('UI3, 32.1: a tooltip shows on keyboard focus and on hover, stays while the
   assert.equal(await open(), true, 'it stays while the pointer is over it');
   await page.mouse.move(600, 500);
   await page.waitForFunction(() => document.querySelector('.fwa-tooltip:popover-open') === null, undefined, { timeout: 5000 });
+  await page.close();
+});
+
+test('32.1: a tooltip shown when its control is taken out of the page leaves no listener on the document or the window', async () => {
+  const page = await storyPage();
+  const cdp = await page.context().newCDPSession(page);
+  const listeners = async (target: 'document' | 'window'): Promise<readonly string[]> => {
+    const found = await cdp.send('Runtime.evaluate', { expression: target });
+    const objectId = found.result.objectId;
+    assert.ok(objectId !== undefined);
+    const { listeners: all } = await cdp.send('DOMDebugger.getEventListeners', { objectId });
+    return all.map((listener) => listener.type).filter((type) => type === 'keydown' || type === 'scroll' || type === 'resize');
+  };
+  await show(page, 'Tooltip');
+  const before = { document: await listeners('document'), window: await listeners('window') };
+  await page.hover('.fwa-button--icon >> nth=0');
+  await page.waitForFunction(() => document.querySelector('.fwa-tooltip:popover-open') !== null, undefined, { timeout: 2000 });
+  assert.ok((await listeners('document')).length > before.document.length, 'a tooltip shown listens for Escape');
+  // A view drawn again replaces the control while the pointer rests on it and its tooltip shows.
+  await page.evaluate(() => document.getElementById('root')?.replaceChildren());
+  await page.keyboard.press('Shift');
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+  assert.deepEqual({ document: await listeners('document'), window: await listeners('window') }, before);
+  await cdp.detach();
   await page.close();
 });
 

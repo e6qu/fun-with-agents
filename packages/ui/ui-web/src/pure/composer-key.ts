@@ -18,6 +18,3 @@ export function composerAction(press: ComposerKey): ComposerAction {
   if (press.shift || press.alt) return 'Type';
   return 'Send';
 }
-
-/** The help line under a message box. */
-export const COMPOSER_HELP = 'Enter sends. Shift+Enter starts a new line.';

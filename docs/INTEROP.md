@@ -141,10 +141,11 @@ node /path/to/fun-with-agents/packages/hosts/host-node/src/cli/cli.ts mcp serve 
   --dir /path/to/sessions/<name> --project /path/to/project
 ```
 
-- It serves the role's tools (26 for `implementer`) over MCP on standard input and output. Each
+- It serves the role's tools (27 for `implementer`) over MCP on standard input and output. Each
   call runs in the sandbox, is checked by the role's policy, hooks and bounds, and is written to the
   session log (`fwa log --config <file> --dir <dir>`).
-- It needs no key: it never calls a model. A role that holds `spawn` is refused.
+- It needs no key: it never calls a model. A role that holds `spawn`, `spawn_workflow` or `plan` is
+  refused, since a child agent would need a model.
 - It takes about 2.5 seconds to start; give the other harness a startup timeout of several seconds.
 - `--sandbox <name> --sandboxes <dir>` serves the role in a named sandbox ([USAGE](USAGE.md)). A
   named sandbox has no other way in for another harness: there is no `fwa sandbox exec`.
@@ -185,7 +186,7 @@ Checked inside `fwa mcp serve`, on every call, whoever the client is.
   still create `/workspace/.env` (`**/.env` is `Hidden` in the shipped configurations), and
   `fwa export --to` left it out: "left out, hidden by project.protectedPaths: .env".
 - `test-node/cli-mcp.test.ts` covers the role's path rules refusing a write, containment (no
-  network, no host files), named sandboxes, and the refusal of a role that holds `spawn`.
+  network, no host files), named sandboxes, and the refusal of a role that can spawn.
 - Limitation: the other harness's own tools, if left on, are checked by none of this.
 
 ### Skills and instructions
@@ -276,7 +277,7 @@ Verified (by `try.sh`, opencode 1.19.6):
   opencode as `[REDACTED:model-key]`.
 - It started `fwa mcp serve`, called `fwa_write_file`, and the file was written in the sandbox;
   `fwa export --to` brought it back.
-- The request declared only the role's 26 `fwa_*` tools: none of opencode's own.
+- The request declared only the role's `fwa_*` tools: none of opencode's own.
 
 Not verified:
 
@@ -295,12 +296,8 @@ Limitations:
 
 ### Our loop with its parts
 
-- **Its skills**: accepted by our parser (the open format, plus `license`, `compatibility`,
-  `metadata`). Copy `.opencode/skills/<name>` into a skills root of the workspace, or import the
-  project and add the folder as a root.
-- **Its instructions**: the same `AGENTS.md`.
-- **Its sessions**: not possible; it exports its own JSON format and there is no importer.
-- **Its front end**: not possible; opencode is an ACP agent, not a client.
+As in the [comparison](#comparison). Its skills load here: copy `.opencode/skills/<name>` into a
+skills root of the workspace, or import the project and add the folder as a root.
 
 Sources (V1 pages where V1 and V2 differ): [config](https://opencode.ai/v1/docs/config/),
 [providers](https://opencode.ai/v1/docs/providers/),
@@ -364,18 +361,16 @@ Limitations:
 
 ### Our loop with its parts
 
-- **Its skills**: accepted in the open format; refused with `disable-model-invocation`, which pi
-  documents.
-- **Its instructions**: the same `AGENTS.md`. A `CLAUDE.md` is read only if named in
-  `instructionFiles.names`.
-- **Its sessions**: one way only. `fwa export --pi-session <file>` writes our main conversation as a
-  pi session file, version 3, checked against pi's documented format by
-  `test-node/cli-interop.test.ts`; no pi read one here. A pi session cannot be imported.
+As in the [comparison](#comparison), and:
+
+- **Its sessions**: `fwa export --pi-session <file>` writes our main conversation as a pi session
+  file, version 3, checked against pi's documented format by `test-node/cli-interop.test.ts`; no pi
+  read one here. A pi session cannot be imported.
 - **Its front ends**: `fwa rpc --dialect pi` speaks pi's RPC mode (`prompt`, `steer`, `follow_up`,
   `abort`, the state queries, model changes and pi's events); commands with no counterpart
-  (`bash`, `fork`, `set_thinking_level`) fail with the reason. Driven as a child process in
-  `test-node/cli-rpc.test.ts`, against exchanges transcribed from pi's RPC documentation; no pi
-  front end was run against it.
+  (`bash`, `fork`, `set_thinking_level`) fail with the reason. Tested in
+  `test-node/cli-rpc.test.ts` against exchanges transcribed from pi's RPC documentation; no pi front
+  end was run against it.
 
 Sources: [README](https://github.com/earendil-works/pi),
 [MCP](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md),
@@ -426,7 +421,7 @@ Verified (by `try.sh`, Qwen Code 0.29.3):
 - Model calls through the proxy (the Anthropic SDK adds `/v1/messages`), with `max_tokens` from
   `samplingParams`; the key back redacted.
 - A call of `mcp__fwa__write_file`; the file in the sandbox and back on disk.
-- The request declared the role's 26 `mcp__fwa__*` tools, Qwen's `tool_search` and `tool_call`,
+- The request declared the role's `mcp__fwa__*` tools, Qwen's `tool_search` and `tool_call`,
   and none of its file or shell tools.
 - Without `alwaysLoadTools` the served tools were deferred behind `tool_search`, and the fake
   model's call found nothing to call.
@@ -451,15 +446,6 @@ Limitations:
   be combined with ours. With its tools denied it is not needed.
 - A deny rule cannot hide one of the served tools (MCP tools are exempt); use the server's
   `excludeTools`.
-
-### Our loop with its parts
-
-- **Its skills**: refused when they use `allowedTools` (or other Qwen keys); accepted in the open
-  format.
-- **Its instructions**: `AGENTS.md` is shared. `QWEN.md` is read here only if added to
-  `instructionFiles.names`.
-- **Its sessions**: not possible; no importer.
-- **Its front end**: not possible; Qwen is an ACP agent, not a client.
 
 Sources: [settings](https://github.com/QwenLM/qwen-code/blob/main/docs/users/configuration/settings.md),
 [model providers](https://github.com/QwenLM/qwen-code/blob/main/docs/users/configuration/model-providers.md),
@@ -539,13 +525,6 @@ Limitations:
 - Codex shows "Model metadata for `gpt-5.2` not found" and uses fallback metadata.
 - Its tool result wraps ours ("Wall time: ... Output:").
 
-### Our loop with its parts
-
-- **Its skills**: documented in `.agents/skills`; accepted here in the open format. Not run.
-- **Its instructions**: the same `AGENTS.md`.
-- **Its sessions**: not possible; no importer.
-- **Its front end**: not possible; it has no ACP client.
-
 Sources: [configuration reference](https://developers.openai.com/codex/config-reference),
 [advanced configuration](https://developers.openai.com/codex/config-advanced),
 [CLI reference](https://developers.openai.com/codex/cli/reference),
@@ -603,15 +582,6 @@ Limitations:
   if a subagent or skill must not run.
 - Every model variable it uses must name a priced model, or the proxy refuses that call.
 - Anthropic API only: the OpenAI route is not possible.
-
-### Our loop with its parts
-
-- **Its skills**: refused when they use its keys (`disable-model-invocation`, `argument-hint`) or
-  its tool names in `allowed-tools`; accepted in the open format.
-- **Its instructions**: `CLAUDE.md` is read here only if added to `instructionFiles.names`; keep
-  shared instructions in `AGENTS.md`.
-- **Its sessions**: not possible; no importer.
-- **Its front end**: not possible; it is not an ACP client.
 
 Sources: [LLM gateway](https://code.claude.com/docs/en/llm-gateway),
 [MCP](https://code.claude.com/docs/en/mcp),

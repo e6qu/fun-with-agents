@@ -37,6 +37,12 @@ test('32.1: sizes are in bytes, KB and MB, shares say "under 1%", and repeats ar
   assert.equal(formatCompact(182_200), '182k');
   assert.equal(formatCompact(1_250_000), '1.3M');
   assert.equal(formatCompact(950), '950');
+  assert.equal(formatCompact(999_950), '1M', 'a count that rounds to a thousand of its unit is written in the next');
+  assert.equal(formatCompact(999_499), '999k');
+  assert.equal(formatCompact(9_960), '10k');
+  assert.equal(formatCompact(1_999_600_000), '2B');
+  assert.equal(formatBytes(999_960), '1 MB', 'a size that rounds to a thousand of its unit is written in the next');
+  assert.equal(formatBytes(999_940), '999.9 KB');
   assert.deepEqual([0, 1, 2, 3, 12].map(formatTimes), ['never', 'once', 'twice', 'three times', '12 times']);
 });
 
@@ -59,6 +65,7 @@ test('32.1, UI7: a metric is shown in the words of its unit, not the unit\'s cod
   assert.equal(formatQuantity(5, 'kW'), '5 kW', 'a unit with no words of its own is shown as it is');
   assert.equal(formatMs(250), '250 ms');
   assert.equal(formatMs(1500), '1.5 s');
+  assert.equal(formatMs(999.96), '1 s', 'a time that rounds to a thousand ms is written in seconds');
 });
 
 test('32.1: the line under a conversation\'s title joins its parts with a dot and leaves out the empty ones', () => {

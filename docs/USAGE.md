@@ -37,6 +37,7 @@ In `chat`:
 | `/stop` | Stops the turn |
 | `/model <name>` | Switches to another model the configuration names, of any provider the role may reach, between turns. `/model <provider>/<name>` when two providers have the name |
 | `/usage` | Tokens and cost so far; `chat` also writes them after each turn |
+| `/decisions` | The decision hooks and the judge's setting, changed for this session (`/decisions help`) |
 | Ctrl-C | Stops the turn; a second ends the process. At the prompt, ends the chat |
 
 `run` options:
@@ -200,9 +201,11 @@ FWA_TOKEN=$(openssl rand -hex 24) ANTHROPIC_API_KEY=... fwa serve --config examp
 ```
 
 Open `http://127.0.0.1:8080/#token=<the token>`, or the page without it and give it the token. It is
-plain HTTP: put it behind TLS before listening anywhere but loopback. The sidebar lists the agents
-as a tree; each conversation has the Conversation, Details, Files, Terminal and Turns views, the
-session the Graph, Logs, Traces and Metrics views, each at `#c=<agent>&v=<view>`.
+plain HTTP: put it behind TLS before listening anywhere but loopback. The page is one workbench: the
+side bar shows the agents as a tree (Alt+1) or the files (Alt+2); the centre has the open agent's
+chat and tabs for diffs, files, the Graph, Logs, Traces, Metrics and Decisions; the Review side bar
+(Ctrl+Alt+B) has Changes, Turns and the Plan; the bottom panel (Ctrl+\`) has the agent's runs and
+your shells. Each has an address, such as `#agent/<id>` or `#agent/<id>/graph`.
 
 **Many sessions.** With `--sessions`, `serve` serves every session in `--dir`, each at
 `/sessions/<name>/`, and lists them at `/`. With `--sandboxes <directory>`, its named
@@ -218,13 +221,13 @@ first message, when it was last at work, and its workspace, pinned ones first. *
 ones. A session is opened when a page first asks for it, and a stopped workspace is started then.
 Node only.
 
-**Terminals.** In the Terminal view, **New terminal** opens a tab beside **Agent runs** where you
-type commands for the sandbox's shell, the one the agent's `shell` tool uses: the same commands,
-files and limits, and no network. Each tab keeps its own directory and variables; Up and Down step
-through its history and Ctrl+C stops a command. It is not a real terminal, so an editor or a pager
-does not run. The agent never sees these commands, only the files they change. `"userShell": "off"`
-in the configuration turns terminals off, and the button then says why. The same tabs are in the
-browser host and the demo.
+**Shells.** In the bottom panel, **New shell** (Ctrl+Shift+\`) opens a tab under Shells, beside the
+agent's Runs, where you type commands for the sandbox's shell, the one the agent's `shell` tool
+uses: the same commands, files and limits, and no network. Each tab keeps its own directory and
+variables; Up and Down step through its history and Ctrl+C stops a command. It is not a real
+terminal, so an editor or a pager does not run. The agent never sees these commands, only the files
+they change. `"userShell": "off"` in the configuration turns shells off, and the panel says why. The
+same tabs are in the browser host and the demo.
 
 **The browser host.** `fwa-browser serve` (`packages/hosts/host-browser/src/node/cli.ts`) builds and
 serves the agent's Worker and the sandbox's origin. The key is held by a relay (`fwa relay`, with
@@ -253,18 +256,19 @@ ANTHROPIC_API_KEY=... python3 packages/hosts/host-wasmtime/host/host.py session 
 
 https://e6qu.github.io/fun-with-agents/demo/ runs the browser host from static files.
 
-- **Demo agent.** A fixed script, not a model, with no key and no network: it writes `hello.py`
+- **Scripted demo.** A fixed script, not a model, with no key and no network: it writes `hello.py`
   and runs it, then works through a plan. A reader subagent reads the program, the agent edits it
   itself, and a reviewer subagent checks the change; the Review side bar's Plan shows the graph.
   It runs the program again with the shell beside it and shows the diff.
-- **Your own key.** Claude or OpenAI through their official SDKs; the key goes to
+- **Your API key.** Claude or OpenAI through their official SDKs; the key goes to
   `api.anthropic.com` or `api.openai.com` only. It is held in memory, or in the origin private file
-  system if "remember on this device" is ticked. Any script the page runs can read it: use a key
+  system if "Remember key" is ticked. Any script the page runs can read it: use a key
   with low limits. An optional Claude "Workspace ID"
   (https://platform.claude.com/settings/workspaces) is sent as the `anthropic-workspace-id` header.
 - A reload continues the session, asking for the key again unless it is remembered. Past the stored
-  workspace's size limit the page says so and goes on in memory until the next reload. "Clear stored
-  data", top right, deletes every session, keys and settings after asking.
+  workspace's size limit the page says so and goes on in memory until the next reload. "Clear data",
+  in the chooser's footer or the session's top bar, deletes the demo's sessions and keys after
+  asking.
 - **Sessions.** The Sessions side bar (Alt+3) lists the sessions kept in this browser, pins them and
   makes a new one, each with a workspace of its own. `?session=<name>` opens one, and `?sessions`
   lists them. Shared workspaces need `fwa serve --sessions --sandboxes`.
