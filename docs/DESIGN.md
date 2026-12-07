@@ -821,8 +821,10 @@ The Cloudflare profile, as built (in local workerd only; nothing is deployed):
 
 - **One Durable Object per session.** Its SQLite holds the event log and, under a prefix,
   the project memory's tables (see STATUS for the departure from 22.8). Timers are kept
-  in memory and the object's alarm is set to the earliest, so an evicted object is
-  started again, and starting is recovery. The object is named by the session's name,
+  in memory and the object's alarm is set to the earliest of them and of the sockets'
+  deadlines to present the token, so an evicted object is started again, and starting
+  is recovery. An alarm opens the session only in an object that holds one; an instance
+  without the session open never puts off or deletes an alarm an earlier one set. The object is named by the session's name,
   which creates it; the agent's Worker names one only for a request carrying the
   session's ticket (21.4), so a caller without the client token creates no object.
 - **The workspace realm is a facet of the agent object.** The agent's Worker hands the
@@ -2429,9 +2431,9 @@ files as a tree. Bug records and pull requests link back to the conversations th
     is refused with 403.
   - Whether a socket presented the token, and when it was accepted, are in its
     attachment, so they outlive the instance. A socket without the token within ten
-    seconds is closed with 1008 (by an instance timer or, if the instance went, at its
-    next message or the next upgrade). At most sixteen wait at once; one more upgrade is
-    refused with 503.
+    seconds is closed with 1008, by the object's alarm, which outlives an evicted
+    instance while the hibernating socket stays open (or sooner, at its next message or
+    the next upgrade). At most sixteen wait at once; one more upgrade is refused with 503.
   - A binary message closes the socket with 1003, a call that does not parse with 1008.
 - **The terminal is a view** of the conversation's program runs, from its events: what
   ran, the output, and whether it exited with 0 (any other ending is in the output's

@@ -28,6 +28,7 @@ import { upgraded, webSocketPair } from '../platform/platform.ts';
 import type { Fetcher, ObjectNamespace, PlatformWebSocket, WorkerLoader } from '../platform/platform.ts';
 import { objectStoreConnection, projectMemoryStore } from '../store/object-sql.ts';
 import { alarmTimers } from './alarm-timers.ts';
+import { ObjectAlarm } from './object-alarm.ts';
 import { CLOSE_POLICY_VIOLATION, admit, attach, attachmentOf, closeSocket, serveSocket, socketHello } from './client-socket.ts';
 import { facetRealm } from './facet-realm.ts';
 import { ticketMatches } from './session-ticket.ts';
@@ -127,6 +128,16 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
 
     /** What happens before a session's configuration is read: written to the console, as every signal here is. */
     private readonly hostLog: Observer = observer(consoleTelemetry(console, 1), 'host', Date.now);
+    /** The object's one alarm, for the session's timers and the sockets' deadlines alike. */
+    private readonly wakeup = new ObjectAlarm(this.ctx.storage, this.hostLog);
+
+    /** Whether a session has been opened in this object: it is that session for good. */
+    private sessionRecorded(): string | undefined {
+      const sql = this.ctx.storage.sql;
+      const recorded = sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_fwa_session'").toArray().length > 0;
+      const found = recorded ? sql.exec('SELECT name FROM _fwa_session').toArray()[0]?.['name'] : undefined;
+      return typeof found === 'string' ? found : undefined;
+    }
 
     /**
      * The session this object is. It is recorded when the session is first
@@ -134,10 +145,8 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
      * counts every table), and an object is that one session for good.
      */
     private sessionName(asked: string | undefined): string {
-      const sql = this.ctx.storage.sql;
-      const recorded = sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_fwa_session'").toArray().length > 0;
-      const found = recorded ? sql.exec('SELECT name FROM _fwa_session').toArray()[0]?.['name'] : undefined;
-      if (typeof found === 'string') {
+      const found = this.sessionRecorded();
+      if (found !== undefined) {
         if (asked !== undefined && asked !== found) throw new Error(`this object is the session ${found}, not ${asked}`);
         return found;
       }
@@ -177,7 +186,7 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
       this.recordSessionName(name);
       const facts = projectMemoryStore(this.ctx.storage);
       const fanout = new NoticeFanout();
-      const timers = alarmTimers(this.ctx.storage, log);
+      const timers = alarmTimers(this.wakeup);
       const start = facetRealm({
         ctx: this.ctx,
         loader: env.LOADER,
@@ -243,15 +252,15 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
       const name = match[1];
       const now = Date.now();
       // Refused before the handshake: a close sent on a socket before its upgrade is answered does not reach the client here.
-      if (this.waiting(now) >= MAX_WAITING_SOCKETS) return new Response(`${MAX_WAITING_SOCKETS} sockets are waiting to present the token; try again later`, { status: 503, headers: { 'retry-after': '10' } });
+      if ((await this.sweep(now)) >= MAX_WAITING_SOCKETS) return new Response(`${MAX_WAITING_SOCKETS} sockets are waiting to present the token; try again later`, { status: 503, headers: { 'retry-after': '10' } });
       // Nothing is opened for a socket until it has presented the token: the session is opened after its Hello.
       const { client, server } = webSocketPair();
       // Accepted for hibernation: the platform keeps it open while this instance is evicted.
       this.ctx.acceptWebSocket(server);
       attach(server, name, now);
-      // Closed if it has not presented the token by the deadline. An instance evicted before then loses this
-      // timer; the socket's next message, or the next socket accepted, closes it instead.
-      setTimeout(() => this.closeIfLate(server, Date.now()), HELLO_DEADLINE_MS);
+      // Closed if it has not presented the token by the deadline: the object's alarm is set for it, and an alarm
+      // outlives this instance, which the platform may evict while the socket stays open.
+      await this.sweep(now);
       return upgraded(client);
     }
 
@@ -267,14 +276,23 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
       return true;
     }
 
-    /** How many sockets are waiting to present the token, once those past the deadline are closed. */
-    private waiting(now: number): number {
+    /**
+     * Closes the sockets past their deadline to present the token, sets the
+     * alarm for the next deadline, and says how many are still waiting. One
+     * whose Hello is being checked counts, and has no deadline any more.
+     */
+    private async sweep(now: number): Promise<number> {
       let count = 0;
+      let next: number | undefined;
       for (const socket of this.ctx.getWebSockets()) {
         const attached = attachmentOf(socket);
         if (attached === undefined || attached.admitted || this.closeIfLate(socket, now)) continue;
         count += 1;
+        if (this.admissions.has(socket)) continue;
+        const deadline = attached.acceptedAt + HELLO_DEADLINE_MS;
+        next = next === undefined ? deadline : Math.min(next, deadline);
       }
+      await this.wakeup.sockets(next);
       return count;
     }
 
@@ -308,6 +326,8 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
             return;
           }
           admit(socket, attached);
+          // One deadline fewer: the alarm is set for the next, if any.
+          await this.sweep(Date.now());
           return;
         }
         if (!(await admission)) return;
@@ -339,11 +359,18 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
       } catch {
         // Already closed from the other end.
       }
+      await this.sweep(Date.now());
     }
 
     async alarm(): Promise<void> {
-      // A timer was due while the object may have been gone: opening is recovering, and the session sets its timers again.
-      await this.open(undefined);
+      const now = Date.now();
+      this.wakeup.fired(now);
+      // Two kinds of wakeup share the alarm. A socket past its deadline to present the token is closed.
+      await this.sweep(now);
+      // A session's timer may have been due while the object was gone: opening is recovering, and the session sets
+      // its timers again, and the alarm with them. An object no socket has presented the token to holds no session,
+      // and none is opened for it.
+      if (this.sessionRecorded() !== undefined) await this.open(undefined);
     }
   };
 }
