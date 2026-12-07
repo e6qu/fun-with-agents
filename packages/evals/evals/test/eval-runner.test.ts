@@ -128,12 +128,17 @@ test('17.1, 17.2: each task is run in a fresh session the configured number of t
 });
 
 /**
- * How many of this process's files are open on `path`. Counted through /proc, so where there is none (not Linux)
- * nothing is counted, and a store left open is caught only where it can be.
+ * How many of this process's files are open on `path`. Counted through /proc, so where it cannot be read (not Linux,
+ * or Deno, whose permissions refuse it) nothing is counted, and a store left open is caught only where it can be.
  */
 function handlesOn(path: string): number {
-  if (!existsSync('/proc/self/fd')) return 0;
-  return readdirSync('/proc/self/fd').filter((fd) => {
+  let open: readonly string[];
+  try {
+    open = readdirSync('/proc/self/fd');
+  } catch {
+    return 0;
+  }
+  return open.filter((fd) => {
     try {
       return readlinkSync(`/proc/self/fd/${fd}`) === path;
     } catch {
