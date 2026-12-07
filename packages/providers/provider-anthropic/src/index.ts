@@ -192,7 +192,7 @@ function parseMessage(message: Anthropic.Message, context: ModelCallContext): Re
       break;
     case 'refusal': {
       const details = message.stop_details;
-      stop = { kind: 'Refusal', detail: details === null || details === undefined ? 'refused' : `${details.category ?? 'refused'}: ${details.explanation ?? ''}` };
+      stop = { kind: 'Refusal', detail: details === null || details === undefined ? 'refused' : details.explanation === null || details.explanation === undefined || details.explanation === '' ? (details.category ?? 'refused') : `${details.category ?? 'refused'}: ${details.explanation}` };
       break;
     }
     case 'pause_turn':

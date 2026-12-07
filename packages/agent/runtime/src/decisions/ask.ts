@@ -104,51 +104,52 @@ export async function askYesNos(deps: AskDeps, together: AskTogether, context: D
   const cancelDeadline = timers.after(service.deadlineMs, () => deadline.abort());
   const signal = AbortSignal.any([context.signal, deadline.signal]);
   const unavailable = (failure: DecisionFailure, retried: number): NonEmptyArray<DecisionRecord> => {
-    cancelDeadline();
     const why: DecisionFailure = deadline.signal.aborted ? { kind: 'TimedOut' } : failure;
     return all(() => ({ kind: 'Unavailable', failure: why, retried }), timers.now() - started);
   };
 
   let retried = 0;
-  for (;;) {
-    const result = await decisions.ask(
-      { state: fitted.state, questions: [question(head), ...tail.map(question)], cacheKey: together.cacheKey },
-      { effect: context.effect, signal, record: context.record },
-    );
-    if (result.ok) {
-      cancelDeadline();
-      const elapsedMs = timers.now() - started;
-      const reply = result.value;
-      let usageLeft = true;
-      const one = (entry: Named): DecisionRecord => {
-        const refusal = reply.refused.find((refused) => refused.name === entry.name);
-        if (refusal !== undefined) return record(entry.ask, { kind: 'Unavailable', failure: { kind: 'Refused', detail: refusal.detail }, retried }, NO_USAGE, 0, elapsedMs);
-        const answer = reply.answers.find((given) => given.name === entry.name);
-        // The adapter hands on only answers to exactly what was asked.
-        if (answer === undefined || answer.answer.kind !== 'YesNo') throw new Error('the decision port returned an answer to another question than the one asked');
-        const carries = usageLeft;
-        usageLeft = false;
-        const usage = carries ? reply.usage : NO_USAGE;
-        return record(entry.ask, outcomeOf(answer.answer.yes, entry.ask.thresholds), usage, (carries ? decisionTokenCost(reply.usage, service.pricing) : 0) + service.pricing.perAnswer, elapsedMs);
-      };
-      return [one(head), ...tail.map(one)];
-    }
-    // The identical request may be repeated a bounded number of times after "later". Nothing else is tried.
-    if (signal.aborted || !decisionRetryable(result.error) || retried >= service.retries) return unavailable(result.error, retried);
-    retried++;
-    await new Promise<void>((resolve) => {
-      const cancel = timers.after(waitBefore(retried, result.error), resolve);
-      signal.addEventListener('abort', () => {
-        cancel();
-        resolve();
+  // The limit's timer is cancelled however this ends, a port that throws included.
+  try {
+    for (;;) {
+      const result = await decisions.ask(
+        { state: fitted.state, questions: [question(head), ...tail.map(question)], cacheKey: together.cacheKey },
+        { effect: context.effect, signal, record: context.record },
+      );
+      if (result.ok) {
+        const elapsedMs = timers.now() - started;
+        const reply = result.value;
+        let usageLeft = true;
+        const one = (entry: Named): DecisionRecord => {
+          const refusal = reply.refused.find((refused) => refused.name === entry.name);
+          if (refusal !== undefined) return record(entry.ask, { kind: 'Unavailable', failure: { kind: 'Refused', detail: refusal.detail }, retried }, NO_USAGE, 0, elapsedMs);
+          const answer = reply.answers.find((given) => given.name === entry.name);
+          // The adapter hands on only answers to exactly what was asked.
+          if (answer === undefined || answer.answer.kind !== 'YesNo') throw new Error('the decision port returned an answer to another question than the one asked');
+          const carries = usageLeft;
+          usageLeft = false;
+          const usage = carries ? reply.usage : NO_USAGE;
+          return record(entry.ask, outcomeOf(answer.answer.yes, entry.ask.thresholds), usage, (carries ? decisionTokenCost(reply.usage, service.pricing) : 0) + service.pricing.perAnswer, elapsedMs);
+        };
+        return [one(head), ...tail.map(one)];
+      }
+      // The identical request may be repeated a bounded number of times after "later". Nothing else is tried.
+      if (signal.aborted || !decisionRetryable(result.error) || retried >= service.retries) return unavailable(result.error, retried);
+      retried++;
+      await new Promise<void>((resolve) => {
+        const aborted = (): void => {
+          cancel();
+          resolve();
+        };
+        const cancel = timers.after(waitBefore(retried, result.error), () => {
+          signal.removeEventListener('abort', aborted);
+          resolve();
+        });
+        signal.addEventListener('abort', aborted, { once: true });
       });
-    });
-    if (signal.aborted) return unavailable(result.error, retried);
+      if (signal.aborted) return unavailable(result.error, retried);
+    }
+  } finally {
+    cancelDeadline();
   }
-}
-
-/** One question, alone in its request: the judge's (27.5). */
-export async function askYesNo(deps: AskDeps, ask: YesNoAsk & { readonly state: DecisionState; readonly cacheKey: Option<string> }, context: DecisionCallContext): Promise<DecisionRecord> {
-  const [only] = await askYesNos(deps, { state: ask.state, asks: [ask], cacheKey: ask.cacheKey }, context);
-  return only;
 }

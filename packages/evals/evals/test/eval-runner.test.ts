@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import process from 'node:process';
 import { test } from 'node:test';
 import { Millis, err, usageCost } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
@@ -253,6 +254,20 @@ test('17.2: a run whose process fails is recorded as failed, and the evaluation 
   assert.match(crashed.outcome.kind === 'Failed' && crashed.outcome.reasons[0].kind === 'RunFailed' ? crashed.outcome.reasons[0].detail : '', /the agent's process ended with exit code 1: .*starting file \/workspace\/a\/b\.txt/);
   assert.equal(crashed.spend, 0);
   assert.equal(solved.outcome.kind, 'Solved');
+});
+
+test('17.2: a run that cannot be started leaves no relay listening: the harness closes it before the failure ends the evaluation', async () => {
+  const servers = (): number => process.getActiveResourcesInfo().filter((kind) => kind === 'TCPServerWrap').length;
+  const before = servers();
+  const options = evaluation(suiteOf([hello], { 'write-hello': [helloRun] }), {
+    launch: () => {
+      throw new Error('the launcher refused');
+    },
+  });
+  await assert.rejects(runEvaluation(options), /the launcher refused/);
+  // A closed server's handle is let go of a moment after it closes; one left listening never is.
+  for (const started = Date.now(); servers() !== before && Date.now() - started < 2_000; ) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(servers(), before, 'the run\'s relay is closed');
 });
 
 test('17.2: the spending budget is enforced: a run gets only what is left, and exhausting it ends the evaluation as failed', async () => {

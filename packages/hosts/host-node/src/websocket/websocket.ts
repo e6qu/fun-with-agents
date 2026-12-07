@@ -80,6 +80,9 @@ function sameOrigin(origin: string, host: string): boolean {
  * message, and compression is not offered.
  */
 export function acceptWebSocket(request: IncomingMessage, socket: Socket, head: Uint8Array, options: WebSocketOptions): void {
+  // An upgraded socket has no error listener of node:http's: one added only once the handshake is answered would
+  // leave a refusal's write to a client that reset the connection raising an error nobody handles.
+  socket.on('error', () => socket.destroy());
   const key = header(request, 'sec-websocket-key');
   if (request.method !== 'GET' || !names(header(request, 'upgrade'), 'websocket') || !names(header(request, 'connection'), 'upgrade')) {
     refuseUpgrade(socket, '400 Bad Request', 'this address takes a WebSocket upgrade: GET with "Upgrade: websocket" and "Connection: Upgrade"');
@@ -180,7 +183,6 @@ export function acceptWebSocket(request: IncomingMessage, socket: Socket, head: 
   };
 
   socket.on('data', (chunk: Buffer) => feed(chunk));
-  socket.on('error', () => socket.destroy());
   socket.on('close', finish);
   if (head.length > 0) feed(head);
 }

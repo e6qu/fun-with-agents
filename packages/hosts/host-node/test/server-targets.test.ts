@@ -59,3 +59,44 @@ test('21.4: a request whose target, Host or method makes no URL or Request is an
     await server.close();
   }
 });
+
+/** Sends `head` and resets the connection at once, without waiting for an answer. */
+function sendAndReset(port: number, head: string): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const socket = connect(port, '127.0.0.1', () => {
+      socket.write(head);
+      socket.resetAndDestroy();
+      resolve();
+    });
+    socket.once('error', () => resolve());
+  });
+}
+
+test('21.4: a client that resets the connection right after an upgrade request, refused or not, does not end the server (A2)', async () => {
+  const server = await startServer({
+    host: '127.0.0.1',
+    port: 0,
+    api: () => Promise.resolve(new Response('unexpected\n', { status: 500 })),
+    channel: () => ({ receive: () => undefined, closed: () => undefined }),
+    assets: new Map([['/', { contentType: 'text/plain; charset=utf-8', body: new TextEncoder().encode('page\n'), headers: [] }]]),
+    log: observer(memoryTelemetry(100), 'server', Date.now),
+  });
+  try {
+    const heads = [
+      // No WebSocket there: refused by the server.
+      `GET /nowhere HTTP/1.1\r\nHost: 127.0.0.1\r\n${upgrade}\r\n`,
+      // From a page of another origin: refused by the handshake.
+      `GET /v3/channel HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://elsewhere.example\r\n${upgrade}\r\n`,
+      // Accepted.
+      `GET /v3/channel HTTP/1.1\r\nHost: 127.0.0.1\r\n${upgrade}\r\n`,
+    ];
+    // A reset arrives before the answer is written often enough in a hundred tries that each kind is met.
+    for (const head of heads) for (let attempt = 0; attempt < 100; attempt += 1) await sendAndReset(server.port, head);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const page = await fetch(`http://127.0.0.1:${server.port}/`);
+    assert.equal(page.status, 200);
+    assert.equal(await page.text(), 'page\n');
+  } finally {
+    await server.close();
+  }
+});

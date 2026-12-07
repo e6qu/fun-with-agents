@@ -387,6 +387,9 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
 
   if (command === 'serve') {
     if (rest.length > 0) return wrong(`\`serve\` takes no arguments; it was given "${rest.join(' ')}"`);
+    // An option of another command is a mistake, not something to leave unread.
+    const others = (['goal', 'json-schema', 'events', 'stat', 'patch', 'to', 'pi-session'] as const).filter((option) => (option === 'stat' ? values.stat === true : values[option] !== undefined));
+    if (others.length > 0) return wrong(`--${others.join(', --')} ${others.length === 1 ? 'is not an option' : 'are not options'} of \`serve\``);
     const listen = values.listen;
     const address = listen === undefined ? null : /^(.+):([0-9]{1,5})$/.exec(listen);
     if (listen === undefined || address === null) return wrong('`serve` needs --listen <host>:<port>');

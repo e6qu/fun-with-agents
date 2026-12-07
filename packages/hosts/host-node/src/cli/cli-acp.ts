@@ -90,9 +90,8 @@ export async function acpCommand(host: RuntimeHost, harness: HarnessLauncher, ar
     },
   });
   process.stderr.write(`fwa acp: sessions in ${sessions}\n`);
-  await serveLines((text) => agent.receive(text));
-  // A prompt still running when the editor closes its end is let finish, as for `fwa rpc`.
-  await agent.untilAtRest();
+  // A prompt still running when the editor closes its end is let finish, as for `fwa rpc`; after a signal it is not.
+  if ((await serveLines((text) => agent.receive(text))) === 'InputEnded') await agent.untilAtRest();
   agent.close();
   for (const opened of agent.open()) await opened.workspace.terminate();
   return 0;

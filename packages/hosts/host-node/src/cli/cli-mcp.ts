@@ -17,7 +17,6 @@
 import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
-import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
@@ -34,6 +33,7 @@ import type { NodeSession, NodeSessionOptions } from '../session/open-session.ts
 import { stderrTelemetry } from '../observability/process-signals.ts';
 import { describeStop } from './cli-main.ts';
 import { importDirectory } from './cli-project.ts';
+import { serveLines } from './cli-stdio.ts';
 import { INTEROP_USAGE, parsedArguments } from './usage.ts';
 
 /** The file in a session directory that names the role `mcp serve` made the session with. */
@@ -180,14 +180,9 @@ export async function mcpCommand(host: RuntimeHost, harness: HarnessLauncher, ar
   const server = new McpStdioServer(bridge, identity, instructions, (text) => process.stdout.write(text), opened.signals.observer('server').with([['fwa.server.protocol', 'mcp']]));
   process.stderr.write(`fwa mcp serve: role "${line.role}", session in ${line.directory}\n`);
 
-  const lines = createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY });
-  lines.on('line', (text) => server.receive(text));
-  await new Promise<void>((resolve) => {
-    lines.once('close', resolve);
-    process.once('SIGINT', () => lines.close());
-    process.once('SIGTERM', () => lines.close());
-  });
-  // The client has gone: a call still running is stopped as a user's stop does, and the session closes.
+  // Split on LF alone (`readLines`): readline also ends a line at U+2028 and U+2029, which a JSON string may hold as they are.
+  await serveLines((text) => server.receive(text));
+  // The client has gone, or the process was told to end: a call still running is stopped as a user's stop does, and the session closes.
   bridge.stopAll();
   await server.settled();
   await opened.workspace.terminate();

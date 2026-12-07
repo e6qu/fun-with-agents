@@ -108,6 +108,18 @@ test('26.4: a command hook attaches only at the tool-call, compaction and stop p
   assert.doesNotMatch(publicConfigJson(parsed.value), /secret-looking-command/);
 });
 
+test('H1, L5: the public configuration shows a decision hook by name, with neither its question nor its probes\' questions', () => {
+  const parsed = parseConfig(readFileSync(new URL('../../../../examples/config.decision-models.json', import.meta.url), 'utf8'), descriptors);
+  assert.ok(parsed.ok, problems(parsed));
+  const probed = parsed.value.hooks.find((hook) => hook.kind === 'Decision' && hook.probes.length > 0);
+  assert.ok(probed !== undefined && probed.kind === 'Decision');
+  const shown = publicConfigJson(parsed.value);
+  assert.match(shown, new RegExp(`"name":"${probed.name}"`));
+  for (const question of [probed.question, ...probed.probes.map((probe) => probe.question)]) {
+    for (const text of [question.instructions, question.yes, question.no]) assert.ok(!shown.includes(JSON.stringify(text).slice(1, -1)), `shown: ${text}`);
+  }
+});
+
 test('26.4: a decision hook cannot rewrite a call: only a program hook can, so a decision hook\'s onYes of Rewrite is refused', () => {
   const config = JSON.parse(readFileSync(new URL('../../../../examples/config.decisions.json', import.meta.url), 'utf8'));
   const decision = config.hooks.find((hook: { kind: string }) => hook.kind === 'Decision');

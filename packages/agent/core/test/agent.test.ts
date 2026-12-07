@@ -259,6 +259,23 @@ test('hooks: a stopping hook may deny completion, a bounded number of times', ()
   assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'LimitReached', bound: 'StopDenialsPerUserTurn' } });
 });
 
+test('H6, 30.4: a stop denied after a goal\'s checks passed sends the agent back to the model with the reason; the checks run again when it next finishes', () => {
+  const driver = new Driver(parameters({ hooks: [hookAt('checks', 'BeforeStop')] }));
+  driver.send({ kind: 'UserGoal', at: driver.at(), priority: 'Next', goal: { objective: 'Do it.', acceptance: [{ kind: 'Executable', name: 'passes', tool: tool('run_code'), program: { kind: 'Shell', command: 'true' } }] } });
+  const passCheck = () =>
+    driver.send({ kind: 'WorkspaceResult', at: driver.at(), effect: driver.last('WorkspaceOp').id, body: { kind: 'ProcessEnded', end: { kind: 'Exited', code: 0 }, content: textPayload(''), changes: [] } });
+  assert.deepEqual(driver.reply([text('done')]).events.map((e) => e.kind), ['assistant_message', 'tool_call'], 'the check runs first');
+  passCheck();
+  const denied = driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Deny', reason: 'the docs are not updated' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
+  assert.deepEqual(denied.events.map((e) => e.kind), ['hook_verdict', 'model_call'], 'the model is asked again, not the checks');
+  assert.match(JSON.stringify(request(driver).items), /You may not finish yet: the docs are not updated/);
+  assert.deepEqual(driver.reply([text('done, docs too')]).events.map((e) => e.kind), ['assistant_message', 'tool_call'], 'the checks run again');
+  passCheck();
+  const passed = driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
+  assert.deepEqual(passed.events.map((e) => e.kind), ['hook_verdict', 'stopped']);
+  assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+});
+
 test('R1: tool calls denied past the bound end the user turn, and the next message starts afresh', () => {
   const driver = new Driver(parameters({ hooks: [hookAt('guard', 'BeforeToolCall')] }));
   driver.user('go');

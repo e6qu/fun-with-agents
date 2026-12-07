@@ -207,7 +207,6 @@ function fulfilled<T>(result: PromiseSettledResult<T>): T {
   return result.value;
 }
 
-/** A port nothing listens on now. A browser's storage belongs to an origin, so a session is opened again at the same ports. */
 /** A listener on a port the system chose. It is closed by the caller once every port it needs is known. */
 function listening(): Promise<{ readonly port: number; readonly close: () => Promise<void> }> {
   return new Promise((resolve, reject) => {
@@ -215,13 +214,20 @@ function listening(): Promise<{ readonly port: number; readonly close: () => Pro
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
       const address = server.address();
-      const port = typeof address === 'object' && address !== null ? address.port : 0;
-      resolve({ port, close: () => new Promise((closed) => server.close(() => closed())) });
+      if (typeof address !== 'object' || address === null) {
+        server.close();
+        reject(new Error('a listener on the loopback interface has no port'));
+        return;
+      }
+      resolve({ port: address.port, close: () => new Promise((closed) => server.close(() => closed())) });
     });
   });
 }
 
-/** Two free ports, and not the same one: both are held until both are known. */
+/**
+ * Two free ports, and not the same one: both are held until both are known. A browser's storage belongs to an
+ * origin, so a session is opened again at the same ports.
+ */
 async function freePorts(): Promise<[number, number]> {
   const first = await listening();
   const second = await listening();

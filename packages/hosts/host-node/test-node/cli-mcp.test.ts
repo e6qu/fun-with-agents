@@ -193,6 +193,9 @@ test('29.3, I3: a client of revision 2026-07-28 lists the role\'s tools and call
   const traced = { name: 'write_file', arguments: { path: 'notes.txt', content: 'from the other agent' }, _meta: { ...MODERN, traceparent: `00-${TRACE_ID}-${PARENT_SPAN}-01` } };
   assert.deepEqual(said(await client.ask('tools/call', traced)), { text: 'added /workspace/notes.txt', isError: false });
   assert.deepEqual(said(await client.ask('tools/call', call('read_file', { path: 'notes.txt' }))), { text: 'from the other agent', isError: false });
+  // A message is a line ended by LF alone: U+2028 and U+2029, which JSON text may hold unescaped, do not end it.
+  assert.deepEqual(said(await client.ask('tools/call', call('write_file', { path: 'separators.txt', content: 'one\u2028two\u2029three' }))), { text: 'added /workspace/separators.txt', isError: false });
+  assert.deepEqual(said(await client.ask('tools/call', call('read_file', { path: 'separators.txt' }))), { text: 'one\u2028two\u2029three', isError: false });
 
   // A hook decides, as it would for this agent's own model.
   await client.ask('tools/call', call('write_file', { path: 'secret.txt', content: 'x' }));

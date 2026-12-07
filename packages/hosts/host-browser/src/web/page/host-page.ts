@@ -200,6 +200,8 @@ export function startHostPage(options: HostPageOptions): HostPage {
       else tell({ kind: 'SandboxOpened' }, [port]);
     };
     const gift = frameGift(origin);
+    // Its failure is reported once the frame is ready; a frame that never answers is reported by the timer, so it is not left unhandled.
+    gift.catch(() => undefined);
     const ready = (event: MessageEvent<unknown>): void => {
       if (event.source !== made.contentWindow || event.origin !== origin || event.data !== 'fwa-frame-ready') return;
       window.removeEventListener('message', ready);

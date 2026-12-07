@@ -465,10 +465,13 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     const id = effectId(tx.state.seq, 'fs');
     const op: FileOp = { kind: 'Snapshot', label: `turn ${tx.state.counters.userTurns}` };
     emit(tx, { kind: 'tool_call', effect: id, ref: { kind: 'System', purpose: 'TurnSnapshot', index: 0 }, invocation: { kind: 'File', tool: SYSTEM_WRITE, op } });
-    // Retained: once the snapshot is taken, the workspace compacts the older ones under the same key (6.3).
-    const request: FsRequest = { kind: 'SnapshotRetained', layer: tx.state.layer, label: op.label, key: id, retention: parameters.retention };
-    push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request, render: 'ForModel' } });
+    push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request: turnSnapshot(tx.state, op.label, id), render: 'ForModel' } });
     return true;
+  }
+
+  /** Retained: once the snapshot is taken, the workspace compacts the older ones under the same key (6.3). */
+  function turnSnapshot(state: AgentState, label: string, key: EffectId): FsRequest {
+    return { kind: 'SnapshotRetained', layer: state.layer, label, key, retention: parameters.retention };
   }
 
   /** The main line is free and a turn is open: check, then ask the model again (8.4 step 3). */
@@ -1167,7 +1170,12 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       completeSlot(tx, slot, textPayload(planNow(tx.state)), true, [], 0);
       return;
     }
-    push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Snapshot', layer: tx.state.layer, label: `before handing on ${handing.join(', ')}`, key: id }, render: 'ForModel' } });
+    push(tx, id, 'Awaited', { kind: 'WorkspaceOp', op: { kind: 'Fs', request: planSnapshot(tx.state, handing, id), render: 'ForModel' } });
+  }
+
+  /** `handing`: the tasks of the recorded plan whose turn has come, which the snapshot is taken to hand on. */
+  function planSnapshot(state: AgentState, handing: readonly string[], key: EffectId): FsRequest {
+    return { kind: 'Snapshot', layer: state.layer, label: `before handing on ${handing.join(', ')}`, key };
   }
 
   function planNow(state: AgentState): string {
@@ -1829,8 +1837,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   // --- messages --------------------------------------------------------------------------------
 
+  /** The directory learns of the conversation as its first turn opens: also after a refused message left the agent stopped before it. */
   function openConversation(tx: Tx): void {
-    if (tx.state.counters.userTurns !== 0 || tx.state.phase.kind !== 'Idle') return;
+    if (tx.state.counters.userTurns !== 0 || (tx.state.phase.kind !== 'Idle' && tx.state.phase.kind !== 'Stopped')) return;
     push(tx, effectId(tx.state.seq, 'conversation'), 'Detached', {
       kind: 'RecordLink',
       record: { kind: 'Conversation', id: self, conversation: 'Agent', role: role.name, at: tx.at },
@@ -2143,6 +2152,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     const invocation = slot.invocation;
     if (invocation.kind === 'Spawn') return isForkStep(id) ? spawnFork(state, id) : spawnSnapshot(state, id);
     if (invocation.kind === 'SpawnWorkflow') return workflowSnapshot(state, id);
+    // The plan it hands on is recorded before its snapshot is asked for, so the tasks are the same ones.
+    if (invocation.kind === 'Plan') return state.plan.kind === 'Some' ? planSnapshot(state, releasable(state.plan.value), id) : undefined;
+    if (slot.ref.kind === 'System' && slot.ref.purpose === 'TurnSnapshot' && invocation.kind === 'File' && invocation.op.kind === 'Snapshot') return turnSnapshot(state, invocation.op.label, id);
     if (invocation.kind === 'File' && (invocation.op.kind === 'Snapshot' || invocation.op.kind === 'Rewind')) {
       const request = fsRequestFor(state, invocation.op, id);
       return request.ok ? request.value : undefined;
@@ -2176,7 +2188,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
           unexpected(tx, message, refused.value);
           break;
         }
-        const first = state.counters.userTurns === 0 && state.phase.kind === 'Idle';
+        // A goal is taken only at rest; the session-start hooks run before the first turn, as for a message.
+        const first = state.counters.userTurns === 0;
         openConversation(tx);
         emit(tx, { kind: 'goal_set', goal: message.goal });
         emit(tx, { kind: 'user_message', text: message.goal.objective, images: [], priority: message.priority });

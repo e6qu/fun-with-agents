@@ -223,11 +223,6 @@ export function filePatch(file: PatchFile): string {
   return out + hunks;
 }
 
-/** A patch of many files, in the order given. */
-export function formatPatch(files: readonly PatchFile[]): string {
-  return files.map(filePatch).join('');
-}
-
 // --- what changed between two layers, as `fwa diff`, the turn diffs and the `diff` tool show it ---
 
 /** One changed file, by its path under the working directory, with both sides' content. */

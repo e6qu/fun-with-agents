@@ -246,6 +246,9 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
   // An upgraded socket has left the HTTP server's hands: closing the server does not end it.
   const upgraded = new Map<Socket, (code: number, reason: string) => void>();
   server.on('upgrade', (incoming: IncomingMessage, socket: Socket, head: Buffer) => {
+    // node:http takes its own error listener off an upgraded socket. Without one, a client that resets the
+    // connection while it is answered (a refusal included) raises an error nobody handles, which ends the process.
+    socket.on('error', () => socket.destroy());
     const url = requestUrl(incoming.url ?? '/', 'upgrade');
     if (!url.ok) {
       const body = `${url.error}\n`;

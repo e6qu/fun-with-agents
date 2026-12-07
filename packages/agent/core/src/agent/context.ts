@@ -63,13 +63,6 @@ export function toolDefinitions(parameters: AgentParameters, loaded: readonly To
   return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
-/** Tools reachable only from code, for stub generation and discovery (section 10). */
-export function codeModeTools(parameters: AgentParameters): readonly ToolDescriptor[] {
-  return parameters.tools.filter(
-    (descriptor) => parameters.role.tools.includes(descriptor.name) && styleOf(parameters, descriptor) === 'CodeMode',
-  );
-}
-
 const UNKNOWN_OUTCOME =
   'outcome unknown: this call was interrupted before its result was recorded. It may or may not have taken effect. Verify the current state before continuing.';
 

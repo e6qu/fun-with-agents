@@ -2,7 +2,7 @@
 // core can store, forward, measure and hash a payload, and does not look inside.
 
 import { MediaType, Sha256 } from './brand.ts';
-import { bytesEqual, utf8Encode } from './bytes.ts';
+import { utf8Encode } from './bytes.ts';
 import { sha256Hex } from './sha256.ts';
 
 export interface Payload {
@@ -43,10 +43,6 @@ export function payloadHash(payload: Payload): Sha256 {
 
 export function payloadSize(payload: Payload): number {
   return payload.bytes.length;
-}
-
-export function payloadEquals(a: Payload, b: Payload): boolean {
-  return a.mediaType === b.mediaType && bytesEqual(a.bytes, b.bytes);
 }
 
 export function octetPayload(bytes: Uint8Array): Payload {

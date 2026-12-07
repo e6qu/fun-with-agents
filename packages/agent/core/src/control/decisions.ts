@@ -440,11 +440,12 @@ function isAnswer(outcome: DecisionOutcome, answer: 'Yes' | 'No'): boolean {
 }
 
 /**
- * What the outcomes of the questions asked so far, of `total`, make under
- * `rule`. An answer that settles the rule settles it at once, so the rest need
- * not be asked. With every question asked and none settling it, an
- * unavailable answer comes first, so that the hook's `whenUnavailable` holds,
- * then an undecided one.
+ * What the outcomes of the questions answered so far, of `total`, make under
+ * `rule`. An answer that settles the rule settles it whatever the others say.
+ * With every question answered and none settling it, an unavailable answer
+ * comes first, so that the hook's `whenUnavailable` holds, then an undecided
+ * one. Every question is still asked, in one request, so each has its record
+ * (27.4).
  */
 export function probeStep(rule: ProbeRule, outcomes: readonly DecisionOutcome[], total: number): ProbeStep {
   const [settles, all] = rule === 'AllYes' ? (['No', 'Yes'] as const) : (['Yes', 'No'] as const);

@@ -252,6 +252,8 @@ test('M5: help is printed with exit 0, and a command line that is not taken is r
     [['log', ...session(directory), '--goal', 'g', '--json-schema', 's'], /^fwa: --goal, --json-schema are options of `run` only/],
     [['serve', ...session(directory), '--listen', '127.0.0.1:1', '--token-env', 'T'], /^fwa: `serve` needs --follow-queue <frames>/],
     [['serve', ...session(directory), 'somewhere'], /^fwa: `serve` takes no arguments/],
+    [['serve', ...session(directory), '--listen', '127.0.0.1:1', '--token-env', 'T', '--follow-queue', '8', '--goal', 'g', '--events', 'jsonl'], /^fwa: --goal, --events are not options of `serve`/],
+    [['serve', ...session(directory), '--listen', '127.0.0.1:1', '--token-env', 'T', '--follow-queue', '8', '--stat'], /^fwa: --stat is not an option of `serve`/],
     [['log', ...session(directory), '--sessions'], /^fwa: --sessions is an option of `serve` only/],
     [['serve', ...session(directory), '--sessions', '--session', 'a'], /^fwa: --sessions serves every session in --dir: it takes no --session/],
     [['serve', ...session(directory), '--sessions', '--sandbox', 'a', '--sandboxes', directory], /^fwa: --sessions serves every workspace in --sandboxes: it takes no --sandbox/],

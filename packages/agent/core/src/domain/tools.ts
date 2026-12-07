@@ -115,7 +115,3 @@ export type ToolInvocation =
   | { readonly kind: 'Opaque'; readonly tool: ToolName; readonly args: Payload }
   /** A call that named no known tool, or whose arguments did not parse. */
   | { readonly kind: 'Invalid'; readonly tool: string; readonly args: Payload; readonly problem: string };
-
-export function invocationToolName(invocation: ToolInvocation): string {
-  return invocation.tool;
-}
