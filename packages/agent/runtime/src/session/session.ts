@@ -2,9 +2,13 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, effectiveDecideFirst, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, effectiveDecideFirst, hookActs, probeStep, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   DecisionHookSpec,
+  DecisionMode,
+  DecisionOutcome,
+  YesNoQuestion,
+  YesNoThresholds,
   DecisionSettings,
   HookName,
   InjectedData,
@@ -1311,12 +1315,14 @@ export class Session {
         }
         if (hook.kind === 'Decision') {
           const records: EgressRecord[] = [];
-          const record = await this.decideHook(actor, effect.id, hook.spec, body.event, parameters, records);
+          // 27.4: past its budget for the user turn, the hook is asked in shadow: recorded, and it does nothing.
+          const { mode, budget } = budgetedMode(hook.spec, hookActs(this.stateOf(actor).counters, hook.spec.name));
+          const decided = await this.decideHook(actor, effect.id, hook.spec, mode, budget, body.event, parameters, records);
           // DM4: what the answer does is the core's to say, and it can only deny or add context.
-          const answer = decisionHookAnswer(hook.spec.mode, record.outcome, hook.spec.onYes);
+          const answer = decisionHookAnswer(mode, decided.outcome, hook.spec.onYes);
           this.aborts.delete(effect.id);
-          this.endSpan(span, effect.id, records, hookStatus(answer), [['fwa.outcome', answer.kind]]);
-          runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: { kind: 'Asked', record }, egress: records }, true);
+          this.endSpan(span, effect.id, records, hookStatus(answer), [['fwa.outcome', answer.kind], ['fwa.decision.budget', budget]]);
+          runner.answer(effect.id, { kind: 'HookVerdict', at: timers.now(), effect: effect.id, answer, decision: decided.report, egress: records }, true);
           return;
         }
         const output = await this.deps.hooks.run(body.hook, body.event, effect.deadlineMs);
@@ -1510,7 +1516,7 @@ export class Session {
       const record = await this.decide(
         effect,
         first.service,
-        { use: { kind: 'Judge', check: body.name }, mode: first.mode, thresholds: decideFirstThresholds(first), question: JUDGE_QUESTION, state: judgeDecisionState(material) },
+        { use: { kind: 'Judge', check: body.name }, mode: first.mode, thresholds: decideFirstThresholds(first), question: JUDGE_QUESTION, state: judgeDecisionState(material), budget: 'Within' },
         records,
       );
       decision = { kind: 'Asked', record };
@@ -1568,11 +1574,48 @@ export class Session {
     return configured.kind === 'Decision' ? { kind: 'Decision', spec: configured } : { kind: 'Other' };
   }
 
-  /** Asks a decision hook's question about the event it was called for (27.4). */
-  private decideHook(actor: ActorId, effect: EffectId, hook: DecisionHookSpec, event: HookEvent, parameters: AgentParameters, records: EgressRecord[]): Promise<DecisionRecord> {
+  /**
+   * Asks a decision hook's questions about the event it was called for (27.4):
+   * its own, then its probes, each in a request of its own, about the same
+   * state. In `Act` mode asking stops once the hook's rule is settled; in
+   * shadow every question is asked, so each has the records a fit needs.
+   */
+  private async decideHook(
+    actor: ActorId,
+    effect: EffectId,
+    hook: DecisionHookSpec,
+    mode: DecisionMode,
+    budget: 'Within' | 'Spent',
+    event: HookEvent,
+    parameters: AgentParameters,
+    records: EgressRecord[],
+  ): Promise<{ readonly report: DecisionReport; readonly outcome: DecisionOutcome }> {
     const state = hookDecisionState(event, this.stateMaterial(actor, effect, event, parameters));
     if (state.kind !== 'Some') throw new Error(`the decision hook "${hook.name}" was run at ${event.point}, and there is no state to ask about there`);
-    return this.decide(effect, hook.service, { use: { kind: 'Hook', hook: hook.name, point: event.point, onYes: hook.onYes.kind }, mode: hook.mode, thresholds: hook.thresholds, question: hook.question, state: state.value }, records);
+    const ask = (probe: Option<string>, question: YesNoQuestion, thresholds: YesNoThresholds): Promise<DecisionRecord> =>
+      this.decide(effect, hook.service, { use: { kind: 'Hook', hook: hook.name, point: event.point, onYes: hook.onYes.kind, probe }, mode, thresholds, question, state: state.value, budget }, records);
+    // With further questions, the hook's own goes under the hook's name, so each row of a report is one question.
+    const first = await ask(hook.probes.length === 0 ? none : some(hook.name), hook.question, hook.thresholds);
+    if (hook.probes.length === 0) return { report: { kind: 'Asked', record: first }, outcome: first.outcome };
+    const asked: [DecisionRecord, ...DecisionRecord[]] = [first];
+    const total = hook.probes.length + 1;
+    for (;;) {
+      const step = probeStep(hook.rule, asked.map((record) => record.outcome), total);
+      const next = hook.probes[asked.length - 1];
+      if (next === undefined || (step.kind === 'Settled' && mode.kind === 'Act')) {
+        // In shadow every question was asked; the rule is applied to them all.
+        const settled = step.kind === 'Settled' ? step : probeStep(hook.rule, asked.map((record) => record.outcome), asked.length);
+        if (settled.kind !== 'Settled') throw new Error('every question was asked, and the rule is not settled');
+        return { report: { kind: 'Probed', records: asked, outcome: settled.outcome }, outcome: settled.outcome };
+      }
+      // An effect abandoned at its deadline is waited for by nobody, and its controller is gone: no more is asked for it.
+      if (!this.aborts.has(effect)) {
+        const settled = probeStep(hook.rule, asked.map((record) => record.outcome), asked.length);
+        const outcome: DecisionOutcome = settled.kind === 'Settled' ? settled.outcome : { kind: 'Unavailable', failure: { kind: 'TimedOut' }, retried: 0 };
+        return { report: { kind: 'Probed', records: asked, outcome }, outcome };
+      }
+      asked.push(await ask(some(next.name), next.question, next.thresholds));
+    }
   }
 
   /**

@@ -5,7 +5,7 @@
 // that form can say and this design cannot do is refused with the reason,
 // never dropped.
 
-import { HookName, ToolPattern, commandHookAllowedAt, err, isNonEmpty, ok } from '@fwa/core';
+import { ANY_FILTER, HookName, ToolPattern, commandHookAllowedAt, err, isNonEmpty, ok } from '@fwa/core';
 import type { Count, HookFilter, HookPoint, NonEmptyArray, Result, Scope } from '@fwa/core';
 import { string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
@@ -174,7 +174,7 @@ function commandHook(event: string, point: HookPoint, group: number, index: numb
   }
   const name = HookName.parse(`file-${event.toLowerCase()}-${group + 1}-${index + 1}`);
   if (!name.ok) return err(`${at}: no hook name can be made for it`);
-  return ok({ kind: 'Command', name: name.value, points: [point], filter: { tools, roles: { kind: 'Any' }, hosts: { kind: 'Any' } }, command, timeout: limit });
+  return ok({ kind: 'Command', name: name.value, points: [point], filter: { ...ANY_FILTER, tools }, command, timeout: limit });
 }
 
 /**

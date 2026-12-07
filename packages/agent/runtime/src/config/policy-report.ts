@@ -161,7 +161,7 @@ function boundLines(config: Config): readonly string[] {
     `  model turns: ${b.modelTurnsPerUserTurn} per user turn, ${b.modelTurnsPerSession} per session; tool calls: ${b.toolCallsPerModelTurn} per model turn`,
     `  wall time: ${duration(b.wallMsPerUserTurn)} per user turn, ${duration(b.wallMsPerSession)} per session`,
     `  tokens: ${b.tokensPerSession} per session; spend: ${usd(b.spendPerSession)} per session`,
-    `  spawns: ${b.spawnsPerAgent} per agent, ${b.spawnDepth} deep; denied stops: ${b.stopDenialsPerUserTurn} per user turn`,
+    `  spawns: ${b.spawnsPerAgent} per agent, ${b.spawnDepth} deep; denied stops: ${b.stopDenialsPerUserTurn} per user turn; denied tool calls: ${b.toolDenialsPerUserTurn} per user turn`,
     `  one program: ${duration(config.processLimits.wallMs)} wall time, ${bytes(config.processLimits.memoryBytes)} of memory, ${bytes(config.processLimits.outputBytes)} of output`,
     `  egress, the whole session: ${describeBudget(config.egress.budgets.perSession)}; at most ${config.egress.maxRedirects} redirects and ${bytes(config.egress.maxResponseBytes)} per response`,
   ];

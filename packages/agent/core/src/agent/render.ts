@@ -234,6 +234,8 @@ export function invocationHash(invocation: ToolInvocation): Sha256 {
         `Fetch|${invocation.tool}|${invocation.method}|${invocation.url.host}|${invocation.url.path}|${invocation.url.query}|${headers}|${body}`,
       );
     }
+    case 'Blocked':
+      return hashText(`Blocked|${hashText(invocation.reason)}`);
     case 'Todo':
       return hashText(`Todo|${invocation.items.map((item) => `${item.status}:${hashText(item.text)}`).join(',')}`);
     case 'Spawn':

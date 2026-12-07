@@ -25,8 +25,10 @@ DESIGN says how each part works.
 | Decision models (27) and `fwa decisions` | Against a stand-in service behind the real proxy, both `whenUnavailable` settings, DM1 and DM3, two services each with its own key, role and model: `evals/test/decisions.test.ts`, `core/test/decisions.test.ts` |
 | Decision services of every kind (27.2): System One, OpenAI's Decisions API, a Hugging Face zero-shot classifier, and a language model answering in a JSON schema over Messages, Responses or Chat Completions; DM3 by key, so a service may share the agents' host | Each format's request, key header, answer, refusal, cut-short and out-of-range answers through the real proxy, the DM3 refusals, and the harness's stand-in in each format: `evals/test/decision-apis.test.ts`. Every kind in one configuration: `examples/config.decision-models.json` |
 | Decision models in the evaluation harness (27.6): the arms `decisions-off`, `decisions-shadow`, `decisions-act` and the comparison `decision-models`; decision requests counted and priced at the relay; the judge's thresholds fitted per arm | A scripted evaluation under the three arms, and the arms skipped without a service: `evals/test/eval-runner.test.ts`; the live relay with the service's key: `test-node/eval-live.test.ts`; the changes, the report and the fit: `eval-codecs.test.ts`, `eval-report.test.ts`, `core/test/decisions.test.ts` |
+| Decision hooks of several questions combined by a rule, filters on the kind of stop, the paths a call writes and the opening message, and a budget per user turn (27.4) | The blocked-end check of two questions, Act stopping once settled and shadow asking all, the budget spent and renewed, a gate on CI files, the opening message only: `evals/test/decision-probes.test.ts`; the rule and the budget: `core/test/decisions.test.ts`; matching: `core/test/hook-points.test.ts`; the refusals: `evals/test/decisions.test.ts` |
 | A session's decisions changed by the user (27.7): `/decisions` in `fwa chat`, the web UI's Decisions view, `GET`/`POST /v3/decisions`, `Decisions`/`ChangeDecisions` on the channel | Turned off and on, changed to shadow, a question of the user's own asked of a child spawned after it, refusals, kept when the session is opened again: `evals/test/decision-settings.test.ts`; HTTP and channel: `agents-api.test.ts`; `/decisions` lines: `host-node/test/decisions-command.test.ts`; the view clicked through in a browser: `test-browser/web-client-decisions.test.ts`, axe and labels in `test-a11y/web-client-decisions.test.ts`; on the browser host's pages, with the other views of 32.3: `host-browser/test-browser/views.test.ts` |
 | Goals (30.4): `fwa run --goal <file>` | `evals/test/goal.test.ts` |
+| How a task ends without a person (Y4, 25.4): `blocked` with a reason, checked by the stopping hooks; the bound on denied tool calls (26.1) | `core/test/blocked.test.ts`, and through a real session `evals/test/blocked.test.ts`; the bound in `core/test/agent.test.ts`; exit 12 in `test-node/cli-run.test.ts`. No live model has been seen to call `blocked`: whether models use it well, too early or not at all is not measured |
 | `fwa run --json-schema <file>` (30.5) | A non-conforming answer exits 11 (`test-node/cli-run.test.ts`) |
 | The tools of 30.3: images (PJ3), `apply_patch` (PJ4), `typecheck`, `diff`, read before write (PJ5), the end-of-turn notice. Node and Deno | `evals/test/project-tools.test.ts`, `diff-tool.test.ts`, `tools/test/diff-tool.test.ts`, `test-node/cli-images.test.ts`. `typecheck` of one small file: about 4 s and 56 MB, mostly loading the compiler |
 | `chat` parity (30.6): steering, `/interrupt`, `/later`, `/stop`, `/model`, `/usage`, a cost line, `--session`, `fwa sessions list` and `fork`. Node and Deno | `test-node/cli-interop.test.ts`, `evals/test/model-change.test.ts` |
@@ -245,8 +247,8 @@ only, V3 on one browser of three, V6 and V11 in part, V12 on Node alone.
   new message.
 - These run as real processes in `test-node/cli-session.test.ts`. Not tested: a second Ctrl-C while
   a turn stops (the window is milliseconds), and Ctrl-C read by readline at a terminal.
-- **Exit codes**: 3 to 10 per stop reason, 11 for a non-conforming answer, 1 for a refusal or a
-  session that would not open. Scripts should test for non-zero.
+- **Exit codes**: 3 to 10 and 12 (blocked) per stop reason, 11 for a non-conforming answer, 1 for a
+  refusal or a session that would not open. Scripts should test for non-zero.
 - **Goals** last one turn, root only; checks run read-only. `goal_set`, `goal_unmet` and `UserGoal`
   came without an event schema version; older logs simply have none.
 - **The policy report** is in `@fwa/runtime` (`config/policy-report.ts`), shared by the CLI and the
@@ -631,6 +633,15 @@ A design revision at the owner's request (3.16, D48, 27). Not verified:
 - Not tested: a decision hook or `decideFirst` through the browser's relay, and a real kill between
   a decision and its answer (safe by construction: one transaction, 27.3).
 - Choice questions have types and a tested pure part; no decision point uses them.
+- 27.4: whether asking facts apart and combining them in code is more accurate than one question
+  with the same meaning is not measured here; the reason to expect it is published (most judge
+  errors come after a correct reading). The example's budgets of three are not fitted either. The
+  further questions of a hook can be seen and are kept in `/decisions` and the Decisions view, and
+  are not edited there: a hook with several questions is written in configuration.
+- OpenAI's Decisions API is asked a yes/no question as a `predicate`, not a choice between `true` and
+  `false`, after developers measured choice probabilities pushed toward the likeliest option and moved
+  by option order (OpenAI's developer forum, 2026-10-07). That predicates are calibrated on agent
+  state is not measured; thresholds fitted before this change do not carry over.
 - 27.7: a change made while a child runs reaches it by the same
   delivery as a child spawned later; only the latter has a test, as the scripted provider cannot
   hold a child at a step while the test makes the change.

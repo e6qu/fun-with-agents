@@ -35,6 +35,8 @@ function stopStatus(reason: StopReason): SpanStatus {
     case 'UserStopped':
     case 'Cancelled':
       return { kind: 'Ok' };
+    case 'Blocked':
+      return { kind: 'Error', message: `the agent was blocked: ${reason.detail}` };
     case 'LimitReached':
       return { kind: 'Error', message: `a bound was reached: ${reason.bound}` };
     case 'LoopDetected':

@@ -239,7 +239,7 @@ test('DM4: a question about the user\'s message adds its notice before the agent
     assert.ok(first.includes(request), 'the message reached the agent');
     assert.ok(first.includes(notice), 'with the notice');
     const [record] = decisions(log(opened));
-    assert.deepEqual(record!.use, { kind: 'Hook', hook: 'request-reach', point: 'UserPromptSubmit', onYes: 'AddContext' });
+    assert.deepEqual(record!.use, { kind: 'Hook', hook: 'request-reach', point: 'UserPromptSubmit', onYes: 'AddContext', probe: { kind: 'None' } });
   } finally {
     await opened.workspace.terminate();
   }
@@ -275,7 +275,7 @@ test('DM4, DM6: a question about a child\'s report is shown the report as the pa
     const last = scripted.requestsOf('main').at(-1)!;
     assert.ok(JSON.stringify(last.items).includes(notice), 'the notice is in the parent\'s context');
     const records = decisions(log(opened));
-    assert.deepEqual(records.map((record) => record.use), [{ kind: 'Hook', hook: 'report-check', point: 'SubagentStop', onYes: 'AddContext' }]);
+    assert.deepEqual(records.map((record) => record.use), [{ kind: 'Hook', hook: 'report-check', point: 'SubagentStop', onYes: 'AddContext', probe: { kind: 'None' } }]);
   } finally {
     await opened.workspace.terminate();
   }
@@ -485,6 +485,16 @@ test('DM1, DM3: a configuration that contradicts itself, or lets anything but th
       const decisions = c['decisions'] as { services: Editable[] };
       decisions.services.push({ ...decisions.services[0]!, name: 'other', baseUrl: 'https://decisions.test/other' });
     }, /decisions service "other" is asked as role "decisions" at decisions\.test\/other\/v1\/systemone, and that role asks another service at decisions\.test\/v1\/systemone/],
+    // 27.4: a filter that names what none of the hook's points has, probes that cannot be told apart, a budget of nothing.
+    ['a stop filter before a tool call', (c) => (((c['hooks'] as Editable[])[0]!['filter'] as Editable)['stops'] = { kind: 'Only', values: ['Blocked'] }), /filter\.stops names kinds of stop, and only BeforeStop has a stop; not BeforeToolCall/],
+    ['the opening message before a tool call', (c) => (((c['hooks'] as Editable[])[0]!['filter'] as Editable)['prompts'] = 'First'), /filter\.prompts is "First".*not BeforeToolCall/],
+    ['two probes of one name', (c) => {
+      const probe = { name: 'again', question: { instructions: 'Q?', yes: 'Y.', no: 'N.' }, thresholds: { yesAtLeast: 0.9, noAtMost: 0.1 } };
+      (c['hooks'] as Editable[])[0]!['probes'] = [probe, probe];
+    }, /probe "again" is named twice/],
+    ['a probe named as its hook', (c) => ((c['hooks'] as Editable[])[0]!['probes'] = [{ name: 'destructive-command', question: { instructions: 'Q?', yes: 'Y.', no: 'N.' }, thresholds: { yesAtLeast: 0.9, noAtMost: 0.1 } }]), /has the hook's name/],
+    ['a probe with overlapping thresholds', (c) => ((c['hooks'] as Editable[])[0]!['probes'] = [{ name: 'p', question: { instructions: 'Q?', yes: 'Y.', no: 'N.' }, thresholds: { yesAtLeast: 0.4, noAtMost: 0.6 } }]), /probe "p": thresholds: noAtMost/],
+    ['a budget of nothing', (c) => ((c['hooks'] as Editable[])[0]!['budget'] = { kind: 'PerUserTurn', acts: 0 }), /budget\.acts must be at least 1/],
     ['the judge asks a service the configuration does not have', (c) => {
       const judge = c['acceptanceJudge'] as Editable;
       judge['decideFirst'] = { kind: 'On', service: 'elsewhere', passAtLeast: 0.9, failAtMost: 0.1, mode: { kind: 'Shadow' } };

@@ -340,6 +340,8 @@ export function describeInvocation(invocation: ToolInvocation): Described {
       return described(invocation.method, `https://${invocation.url.host}${invocation.url.path}${invocation.url.query === '' ? '' : `?${invocation.url.query}`}`, plain(invocation.body.kind === 'Body' ? payloadText(invocation.body.payload) : ''));
     case 'Todo':
       return described('Plan', plural(invocation.items.length, 'item'), { kind: 'Todo', items: invocation.items });
+    case 'Blocked':
+      return described('Blocked', '', plain(invocation.reason));
     case 'Plan':
       return described(
         'Plan',
@@ -374,6 +376,8 @@ function describeStop(reason: StopReason): string {
   switch (reason.kind) {
     case 'Completed':
       return 'Done';
+    case 'Blocked':
+      return `Blocked: ${reason.detail}`;
     case 'UserStopped':
       return 'Stopped';
     case 'Cancelled':

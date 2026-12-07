@@ -42,8 +42,8 @@ const descriptors = hostToolRegistry().descriptors;
 test('26.4: a hooks file in the other harness\'s form is read into command hooks, with its tool names and matchers turned into this harness\'s', () => {
   const parsed = hooksFromFile(FIXTURE);
   assert.ok(parsed.ok, parsed.ok ? '' : parsed.error.join('\n'));
-  const only = (...values: string[]) => ({ tools: { kind: 'Only', values }, roles: ANY, hosts: ANY });
-  const every = { tools: ANY, roles: ANY, hosts: ANY };
+  const only = (...values: string[]) => ({ tools: { kind: 'Only', values }, roles: ANY, hosts: ANY, stops: ANY, paths: ANY, prompts: 'All' });
+  const every = { tools: ANY, roles: ANY, hosts: ANY, stops: ANY, paths: ANY, prompts: 'All' };
   assert.deepEqual(
     parsed.value.map((hook) => ({ name: hook.name, points: hook.points, filter: hook.filter, timeout: hook.timeout })),
     [

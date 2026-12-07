@@ -49,7 +49,7 @@ export function edgeHookGate(options: EdgeHookOptions): EgressGate {
     // Every call the edge makes is a model call it numbered itself.
     if (request.caller.kind === 'Sandbox') throw new Error('egress serve makes no request for a sandbox');
     const call: EffectId = request.caller.effect;
-    const subject: HookSubject = { role: request.role, tool: { kind: 'NoTool' }, host: { kind: 'Host', name: request.url.host } };
+    const subject: HookSubject = { role: request.role, tool: { kind: 'NoTool' }, host: { kind: 'Host', name: request.url.host }, stop: { kind: 'NoStop' }, written: [], firstPrompt: false };
     const about = { agent: EDGE_AGENT, role: request.role, method: request.method, host: request.url.host, path: request.url.path };
     const view = options.observe(call);
     /** A hook's span: it began at `startMs`; a hook that did not pass is an error. */

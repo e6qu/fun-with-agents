@@ -6,7 +6,7 @@ import type { Millis } from '../base/brand.ts';
 import type { AcceptanceCheck, Brief, Goal } from '../delegation/brief.ts';
 import type { Actor, Decision } from './actor.ts';
 import { allSlots, applyEvent, execSlot, findSlot, initialState, mailOpensTurn, seqOf, slotGateJudgement, topSlots } from './agent-apply.ts';
-import { boundBeforeModelCall, boundOnPolls, boundOnStopDenials, boundOnToolCalls, remaining } from '../control/bounds.ts';
+import { boundBeforeModelCall, boundOnPolls, boundOnStopDenials, boundOnToolCalls, boundOnToolDenials, remaining } from '../control/bounds.ts';
 import type { BoundHit } from '../control/bounds.ts';
 import { utf8Decode } from '../base/bytes.ts';
 import { assistantText } from './context.ts';
@@ -16,14 +16,14 @@ import { judgeStep, stopsForLackOfAnswer } from '../control/decisions.ts';
 import { effectiveHooks, sameDecisionSettings } from '../control/decision-settings.ts';
 import type { JudgeStep } from '../control/decisions.ts';
 import { hooksAt, judgeHookAnswer, pointCanDeny } from '../control/hooks.ts';
-import type { HookAnswer, HookDefinition, HookEvent, HookJudgement, HookPoint, HookRef, HookSubject } from '../control/hooks.ts';
+import type { HookAnswer, HookDefinition, HookEvent, HookJudgement, HookPoint, HookRef, HookSubject, StopKind } from '../control/hooks.ts';
 import { judgeLoops } from '../control/loops.ts';
 import type { AgentParameters, BoundName, LoopPattern } from '../domain/params.ts';
 import { memoryIndexPath, planFilePath } from '../domain/params.ts';
 import { hashText, jsonPayload, payloadHash, payloadSize, textPayload } from '../base/payload.ts';
 import type { Payload } from '../base/payload.ts';
 import { childParameters, findRole, turnSnapshotDue } from '../domain/params.ts';
-import { authorize, invocationAccess, mayWrite, programAccess } from '../control/policy.ts';
+import { authorize, invocationAccess, mayWrite, pathsOf, programAccess } from '../control/policy.ts';
 import { protectedZones } from '../control/protected-zones.ts';
 import { scopeAllows } from '../domain/project.ts';
 import { describeDenial } from '../control/policy-types.ts';
@@ -130,11 +130,14 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     fail(tx, { kind: 'UnexpectedMessage', message: message.kind, phase: tx.state.phase.kind, detail });
   }
 
-  function subject(invocation: ToolInvocation | undefined): HookSubject {
+  function subject(invocation: ToolInvocation | undefined, about: { readonly stop?: StopKind; readonly firstPrompt?: boolean } = {}): HookSubject {
     return {
       role: role.name,
       tool: invocation === undefined ? { kind: 'NoTool' } : { kind: 'Tool', name: invocation.tool },
       host: invocation !== undefined && invocation.kind === 'Fetch' ? { kind: 'Host', name: invocation.url.host } : { kind: 'NoHost' },
+      stop: about.stop === undefined ? { kind: 'NoStop' } : { kind: 'Stop', reason: about.stop },
+      written: invocation !== undefined && invocation.kind === 'File' ? pathsOf(invocation.op).filter((use) => use.access === 'Write').map((use) => use.path) : [],
+      firstPrompt: about.firstPrompt ?? false,
     };
   }
 
@@ -181,7 +184,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   /** Starts the hooks of `point` beside the main line (26.4). */
   function startAside(tx: Tx, point: HookPoint, event: HookEvent, then: AsideThen): boolean {
-    return startGate(tx, hooksAt(hooksOf(tx.state), point, subject(undefined)), { kind: 'Aside', then }, () => event);
+    // The message that opens the session is the one a reach check before the task is set is asked about (27.4).
+    const firstPrompt = event.point === 'UserPromptSubmit' && tx.state.counters.userTurns === 0;
+    return startGate(tx, hooksAt(hooksOf(tx.state), point, subject(undefined, { firstPrompt })), { kind: 'Aside', then }, () => event);
   }
 
   /** Re-targets a gate's hook event at the next hook's point, keeping its data. */
@@ -274,18 +279,30 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   /** Completion: the acceptance checks run first, if there are any (MA12, 30.4); then the stopping hooks may deny it (H6). */
   function finishTurn(tx: Tx): void {
     if (beginChecks(tx)) return;
-    gateStop(tx, []);
+    gateStop(tx, { kind: 'Completed' }, []);
   }
 
-  /** The turn would end as completed: the stopping hooks may deny it (H6); otherwise it ends. */
-  function gateStop(tx: Tx, passed: readonly string[]): void {
-    const reason: StopReason = { kind: 'Completed' };
-    const chain = hooksAt(hooksOf(tx.state), 'BeforeStop', subject(undefined));
+  /**
+   * The reason of the first `blocked` call of the round just done, if one
+   * succeeded. A blocked end claims nothing is finished, so no acceptance
+   * check runs for it; the stopping hooks still may deny it.
+   */
+  function blockedThisRound(state: AgentState): Option<string> {
+    if (state.phase.kind !== 'AwaitingTools') return none;
+    for (const slot of state.phase.slots) {
+      if (slot.invocation.kind === 'Blocked' && slot.stage.kind === 'Done' && slot.stage.outcome.kind === 'Succeeded') return some(slot.invocation.reason);
+    }
+    return none;
+  }
+
+  /** The turn would end as completed or blocked: the stopping hooks may deny it (H6); otherwise it ends. */
+  function gateStop(tx: Tx, reason: Extract<StopReason, { kind: 'Completed' | 'Blocked' }>, passed: readonly string[]): void {
+    const chain = hooksAt(hooksOf(tx.state), 'BeforeStop', subject(undefined, { stop: reason.kind }));
     const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'Stop', reason } }, () => ({
       point: 'BeforeStop',
       agent: self,
       role: role.name,
-      reason: 'Completed',
+      reason: reason.kind,
       filesChanged: tx.state.counters.filesChangedThisUserTurn,
       acceptance: passed.map((name) => ({ name, passed: true })),
     }));
@@ -423,6 +440,12 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   /** The main line is free and a turn is open: check, then ask the model again (8.4 step 3). */
   function nextRound(tx: Tx, options: { readonly compaction: 'Check' | 'Skip' }): void {
+    // The agent said it is blocked: the task ends, unless input it has not seen came in meanwhile (A2).
+    const blocked = blockedThisRound(tx.state);
+    if (blocked.kind === 'Some' && tx.state.unseen.kind === 'None') {
+      gateStop(tx, { kind: 'Blocked', detail: blocked.value }, []);
+      return;
+    }
     const bound = boundBeforeModelCall(parameters, tx.state.counters, tx.at);
     if (bound.kind === 'Some') {
       hitBound(tx, bound.value);
@@ -431,6 +454,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     const polled = boundOnPolls(parameters, tx.state.loop.polls);
     if (polled.kind === 'Some') {
       hitBound(tx, polled.value);
+      return;
+    }
+    const denials = boundOnToolDenials(parameters, tx.state.counters);
+    if (denials.kind === 'Some') {
+      hitBound(tx, denials.value);
       return;
     }
     const verdict = judgeLoops(tx.state.loop, parameters.loops);
@@ -668,6 +696,12 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'Invalid':
         completeSlot(tx, slot, textPayload(`invalid tool call "${invocation.tool}": ${invocation.problem}`), false, [], 0);
         return;
+      case 'Blocked': {
+        // The turn ends once this round's calls are done (`nextRound`); the stopping hooks may send the agent back first.
+        emit(tx, { kind: 'tool_call', effect: effectId(seq, 'blocked'), ref: slot.ref, invocation });
+        completeSlot(tx, slot, textPayload('Recorded. The task ends as blocked once the other calls of this round are done, unless a stopping check sends you back.'), true, [], 0);
+        return;
+      }
       case 'Todo': {
         emit(tx, { kind: 'tool_call', effect: effectId(seq, 'todo'), ref: slot.ref, invocation });
         completeSlot(tx, slot, textPayload(`todo list updated: ${invocation.items.length} items`), true, [], 0);
@@ -1290,7 +1324,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       return;
     }
     if (parameters.task.kind === 'Root') {
-      gateStop(tx, passed);
+      gateStop(tx, { kind: 'Completed' }, passed);
       return;
     }
     // MA13: an economy-tier result that no executable check passed stays unverified, whatever a judge said of it.
@@ -1657,8 +1691,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
           issueSummaryCall(tx, { kind: 'NoSwitch' });
           return;
         case 'Stop':
-          // Completion with input the model has not seen is not completion: the turn goes on (A2).
-          if (then.reason.kind === 'Completed' && tx.state.unseen.kind === 'Since') return;
+          // Completion, or a blocked end, with input the model has not seen is not the end: the turn goes on (A2).
+          if ((then.reason.kind === 'Completed' || then.reason.kind === 'Blocked') && tx.state.unseen.kind === 'Since') return;
           halt(tx, then.reason);
           return;
       }
@@ -1816,6 +1850,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     if (parameters.task.kind === 'Delegated') return false;
     switch (state.phase.reason.kind) {
       case 'Completed':
+      // The user may unblock it with the next message.
+      case 'Blocked':
       case 'UserStopped':
       case 'LoopDetected':
       case 'Failed':
@@ -1961,12 +1997,16 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   function recordDecision(tx: Tx, message: Extract<AgentMessage, { kind: 'HookVerdict' | 'JudgeResult' }>): void {
     // E8: what was sent through the egress proxy to get the answer, the decision's request and the judge's alike.
     for (const record of message.egress) emit(tx, { kind: 'egress_request', record });
-    if (message.decision.kind !== 'Asked') return;
-    const record = message.decision.record;
-    emit(tx, { kind: 'decision', effect: message.effect, record });
-    if (record.outcome.kind === 'Unavailable') {
-      const then = stopsForLackOfAnswer(record.mode, record.outcome) ? 'Stopped' : 'WentOn';
-      fail(tx, { kind: 'DecisionFailed', effect: message.effect, failure: record.outcome.failure, retried: record.outcome.retried, then });
+    if (message.decision.kind === 'NoDecision') return;
+    // A hook's several questions each have a record (27.4); what followed a failure is what the hook's rule made of them all.
+    const records = message.decision.kind === 'Asked' ? [message.decision.record] : message.decision.records;
+    const combined = message.decision.kind === 'Asked' ? message.decision.record.outcome : message.decision.outcome;
+    for (const record of records) {
+      emit(tx, { kind: 'decision', effect: message.effect, record });
+      if (record.outcome.kind === 'Unavailable') {
+        const then = stopsForLackOfAnswer(record.mode, combined) ? 'Stopped' : 'WentOn';
+        fail(tx, { kind: 'DecisionFailed', effect: message.effect, failure: record.outcome.failure, retried: record.outcome.retried, then });
+      }
     }
   }
 
@@ -2228,6 +2268,7 @@ function isPerTurnBound(bound: BoundName): boolean {
     case 'ToolCallsPerModelTurn':
     case 'WallTimePerUserTurn':
     case 'StopDenialsPerUserTurn':
+    case 'ToolDenialsPerUserTurn':
     case 'Polls':
     case 'HostCallsPerRun':
       return true;

@@ -57,7 +57,8 @@ function oneLine(value: string, limit: number): string {
 }
 
 function describeDecision(record: DecisionRecord): string {
-  const what = record.use.kind === 'Hook' ? `hook ${record.use.hook} at ${record.use.point}` : `judged check "${record.use.check}"`;
+  const use = record.use;
+  const what = use.kind === 'Hook' ? `hook ${use.hook}${use.probe.kind === 'Some' ? `, question "${use.probe.value}",` : ''} at ${use.point}${record.budget === 'Spent' ? ' (budget spent: shadow)' : ''}` : `judged check "${use.check}"`;
   const outcome = record.outcome;
   const came =
     outcome.kind === 'Decided'
@@ -80,6 +81,7 @@ export function describeStop(reason: StopReason): string {
       return `LoopDetected (${reason.pattern})`;
     case 'HookFailed':
       return `HookFailed (${reason.hook})`;
+    case 'Blocked':
     case 'Failed':
     case 'CoreFault':
     case 'RecoveryFailed':

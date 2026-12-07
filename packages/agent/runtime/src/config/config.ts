@@ -4,7 +4,7 @@
 // part of it and are out of the agent's reach: nothing in the core's closed
 // sets of messages, effects or tools carries a change to them (L3).
 
-import { Count, IMAGE_MEDIA_TYPES, WorkspacePath, err, instructionFilePaths, isInstructionFileName, none, ok, patternProblem, some } from '@fwa/core';
+import { Count, IMAGE_MEDIA_TYPES, WorkspacePath, err, hookFilterProblems, instructionFilePaths, isInstructionFileName, none, ok, patternProblem, some } from '@fwa/core';
 import type {
   InstructionFiles,
   PromptTemplates,
@@ -581,6 +581,7 @@ const runBounds: Codec<RunBounds> = fields<RunBounds>({
   spawnsPerAgent: wire.count,
   spawnDepth: wire.count,
   stopDenialsPerUserTurn: wire.count,
+  toolDenialsPerUserTurn: wire.count,
 });
 
 const threshold: Codec<LoopThreshold> = fields<LoopThreshold>({ warn: wire.count, stop: wire.count });
@@ -1082,6 +1083,8 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
     if (hookNames.has(hook.name)) problems.push(`hook "${hook.name}" is defined twice`);
     hookNames.add(hook.name);
     if (hook.kind === 'Command') problems.push(...checkCommandHook(hook));
+    // A decision hook's filter is checked with the rest of it, as a hook the user writes is (27.7).
+    if (hook.kind !== 'Decision') for (const problem of hookFilterProblems(hook.points, hook.filter)) problems.push(`hook "${hook.name}": ${problem}`);
   }
   for (const [name, limits] of [
     ['identicalCall', config.loops.identicalCall],

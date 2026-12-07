@@ -63,6 +63,8 @@ export function stopExchange(task: Task, events: readonly AgentEvent[]): Extract
       const text = assistantText(event.message);
       if (text !== '') answer = text;
     }
+    // A blocked end's answer is its reason: what blocks the task, what was seen and what was tried.
+    if (event.kind === 'tool_call' && event.invocation.kind === 'Blocked') answer = `blocked: ${event.invocation.reason}`;
   }
   return { kind: 'Stop', request, answer };
 }
@@ -114,6 +116,8 @@ export function describeInvocation(invocation: ToolInvocation): string {
       const line = `${invocation.method} https://${invocation.url.host}${invocation.url.path}${query}`;
       return invocation.body.kind === 'Body' ? `${line}\n${shown(invocation.body.payload)}` : line;
     }
+    case 'Blocked':
+      return `end the task as blocked: ${invocation.reason}`;
     case 'Todo':
       return invocation.items.map((item) => `- [${item.status}] ${item.text}`).join('\n');
     case 'Spawn':

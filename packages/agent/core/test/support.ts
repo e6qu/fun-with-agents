@@ -1,6 +1,7 @@
 // Builders for core tests. No host, no mocks: values in, values out (design 13).
 
 import {
+  ANY_FILTER,
   CONFIGURED_DECISIONS,
   ActorId,
   CallId,
@@ -78,6 +79,7 @@ export const TOOLS: readonly ToolDescriptor[] = [
   descriptor('edit_file'),
   descriptor('run_code'),
   descriptor('todo'),
+  descriptor('blocked', 'ReadOnly'),
   descriptor('lookup', 'ReadOnly'),
   descriptor('forbidden'),
 ];
@@ -87,7 +89,7 @@ export function leadRole(overrides: Partial<RoleDefinition> = {}): RoleDefinitio
     name: roleName('lead'),
     tier: 'lead',
     instructions: 'Be useful.',
-    tools: ['read_file', 'write_file', 'edit_file', 'run_code', 'todo', 'lookup'].map(tool),
+    tools: ['read_file', 'write_file', 'edit_file', 'run_code', 'todo', 'blocked', 'lookup'].map(tool),
     paths: [
       { prefix: path('/workspace'), access: 'ReadWrite' },
       { prefix: path('/self'), access: 'ReadWrite' },
@@ -136,6 +138,7 @@ export function parameters(overrides: Partial<AgentParameters> = {}): AgentParam
       spawnsPerAgent: count(8),
       spawnDepth: count(3),
       stopDenialsPerUserTurn: count(2),
+      toolDenialsPerUserTurn: count(5),
     },
     loops: {
       window: count(20),
@@ -178,7 +181,7 @@ export function hookAt(name: string, ...points: HookPoint[]): HookDefinition {
     name: hook(name),
     kind: 'Program',
     points: [first, ...rest],
-    filter: { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } },
+    filter: ANY_FILTER,
   };
 }
 
@@ -293,6 +296,10 @@ export function write(file: string, content: string): ToolInvocation {
     tool: tool('write_file'),
     op: { kind: 'Write', path: path(file), content: textPayload(content), mode: 'CreateOrOverwrite' },
   };
+}
+
+export function blocked(reason: string): ToolInvocation {
+  return { kind: 'Blocked', tool: tool('blocked'), reason };
 }
 
 export function lookup(query: string): ToolInvocation {

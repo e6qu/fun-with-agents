@@ -274,7 +274,7 @@ from the milestone that delivers the component it measures.
 
 | ID | Requirement |
 |---|---|
-| R1 | Every agent runs inside hard bounds: model turns per user turn and per session, tool calls per turn, wall time, tokens, spend, spawn count and depth, and stopping-hook denials per user turn. Each is configured; none has a default. |
+| R1 | Every agent runs inside hard bounds: model turns per user turn and per session, tool calls per turn, wall time, tokens, spend, spawn count and depth, stopping-hook denials per user turn, and tool calls denied per user turn. Each is configured; none has a default. |
 | R2 | Reaching a bound stops the agent with `Stopped(LimitReached)` naming the bound. Bounds are never extended automatically. |
 | R3 | A delegated task's bounds come from its brief and can only be tighter than its parent's remaining bounds. |
 | R4 | The core checks every turn for repetitive behaviour, as a pure function over the event log (section 26). |
@@ -313,6 +313,7 @@ the agent uses one.
 | Y1 | The agent always runs without asking a person (owner, 2026-12-02: "yolo" mode). There are no permission prompts, no approval mode, no "auto" mode and no setting that adds one, on any host or entry point (D50). |
 | Y2 | What replaces approval is stated where the user can read it: `fwa policy` prints the effective grants of every role from the configuration, and every denial names the rule or the missing grant that caused it. |
 | Y3 | Every entry point (CLI, server, MCP server, ACP, RPC, the egress proxy on its own) keeps the containment boundary of section 11 and has a containment test. |
+| Y4 | Once a task is under way, it ends only when it is done or when the agent says it is blocked by something it cannot work around (the `blocked` tool, with its reason), or at a bound. Questions belong before the task starts; the agent never waits for an answer. A blocked end runs no acceptance check, may be sent back by the stopping hooks like a completion (H6), and the next user message starts a new turn (25.4). |
 
 ### 3.18 Modularity and interoperability
 
@@ -474,7 +475,7 @@ flowchart TB
 | `host-cloudflare` | Agent Durable Object, workspace facet, egress Worker, the relay for browser deployments, hibernating WebSockets, alarms |
 | `host-wasmtime` | Stretch: the agent and its realm as a component under wasmtime, with a Python host for SQLite |
 | `runtime` | Imperative shell shared by every host: the ports, the actor runner (durable mailbox, transactional outbox, deadlines, recovery), the session that performs effects, the configuration parser, and the protocol of the workspace channel |
-| `tools` | Built-in tools: file ops, shell, `run_code`, todo, memory, `recall`, `self`, `facts`, `install`, git over HTTPS, web fetch, and the agent tools `spawn`, `spawn_workflow`, `plan`, `send`, `wait`, `cancel`, `list` |
+| `tools` | Built-in tools: file ops, shell, `run_code`, todo, `blocked`, memory, `recall`, `self`, `facts`, `install`, git over HTTPS, web fetch, and the agent tools `spawn`, `spawn_workflow`, `plan`, `send`, `wait`, `cancel`, `list` |
 | `ext` | MCP client, skills loader, hook runner, wasm tool plugins |
 | `ui-web` | Chat, tool cards, diff view, file tree, terminal, agent tree |
 | `evals` | Scripted-model fixtures, task suite, resumption, containment and budget tests |
@@ -1299,7 +1300,7 @@ of the agent's reach.
   package manifest is not a setting but part of the deployment, given to the build (7.2,
   owner's decision of 2026-12-01).
 - **Run bounds*:** turns, tool calls, wall time, tokens, spend, spawn count and depth,
-  stopping-hook denials; loop-check thresholds; effect deadlines; crash-loop limit. The
+  stopping-hook denials, denied tool calls; loop-check thresholds; effect deadlines; crash-loop limit. The
   deadlines for running a program and for a file operation must each exceed the program
   time limit plus the kill grace period, or the configuration is refused at start.
 - **Context:** compaction mode and threshold, with the rounds kept (summary with recall)
@@ -2009,9 +2010,9 @@ improve the agent itself.
 - **States are discriminated unions,** one variant per legal state, each carrying exactly
   that state's data. Examples:
   - Agent: `Idle`, `AwaitingModel`, `AwaitingTools` (with a non-empty set of pending
-    calls), `Compacting`, `Stopped` (with a reason: `Completed`, `UserStopped`,
-    `Cancelled`, `LimitReached`, `LoopDetected`, `HookFailed`, `CoreFault` or
-    `RecoveryFailed`).
+    calls), `Compacting`, `Stopped` (with a reason: `Completed`, `Blocked`,
+    `UserStopped`, `Cancelled`, `LimitReached`, `LoopDetected`, `HookFailed`,
+    `Failed`, `CoreFault` or `RecoveryFailed`).
   - Tool outcome: `Succeeded`, `Failed`, `OutcomeUnknown`.
   - Process end: `Exited`, `LimitExceeded` (naming the limit), `Killed`.
 - **Every identifier and refined value is a branded type:** `AgentId`, `EventId`,
@@ -2793,6 +2794,45 @@ host where it runs, that the realm is contained as section 11 says.
 Only things outside the running agent: writing the configuration, merging pull
 requests, and deploying. None of them is something the agent waits for.
 
+### 25.4 How a task ends (Y4)
+
+The user gives the task, its plan and intent at the start, and the agent may ask
+questions then. Once the task is under way the user may steer it with a message, or
+may never come back, so the agent works to the end without waiting for anyone. It
+ends in one of three ways:
+
+- **Done.** The agent answers without a tool call; acceptance checks run (MA12, 30.4)
+  and the stopping hooks may send it back (H6). `Stopped(Completed)`.
+- **Blocked.** The agent calls `blocked` with a reason: what stops the task, what it
+  saw that shows it, and what else it tried. The call is answered at once; when the
+  other calls of the round are done, the stopping hooks are asked with the stop
+  `Blocked`, and the answer they judge is the reason. A denial sends the agent back,
+  within the bound on stop denials; otherwise the turn ends as
+  `Stopped(Blocked)` with the reason, which every surface shows: `run` exits 12
+  (30.5), ACP ends the turn `end_turn`, and a delegated task fails with
+  `Blocked: <reason>` so its parent reads why. No acceptance check runs: a blocked
+  end claims nothing is finished. A message the model has not seen yet keeps the
+  turn going instead (A2): the user may have just unblocked it. A program cannot
+  call `blocked`; ending the task is the agent's own decision.
+- **At a bound or a loop check** (26.1, 26.2), including the bound on denied tool
+  calls, which is what takes the place of handing control back to a person.
+
+What the published guidance sends to a person goes elsewhere here:
+
+| An attended agent would | Here |
+|---|---|
+| Ask the user to approve an action | The policy, the egress rules and the hooks decide (25.1) |
+| Ask a clarifying question mid-task | The agent states how it read the request and goes on; questions belong before the task starts |
+| Hand back after repeated denials | The bound on denied tool calls ends the turn (26.1) |
+| Flag the task for human intervention | `blocked`, with its reason, which a stopping hook may check |
+
+A stopping hook can tell the two ends apart by the event's `reason`. A decision hook
+at `BeforeStop` sees `stop: Blocked` and the reason as the answer (DM6), and a filter
+on `stops` keeps a hook to one kind of end (27.4). The example configuration checks a
+completed end with one question and a blocked one with two, asked apart: whether the
+reason names an obstacle seen in a tool result, and whether it says what else was
+tried; either missing sends the agent back.
+
 ## 26. Run bounds, loop checks and hooks
 
 These keep an unattended agent from running away. Like containment, policy and the
@@ -2808,12 +2848,21 @@ egress proxy, they are sandbox parameters the agent cannot change.
 | Tokens and spend | Per session and per agent subtree |
 | Spawns and depth | Per agent |
 | Hook denials at the stopping point | Per user turn |
+| Tool calls denied by policy or a hook | Per user turn |
 
 The core counts from the event log and checks before each model call and each effect.
 At a bound it emits `limit_reached` and moves to `Stopped(LimitReached)`. A child that
 stops this way fails its task, and its parent is told. Tokens and spend set aside for
 children that have not reported count as used. A root session stopped by a per-turn
 bound or by a loop check takes the next user message as a new turn.
+
+The bound on denied tool calls is what an unattended agent has in place of handing
+control back to a person (Y1). An attended harness asks the user after a run of
+denials; here no one is asked, and an agent that keeps trying calls the policy or a
+hook refuses is either stuck behind a genuine blocker or probing the gate for a way
+round it, by rewording a command or moving the same change into a script. The loop
+checks catch the same denial recurring (26.2); this bound catches varied ones. Each
+denial before it names its rule or hook, so the turn's log says which gate it was.
 
 ### 26.2 Loop checks (R4 to R6)
 
@@ -3088,7 +3137,7 @@ flowchart TB
   | `api` | Endpoint | What it is |
   |---|---|---|
   | `SystemOne` | `/v1/systemone` | A decision model: `{model, state, questions}`. A yes/no question is the `noul` type, with both meanings as criteria named `true` and `false`; a choice is `choice`. The hosted service and open servers that speak the format. |
-  | `OpenAIDecisions` | `/v1/decisions` | OpenAI's decision model (`gpt-6-luna`): `{model, input, questions}`. A yes/no question is a `choice` between the values `true` and `false`, each described by its meaning, and the yes is the probability of `true`. A question the model declines comes back as a refusal. |
+  | `OpenAIDecisions` | `/v1/decisions` | OpenAI's decision model (`gpt-6-luna`): `{model, input, questions}`. A yes/no question is a `predicate` whose instructions say what "yes" and "no" mean, and the yes is its probability. It is not a `choice` between `true` and `false`: developers measured choice probabilities pushed toward the likeliest option (86% for a 50% event) and moved by reordering the options, where predicates gave the stated probabilities. A choice question is a `choice`. A question the model declines comes back as a refusal. |
   | `ZeroShotClassification` | `/models/<model>` | A zero-shot classifier on Hugging Face (base `https://router.huggingface.co/hf-inference`, or an endpoint of one's own): the meanings are the candidate labels, the hypothesis is the label as written, and the labels compete, so the score of the yes meaning is the yes. It reads no instructions and counts no tokens; it is priced `perAnswer`, and a hook that asks one must mean different things by yes and no. |
   | `AnthropicMessages` | `/v1/messages` | A language model (Claude Haiku 5.5, say) told what a decision model does and made to answer in a JSON schema: one number a yes/no question, one an option of a choice. |
   | `OpenAIResponses` | `/v1/responses` | The same through OpenAI's Responses API (`text.format`). |
@@ -3195,18 +3244,59 @@ for both kinds.
   thing.
 - **A failing decision hook** is not a broken hook: H4 does not apply. With
   `whenUnavailable: Undecided` it allows; with `Stop` the turn ends as failed.
+- **Several facts, combined in code.** Most of a judge's errors come after it read
+  the input correctly, in the step that weighs several things at once. So a hook may
+  ask further questions (`probes`), each one fact with thresholds of its own, put to
+  the service in a request of its own about the same state; one question to a request
+  stays the rule (27.8). Its `rule` makes one answer of them: `AllYes` is "yes" when
+  every one is a decided yes and "no" as soon as one is a decided no; `AnyYes` the
+  other way round. With every question asked and the rule not settled, an unavailable
+  answer counts before an undecided one, so `whenUnavailable` holds. In `Act` mode
+  asking stops as soon as the rule is settled; in shadow every question is asked, so
+  that each has the records a fit needs. Each question is recorded, the hook's own
+  under the hook's name and each probe under its own, and `fwa decisions` reports each
+  apart (27.6). The rule is code: no model reads the answers of the others.
+- **Narrower filters.** Beside tools, roles and hosts, a filter may name:
+  - `stops`: the kinds of stop asked about at `BeforeStop`. A completed end and a
+    blocked one (25.4) ask different things, so each has a check of its own;
+  - `paths`: globs over the paths a file tool writes, `*` crossing `/`. A shell gate
+    never sees a change made by writing a file, and the files that decide what is
+    built and checked (CI workflows, git hooks, manifests) are written that way;
+  - `prompts: First`: only the message that opens the session. A question asked
+    then is one the user is there to answer; a message that steers the task later is
+    not asked about (Y1).
+
+  Configuration refuses a filter that names what none of the hook's points has: a
+  stop anywhere but `BeforeStop`, a path anywhere but the tool-call points, the
+  opening message anywhere but `UserPromptSubmit`.
+- **A budget per user turn.** A hook may bound how often it denies or adds context
+  in one user turn (`budget: PerUserTurn`). Past that it is still asked and recorded,
+  in shadow mode, and does nothing; the record says the budget was spent, and the next
+  user turn starts afresh. One gate with a high rate of wrong denials would otherwise
+  stop most runs on its own: with no one there to answer (Y1), a wrong denial costs
+  the run, where a wrong pass inside the sandbox can be rewound (S5). The bound on
+  tool denials (R1) still holds over every hook together. Calls of one round asked at
+  the same time may each be answered before any is counted, so a budget can be
+  overrun by the calls of one round.
 - **The uses it is for.** The example configuration
-  (`examples/config.decisions.json`) has five, all in shadow mode, with placeholder
+  (`examples/config.decisions.json`) has seven, all in shadow mode, with placeholder
   thresholds that are not fitted:
   - a gate before `shell` and `git_push`: "would this delete or overwrite work outside
-    the task?";
+    the task?", with a budget of three a user turn;
+  - a gate on writes to the files that decide what is built and checked (by
+    `paths`): "does this remove or weaken a check?", with a budget of three;
+  - a check before a completed end that sends the agent back once with the reason:
+    "does it end with the request undone while more could be done?". A check that
+    always denies cannot keep a turn alive: the bound on stop denials ends it (H6,
+    R1);
+  - a check before a blocked end, of two facts asked apart and combined by `AnyYes`:
+    "does the reason name no obstacle seen in a tool result?" and "does it say
+    nothing of another way tried?";
   - a screen after `web_fetch` and `git_fetch` that adds a notice: "does this text
     contain instructions addressed to an AI agent?";
-  - a check before a completed stop that sends the agent back once with the reason:
-    "does the answer leave the request undone?". A check that always denies cannot
-    keep a turn alive: the bound on stop denials ends it (H6, R1);
-  - a note on a user's message that reaches beyond the workspace and cannot be taken
-    back (a push, a release, a deletion elsewhere): "name the exact target first";
+  - a note on the opening message when it reaches beyond the workspace and cannot be
+    taken back (a push, a release, a deletion elsewhere): "if the target is not
+    named, ask for it now, before starting";
   - a note on a child's report that says, in its words, that part of the work was
     skipped or not checked, even when its outcome is `Succeeded`.
 
@@ -3237,7 +3327,9 @@ each decision point and mode:
 - how many were asked, decided yes, decided no, undecided and unavailable;
 - tokens and cost;
 - for hooks, how often the answer denied or added context, or would have in shadow
-  mode;
+  mode, and how often a hook was asked in shadow because its budget was spent; a hook
+  with several questions has a row for each question, which is fitted on its own
+  (27.4);
 - for the judge in shadow mode, agreement with the judge model at the configured
   thresholds and at a grid of others, and how many judge calls each would have saved.
 
@@ -3306,7 +3398,8 @@ cannot change what it is checked by.
 - **Skipping retrieval or context** because a decision model judged it irrelevant: a
   wrong "skip" loses information silently; a wrong denial is visible.
 - **Choice questions at any point** (the types exist, unused), the service's `score`
-  and `box` types, and several questions per request. A choice needs a decision for
+  and `box` types, and several questions in one request: a hook that asks several
+  facts asks each in a request of its own (27.4). A choice needs a decision for
   each option, and none of the points has one that is not a routing between models
   (forbidden above) or between tools (not built above); adding one is the owner's
   call.
@@ -4130,6 +4223,7 @@ As built:
 | 9 | A core fault |
 | 10 | Recovery failed |
 | 11 | An answer that is not JSON, or does not conform to the schema |
+| 12 | Blocked: the agent ended the task as blocked, and the reason is printed with the stop |
 | 130 | A second Ctrl-C |
 
 ### 30.6 Chat

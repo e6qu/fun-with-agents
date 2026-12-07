@@ -80,6 +80,14 @@ export function boundOnToolCalls(parameters: AgentParameters, calls: number): Op
   return calls > limit ? some({ bound: 'ToolCallsPerModelTurn', limit, value: calls }) : none;
 }
 
+/** More tool calls denied in this user turn than the bound allows: the agent is probing a gate it cannot pass, with no one to ask (R1). */
+export function boundOnToolDenials(parameters: AgentParameters, counters: Counters): Option<BoundHit> {
+  const limit = parameters.bounds.toolDenialsPerUserTurn;
+  return counters.toolDenialsThisUserTurn > limit
+    ? some({ bound: 'ToolDenialsPerUserTurn', limit, value: counters.toolDenialsThisUserTurn })
+    : none;
+}
+
 export function boundOnStopDenials(parameters: AgentParameters, counters: Counters): Option<BoundHit> {
   const limit = parameters.bounds.stopDenialsPerUserTurn;
   return counters.stopDenialsThisUserTurn > limit

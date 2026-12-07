@@ -16,6 +16,7 @@ export const RUN_EXIT_CODES = {
   Cancelled: 8,
   CoreFault: 9,
   RecoveryFailed: 10,
+  Blocked: 12,
 } as const satisfies Record<StopReason['kind'], number>;
 
 /** The exit code of a run whose final answer does not conform to its --json-schema. */
@@ -107,7 +108,8 @@ what the agent says before it goes to standard error.
 \`run\` exits with ${RUN_EXIT_CODES.Completed} when the turn completed, ${RUN_EXIT_CODES.Failed} when it failed, ${RUN_EXIT_CODES.LimitReached} when a bound
 was reached, ${RUN_EXIT_CODES.LoopDetected} when a loop was detected, ${RUN_EXIT_CODES.HookFailed} when a hook failed, ${RUN_EXIT_CODES.UserStopped} when it was stopped,
 ${RUN_EXIT_CODES.Cancelled} when it was cancelled, ${RUN_EXIT_CODES.CoreFault} when the core faulted, ${RUN_EXIT_CODES.RecoveryFailed} when the session could not be
-recovered, ${NONCONFORMING_ANSWER} when the final answer does not conform to --json-schema,
+recovered, ${RUN_EXIT_CODES.Blocked} when the agent ended it as blocked (the reason is printed with
+the stop), ${NONCONFORMING_ANSWER} when the final answer does not conform to --json-schema,
 1 when the session refused the prompt or the goal or could not be opened, 2 on
 a usage error, and ${INTERRUPTED} when a second Ctrl-C ended it.
 

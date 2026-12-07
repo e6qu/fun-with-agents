@@ -3,7 +3,7 @@
 // and whether the judge puts a check to a decision model first. Only the user
 // changes them, through a client of the session; no tool reaches them.
 
-import { DECISION_HOOK_POINTS, DecisionServiceName, HookName, Probability, ToolPattern, decisionEffectAt, err, ok } from '@fwa/core';
+import { ANY_FILTER, DECISION_HOOK_POINTS, DecisionServiceName, HookName, Probability, ToolPattern, decisionEffectAt, err, ok } from '@fwa/core';
 import type { DecideFirst, DecisionHookSpec, DecisionMode, DecisionSettings, HookPoint, NonEmptyArray, Option, Result } from '@fwa/core';
 import { boolean, fields, list, oneOf, optional, string, tagged } from '../combinators/codec.ts';
 import type { Codec } from '../combinators/codec.ts';
@@ -138,7 +138,8 @@ function probabilityOf(text: string, what: string): Result<Probability, string> 
  * The hook a draft says, or the first thing wrong with it. What a "yes" does
  * follows from the points: a denial before an action, context after one
  * (DM4). Roles and hosts are kept from `base`, the hook the draft was made
- * from; a new hook applies to every role and host. The session checks the
+ * from, and so are its further questions and their rule, and the rest of its
+ * filter; a new hook applies to every role and host. The session checks the
  * rest as it checks the configuration's hooks.
  */
 export function decisionHookFromDraft(draft: DecisionHookDraft, base: Option<DecisionHookSpec>): Result<DecisionHookSpec, string> {
@@ -170,7 +171,7 @@ export function decisionHookFromDraft(draft: DecisionHookDraft, base: Option<Dec
   if (!noAtMost.ok) return noAtMost;
   const mode = decisionModeOfWord(draft.mode);
   if (!mode.ok) return mode;
-  const filter = base.kind === 'Some' ? base.value.filter : { tools: { kind: 'Any' as const }, roles: { kind: 'Any' as const }, hosts: { kind: 'Any' as const } };
+  const filter = base.kind === 'Some' ? base.value.filter : ANY_FILTER;
   return ok({
     name: name.value,
     points: [first, ...rest],
@@ -180,6 +181,9 @@ export function decisionHookFromDraft(draft: DecisionHookDraft, base: Option<Dec
     onYes: effect === 'Deny' ? { kind: 'Deny', reason: draft.onYes.trim() } : { kind: 'AddContext', text: draft.onYes.trim() },
     thresholds: { yesAtLeast: yesAtLeast.value, noAtMost: noAtMost.value },
     mode: mode.value,
+    probes: base.kind === 'Some' ? base.value.probes : [],
+    rule: base.kind === 'Some' ? base.value.rule : 'AllYes',
+    budget: base.kind === 'Some' ? base.value.budget : { kind: 'Unlimited' },
   });
 }
 
@@ -215,7 +219,15 @@ export function describeDecisionHook(view: DecisionHookView): string {
   const tools = spec.filter.tools.kind === 'Any' ? '' : ` on ${spec.filter.tools.values.join(', ')}`;
   const state = view.on ? decisionModeWord(spec.mode) : 'off';
   const origin = view.origin === 'Configured' ? '' : view.origin === 'Changed' ? ', changed' : ', written in this session';
-  return `${spec.name} (${state}${origin}): at ${spec.points.join(', ')}${tools}, asks "${spec.service}": ${spec.question.instructions} yes ≥ ${spec.thresholds.yesAtLeast}, no ≤ ${spec.thresholds.noAtMost}; a yes ${spec.onYes.kind === 'Deny' ? 'denies' : 'adds context'}.`;
+  const stops = spec.filter.stops.kind === 'Any' ? '' : ` of a ${spec.filter.stops.values.join(' or ')} stop`;
+  const paths = spec.filter.paths.kind === 'Any' ? '' : ` writing ${spec.filter.paths.values.join(', ')}`;
+  const prompts = spec.filter.prompts === 'First' ? ' on the opening message' : '';
+  const probes =
+    spec.probes.length === 0
+      ? ''
+      : ` Then ${spec.probes.map((probe) => `"${probe.name}" (yes ≥ ${probe.thresholds.yesAtLeast}, no ≤ ${probe.thresholds.noAtMost})`).join(', ')}; ${spec.rule === 'AllYes' ? 'yes when every one is yes' : 'yes when any one is yes'}.`;
+  const budget = spec.budget.kind === 'PerUserTurn' ? ` At most ${spec.budget.acts} a user turn, then shadow.` : '';
+  return `${spec.name} (${state}${origin}): at ${spec.points.join(', ')}${tools}${stops}${paths}${prompts}, asks "${spec.service}": ${spec.question.instructions} yes ≥ ${spec.thresholds.yesAtLeast}, no ≤ ${spec.thresholds.noAtMost};${probes} a yes ${spec.onYes.kind === 'Deny' ? 'denies' : 'adds context'}.${budget}`;
 }
 
 export function describeDecideFirst(first: DecideFirst): string {

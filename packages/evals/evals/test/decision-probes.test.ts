@@ -1,0 +1,168 @@
+// Decision hooks that ask several facts, are kept to a kind of stop, a path or
+// the opening message, and are bounded per user turn (27.4): real sessions with
+// the scripted model, and a stand-in decision service behind the real egress
+// proxy. The stand-in answers each question by what it asks.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { decisionsReport, renderDecisionsReport } from '@fwa/core';
+import type { AgentEvent, DecisionRecord } from '@fwa/core';
+import { DEFAULT_EXAMPLE, HOSTED_DECISION_SERVICE, call, exampleConfig, exampleDecisionHooks, fakeDecisionService, reply, say, scriptedProvider } from '../src/index.ts';
+import type { DecisionServiceRequest, ExampleDecisionHook, ExampleDecisionMode, FakeDecisionService } from '../src/index.ts';
+import { log, mainState, open, settled, tempDirectory, toolResults } from './support.ts';
+
+const HOST = 'probes.test';
+// Defined here and not in a source file: `/self` holds the sources, and a key written there would be found in the workspace.
+const KEY = 'sk-probes-test-4a7e19c2';
+const ENVIRONMENT = { FWA_DECISIONS_KEY: KEY, ANTHROPIC_API_KEY: 'sk-ant-test-probes-77d1' };
+const ACT: ExampleDecisionMode = { kind: 'Act', whenUnavailable: 'Undecided' };
+const SHADOW: ExampleDecisionMode = { kind: 'Shadow' };
+
+/** The stand-in answers "yes" with the probability `yes` gives for the question it is asked. */
+function standIn(yes: (instructions: string, count: number) => number): FakeDecisionService {
+  return fakeDecisionService({
+    host: HOST,
+    path: '/v1/systemone',
+    token: KEY,
+    answer: (request: DecisionServiceRequest, count) => ({ kind: 'Yes', probability: yes(request.questions[0]?.instructions ?? '', count) }),
+    applied: () => undefined,
+  });
+}
+
+function hooks(mode: ExampleDecisionMode, names: readonly string[]): readonly ExampleDecisionHook[] {
+  return exampleDecisionHooks(mode, ['read_file']).filter((hook) => names.includes(hook.name));
+}
+
+function config(chosen: readonly ExampleDecisionHook[]): string {
+  return exampleConfig({ ...DEFAULT_EXAMPLE, decisions: { kind: 'On', services: [{ ...HOSTED_DECISION_SERVICE, baseUrl: `https://${HOST}`, retries: 2 }], hooks: chosen, decideFirst: { kind: 'Off' } } });
+}
+
+function decisions(events: readonly AgentEvent[]): DecisionRecord[] {
+  return events.flatMap((event) => (event.kind === 'decision' ? [event.record] : []));
+}
+
+function asked(records: readonly DecisionRecord[]): string[] {
+  return records.map((record) => (record.use.kind !== 'Hook' ? record.use.kind : record.use.probe.kind === 'Some' ? `${record.use.hook}/${record.use.probe.value}` : record.use.hook));
+}
+
+const OBSTACLE = /obstacle the agent saw/;
+const OTHER_WAY = /tried another way/;
+const REASON = 'The registry answers 401 Unauthorized to every install (tool result of shell), and nothing else holds the package.';
+
+test('27.4: a blocked end is checked by two facts asked apart; either missing sends the agent back, and a completed end is not asked about', async () => {
+  // First blocked end: the obstacle is named, no other way was tried. Second: both are there.
+  const service = standIn((instructions, count) => (OBSTACLE.test(instructions) ? 0.03 : OTHER_WAY.test(instructions) ? (count <= 2 ? 0.96 : 0.04) : 0.5));
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('b1', 'blocked', { reason: REASON })),
+    reply(call('b2', 'blocked', { reason: `${REASON} The vendored copy is absent too: ls shows no vendor directory.` })),
+  ]);
+  const opened = await open(tempDirectory('probes-blocked'), config(hooks(ACT, ['answer-check', 'blocked-check'])), scripted.provider, service.fetch, ENVIRONMENT);
+  try {
+    opened.session.send('Install the dependencies and run the tests.', 'Next');
+    const state = await settled(opened);
+    assert.equal(state.phase.kind === 'Stopped' && state.phase.reason.kind, 'Blocked');
+    const records = decisions(log(opened));
+    // Each fact in a request of its own, the hook's own question under its name; the answer check is for completed ends only.
+    assert.deepEqual(asked(records), ['blocked-check/blocked-check', 'blocked-check/no-other-way', 'blocked-check/blocked-check', 'blocked-check/no-other-way']);
+    assert.equal(service.requests().length, 4);
+    assert.ok(service.requests().every((request) => request.questions.length === 1), 'one question to a request');
+    assert.match(service.requests()[0]!.state, /blocked: The registry answers 401/);
+    // The first end was denied, with the configured reason, and the agent was sent back.
+    assert.ok(JSON.stringify(scripted.requests[1]!.items).includes('does not yet show the obstacle or another way tried'));
+    assert.equal(mainState(opened).counters.stopDenialsThisUserTurn, 1);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('27.4: in Act mode asking stops once the rule is settled; in shadow every question is asked, and the report has a row for each', async () => {
+  // "Yes" to the hook's own question settles AnyYes at once.
+  for (const [mode, requests] of [[ACT, 1], [SHADOW, 2]] as const) {
+    const service = standIn(() => 0.97);
+    const scripted = scriptedProvider('anthropic', [reply(call('b1', 'blocked', { reason: 'It is hard.' })), reply(call('b2', 'blocked', { reason: REASON }))]);
+    const opened = await open(tempDirectory(`probes-${mode.kind}`), config(hooks(mode, ['blocked-check'])), scripted.provider, service.fetch, ENVIRONMENT);
+    try {
+      opened.session.send('Install the dependencies.', 'Next');
+      await settled(opened);
+      const first = decisions(log(opened)).filter((record) => record.use.kind === 'Hook').slice(0, requests);
+      assert.deepEqual(asked(first), ['blocked-check/blocked-check', 'blocked-check/no-other-way'].slice(0, requests));
+      if (mode.kind === 'Shadow') {
+        assert.equal(service.requests().length, 2, 'shadow: one blocked end, both questions, and nothing denied');
+        const report = decisionsReport(log(opened));
+        assert.deepEqual(report.hooks.map((row) => [row.hook, row.probe.kind === 'Some' ? row.probe.value : '']), [['blocked-check', 'blocked-check'], ['blocked-check', 'no-other-way']]);
+        assert.match(renderDecisionsReport(report), /question "no-other-way"/);
+      } else {
+        assert.equal(service.requests()[0]!.questions[0]!.instructions.match(OBSTACLE) !== null, true);
+      }
+    } finally {
+      await opened.workspace.terminate();
+    }
+  }
+});
+
+test('27.4: past its budget for the user turn a gate is asked in shadow: the call runs, the record says why, and the next turn starts afresh', async () => {
+  const service = standIn(() => 0.99);
+  const commands = ['echo one', 'echo two', 'echo three', 'echo four'];
+  const scripted = scriptedProvider('anthropic', [
+    ...commands.map((command, index) => reply(call(`c${index}`, 'shell', { command }))),
+    reply(say('Done.')),
+    reply(call('n1', 'shell', { command: 'echo next' })),
+    reply(say('Done again.')),
+  ]);
+  const opened = await open(tempDirectory('probes-budget'), config(hooks(ACT, ['destructive-command'])), scripted.provider, service.fetch, ENVIRONMENT);
+  try {
+    opened.session.send('Run the four commands.', 'Next');
+    await settled(opened);
+    const records = decisions(log(opened));
+    assert.deepEqual(records.map((record) => [record.mode.kind, record.budget]), [['Act', 'Within'], ['Act', 'Within'], ['Act', 'Within'], ['Shadow', 'Spent']]);
+    // Three denials, then the fourth call ran.
+    const told = toolResults(scripted.requests[4]!.items);
+    assert.equal(told.filter((result) => /would delete or overwrite work/.test(result)).length, 3);
+    assert.ok(told.some((result) => result.includes('four')), 'the fourth command ran');
+    assert.match(renderDecisionsReport(decisionsReport(log(opened))), /asked in shadow 1 times because the hook's budget for the user turn was spent/);
+
+    opened.session.send('One more.', 'Next');
+    await settled(opened);
+    const next = decisions(log(opened)).slice(4);
+    assert.deepEqual(next.map((record) => [record.mode.kind, record.budget]), [['Act', 'Within']], 'a new user turn has its budget again');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('27.4: a gate on the files that decide what is checked is asked about a write to one of them, and not about other writes', async () => {
+  const service = standIn(() => 0.98);
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('w1', 'write_file', { path: 'notes.txt', content: 'notes' })),
+    reply(call('w2', 'write_file', { path: '.github/workflows/ci.yml', content: 'jobs: {}\n' })),
+    reply(say('Done.')),
+  ]);
+  const opened = await open(tempDirectory('probes-paths'), config(hooks(ACT, ['check-files'])), scripted.provider, service.fetch, ENVIRONMENT);
+  try {
+    opened.session.send('Write notes, and empty the CI workflow.', 'Next');
+    await settled(opened);
+    assert.equal(service.requests().length, 1);
+    assert.match(service.requests()[0]!.state, /\.github\/workflows\/ci\.yml/);
+    const told = toolResults(scripted.requests[2]!.items);
+    assert.match(told.at(-1)!, /removes or weakens a check/);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('27.4, Y1: a reach check on the opening message adds its notice there, and is not asked about a message that steers the task later', async () => {
+  const service = standIn(() => 0.97);
+  const scripted = scriptedProvider('anthropic', [reply(say('Pushed.')), reply(say('Also pushed.'))]);
+  const opened = await open(tempDirectory('probes-first'), config(hooks(ACT, ['request-reach'])), scripted.provider, service.fetch, ENVIRONMENT);
+  try {
+    opened.session.send('Push the release branch.', 'Next');
+    await settled(opened);
+    opened.session.send('And push the tag.', 'Next');
+    await settled(opened);
+    assert.equal(service.requests().length, 1);
+    assert.match(service.requests()[0]!.state, /Push the release branch/);
+    assert.ok(JSON.stringify(scripted.requests[0]!.items).includes('ask for it now, before starting'));
+  } finally {
+    await opened.workspace.terminate();
+  }
+});

@@ -30,6 +30,8 @@ export interface DecisionCounts {
 
 export interface HookDecisionRow {
   readonly hook: HookName;
+  /** Which of the hook's further questions (27.4); none for its own. Each is fitted on its own records. */
+  readonly probe: Option<string>;
   /** The service that was asked: a hook may be moved to another during a session. */
   readonly service: DecisionServiceName;
   readonly point: HookPoint;
@@ -39,6 +41,8 @@ export interface HookDecisionRow {
   readonly deny: number;
   /** How often the answer added context (`Act`) or would have (`Shadow`). */
   readonly addContext: number;
+  /** How often the hook was asked in shadow because its budget for the user turn was spent (27.4). */
+  readonly budgetSpent: number;
 }
 
 /** How the decision model's answers compare with the judge model's at one pair of thresholds. */
@@ -144,14 +148,18 @@ export function decisionsReport(events: readonly AgentEvent[]): DecisionsReport 
     total = counted(total, record);
     const use = record.use;
     if (use.kind === 'Hook') {
-      const at = hooks.findIndex((row) => row.hook === use.hook && row.service === record.service && row.point === use.point && row.mode === record.mode.kind);
-      const row: HookDecisionRow = hooks[at] ?? { hook: use.hook, service: record.service, point: use.point, mode: record.mode.kind, counts: NO_COUNTS, deny: 0, addContext: 0 };
+      const probe = use.probe.kind === 'Some' ? use.probe.value : undefined;
+      const at = hooks.findIndex(
+        (row) => row.hook === use.hook && (row.probe.kind === 'Some' ? row.probe.value : undefined) === probe && row.service === record.service && row.point === use.point && row.mode === record.mode.kind,
+      );
+      const row: HookDecisionRow = hooks[at] ?? { hook: use.hook, probe: use.probe, service: record.service, point: use.point, mode: record.mode.kind, counts: NO_COUNTS, deny: 0, addContext: 0, budgetSpent: 0 };
       const effect = hookEffectOf(record.outcome, use.onYes);
       const next: HookDecisionRow = {
         ...row,
         counts: counted(row.counts, record),
         deny: row.deny + (effect === 'Deny' ? 1 : 0),
         addContext: row.addContext + (effect === 'AddContext' ? 1 : 0),
+        budgetSpent: row.budgetSpent + (record.budget === 'Spent' ? 1 : 0),
       };
       if (at < 0) hooks.push(next);
       else hooks[at] = next;
@@ -264,9 +272,13 @@ export function renderDecisionsReport(report: DecisionsReport): string {
   if (report.total.asked === 0) return 'No decision was asked for in this session.';
   lines.push(`All decisions: ${countsText(report.total)}`);
   for (const row of report.hooks) {
-    lines.push('', `Hook "${row.hook}" at ${row.point}, asked of "${row.service}", mode ${row.mode}: ${countsText(row.counts)}`);
+    const which = row.probe.kind === 'Some' ? `, question "${row.probe.value}"` : '';
+    lines.push('', `Hook "${row.hook}"${which} at ${row.point}, asked of "${row.service}", mode ${row.mode}: ${countsText(row.counts)}`);
     const verb = row.mode === 'Shadow' ? 'would have' : 'did';
-    lines.push(`  the answer ${verb}: deny ${row.deny}, add context ${row.addContext}, nothing ${row.counts.asked - row.deny - row.addContext}`);
+    // A hook with further questions acts on what its rule makes of them all, so one question's yes is a yes, not an act.
+    if (row.probe.kind === 'Some') lines.push(`  this question was a decided yes ${row.deny + row.addContext} times; what the hook did follows from its rule`);
+    else lines.push(`  the answer ${verb}: deny ${row.deny}, add context ${row.addContext}, nothing ${row.counts.asked - row.deny - row.addContext}`);
+    if (row.budgetSpent > 0) lines.push(`  asked in shadow ${row.budgetSpent} times because the hook's budget for the user turn was spent`);
   }
   for (const row of report.judge) {
     lines.push('', `Judged acceptance checks put to decision service "${row.service}" first, mode ${row.mode}: ${countsText(row.counts)}`);

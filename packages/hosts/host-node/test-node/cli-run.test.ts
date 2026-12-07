@@ -107,7 +107,7 @@ test('30.5: a schema file this agent does not take is a usage error', () => {
 
 test('30.5: each stop reason has its own exit code, and the usage says which', () => {
   const codes = Object.entries(RUN_EXIT_CODES);
-  const kinds: readonly StopReason['kind'][] = ['Completed', 'UserStopped', 'Cancelled', 'LimitReached', 'LoopDetected', 'HookFailed', 'Failed', 'CoreFault', 'RecoveryFailed'];
+  const kinds: readonly StopReason['kind'][] = ['Completed', 'Blocked', 'UserStopped', 'Cancelled', 'LimitReached', 'LoopDetected', 'HookFailed', 'Failed', 'CoreFault', 'RecoveryFailed'];
   assert.deepEqual(codes.map(([kind]) => kind).sort(), [...kinds].sort());
   const values = codes.map(([, code]) => code);
   assert.equal(new Set([...values, 1, 2, 11, 130]).size, values.length + 4, 'no code is shared, nor taken by a refusal, a usage error, a nonconforming answer or an interrupt');

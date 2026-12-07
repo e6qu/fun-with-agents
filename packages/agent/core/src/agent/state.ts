@@ -1,7 +1,7 @@
 // The agent's state: the fold of its events (D6). States are discriminated
 // unions, one variant per legal state, each carrying exactly its data (19.1).
 
-import type { ActorId, EffectId, EventSeq, LayerId, Millis, Sha256, ToolName, WorkspacePath } from '../base/brand.ts';
+import type { ActorId, EffectId, EventSeq, HookName, LayerId, Millis, Sha256, ToolName, WorkspacePath } from '../base/brand.ts';
 import type { BudgetShare, Goal } from '../delegation/brief.ts';
 import type { AsideThen, Continuation, ModelSwitch, StopReason } from './events.ts';
 import type { HookEvent, HookRef } from '../control/hooks.ts';
@@ -81,6 +81,7 @@ export interface Counters {
   readonly spend: number;
   readonly spawns: number;
   readonly stopDenialsThisUserTurn: number;
+  readonly toolDenialsThisUserTurn: number;
   readonly userTurnStartedAt: Millis;
   readonly sessionStartedAt: Millis;
   readonly eventsSinceCheckpoint: number;
@@ -92,6 +93,18 @@ export interface Counters {
   readonly decisions: number;
   readonly decisionTokens: number;
   readonly decisionSpend: number;
+  /** For each hook that denied or added context in this user turn, how many times it did: what a decision hook's budget is counted against (27.4). */
+  readonly hookActsThisUserTurn: readonly HookActs[];
+}
+
+export interface HookActs {
+  readonly hook: HookName;
+  readonly acts: number;
+}
+
+/** How many times `hook` denied or added context in this user turn. */
+export function hookActs(counters: Counters, hook: HookName): number {
+  return counters.hookActsThisUserTurn.find((entry) => entry.hook === hook)?.acts ?? 0;
 }
 
 /** What one tool call looked like, reduced for loop checks (26.2). */

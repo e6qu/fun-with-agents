@@ -154,6 +154,9 @@ export function promptEnd(reason: StopReason, last: StopCause | undefined, cance
       if (last?.kind === 'Refusal') return { kind: 'Stopped', stopReason: 'refusal' };
       if (last?.kind === 'MaxOutputTokens') return { kind: 'Stopped', stopReason: 'max_tokens' };
       return { kind: 'Stopped', stopReason: 'end_turn' };
+    case 'Blocked':
+      // The agent ended its turn itself, and its reason is in what it said: ACP has no stop reason closer than this.
+      return { kind: 'Stopped', stopReason: 'end_turn' };
     case 'UserStopped':
     case 'Cancelled':
       return { kind: 'Stopped', stopReason: 'cancelled' };

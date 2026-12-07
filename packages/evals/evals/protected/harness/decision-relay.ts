@@ -7,7 +7,7 @@
 import { JUDGE_QUESTION, TokenCount } from '@fwa/core';
 import type { DecisionUsage } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
-import { anthropicReply, chatReply, decisionEndpoint, openAIDecisionRequest, openAIDecisionResponse, responsesReply, wireRequest, wireResponse, zeroShotRequest } from '@fwa/runtime';
+import { anthropicReply, chatReply, decisionEndpoint, openAIDecisionRequest, openAIDecisionResponse, predicateInstructions, responsesReply, wireRequest, wireResponse, zeroShotRequest } from '@fwa/runtime';
 import type { DecisionService, DecisionsConfig } from '@fwa/runtime';
 
 function tokens(value: number): TokenCount {
@@ -175,10 +175,8 @@ export function scriptedDecisionAnswer(service: DecisionService, sent: Uint8Arra
       if (!request.ok) return refused(`the request does not parse at ${request.error.path}`);
       if (request.value.model !== service.model) return refused("the request names another model than the service's");
       const answers = request.value.questions.map((question) => {
-        const yes = yesFor(question.instructions === JUDGE_QUESTION.instructions);
-        const probabilities = question.choices.map((choice) =>
-          choice.value.kind === 'Truth' ? { value: choice.value.truth, probability: choice.value.truth ? yes : 1 - yes } : { value: choice.value.text, probability: 1 / question.choices.length },
-        );
+        if (question.type === 'predicate') return { type: 'predicate', name: question.name, probability: yesFor(question.instructions === predicateInstructions(JUDGE_QUESTION)) };
+        const probabilities = question.choices.map((choice) => ({ value: choice.value.kind === 'Truth' ? choice.value.truth : choice.value.text, probability: 1 / question.choices.length }));
         return { type: 'choice', name: question.name, choice: probabilities[0]?.value ?? null, confidence: 0, probabilities };
       });
       const usage = scriptedUsage(sent, answers.length);

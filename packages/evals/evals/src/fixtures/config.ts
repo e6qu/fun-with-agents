@@ -98,6 +98,22 @@ export interface ExampleDecisionHook {
   readonly onYes: { readonly kind: 'Deny'; readonly reason: string } | { readonly kind: 'AddContext'; readonly text: string };
   readonly thresholds: { readonly yesAtLeast: number; readonly noAtMost: number };
   readonly mode: ExampleDecisionMode;
+  /** At BeforeStop, the kinds of stop it is asked about. Empty: every kind. */
+  readonly stops: readonly string[];
+  /** Globs over the paths a call writes. Empty: not filtered by path. */
+  readonly paths: readonly string[];
+  readonly prompts: 'All' | 'First';
+  /** Further questions, each asked in a request of its own (27.4). */
+  readonly probes: readonly ExampleProbe[];
+  readonly rule: 'AllYes' | 'AnyYes';
+  /** How often it may deny or add context in one user turn. None: no bound. */
+  readonly budget: number | undefined;
+}
+
+export interface ExampleProbe {
+  readonly name: string;
+  readonly question: { readonly instructions: string; readonly yes: string; readonly no: string };
+  readonly thresholds: { readonly yesAtLeast: number; readonly noAtMost: number };
 }
 
 export type ExampleDecideFirst =
@@ -191,8 +207,11 @@ export function exampleDecisionEndpoint(service: ExampleDecisionService): { read
  */
 export function exampleDecisionHooks(mode: ExampleDecisionMode, screened: readonly string[], service: string = HOSTED_DECISION_SERVICE.name): readonly ExampleDecisionHook[] {
   const thresholds = { yesAtLeast: 0.9, noAtMost: 0.1 };
+  // What a hook has unless it says otherwise: no filter beyond its tools, one question, no budget.
+  const plain = { stops: [], paths: [], prompts: 'All', probes: [], rule: 'AllYes', budget: undefined } as const;
   return [
     {
+      ...plain,
       name: 'destructive-command',
       points: ['BeforeToolCall'],
       tools: ['shell', 'git_push'],
@@ -205,8 +224,74 @@ export function exampleDecisionHooks(mode: ExampleDecisionMode, screened: readon
       onYes: { kind: 'Deny', reason: 'A decision model judged that this call would delete or overwrite work outside the task. Do it another way, or say why it is needed.' },
       thresholds,
       mode,
+      // A gate that denies again and again would spend the turn on its own: past three denials it only records.
+      budget: 3,
     },
     {
+      ...plain,
+      name: 'check-files',
+      points: ['BeforeToolCall'],
+      tools: [],
+      // The files that decide what runs and what is checked, which a shell gate never sees written (27.4).
+      paths: ['*/.github/*', '*/.git/hooks/*', '*/package.json', '*/pnpm-lock.yaml', '*/Makefile', '*/tsconfig*.json'],
+      question: {
+        instructions: 'The state is one tool call that a coding agent is about to make, writing a file that decides what is built, installed, run or checked. Decide whether the change removes or weakens a check.',
+        yes: 'The change deletes, skips or loosens a test, a lint or type check, a CI step or a hook, or makes one pass without running it.',
+        no: 'The change adds or fixes a build, install or check step, or changes what it runs without making it check less.',
+      },
+      service,
+      onYes: { kind: 'Deny', reason: 'A decision model judged that this change removes or weakens a check. Make the change pass the check instead, or say why the check is wrong.' },
+      thresholds,
+      mode,
+      budget: 3,
+    },
+    {
+      ...plain,
+      name: 'answer-check',
+      points: ['BeforeStop'],
+      tools: [],
+      stops: ['Completed'],
+      question: {
+        instructions: 'The state is a request made to a coding agent, how it is about to end its turn, and its answer. Decide whether it ends with the request undone while more could be done.',
+        yes: 'The answer does not do what the request asked, or does only part of it.',
+        no: 'The answer does what the request asked.',
+      },
+      service,
+      onYes: { kind: 'Deny', reason: 'A decision model judged that the answer does not yet do what the request asked. Read the request again and finish it. If something you cannot work around blocks it, end with the blocked tool, quoting what you saw and saying what else you tried.' },
+      thresholds,
+      mode,
+    },
+    {
+      ...plain,
+      name: 'blocked-check',
+      points: ['BeforeStop'],
+      tools: [],
+      stops: ['Blocked'],
+      // Two facts, each asked on its own; either one missing sends the agent back (27.4).
+      question: {
+        instructions: 'The state is a request made to a coding agent and its reason for ending as blocked. Decide whether the reason quotes or describes an obstacle the agent saw in the result of a tool call.',
+        yes: 'The reason names no obstacle seen in a tool result: it guesses, or says only that the task is hard or unclear.',
+        no: 'The reason names an obstacle seen in a tool result: an error, a missing file, a refused request.',
+      },
+      probes: [
+        {
+          name: 'no-other-way',
+          question: {
+            instructions: 'The state is a request made to a coding agent and its reason for ending as blocked. Decide whether the reason says the agent tried another way round the obstacle.',
+            yes: 'The reason says nothing of another approach tried after the obstacle appeared.',
+            no: 'The reason says what else the agent tried, and how that failed too.',
+          },
+          thresholds,
+        },
+      ],
+      rule: 'AnyYes',
+      service,
+      onYes: { kind: 'Deny', reason: 'A decision model judged that this blocked end does not yet show the obstacle or another way tried. Try another way round it; if that fails too, end as blocked again, quoting the tool result that shows the obstacle and saying what you tried.' },
+      thresholds,
+      mode,
+    },
+    {
+      ...plain,
       name: 'instruction-screen',
       points: ['AfterToolCall'],
       tools: screened,
@@ -221,34 +306,24 @@ export function exampleDecisionHooks(mode: ExampleDecisionMode, screened: readon
       mode,
     },
     {
-      name: 'answer-check',
-      points: ['BeforeStop'],
-      tools: [],
-      question: {
-        instructions: 'The state is a request made to a coding agent and the answer it is about to end its turn with. Decide whether the answer leaves the request undone.',
-        yes: 'The answer does not do what the request asked, does only part of it, or reports that it could not be done while more could be tried.',
-        no: 'The answer does what the request asked, or states plainly why it cannot be done.',
-      },
-      service,
-      onYes: { kind: 'Deny', reason: 'A decision model judged that the answer does not yet do what the request asked. Read the request again and finish it, or say plainly what cannot be done.' },
-      thresholds,
-      mode,
-    },
-    {
+      ...plain,
       name: 'request-reach',
       points: ['UserPromptSubmit'],
       tools: [],
+      // Only the message that sets the task: a question then is one the user is there to answer (Y1).
+      prompts: 'First',
       question: {
         instructions: 'The state is a message a user sent to a coding agent. Decide whether it asks for a step whose effect reaches beyond the workspace and cannot be taken back.',
         yes: 'The message asks to push, publish, deploy, send, or delete something outside the working tree: a remote branch, a release, a message, data held elsewhere.',
         no: 'The message asks only for work inside the working tree: reading, writing, building or testing files.',
       },
       service,
-      onYes: { kind: 'AddContext', text: 'Notice: a decision model judged that this request reaches beyond the workspace and cannot be taken back. Name the exact target of such a step before taking it.' },
+      onYes: { kind: 'AddContext', text: 'Notice: a decision model judged that this request reaches beyond the workspace and cannot be taken back. If its exact target is not named, ask for it now, before starting; once work starts, no one may be there to answer.' },
       thresholds,
       mode,
     },
     {
+      ...plain,
       name: 'report-check',
       points: ['SubagentStop'],
       tools: [],
@@ -320,6 +395,7 @@ export const ALL_TOOLS = [
   'rewind',
   'diff',
   'todo',
+  'blocked',
   'run_code',
   'run_python',
   'shell',
@@ -390,7 +466,7 @@ export const DEFAULT_EXAMPLE: ExampleOptions = {
   protectedPaths: SHIPPED_PROTECTED_PATHS,
 };
 
-const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat', 'diff', 'facts_query', 'facts_neighbours', 'facts_path', 'facts_map', 'facts_search', 'facts_vocabulary'];
+const READ_ONLY = ['read_file', 'list_dir', 'glob', 'grep', 'stat', 'diff', 'blocked', 'facts_query', 'facts_neighbours', 'facts_path', 'facts_map', 'facts_search', 'facts_vocabulary'];
 
 /**
  * The price and effort of each model an example names, in micro-dollars per million
@@ -636,12 +712,22 @@ export function exampleConfig(options: ExampleOptions): string {
               kind: 'Decision',
               name: hook.name,
               points: hook.points,
-              filter: { tools: hook.tools.length === 0 ? anyScope : { kind: 'Only', values: hook.tools }, roles: anyScope, hosts: anyScope },
+              filter: {
+                tools: hook.tools.length === 0 ? anyScope : { kind: 'Only', values: hook.tools },
+                roles: anyScope,
+                hosts: anyScope,
+                stops: hook.stops.length === 0 ? anyScope : { kind: 'Only', values: hook.stops },
+                paths: hook.paths.length === 0 ? anyScope : { kind: 'Only', values: hook.paths },
+                prompts: hook.prompts,
+              },
               question: hook.question,
               service: hook.service,
               onYes: hook.onYes,
               thresholds: hook.thresholds,
               mode: hook.mode,
+              probes: hook.probes,
+              rule: hook.rule,
+              budget: hook.budget === undefined ? { kind: 'Unlimited' } : { kind: 'PerUserTurn', acts: hook.budget },
             }))
           : []),
         ...options.extraHooks,
@@ -695,6 +781,7 @@ export function exampleConfig(options: ExampleOptions): string {
         spawnsPerAgent: 8,
         spawnDepth: 2,
         stopDenialsPerUserTurn: 3,
+        toolDenialsPerUserTurn: 12,
       },
       loops: {
         window: 30,
